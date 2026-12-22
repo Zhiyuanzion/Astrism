@@ -2368,12 +2368,8 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
 }
 
 pub(crate) const MANAGED_AGENTS: &[(&str, &str)] = &[
-    ("pi", "Pi"),
     ("codex", "Codex"),
     ("antigravity", "Antigravity"),
-    ("omp", "OMP"),
-    ("claude", "Claude"),
-    ("dsh", "DSH"),
 ];
 
 fn command_on_path(name: &str) -> Option<String> {

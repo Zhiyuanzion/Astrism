@@ -85,8 +85,14 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
     #[cfg(target_os = "windows")]
     {
         win_frame::set_immersive_dark_mode(window, dark);
-        // Prefer Mica over Acrylic on Windows 11 to avoid WebView2 compositor flicker
-        // during resize, focus transitions, and layered CSS repaints.
+        let tint = if dark {
+            Some((18, 22, 32, 138))
+        } else {
+            Some((246, 249, 255, 148))
+        };
+        if window_vibrancy::apply_acrylic(window, tint).is_ok() {
+            return true;
+        }
         if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
             return true;
         }
