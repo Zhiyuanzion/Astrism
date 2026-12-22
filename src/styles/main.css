@@ -77,15 +77,6 @@ body {
 .reg-marks {
   display: none !important;
 }
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-image:
-    linear-gradient(to right, rgba(22, 34, 56, 0.024) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(22, 34, 56, 0.024) 1px, transparent 1px);
-  background-size: 64px 64px;
-}
 
 .reg-marks {
   position: absolute;
@@ -6687,6 +6678,10 @@ select.access-native-select[hidden] {
   background: transparent;
   border: none;
   color: var(--ink-muted);
+}
+
+#herdr-refresh-btn[hidden] {
+  display: none !important;
 }
 
 .harness-topbar .btn-sm {

@@ -2715,7 +2715,7 @@ export function initHerdrView(container, hooks = {}) {
       : ["在线", ...issues].join(" · ");
     const state = error ? "is-offline" : failedChecks || issues.length ? "is-retrying"
       : online ? "is-online" : "";
-    statusBadge.className = `status-badge ${state}`;
+    statusBadge.className = `status-badge herdr-inline-status ${state}`;
     statusBadge.innerHTML = `<span class="status-dot"></span>${label}`;
     statusBadge.title = [
       terminalError && `终端列表：${terminalError}`,
