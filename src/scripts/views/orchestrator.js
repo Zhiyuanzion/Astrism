@@ -886,39 +886,15 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
   paneEl.innerHTML = `
     <div class="orch-shell">
-      <div class="orch-top-strip">
-        <div class="orch-top-left">
-          <button class="chief-mini-avatar-btn" type="button" id="orch-edit-profile" title="修改名字与头像">
-            <img src="${escapeHtml(chiefAvatar)}" alt="" />
-          </button>
-          <div>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <strong style="font-size:13.5px;">${escapeHtml(chiefName)}</strong>
-              <span class="tag">${!gateway() ? "模型网关已停用" : store.nexus.thinking ? "规划思考中..." : "总调度就绪"}</span>
-            </div>
-            <div class="account-note">${gateway() ? escapeHtml(gateway().name)+" 模型池 · 长期记忆与调度" : "启用模型网关即可对话，记忆和任务仍可查看"}</div>
-          </div>
-        </div>
-        <div class="orch-top-right">
-          <div id="chief-brain-picker-host"></div>
-          <div id="chief-reasoning-picker-host" title="中枢推理强度"></div>
-          <button class="btn btn-sm" type="button" id="chief-refresh-models" title="刷新网关模型列表">刷新模型</button>
-          <button class="btn btn-sm" type="button" id="orch-toggle-drawer">${sharedUiState.drawerCollapsed ? "展开面板" : "收起面板"}</button>
-          <button class="btn btn-sm" type="button" id="chief-clear-chat">清空对话</button>
-        </div>
-      </div>
-
       <div class="nexus-layout">
         <section class="nexus-chat-col">
           <div class="nexus-feed" id="chief-feed"></div>
           <div class="nexus-composer-wrap">
-            <div class="nexus-context-strip" id="chief-ctx-strip"></div>
             <div class="harness-composer-card">
               <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标或直接对话..." ${store.nexus.thinking ? "disabled" : ""}></textarea>
               <div class="harness-composer-foot">
                 <div class="composer-foot-left" style="gap:6px;">
-                  <button class="btn btn-sm" type="button" id="chief-quick-mem">+ 记记忆</button>
-                  <button class="btn btn-sm" type="button" id="chief-quick-docs">SOUL / AGENTS</button>
+                  <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
                 </div>
                 <button class="send-circle-btn" id="chief-send-btn" title="发送 (Enter)" ${store.nexus.thinking ? "disabled" : ""}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -945,53 +921,146 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   `;
 
   const feedEl = paneEl.querySelector("#chief-feed");
-  const ctxStrip = paneEl.querySelector("#chief-ctx-strip");
   const inputEl = paneEl.querySelector("#chief-input");
   const sendBtn = paneEl.querySelector("#chief-send-btn");
   const drawerEl = paneEl.querySelector("#chief-drawer");
   const drawerTabsEl = paneEl.querySelector("#chief-drawer-tabs");
   const drawerBodyEl = paneEl.querySelector("#chief-drawer-body");
   const brainHostEl = paneEl.querySelector("#chief-brain-picker-host");
-  const reasoningHostEl = paneEl.querySelector("#chief-reasoning-picker-host");
 
-  function mountChiefReasoningPicker() {
-    if (!reasoningHostEl) return;
-    mountPopoverSelect(reasoningHostEl, {
-      value: store.nexus.brain_reasoning_effort || "",
-      placeholder: "默认推理",
-      dropDirection: "down",
-      compact: true,
-      searchable: false,
-      options: getGatewayReasoningOptions(store.nexus.brain_model || curBrainModel),
-      onChange: async (nextEffort) => {
-        applyNexusStateSnapshot(await api.nexusSetBrain(null, nextEffort || ""));
-        onStateChange?.();
-      },
-    });
+  function syncTopbarDrawerBtn() {
+    const btn = document.querySelector("#chief-drawer-open");
+    if (!btn) return;
+    btn.setAttribute("aria-expanded", sharedUiState.drawerCollapsed ? "false" : "true");
   }
+  syncTopbarDrawerBtn();
+  paneEl.__toggleChiefDrawer = () => {
+    sharedUiState.drawerCollapsed = !sharedUiState.drawerCollapsed;
+    drawerEl.classList.toggle("is-collapsed", sharedUiState.drawerCollapsed);
+    syncTopbarDrawerBtn();
+  };
 
   function mountChiefModelPicker() {
-    mountPopoverSelect(brainHostEl, {
-      value: store.nexus.brain_model || curBrainModel,
-      dropDirection: "down",
-      compact: true,
-      searchable: true,
-      options: getGatewayModelOptions(),
-      onChange: async (nextModel) => {
-        applyNexusStateSnapshot(await api.nexusSetBrain(nextModel));
+    if (!brainHostEl) return;
+    const options = getGatewayModelOptions();
+    let currentModel = store.nexus.brain_model || curBrainModel;
+    let currentEffort = String(store.nexus.brain_reasoning_effort || "").trim();
+
+    brainHostEl.innerHTML = `
+      <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
+        <span class="model-picker-label"></span><span class="mtp-level"></span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
+        <div class="mtp-search">
+          <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" placeholder="搜索模型或服务商" aria-label="搜索模型或服务商" autocomplete="off">
+          <span data-mtp-count></span>
+        </div>
+        <div class="model-popover-list" data-mtp-models></div>
+        <div data-mtp-think-section></div>
+      </div>`;
+
+    const trigger = brainHostEl.querySelector("[data-mtp-trigger]");
+    const menu = brainHostEl.querySelector("[data-mtp-menu]");
+    const search = menu.querySelector("input");
+    const list = menu.querySelector("[data-mtp-models]");
+    const levelsHost = menu.querySelector("[data-mtp-think-section]");
+
+    const paintSelection = () => {
+      const selected = options.find((o) => o.value === currentModel);
+      const effortOpts = getGatewayReasoningOptions(currentModel);
+      trigger.title = currentModel || "选择模型";
+      trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || "选择模型";
+      trigger.querySelector(".mtp-level").textContent = effortOpts.length > 1
+        ? (currentEffort ? formatReasoningShort(currentEffort) : "默认")
+        : "";
+      levelsHost.hidden = effortOpts.length <= 1;
+      levelsHost.innerHTML = effortOpts.length > 1
+        ? `<span>思考强度</span><div class="mtp-levels">${effortOpts
+            .map((opt) => {
+              const pressed = (opt.value || "") === (currentEffort || "");
+              const shortText = opt.value ? formatReasoningShort(opt.value) : "默认";
+              return `<button type="button" data-mtp-think-val="${escapeHtml(opt.value)}" aria-pressed="${pressed}" title="${escapeHtml(opt.label)}">${escapeHtml(shortText)}</button>`;
+            })
+            .join("")}</div>`
+        : "";
+    };
+
+    const paintModels = () => {
+      const tokens = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const matches = options.filter((o) => {
+        const hay = `${o.label} ${o.value} ${o.sub || ""}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      });
+      menu.querySelector("[data-mtp-count]").textContent = String(matches.length);
+      list.innerHTML =
+        matches
+          .map((o) => {
+            const active = o.value === currentModel;
+            return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}" title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
+              <span class="mtp-name">${escapeHtml(o.label)}<small>${escapeHtml(o.sub || "")}</small></span>
+              ${active ? "✓" : ""}
+            </button>`;
+          })
+          .join("") || `<div class="account-note">没有找到匹配的模型</div>`;
+      list.scrollTop = 0;
+    };
+
+    const close = () => {
+      menu.classList.add("is-hidden");
+      trigger.setAttribute("aria-expanded", "false");
+    };
+
+    paintSelection();
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!menu.classList.contains("is-hidden")) return close();
+      for (const p of document.querySelectorAll(".model-popover, .telemetry-popover")) p.classList.add("is-hidden");
+      menu.classList.remove("is-hidden");
+      trigger.setAttribute("aria-expanded", "true");
+      search.value = "";
+      paintModels();
+      search.focus({ preventScroll: true });
+    });
+
+    search.addEventListener("input", paintModels);
+    menu.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        trigger.focus();
+      }
+    });
+    menu.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const modelBtn = e.target.closest("[data-mtp-model-val]");
+      const thinkBtn = e.target.closest("[data-mtp-think-val]");
+      if (!modelBtn && !thinkBtn) return;
+      if (modelBtn) {
+        currentModel = modelBtn.dataset.mtpModelVal;
+        paintSelection();
+        close();
+        applyNexusStateSnapshot(await api.nexusSetBrain(currentModel));
         onStateChange?.();
-      },
+        return;
+      }
+      if (thinkBtn) {
+        currentEffort = thinkBtn.dataset.mtpThinkVal || "";
+        paintSelection();
+        close();
+        applyNexusStateSnapshot(await api.nexusSetBrain(null, currentEffort));
+        onStateChange?.();
+      }
     });
   }
   if (gateway()) {
     mountChiefModelPicker();
-    mountChiefReasoningPicker();
   } else {
-    inputEl.disabled=sendBtn.disabled=true;
-    inputEl.placeholder="请先在插件面板启用模型网关";
-    const button=paneEl.querySelector("#chief-refresh-models");
-    button.textContent="管理插件";
-    button.title="启用模型网关";
+    inputEl.disabled = sendBtn.disabled = true;
+    inputEl.placeholder = "请先在插件面板启用模型网关";
   }
 
   if (gateway() && !gatewayModels().length) {
@@ -1000,44 +1069,14 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         if (Array.isArray(list) && list.length) {
           if (document.contains(brainHostEl)) {
             const isMenuOpen = Boolean(
-              brainHostEl.querySelector(".popover-select-menu:not(.is-hidden)")
+              brainHostEl.querySelector(".model-popover:not(.is-hidden)")
             );
             if (!isMenuOpen) mountChiefModelPicker();
-          }
-          if (document.contains(reasoningHostEl)) {
-            const isRMenuOpen = Boolean(
-              reasoningHostEl.querySelector(".popover-select-menu:not(.is-hidden)")
-            );
-            if (!isRMenuOpen) mountChiefReasoningPicker();
           }
         }
       })
       .catch(() => {});
   }
-
-  paneEl.querySelector("#chief-refresh-models").addEventListener("click", async (e) => {
-    if (!gateway()) return openPlugins?.();
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    btn.textContent = "加载中...";
-    try {
-      await gateway().loadModels();
-      mountChiefModelPicker();
-      mountChiefReasoningPicker();
-    } catch (err) {
-      btn.title = String(err?.message || err);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "刷新模型";
-    }
-  });
-
-  ctxStrip.innerHTML = `
-    <span class="tag">SOUL / AGENTS 已挂载</span>
-    <span class="tag">记忆 ${store.nexus.memories.length}</span>
-    ${gateway() ? `<span class="tag">${escapeHtml(gateway().name)} 模型 ${gatewayModels().length}</span>` : ""}
-    ${downloads() ? `<span class="tag">${escapeHtml(downloads().name)} ${downloads().online ? "在线" : "离线"}</span>` : ""}
-  `;
 
   function paintDrawerBody() {
     for (const b of drawerTabsEl.querySelectorAll("[data-tab]")) {
@@ -1249,32 +1288,6 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       onStateChange?.();
     }
   }
-
-  paneEl.querySelector("#orch-edit-profile").addEventListener("click", () => {
-    openProfileModal({ onSaved: () => onStateChange?.() });
-  });
-  paneEl.querySelector("#orch-toggle-drawer").addEventListener("click", () => {
-    sharedUiState.drawerCollapsed = !sharedUiState.drawerCollapsed;
-    drawerEl.classList.toggle("is-collapsed", sharedUiState.drawerCollapsed);
-    paneEl.querySelector("#orch-toggle-drawer").textContent = sharedUiState.drawerCollapsed ? "展开面板" : "收起面板";
-  });
-  paneEl.querySelector("#chief-clear-chat").addEventListener("click", async () => {
-    applyNexusStateSnapshot(await api.nexusClearChat());
-    onStateChange?.();
-  });
-  paneEl.querySelector("#chief-quick-mem").addEventListener("click", () => {
-    sharedUiState.chiefDrawerTab = "cloud";
-    sharedUiState.drawerCollapsed = false;
-    drawerEl.classList.remove("is-collapsed");
-    paintDrawerBody();
-    drawerBodyEl.querySelector('input[name="tag"]')?.focus();
-  });
-  paneEl.querySelector("#chief-quick-docs").addEventListener("click", () => {
-    sharedUiState.chiefDrawerTab = "docs";
-    sharedUiState.drawerCollapsed = false;
-    drawerEl.classList.remove("is-collapsed");
-    paintDrawerBody();
-  });
 
   drawerTabsEl.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-tab]");

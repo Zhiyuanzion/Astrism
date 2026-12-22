@@ -1692,17 +1692,6 @@ export function initHerdrView(container, hooks = {}) {
 
     <div class="herdr-layout">
       <aside class="harness-sidebar">
-        <nav class="harness-nav-list" id="harness-nav-list">
-          ${NAV_ITEMS.map(
-            (n) => `
-            <button class="harness-nav-item" data-subview="${n.id}">
-              ${n.icon}
-              <span>${escapeHtml(n.label)}</span>
-              ${n.sub ? `<span class="harness-nav-sub">${escapeHtml(n.sub)}</span>` : ""}
-            </button>`
-          ).join("")}
-        </nav>
-
         <div class="hub-chief-entry" id="hub-chief-card" title="点击进入总调度对话">
           <div class="hub-chief-avatar-wrap" id="hub-chief-avatar-wrap">
             <img id="hub-chief-avatar" src="assets/gijinka/agy.png" alt="" />
@@ -1728,6 +1717,17 @@ export function initHerdrView(container, hooks = {}) {
 
         <div class="live-conns-strip is-hidden" id="live-conns-strip"></div>
 
+        <nav class="harness-nav-list" id="harness-nav-list">
+          ${NAV_ITEMS.map(
+            (n) => `
+            <button class="harness-nav-item" data-subview="${n.id}">
+              ${n.icon}
+              <span>${escapeHtml(n.label)}</span>
+              ${n.sub ? `<span class="harness-nav-sub">${escapeHtml(n.sub)}</span>` : ""}
+            </button>`
+          ).join("")}
+        </nav>
+
         <div class="folder-section-head">
           <span>文件夹</span>
           <div class="folder-head-actions">
@@ -1752,12 +1752,12 @@ export function initHerdrView(container, hooks = {}) {
           </div>
           <span class="status-badge herdr-inline-status" id="herdr-status-badge"><span class="status-dot"></span>等待连接</span>
           <button class="btn btn-sm" id="herdr-refresh-btn" hidden aria-hidden="true">刷新</button>
-          <button type="button" class="btn btn-sm herdr-switch-terminal-btn" id="herdr-switch-terminal-btn" title="切回真实终端" aria-label="切回真实终端" hidden>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
-            <span>终端</span>
-          </button>
           <button type="button" class="btn btn-sm" id="swarm-open" aria-controls="swarm-panel" aria-expanded="false">
             ${icon("members",15)} <span>Swarm</span><small></small>
+          </button>
+          <button type="button" class="btn btn-sm" id="chief-drawer-open" hidden aria-expanded="false" title="展开/收起中枢面板">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+            <span>面板</span>
           </button>
         </div>
         <div class="herdr-log-box" id="herdr-chat-pane"></div>
@@ -1793,6 +1793,7 @@ export function initHerdrView(container, hooks = {}) {
           </div>
         </div>
       </div>
+      <div class="swarm-resizer" id="swarm-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Swarm 宽度" tabindex="0"></div>
       <aside id="swarm-panel" hidden aria-label="Swarm"></aside>
       </div>
     </div>
@@ -1821,6 +1822,11 @@ export function initHerdrView(container, hooks = {}) {
   const activeTitleEl = container.querySelector("#herdr-active-title");
   const activeAgentEl = container.querySelector("#herdr-active-agent");
   const wsTagEl = container.querySelector("#herdr-ws-tag");
+  const chiefDrawerOpenBtn = container.querySelector("#chief-drawer-open");
+  chiefDrawerOpenBtn?.addEventListener("click", () => {
+    subpanelPaneEl.__toggleChiefDrawer?.();
+  });
+
   const switchTerminalBtn = container.querySelector("#herdr-switch-terminal-btn");
   const chatPaneEl = container.querySelector("#herdr-chat-pane");
   installChangeReviewHandlers(chatPaneEl);
@@ -2427,12 +2433,18 @@ export function initHerdrView(container, hooks = {}) {
     activeSubView = effectiveView;
     library.topState();
     const isChat = effectiveView === "chat";
-    const isOrch = effectiveView === "chief" || effectiveView.startsWith("swarm:");
+    const isChief = effectiveView === "chief";
+    const isOrch = isChief || effectiveView.startsWith("swarm:");
     chatPaneEl.classList.toggle("is-hidden", !isChat);
     composerWrapEl.classList.toggle("is-hidden", !isChat);
     subpanelPaneEl.classList.toggle("is-hidden", isChat);
     subpanelPaneEl.classList.toggle("is-orch-mode", isOrch);
-    chiefCardEl?.classList.toggle("is-active", effectiveView === "chief");
+    chiefCardEl?.classList.toggle("is-active", isChief);
+    const swarmOpenBtn = container.querySelector("#swarm-open");
+    const chiefDrawerBtn = container.querySelector("#chief-drawer-open");
+    if (swarmOpenBtn) swarmOpenBtn.hidden = isChief;
+    if (chiefDrawerBtn) chiefDrawerBtn.hidden = !isChief;
+    if (isChief) swarm?.close({ restore: false });
 
     if (!isChat) {
       controls.hide();
@@ -2462,7 +2474,7 @@ export function initHerdrView(container, hooks = {}) {
         activeTitleEl.textContent = navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
-      swarm?.sync();
+      if (!isChief) swarm?.sync();
     } else {
       for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
         btn.classList.toggle("is-active", btn.dataset.subview === "chat");

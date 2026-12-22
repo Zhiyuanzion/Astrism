@@ -150,8 +150,74 @@ function mountRecord(node, member, { transcript, quote }) {
 
 export function installSwarmPanel(container, hooks) {
   const sidebar = container.querySelector("#swarm-panel");
+  const resizer = container.querySelector("#swarm-resizer");
   const trigger = container.querySelector("#swarm-open");
   const host = container.querySelector(".harness-workspace");
+
+  // Restore saved Swarm side pane width and wire smooth horizontal drag resizing.
+  const WIDTH_KEY = "astrism.swarmWidth";
+  const applySwarmWidth = (px, persist = false) => {
+    const hostW = host?.clientWidth || 960;
+    const minW = 280;
+    const maxW = Math.max(minW, hostW - 280);
+    const clamped = Math.round(Math.max(minW, Math.min(maxW, px)));
+    sidebar.style.setProperty("--swarm-width", `${clamped}px`);
+    if (persist) {
+      try {
+        localStorage.setItem(WIDTH_KEY, String(clamped));
+      } catch {}
+    }
+  };
+  try {
+    const saved = Number(localStorage.getItem(WIDTH_KEY));
+    if (Number.isFinite(saved) && saved >= 280) {
+      sidebar.style.setProperty("--swarm-width", `${Math.round(saved)}px`);
+    }
+  } catch {}
+  if (resizer) {
+    let dragging = null;
+    resizer.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || sidebar.hidden) return;
+      e.preventDefault();
+      dragging = { id: e.pointerId, startX: e.clientX, startW: sidebar.getBoundingClientRect().width };
+      resizer.classList.add("is-dragging");
+      document.body.classList.add("is-resizing-col");
+      try {
+        resizer.setPointerCapture(e.pointerId);
+      } catch {}
+    });
+    resizer.addEventListener("pointermove", (e) => {
+      if (!dragging || e.pointerId !== dragging.id) return;
+      applySwarmWidth(dragging.startW + (dragging.startX - e.clientX), false);
+    });
+    const endDrag = (e) => {
+      if (!dragging || (e.pointerId != null && e.pointerId !== dragging.id)) return;
+      const finalW = sidebar.getBoundingClientRect().width;
+      dragging = null;
+      resizer.classList.remove("is-dragging");
+      document.body.classList.remove("is-resizing-col");
+      try {
+        resizer.releasePointerCapture(e.pointerId);
+      } catch {}
+      if (finalW >= 280) applySwarmWidth(finalW, true);
+    };
+    resizer.addEventListener("pointerup", endDrag);
+    resizer.addEventListener("pointercancel", endDrag);
+    resizer.addEventListener("dblclick", () => {
+      sidebar.style.removeProperty("--swarm-width");
+      try {
+        localStorage.removeItem(WIDTH_KEY);
+      } catch {}
+    });
+    resizer.addEventListener("keydown", (e) => {
+      if (sidebar.hidden) return;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const cur = sidebar.getBoundingClientRect().width;
+        applySwarmWidth(cur + (e.key === "ArrowLeft" ? 24 : -24), true);
+      }
+    });
+  }
   sidebar.innerHTML = `<header class="swarm-panel-head">
     <span class="swarm-head-brand">${icon("members", 16)}<strong class="swarm-head-title">Swarm</strong></span>
     <span class="swarm-head-status" hidden><i class="swarm-head-dot"></i><span></span></span>
@@ -228,7 +294,7 @@ export function installSwarmPanel(container, hooks) {
         : "Swarm · 查看协作进度与成员";
     if (sidebar.hidden && !opening) return;
     if (!opening && scope.owner !== owner) {
-      if (host.clientWidth < 940) return close({ restore: false });
+      if (host.clientWidth < 640) return close({ restore: false });
       current = null;
     }
     owner = scope.owner;

@@ -6461,7 +6461,8 @@ select.access-native-select[hidden] {
   min-width: 0;
   min-height: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  gap: 0;
   padding: 0 8px 8px 0;
 }
 
@@ -6550,13 +6551,14 @@ select.access-native-select[hidden] {
   border-color: color-mix(in srgb, var(--blue) 22%, transparent) !important;
 }
 
-/* Compact single-line Chief entry */
+/* Centered large avatar-only Chief entry (circular ring only, no rectangular card) */
 .harness-sidebar .hub-chief-entry {
-  margin: 0 2px 2px;
-  padding: 0 10px;
-  height: 36px;
-  min-height: 36px;
-  border-radius: 8px;
+  position: relative;
+  margin: 4px 2px 8px;
+  padding: 6px 8px;
+  height: auto;
+  min-height: 76px;
+  border-radius: 12px;
   background: transparent;
   border: none;
   box-shadow: none;
@@ -6564,34 +6566,54 @@ select.access-native-select[hidden] {
   -webkit-backdrop-filter: none;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 0;
 }
 
-.harness-sidebar .hub-chief-entry:hover {
-  background: var(--surface-hover);
-}
-
+.harness-sidebar .hub-chief-entry:hover,
 .harness-sidebar .hub-chief-entry.is-active {
-  background: var(--surface-selected);
-}
-
-.harness-sidebar .hub-chief-avatar-wrap {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
+  background: transparent;
   border: none;
   box-shadow: none;
 }
 
+.harness-sidebar .hub-chief-avatar-wrap {
+  width: 64px;
+  height: 64px;
+  border-radius: 999px;
+  border: 2px solid var(--line-strong);
+  box-shadow: none;
+  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+
+.harness-sidebar .hub-chief-entry:hover .hub-chief-avatar-wrap {
+  transform: scale(1.03);
+  border-color: var(--ink-muted);
+}
+
+.harness-sidebar .hub-chief-entry.is-active .hub-chief-avatar-wrap {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px var(--blue-soft);
+}
+
+.harness-sidebar .hub-chief-pulse {
+  width: 11px;
+  height: 11px;
+  right: 2px;
+  bottom: 2px;
+  border-width: 2px;
+}
+
+.harness-sidebar .hub-chief-meta,
 .harness-sidebar .hub-chief-sub,
 .harness-sidebar .hub-chief-badge {
   display: none;
 }
 
-.harness-sidebar .hub-chief-name-row strong {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink);
+.harness-sidebar .hub-chief-edit-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
 }
 
 /* Collapsible Swarm section: single light header when empty */

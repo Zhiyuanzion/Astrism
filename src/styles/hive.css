@@ -1035,11 +1035,13 @@ dialog.hive-modal {
 /* Shared panel host */
 .harness-workspace { display: flex; min-height: 0; min-width: 0; overflow: hidden; position: relative; container: swarm-workspace / inline-size; }
 .harness-workspace > .harness-main { flex: 1; }
-#swarm-open { gap: 5px; flex: none; color: var(--ink-soft); }
+#swarm-open,
+#chief-drawer-open { gap: 5px; flex: none; color: var(--ink-soft); }
 #swarm-open[aria-expanded=true],
-#swarm-open.has-active-swarm { color: var(--blue); background: var(--blue-soft); border-color: var(--blue); }
+#swarm-open.has-active-swarm,
+#chief-drawer-open[aria-expanded=true] { color: var(--blue); background: var(--blue-soft); border-color: var(--blue); }
 #swarm-open small { padding: 1px 5px; font-size: 11px; border-radius: 6px; color: var(--blue); background: var(--blue-soft); }
-#swarm-open small:empty, #swarm-panel[hidden], #swarm-panel [hidden] { display: none; }
+#chief-drawer-open[hidden], #swarm-open[hidden], #swarm-open small:empty, #swarm-panel[hidden], #swarm-panel [hidden] { display: none !important; }
 
 /* Inline /swarm chat card */
 .swarm-call {
@@ -1056,11 +1058,52 @@ dialog.hive-modal {
 .swarm-call-step { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
 .swarm-call-step summary { cursor: pointer; }
 
-/* Right Swarm Drawer */
+/* Draggable split handle & Right Swarm Side Pane */
+body.is-resizing-col,
+body.is-resizing-col * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+.swarm-resizer {
+  width: 8px;
+  flex: none;
+  cursor: col-resize;
+  position: relative;
+  touch-action: none;
+  outline: none;
+}
+.swarm-resizer:has(+ #swarm-panel[hidden]) {
+  display: none;
+}
+.swarm-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: transparent;
+  transition: background 0.14s var(--ease), height 0.14s var(--ease);
+}
+.swarm-resizer:hover::after,
+.swarm-resizer:focus-visible::after,
+.swarm-resizer.is-dragging::after {
+  background: var(--blue);
+  height: 52px;
+}
 #swarm-panel {
-  display: flex; flex-direction: column; min-height: 0;
-  width: clamp(384px, 40%, 536px);
-  background: var(--surface-panel); border-left: 1px solid var(--line); color: var(--ink);
+  display: flex; flex-direction: column; min-height: 0; flex: none;
+  width: var(--swarm-width, clamp(340px, 38%, 500px));
+  min-width: 280px;
+  max-width: calc(100% - 280px);
+  border-radius: 12px;
+  background: var(--surface-canvas, var(--surface-panel));
+  border: 1px solid var(--line-subtle, var(--line));
+  box-shadow: var(--shadow-canvas, none);
+  overflow: hidden;
+  color: var(--ink);
 }
 .swarm-panel-head {
   padding: 0 12px; min-height: 44px; border-bottom: 1px solid var(--line);
@@ -1169,8 +1212,10 @@ dialog.hive-modal {
   .hive-tabs .tab-btn { padding: 0 7px; font-size: 12px; }
   .hive-header, .hive-lead-bar, .hive-controls { padding-inline: 10px; }
 }
-@container swarm-workspace (width < 940px) {
-  #swarm-panel { position: absolute; inset: 0; width: 100%; z-index: 15; border: 0; }
+@container swarm-workspace (width < 640px) {
+  .swarm-resizer { display: none; }
+  #swarm-panel { position: absolute; inset: 0 8px 8px 0; width: auto; min-width: 0; max-width: none; z-index: 15; }
+  .harness-main:has(+ .swarm-resizer + #swarm-panel:not([hidden])),
   .harness-main:has(+ #swarm-panel:not([hidden])) { visibility: hidden; }
 }
 @container swarm-workspace (width < 530px) { #swarm-open span { display: none; } }
