@@ -389,6 +389,35 @@ fn native_command(agent: &str) -> Result<Command, String> {
     native_command_with_path(agent, None)
 }
 
+#[cfg(windows)]
+fn find_codex_exe_under(dir: &std::path::Path, depth: u8) -> Option<PathBuf> {
+    if depth == 0 || !dir.is_dir() {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("codex.exe"))
+            {
+                return Some(path);
+            }
+        } else if path.is_dir() {
+            subdirs.push(path);
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = find_codex_exe_under(&sub, depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Command, String> {
     let override_path = cli_path
         .map(str::trim)
@@ -399,6 +428,8 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
             .or_else(|| find_agent_executable(agent))
             .ok_or_else(|| format!("找不到 {agent} 可执行文件"))?,
     );
+    #[cfg(windows)]
+    let mut node_script: Option<PathBuf> = None;
     #[cfg(windows)]
     {
         if bin
@@ -425,20 +456,53 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
                 };
                 let vendor =
                     format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
-                bin = [
+                let direct_vendor =
+                    format!("@openai/codex/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
+                let found_exe = [
+                    bin.with_extension("exe"),
                     modules.join(&vendor),
                     modules.join("@openai/codex/node_modules").join(&vendor),
+                    modules.join(&direct_vendor),
+                    modules.join(format!("@openai/{package}/bin/codex.exe")),
+                    modules.join("@openai/codex/bin/codex.exe"),
                 ]
                 .into_iter()
                 .find(|p| p.is_file())
-                .ok_or("未找到 Codex 原生程序，请安装支持 app-server 的 CLI。")?;
+                .or_else(|| find_codex_exe_under(&modules.join("@openai"), 6));
+
+                if let Some(exe) = found_exe {
+                    bin = exe;
+                } else {
+                    let js_entry = modules.join("@openai/codex/bin/codex.js");
+                    if js_entry.is_file() {
+                        node_script = Some(js_entry);
+                    } else {
+                        return Err(
+                            "未找到 Codex 原生程序，请安装支持 app-server 的 CLI。".into(),
+                        );
+                    }
+                }
             }
         }
     }
-    if !bin.is_absolute() || !bin.is_file() {
-        return Err(format!("未找到可用的 {agent} 原生程序，请检查 PATH。"));
-    }
-    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    let mut cmd = if let Some(script) = node_script {
+        let mut c = Command::new("node");
+        c.arg(script);
+        c
+    } else {
+        if !bin.is_absolute() || !bin.is_file() {
+            return Err(format!("未找到可用的 {agent} 原生程序，请检查 PATH。"));
+        }
+        Command::new(bin)
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        if !bin.is_absolute() || !bin.is_file() {
+            return Err(format!("未找到可用的 {agent} 原生程序，请检查 PATH。"));
+        }
+        Command::new(bin)
+    };
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

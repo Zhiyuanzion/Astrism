@@ -19,14 +19,14 @@
   --success: #0f7b0f;
   --success-soft: rgba(15, 123, 15, 0.11);
 
-  /* Surface Ladder: True Mica Outer Shell + Elevated Content Canvas */
-  --surface-shell: rgba(243, 246, 251, 0.38);
+  /* Surface Ladder: True Acrylic Frosted Glass Shell + Translucent Elevated Canvas */
+  --surface-shell: rgba(244, 248, 255, 0.14);
   --surface-topbar: transparent;
   --surface-rail: transparent;
   --surface-sidebar: transparent;
   --surface-panel: transparent;
-  --surface-canvas: rgba(255, 255, 255, 0.88);
-  --surface-paper: #ffffff;
+  --surface-canvas: rgba(255, 255, 255, 0.66);
+  --surface-paper: rgba(255, 255, 255, 0.78);
   --surface-subtle: rgba(15, 23, 42, 0.04);
   --surface-selected: rgba(0, 103, 192, 0.09);
   --surface-hover: rgba(15, 23, 42, 0.045);
@@ -103,13 +103,13 @@
   --success: #6ccb5f;
   --success-soft: rgba(108, 203, 95, 0.16);
 
-  --surface-shell: rgba(20, 24, 34, 0.48);
+  --surface-shell: rgba(16, 20, 30, 0.22);
   --surface-topbar: transparent;
   --surface-rail: transparent;
   --surface-sidebar: transparent;
   --surface-panel: transparent;
-  --surface-canvas: rgba(30, 35, 46, 0.84);
-  --surface-paper: rgba(39, 45, 58, 0.94);
+  --surface-canvas: rgba(24, 29, 40, 0.64);
+  --surface-paper: rgba(34, 40, 54, 0.78);
   --surface-subtle: rgba(255, 255, 255, 0.05);
   --surface-selected: rgba(96, 205, 255, 0.14);
   --surface-hover: rgba(255, 255, 255, 0.06);
@@ -154,13 +154,13 @@
     --success: #6ccb5f;
     --success-soft: rgba(108, 203, 95, 0.16);
 
-    --surface-shell: rgba(20, 24, 34, 0.48);
+    --surface-shell: rgba(16, 20, 30, 0.22);
     --surface-topbar: transparent;
     --surface-rail: transparent;
     --surface-sidebar: transparent;
     --surface-panel: transparent;
-    --surface-canvas: rgba(30, 35, 46, 0.84);
-    --surface-paper: rgba(39, 45, 58, 0.94);
+    --surface-canvas: rgba(24, 29, 40, 0.64);
+    --surface-paper: rgba(34, 40, 54, 0.78);
     --surface-subtle: rgba(255, 255, 255, 0.05);
     --surface-selected: rgba(96, 205, 255, 0.14);
     --surface-hover: rgba(255, 255, 255, 0.06);
