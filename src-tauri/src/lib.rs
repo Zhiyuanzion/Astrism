@@ -90,7 +90,14 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
         if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
             return true;
         }
-        false
+        // Fall back to Acrylic on Windows 10 (where Mica is unavailable) so transparent
+        // windows keep a valid backdrop instead of turning black.
+        let tint = if dark {
+            Some((18, 22, 32, 215))
+        } else {
+            Some((246, 248, 252, 220))
+        };
+        window_vibrancy::apply_acrylic(window, tint).is_ok()
     }
     #[cfg(not(target_os = "windows"))]
     {

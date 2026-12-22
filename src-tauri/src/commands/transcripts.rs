@@ -935,6 +935,14 @@ fn extract_agy_user_text(raw: &str) -> String {
     raw.trim().to_string()
 }
 
+fn is_safe_agy_session_id(sid: &str) -> bool {
+    !sid.is_empty()
+        && sid.len() <= 128
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 fn agy_session_id_from_path(path: &Path) -> Option<String> {
     let parts: Vec<String> = path
         .components()
@@ -1808,6 +1816,9 @@ pub fn load_chat_session_history(
     }
     let home = home_dir()?;
     if matches!(agent, "agy" | "antigravity") {
+        if !is_safe_agy_session_id(sid) {
+            return None;
+        }
         let path = home
             .join(".gemini")
             .join("antigravity-cli")
@@ -2287,5 +2298,63 @@ mod tests {
         let generic = r#"{"type":"user","sessionId":"g1","message":{"role":"user","content":"<compaction_summary>done</compaction_summary>"}}"#;
         assert_eq!(parse_claude(generic).turns[0].role, "compaction");
         assert_eq!(user_title("<conversation_summary>x</conversation_summary>"), "");
+    }
+
+    #[test]
+    fn parses_agy_transcript_and_validates_session_ids() {
+        assert!(is_safe_agy_session_id("77179889-017e-4960-ae69-fbf54647d67b"));
+        assert!(is_safe_agy_session_id("conv_123-abc"));
+        for bad in ["", ".", "..", "../secret", "a/b", "a\\b", "C:\\Windows", "id with space"] {
+            assert!(!is_safe_agy_session_id(bad), "expected {bad:?} to be rejected");
+        }
+
+        let raw = [
+            r#"{"type":"USER_INPUT","created_at":"2026-12-22T01:00:00Z","content":"prefix\n<USER_REQUEST>\nFix the bug\n</USER_REQUEST>\nextra"}"#,
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-22T01:00:05Z","model":"gemini-4-neon-high","content":"Checking file now.","tool_calls":[{"id":"t1","name":"read_file","args":{"Path":"a.rs"}}]}"#,
+            r#"{"type":"GENERIC","created_at":"2026-12-22T01:00:06Z","exit_code":0,"content":"fn main() {}"}"#,
+        ]
+        .join("\n");
+        let parsed = parse_agy(&raw);
+        assert_eq!(parsed.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(parsed.turns.len(), 2);
+        assert_eq!(parsed.turns[0].role, "user");
+        assert_eq!(parsed.turns[0].blocks[0].text.as_deref(), Some("Fix the bug"));
+        assert_eq!(parsed.turns[1].role, "assistant");
+        assert_eq!(parsed.turns[1].blocks[0].text.as_deref(), Some("Checking file now."));
+        assert_eq!(parsed.turns[1].blocks[1].tool_name.as_deref(), Some("read_file"));
+        assert_eq!(parsed.turns[1].blocks[2].block_type, "tool_result");
+        assert_eq!(parsed.turns[1].blocks[2].output_preview.as_deref(), Some("fn main() {}"));
+    }
+
+    #[test]
+    fn collects_agy_transcripts_skipping_chunks_and_respecting_limit() {
+        let root = std::env::temp_dir().join(format!(
+            "astrism-agy-collect-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let s1 = root.join("sess-1").join(".system_generated").join("logs");
+        let s2 = root.join("sess-2").join(".system_generated").join("logs");
+        let chunks = root.join("sess-1").join("chunks");
+        std::fs::create_dir_all(&s1).unwrap();
+        std::fs::create_dir_all(&s2).unwrap();
+        std::fs::create_dir_all(&chunks).unwrap();
+        std::fs::write(s1.join("transcript.jsonl"), "{}\n").unwrap();
+        std::fs::write(s2.join("transcript.jsonl"), "{}\n").unwrap();
+        std::fs::write(chunks.join("ignored.jsonl"), "{}\n").unwrap();
+
+        let mut all = Vec::new();
+        collect_agy_transcripts(&root, 10, &mut all);
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|p| p.ends_with("transcript.jsonl")));
+
+        let mut capped = Vec::new();
+        collect_agy_transcripts(&root, 1, &mut capped);
+        assert_eq!(capped.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

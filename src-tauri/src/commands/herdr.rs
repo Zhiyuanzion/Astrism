@@ -1315,17 +1315,29 @@ fn forward_delegate_event(
     );
 }
 
-/// Run a Pi or OMP turn as a direct child process in JSON mode and stream
-/// text deltas + token-speed progress to the frontend while it runs.
+/// Run an Antigravity (`agy`) turn as a direct child process in `stream-json` mode,
+/// honoring plugin CLI override/extra args, MCP Bridge env injection, and Intelligent UI.
+#[allow(clippy::too_many_arguments)]
 async fn streaming_agy_turn(
     app: &AppHandle,
+    state: &AppState,
     session: &AgentChatSession,
     prompt: &str,
     model: Option<&str>,
     thinking: Option<&str>,
     images: &[PathBuf],
+    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
+    intelligent_ui_enabled: bool,
 ) -> Result<Value, String> {
-    let mut argv = super::agents::turn_argv_for(
+    if !images.is_empty() {
+        return Err("Antigravity 暂不支持图片附件，请切换到 Codex、Claude、Pi 或 OMP".into());
+    }
+    let configured_cli = plugin_cfg.cli_path.trim();
+    let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
+        .then_some(configured_cli);
+    let iui_prompt = intelligent_ui_enabled
+        .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(false));
+    let argv = super::agents::turn_argv_for_with_options(
         "agy",
         &super::agents::TurnSpec {
             agent_session_id: session.agent_session_id.as_deref(),
@@ -1336,13 +1348,18 @@ async fn streaming_agy_turn(
         },
         None,
         None,
-    );
-    super::attachments::add_image_args(&mut argv, images)?;
-    let executable = find_agent_executable("antigravity")
+        plugin_cfg,
+        iui_prompt,
+    )?;
+    let executable = configured_cli
         .map(PathBuf::from)
+        .or_else(|| find_agent_executable("antigravity").map(PathBuf::from))
         .unwrap_or_else(super::agents::agy::resolve_agy_binary);
     let mut cmd = Command::new(executable);
     cmd.args(&argv[1..]);
+    if let Some(mcp) = state.mcp.as_deref() {
+        mcp.apply_env(&mut cmd, &session.id);
+    }
     if !session.cwd.trim().is_empty() {
         cmd.current_dir(session.cwd.trim());
     }
@@ -1571,7 +1588,18 @@ async fn streaming_agent_turn(
 ) -> Result<Value, String> {
     let agent = super::agents::adapter_for(&session.agent).key();
     if agent == "agy" {
-        return streaming_agy_turn(app, session, prompt, model, thinking, images).await;
+        return streaming_agy_turn(
+            app,
+            state,
+            session,
+            prompt,
+            model,
+            thinking,
+            images,
+            plugin_cfg,
+            intelligent_ui_enabled,
+        )
+        .await;
     }
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
