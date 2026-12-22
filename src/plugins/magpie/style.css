@@ -9,14 +9,22 @@
 }
 
 .usage-cell {
-  background: var(--surface-paper);
-  border: 1px solid var(--line);
+  background: var(--surface-quota-glass);
+  backdrop-filter: var(--blur-quota);
+  -webkit-backdrop-filter: var(--blur-quota);
+  border: 1px solid var(--rim-white);
   border-radius: var(--radius-md);
   padding: 10px 13px;
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-card), inset 0 1px 0 var(--rim-white);
   display: flex;
   flex-direction: column;
   gap: 3px;
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.usage-cell:hover {
+  background: var(--surface-quota-glass-hover);
+  border-color: var(--line-strong);
 }
 
 .usage-label {
@@ -52,6 +60,18 @@
 .provider-card {
   display: flex;
   flex-direction: column;
+  background: var(--surface-quota-glass);
+  backdrop-filter: var(--blur-quota);
+  -webkit-backdrop-filter: var(--blur-quota);
+  border: 1px solid var(--rim-white);
+  box-shadow: var(--shadow-card), inset 0 1px 0 var(--rim-white);
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.provider-card:hover {
+  background: var(--surface-quota-glass-hover);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-hover), inset 0 1px 0 var(--rim-white);
 }
 
 .provider-summary {
@@ -173,7 +193,9 @@
 }
 
 .history-table th {
-  background: rgba(255, 255, 255, 0.36);
+  background: var(--surface-quota-subtle);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: var(--ink-soft);
   font-weight: 600;
 }
@@ -218,13 +240,16 @@
 /* Magpie Provider Character Theme Border & Isolated AI Gijinka Stage */
 .provider-card.has-gijinka {
   border: 1px solid var(--provider-accent);
-  background: var(--surface-paper);
-  box-shadow: var(--shadow-card);
+  background: var(--surface-quota-glass);
+  backdrop-filter: var(--blur-quota);
+  -webkit-backdrop-filter: var(--blur-quota);
+  box-shadow: var(--shadow-card), inset 0 1px 0 var(--rim-white);
 }
 
 .provider-card.has-gijinka:hover {
+  background: var(--surface-quota-glass-hover);
   border-color: var(--provider-accent);
-  box-shadow: 0 6px 18px var(--provider-glow);
+  box-shadow: 0 6px 18px var(--provider-glow), inset 0 1px 0 var(--rim-white);
 }
 
 .provider-gijinka-stage {
@@ -333,8 +358,11 @@
   gap: 6px;
   padding: 6px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-  background: var(--surface-subtle);
+  border: 1px solid var(--rim-white);
+  background: var(--surface-quota-glass);
+  backdrop-filter: var(--blur-quota);
+  -webkit-backdrop-filter: var(--blur-quota);
+  box-shadow: inset 0 1px 0 var(--rim-white);
   font-size: 11.5px;
 }
 
@@ -393,9 +421,12 @@
 
 .um-chart-card {
   position: relative;
-  border: 1px solid var(--line);
+  border: 1px solid var(--rim-white);
   border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  background: var(--surface-quota-glass);
+  backdrop-filter: var(--blur-quota);
+  -webkit-backdrop-filter: var(--blur-quota);
+  box-shadow: var(--shadow-card), inset 0 1px 0 var(--rim-white);
   padding: 12px 14px;
 }
 
@@ -528,9 +559,12 @@
 }
 
 .um-dim-card {
-  border: 1px solid var(--line);
+  border: 1px solid var(--rim-white);
   border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
+  background: var(--surface-quota-glass);
+  backdrop-filter: var(--blur-quota);
+  -webkit-backdrop-filter: var(--blur-quota);
+  box-shadow: var(--shadow-card), inset 0 1px 0 var(--rim-white);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
