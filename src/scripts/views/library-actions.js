@@ -46,20 +46,21 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
     ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
   const grip = $("#library-grip");
-  const widthMax = () => Math.max(224,Math.min(480,layout.clientWidth - 410));
+  const widthMin = 180;
+  const widthMax = () => Math.max(widthMin, Math.min(720, layout.clientWidth - 360));
   function size() {
     layout.classList.toggle("sidebar-closed",prefs.hidden);
     $("#library-toggle").setAttribute("aria-expanded",String(!prefs.hidden));
-    if (prefs.width) layout.style.setProperty("--library-width",Math.min(prefs.width,widthMax())+"px");
+    if (prefs.width) layout.style.setProperty("--library-width",Math.max(widthMin, Math.min(prefs.width,widthMax()))+"px");
     else layout.style.removeProperty("--library-width");
-    grip.setAttribute("aria-valuemin","224");
+    grip.setAttribute("aria-valuemin",String(widthMin));
     grip.setAttribute("aria-valuemax",String(widthMax()));
-    grip.setAttribute("aria-valuenow",String(sidebar.offsetWidth || 224));
+    grip.setAttribute("aria-valuenow",String(sidebar.offsetWidth || 248));
   }
   size();
   new ResizeObserver(size).observe(layout);
   function setWidth(next) {
-    prefs.width = next === 0 ? 0 : Math.max(224, Math.min(widthMax(),Math.round(next)));
+    prefs.width = next === 0 ? 0 : Math.max(widthMin, Math.min(widthMax(),Math.round(next)));
     size();
   }
   grip.onpointerdown = e => {
@@ -75,7 +76,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   grip.onkeydown = e => {
     if (!["ArrowRight","ArrowLeft","Home","End","Enter"].includes(e.key)) return;
     e.preventDefault();
-    setWidth(e.key === "Enter" ? 0 : e.key === "Home" ? 224 : e.key === "End" ? widthMax() :
+    setWidth(e.key === "Enter" ? 0 : e.key === "Home" ? widthMin : e.key === "End" ? widthMax() :
       sidebar.offsetWidth + (e.key === "ArrowLeft" ? -12 : 12));
     lib.save();
   };
