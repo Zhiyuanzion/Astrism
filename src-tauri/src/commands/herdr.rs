@@ -1324,8 +1324,9 @@ async fn streaming_agy_turn(
     model: Option<&str>,
     thinking: Option<&str>,
     images: &[PathBuf],
+    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
 ) -> Result<Value, String> {
-    let mut argv = super::agents::turn_argv_for(
+    let mut argv = super::agents::turn_argv_for_with_options(
         "agy",
         &super::agents::TurnSpec {
             agent_session_id: session.agent_session_id.as_deref(),
@@ -1336,11 +1337,18 @@ async fn streaming_agy_turn(
         },
         None,
         None,
-    );
+        plugin_cfg,
+        None,
+    )?;
     super::attachments::add_image_args(&mut argv, images)?;
-    let executable = find_agent_executable("antigravity")
-        .map(PathBuf::from)
-        .unwrap_or_else(super::agents::agy::resolve_agy_binary);
+    let configured_cli = plugin_cfg.cli_path.trim();
+    let executable = if !configured_cli.is_empty() && Path::new(configured_cli).is_file() {
+        PathBuf::from(configured_cli)
+    } else {
+        find_agent_executable("antigravity")
+            .map(PathBuf::from)
+            .unwrap_or_else(super::agents::agy::resolve_agy_binary)
+    };
     let mut cmd = Command::new(executable);
     cmd.args(&argv[1..]);
     if !session.cwd.trim().is_empty() {
@@ -1571,7 +1579,7 @@ async fn streaming_agent_turn(
 ) -> Result<Value, String> {
     let agent = super::agents::adapter_for(&session.agent).key();
     if agent == "agy" {
-        return streaming_agy_turn(app, session, prompt, model, thinking, images).await;
+        return streaming_agy_turn(app, session, prompt, model, thinking, images, plugin_cfg).await;
     }
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
