@@ -407,7 +407,13 @@ fn find_codex_exe_under(dir: &std::path::Path, depth: u8) -> Option<PathBuf> {
                 return Some(path);
             }
         } else if path.is_dir() {
-            subdirs.push(path);
+            let skip = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'));
+            if !skip {
+                subdirs.push(path);
+            }
         }
     }
     for sub in subdirs {
@@ -456,19 +462,23 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
                 };
                 let vendor =
                     format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
+                let vendor_bin =
+                    format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/bin/codex.exe");
                 let direct_vendor =
                     format!("@openai/codex/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
                 let found_exe = [
                     bin.with_extension("exe"),
-                    modules.join(&vendor),
+                    modules.join("@openai/codex/node_modules").join(&vendor_bin),
                     modules.join("@openai/codex/node_modules").join(&vendor),
+                    modules.join(&vendor_bin),
+                    modules.join(&vendor),
                     modules.join(&direct_vendor),
                     modules.join(format!("@openai/{package}/bin/codex.exe")),
                     modules.join("@openai/codex/bin/codex.exe"),
                 ]
                 .into_iter()
                 .find(|p| p.is_file())
-                .or_else(|| find_codex_exe_under(&modules.join("@openai"), 6));
+                .or_else(|| find_codex_exe_under(&modules.join("@openai"), 9));
 
                 if let Some(exe) = found_exe {
                     bin = exe;

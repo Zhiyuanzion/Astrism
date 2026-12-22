@@ -3,11 +3,17 @@
 .herdr-layout.sidebar-closed { grid-template-columns:minmax(0,1fr); }
 .sidebar-closed .harness-sidebar { display:none; }
 .harness-sidebar { position:relative; min-width:0; container:sidebar / inline-size; }
-#library-grip { position:absolute; inset:0 0 0 auto; width:5px; cursor:col-resize; touch-action:none; z-index:3; }
-#library-grip:hover, #library-grip:focus-visible, .is-sizing #library-grip {
-  box-shadow:inset -2px 0 var(--blue); outline:none;
+#library-grip { position:absolute; top:0; bottom:0; right:0; width:8px; cursor:col-resize; touch-action:none; z-index:12; }
+#library-grip::after {
+  content:""; position:absolute; top:12px; bottom:12px; right:1px; width:2px; border-radius:999px;
+  background:transparent; transition:background 0.14s var(--ease), width 0.14s var(--ease);
 }
+#library-grip:hover::after, #library-grip:focus-visible::after, .is-sizing #library-grip::after {
+  background:var(--blue); width:3px;
+}
+#library-grip:focus-visible { outline:none; }
 .herdr-layout.is-sizing { cursor:col-resize; user-select:none; }
+.herdr-layout.is-sizing * { cursor:col-resize !important; user-select:none !important; }
 .harness-topbar { padding-inline:10px; gap:8px; }
 .harness-topbar .harness-breadcrumb { flex:1; }
 .harness-breadcrumb .tag { flex:none; }

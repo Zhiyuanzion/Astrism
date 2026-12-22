@@ -6522,7 +6522,7 @@ select.access-native-select[hidden] {
 }
 
 .herdr-layout {
-  grid-template-columns: 248px 1fr;
+  grid-template-columns: var(--library-width, clamp(246px, 22vw, 306px)) minmax(0, 1fr);
   gap: 0;
   background: transparent;
 }
