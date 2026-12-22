@@ -1228,6 +1228,7 @@ pub async fn herdr_agent_fork(
 
 #[tauri::command]
 pub async fn herdr_agent_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::mcp_bridge::delete_persisted_ui_widgets(&state.config_path, &id);
     update_agent_sessions(&state, |sessions| {
         sessions.retain(|s| s.id != id);
         Ok(())

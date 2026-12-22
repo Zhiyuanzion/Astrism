@@ -321,6 +321,8 @@ async function invokeCmd(cmd, args = {}) {
     case "herdr_agent_delete":
       mockState.agentSessions = mockState.agentSessions.filter((s) => s.id !== args.id);
       return null;
+    case "herdr_list_ui_widgets":
+      return [];
     case "herdr_agent_rename": {
       const s = mockState.agentSessions.find((x) => x.id === args.id);
       if (s) s.title = String(args.title || s.title);
@@ -983,6 +985,7 @@ export const api = {
   herdrMessagePages: (requests, query = null) => invokeCmd("herdr_message_pages", { requests, query }),
   getAgentSession: (path, limit = null, snapshotEnd = null) => invokeCmd("herdr_get_agent_session", { path, limit, snapshotEnd }),
   getChatTranscript: (sessionId, limit = null, snapshotEnd = null) => invokeCmd("herdr_get_chat_transcript", { sessionId, limit, snapshotEnd }),
+  herdrListUiWidgets: (sessionId) => invokeCmd("herdr_list_ui_widgets", { sessionId }),
   continueAgentSession: (path, prompt, model = null, thinking = null, attachments = null, approvalMode = null) =>
     invokeCmd("herdr_continue_agent_session", { path, prompt, model, thinking, attachments, approvalMode }),
   sendHerdrPrompt: (terminal, prompt, wait = false, timeoutSecs = null) =>

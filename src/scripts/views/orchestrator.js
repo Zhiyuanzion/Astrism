@@ -1112,23 +1112,34 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const bodyHtml = msgs
       .map((msg) => {
         if (msg.role === "user") {
-          return `<div class="nexus-msg-row is-user"><div class="nexus-msg-user">${escapeHtml(msg.content)}</div></div>`;
+          return `
+            <div class="nexus-msg-row is-user">
+              <div class="nexus-msg-col is-user">
+                <div class="nexus-msg-meta is-user">
+                  <span class="nexus-msg-name">你</span>
+                  ${msg.timestamp_ms ? `<span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>` : ""}
+                </div>
+                <div class="nexus-msg-user">${escapeHtml(msg.content)}</div>
+              </div>
+            </div>`;
         }
         const plan = msg.plan;
         const planHtml = plan ? buildPlanCardHtml(msg, plan) : "";
+        const modelLabel = getGatewayModelDisplay(msg.model || store.nexus.brain_model || curBrainModel);
         return `
           <div class="nexus-msg-row is-bot">
-            <div class="nexus-msg-bot">
-              <div class="nexus-bot-head">
-                <span class="nexus-bot-badge">
-                  <img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />
-                  <span>${escapeHtml(chiefName)} · ${escapeHtml(getGatewayModelDisplay(store.nexus.brain_model || curBrainModel))}</span>
-                  ${store.nexus.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.nexus.brain_reasoning_effort))}</span>` : ""}
-                </span>
+            <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+            <div class="nexus-msg-col is-bot">
+              <div class="nexus-msg-meta">
+                <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
+                <span class="nexus-msg-model">${escapeHtml(modelLabel)}</span>
+                ${store.nexus.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.nexus.brain_reasoning_effort))}</span>` : ""}
                 <span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
               </div>
-              <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
-              ${planHtml}
+              <div class="nexus-msg-bot">
+                <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
+                ${planHtml}
+              </div>
             </div>
           </div>
         `;
@@ -1138,20 +1149,22 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const streamHtml = store.nexus.thinking
       ? `
         <div class="nexus-msg-row is-bot">
-          <div class="nexus-msg-bot is-streaming">
-            <div class="nexus-bot-head">
-              <span class="nexus-bot-badge">
-                <img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />
-                <span>${escapeHtml(chiefName)} 正在思考与规划...</span>
-              </span>
+          <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+          <div class="nexus-msg-col is-bot">
+            <div class="nexus-msg-meta">
+              <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
+              <span class="nexus-msg-model">${escapeHtml(getGatewayModelDisplay(store.nexus.brain_model || curBrainModel))}</span>
+              <span class="nexus-bot-time">思考中...</span>
             </div>
-            <div class="md-body">${
-              store.nexus.streamingText
-                ? renderSafeMarkdown
-                  ? renderSafeMarkdown(store.nexus.streamingText)
-                  : escapeHtml(store.nexus.streamingText)
-                : `<p style="color:var(--ink-muted);">正在阅读 SOUL.md、AGENTS.md 与置顶记忆...</p>`
-            }</div>
+            <div class="nexus-msg-bot is-streaming">
+              <div class="md-body">${
+                store.nexus.streamingText
+                  ? renderSafeMarkdown
+                    ? renderSafeMarkdown(store.nexus.streamingText)
+                    : escapeHtml(store.nexus.streamingText)
+                  : `<p style="color:var(--ink-muted);">正在阅读 SOUL.md、AGENTS.md 与置顶记忆...</p>`
+              }</div>
+            </div>
           </div>
         </div>
       `

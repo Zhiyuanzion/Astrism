@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
-const MAX_DETAIL_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DETAIL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ACTIVITY_BYTES: u64 = 256 * 1024;
 const MAX_LAST_MESSAGE_BYTES: u64 = 32 * 1024;
 const MAX_LAST_MESSAGE_CHARS: usize = 220;
@@ -747,6 +747,8 @@ fn parse_codex(text: &str) -> Parsed {
         session_id: None,
         model: None,
     };
+    let mut subagent_start_ordinal: usize = 0;
+    let mut response_item_ordinal: usize = 0;
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
@@ -759,6 +761,9 @@ fn parse_codex(text: &str) -> Parsed {
                     .as_str()
                     .or_else(|| payload["session_id"].as_str())
                     .map(str::to_string);
+                if let Some(start) = payload["subagent_history_start_ordinal"].as_u64() {
+                    subagent_start_ordinal = start as usize;
+                }
             }
             Some("turn_context") => {
                 if let Some(model) = value["payload"]["model"].as_str() {
@@ -774,6 +779,11 @@ fn parse_codex(text: &str) -> Parsed {
                 push_turn(&mut parsed.turns, "compaction", timestamp, vec![text_block(&text)]);
             }
             Some("response_item") => {
+                let cur_ordinal = response_item_ordinal;
+                response_item_ordinal += 1;
+                if cur_ordinal < subagent_start_ordinal {
+                    continue;
+                }
                 let payload = &value["payload"];
                 match payload["type"].as_str() {
                     Some("message") => {
@@ -1747,8 +1757,12 @@ pub fn load_session_path(
     let agent = session_agent_for_path(path)?;
     if path.extension()?.to_str()? != "jsonl" { return None; }
     let meta = peek_history(path, agent, mtime_ms(&std::fs::metadata(path).ok()?))?;
-    let limit = limit.unwrap_or(MAX_TURNS).clamp(MAX_TURNS, MAX_PAGE_TURNS);
-    let max_bytes = MAX_DETAIL_BYTES * limit.div_ceil(MAX_TURNS) as u64;
+    // When `limit` is None (default initial open), load the full conversation without
+    // truncating to 400 turns; explicit `limit: Some(n)` keeps bounded paging.
+    let effective_limit = limit.map(|n| n.clamp(MAX_TURNS, MAX_PAGE_TURNS));
+    let max_bytes = effective_limit
+        .map(|n| MAX_DETAIL_BYTES.min(4 * 1024 * 1024 * n.div_ceil(MAX_TURNS) as u64))
+        .unwrap_or(MAX_DETAIL_BYTES);
     let previous = if agent == "codex" && meta.history_base.is_some() && meta.parent_thread.is_none() {
         list_history_sessions(Some("codex"),0).into_iter()
             .find(|r| r.id == meta.id).map(|r| r.previous).unwrap_or_default()
@@ -1758,11 +1772,14 @@ pub fn load_session_path(
     let mut parsed = parse_for(agent, &text);
     let total = parsed.turns.len();
     if total == 0 { return None; }
-    if total > limit {
-        parsed.turns.drain(0..total - limit);
+    if let Some(cap) = effective_limit {
+        if total > cap {
+            parsed.turns.drain(0..total - cap);
+        }
     }
     let activity = activity_of(&parsed.turns, None);
-    let more = (byte_clipped || total > limit) && limit < MAX_PAGE_TURNS;
+    let more = effective_limit
+        .is_some_and(|cap| (byte_clipped || total > cap) && cap < MAX_PAGE_TURNS);
     let transcript = PaneTranscript {
         source: agent.to_string(),
         session_id: Some(meta.session_id),
@@ -1780,7 +1797,9 @@ pub fn load_session_path(
     let page = HistoryPage {
         snapshot_end: end,
         byte_clipped,
-        next_limit: more.then_some((limit + MAX_TURNS).min(MAX_PAGE_TURNS)),
+        next_limit: more
+            .then(|| effective_limit.map(|cap| (cap + MAX_TURNS).min(MAX_PAGE_TURNS)))
+            .flatten(),
     };
     Some((transcript, page))
 }
@@ -2356,5 +2375,21 @@ mod tests {
         assert_eq!(capped.len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn codex_subagent_skips_inherited_parent_turns() {
+        let raw = [
+            r#"{"type":"session_meta","payload":{"id":"sub-1","cwd":"D:/p","subagent_history_start_ordinal":2}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Parent old question"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent old answer"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Subagent own task"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Subagent own result"}]}}"#,
+        ]
+        .join("\n");
+        let parsed = parse_codex(&raw);
+        assert_eq!(parsed.turns.len(), 2);
+        assert_eq!(parsed.turns[0].blocks[0].text.as_deref(), Some("Subagent own task"));
+        assert_eq!(parsed.turns[1].blocks[0].text.as_deref(), Some("Subagent own result"));
     }
 }

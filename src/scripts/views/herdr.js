@@ -2975,7 +2975,35 @@ export function initHerdrView(container, hooks = {}) {
     }
   }
 
+  const persistedUiWidgetsBySession = new Map();
+  const loadingUiWidgets = new Set();
+
+  function ensurePersistedUiWidgets(sid) {
+    if (!sid || !sid.startsWith("chat-")) return;
+    if (persistedUiWidgetsBySession.has(sid) || loadingUiWidgets.has(sid)) return;
+    if (typeof api.herdrListUiWidgets !== "function") {
+      persistedUiWidgetsBySession.set(sid, []);
+      return;
+    }
+    loadingUiWidgets.add(sid);
+    api.herdrListUiWidgets(sid)
+      .then((items) => {
+        const list = Array.isArray(items) ? items : [];
+        persistedUiWidgetsBySession.set(sid, list);
+        if (list.length && activeSubView === "chat" && store.herdr.selectedSessionId === sid) {
+          renderConversation();
+        }
+      })
+      .catch(() => {
+        persistedUiWidgetsBySession.set(sid, []);
+      })
+      .finally(() => {
+        loadingUiWidgets.delete(sid);
+      });
+  }
+
   function renderFeed(sid, detail, emptyText, terminalHasTranscript = null) {
+    ensurePersistedUiWidgets(sid);
     const turns = detail?.turns || [];
     const logs = store.herdr.logsBySession.get(sid) || [];
     const rows = [];
@@ -2988,14 +3016,49 @@ export function initHerdrView(container, hooks = {}) {
     const lastUserText = terminalHasTranscript
       ? turns.findLast((turn) => turn.role === "user")?.blocks?.map((b) => b.text).filter(Boolean).join("\n")
       : null;
+    const existingWidgetIds = new Set();
     logs.forEach((entry, index) => {
       if (terminalHasTranscript !== null && entry._pending) return;
-      const hasUiWidget = Boolean(entry.raw?.agent_meta?.parts?.some((p) => p.kind === "ui_widget"));
+      const parts = entry.raw?.agent_meta?.parts;
+      if (Array.isArray(parts)) {
+        for (const p of parts) {
+          if (p?.kind === "ui_widget" && p.id) existingWidgetIds.add(p.id);
+        }
+      }
+      const hasUiWidget = Boolean(parts?.some((p) => p.kind === "ui_widget"));
       if (terminalHasTranscript && entry.kind !== "error" && !entry.terminalPath && !hasUiWidget &&
           (entry.kind !== "prompt" || entry.content === lastUserText)) return;
       // Terminal deltas and edited prompts can mutate an existing log entry.
       rows.push({ entry, index, content: entry._pending ? null : entry.content });
     });
+    const persistedWidgets = persistedUiWidgetsBySession.get(sid) || [];
+    for (const w of persistedWidgets) {
+      const wid = String(w?.widget_id || "");
+      if (!wid || existingWidgetIds.has(wid)) continue;
+      const content = buildUiRenderBlock(w);
+      if (!content) continue;
+      const ts = Number(w.timestamp_ms) || 0;
+      const widgetPart = {
+        kind: "ui_widget",
+        id: wid,
+        title: String(w.title || "").trim(),
+        content,
+        spec: w.spec ?? null,
+        markup: typeof w.markup === "string" ? w.markup : "",
+        timestamp_ms: ts,
+        rev: 0,
+      };
+      const entry = {
+        kind: "assistant",
+        content: "",
+        timestamp_ms: ts,
+        raw: { agent_meta: { tools: [], parts: [widgetPart] } },
+      };
+      const at = ts
+        ? rows.findIndex((r) => (r.entry?.timestamp_ms || Date.parse(r.turn?.timestamp)) > ts)
+        : -1;
+      rows.splice(at < 0 ? rows.length : at, 0, { entry, index: -1, content: `ui:${wid}` });
+    }
     for (const call of swarmCalls(store.nexus.swarm_rooms, terminalHasTranscript!==null ? "terminal:"+sid : sid)) {
       const at = rows.findIndex(r => (r.call?.created_at_ms || r.entry?.timestamp_ms ||
         Date.parse(r.turn?.timestamp)) > call.created_at_ms);
@@ -6018,6 +6081,15 @@ export function initHerdrView(container, hooks = {}) {
     if (!content) return;
     const sid = resolveUiRenderSessionId(payload.session_id);
     if (!sid) return;
+    if (persistedUiWidgetsBySession.has(sid)) {
+      const list = persistedUiWidgetsBySession.get(sid);
+      const wid = String(payload.widget_id || "");
+      if (wid) {
+        const idx = list.findIndex((item) => String(item?.widget_id || "") === wid);
+        if (idx >= 0) list[idx] = payload;
+        else list.push(payload);
+      }
+    }
     const widgetPart = {
       kind: "ui_widget",
       id: String(payload.widget_id || `ui-${Date.now()}`),

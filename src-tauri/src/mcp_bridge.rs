@@ -21,6 +21,7 @@ pub const SERVER_NAME: &str = "hub-panel";
 pub const SERVER_VERSION: &str = "1.0.0";
 pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_UI_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_PERSISTED_UI_WIDGETS: usize = 30;
 pub const SESSION_HEADER: &str = "x-hub-session-id";
 pub const ENV_MCP_URL: &str = "HUB_PANEL_MCP_URL";
 pub const ENV_MCP_TOKEN: &str = "HUB_PANEL_MCP_TOKEN";
@@ -28,6 +29,80 @@ pub const ENV_SESSION_ID: &str = "HUB_PANEL_SESSION_ID";
 
 static NEXT_WIDGET_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn safe_widget_session_key(session_id: &str) -> Option<&str> {
+    let sid = session_id.trim();
+    if sid.is_empty() || sid.len() > 128 {
+        return None;
+    }
+    sid.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        .then_some(sid)
+        .filter(|s| !s.contains("..") && !s.starts_with('.'))
+}
+
+fn ui_widgets_file(config_path: &Path, session_id: &str) -> Option<PathBuf> {
+    let key = safe_widget_session_key(session_id)?;
+    let root = config_path.parent().unwrap_or_else(|| Path::new("."));
+    Some(root.join("ui_widgets").join(format!("{key}.json")))
+}
+
+pub fn load_persisted_ui_widgets(config_path: &Path, session_id: &str) -> Vec<Value> {
+    let Some(path) = ui_widgets_file(config_path, session_id) else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default()
+}
+
+pub fn delete_persisted_ui_widgets(config_path: &Path, session_id: &str) {
+    if let Some(path) = ui_widgets_file(config_path, session_id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn persist_ui_widget(config_path: &Path, payload: &Value) {
+    let Some(sid) = payload["session_id"].as_str() else {
+        return;
+    };
+    let Some(path) = ui_widgets_file(config_path, sid) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let mut items = load_persisted_ui_widgets(config_path, sid);
+    if let Some(wid) = payload["widget_id"].as_str() {
+        items.retain(|item| item["widget_id"].as_str() != Some(wid));
+    }
+    items.push(payload.clone());
+    if items.len() > MAX_PERSISTED_UI_WIDGETS {
+        let drain_count = items.len() - MAX_PERSISTED_UI_WIDGETS;
+        items.drain(0..drain_count);
+    }
+    let Ok(bytes) = serde_json::to_vec(&items) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+#[tauri::command]
+pub async fn herdr_list_ui_widgets(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<Value>, String> {
+    let config_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || load_persisted_ui_widgets(&config_path, &session_id))
+        .await
+        .map_err(|e| e.to_string())
+}
 
 enum Backend {
     App(AppHandle),
@@ -49,11 +124,16 @@ impl Backend {
 
     async fn emit_ui_render(&self, payload: Value) -> Result<(), String> {
         match self {
-            Self::App(app) => app
-                .emit("hub-ui-render", payload)
-                .map_err(|e| format!("推送 Intelligent UI 渲染事件失败：{e}")),
+            Self::App(app) => {
+                let config_path = app.state::<AppState>().config_path.clone();
+                let to_save = payload.clone();
+                let _ = tokio::task::spawn_blocking(move || persist_ui_widget(&config_path, &to_save)).await;
+                app.emit("hub-ui-render", payload)
+                    .map_err(|e| format!("推送 Intelligent UI 渲染事件失败：{e}"))
+            }
             #[cfg(test)]
-            Self::Test { ui_events, .. } => {
+            Self::Test { state, ui_events } => {
+                persist_ui_widget(&state.config_path, &payload);
                 ui_events.lock().await.push(payload);
                 Ok(())
             }
@@ -1520,5 +1600,38 @@ mod tests {
         assert!(with_mcp.contains("hub_ui_render"));
         assert!(with_mcp.contains("hub_delegate_agent"));
         assert!(with_mcp.contains("hub_handoff_agent"));
+    }
+
+    #[test]
+    fn persists_and_deletes_ui_widgets_per_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "astrism-ui-widgets-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+
+        // Unsafe session IDs must be rejected silently.
+        persist_ui_widget(&cfg_path, &json!({"session_id": "../evil", "widget_id": "w0", "markup": "<ui-card />"}));
+        assert!(load_persisted_ui_widgets(&cfg_path, "../evil").is_empty());
+
+        // Normal session persists, deduplicates by widget_id, and survives reload.
+        persist_ui_widget(
+            &cfg_path,
+            &json!({"session_id": "chat-1", "widget_id": "w1", "title": "KPI", "markup": "<ui-metric label=\"x\" value=\"1\" />", "timestamp_ms": 100}),
+        );
+        persist_ui_widget(
+            &cfg_path,
+            &json!({"session_id": "chat-1", "widget_id": "w1", "title": "KPI v2", "markup": "<ui-metric label=\"x\" value=\"2\" />", "timestamp_ms": 101}),
+        );
+        let loaded = load_persisted_ui_widgets(&cfg_path, "chat-1");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0]["title"], "KPI v2");
+
+        // Delete removes persisted file cleanly.
+        delete_persisted_ui_widgets(&cfg_path, "chat-1");
+        assert!(load_persisted_ui_widgets(&cfg_path, "chat-1").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

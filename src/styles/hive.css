@@ -1163,7 +1163,8 @@ body.is-resizing-col * {
 .swarm-reader-head [data-reload] { margin-left: auto; flex: none; }
 .swarm-transcript {
   flex: 1; min-height: 0; user-select: text; white-space: normal;
-  overflow: auto; overscroll-behavior: contain; padding: 12px 14px 14px 0; overflow-wrap: anywhere;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; overscroll-behavior-x: none;
+  padding: 12px 14px 14px 0; overflow-wrap: anywhere;
 }
 
 .swarm-empty {

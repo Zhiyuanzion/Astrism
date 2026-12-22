@@ -339,6 +339,7 @@ pub fn run() {
             herdr_agent_history_delete,
             herdr_agent_fork,
             herdr_get_chat_transcript,
+            mcp_bridge::herdr_list_ui_widgets,
             herdr_continue_agent_session,
             herdr_activity_scan,
             herdr_list_agent_sessions,
