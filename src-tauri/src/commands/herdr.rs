@@ -1317,6 +1317,245 @@ fn forward_delegate_event(
 
 /// Run a Pi or OMP turn as a direct child process in JSON mode and stream
 /// text deltas + token-speed progress to the frontend while it runs.
+async fn streaming_agy_turn(
+    app: &AppHandle,
+    session: &AgentChatSession,
+    prompt: &str,
+    model: Option<&str>,
+    thinking: Option<&str>,
+    images: &[PathBuf],
+) -> Result<Value, String> {
+    let mut argv = super::agents::turn_argv_for(
+        "agy",
+        &super::agents::TurnSpec {
+            agent_session_id: session.agent_session_id.as_deref(),
+            model,
+            thinking,
+            ephemeral: false,
+            prompt,
+        },
+        None,
+        None,
+    );
+    super::attachments::add_image_args(&mut argv, images)?;
+    let executable = find_agent_executable("antigravity")
+        .map(PathBuf::from)
+        .unwrap_or_else(super::agents::agy::resolve_agy_binary);
+    let mut cmd = Command::new(executable);
+    cmd.args(&argv[1..]);
+    if !session.cwd.trim().is_empty() {
+        cmd.current_dir(session.cwd.trim());
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    hide_console(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 agy 失败: {e}"))?;
+    let started = std::time::Instant::now();
+    let sid = session.id.clone();
+    let mut reply = String::new();
+    let mut deltas = String::new();
+    let mut thinking_text = String::new();
+    let mut tokens_out: u64 = 0;
+    let mut duration_ms: u64 = 0;
+    let mut agent_session_id = session.agent_session_id.clone();
+    let mut awaiting_session = agent_session_id
+        .as_deref()
+        .is_none_or(|id| id.is_empty() || id.starts_with("hub-"));
+    let mut last_progress = std::time::Instant::now() - Duration::from_secs(10);
+    let mut turn_error: Option<String> = None;
+    let mut settled = false;
+    let stderr = child.stderr.take().ok_or("无法读取错误输出")?;
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut tail = String::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if !line.trim().is_empty() {
+                tail = line.chars().take(400).collect();
+            }
+        }
+        tail
+    });
+    if let Some(stdout) = child.stdout.take() {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Some(line) = tokio::time::timeout(Duration::from_secs(600), lines.next_line())
+            .await
+            .map_err(|_| "agy 已有 10 分钟没有输出，已停止等待".to_string())?
+            .map_err(|e| format!("读取 agy 输出失败。{e}"))?
+        {
+            let Ok(ev) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            match ev["event"].as_str() {
+                Some("init") if awaiting_session => {
+                    if let Some(id) = ev["conversation_id"]
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                    {
+                        awaiting_session = false;
+                        if agent_session_id.as_deref() != Some(id) && sid.starts_with("chat-") {
+                            bind_agent_session(app, session, id).await?;
+                        }
+                        agent_session_id = Some(id.to_string());
+                    }
+                }
+                Some("step_update") => {
+                    let su = &ev["step_update"];
+                    if awaiting_session {
+                        if let Some(id) = su["conversation_id"]
+                            .as_str()
+                            .filter(|id| !id.trim().is_empty())
+                        {
+                            awaiting_session = false;
+                            if agent_session_id.as_deref() != Some(id) && sid.starts_with("chat-") {
+                                bind_agent_session(app, session, id).await?;
+                            }
+                            agent_session_id = Some(id.to_string());
+                        }
+                    }
+                    if let Some(delta) = su["text_delta"].as_str().filter(|s| !s.is_empty()) {
+                        deltas.push_str(delta);
+                        let _ = app.emit(
+                            "herdr-log",
+                            HerdrLogEvent {
+                                session_id: sid.clone(),
+                                seq: None,
+                                kind: "assistant".to_string(),
+                                content: delta.to_string(),
+                                timestamp_ms: now_ms(),
+                                raw: Some(json!({"delta": true})),
+                            },
+                        );
+                    }
+                    if let Some(delta) = su["thinking_delta"].as_str().filter(|s| !s.is_empty()) {
+                        thinking_text.push_str(delta);
+                        let _ = app.emit(
+                            "herdr-log",
+                            HerdrLogEvent {
+                                session_id: sid.clone(),
+                                seq: None,
+                                kind: "thinking".to_string(),
+                                content: delta.to_string(),
+                                timestamp_ms: now_ms(),
+                                raw: Some(json!({"delta": true})),
+                            },
+                        );
+                    }
+                    let out_tok = su["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                    if out_tok > 0
+                        && started.elapsed().as_millis() as u64 > 400
+                        && last_progress.elapsed() >= Duration::from_millis(600)
+                    {
+                        last_progress = std::time::Instant::now();
+                        tokens_out = out_tok;
+                        let elapsed_s = started.elapsed().as_secs_f64().max(0.001);
+                        let tps = out_tok as f64 / elapsed_s;
+                        let _ = app.emit(
+                            "herdr-log",
+                            HerdrLogEvent {
+                                session_id: sid.clone(),
+                                seq: None,
+                                kind: "progress".to_string(),
+                                content: format!("{out_tok} tok · {tps:.1} tok/s"),
+                                timestamp_ms: now_ms(),
+                                raw: Some(json!({"tokens": out_tok, "tps": tps})),
+                            },
+                        );
+                    }
+                    if let Some(secs) = su["duration_seconds"].as_f64() {
+                        duration_ms = (secs * 1000.0).round() as u64;
+                    }
+                }
+                Some("result") => {
+                    let res = &ev["result"];
+                    if awaiting_session {
+                        if let Some(id) = res["conversation_id"]
+                            .as_str()
+                            .filter(|id| !id.trim().is_empty())
+                        {
+                            if agent_session_id.as_deref() != Some(id) && sid.starts_with("chat-") {
+                                bind_agent_session(app, session, id).await?;
+                            }
+                            agent_session_id = Some(id.to_string());
+                        }
+                    }
+                    if let Some(resp) = res["response"].as_str() {
+                        reply = resp.to_string();
+                    }
+                    if reply.is_empty() {
+                        reply = std::mem::take(&mut deltas);
+                    }
+                    if let Some(secs) = res["duration_seconds"].as_f64() {
+                        duration_ms = (secs * 1000.0).round() as u64;
+                    }
+                    tokens_out = res["usage"]["output_tokens"].as_u64().unwrap_or(tokens_out);
+                    if let Some(status) = res["status"].as_str() {
+                        if !status.eq_ignore_ascii_case("SUCCESS") {
+                            let msg = res["error"]
+                                .as_str()
+                                .or_else(|| res["message"].as_str())
+                                .unwrap_or(status);
+                            turn_error = Some(msg.to_string());
+                        }
+                    }
+                    settled = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    if reply.trim().is_empty() && !deltas.trim().is_empty() {
+        reply = deltas;
+    }
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .map_err(|_| "agy 未正常结束".to_string())?
+        .map_err(|e| e.to_string())?;
+    let stderr = tokio::time::timeout(Duration::from_secs(1), stderr_task)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    if let Some(error) = turn_error {
+        return Err(format!(
+            "agy 请求失败。{}",
+            error.chars().take(400).collect::<String>()
+        ));
+    }
+    if reply.trim().is_empty() || (!settled && !status.success()) {
+        return Err(format!(
+            "agy 未完成回复。{}",
+            if stderr.is_empty() {
+                "请检查模型和连接，或稍后重试"
+            } else {
+                &stderr
+            }
+        ));
+    }
+    let tok_per_sec = if duration_ms > 0 {
+        tokens_out as f64 / (duration_ms as f64 / 1000.0)
+    } else {
+        0.0
+    };
+    Ok(json!({
+        "reply": reply.trim(),
+        "actual_model": model,
+        "actual_thinking": Value::Null,
+        "cost_usd": Value::Null,
+        "tools": [],
+        "thinking_text": thinking_text,
+        "agent_session_id": agent_session_id,
+        "tokens_out": tokens_out,
+        "duration_ms": duration_ms,
+        "tok_per_sec": tok_per_sec,
+        "mode": "json-stream",
+    }))
+}
+
 /// Hidden console; the reply/meta is returned when the turn completes.
 #[allow(clippy::too_many_arguments)]
 async fn streaming_agent_turn(
@@ -1331,6 +1570,9 @@ async fn streaming_agent_turn(
     intelligent_ui_enabled: bool,
 ) -> Result<Value, String> {
     let agent = super::agents::adapter_for(&session.agent).key();
+    if agent == "agy" {
+        return streaming_agy_turn(app, session, prompt, model, thinking, images).await;
+    }
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);

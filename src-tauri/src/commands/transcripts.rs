@@ -41,6 +41,7 @@ pub struct PaneTranscript {
     pub activity: String,
 }
 
+#[derive(Default)]
 struct Parsed {
     turns: Vec<HerdrTurn>,
     session_id: Option<String>,
@@ -922,10 +923,84 @@ fn parse_claude(text: &str) -> Parsed {
     parsed
 }
 
+fn extract_agy_user_text(raw: &str) -> String {
+    if let Some(start) = raw.find("<USER_REQUEST>") {
+        let rest = &raw[start + "<USER_REQUEST>".len()..];
+        let body = rest
+            .split_once("</USER_REQUEST>")
+            .map(|(inside, _)| inside)
+            .unwrap_or(rest);
+        return body.trim().to_string();
+    }
+    raw.trim().to_string()
+}
+
+fn agy_session_id_from_path(path: &Path) -> Option<String> {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let idx = parts.iter().rposition(|p| p.eq_ignore_ascii_case("brain"))?;
+    let id = parts.get(idx + 1)?;
+    (!id.is_empty() && !id.starts_with('.')).then(|| id.clone())
+}
+
+fn parse_agy(text: &str) -> Parsed {
+    let mut parsed = Parsed::default();
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let timestamp = value["created_at"].as_str();
+        if parsed.model.is_none() {
+            parsed.model = value["model"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+        }
+        match value["type"].as_str() {
+            Some("USER_INPUT") => {
+                let raw = value["content"].as_str().unwrap_or("");
+                let clean = extract_agy_user_text(raw);
+                if !clean.is_empty() && !is_noise_user_text(&clean) {
+                    push_turn(&mut parsed.turns, "user", timestamp, vec![text_block(&clean)]);
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                let mut blocks = Vec::new();
+                if let Some(content) = value["content"].as_str().filter(|s| !s.trim().is_empty()) {
+                    blocks.push(text_block(content.trim()));
+                }
+                if let Some(calls) = value["tool_calls"].as_array() {
+                    for call in calls {
+                        let name = call["name"].as_str().unwrap_or("tool");
+                        let args = &call["args"];
+                        let id = call["id"].as_str();
+                        blocks.push(tool_use_block(id, name, args));
+                    }
+                }
+                if !blocks.is_empty() {
+                    push_turn(&mut parsed.turns, "assistant", timestamp, blocks);
+                }
+            }
+            Some("GENERIC") => {
+                let is_err = value["exit_code"].as_i64().is_some_and(|c| c != 0);
+                if let Some(content) = value["content"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let preview: String = content.chars().take(1200).collect();
+                    attach_result(&mut parsed.turns, None, None, &preview, is_err);
+                }
+            }
+            _ => {}
+        }
+    }
+    parsed
+}
+
 fn parse_for(source: &str, text: &str) -> Parsed {
     match source {
         "codex" => parse_codex(text),
         "claude" => parse_claude(text),
+        "agy" => parse_agy(text),
         _ => parse_pi(text),
     }
 }
@@ -1110,6 +1185,7 @@ fn session_roots() -> Vec<(PathBuf, &'static str)> {
         (home.join(".pi").join("agent").join("sessions"), "pi"),
         (home.join(".omp").join("agent").join("sessions"), "omp"),
         (home.join(".claude").join("projects"), "claude"),
+        (home.join(".gemini").join("antigravity-cli").join("brain"), "agy"),
     ]
 }
 
@@ -1127,6 +1203,36 @@ fn collect_jsonl(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathB
             out.push(path);
         }
     }
+}
+
+/// Fast path for agy: jump straight to `brain/<id>/.system_generated/logs/transcript.jsonl`
+/// without recursively walking `chunks/` and sort by mtime descending, keeping the most
+/// recent 200 sessions so cold scans across 800+ conversations stay instant.
+fn collect_agy_transcripts(root: &Path, limit: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut ranked: Vec<(u128, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let path = dir
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_file() {
+            ranked.push((mtime_ms(&meta), path));
+        }
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    let cap = if limit > 0 { limit.min(200) } else { 200 };
+    ranked.truncate(cap);
+    out.extend(ranked.into_iter().map(|(_, p)| p));
 }
 
 fn user_title(text: &str) -> String {
@@ -1211,6 +1317,27 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 .filter(|s| !s.trim().is_empty()).map(str::to_owned);
         }
         match agent {
+            "agy" => {
+                if session_id.is_empty() {
+                    if let Some(id) = agy_session_id_from_path(path) {
+                        session_id = id;
+                    }
+                }
+                if created_at.is_none() {
+                    created_at = event_time_ms(&value["created_at"]);
+                }
+                if model.is_none() {
+                    model = value["model"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_string);
+                }
+                if title.is_empty() && value["type"].as_str() == Some("USER_INPUT") {
+                    if let Some(content) = value["content"].as_str() {
+                        title = user_title(&extract_agy_user_text(content));
+                    }
+                }
+            }
             "codex" => match value["type"].as_str() {
                 // Spawned threads may contain a copy of the parent's session_meta.
                 // Only the outer header describes this transcript.
@@ -1435,11 +1562,16 @@ pub(super) fn list_managed_history(
             HashMap::new()
         };
         let mut files = Vec::new();
-        let max_depth = if agent == "codex" { 4 } else { 8 };
-        collect_jsonl(&root, 0, max_depth, &mut files);
+        if agent == "agy" {
+            collect_agy_transcripts(&root, limit, &mut files);
+        } else {
+            let max_depth = if agent == "codex" { 4 } else { 8 };
+            collect_jsonl(&root, 0, max_depth, &mut files);
+        }
         for path in files {
             let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
-            if (agent == "omp" && name == "changes.jsonl")
+            if (agent == "agy" && name != "transcript.jsonl")
+                || (agent == "omp" && name == "changes.jsonl")
                 || (agent == "claude" && path.components().any(|c| c.as_os_str() == "subagents") && !name.starts_with("agent-"))
                 || (agent == "pi" && path.components().any(|c| c.as_os_str() == "subagent-artifacts")) {
                 continue;
@@ -1675,6 +1807,20 @@ pub fn load_chat_session_history(
         return load_matching(Path::new(&entry.path));
     }
     let home = home_dir()?;
+    if matches!(agent, "agy" | "antigravity") {
+        let path = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(sid)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        if path.is_file() {
+            return load_matching(&path);
+        }
+        return None;
+    }
     if agent == "claude" {
         let dir = home.join(".claude").join("projects").join(claude_slug(cwd));
         for entry in std::fs::read_dir(dir).ok()?.flatten() {

@@ -1682,16 +1682,6 @@ function getUniqueLiveAgents(sessions) {
 
 export function initHerdrView(container, hooks = {}) {
   container.innerHTML = `
-    <div class="view-header">
-      <div class="view-title-group">
-        <span class="view-title">Herdr Workspace</span>
-        <span class="status-badge" id="herdr-status-badge"><span class="status-dot"></span>等待连接</span>
-      </div>
-      <div style="display:flex;gap:8px;">
-        <button class="btn btn-sm" id="herdr-refresh-btn">刷新</button>
-      </div>
-    </div>
-
     <div class="offline-banner is-hidden" id="herdr-offline-banner">
       <span id="herdr-offline-msg"></span>
       <div style="display:flex;gap:6px;">
@@ -1760,6 +1750,8 @@ export function initHerdrView(container, hooks = {}) {
             <span class="tag" id="herdr-active-agent" style="display:none;"></span>
             <span class="tag" id="herdr-ws-tag">STREAM: idle</span>
           </div>
+          <span class="status-badge herdr-inline-status" id="herdr-status-badge"><span class="status-dot"></span>等待连接</span>
+          <button class="btn btn-sm" id="herdr-refresh-btn" hidden aria-hidden="true">刷新</button>
           <button type="button" class="btn btn-sm herdr-switch-terminal-btn" id="herdr-switch-terminal-btn" title="切回真实终端" aria-label="切回真实终端" hidden>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
             <span>终端</span>
@@ -2631,6 +2623,8 @@ export function initHerdrView(container, hooks = {}) {
     chiefCardEl.classList.toggle("is-busy", Boolean(store.nexus.thinking));
 
     const rooms = (store.nexus.swarm_rooms || []).filter(r => !r.hive);
+    const swarmSecEl = container.querySelector("#hub-swarm-section");
+    if (swarmSecEl) swarmSecEl.classList.toggle("is-empty", rooms.length === 0);
     swarmListEl.innerHTML = rooms.length
       ? rooms
           .map((r) => {
@@ -2658,7 +2652,7 @@ export function initHerdrView(container, hooks = {}) {
             `;
           })
           .join("")
-      : `<div class="account-note" style="padding:4px 8px;">暂无群聊 · 点击 + 创建</div>`;
+      : "";
   }
 
   const toggleFoldersBtn = container.querySelector("#btn-toggle-folders");

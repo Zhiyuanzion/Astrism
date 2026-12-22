@@ -6,9 +6,8 @@
 /* aria2 View */
 .aria2-toolbar {
   padding: 12px 18px;
-  background: var(--surface-panel);
-  backdrop-filter: var(--blur-glass);
-  border-bottom: 1px solid var(--rim-white);
+  background: transparent;
+  border-bottom: 1px solid var(--line-subtle);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -79,7 +78,7 @@
 }
 
 .task-row:hover {
-  background: rgba(255, 255, 255, 0.42);
+  background: var(--surface-hover);
 }
 
 .task-main {

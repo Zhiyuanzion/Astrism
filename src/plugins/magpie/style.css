@@ -11,12 +11,12 @@
 .usage-cell {
   background: var(--surface-paper);
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  padding: 10px 13px;
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .usage-label {
@@ -111,7 +111,6 @@
   padding: 9px 11px;
   border-radius: var(--radius-sm);
   background: var(--danger-soft);
-  backdrop-filter: blur(8px);
   border-left: 2px solid var(--danger);
   color: var(--danger);
   font-size: 12px;

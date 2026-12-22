@@ -2,162 +2,186 @@
   color-scheme: light;
 
   /* Ink & Typography */
-  --ink: #132036;
-  --ink-soft: #384c6c;
-  --ink-muted: #5d7090;
-  --on-ink: #f8fbff;
+  --ink: #111827;
+  --ink-soft: #425066;
+  --ink-muted: #6b7280;
+  --on-ink: #ffffff;
 
-  /* Luminous Porcelain-Glass Blue & Gold Palette (Light Default) */
-  --blue: #256ce0;
-  --blue-light: #6eb0ff;
-  --blue-soft: rgba(43, 116, 228, 0.13);
-  --gold: #c99c47;
-  --gold-light: #efd189;
-  --gold-soft: rgba(201, 156, 71, 0.16);
-  --danger: #d94646;
-  --danger-soft: rgba(217, 70, 70, 0.13);
-  --success: #138a57;
-  --success-soft: rgba(22, 145, 92, 0.13);
+  /* WinUI 3 / Fluent Blue & Status Palette (Light) */
+  --blue: #0067c0;
+  --blue-light: #4aa3f5;
+  --blue-soft: rgba(0, 103, 192, 0.11);
+  --gold: #b47b1e;
+  --gold-light: #f0c975;
+  --gold-soft: rgba(180, 123, 30, 0.14);
+  --danger: #c42b1c;
+  --danger-soft: rgba(196, 43, 28, 0.11);
+  --success: #0f7b0f;
+  --success-soft: rgba(15, 123, 15, 0.11);
 
-  /* Surface Ladder: Shell -> Paper -> Subtle -> Selected */
-  --surface-shell: rgba(244, 248, 255, 0.68);
-  --surface-topbar: rgba(250, 252, 255, 0.84);
-  --surface-rail: rgba(247, 250, 255, 0.72);
-  --surface-panel: rgba(255, 255, 255, 0.78);
+  /* Surface Ladder: True Mica Outer Shell + Elevated Content Canvas */
+  --surface-shell: rgba(243, 246, 251, 0.38);
+  --surface-topbar: transparent;
+  --surface-rail: transparent;
+  --surface-sidebar: transparent;
+  --surface-panel: transparent;
+  --surface-canvas: rgba(255, 255, 255, 0.88);
   --surface-paper: #ffffff;
-  --surface-subtle: #f3f7fd;
-  --surface-selected: rgba(37, 108, 224, 0.12);
-  --surface-hover: rgba(19, 32, 54, 0.05);
-  --surface-glass: linear-gradient(155deg, #ffffff 0%, #f5f9ff 100%);
-  --surface-glass-hover: linear-gradient(155deg, #ffffff 0%, #edf4ff 100%);
-  --surface-input: #ffffff;
+  --surface-subtle: rgba(15, 23, 42, 0.04);
+  --surface-selected: rgba(0, 103, 192, 0.09);
+  --surface-hover: rgba(15, 23, 42, 0.045);
+  --surface-glass: linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 250, 253, 0.92) 100%);
+  --surface-glass-hover: linear-gradient(155deg, #ffffff 0%, #f1f5fb 100%);
+  --surface-input: rgba(255, 255, 255, 0.95);
   --surface-input-focus: #ffffff;
-  --surface-overlay: rgba(255, 255, 255, 0.94);
+  --surface-overlay: rgba(255, 255, 255, 0.96);
 
-  /* Glass reserved strictly for outer shell & floating overlays */
-  --blur-glass: blur(18px) saturate(1.25);
+  /* Compatibility aliases for legacy selectors */
+  --surface-card: var(--surface-paper);
+  --surface: var(--surface-subtle);
+  --accent: var(--blue);
+  --green: var(--success);
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink-muted);
+
+  /* Glass strictly reserved for floating overlays / dialogs */
+  --blur-glass: none;
   --blur-overlay: blur(20px) saturate(1.25);
 
-  /* Structural Hairlines */
-  --line: rgba(22, 34, 56, 0.10);
-  --line-strong: rgba(22, 34, 56, 0.20);
-  --rim-white: rgba(255, 255, 255, 0.85);
+  /* Soft Fluent Borders & Hairlines */
+  --line-subtle: rgba(15, 23, 42, 0.07);
+  --line: rgba(15, 23, 42, 0.09);
+  --line-strong: rgba(15, 23, 42, 0.16);
+  --rim-white: rgba(255, 255, 255, 0.72);
 
-  /* Unified Control & Surface Radii */
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  /* Unified 4-Tier WinUI 3 Radii: 16px / 12px / 8px / 999px */
+  --radius-sm: 8px;
+  --radius-md: 8px;
   --radius-lg: 12px;
-  --control-h: 32px;
-  --control-h-sm: 26px;
-  --control-radius: 7px;
-  --control-disabled-bg: rgba(22, 34, 56, 0.05);
-  --control-disabled-fg: rgba(93, 112, 144, 0.65);
+  --radius-xl: 16px;
+  --control-h: 34px;
+  --control-h-sm: 28px;
+  --control-radius: 8px;
+  --control-disabled-bg: rgba(15, 23, 42, 0.04);
+  --control-disabled-fg: rgba(107, 114, 128, 0.62);
 
-  /* Elevation (Flat-by-default; lift reserved for floating overlays) */
-  --shadow-card: 0 1px 3px rgba(18, 36, 68, 0.04);
-  --shadow-hover: 0 4px 12px rgba(37, 108, 224, 0.10);
-  --shadow-lift: 0 14px 36px rgba(15, 28, 56, 0.18), 0 0 0 1px rgba(22, 34, 56, 0.08);
+  /* Soft Fluent Elevation */
+  --shadow-canvas: 0 2px 12px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.03);
+  --shadow-hover: 0 4px 14px rgba(15, 23, 42, 0.07);
+  --shadow-composer: 0 6px 24px rgba(15, 23, 42, 0.06);
+  --shadow-lift: 0 14px 36px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.07);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* Layout Dimensions */
   --topbar-height: 40px;
-  --rail-width: 52px;
+  --rail-width: 48px;
 
-  /* Formal UI Typography: Arial (Latin) + Microsoft YaHei UI (CJK), Consolas (mono) */
-  --font-sans: "Arial", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+  /* Native Windows 11 Fluent Typography */
+  --font-sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
   --font-serif: "Georgia", "Times New Roman", "Songti SC", "SimSun", serif;
-  --font-mono: "Consolas", "Courier New", ui-monospace, monospace;
+  --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
 }
 
-/* Deep Obsidian-Sapphire Dark Theme */
+/* WinUI 3 Fluent Dark Theme */
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --ink: #eef2f9;
-  --ink-soft: #b4c2d9;
-  --ink-muted: #7f90ad;
-  --on-ink: #0b111e;
+  --ink: #f3f4f6;
+  --ink-soft: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --on-ink: #0f172a;
 
-  --blue: #5ea0ff;
-  --blue-light: #8fc0ff;
-  --blue-soft: rgba(94, 160, 255, 0.16);
-  --gold: #dfba67;
-  --gold-light: #f3d796;
-  --gold-soft: rgba(223, 186, 103, 0.18);
-  --danger: #f06a6a;
-  --danger-soft: rgba(240, 106, 106, 0.16);
-  --success: #38c186;
-  --success-soft: rgba(56, 193, 134, 0.16);
+  --blue: #60cdff;
+  --blue-light: #89dcff;
+  --blue-soft: rgba(96, 205, 255, 0.16);
+  --gold: #fce100;
+  --gold-light: #fde954;
+  --gold-soft: rgba(252, 225, 0, 0.15);
+  --danger: #ff99a4;
+  --danger-soft: rgba(255, 153, 164, 0.16);
+  --success: #6ccb5f;
+  --success-soft: rgba(108, 203, 95, 0.16);
 
-  --surface-shell: rgba(11, 17, 30, 0.78);
-  --surface-topbar: rgba(15, 22, 38, 0.88);
-  --surface-rail: rgba(13, 19, 34, 0.82);
-  --surface-panel: rgba(17, 25, 43, 0.86);
-  --surface-paper: #131b2e;
-  --surface-subtle: #19233a;
-  --surface-selected: rgba(94, 160, 255, 0.18);
-  --surface-hover: rgba(238, 242, 249, 0.06);
-  --surface-glass: linear-gradient(155deg, #162036 0%, #111829 100%);
-  --surface-glass-hover: linear-gradient(155deg, #1b2742 0%, #151e33 100%);
-  --surface-input: #0e1525;
-  --surface-input-focus: #121b2f;
-  --surface-overlay: rgba(18, 26, 44, 0.96);
+  --surface-shell: rgba(20, 24, 34, 0.48);
+  --surface-topbar: transparent;
+  --surface-rail: transparent;
+  --surface-sidebar: transparent;
+  --surface-panel: transparent;
+  --surface-canvas: rgba(30, 35, 46, 0.84);
+  --surface-paper: rgba(39, 45, 58, 0.94);
+  --surface-subtle: rgba(255, 255, 255, 0.05);
+  --surface-selected: rgba(96, 205, 255, 0.14);
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-glass: linear-gradient(155deg, rgba(42, 49, 64, 0.95) 0%, rgba(30, 35, 46, 0.92) 100%);
+  --surface-glass-hover: linear-gradient(155deg, rgba(50, 58, 76, 0.96) 0%, rgba(36, 42, 56, 0.94) 100%);
+  --surface-input: rgba(25, 30, 41, 0.92);
+  --surface-input-focus: rgba(30, 36, 48, 0.98);
+  --surface-overlay: rgba(32, 38, 50, 0.96);
 
-  --line: rgba(180, 194, 217, 0.13);
-  --line-strong: rgba(180, 194, 217, 0.24);
-  --rim-white: rgba(255, 255, 255, 0.10);
+  --line-subtle: rgba(255, 255, 255, 0.08);
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --rim-white: rgba(255, 255, 255, 0.08);
 
   --control-disabled-bg: rgba(255, 255, 255, 0.04);
-  --control-disabled-fg: rgba(127, 144, 173, 0.55);
+  --control-disabled-fg: rgba(148, 163, 184, 0.52);
 
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.25);
-  --shadow-hover: 0 4px 14px rgba(0, 0, 0, 0.35);
-  --shadow-lift: 0 18px 46px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(180, 194, 217, 0.14);
+  --shadow-canvas: 0 4px 20px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.22);
+  --shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.32);
+  --shadow-composer: 0 8px 28px rgba(0, 0, 0, 0.32);
+  --shadow-lift: 0 18px 46px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] {
     color-scheme: dark;
 
-    --ink: #eef2f9;
-    --ink-soft: #b4c2d9;
-    --ink-muted: #7f90ad;
-    --on-ink: #0b111e;
+    --ink: #f3f4f6;
+    --ink-soft: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --on-ink: #0f172a;
 
-    --blue: #5ea0ff;
-    --blue-light: #8fc0ff;
-    --blue-soft: rgba(94, 160, 255, 0.16);
-    --gold: #dfba67;
-    --gold-light: #f3d796;
-    --gold-soft: rgba(223, 186, 103, 0.18);
-    --danger: #f06a6a;
-    --danger-soft: rgba(240, 106, 106, 0.16);
-    --success: #38c186;
-    --success-soft: rgba(56, 193, 134, 0.16);
+    --blue: #60cdff;
+    --blue-light: #89dcff;
+    --blue-soft: rgba(96, 205, 255, 0.16);
+    --gold: #fce100;
+    --gold-light: #fde954;
+    --gold-soft: rgba(252, 225, 0, 0.15);
+    --danger: #ff99a4;
+    --danger-soft: rgba(255, 153, 164, 0.16);
+    --success: #6ccb5f;
+    --success-soft: rgba(108, 203, 95, 0.16);
 
-    --surface-shell: rgba(11, 17, 30, 0.78);
-    --surface-topbar: rgba(15, 22, 38, 0.88);
-    --surface-rail: rgba(13, 19, 34, 0.82);
-    --surface-panel: rgba(17, 25, 43, 0.86);
-    --surface-paper: #131b2e;
-    --surface-subtle: #19233a;
-    --surface-selected: rgba(94, 160, 255, 0.18);
-    --surface-hover: rgba(238, 242, 249, 0.06);
-    --surface-glass: linear-gradient(155deg, #162036 0%, #111829 100%);
-    --surface-glass-hover: linear-gradient(155deg, #1b2742 0%, #151e33 100%);
-    --surface-input: #0e1525;
-    --surface-input-focus: #121b2f;
-    --surface-overlay: rgba(18, 26, 44, 0.96);
+    --surface-shell: rgba(20, 24, 34, 0.48);
+    --surface-topbar: transparent;
+    --surface-rail: transparent;
+    --surface-sidebar: transparent;
+    --surface-panel: transparent;
+    --surface-canvas: rgba(30, 35, 46, 0.84);
+    --surface-paper: rgba(39, 45, 58, 0.94);
+    --surface-subtle: rgba(255, 255, 255, 0.05);
+    --surface-selected: rgba(96, 205, 255, 0.14);
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --surface-glass: linear-gradient(155deg, rgba(42, 49, 64, 0.95) 0%, rgba(30, 35, 46, 0.92) 100%);
+    --surface-glass-hover: linear-gradient(155deg, rgba(50, 58, 76, 0.96) 0%, rgba(36, 42, 56, 0.94) 100%);
+    --surface-input: rgba(25, 30, 41, 0.92);
+    --surface-input-focus: rgba(30, 36, 48, 0.98);
+    --surface-overlay: rgba(32, 38, 50, 0.96);
 
-    --line: rgba(180, 194, 217, 0.13);
-    --line-strong: rgba(180, 194, 217, 0.24);
-    --rim-white: rgba(255, 255, 255, 0.10);
+    --line-subtle: rgba(255, 255, 255, 0.08);
+    --line: rgba(255, 255, 255, 0.09);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --rim-white: rgba(255, 255, 255, 0.08);
 
     --control-disabled-bg: rgba(255, 255, 255, 0.04);
-    --control-disabled-fg: rgba(127, 144, 173, 0.55);
+    --control-disabled-fg: rgba(148, 163, 184, 0.52);
 
-    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.25);
-    --shadow-hover: 0 4px 14px rgba(0, 0, 0, 0.35);
-    --shadow-lift: 0 18px 46px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(180, 194, 217, 0.14);
+    --shadow-canvas: 0 4px 20px rgba(0, 0, 0, 0.28);
+    --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.22);
+    --shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.32);
+    --shadow-composer: 0 8px 28px rgba(0, 0, 0, 0.32);
+    --shadow-lift: 0 18px 46px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.12);
   }
 }

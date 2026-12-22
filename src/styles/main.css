@@ -67,17 +67,16 @@ body {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  border: 1px solid var(--rim-white);
-  box-shadow: inset 0 0 0 1px rgba(22, 34, 56, 0.08);
-  background:
-    radial-gradient(circle at 78% 24%, rgba(136, 192, 255, 0.20) 0%, rgba(206, 228, 255, 0.08) 42%, transparent 68%),
-    radial-gradient(circle at 14% 84%, rgba(201, 156, 71, 0.08) 0%, transparent 46%),
-    var(--surface-shell);
-  backdrop-filter: blur(22px) saturate(1.35);
+  border: none;
+  box-shadow: none;
+  background: var(--surface-shell);
 }
 
 /* Drafting Grid & Subtle Corner Marks */
-.drafting-bg {
+.drafting-bg,
+.reg-marks {
+  display: none !important;
+}
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -123,10 +122,9 @@ body {
   position: relative;
   z-index: 20;
   height: var(--topbar-height);
-  background: var(--surface-topbar);
-  backdrop-filter: var(--blur-glass);
-  border-bottom: 1px solid var(--line);
-  box-shadow: inset 0 -1px 0 var(--rim-white);
+  background: transparent;
+  border-bottom: none;
+  box-shadow: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -6331,4 +6329,429 @@ select.access-native-select[hidden] {
 .md-body .md-local-link:hover {
   background: var(--blue-soft);
   text-decoration-color: var(--blue);
+}
+
+/* ==========================================================================
+   WinUI 3 / Fluent Design Overhaul Layer
+   True Mica outer shell, borderless navigation chrome, elevated rounded canvas
+   ========================================================================== */
+
+/* 1. Hide legacy drafting grid & corner marks */
+.drafting-bg,
+.reg-marks {
+  display: none !important;
+}
+
+/* 2. Truly translucent Mica outer shell (no heavy backdrop-filter to avoid WebView2 flicker) */
+.app-shell {
+  border: none;
+  box-shadow: none;
+  background: var(--surface-shell);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 3. Borderless 40px top bar with ultra-light micro status chips */
+.topbar {
+  height: 40px;
+  background: transparent;
+  border-bottom: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding-left: 14px;
+}
+
+.brand-mark {
+  border-right: none;
+  padding-right: 10px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  opacity: 0.92;
+}
+
+.metric-chip,
+#metric-agents,
+#plugin-metrics .metric-chip {
+  height: 22px;
+  padding: 0 8px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  gap: 5px;
+}
+
+.metric-chip:hover,
+#metric-agents:hover,
+#plugin-metrics .metric-chip:hover {
+  background: var(--surface-hover);
+  border: none;
+  box-shadow: none;
+  color: var(--ink);
+}
+
+.metric-chip strong {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+/* 4. Borderless 48px Left Rail with WinUI 3 3px vertical blue indicator */
+.rail {
+  width: var(--rail-width);
+  background: transparent;
+  border-right: none;
+  padding: 6px 5px 10px;
+}
+
+.rail-btn {
+  height: 38px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-muted);
+  box-shadow: none;
+}
+
+.rail-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.rail-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.rail-btn.is-active {
+  background: var(--surface-selected);
+  color: var(--blue);
+  border: none;
+  box-shadow: none;
+}
+
+.rail-btn.is-active::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--blue);
+}
+
+.rail-btn.is-active::after {
+  display: none;
+}
+
+/* 5. Remove hard cross borders & float right workspace as WinUI 3 rounded canvas */
+.workspace {
+  background: transparent;
+}
+
+.herdr-layout {
+  grid-template-columns: 248px 1fr;
+  gap: 0;
+  background: transparent;
+}
+
+.harness-sidebar {
+  background: transparent;
+  border-right: none;
+  padding: 2px 6px 8px;
+}
+
+.harness-workspace {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 8px 0;
+}
+
+.harness-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border-radius: 12px;
+  background: var(--surface-canvas);
+  border: 1px solid var(--line-subtle);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
+}
+
+.view-panel:not(#view-herdr) .view-scroll {
+  margin: 0 8px 8px 0;
+  border-radius: 12px;
+  background: var(--surface-canvas);
+  border: 1px solid var(--line-subtle);
+  box-shadow: var(--shadow-canvas);
+}
+
+/* 6. Streamline sidebar: 3 clean layers instead of 6 stacked boxes */
+.harness-sidebar .harness-nav-list {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 8px;
+  border-bottom: none;
+}
+
+.harness-sidebar .harness-nav-item:first-child {
+  flex: 1 1 auto;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--surface-paper);
+  border: 1px solid var(--line-subtle);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  justify-content: center;
+}
+
+:root[data-theme="dark"] .harness-sidebar .harness-nav-item:first-child {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: none;
+}
+
+.harness-sidebar .harness-nav-item:first-child:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.harness-sidebar .harness-nav-item:not(:first-child) {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink-muted);
+  justify-content: center;
+  overflow: hidden;
+}
+
+.harness-sidebar .harness-nav-item:not(:first-child) > span {
+  display: none;
+}
+
+.harness-sidebar .harness-nav-item:not(:first-child):hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.harness-sidebar .harness-nav-item.is-active {
+  background: var(--blue-soft) !important;
+  color: var(--blue) !important;
+  border-color: color-mix(in srgb, var(--blue) 22%, transparent) !important;
+}
+
+/* Compact single-line Chief entry */
+.harness-sidebar .hub-chief-entry {
+  margin: 0 2px 2px;
+  padding: 0 10px;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.harness-sidebar .hub-chief-entry:hover {
+  background: var(--surface-hover);
+}
+
+.harness-sidebar .hub-chief-entry.is-active {
+  background: var(--surface-selected);
+}
+
+.harness-sidebar .hub-chief-avatar-wrap {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  box-shadow: none;
+}
+
+.harness-sidebar .hub-chief-sub,
+.harness-sidebar .hub-chief-badge {
+  display: none;
+}
+
+.harness-sidebar .hub-chief-name-row strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Collapsible Swarm section: single light header when empty */
+.harness-sidebar .swarm-sidebar-sec {
+  padding: 2px 2px 4px;
+  border-bottom: none;
+  max-height: clamp(32px, 16vh, 140px);
+}
+
+.harness-sidebar .swarm-sidebar-sec.is-empty {
+  padding-bottom: 0;
+}
+
+.harness-sidebar .swarm-sidebar-sec.is-empty .swarm-sidebar-list {
+  display: none;
+}
+
+.harness-sidebar .swarm-sidebar-head {
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+/* Recent conversations: generous breathing room + WinUI 3 selection bar */
+.harness-sidebar .folder-section-head {
+  border-top: none;
+  padding: 8px 8px 4px;
+  min-height: 28px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.harness-sidebar .session-list {
+  padding: 2px 2px 8px;
+}
+
+.harness-sidebar .conv-row {
+  position: relative;
+  padding: 8px 10px;
+  margin: 2px 0;
+  border-radius: 8px;
+  transition: background 0.14s var(--ease);
+}
+
+.harness-sidebar .conv-row.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--blue);
+}
+
+.harness-sidebar .conv-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.harness-sidebar .conv-age {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* 7. Clean 44px inner topbar inside elevated canvas */
+.harness-topbar {
+  height: 44px;
+  padding: 0 16px;
+  background: transparent;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.herdr-inline-status {
+  margin-left: auto;
+  margin-right: 6px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: transparent;
+  border: none;
+  color: var(--ink-muted);
+}
+
+.harness-topbar .btn-sm {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+}
+
+.harness-topbar .btn-sm:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+/* 8. Active chat bottom composer matches elevated canvas style */
+.harness-composer-wrap {
+  padding: 10px 18px 14px;
+  background: transparent;
+  border-top: none;
+}
+
+.harness-composer-card {
+  border-radius: 16px;
+  background: var(--surface-paper);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-composer);
+  padding: 12px 14px 10px;
+}
+
+.harness-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--blue) 55%, transparent);
+  box-shadow: 0 0 0 2px var(--blue-soft), var(--shadow-composer);
+}
+
+.send-circle-btn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--blue) 0%, var(--blue-light) 100%);
+  color: #ffffff;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--blue) 28%, transparent);
+}
+
+/* 9. Multi-stop gradient quota / progress bars */
+.progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.progress-fill {
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981 0%, #3b82f6 52%, #6366f1 100%);
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.28);
+}
+
+.progress-fill.is-warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 60%, #fde047 100%);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.30);
+}
+
+.progress-fill.is-danger {
+  background: linear-gradient(90deg, #ef4444 0%, #f43f5e 60%, #fb7185 100%);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.32);
 }

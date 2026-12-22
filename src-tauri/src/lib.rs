@@ -39,7 +39,9 @@ use commands::{
 };
 use models::{AppState, HubConfig, WindowStatePayload};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static RESIZE_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WindowEvent,
@@ -83,15 +85,12 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
     #[cfg(target_os = "windows")]
     {
         win_frame::set_immersive_dark_mode(window, dark);
-        let acrylic_color = if dark {
-            Some((13, 19, 32, 215))
-        } else {
-            Some((244, 248, 255, 180))
-        };
-        if window_vibrancy::apply_acrylic(window, acrylic_color).is_ok() {
+        // Prefer Mica over Acrylic on Windows 11 to avoid WebView2 compositor flicker
+        // during resize, focus transitions, and layered CSS repaints.
+        if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
             return true;
         }
-        return window_vibrancy::apply_mica(window, Some(dark)).is_ok();
+        false
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -251,17 +250,30 @@ pub fn run() {
                 if !window.is_minimized().unwrap_or(false) {
                     let maximized = window.is_maximized().unwrap_or(false);
                     let focused = window.is_focused().unwrap_or(true);
-                    let state = window.app_handle().state::<AppState>();
+                    let app = window.app_handle().clone();
+                    let label = window.label().to_string();
+                    let state = app.state::<AppState>();
                     state.last_maximized.store(maximized, Ordering::Release);
-                    let _ = window.app_handle().emit(
+                    let _ = app.emit(
                         "hub-window-state",
                         WindowStatePayload { maximized, focused },
                     );
-                    if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
-                        if let Ok(saved) = window_state::capture(&wv, maximized) {
-                            let _ = window_state::save(&state.window_state_path, saved);
+                    let seq = RESIZE_SAVE_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        if RESIZE_SAVE_SEQ.load(Ordering::Acquire) != seq {
+                            return;
                         }
-                    }
+                        if let Some(wv) = app.get_webview_window(&label) {
+                            if !wv.is_minimized().unwrap_or(false) {
+                                let state = app.state::<AppState>();
+                                let is_max = state.last_maximized.load(Ordering::Acquire);
+                                if let Ok(saved) = window_state::capture(&wv, is_max) {
+                                    let _ = window_state::save(&state.window_state_path, saved);
+                                }
+                            }
+                        }
+                    });
                 }
             }
             WindowEvent::CloseRequested { api, .. } => {
