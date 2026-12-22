@@ -1,0 +1,498 @@
+import { api, isTauriEnv } from "../api.js";
+import { escapeHtml as esc } from "../store.js";
+import {
+  API_VERSION,
+  glyph,
+  permissions,
+  parsePackage,
+  PACKAGE_LIMIT,
+  targets,
+} from "../plugins/packages.js";
+
+const msg = (e) => String(e?.message || e);
+const time = (stamp) => (stamp ? new Date(stamp).toLocaleTimeString("zh-CN", { hour12: false }) : "尚未刷新");
+const badge = (m) =>
+  `<span class="plugin-logo" data-accent="${esc(m.accent || "blue")}">${glyph(m.icon, 24)}</span>`;
+const phase = (item) =>
+  item.busy
+    ? "应用中"
+    : { disabled: "已停用", starting: "启动中", active: "已启用", failed: "加载失败" }[item.phase];
+const tags = (values) => values.map((s) => `<span>${esc(s)}</span>`).join("");
+const sample = {
+  id: "work-notes",
+  apiVersion: API_VERSION,
+  name: "工作便签",
+  version: "1.0.0",
+  author: "本地",
+  description: "记录项目线索，快速打开 Swarm 和新对话。",
+  icon: "note",
+  notes: true,
+  actions: [
+    { type: "open", target: "swarm", label: "查看 Swarm" },
+    { type: "open", target: "newChat", label: "新建对话" },
+    { type: "copy", label: "复制复核模板", text: "请逐项核对结论、证据和未完成的部分。" },
+  ],
+};
+
+function settingsHtml(item) {
+  const fields = item.manifest.fields || [];
+  if (!fields.length) return '<p class="plugin-message">此插件没有需要配置的选项。</p>';
+  return `<form class="plugin-form" data-plugin-settings="${esc(item.id)}" autocomplete="off">
+    ${fields
+      .map((f) => {
+        const secret = f.type === "password",
+          configured = secret && item.settings[f.presence];
+        const value = secret ? "" : (item.settings[f.key] ?? f.default ?? "");
+        return `<div class="plugin-field">
+        <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}${secret ? `<small>${configured ? "已配置" : "未配置"}</small>` : ""}</label>
+        <input id="plugin-setting-${esc(f.key)}" class="input" type="${esc(f.type)}" name="${esc(f.key)}" value="${esc(String(value))}"
+          placeholder="${esc(configured ? "留空保留已保存的值" : f.placeholder || "")}"
+          ${f.type === "url" ? "required" : ""} ${secret ? 'autocomplete="new-password"' : ""}
+          ${f.type === "number" ? `required min="${f.min}" max="${f.max}" step="1"` : ""} />
+        ${configured ? `<label class="plugin-clear"><input type="checkbox" data-clear="${esc(f.key)}"> 清除已保存的密钥</label>` : ""}
+      </div>`;
+      })
+      .join("")}
+    ${fields.some((f) => f.type === "password") ? `<p class="plugin-hint">${isTauriEnv() ? "密钥由桌面端保存在本机配置文件中。更换服务地址时，请重新输入对应密钥。" : "当前是浏览器预览，仅模拟连接结果，不保存密钥。"} </p>` : ""}
+    <div class="plugin-actions"><button type="submit" class="btn btn-sm btn-primary">保存设置</button>
+    ${item.manifest.commands?.includes("test") ? `<button type="button" class="btn btn-sm" data-action="test" ${item.phase === "active" ? "" : "disabled"}>测试连接</button>` : ""}
+    <button type="button" class="btn btn-sm" data-action="defaults">填入默认值</button></div>
+  </form>`;
+}
+
+function overview(item) {
+  const m = item.manifest;
+  return `<div class="plugin-health">
+    <div><span class="plugin-kicker">运行状态</span><strong class="plugin-connection" data-health></strong></div>
+    <div><span class="plugin-kicker">最近刷新</span><strong data-last></strong></div>
+    <div><span class="plugin-kicker">来源</span><strong>${item.def.local ? "本地导入" : "随应用安装"}</strong></div>
+    <div><span class="plugin-kicker">插件接口</span><strong>API v${m.apiVersion}</strong></div>
+  </div>
+  <p class="plugin-message" data-service></p>
+  <div class="plugin-section-title"><h3>快捷操作</h3><small>Ctrl + K</small></div>
+  <div class="plugin-command-list">
+  ${
+    [...item.commands]
+      .map(
+        ([key, c]) => `<button class="plugin-command" data-command="${esc(key)}" type="button">
+    <span>${esc(c.title)}</span><span aria-hidden="true">↗</span></button>`,
+      )
+      .join("") ||
+    `<p class="plugin-message">${item.enabled ? "暂无快捷操作" : "启用插件后可使用快捷操作。"}</p>`
+  }
+  </div>
+  ${item.def.local ? `<h3>本地操作</h3>${item.def.actions.map((a) => `<p class="plugin-message">${esc(a.label)} · ${a.type === "open" ? "打开 " + targets[a.target] : "复制文本"}</p>`).join("")}` : ""}
+  ${
+    item.log.length
+      ? `<h3>最近错误</h3>${item.log
+          .slice(0, 3)
+          .map((l) => `<div class="plugin-message">${time(l.time)}　${esc(l.text)}</div>`)
+          .join("")}`
+      : ""
+  }`;
+}
+function capabilities(item) {
+  const m = item.manifest;
+  const groups = [
+    ["声明权限", m.permissions.map((p) => permissions[p])],
+    ["共享服务", m.services],
+    ["本机命令", m.commands],
+    ["本机事件", m.events],
+    ["插件命令", [...item.commands.keys()].map((c) => item.id + "." + c)],
+  ];
+  return `<div class="plugin-capabilities">
+    <p class="plugin-message">${item.def.local ? "此插件使用声明式清单，只能执行下列操作。" : "随应用构建的受信任代码。本机命令受后端注册表和插件状态检查。"} </p>
+    ${groups
+      .filter(([, values]) => values?.length)
+      .map(([title, values]) => `<h3>${title}</h3><div class="plugin-tags">${tags(values)}</div>`)
+      .join("")}
+    <h3>插件标识</h3><code>${esc(m.id)}</code> · API v${m.apiVersion}
+    </div>`;
+}
+
+export function initPluginPanel(container, host) {
+  container.innerHTML = `<div class="view-header">
+    <div class="view-title-group"><span class="view-title">插件</span><small data-total></small></div>
+    <div class="plugin-actions">
+      <button type="button" class="btn btn-sm" data-action="guide">开发指南</button>
+      <button type="button" class="btn btn-sm btn-primary" data-action="import">＋ 导入插件</button>
+      <input type="file" accept=".json,application/json" hidden data-import-file>
+    </div></div>
+    <div class="plugin-layout">
+      <aside class="plugin-catalog" aria-label="已安装插件">
+        <div class="plugin-search"><input class="input" type="search" placeholder="搜索插件" aria-label="搜索插件">
+        <div class="plugin-filters">${[
+          ["all", "全部"],
+          ["on", "已启用"],
+          ["off", "已停用"],
+        ]
+          .map(([value, label]) => `<button type="button" data-filter="${value}">${label}</button>`)
+          .join("")}</div></div>
+        <div class="plugin-list"></div>
+        <button type="button" class="plugin-api" data-action="guide">${glyph("blocks", 16)} Hub Plugin API v${API_VERSION} <span>↗</span></button>
+      </aside>
+      <section class="plugin-detail" aria-label="插件详情"></section>
+    </div>
+    <dialog class="hub-modal plugin-dialog"></dialog>`;
+  const q = (sel) => container.querySelector(sel);
+  const detail = q(".plugin-detail"),
+    list = q(".plugin-list"),
+    search = q("input[type=search]"),
+    file = q("[data-import-file]"),
+    dialog = q("dialog");
+  let selected = "",
+    filter = "all",
+    tab = "overview",
+    signature = "",
+    currentKey = "",
+    dialogAction = null;
+  const item = () => host.get(selected);
+  function paintHealth() {
+    const active = item();
+    if (!active) return;
+    const toggle = q("[data-action=toggle]");
+    if (toggle) {
+      toggle.disabled = active.busy || !!active.incompatible;
+      toggle.querySelector("span").textContent = phase(active);
+    }
+    const state = q("[data-health]");
+    if (state) {
+      const level = active.phase === "active" ? active.status?.level || "active" : active.phase;
+      state.dataset.level = level;
+      state.textContent =
+        { online: "服务在线", offline: "服务离线", error: "连接异常", active: "运行中" }[level] ||
+        phase(active);
+      q("[data-last]").textContent = active.instance?.control?.refresh
+        ? time(active.lastRefresh)
+        : "无需刷新";
+      const service = q("[data-service]");
+      service.textContent = active.status?.text || "";
+      service.hidden = !service.textContent;
+    }
+    const error = q("[data-error]");
+    if (error) {
+      error.textContent = active.error;
+      error.hidden = !active.error;
+    }
+  }
+  function render(force = false) {
+    q('[data-action="import"]').disabled = host.loading;
+    if (host.loading) {
+      q("[data-total]").textContent = "正在读取插件列表…";
+      return;
+    }
+    const all = host.list(),
+      query = search.value.trim().toLowerCase();
+    const count = all.filter((p) => p.enabled).length;
+    q("[data-total]").textContent = `已启用 ${count} / ${all.length}`;
+    const visible = all.filter(
+      (p) =>
+        (filter === "all" || p.enabled === (filter === "on")) &&
+        [p.id, p.manifest.name, p.manifest.description, p.manifest.category]
+          .join(" ")
+          .toLowerCase()
+          .includes(query),
+    );
+    if (!visible.some((p) => p.id === selected)) {
+      selected = visible[0]?.id || "";
+      tab = "overview";
+    }
+    const next = JSON.stringify([
+      selected,
+      filter,
+      visible.map((p) => [p.id, p.phase, p.status?.level, p.busy, p.enabled]),
+    ]);
+    if (next !== signature || force) {
+      signature = next;
+      for (const b of container.querySelectorAll("[data-filter]"))
+        b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
+      list.innerHTML =
+        visible
+          .map(
+            (
+              p,
+            ) => `<button class="plugin-row" type="button" data-select="${p.id}" aria-pressed="${p.id === selected}">
+        ${badge(p.manifest)}<span class="plugin-row-name"><strong>${esc(p.manifest.name)}</strong><small>${esc(p.manifest.category)} · v${esc(p.manifest.version)}</small></span>
+        <i data-level="${esc(p.phase === "active" ? p.status?.level || "active" : p.phase)}" title="${esc(phase(p))}"></i></button>`,
+          )
+          .join("") || '<p class="plugin-message">没有匹配的插件</p>';
+    }
+    const active = item();
+    const key = JSON.stringify([selected, tab, active?.phase, active?.enabled]);
+    if (!force && key === currentKey) {
+      paintHealth();
+      return;
+    }
+    currentKey = key;
+    if (!active) {
+      detail.innerHTML = `<div class="plugin-blank">${glyph("blocks", 35)}<h3>${query ? "没有匹配的插件" : "此分类中没有插件"}</h3>
+        <button type="button" data-action="reset" class="btn btn-sm">显示全部插件</button></div>`;
+      return;
+    }
+    const m = active.manifest;
+    const tabs = [
+      ["overview", "概览"],
+      ...(m.fields?.length ? [["settings", "设置"]] : []),
+      ["api", "接口与权限"],
+    ];
+    detail.innerHTML = `<div class="plugin-body">
+      <div class="plugin-hero">${badge(m)}<div class="plugin-heading">
+        <h2>${esc(m.name)}<small>v${esc(m.version)}</small></h2>
+        <span>${esc(m.author)} · ${esc(m.category)}</span></div>
+        <div class="plugin-actions">
+          ${active.phase === "active" ? '<button type="button" class="btn btn-sm" data-action="open">打开插件 ↗</button>' : ""}
+          ${active.phase === "failed" && !active.incompatible ? '<button type="button" class="btn btn-sm" data-action="retry">重试</button>' : ""}
+          <button type="button" role="switch" class="plugin-toggle" data-action="toggle" aria-label="启用 ${esc(m.name)}" aria-checked="${active.enabled}" ${active.busy || active.incompatible ? "disabled" : ""}>
+            <span>${phase(active)}</span><i></i></button>
+        </div></div>
+      <p class="plugin-description">${esc(m.description)}</p>
+      <div class="plugin-tabs">${tabs.map(([id, name]) => `<button type="button" data-tab="${id}" aria-pressed="${tab === id}">${name}</button>`).join("")}</div>
+      <p role="alert" hidden data-error></p>
+      ${tab === "overview" ? overview(active) : tab === "api" ? capabilities(active) : settingsHtml(active)}
+      <div data-feedback role="status"></div>
+      ${active.def.local ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
+      </div>`;
+    detail.scrollTop = 0;
+    paintHealth();
+  }
+
+  function feedback(text, error = false) {
+    const note = q("[data-feedback]");
+    if (note) {
+      note.textContent = text;
+      note.dataset.error = String(error);
+    }
+  }
+  function show(id) {
+    if (id && host.get(id)) {
+      filter = "all";
+      search.value = "";
+      selected = id;
+      tab = "settings";
+    }
+    if (!item()?.manifest.fields?.length && tab === "settings") tab = "overview";
+    render();
+  }
+  function prompt(title, body, button, action) {
+    dialog.innerHTML = `<div class="hub-modal-head"><h4>${esc(title)}</h4>
+      <button type="button" class="btn btn-sm" data-dialog-close aria-label="关闭">×</button></div>
+      <div class="plugin-dialog-body">${body}<p role="alert"></p></div>
+      <div class="plugin-actions"><button type="button" class="btn btn-sm" data-dialog-close>关闭</button>
+      ${button ? `<button class="btn btn-sm btn-primary" type="button" data-dialog-ok>${esc(button)}</button>` : ""}</div>`;
+    dialogAction = action;
+    if (!dialog.open) dialog.showModal();
+  }
+  function review(def) {
+    const m = def.manifest;
+    if (host.get(m.id)) throw Error("同名插件已安装。请检查插件 ID，现有插件不会被覆盖。");
+    prompt(
+      "导入本地插件",
+      `<div class="plugin-hero">${badge(m)}<div><strong>${esc(m.name)} · v${esc(m.version)}</strong>
+      <p>${esc(m.author)} · ${esc(m.id)}</p></div></div>
+      <p>${esc(m.description)}</p>
+      <h3>请求权限</h3><div class="plugin-tags">${tags(m.permissions.map((p) => permissions[p]))}</div>
+      <h3>操作清单</h3>${def.actions.map((a) => `<p>${esc(a.label)} · ${a.type === "open" ? "打开 " + targets[a.target] : "复制文本"}</p>`).join("")}
+      <p class="plugin-hint">本地清单只会添加以上功能。安装后可随时停用或卸载。</p>`,
+      "安装并启用",
+      async () => {
+        const next = await host.install(def);
+        filter = "all";
+        search.value = "";
+        selected = next.id;
+        tab = "overview";
+        render(true);
+        dialog.close();
+      },
+    );
+  }
+  function guide() {
+    prompt(
+      "开发插件 · API v" + API_VERSION,
+      `<h3>导入本地工具</h3>
+      <p>保存下面的内容为 <code>work-notes.hub.json</code>，点击「导入插件」选择文件。也可以直接试装示例。</p>
+      <pre>${esc(JSON.stringify(sample, null, 2))}</pre>
+      <button type="button" class="btn btn-sm" data-action="copy-sample">复制示例</button>
+      <h3>开发代码插件</h3>
+      <p>在 <code>src/plugins</code> 创建目录和清单，在 <code>registry.js</code> 注册入口。导出 <code>activate(ctx)</code>，用 <code>ctx.root</code> 挂载页面，通过 <code>ctx.onDispose</code> 注销资源。</p>
+      <p>完整接口、权限和后端接入方法见仓库中的 <code>docs/plugins.md</code>。</p>`,
+      host.get(sample.id) ? "查看示例" : "试装示例",
+      () => {
+        if (host.get(sample.id)) {
+          dialog.close();
+          selected = sample.id;
+          tab = "overview";
+          filter = "all";
+          search.value = "";
+          render();
+        } else review(parsePackage(JSON.stringify(sample)));
+      },
+    );
+  }
+  function readFields(form, active) {
+    if (!form.reportValidity()) return;
+    const patch = {};
+    for (const f of active.manifest.fields) {
+      const input = form.elements.namedItem(f.key);
+      if (f.type === "password") {
+        if (form.querySelector(`[data-clear="${f.key}"]`)?.checked) patch[f.key] = "";
+        else if (input.value) patch[f.key] = input.value;
+      } else patch[f.key] = f.type === "number" ? Number(input.value) : input.value.trim();
+    }
+    return patch;
+  }
+  async function save(form, test = false) {
+    const active = item(),
+      values = readFields(form, active);
+    if (!values || active.busy || form.dataset.pending) return;
+    form.dataset.pending = "1";
+    for (const b of form.elements) b.disabled = true;
+    feedback(test ? "正在测试连接…" : "正在保存…");
+    try {
+      if (test) await host.test(active.id, values);
+      else await host.configure(active.id, { settings: values });
+      if (selected !== active.id || tab !== "settings" || (test && !form.isConnected)) return;
+      if (!test) render(true);
+      feedback(
+        test
+          ? isTauriEnv()
+            ? "连接成功，未修改已保存的设置"
+            : "预览模拟通过，未连接真实服务"
+          : "设置已保存",
+      );
+    } catch (e) {
+      if (form.isConnected) feedback(msg(e), true);
+    } finally {
+      delete form.dataset.pending;
+      for (const b of form.elements) b.disabled = false;
+      for (const check of form.querySelectorAll("[data-clear]:checked")) {
+        form.elements.namedItem(check.dataset.clear).disabled = true;
+      }
+      const testBtn = form.querySelector("[data-action=test]");
+      if (testBtn) testBtn.disabled = active.phase !== "active";
+    }
+  }
+  file.onchange = async () => {
+    const f = file.files[0];
+    file.value = "";
+    if (!f) return;
+    try {
+      if (f.size > PACKAGE_LIMIT) throw Error("请选择不超过 128 KB 的插件清单");
+      review(parsePackage(await f.text()));
+    } catch (e) {
+      prompt("无法导入", `<p>${esc(msg(e))}</p>`);
+    }
+  };
+  search.oninput = () => render();
+  container.onsubmit = (e) => {
+    e.preventDefault();
+    void save(e.target);
+  };
+  container.onchange = (e) => {
+    const key = e.target.dataset.clear;
+    if (!key) return;
+    const field = q("#plugin-setting-" + key);
+    field.value = "";
+    field.disabled = e.target.checked;
+  };
+  container.addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled) return;
+    const active = item(),
+      { action } = b.dataset;
+    try {
+      if (b.hasAttribute("data-dialog-close")) return dialog.close();
+      if (b.hasAttribute("data-dialog-ok")) {
+        b.disabled = true;
+        try {
+          await dialogAction?.();
+        } finally {
+          b.disabled = false;
+        }
+        return;
+      }
+      if (b.dataset.filter) {
+        filter = b.dataset.filter;
+        render();
+        return;
+      }
+      if (b.dataset.select) {
+        if (selected !== b.dataset.select) {
+          selected = b.dataset.select;
+          tab = "overview";
+          render();
+        }
+        return;
+      }
+      if (b.dataset.tab) {
+        tab = b.dataset.tab;
+        render();
+        return;
+      }
+      if (b.dataset.command) {
+        b.disabled = true;
+        try {
+          await host.execute(active.id, b.dataset.command);
+        } finally {
+          b.disabled = false;
+        }
+        return;
+      }
+      switch (action) {
+        case "guide":
+          guide();
+          break;
+        case "copy-sample":
+          await api.copyText(JSON.stringify(sample, null, 2));
+          b.textContent = "已复制";
+          break;
+        case "reset":
+          filter = "all";
+          search.value = "";
+          render(true);
+          break;
+        case "import":
+          file.click();
+          break;
+        case "toggle":
+          await host.configure(active.id, { enabled: !active.enabled });
+          break;
+        case "open":
+          host.open(active.id);
+          break;
+        case "retry":
+          await host.retry(active.id);
+          break;
+        case "test":
+          await save(b.form, true);
+          break;
+        case "defaults":
+          for (const f of active.manifest.fields) {
+            const input = b.form.elements.namedItem(f.key);
+            input.value = f.default ?? "";
+            input.disabled = false;
+          }
+          for (const check of b.form.querySelectorAll("[data-clear]")) check.checked = false;
+          feedback("已填入默认值，点击保存后生效。");
+          break;
+        case "remove":
+          prompt(
+            "卸载 " + active.manifest.name,
+            "<p>将移除本机的插件清单、设置和便签。此操作无法撤销。</p>",
+            "卸载",
+            () => {
+              host.uninstall(active.id);
+              dialog.close();
+              render(true);
+            },
+          );
+      }
+    } catch (e) {
+      if (dialog.open) dialog.querySelector("[role=alert]").textContent = msg(e);
+      else feedback(msg(e), true);
+    }
+  });
+  host.subscribe(() => {
+    if (!container.classList.contains("is-hidden")) render();
+  });
+  return { show };
+}

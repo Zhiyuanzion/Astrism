@@ -1,0 +1,46 @@
+# Local checks, previews and Tauri build outputs
+/.probe/
+/panel/
+/target/
+/src-tauri/target*/
+/src-tauri/gen/
+/src-tauri/.tauri/
+node_modules/
+playwright-report/
+test-results/
+*.pdb
+*.exe
+*.exe.*
+*.bak
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local profiles and agent data
+.env
+.env.*
+!.env.example
+config.json
+agent_sessions.json
+nexus_state.json
+window-state.json
+*.jsonl
+*.sqlite*
+*.pem
+*.key
+/credentials/
+/sessions/
+/plugins-local/
+/notes/
+/records/
+*.local.md
+
+# Local plugin preview fixtures (never commit personal mock snapshots)
+src/plugins/magpie/preview.js
+
+# Local docs and test suites
+/docs/
+/tests/

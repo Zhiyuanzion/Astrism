@@ -1,0 +1,601 @@
+import {
+  escapeHtml,
+  formatCompactNumber,
+  formatTime,
+} from "../../scripts/store.js";
+import {
+  formatRelativeCountdown,
+  formatShortDateTime,
+  isQuotaResetPending,
+  isStaleTimestamp,
+} from "../../scripts/ui-utils.js";
+import { matchProviderGijinka, openGijinkaCardModal } from "./gijinka-card.js";
+import { createMonoUsageController } from "./usage-mono.js";
+
+function renderWindowBar(win, nowMs = Date.now()) {
+  const name = win.name || win.label || "Quota";
+  const pendingReset = isQuotaResetPending(win.reset_at, nowMs);
+  const rem = pendingReset ? 100 : win.remaining_pct;
+  const pctNum = rem !== null && rem !== undefined ? Math.max(0, Math.min(100, Number(rem))) : 0;
+  const fillCls = pendingReset ? "" : pctNum <= 10 ? "is-danger" : pctNum <= 25 ? "is-warn" : "";
+  const asideCls = win.aside ? "is-aside" : "";
+  const pctText = rem !== null && rem !== undefined ? `${pctNum.toFixed(1)}%` : "--";
+  const cd = formatRelativeCountdown(win.reset_at, nowMs);
+  const resetStr = cd.short ? (cd.pending ? cd.short : `重置 ${cd.short}`) : "";
+  const runsOutStr = !pendingReset && win.runs_out_at ? `预计耗尽 ${formatShortDateTime(win.runs_out_at)}` : "";
+
+  return `
+    <div class="quota-window ${asideCls}">
+      <div class="quota-row-label">
+        <span>
+          ${escapeHtml(name)}
+          ${win.display ? `<span class="quota-display-val">(${escapeHtml(win.display)})</span>` : ""}
+          ${pendingReset ? `<span class="tag" style="margin-left:4px;">待重置</span>` : ""}
+        </span>
+        <strong style="font-family:var(--font-mono)">${pctText}</strong>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill ${fillCls}" style="width:${pctNum}%"></div>
+      </div>
+      ${
+        resetStr || runsOutStr
+          ? `<div class="quota-reset"><span title="${escapeHtml(cd.full ? `重置于 ${cd.full}` : "")}">${escapeHtml(resetStr)}</span><span>${escapeHtml(runsOutStr)}</span></div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function groupByProvider(items) {
+  const groups = new Map();
+
+  for (const item of items) {
+    const key = String(item.provider || "unknown").toLowerCase();
+    let grp = groups.get(key);
+    if (!grp) {
+      grp = {
+        provider: item.provider || "unknown",
+        displayName: item.display_name || item.provider || "Unknown",
+        accounts: [],
+        lowestPct: null,
+        hasWindows: false,
+      };
+      groups.set(key, grp);
+    }
+    if (item.display_name && grp.displayName === grp.provider) {
+      grp.displayName = item.display_name;
+    }
+    grp.accounts.push(item);
+
+    const windows = Array.isArray(item.windows) ? item.windows : [];
+    if (windows.length > 0) grp.hasWindows = true;
+    if (
+      item.enabled !== false &&
+      !item.error &&
+      item.min_remaining_pct !== null &&
+      item.min_remaining_pct !== undefined
+    ) {
+      grp.lowestPct =
+        grp.lowestPct === null
+          ? item.min_remaining_pct
+          : Math.min(grp.lowestPct, item.min_remaining_pct);
+    }
+  }
+
+  return Array.from(groups.values()).sort((a, b) => {
+    if (a.hasWindows !== b.hasWindows) return a.hasWindows ? -1 : 1;
+    const al = a.lowestPct ?? 999;
+    const bl = b.lowestPct ?? 999;
+    return al - bl;
+  });
+}
+
+function renderGroupedWindows(item, windows, nowMs) {
+  const isAgy = /^(agy-cli|agy|antigravity)$/i.test(String(item.provider || ""));
+  if (!isAgy) {
+    return `<div class="quota-windows-list">${windows.map((w) => renderWindowBar(w, nowMs)).join("")}</div>`;
+  }
+  const buckets = new Map();
+  for (const w of windows) {
+    const rawName = String(w.name || w.label || "");
+    const parts = rawName.split(" · ");
+    const family = parts.length > 1 ? parts[0] : "其他模型";
+    const subLabel = parts.length > 1 ? parts.slice(1).join(" · ") : rawName;
+    if (!buckets.has(family)) buckets.set(family, []);
+    buckets.get(family).push({ ...w, name: subLabel });
+  }
+  if (buckets.size <= 1) {
+    return `<div class="quota-windows-list">${windows.map((w) => renderWindowBar(w, nowMs)).join("")}</div>`;
+  }
+  return `
+    <div class="quota-windows-list">
+      ${Array.from(buckets.entries())
+        .map(
+          ([family, list]) => `
+        <div class="ag-group-heading"><span>${escapeHtml(family)}</span></div>
+        ${list.map((w) => renderWindowBar(w, nowMs)).join("")}
+      `
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function renderAccountBlock(item, nowMs = Date.now()) {
+  const isDisabled = item.enabled === false;
+  const isStale = item.is_snapshot || isStaleTimestamp(item.read_at, nowMs);
+  const isKey = item.kind === "key";
+  const hasError = Boolean(item.error);
+  const windows =
+    Array.isArray(item.windows) && item.windows.length
+      ? item.windows
+      : [item.window_5h, item.window_weekly].filter(Boolean);
+
+  let bodyHtml = "";
+  if (hasError) {
+    bodyHtml = `<div class="quota-error-box">${escapeHtml(item.error)}</div>`;
+  } else if (windows.length) {
+    bodyHtml = renderGroupedWindows(item, windows, nowMs);
+  } else if (isKey) {
+    bodyHtml = `<div class="account-note">API Key 模式（按量计费 / 无周期额度窗口）</div>`;
+  } else {
+    bodyHtml = `<div class="account-note">${isDisabled ? "该账号已停用，未拉取额度窗口" : "暂无额度窗口快照"}</div>`;
+  }
+
+  return `
+    <div class="account-block ${isDisabled ? "is-disabled" : ""} ${isStale ? "is-stale" : ""}">
+      <div class="account-row-head">
+        <div class="account-name-wrap">
+          <span class="account-label">${escapeHtml(item.account)}</span>
+          ${item.plan ? `<span class="tag tag-plan">${escapeHtml(item.plan)}</span>` : ""}
+          ${isKey ? `<span class="tag tag-key">API Key</span>` : ""}
+          ${item.is_snapshot ? `<span class="tag tag-snapshot">历史快照</span>` : isStale ? `<span class="tag">较旧读数</span>` : ""}
+          ${isDisabled ? `<span class="tag tag-disabled">已停用</span>` : ""}
+        </div>
+        <span class="tag">${escapeHtml(item.status)}</span>
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
+export const createState = ()=>({
+    online: false,
+    error: "",
+    items: [],
+    models: [],
+    modelsFetchedAtMs: 0,
+    lowestRemainingPct: null,
+    usage: null,
+    history: [],
+    fetchedAtMs: 0,
+    showDisabled: false,
+  });
+
+export function initMagpieView(ctx,state,loadModels) {
+  const container=ctx.root;
+  const urlDefault=ctx.manifest.fields.find(f=>f.key==="url").default;
+  container.innerHTML = `
+    <div class="view-header">
+      <div class="view-title-group">
+        <span class="view-title">Magpie 订阅额度监控</span>
+        <span class="status-badge" id="magpie-status-badge"><span class="status-dot"></span>等待连接</span>
+        <span style="font-size:11px;color:var(--ink-muted);" id="magpie-updated-at"></span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <div class="tab-group" id="magpie-view-tabs">
+          <button class="tab-btn is-active" data-mtab="quotas">额度监控</button>
+          <button class="tab-btn" data-mtab="requests">请求与用量明细</button>
+        </div>
+        <button class="btn btn-sm" id="magpie-cfg-toggle-btn">连接设置</button>
+        <button class="btn btn-sm" id="magpie-history-btn">查看消耗历史</button>
+        <button class="btn btn-sm btn-primary" id="magpie-refresh-btn">立即刷新</button>
+      </div>
+    </div>
+
+    <form class="inline-config-bar is-hidden" id="magpie-inline-cfg">
+      <div class="inline-field">
+        <label for="magpie-inline-url">Magpie 服务地址 (Base URL)</label>
+        <input class="input input-mono" id="magpie-inline-url" type="url" placeholder="http://127.0.0.1:3425" />
+      </div>
+      <div class="inline-field">
+        <label for="magpie-inline-token">API Token</label>
+        <input class="input input-mono" id="magpie-inline-token" type="password" placeholder="默认 magpie" />
+      </div>
+      <div class="inline-config-actions">
+        <button class="btn btn-sm btn-primary" type="submit" id="magpie-inline-save">保存并刷新</button>
+        <button class="btn btn-sm" type="button" id="magpie-inline-close">收起</button>
+      </div>
+    </form>
+
+    <div class="offline-banner is-hidden" id="magpie-offline-banner">
+      <span id="magpie-offline-msg"></span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm" id="magpie-offline-cfg-btn">配置连接</button>
+        <button class="btn btn-sm" id="magpie-retry-btn">重试</button>
+      </div>
+    </div>
+
+    <div class="view-scroll">
+      <div class="usage-strip is-hidden" id="magpie-usage-strip"></div>
+      <div class="quota-grid" id="magpie-quota-grid"></div>
+      <div class="card is-hidden" id="magpie-requests-card" style="display:none;">
+        <div class="quota-card-head">
+          <div>
+            <div class="quota-provider">请求与用量仪表盘</div>
+            <div class="quota-account">单色冰山图（水线上净消耗 / 水线下缓存读取）与多维交叉筛选明细</div>
+          </div>
+        </div>
+        <div id="magpie-requests-body"></div>
+      </div>
+
+      <div class="card is-hidden" id="magpie-history-card" style="display:none;">
+        <div class="quota-card-head">
+          <div>
+            <div class="quota-provider">最近额度采样历史</div>
+            <div class="quota-account">各订阅窗口最近一次采样快照</div>
+          </div>
+          <button class="btn btn-sm" id="magpie-history-close">收起</button>
+        </div>
+        <div id="magpie-history-body"></div>
+      </div>
+    </div>
+  `;
+
+  const statusBadge = container.querySelector("#magpie-status-badge");
+  const updatedAtEl = container.querySelector("#magpie-updated-at");
+  const offlineBanner = container.querySelector("#magpie-offline-banner");
+  const offlineMsg = container.querySelector("#magpie-offline-msg");
+  const viewTabsEl = container.querySelector("#magpie-view-tabs");
+  const usageStripEl = container.querySelector("#magpie-usage-strip");
+  const quotaGridEl = container.querySelector("#magpie-quota-grid");
+  const requestsCardEl = container.querySelector("#magpie-requests-card");
+  const requestsBodyEl = container.querySelector("#magpie-requests-body");
+  let activeMagpieTab = "quotas";
+  let currentGroups = [];
+  const monoUsage = createMonoUsageController(requestsBodyEl, {
+    loadQuotaHistory: () => ctx.call("history"),
+  });
+  let modal;
+  ctx.onDispose(()=>{monoUsage.dispose();modal?.close();});
+  const historyCardEl = container.querySelector("#magpie-history-card");
+  const historyBodyEl = container.querySelector("#magpie-history-body");
+  const historyBtn = container.querySelector("#magpie-history-btn");
+  const historyCloseBtn = container.querySelector("#magpie-history-close");
+  const refreshBtn = container.querySelector("#magpie-refresh-btn");
+  const retryBtn = container.querySelector("#magpie-retry-btn");
+  const cfgToggleBtn = container.querySelector("#magpie-cfg-toggle-btn");
+  const inlineCfgForm = container.querySelector("#magpie-inline-cfg");
+  const inlineUrlInput = container.querySelector("#magpie-inline-url");
+  const inlineTokenInput = container.querySelector("#magpie-inline-token");
+  const inlineSaveBtn = container.querySelector("#magpie-inline-save");
+  const inlineCloseBtn = container.querySelector("#magpie-inline-close");
+  const offlineCfgBtn = container.querySelector("#magpie-offline-cfg-btn");
+
+  function syncInlineInputs() {
+    inlineUrlInput.value = ctx.settings.get().url || urlDefault;
+    inlineTokenInput.value="";
+    inlineTokenInput.placeholder=ctx.settings.get().hasToken ? "已配置，留空保留" : "未配置";
+  }
+
+  function openInlineConfig() {
+    syncInlineInputs();
+    inlineCfgForm.classList.remove("is-hidden");
+    inlineUrlInput.focus();
+  }
+
+  cfgToggleBtn.addEventListener("click", () => {
+    const hidden = inlineCfgForm.classList.toggle("is-hidden");
+    if (!hidden) {
+      syncInlineInputs();
+      inlineUrlInput.focus();
+    }
+  });
+  inlineCloseBtn.addEventListener("click", () => inlineCfgForm.classList.add("is-hidden"));
+  offlineCfgBtn.addEventListener("click", openInlineConfig);
+
+  inlineCfgForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    inlineSaveBtn.disabled = true;
+    try {
+      const token=inlineTokenInput.value.trim();
+      await ctx.settings.update({url:inlineUrlInput.value.trim() || urlDefault,...(token ? {token} : {})});
+      inlineCfgForm.classList.add("is-hidden");
+    } catch (err) {
+      state.error = String(err?.message || err);
+      render();
+    } finally {
+      inlineSaveBtn.disabled = false;
+    }
+  });
+
+  syncInlineInputs();
+  ctx.settings.onChange(syncInlineInputs);
+
+  function renderUsageStrip(usage) {
+    if (!usage) {
+      usageStripEl.classList.add("is-hidden");
+      usageStripEl.innerHTML = "";
+      return;
+    }
+    usageStripEl.classList.remove("is-hidden");
+    const ttft =
+      usage.ttft_ms !== null && usage.ttft_ms !== undefined
+        ? `${(Number(usage.ttft_ms) / 1000).toFixed(2)}s`
+        : "--";
+    usageStripEl.innerHTML = `
+      <div class="usage-cell">
+        <span class="usage-label">${escapeHtml(usage.period || "30d")} 总调用</span>
+        <span class="usage-value">${formatCompactNumber(usage.calls)}</span>
+        <span class="usage-sub">错误 ${usage.errors ?? 0}</span>
+      </div>
+      <div class="usage-cell">
+        <span class="usage-label">Token 吞吐</span>
+        <span class="usage-value">${formatCompactNumber(usage.input_tokens)} / ${formatCompactNumber(usage.output_tokens)}</span>
+        <span class="usage-sub">缓存命中 ${formatCompactNumber(usage.cache_read_tokens)}</span>
+      </div>
+      <div class="usage-cell">
+        <span class="usage-label">估算费用 (${escapeHtml(usage.period || "30d")})</span>
+        <span class="usage-value">$${Number(usage.cost || 0).toFixed(2)}</span>
+        <span class="usage-sub">USD 等效</span>
+      </div>
+      <div class="usage-cell">
+        <span class="usage-label">平均首字 TTFT</span>
+        <span class="usage-value">${ttft}</span>
+        <span class="usage-sub">全上游均值</span>
+      </div>
+    `;
+  }
+
+  function renderGroupCards(groups, nowMs = Date.now()) {
+    return groups
+      .map((grp) => {
+        const loggedIn = grp.accounts.filter((a) => a.enabled !== false && !a.error);
+        const others = grp.accounts.filter((a) => a.enabled === false || Boolean(a.error));
+
+        let visibleAccounts = loggedIn;
+        let collapsedAccounts = others;
+        if (visibleAccounts.length === 0 && others.length > 0) {
+          visibleAccounts = [others[0]];
+          collapsedAccounts = others.slice(1);
+        }
+
+        const lowWarn = grp.lowestPct !== null && grp.lowestPct <= 25;
+        const allError = visibleAccounts.every((a) => Boolean(a.error));
+        const gijinka = matchProviderGijinka(grp.provider);
+        const cardCls = [
+          allError ? "is-error-card" : lowWarn ? "is-strong" : "",
+          gijinka ? "has-gijinka" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const cardStyle = gijinka
+          ? `style="--provider-accent:${gijinka.color};--provider-glow:${gijinka.glow};--provider-soft:${gijinka.soft};"`
+          : "";
+        const minBadge =
+          grp.lowestPct !== null
+            ? `<span class="tag ${grp.lowestPct <= 10 ? "btn-danger" : ""}">最低 ${grp.lowestPct.toFixed(0)}%</span>`
+            : "";
+
+        const moreHtml = collapsedAccounts.length
+          ? `
+            <details class="provider-more-accounts">
+              <summary class="provider-more-summary">
+                <span>其余 ${collapsedAccounts.length} 个未登录/停用账号</span>
+                <span class="tag">展开</span>
+              </summary>
+              <div class="provider-more-body">
+                ${collapsedAccounts.map((a) => renderAccountBlock(a, nowMs)).join("")}
+              </div>
+            </details>
+          `
+          : "";
+
+        const gijinkaFooter = gijinka
+          ? `
+            <button type="button" class="provider-gijinka-stage" data-open-gcard="${escapeHtml(gijinka.key)}" title="点击查看 ${escapeHtml(gijinka.title)} 3D 档案卡">
+              <img class="provider-gijinka-img" src="${gijinka.img}" alt="${escapeHtml(gijinka.title)}" loading="lazy" />
+              <span class="provider-gijinka-badge">3D 档案卡</span>
+            </button>
+          `
+          : "";
+
+        return `
+          <div class="card provider-card ${cardCls}" ${cardStyle}>
+            <div class="quota-card-head">
+              <div>
+                <div class="quota-provider">
+                  <span>${escapeHtml(grp.displayName)}</span>
+                  <span class="tag">${escapeHtml(grp.provider)}</span>
+                </div>
+              </div>
+              <div class="provider-summary">
+                ${minBadge}
+                <span class="tag">${grp.accounts.length} 账号</span>
+              </div>
+            </div>
+            <div class="provider-accounts">
+              ${visibleAccounts.map((a) => renderAccountBlock(a, nowMs)).join("")}
+            </div>
+            ${moreHtml}
+            ${gijinkaFooter}
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function render() {
+    const { online, error, items, fetchedAtMs, usage } = state;
+    const nowMs = Date.now();
+    statusBadge.className = `status-badge ${online ? "is-online" : error ? "is-offline" : ""}`;
+    statusBadge.innerHTML = `<span class="status-dot"></span>${online ? "在线" : error ? "离线" : "待机"}`;
+    updatedAtEl.textContent = fetchedAtMs ? `更新于 ${formatTime(fetchedAtMs)}` : "";
+
+    if (error) {
+      offlineBanner.classList.remove("is-hidden");
+      offlineMsg.textContent = `Magpie 离线: ${error}`;
+    } else {
+      offlineBanner.classList.add("is-hidden");
+    }
+
+    renderUsageStrip(usage);
+
+    if (activeMagpieTab === "requests") {
+      quotaGridEl.style.display = "none";
+      requestsCardEl.classList.remove("is-hidden");
+      requestsCardEl.style.display = "block";
+      monoUsage.render(usage);
+      return;
+    }
+
+    quotaGridEl.style.display = "";
+    requestsCardEl.classList.add("is-hidden");
+    requestsCardEl.style.display = "none";
+
+    currentGroups = groupByProvider(items);
+    quotaGridEl.innerHTML = currentGroups.length
+      ? renderGroupCards(currentGroups, nowMs)
+      : `<div class="empty-state">暂无 Magpie 供应商数据</div>`;
+  }
+
+  async function loadHistory() {
+    historyCardEl.classList.remove("is-hidden");
+    historyCardEl.style.display = "block";
+    historyCardEl.scrollIntoView({block:"nearest"});
+    historyBodyEl.innerHTML = `<div style="color:var(--ink-muted);padding:8px 0;">正在拉取历史记录...</div>`;
+    try {
+      const res = await ctx.call("history");
+      const rows = Array.isArray(res?.rows) ? res.rows : [];
+      if (rows.length) {
+        historyBodyEl.innerHTML = `
+          <table class="history-table">
+            <thead>
+              <tr>
+                <th>服务</th>
+                <th>账号</th>
+                <th>窗口</th>
+                <th>剩余额度</th>
+                <th>采样时间</th>
+                <th>重置时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows
+                .slice(0, 24)
+                .map(
+                  (r) => `
+                  <tr>
+                    <td><span class="tag">${escapeHtml(r.provider)}</span></td>
+                    <td style="font-family:var(--font-mono)">${escapeHtml(r.user)}</td>
+                    <td>${escapeHtml(r.window_name)}</td>
+                    <td style="font-family:var(--font-mono);font-weight:600;">${
+                      r.left_pct !== null && r.left_pct !== undefined
+                        ? `${Number(r.left_pct).toFixed(1)}%`
+                        : "--"
+                    }</td>
+                    <td style="font-family:var(--font-mono)">${escapeHtml(formatShortDateTime(r.at))}</td>
+                    <td style="font-family:var(--font-mono)">${escapeHtml(formatShortDateTime(r.resets_at))}</td>
+                  </tr>
+                `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        `;
+        return;
+      }
+
+      const items = Array.isArray(res?.items) ? res.items : [];
+      if (!items.length) {
+        historyBodyEl.innerHTML = `<div class="empty-state">暂无历史记录</div>`;
+        return;
+      }
+      const cols = Object.keys(items[0]).slice(0, 5);
+      historyBodyEl.innerHTML = `
+        <table class="history-table">
+          <thead>
+            <tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>
+          </thead>
+          <tbody>
+            ${items
+              .slice(0, 20)
+              .map(
+                (r) =>
+                  `<tr>${cols
+                    .map((c) => `<td>${escapeHtml(typeof r[c] === "object" ? JSON.stringify(r[c]) : r[c])}</td>`)
+                    .join("")}</tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      `;
+    } catch (err) {
+      historyBodyEl.innerHTML = `<div style="color:var(--danger);padding:8px 0;">${escapeHtml(String(err?.message || err))}</div>`;
+    }
+  }
+
+  async function refresh() {
+    try {
+      const [res, modelsRes] = await Promise.all([
+        ctx.call("quotas"),
+        loadModels().catch(() => null),
+      ]);
+      state.online = true;
+      state.error = "";
+      state.items = Array.isArray(res?.items) ? res.items : [];
+      state.lowestRemainingPct =
+        res?.lowest_remaining_pct !== undefined ? res.lowest_remaining_pct : null;
+      state.usage = res?.usage || null;
+      state.fetchedAtMs = res?.fetched_at_ms || Date.now();
+      if (Array.isArray(modelsRes) && modelsRes.length) {
+        state.models = modelsRes;
+        state.modelsFetchedAtMs = Date.now();
+      }
+    } catch (err) {
+      state.online = false;
+      state.error = String(err?.message || err);
+    }
+    render();
+    if (ctx.signal.aborted) return;
+    const pct=state.lowestRemainingPct;
+    ctx.metric("最低额度",state.online ? (pct==null ? "--" : pct.toFixed(0)+"%") : "离线",
+      !state.online || pct==null ? "" : pct<=10 ? "danger" : pct<=25 ? "warn" : "");
+    ctx.status(state.online ? "online" : "offline",state.online ? `${state.items.length} 个账户 · ${state.models.length} 个模型` : state.error);
+    ctx.changed();
+  }
+
+  viewTabsEl.addEventListener("click", (e) => {
+    const btn = e.target.closest(".tab-btn[data-mtab]");
+    if (!btn) return;
+    activeMagpieTab = btn.dataset.mtab;
+    for (const el of viewTabsEl.querySelectorAll(".tab-btn")) {
+      el.classList.toggle("is-active", el === btn);
+    }
+    render();
+  });
+
+  quotaGridEl.addEventListener("click", (e) => {
+    const stageBtn = e.target.closest("[data-open-gcard]");
+    if (!stageBtn) return;
+    modal?.close();
+    modal=openGijinkaCardModal({
+      initialKey: stageBtn.dataset.openGcard,
+      groups: currentGroups,
+      usage: state.usage,
+      onStartChat: agent=>ctx.workspace.open("newChat",agent),
+    });
+  });
+
+  refreshBtn.addEventListener("click",ctx.refresh);
+  retryBtn.addEventListener("click",ctx.refresh);
+  historyBtn.addEventListener("click", loadHistory);
+  historyCloseBtn.addEventListener("click", () => {
+    historyCardEl.classList.add("is-hidden");
+    historyCardEl.style.display = "none";
+  });
+
+  ctx.onNative("hub-agy-quota-updated",ctx.refresh).catch(e=>ctx.status("error",e.message));
+
+  return { refresh };
+}

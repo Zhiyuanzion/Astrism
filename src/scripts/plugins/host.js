@@ -1,0 +1,648 @@
+import { api } from "../api.js";
+import { store, notifyStore } from "../store.js";
+import { bundled } from "../../plugins/registry.js";
+import { getService, provideService } from "./services.js";
+import { API_VERSION, glyph, parsePackage, validateManifest, targets } from "./packages.js";
+
+const LOCAL = "hub.plugins.packages.v1",
+  prefix = (id) => "hub.plugin." + id + ".";
+const loadJSON = (key, fallback) => {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+function scopedStorage(id) {
+  const path = (k) => {
+    if (typeof k !== "string" || !k || k.length > 150) throw Error("存储键无效");
+    return prefix(id) + "data." + k;
+  };
+  return {
+    get: (k, initial = null) => loadJSON(path(k), initial),
+    set: (k, v) => localStorage.setItem(path(k), JSON.stringify(v)),
+    remove: (k) => localStorage.removeItem(path(k)),
+  };
+}
+const message = (e) => String(e?.message || e || "未知错误").slice(0, 400);
+const safeCall = (fn) => {
+  try {
+    Promise.resolve(fn()).catch(console.warn);
+  } catch (e) {
+    console.warn(e);
+  }
+};
+
+export function createPluginHost({ views, switchView, newChat, swarm, focusWindow }) {
+  const entries = new Map(),
+    subscribers = new Set(),
+    bus = new EventTarget();
+  let visible = false;
+  let loading = true;
+  const changed = (item, services = false) => {
+    for (const fn of subscribers) safeCall(() => fn(item));
+    if (services) notifyStore("plugins");
+  };
+  const lookup = (id) => {
+    const item = entries.get(id);
+    if (!item) throw Error("插件不存在");
+    return item;
+  };
+  const open = (id) => {
+    const item = lookup(id);
+    if (item.phase === "active" && views[id]) switchView(id);
+    else switchView("plugins", id);
+  };
+  function log(item, error) {
+    item.error = message(error);
+    item.log.unshift({ time: Date.now(), text: item.error });
+    item.log.length = Math.min(item.log.length, 12);
+    changed(item);
+  }
+  function register(def, native) {
+    const manifest = validateManifest(def.manifest),
+      { id } = manifest;
+    if (entries.has(id) || Object.hasOwn(views, id)) throw Error("插件 ID 已存在 " + id);
+    const trusted = manifest.permissions.includes("native");
+    const saved = trusted ? native : loadJSON(prefix(id) + "settings", {});
+    const defaults = Object.fromEntries(
+      (manifest.fields || []).filter((f) => f.type !== "password").map((f) => [f.key, f.default]),
+    );
+    const item = {
+      id,
+      manifest,
+      def,
+      native: trusted,
+      enabled: saved?.enabled !== false,
+      settings: { ...defaults, ...saved?.settings },
+      phase: "disabled",
+      error: "",
+      log: [],
+      status: null,
+      instance: null,
+      busy: false,
+      commands: new Map(),
+      lastRefresh: 0,
+    };
+    if (trusted) {
+      if (
+        !native ||
+        native.apiVersion !== API_VERSION ||
+        !manifest.commands?.every((c) => native.commands.includes(c))
+      ) {
+        item.phase = "failed";
+        item.error = "本机插件缺失或 API 版本不匹配";
+        item.incompatible = true;
+      }
+    }
+    entries.set(id, item);
+    return item;
+  }
+  function persistLocal(defs = [...entries.values()].map((x) => x.def)) {
+    localStorage.setItem(LOCAL, JSON.stringify(defs.filter((d) => d.local).map((d) => d.source)));
+  }
+  async function install(def) {
+    if (loading) throw Error("正在读取插件列表，请稍候");
+    // Re-parse at the installation boundary. A file can never supply a loader.
+    const safe = parsePackage(def.source);
+    const item = register(safe);
+    try {
+      persistLocal();
+    } catch (e) {
+      entries.delete(item.id);
+      throw e;
+    }
+    changed(item);
+    if (item.enabled) await activate(item);
+    return item;
+  }
+  function uninstall(id) {
+    const item = lookup(id);
+    if (!item.def.local || item.busy) throw Error("当前插件不可卸载");
+    persistLocal([...entries.values()].filter((x) => x !== item).map((x) => x.def));
+    dispose(item);
+    entries.delete(id);
+    for (const key of Object.keys(localStorage)) if (key.startsWith(prefix(id))) localStorage.removeItem(key);
+    changed(item, true);
+  }
+  function insertOrdered(container, node, id) {
+    const keys = [...entries.keys()];
+    const index = keys.indexOf(id);
+    const after = [...container.children].find(
+      (el) => keys.indexOf(el.dataset.plugin ?? el.dataset.view) > index,
+    );
+    container.insertBefore(node, after ?? null);
+  }
+  function mount(item, instance) {
+    const { manifest: m, id, def } = item;
+    const root = document.createElement("section");
+    root.className = "view-panel is-hidden";
+    root.id = "view-" + id;
+    root.dataset.plugin = id;
+    root.setAttribute("aria-label", m.name);
+    instance.root = root;
+    if (def.style) {
+      const style = document.createElement("link");
+      style.rel = "stylesheet";
+      style.href = def.style;
+      style.dataset.plugin = id;
+      document.head.append(style);
+      instance.dispose.push(() => style.remove());
+    }
+    if (!m.permissions.includes("view")) return;
+    const btn = document.createElement("button");
+    btn.className = "rail-btn";
+    btn.dataset.view = id;
+    btn.title = m.name + " · " + m.category;
+    btn.setAttribute("aria-label", m.name);
+    btn.innerHTML = glyph(m.icon);
+    instance.nav = btn;
+    views.settings.before(root);
+    views[id] = root;
+    instance.dispose.push(() => {
+      btn.remove();
+      root.remove();
+      delete views[id];
+    });
+  }
+  function context(item, instance) {
+    const { manifest: m, id } = item;
+    const { signal } = instance.controller;
+    const live = () => item.instance === instance && !signal.aborted;
+    const check = (permission) => {
+      if (!live()) throw new DOMException("插件已停止", "AbortError");
+      if (permission && !m.permissions.includes(permission))
+        throw Error(m.name + " 未声明权限 " + permission);
+    };
+    function cleanup(fn) {
+      if (!live()) safeCall(fn);
+      else instance.dispose.push(fn);
+      return fn;
+    }
+    const storage = scopedStorage(id);
+    const ctx = {
+      apiVersion: API_VERSION,
+      manifest: m,
+      root: instance.root,
+      signal,
+      onDispose: cleanup,
+      get visible() {
+        return visible && store.activeView === id;
+      },
+      open: () => {
+        check("view");
+        open(id);
+      },
+      changed: () => {
+        if (!live()) return;
+        changed(item);
+        for (const service of m.services || []) notifyStore("plugin:" + service);
+      },
+      refresh: () => (live() ? refresh(item) : Promise.resolve()),
+      listen(target, type, fn, options = {}) {
+        check();
+        target.addEventListener(type, fn, { ...options, signal });
+        return () => target.removeEventListener(type, fn, options);
+      },
+      interval(fn, ms) {
+        check("poll");
+        const handle = setInterval(() => {
+          if (live() && visible) safeCall(fn);
+        }, ms);
+        return cleanup(() => clearInterval(handle));
+      },
+      settings: {
+        get() {
+          check("settings");
+          return structuredClone(item.settings);
+        },
+        update: (patch) => {
+          check("settings");
+          return configure(id, { settings: patch });
+        },
+        onChange(fn) {
+          check("settings");
+          instance.onSettings.add(fn);
+          return () => instance.onSettings.delete(fn);
+        },
+        open() {
+          check("settings");
+          switchView("plugins", id);
+        },
+      },
+      storage: Object.fromEntries(
+        Object.keys(storage).map((k) => [
+          k,
+          (...args) => {
+            check("storage");
+            return storage[k](...args);
+          },
+        ]),
+      ),
+      async call(command, params = {}) {
+        check("native");
+        if (!m.commands.includes(command)) throw Error("未声明的本机命令 " + command);
+        const revision = instance.revision;
+        const result = await api.pluginInvoke(id, command, params);
+        check();
+        if (instance.revision !== revision) throw new DOMException("插件设置已更新", "AbortError");
+        return result;
+      },
+      async onNative(name, fn) {
+        check("events");
+        check("native");
+        if (!(m.events || []).includes(name)) throw Error("未声明的本机事件 " + name);
+        const stop = await api.listen(name, (event) => {
+          if (live()) safeCall(() => fn(event.payload));
+        });
+        return cleanup(stop);
+      },
+      events: {
+        on(name, fn) {
+          check("events");
+          return ctx.listen(bus, name, (e) => safeCall(() => fn(structuredClone(e.detail))));
+        },
+        emit(name, data) {
+          check("events");
+          bus.dispatchEvent(new CustomEvent(id + ":" + name, { detail: structuredClone(data) }));
+        },
+      },
+      services: {
+        provide(name, value) {
+          check("services");
+          if (!m.services?.includes(name)) throw Error("未声明的服务 " + name);
+          return cleanup(provideService(item, name, value));
+        },
+        get(name) {
+          check("services");
+          return getService(name);
+        },
+      },
+      commands: {
+        execute(key) {
+          check("commands");
+          return execute(id, key);
+        },
+        register(name, title, run) {
+          check("commands");
+          if (item.commands.has(name) || typeof run !== "function" || !/^[a-zA-Z][\w-]*$/.test(name))
+            throw Error("重复或无效命令 " + name);
+          item.commands.set(name, { title, run });
+          return () => item.commands.delete(name);
+        },
+      },
+      search(fn) {
+        check("search");
+        instance.search = fn;
+      },
+      status(level, text) {
+        if (!live()) return;
+        item.status = { level, text: String(text).slice(0, 200) };
+        changed(item);
+      },
+      metric(label, value, tone = "") {
+        check("metrics");
+        if (!instance.metric) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.dataset.plugin = id;
+          chip.onclick = ctx.open;
+          chip.append(document.createElement("span"), document.createElement("strong"));
+          insertOrdered(document.querySelector("#plugin-metrics"), chip, id);
+          instance.metric = chip;
+          cleanup(() => chip.remove());
+        }
+        const chip = instance.metric;
+        chip.className = "metric-chip" + (["warn", "danger"].includes(tone) ? " is-" + tone : "");
+        chip.firstChild.textContent = label;
+        chip.lastChild.textContent = value;
+        chip.title = "打开 " + m.name;
+      },
+      workspace: {
+        open(target, arg) {
+          check("workspace");
+          if (!Object.hasOwn(targets, target)) throw Error("未知工作区页面");
+          if (target === "newChat") return newChat(arg);
+          if (target === "swarm") return swarm();
+          switchView(target === "workspace" ? "herdr" : target);
+        },
+        focus() {
+          check("workspace");
+          return focusWindow();
+        },
+      },
+      async copy(text) {
+        check("copy");
+        await api.copyText(text);
+      },
+    };
+    return Object.freeze(ctx);
+  }
+
+  function schedule(item) {
+    const instance = item.instance;
+    if (!instance) return;
+    clearTimeout(instance.timer);
+    if (!visible || item.phase !== "active" || !instance.control?.refresh || !instance.control.poll) return;
+    let ms;
+    try {
+      ms = typeof instance.control.poll === "function" ? instance.control.poll() : instance.control.poll;
+    } catch (error) {
+      log(item, error);
+      return;
+    }
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    instance.timer = setTimeout(() => refresh(item), ms);
+  }
+  function refresh(item) {
+    const active = item.instance;
+    if (!active || item.phase !== "active" || !active.control?.refresh) return Promise.resolve();
+    if (active.running) return active.running;
+    clearTimeout(active.timer);
+    active.running = Promise.resolve()
+      .then(() => {
+        if (active === item.instance) return active.control.refresh();
+      })
+      .then(() => {
+        if (active === item.instance) {
+          item.lastRefresh = Date.now();
+          item.error = "";
+          changed(item);
+        }
+      })
+      .catch((e) => {
+        if (active === item.instance && e.name !== "AbortError") log(item, e);
+      })
+      .finally(() => {
+        active.running = null;
+        if (active === item.instance) schedule(item);
+      });
+    return active.running;
+  }
+  function dispose(item, replacing = false) {
+    const instance = item.instance;
+    if (!instance) return;
+    if (!replacing && store.activeView === item.id) switchView("plugins", item.id);
+    item.instance = null;
+    instance.controller.abort();
+    clearTimeout(instance.timer);
+    for (const fn of instance.dispose.reverse()) safeCall(fn);
+    item.commands.clear();
+    item.status = null;
+    item.phase = "disabled";
+    item.error = "";
+    changed(item, true);
+  }
+  // A stalled optional module must not block the workspace. Startup of
+  // individual plugins is bounded and disposes any resources registered so far.
+  async function bounded(work, signal) {
+    let timer, cancel;
+    signal?.throwIfAborted();
+    try {
+      return await Promise.race([
+        work,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("启动插件超时")), 10000);
+          cancel = () => reject(signal.reason);
+          signal?.addEventListener("abort", cancel, { once: true });
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+  async function activate(item) {
+    if (item.incompatible || item.instance || !item.enabled) return;
+    const instance = { controller: new AbortController(), revision: 0, onSettings: new Set(), dispose: [] };
+    item.instance = instance;
+    item.phase = "starting";
+    item.error = "";
+    changed(item);
+    try {
+      const mod = await bounded(item.def.load(), instance.controller.signal);
+      if (item.instance !== instance) return;
+      mount(item, instance);
+      const ctx = context(item, instance);
+      const setup = Promise.resolve(mod.activate(ctx)).then((control) => {
+        if (typeof control?.dispose === "function") ctx.onDispose(() => control.dispose());
+        return control;
+      });
+      const control = (await bounded(setup, instance.controller.signal)) || {};
+      if (item.instance !== instance) return;
+      if (control.poll && !item.manifest.permissions.includes("poll")) throw Error("插件未声明后台刷新权限");
+      instance.control = control;
+      if (instance.nav) insertOrdered(document.getElementById("plugin-nav"), instance.nav, item.id);
+      item.phase = "active";
+      if (store.activeView === item.id) switchView(item.id);
+      changed(item, true);
+      if (visible) void refresh(item);
+    } catch (e) {
+      if (item.instance !== instance) return;
+      dispose(item);
+      item.phase = "failed";
+      log(item, e);
+    }
+  }
+  async function configure(id, { enabled, settings }) {
+    const item = lookup(id);
+    if (item.busy || item.incompatible) throw Error("插件正在变更或版本不匹配");
+    item.busy = true;
+    changed(item);
+    try {
+      if (settings) {
+        const fields = item.manifest.fields || [];
+        for (const [key, value] of Object.entries(settings)) {
+          const field = fields.find((f) => f.key === key);
+          if (!field || (field.type === "password" && !item.native)) throw Error("未声明的设置 " + key);
+          if (
+            field.type === "number"
+              ? !Number.isInteger(value) || value < field.min || value > field.max
+              : typeof value !== "string"
+          )
+            throw Error("设置无效 " + field.label);
+          if (field.type === "url") {
+            let url;
+            try {
+              url = new URL(value);
+            } catch {}
+            if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
+              throw Error("请填写有效的 HTTP 或 HTTPS 地址");
+          }
+        }
+      }
+      let saved;
+      if (item.native) saved = await api.pluginConfigure(id, { enabled, settings });
+      else {
+        saved = { enabled: enabled ?? item.enabled, settings: { ...item.settings, ...settings } };
+        localStorage.setItem(prefix(id) + "settings", JSON.stringify(saved));
+      }
+      // Endpoint-bound lists, dialogs and pending calls must not migrate to a
+      // new account. Only fields marked by the plugin trigger a fresh instance.
+      const reload =
+        settings &&
+        item.manifest.fields?.some(
+          (field) =>
+            field.reloadOnChange &&
+            Object.hasOwn(settings, field.key) &&
+            (field.type === "password" || saved.settings[field.key] !== item.settings[field.key]),
+        );
+      if (reload && saved.enabled) {
+        dispose(item, true);
+        item.lastRefresh = 0;
+      }
+      item.settings = saved.settings;
+      item.enabled = saved.enabled;
+      if (!item.enabled) {
+        dispose(item);
+        item.phase = "disabled";
+        item.error = "";
+      } else if (!item.instance) await activate(item);
+      else if (settings) {
+        const inst = item.instance;
+        inst.revision++;
+        for (const fn of inst.onSettings) safeCall(() => fn(structuredClone(item.settings)));
+        // No self-deadlock when an extension saves a preference during refresh.
+        if (visible) {
+          if (inst.running)
+            void inst.running.then(() => {
+              if (inst === item.instance) void refresh(item);
+            });
+          else void refresh(item);
+        }
+      }
+      return structuredClone(item.settings);
+    } catch (e) {
+      log(item, e);
+      throw e;
+    } finally {
+      item.busy = false;
+      changed(item, true);
+    }
+  }
+  async function start() {
+    let native = [],
+      failed = "";
+    try {
+      native = await bounded(api.pluginList());
+    } catch (e) {
+      failed = message(e);
+    }
+    for (const def of bundled) {
+      try {
+        const item = register(
+          def,
+          native.find((p) => p.id === def.manifest.id),
+        );
+        if (failed && item.incompatible) log(item, failed);
+      } catch (e) {
+        console.error("插件注册失败", e);
+      }
+    }
+    const packages = loadJSON(LOCAL, []);
+    if (Array.isArray(packages))
+      for (const src of packages) {
+        try {
+          register(parsePackage(src));
+        } catch (e) {
+          console.warn("无法加载本地插件", e);
+        }
+      }
+    loading = false;
+    changed(null);
+    await Promise.allSettled([...entries.values()].map(activate));
+    changed(null, true);
+  }
+  async function execute(id, key) {
+    const item = lookup(id);
+    const command = item.commands.get(key);
+    if (!command || item.phase !== "active") throw Error("命令已停用");
+    try {
+      return await command.run();
+    } catch (e) {
+      log(item, e);
+      throw e;
+    }
+  }
+  function search(query) {
+    const commandsOnly = query.startsWith(">");
+    const q = query.replace(/^>\s*/, "").toLowerCase();
+    const out = [];
+    const match = (text) => text.toLowerCase().includes(q);
+    if (match("插件管理 plugins"))
+      out.push({
+        kind: "面板",
+        title: "插件管理",
+        sub: "搜索、启停、配置和导入",
+        run: () => switchView("plugins"),
+      });
+    for (const item of entries.values()) {
+      if (item.phase !== "active") continue;
+      const { id, manifest: m } = item;
+      if (match(m.name + " " + m.description))
+        out.push({ kind: "插件", title: m.name, sub: m.description, run: () => open(id) });
+      for (const [key, cmd] of item.commands) {
+        if (match(m.name + " " + cmd.title))
+          out.push({
+            kind: m.name,
+            title: cmd.title,
+            sub: "插件命令",
+            run: () => execute(id, key).catch(() => switchView("plugins", id)),
+          });
+      }
+      if (!commandsOnly && item.instance.search) {
+        try {
+          for (const row of item.instance.search(q))
+            out.push({
+              ...row,
+              run: () => {
+                if (item.instance) (row.run || (() => open(id)))();
+              },
+            });
+        } catch (e) {
+          log(item, e);
+        }
+      }
+    }
+    return out;
+  }
+  return {
+    start,
+    open,
+    install,
+    uninstall,
+    configure,
+    execute,
+    search,
+    get loading() {
+      return loading;
+    },
+    list: () => [...entries.values()],
+    get: (id) => entries.get(id),
+    subscribe(fn) {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    },
+    emit(name, data) {
+      bus.dispatchEvent(new CustomEvent("host:" + name, { detail: structuredClone(data) }));
+    },
+    setVisible(value) {
+      visible = value;
+      bus.dispatchEvent(new CustomEvent("host:visibility", { detail: value }));
+      for (const item of entries.values()) schedule(item);
+    },
+    refreshAll: () => Promise.allSettled([...entries.values()].map(refresh)),
+    refresh: (id) => refresh(lookup(id)),
+    retry(id) {
+      const item = lookup(id);
+      dispose(item);
+      return activate(item);
+    },
+    async test(id, params) {
+      const item = lookup(id);
+      if (!item.native || item.phase !== "active" || !item.manifest.commands.includes("test"))
+        throw Error("请先启用此插件");
+      return api.pluginInvoke(id, "test", params);
+    },
+  };
+}

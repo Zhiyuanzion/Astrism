@@ -1,0 +1,346 @@
+// One Swarm host for CLI children, group members and autonomous /swarm runs.
+// Native records are projections. They never enter the persisted room list.
+import { api } from "../api.js";
+import { escapeHtml as esc } from "../store.js";
+import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./hive.js";
+import { icon } from "./library-groups.js";
+
+const HEAD_STATUS = {
+  planning: { text: "规划中", tone: "running" },
+  running: { text: "进行中", tone: "running" },
+  working: { text: "进行中", tone: "running" },
+  paused: { text: "已暂停", tone: "paused" },
+  completed: { text: "已完成", tone: "done" },
+  done: { text: "已完成", tone: "done" },
+  failed: { text: "失败", tone: "failed" },
+  error: { text: "失败", tone: "failed" },
+  cancelled: { text: "已取消", tone: "muted" },
+  interrupted: { text: "已中断", tone: "failed" },
+  idle: { text: "空闲", tone: "muted" },
+};
+
+export function nativeRun({ key, title, cwd }, children, displayName) {
+  const members = [];
+  const seen = new Set();
+  function add(record, parent) {
+    // Claude may use one session_id for every worker. A transcript is the
+    // smallest addressable unit and may have its own nested children.
+    const id = record.id || record.path;
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const name = record.member_name || displayName(record.agent);
+    const task = record.title && record.title !== name && record.title !== record.session_id ? record.title : "";
+    const member = {
+      key: id,
+      agent_type: record.agent,
+      display_name: name,
+      role: task,
+      model: record.model,
+      status: record.member_status || "recorded",
+      record,
+      depth: parent ? parent.depth + 1 : 0,
+      parent: parent?.key,
+      parentName: parent?.display_name,
+    };
+    members.push(member);
+    for (const child of record.children || []) add(child, member);
+  }
+  for (const record of children) add(record, null);
+  return {
+    id: "native:" + key,
+    title,
+    goal: title,
+    project_dir: cwd,
+    members,
+    messages: [],
+    hive: { mode: "native", steps: members.map((m) => ({ kind: "subagent", agent: m.key, status: m.status })) },
+  };
+}
+
+// A group's real roster and messages stay in the group. Its members may
+// independently have native task trees, available in the same source switcher.
+export function groupRun(room) {
+  return {
+    ...room,
+    id: "group:" + room.id,
+    hive: {
+      mode: "group",
+      steps: room.members.map((m) => ({
+        agent: m.agent_type,
+        kind: "group",
+        status: m.status === "working" ? "working" : "idle",
+      })),
+    },
+  };
+}
+
+function mountRecord(node, member, { transcript, quote }) {
+  const { record: r } = member;
+  const meta = memberDisplayMeta(member);
+  const titleText = meta.title;
+  const subParts = [meta.badge && meta.badge !== titleText ? meta.badge : "", member.model || ""].filter(Boolean);
+  node.innerHTML = `<header class="swarm-reader-head"><button type="button" class="btn btn-sm" data-back>← 返回</button>
+    <div class="swarm-reader-title"><strong>${esc(titleText)}</strong>${subParts.length ? `<small>${esc(subParts.join(" · "))}</small>` : ""}</div>
+    <button type="button" class="btn btn-sm" data-reload>刷新记录</button></header>
+    <section class="swarm-transcript" aria-live="polite"></section>`;
+  const body = node.querySelector(".swarm-transcript");
+  const reload = node.querySelector("[data-reload]");
+  let request = 0;
+  async function load(page) {
+    const n = ++request;
+    const existing = body.querySelector("[data-more]");
+    body.querySelector("[role=alert]")?.remove();
+    if (existing) existing.disabled = true;
+    if (!body.childElementCount) body.textContent = "正在读取成员记录…";
+    reload.disabled = true;
+    try {
+      const result = await api.getAgentSession(r.path, page?.next_limit, page?.snapshot_end);
+      if (n !== request || !body.isConnected) return;
+      if (!result?.detail?.turns?.length) throw Error("暂无可读记录");
+      if (page?.snapshot_end != null && result.page?.snapshot_end !== page.snapshot_end) {
+        throw Error("记录已变化，请刷新后重试");
+      }
+      const turns = result.detail.turns;
+      const fragment = transcript(turns);
+      const anchor = body.scrollHeight - body.scrollTop;
+      body.replaceChildren();
+      if (result.page?.next_limit) {
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "btn btn-sm";
+        more.dataset.more = "";
+        more.textContent = "加载更早的记录";
+        more.onclick = () => load(result.page);
+        body.append(more);
+      } else if (result.page?.byte_clipped) {
+        body.append("仅显示可读取的最近记录");
+      }
+      body.append(fragment);
+      const answer = [...turns].reverse().find((t) => t.role === "assistant" && t.blocks?.some((b) => b.block_type === "text" && b.text));
+      if (answer && quote) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-sm";
+        button.dataset.quoteAnswer = "";
+        button.textContent = "引用最后回复到草稿";
+        button.onclick = () => quote(answer.blocks.filter((b) => b.block_type === "text").map((b) => b.text).join("\n\n"));
+        body.append(button);
+      }
+      if (page) body.scrollTop = body.scrollHeight - anchor;
+    } catch (error) {
+      if (n !== request || !body.isConnected) return;
+      if (!body.childElementCount) body.textContent = "";
+      const alert = document.createElement("div");
+      alert.setAttribute("role", "alert");
+      alert.textContent = String(error?.message || error);
+      const retry = document.createElement("button");
+      retry.className = "btn btn-sm";
+      retry.textContent = "重试";
+      retry.onclick = () => load(page);
+      alert.append(" ", retry);
+      body.prepend(alert);
+      if (existing) existing.disabled = false;
+    } finally {
+      if (n === request) reload.disabled = false;
+    }
+  }
+  reload.onclick = () => load();
+  load();
+}
+
+export function installSwarmPanel(container, hooks) {
+  const sidebar = container.querySelector("#swarm-panel");
+  const trigger = container.querySelector("#swarm-open");
+  const host = container.querySelector(".harness-workspace");
+  sidebar.innerHTML = `<header class="swarm-panel-head">
+    <span class="swarm-head-brand">${icon("members", 16)}<strong class="swarm-head-title">Swarm</strong></span>
+    <span class="swarm-head-status" hidden><i class="swarm-head-dot"></i><span></span></span>
+    <button type="button" class="library-icon" data-swarm-refresh title="刷新协作" aria-label="刷新协作">↻</button>
+    <button type="button" class="library-icon" data-swarm-close title="关闭 Swarm (Esc)" aria-label="关闭 Swarm">${icon("close")}</button>
+    </header>
+    <div class="swarm-scope" hidden>
+      <strong></strong><select class="input" aria-label="切换 Swarm 任务"></select>
+    </div>
+    <div class="swarm-panel-content"></div>`;
+
+  const pane = sidebar.querySelector(".swarm-panel-content");
+  const scopeRow = sidebar.querySelector(".swarm-scope");
+  const source = sidebar.querySelector(".swarm-scope select");
+  const heading = sidebar.querySelector(".swarm-scope strong");
+  const headTitle = sidebar.querySelector(".swarm-head-title");
+  const headStatus = sidebar.querySelector(".swarm-head-status");
+  const headStatusText = headStatus.querySelector("span");
+  const closeBtn = sidebar.querySelector("[data-swarm-close]");
+  const refresh = sidebar.querySelector("[data-swarm-refresh]");
+
+  const choices = new Map();
+  let owner = "";
+  let current = null;
+  let options = "";
+  let previousFocus;
+
+  function updateHeader(run, scopeTitle) {
+    if (!run) {
+      headTitle.textContent = "Swarm";
+      headTitle.title = "Swarm";
+      headStatus.hidden = true;
+      return;
+    }
+    const title = run.goal || run.title || scopeTitle || "Swarm";
+    headTitle.textContent = title;
+    headTitle.title = title;
+    if (run.hive?.mode === "native") {
+      const busy = (run.members || []).some((m) => ["working", "running", "planning"].includes(m.status));
+      headStatus.dataset.tone = busy ? "running" : "done";
+      headStatusText.textContent = busy ? "进行中" : "已完成";
+      headStatus.hidden = false;
+      return;
+    }
+    const st = hiveStatus(run);
+    const meta = HEAD_STATUS[st] || { text: st, tone: "muted" };
+    headStatus.dataset.tone = meta.tone;
+    headStatusText.textContent = meta.text;
+    headStatus.hidden = false;
+  }
+
+  function close({ restore = true } = {}) {
+    if (sidebar.hidden) return;
+    sidebar.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    pane.replaceChildren();
+    pane.__orchPaintSwarmFeed = null;
+    current = null;
+    if (restore) (previousFocus?.isConnected && previousFocus.offsetHeight ? previousFocus : trigger).focus({ preventScroll: true });
+  }
+
+  function sync({ id, tab, opening = false, skipFocus = false } = {}) {
+    const scope = hooks.scope();
+    const count = scope.total;
+    const runs = scope.runs();
+    const hasBusy = runs.some((r) => ["planning", "running", "working"].includes(r.hive?.status) || (r.hive?.steps || []).some((s) => ["pending", "planning", "working", "running"].includes(s.status)));
+    trigger.querySelector("small").textContent = count || "";
+    trigger.classList.toggle("has-active-swarm", hasBusy);
+    trigger.dataset.busy = hasBusy ? "1" : "";
+    trigger.title = hasBusy
+      ? `Swarm · 协作进行中（${count} 位成员）`
+      : count
+        ? `Swarm · ${count} 位成员`
+        : "Swarm · 查看协作进度与成员";
+    if (sidebar.hidden && !opening) return;
+    if (!opening && scope.owner !== owner) {
+      if (host.clientWidth < 940) return close({ restore: false });
+      current = null;
+    }
+    owner = scope.owner;
+    if (opening && sidebar.hidden) previousFocus = document.activeElement;
+    sidebar.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    heading.textContent = scope.title;
+    heading.title = scope.title;
+    const nextOptions = JSON.stringify(runs.map((r) => [r.id, r.title, r.goal, (r.members || []).length, r.hive?.status || ""]));
+    if (nextOptions !== options) {
+      options = nextOptions;
+      source.replaceChildren(
+        ...runs.map((run) => {
+          const title =
+            run.hive.mode === "native"
+              ? "子代理 · " + run.members.length + (runs.some((r) => r.hive.mode === "group") ? " · " + run.title : "")
+              : run.hive.mode === "group"
+                ? "群聊成员 · " + run.members.length
+                : (isAutonomousHive(run) ? "自主 · " : "/swarm · ") + run.goal;
+          return new Option(title, run.id);
+        })
+      );
+    }
+    // Show switcher bar only when multiple sources exist.
+    scopeRow.hidden = runs.length < 2;
+    source.hidden = runs.length < 2;
+    const preferred = id || choices.get(owner);
+    current = runs.find((r) => r.id === preferred) || runs[0];
+    updateHeader(current, scope.title);
+    if (!current) {
+      if (!pane.querySelector(".swarm-empty")) {
+        pane.innerHTML = `<div class="swarm-empty">${icon("members", 28)}<strong>暂无协作任务</strong>
+          <p>主代理在对话中调用协作/委派工具或子代理时，任务流与移交链路会自动显示在这里</p></div>`;
+      }
+    } else {
+      choices.set(owner, current.id);
+      source.value = current.id;
+      const roomId = current.id;
+      renderHive(pane, current, {
+        avatar: hooks.avatar,
+        markdown: hooks.markdown,
+        tab,
+        stamp: hooks.stamp,
+        readRecord: (node, member) =>
+          mountRecord(node, member, {
+            transcript: hooks.transcript,
+            quote: scope.canQuote
+              ? (text) => {
+                  if (hooks.quote(text)) close({ restore: false });
+                }
+              : null,
+          }),
+        onUpdate(next) {
+          if (next) hooks.update(next);
+          if (current?.id !== roomId) return null;
+          if (next) updateHeader(next, scope.title);
+          return next || current;
+        },
+      });
+    }
+    if (opening && !skipFocus) closeBtn.focus({ preventScroll: true });
+  }
+
+  function open(id, tab, { skipFocus = false } = {}) {
+    sync({ opening: true, id, tab, skipFocus });
+  }
+  function toggle() {
+    if (sidebar.hidden) open();
+    else close();
+  }
+
+  trigger.onclick = toggle;
+  closeBtn.onclick = () => close();
+  source.onchange = () => sync({ id: source.value });
+  refresh.onclick = async () => {
+    refresh.disabled = true;
+    try {
+      await hooks.refresh();
+      sync();
+    } finally {
+      refresh.disabled = false;
+    }
+  };
+
+  sidebar.addEventListener("click", (e) => {
+    const copy = e.target.closest("[data-copy-code]");
+    if (copy) hooks.copyCode(copy);
+  });
+  sidebar.addEventListener(
+    "toggle",
+    (e) => {
+      if (e.target.open && e.target.classList.contains("tl-node")) hooks.showBody(e.target);
+    },
+    true
+  );
+  container.addEventListener("click", (e) => {
+    const button = e.target.closest("[data-open-swarm-call]");
+    if (button) open(button.dataset.openSwarmCall, "board");
+  });
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (sidebar.hidden || e.key !== "Escape" || e.isComposing || !sidebar.offsetWidth || document.querySelector("dialog[open]")) return;
+      if (!sidebar.contains(e.target) && host.clientWidth >= 940) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const back = pane.querySelector("[data-back]");
+      if (back) back.click();
+      else close();
+    },
+    true
+  );
+
+  return { sync, open, close, toggle, isOpen: () => !sidebar.hidden };
+}

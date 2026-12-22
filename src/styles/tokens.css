@@ -1,0 +1,163 @@
+:root {
+  color-scheme: light;
+
+  /* Ink & Typography */
+  --ink: #132036;
+  --ink-soft: #384c6c;
+  --ink-muted: #5d7090;
+  --on-ink: #f8fbff;
+
+  /* Luminous Porcelain-Glass Blue & Gold Palette (Light Default) */
+  --blue: #256ce0;
+  --blue-light: #6eb0ff;
+  --blue-soft: rgba(43, 116, 228, 0.13);
+  --gold: #c99c47;
+  --gold-light: #efd189;
+  --gold-soft: rgba(201, 156, 71, 0.16);
+  --danger: #d94646;
+  --danger-soft: rgba(217, 70, 70, 0.13);
+  --success: #138a57;
+  --success-soft: rgba(22, 145, 92, 0.13);
+
+  /* Surface Ladder: Shell -> Paper -> Subtle -> Selected */
+  --surface-shell: rgba(244, 248, 255, 0.68);
+  --surface-topbar: rgba(250, 252, 255, 0.84);
+  --surface-rail: rgba(247, 250, 255, 0.72);
+  --surface-panel: rgba(255, 255, 255, 0.78);
+  --surface-paper: #ffffff;
+  --surface-subtle: #f3f7fd;
+  --surface-selected: rgba(37, 108, 224, 0.12);
+  --surface-hover: rgba(19, 32, 54, 0.05);
+  --surface-glass: linear-gradient(155deg, #ffffff 0%, #f5f9ff 100%);
+  --surface-glass-hover: linear-gradient(155deg, #ffffff 0%, #edf4ff 100%);
+  --surface-input: #ffffff;
+  --surface-input-focus: #ffffff;
+  --surface-overlay: rgba(255, 255, 255, 0.94);
+
+  /* Glass reserved strictly for outer shell & floating overlays */
+  --blur-glass: blur(18px) saturate(1.25);
+  --blur-overlay: blur(20px) saturate(1.25);
+
+  /* Structural Hairlines */
+  --line: rgba(22, 34, 56, 0.10);
+  --line-strong: rgba(22, 34, 56, 0.20);
+  --rim-white: rgba(255, 255, 255, 0.85);
+
+  /* Unified Control & Surface Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --control-h: 32px;
+  --control-h-sm: 26px;
+  --control-radius: 7px;
+  --control-disabled-bg: rgba(22, 34, 56, 0.05);
+  --control-disabled-fg: rgba(93, 112, 144, 0.65);
+
+  /* Elevation (Flat-by-default; lift reserved for floating overlays) */
+  --shadow-card: 0 1px 3px rgba(18, 36, 68, 0.04);
+  --shadow-hover: 0 4px 12px rgba(37, 108, 224, 0.10);
+  --shadow-lift: 0 14px 36px rgba(15, 28, 56, 0.18), 0 0 0 1px rgba(22, 34, 56, 0.08);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Layout Dimensions */
+  --topbar-height: 40px;
+  --rail-width: 52px;
+
+  /* Formal UI Typography: Arial (Latin) + Microsoft YaHei UI (CJK), Consolas (mono) */
+  --font-sans: "Arial", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-serif: "Georgia", "Times New Roman", "Songti SC", "SimSun", serif;
+  --font-mono: "Consolas", "Courier New", ui-monospace, monospace;
+}
+
+/* Deep Obsidian-Sapphire Dark Theme */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ink: #eef2f9;
+  --ink-soft: #b4c2d9;
+  --ink-muted: #7f90ad;
+  --on-ink: #0b111e;
+
+  --blue: #5ea0ff;
+  --blue-light: #8fc0ff;
+  --blue-soft: rgba(94, 160, 255, 0.16);
+  --gold: #dfba67;
+  --gold-light: #f3d796;
+  --gold-soft: rgba(223, 186, 103, 0.18);
+  --danger: #f06a6a;
+  --danger-soft: rgba(240, 106, 106, 0.16);
+  --success: #38c186;
+  --success-soft: rgba(56, 193, 134, 0.16);
+
+  --surface-shell: rgba(11, 17, 30, 0.78);
+  --surface-topbar: rgba(15, 22, 38, 0.88);
+  --surface-rail: rgba(13, 19, 34, 0.82);
+  --surface-panel: rgba(17, 25, 43, 0.86);
+  --surface-paper: #131b2e;
+  --surface-subtle: #19233a;
+  --surface-selected: rgba(94, 160, 255, 0.18);
+  --surface-hover: rgba(238, 242, 249, 0.06);
+  --surface-glass: linear-gradient(155deg, #162036 0%, #111829 100%);
+  --surface-glass-hover: linear-gradient(155deg, #1b2742 0%, #151e33 100%);
+  --surface-input: #0e1525;
+  --surface-input-focus: #121b2f;
+  --surface-overlay: rgba(18, 26, 44, 0.96);
+
+  --line: rgba(180, 194, 217, 0.13);
+  --line-strong: rgba(180, 194, 217, 0.24);
+  --rim-white: rgba(255, 255, 255, 0.10);
+
+  --control-disabled-bg: rgba(255, 255, 255, 0.04);
+  --control-disabled-fg: rgba(127, 144, 173, 0.55);
+
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --shadow-hover: 0 4px 14px rgba(0, 0, 0, 0.35);
+  --shadow-lift: 0 18px 46px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(180, 194, 217, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    color-scheme: dark;
+
+    --ink: #eef2f9;
+    --ink-soft: #b4c2d9;
+    --ink-muted: #7f90ad;
+    --on-ink: #0b111e;
+
+    --blue: #5ea0ff;
+    --blue-light: #8fc0ff;
+    --blue-soft: rgba(94, 160, 255, 0.16);
+    --gold: #dfba67;
+    --gold-light: #f3d796;
+    --gold-soft: rgba(223, 186, 103, 0.18);
+    --danger: #f06a6a;
+    --danger-soft: rgba(240, 106, 106, 0.16);
+    --success: #38c186;
+    --success-soft: rgba(56, 193, 134, 0.16);
+
+    --surface-shell: rgba(11, 17, 30, 0.78);
+    --surface-topbar: rgba(15, 22, 38, 0.88);
+    --surface-rail: rgba(13, 19, 34, 0.82);
+    --surface-panel: rgba(17, 25, 43, 0.86);
+    --surface-paper: #131b2e;
+    --surface-subtle: #19233a;
+    --surface-selected: rgba(94, 160, 255, 0.18);
+    --surface-hover: rgba(238, 242, 249, 0.06);
+    --surface-glass: linear-gradient(155deg, #162036 0%, #111829 100%);
+    --surface-glass-hover: linear-gradient(155deg, #1b2742 0%, #151e33 100%);
+    --surface-input: #0e1525;
+    --surface-input-focus: #121b2f;
+    --surface-overlay: rgba(18, 26, 44, 0.96);
+
+    --line: rgba(180, 194, 217, 0.13);
+    --line-strong: rgba(180, 194, 217, 0.24);
+    --rim-white: rgba(255, 255, 255, 0.10);
+
+    --control-disabled-bg: rgba(255, 255, 255, 0.04);
+    --control-disabled-fg: rgba(127, 144, 173, 0.55);
+
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.25);
+    --shadow-hover: 0 4px 14px rgba(0, 0, 0, 0.35);
+    --shadow-lift: 0 18px 46px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(180, 194, 217, 0.14);
+  }
+}

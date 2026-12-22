@@ -1,0 +1,27 @@
+{
+  "id": "work-notes",
+  "apiVersion": 1,
+  "name": "工作便签",
+  "version": "1.0.0",
+  "author": "本地",
+  "description": "记录项目线索，快速打开 Swarm 和新对话。",
+  "icon": "note",
+  "notes": true,
+  "actions": [
+    {
+      "type": "open",
+      "target": "swarm",
+      "label": "查看 Swarm"
+    },
+    {
+      "type": "open",
+      "target": "newChat",
+      "label": "新建对话"
+    },
+    {
+      "type": "copy",
+      "label": "复制复核模板",
+      "text": "请逐项核对结论、证据和未完成的部分。"
+    }
+  ]
+}

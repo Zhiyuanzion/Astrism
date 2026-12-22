@@ -1,0 +1,72 @@
+/* Browsing is opt-in, read-only, and never inserts content into the composer. */
+.project-files [hidden] { display: none !important; }
+.project-files {
+  margin: auto; padding: 0; overflow: hidden;
+  width: min(1080px, 94vw); height: min(760px, 88vh);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-lg);
+  background: var(--surface-paper); color: var(--ink);
+  box-shadow: var(--shadow-lift); font: 13px/1.5 var(--font-sans);
+}
+.project-files[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.project-files::backdrop { background: rgba(12, 21, 39, .36); }
+.project-files header, .pf-nav, .pf-file, .pf-row {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.project-files header { border-bottom: 1px solid var(--line); padding: 12px 16px; }
+.project-files header strong { font-size: 15px; white-space: nowrap; }
+.project-files header small {
+  background: var(--blue-soft); color: var(--blue); padding: 1px 6px;
+  border-radius: var(--radius-sm); font-size: 12px;
+}
+.project-files [data-close] { font-size: 18px; min-width: 28px; padding: 0; }
+.project-files code, .pf-row span:nth-child(2) {
+  flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.project-files code { font: 12px/1.6 var(--font-mono); }
+.project-files small { white-space: nowrap; color: var(--ink-muted); font-size: 11px; }
+.project-files header code { color: var(--ink-soft); margin-left: 4px; }
+.pf-notice, .pf-hint {
+  align-self: center; text-align: center; padding: 18px; margin: 0;
+  color: var(--ink-muted); overflow-wrap: anywhere; font-size: 13px;
+}
+.pf-notice button { margin-top: 12px; }
+.pf-main { display: grid; grid-template-columns: clamp(245px, 29%, 330px) minmax(0, 1fr); min-height: 0; }
+.pf-main aside, .pf-main section { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.pf-main aside { padding: 12px; background: var(--surface-subtle); border-right: 1px solid var(--line); gap: 8px; }
+.pf-nav [data-reload] { margin-left: auto; }
+.pf-main .pf-location { flex: none; color: var(--ink-soft); }
+.pf-main input {
+  min-width: 0; width: 100%; padding: 6px 9px; font: inherit;
+  background: var(--surface-input); border: 1px solid var(--line-strong);
+  color: var(--ink); border-radius: var(--control-radius);
+}
+.pf-list { overflow: auto; flex: 1; min-height: 0; }
+.pf-row {
+  width: 100%; min-height: 31px; padding: 4px 7px; margin: 1px 0;
+  font: inherit; text-align: left; color: var(--ink); cursor: pointer;
+  background: transparent; border: none; border-radius: var(--radius-sm);
+}
+.pf-row span:first-child { color: var(--blue); font: bold 18px/1 var(--font-sans); width: 9px; }
+.pf-row:hover { background: var(--surface-hover); }
+.pf-row[aria-pressed=true] { background: var(--surface-selected); color: var(--blue); }
+.pf-row:focus-visible, .project-files pre:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.project-files .pf-count { white-space: normal; line-height: 1.5; }
+.pf-file { border-bottom: 1px solid var(--line); padding: 12px 16px; }
+.pf-preview { flex: 1; overflow: auto; min-height: 0; display: grid; grid-template: 100% / minmax(0, 1fr); }
+.pf-preview pre {
+  overflow: auto; margin: 0; padding: 16px; tab-size: 4; white-space: pre;
+  color: var(--ink); background: var(--surface-paper); font: 13px/1.65 var(--font-mono);
+  user-select: text; -webkit-user-select: text;
+}
+.pf-preview img { max-width: 95%; max-height: 95%; place-self: center; object-fit: contain; }
+@media (max-width: 660px) {
+  .pf-main { grid-template: minmax(135px, 40%) minmax(0, 1fr) / minmax(0, 1fr); }
+  .pf-main aside {
+    display: grid; grid-template: auto auto minmax(0, 1fr) / auto minmax(0, 1fr);
+    border-right: none; border-bottom: 1px solid var(--line); padding: 7px 10px;
+  }
+  .pf-main input { grid-column: 2; grid-row: 1; }
+  .pf-location { grid-column: 1; grid-row: 2; max-width: 150px; }
+  .pf-list { grid-column: 1/-1; grid-row: 3; }
+  .project-files header, .pf-file { padding: 8px; gap: 5px; }
+}

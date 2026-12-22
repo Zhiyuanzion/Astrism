@@ -1,0 +1,913 @@
+/* ==========================================================================
+   3D Collectible Agent Cards — Single-Sided Art Nouveau Deck + Floating Emblems
+   Crisp native-DPI idle rendering (3D transform active only while tilting),
+   zero emblem-header overlap, zero ugly scrollbars, unified porcelain panel harmony.
+   ========================================================================== */
+
+.mcard-overlay {
+  --mc-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --mc-fade: cubic-bezier(0.33, 1, 0.68, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 105;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(14px, 2.2vw, 26px);
+  overflow: hidden auto;
+  color: var(--ink);
+  background:
+    radial-gradient(65% 50% at 50% 42%, rgba(37, 108, 224, 0.14), transparent 70%),
+    rgba(244, 246, 251, 0.92);
+  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+  backdrop-filter: blur(14px) saturate(1.1);
+  opacity: 0;
+  outline: none;
+  transition: opacity 0.35s var(--mc-fade);
+}
+
+:root[data-theme="dark"] .mcard-overlay {
+  background:
+    radial-gradient(65% 50% at 50% 42%, rgba(94, 160, 255, 0.18), transparent 70%),
+    rgba(10, 14, 26, 0.94);
+}
+
+.mcard-overlay[data-state="open"] { opacity: 1; }
+.mcard-overlay[data-state="closing"] { opacity: 0; transition-duration: 0.24s; }
+
+.mcard-top {
+  position: relative;
+  z-index: 2;
+  width: min(100%, 560px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mcard-brand {
+  font: 700 11.5px var(--font-sans);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.mcard-series {
+  font: 500 11px var(--font-mono);
+  color: var(--ink-muted);
+}
+
+.mcard-close {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  z-index: 3;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-overlay);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+/* ---------- Deck Slot (No fractional CSS scale -> 100% native crisp text!) ---------- */
+.mcard-deck-slot {
+  flex: 0 0 auto;
+  scroll-snap-align: center;
+  transition: transform 0.22s var(--ease), opacity 0.22s var(--ease);
+}
+
+.mcard-deck-slot:not(.is-selected) {
+  opacity: 0.78;
+  transform: translateY(8px);
+}
+
+.mcard-deck-slot:not(.is-selected):hover {
+  opacity: 0.96;
+  transform: translateY(2px);
+}
+
+.mcard-deck-slot.is-selected {
+  opacity: 1;
+  transform: translateY(0);
+  z-index: 2;
+}
+
+.mcard-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.mcard-stage[data-mode="modal"] {
+  flex: 1;
+  justify-content: center;
+  padding: clamp(8px, 2vh, 22px) 0;
+  gap: 14px;
+  width: 100%;
+}
+
+.mcard-box {
+  position: relative;
+  width: 248px;
+  aspect-ratio: 5 / 7;
+  perspective: 1300px;
+  container-type: inline-size;
+  touch-action: pan-x;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+  --rx: 0deg;
+  --ry: 0deg;
+  --lift: 1;
+  --mx: 30%;
+  --my: 18%;
+  --px: 0;
+  --py: 0;
+  --engage: 0;
+  --sx: 0px;
+  --sy: 14px;
+}
+
+.mcard-stage[data-mode="modal"] .mcard-box {
+  width: min(350px, 82vw, calc((100vh - 210px) / 1.4));
+  min-width: 240px;
+  touch-action: none;
+}
+
+.mcard-shadow {
+  position: absolute;
+  inset: 10% 8% 1%;
+  border-radius: 5.5cqw;
+  background: rgba(16, 26, 58, 0.26);
+  filter: blur(18px);
+  transform: translate3d(var(--sx), var(--sy), 0);
+  pointer-events: none;
+}
+
+.mcard-deck-slot:not(.is-selected) .mcard-shadow {
+  opacity: 0.55;
+}
+
+/* Crisp 2D compositing at rest; engage 3D preserve-3d ONLY while hovering/tilting */
+.mcard-tilt {
+  position: absolute;
+  inset: 0;
+}
+
+.mcard-box[data-tilting="true"] .mcard-tilt {
+  transform-style: preserve-3d;
+  will-change: transform;
+  transform: rotateX(var(--rx)) rotateY(var(--ry)) scale(var(--lift));
+}
+
+.mcard-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 5cqw;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.mcard-deck-slot.is-selected .mcard-face {
+  box-shadow:
+    0 12px 30px rgba(15, 23, 42, 0.16),
+    0 0 22px color-mix(in srgb, var(--glow, #256ce0) 34%, transparent),
+    0 0 0 1.5px rgba(255, 255, 255, 0.94);
+}
+
+.mcard-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.mcard-float {
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* ---------- Front Art (Full-Bleed 5:7 / 3:4 Cover) ---------- */
+.mcard-art {
+  position: absolute;
+  inset: 3.1cqw;
+  border-radius: 3.1cqw;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.mcard-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 9;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.48);
+}
+
+.mcard-art-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+  object-position: center 18%;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.mcard-box[data-tilting="true"] .mcard-art-img {
+  left: -4%;
+  top: -4%;
+  width: 108%;
+  height: 108%;
+  transform: translate(calc(var(--px) * -1.8cqw), calc(var(--py) * -1.5cqw));
+}
+
+.mcard-stage[data-mode="modal"] .mcard-art-img {
+  left: 50%;
+  top: 7%;
+  width: 88%;
+  height: 64%;
+  object-fit: contain;
+  object-position: center bottom;
+  transform: translateX(-50%);
+}
+
+.mcard-minimal-hero {
+  position: absolute;
+  inset: 0;
+  bottom: 24cqw;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.mcard-minimal-badge {
+  width: 28cqw;
+  height: 28cqw;
+  border-radius: 7cqw;
+  background: rgba(255, 255, 255, 0.92);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2.2cqw 5cqw rgba(16, 28, 56, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.8);
+}
+
+.mcard-minimal-mono {
+  font: 700 9.5cqw/1 var(--font-mono);
+  color: #1e293b;
+}
+
+.mcard-art-shade { z-index: 2; }
+
+.mcard-foil {
+  z-index: 3;
+  background-size: 300% 300%;
+  background-position: calc(50% + var(--px) * 50%) calc(50% + var(--py) * 50%);
+  mix-blend-mode: color-dodge;
+  -webkit-mask-image: radial-gradient(120% 90% at var(--mx) var(--my), #000 0%, rgba(0, 0, 0, 0.55) 36%, rgba(0, 0, 0, 0.1) 80%);
+  mask-image: radial-gradient(120% 90% at var(--mx) var(--my), #000 0%, rgba(0, 0, 0, 0.55) 36%, rgba(0, 0, 0, 0.1) 80%);
+}
+
+.mcard-sparkle {
+  z-index: 4;
+  background-size: 100% 100%;
+  mix-blend-mode: color-dodge;
+  opacity: calc(0.08 + var(--engage) * 0.8);
+  -webkit-mask-image: radial-gradient(circle at var(--mx) var(--my), #000 0%, rgba(0, 0, 0, 0.45) 24%, transparent 50%);
+  mask-image: radial-gradient(circle at var(--mx) var(--my), #000 0%, rgba(0, 0, 0, 0.45) 24%, transparent 50%);
+}
+
+.mcard-frame-foil {
+  padding: 3.1cqw;
+  border-radius: inherit;
+  mix-blend-mode: multiply;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.mcard-sheen {
+  background-size: 300% 300%;
+  background-position: calc(50% - var(--px) * 62%) calc(50% - var(--py) * 62%);
+  mix-blend-mode: screen;
+  opacity: calc(0.08 + var(--engage) * 0.5);
+}
+
+.mcard-glare {
+  mix-blend-mode: overlay;
+  opacity: calc(0.20 + var(--engage) * 0.58);
+}
+
+/* ---------- Front Header ---------- */
+.mcard-hdr {
+  left: 6.6cqw;
+  right: 6.6cqw;
+  top: 5.5cqw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  z-index: 6;
+}
+
+.mcard-hdr-brand {
+  display: flex;
+  align-items: center;
+  gap: 1.5cqw;
+  font: 600 3.15cqw var(--font-sans);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+.mcard-hdr-brand img,
+.mcard-hdr-brand svg {
+  width: 4.8cqw;
+  height: 4.8cqw;
+  flex-shrink: 0;
+}
+
+.mcard-hdr-no {
+  font: 600 2.35cqw var(--font-mono);
+  letter-spacing: 0.04em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+/* ---------- Front Info Panel ---------- */
+.mcard-panel {
+  left: 5.6cqw;
+  right: 5.6cqw;
+  bottom: 5.6cqw;
+  height: 29.5cqw;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 3.1cqw 3.7cqw 2.9cqw;
+  border-radius: 3.3cqw;
+  overflow: hidden;
+}
+
+.mcard-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: soft-light;
+  opacity: calc(var(--engage) * 0.8);
+}
+
+.mcard-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5cqw;
+}
+
+.mcard-title {
+  font-size: 6.4cqw;
+  line-height: 1.05;
+  font-weight: 700;
+}
+
+.mcard-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 1cqw;
+  padding: 0.65cqw 1.6cqw;
+  border-radius: 999px;
+  font: 600 2.15cqw/1 var(--font-mono);
+  background: rgba(15, 23, 42, 0.08);
+  color: inherit;
+  white-space: nowrap;
+}
+
+.mcard-live-pill i {
+  width: 1.45cqw;
+  height: 1.45cqw;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.mcard-live-pill.is-live i {
+  background: #10b981;
+  box-shadow: 0 0 1.4cqw #10b981;
+}
+
+.mcard-model-line {
+  display: flex;
+  align-items: center;
+  gap: 1.2cqw;
+  min-width: 0;
+}
+
+.mcard-model-name {
+  font: 600 2.95cqw/1.25 var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+
+.mcard-model-tag {
+  flex: none;
+  padding: 0.45cqw 1.2cqw;
+  border-radius: 0.9cqw;
+  font: 600 2cqw/1 var(--font-mono);
+  background: rgba(37, 108, 224, 0.12);
+  color: var(--blue);
+}
+
+.mcard-series-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.2cqw;
+}
+
+.mcard-series-chips {
+  display: flex;
+  align-items: center;
+  gap: 0.85cqw;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mcard-chip-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 5.2cqw;
+  height: 4cqw;
+  padding: 0 1.1cqw;
+  border: 0;
+  border-radius: 0.95cqw;
+  background: rgba(15, 23, 42, 0.06);
+  color: inherit;
+  font: 600 2.2cqw/1 var(--font-mono);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 0.14s ease, background 0.14s ease, opacity 0.14s ease;
+}
+
+.mcard-chip-btn svg {
+  width: 2.35cqw;
+  height: 2.35cqw;
+}
+
+.mcard-chip-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.mcard-chip-btn:not(:disabled):hover {
+  background: rgba(15, 23, 42, 0.12);
+}
+
+.mcard-chip-btn.is-active {
+  background: #0f172a;
+  color: var(--glow, #ffffff);
+  box-shadow: none;
+  opacity: 1;
+}
+
+.mcard-quota-mini {
+  font: 600 2.15cqw var(--font-mono);
+  opacity: 0.78;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ---------- Floating Emblem Tile (MUST be position:absolute over bottom-right art corner!) ---------- */
+.mcard-emblem-tile {
+  position: absolute;
+  right: 7cqw;
+  bottom: 36.8cqw;
+  z-index: 6;
+  width: 18cqw;
+  height: 21cqw;
+  padding: 0.68cqw;
+  border-radius: 2.5cqw;
+  pointer-events: none;
+}
+
+.mcard-box[data-tilting="true"] .mcard-emblem-tile {
+  transform: translateZ(34px);
+}
+
+.mcard-emblem-tile.pop {
+  animation: mcard-tile-pop 0.42s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.mcard-tile-in {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 1.9cqw;
+  overflow: hidden;
+}
+
+.mcard-tile-tl {
+  position: absolute;
+  left: 1.4cqw;
+  top: 1.1cqw;
+  font: 700 2.3cqw var(--font-mono);
+}
+
+.mcard-tile-tr {
+  position: absolute;
+  right: 1.4cqw;
+  top: 1.25cqw;
+  font: 500 1.65cqw var(--font-mono);
+  text-transform: uppercase;
+}
+
+.mcard-tile-center {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 5cqw;
+  text-align: center;
+  display: grid;
+  place-items: center;
+}
+
+.mcard-tile-sym {
+  font: 700 8cqw/1 var(--font-sans);
+  letter-spacing: -0.04em;
+}
+
+.mcard-tile-svg {
+  width: 8.6cqw;
+  height: 8.6cqw;
+}
+
+.mcard-tile-name {
+  position: absolute;
+  left: 1cqw;
+  right: 1cqw;
+  bottom: 2.2cqw;
+  text-align: center;
+  font: 600 2.15cqw/1.1 var(--font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mcard-tile-line {
+  position: absolute;
+  left: 2.8cqw;
+  right: 2.8cqw;
+  bottom: 1.1cqw;
+  height: 0.45cqw;
+  border-radius: 9px;
+  background: linear-gradient(90deg, transparent, var(--glow, #60a5fa) 30%, var(--glow, #60a5fa) 70%, transparent);
+  box-shadow: 0 0 1cqw var(--glow, #60a5fa);
+}
+
+/* ==========================================================================
+   INDEPENDENT HARMONIZED THEMES (All 4 with cohesive high-contrast top scrim & crisp frosted panel)
+   ========================================================================== */
+
+/* 1. CODEX */
+[data-member="codex"] .mcard-front {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(13, 13, 13, 0.08);
+}
+
+[data-member="codex"] .mcard-front::before {
+  content: "";
+  position: absolute;
+  inset: 2.8cqw;
+  border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #1e2a78, #6e7bff 55%, var(--glow, #9DB2FF));
+}
+
+[data-member="codex"] .mcard-art { background: #141c58; }
+
+[data-member="codex"] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgba(6, 10, 44, 0.72) 0%, rgba(6, 10, 44, 0.25) 16%, transparent 32%),
+    linear-gradient(0deg, rgba(10, 14, 52, 0.56) 0%, rgba(10, 14, 52, 0.14) 32%, transparent 48%);
+}
+
+[data-member="codex"] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #9fb4ff 0%, #c9b6ff 6%, #f3d3ff 12%, #fff1c9 18%, #bff3e2 24%, #9fb4ff 30%);
+  opacity: calc(0.05 + var(--engage) * 0.22);
+}
+
+[data-member="codex"] .mcard-frame-foil {
+  background:
+    radial-gradient(rgba(13, 13, 13, 0.12) 0.12cqw, transparent 0.22cqw) 0 0 / 1.8cqw 1.8cqw,
+    conic-gradient(from calc(var(--px) * 140deg + 200deg) at var(--mx) var(--my), #cfd8ff, #e2d6ff, #f6dcf0, #fdf0d2, #d6f2e6, #cfd8ff);
+  opacity: calc(0.30 + var(--engage) * 0.34);
+}
+
+[data-member="codex"] .mcard-hdr { color: #ffffff; }
+
+[data-member="codex"] .mcard-panel {
+  color: #0d0d0d;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 1.2cqw 3.8cqw rgba(10, 16, 70, 0.34), inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+
+[data-member="codex"] .cdx-tile {
+  background: conic-gradient(from 30deg, #dfe5ff, #a9b6ff, #f2e9ff, var(--glow, #9DB2FF), #fff, #c7d2ff, #dfe5ff);
+  box-shadow: 0 1.4cqw 3cqw rgba(6, 10, 50, 0.45);
+}
+
+[data-member="codex"] .cdx-tile .mcard-tile-in {
+  color: #ffffff;
+  background: radial-gradient(130% 100% at 30% 15%, #2c3a96 0%, #17205e 55%, #0b0f33 100%);
+}
+
+[data-member="codex"] .cdx-tile .mcard-tile-tr { color: rgba(255, 255, 255, 0.68); }
+[data-member="codex"] .cdx-tile .mcard-tile-svg { color: var(--glow, #9DB2FF); }
+
+/* 2. ANTIGRAVITY */
+[data-member="agy"] .mcard-front {
+  background: #f8fafd;
+  box-shadow: inset 0 0 0 1px rgba(31, 31, 31, 0.08);
+}
+
+[data-member="agy"] .mcard-front::before {
+  content: "";
+  position: absolute;
+  inset: 2.8cqw;
+  border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #4796e3, #9177c7 52%, #ca6673);
+}
+
+[data-member="agy"] .mcard-art { background: #3b49a8; }
+
+[data-member="agy"] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgba(16, 22, 66, 0.68) 0%, rgba(16, 22, 66, 0.24) 16%, transparent 32%),
+    linear-gradient(0deg, rgba(24, 20, 80, 0.54) 0%, rgba(24, 20, 80, 0.14) 32%, transparent 48%);
+}
+
+[data-member="agy"] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #8ab4f8 0%, #c58af9 6%, #f6aea9 12%, #fde293 18%, #81c995 24%, #8ab4f8 30%);
+  opacity: calc(0.05 + var(--engage) * 0.22);
+}
+
+[data-member="agy"] .mcard-frame-foil {
+  background:
+    linear-gradient(rgba(31, 31, 31, 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
+    linear-gradient(90deg, rgba(31, 31, 31, 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
+    conic-gradient(from calc(var(--px) * 140deg + 200deg) at var(--mx) var(--my), #c6dafc, #dccbf7, #f6d3d0, #fbe9b5, #cdebd5, #c6dafc);
+  opacity: calc(0.30 + var(--engage) * 0.34);
+}
+
+[data-member="agy"] .mcard-hdr { color: #ffffff; }
+
+.mcard-ag-mark {
+  width: 5.4cqw;
+  height: 5.4cqw;
+  padding: 0.65cqw;
+  border-radius: 1.4cqw;
+  background: #ffffff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0.3cqw 1cqw rgba(10, 16, 60, 0.35);
+}
+
+.mcard-ag-mark img { width: 100%; height: 100%; }
+
+[data-member="agy"] .mcard-panel {
+  color: #1f1f1f;
+  background: rgba(248, 250, 253, 0.96);
+  box-shadow: 0 1.2cqw 3.8cqw rgba(20, 24, 90, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+
+[data-member="agy"] .mcard-chip-btn.is-active {
+  background: linear-gradient(120deg, #4796e3 0%, #9177c7 52%, #ca6673 100%);
+  color: #ffffff;
+}
+
+[data-member="agy"] .agy-tile {
+  background: conic-gradient(from 30deg, #4796e3, #9177c7, #ca6673, #fbe9b5, #81c995, #4796e3);
+  box-shadow: 0 1.4cqw 3cqw rgba(20, 24, 90, 0.40);
+}
+
+[data-member="agy"] .agy-tile .mcard-tile-in {
+  color: #1f1f1f;
+  background: radial-gradient(130% 100% at 30% 15%, #ffffff 0%, #f2f5ff 55%, #e6e9fb 100%);
+}
+
+[data-member="agy"] .agy-tile .mcard-tile-sym {
+  background: linear-gradient(120deg, #4796e3, #9177c7 55%, #ca6673);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+[data-member="agy"] .agy-tile .mcard-tile-tr { color: #5f6368; }
+
+/* 3. PI (Ivory Porcelain + Obsidian + Burnished Gold) */
+[data-member="pi"] .mcard-front {
+  background: #fdfbf6;
+  box-shadow: inset 0 0 0 1px rgba(19, 32, 54, 0.12);
+}
+
+[data-member="pi"] .mcard-front::before {
+  content: "";
+  position: absolute;
+  inset: 2.8cqw;
+  border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #182032, #c99c47 52%, var(--glow, #dfba67));
+}
+
+[data-member="pi"] .mcard-art { background: #1c2436; }
+
+[data-member="pi"] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgba(16, 22, 36, 0.70) 0%, rgba(16, 22, 36, 0.25) 16%, transparent 32%),
+    linear-gradient(0deg, rgba(16, 22, 36, 0.56) 0%, rgba(16, 22, 36, 0.14) 32%, transparent 48%);
+}
+
+[data-member="pi"] .mcard-foil {
+  background-image: repeating-linear-gradient(115deg, #fde68a 0%, #bfdbfe 8%, #fef3c7 16%, #e2e8f0 24%, #fde68a 32%);
+  opacity: calc(0.05 + var(--engage) * 0.22);
+}
+
+[data-member="pi"] .mcard-frame-foil {
+  background: conic-gradient(from calc(var(--px) * 130deg + 40deg) at var(--mx) var(--my), #f6e0ae, #e2e8f0, #f0d79c, #dbeafe, #f6e0ae);
+  opacity: calc(0.30 + var(--engage) * 0.34);
+}
+
+[data-member="pi"] .mcard-hdr { color: #fdfbf6; }
+
+[data-member="pi"] .mcard-panel {
+  color: #132036;
+  background: rgba(253, 251, 246, 0.96);
+  box-shadow: 0 1.2cqw 3.8cqw rgba(16, 24, 48, 0.34), inset 0 0 0 1px rgba(201, 156, 71, 0.42);
+}
+
+[data-member="pi"] .pi-tile {
+  background: conic-gradient(from 20deg, #f4d68c, #475569, #fef3c7, var(--glow, #dfba67), #1e293b, #f4d68c);
+  box-shadow: 0 1.4cqw 3cqw rgba(12, 18, 34, 0.45);
+}
+
+[data-member="pi"] .pi-tile .mcard-tile-in {
+  color: #fdfbf6;
+  background: radial-gradient(130% 100% at 30% 15%, #24304a 0%, #151c2e 58%, #0c111e 100%);
+  box-shadow: inset 0 0 0 1px rgba(239, 209, 137, 0.38);
+}
+
+[data-member="pi"] .pi-tile .mcard-tile-tl { color: #f3d796; }
+[data-member="pi"] .pi-tile .mcard-tile-sym { color: #f8fafc; font-size: 5.4cqw; line-height: 1.2; }
+
+/* 4. OMP (Unified Frosted Pearl-Lavender Panel + Cosmic Indigo Prism Frame) */
+[data-member="omp"] .mcard-front {
+  background: #f5f2fc;
+  box-shadow: inset 0 0 0 1px rgba(46, 16, 101, 0.14);
+}
+
+[data-member="omp"] .mcard-front::before {
+  content: "";
+  position: absolute;
+  inset: 2.8cqw;
+  border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #38bdf8, #8b5cf6 50%, var(--glow, #f472b6));
+}
+
+[data-member="omp"] .mcard-art { background: #180b3b; }
+
+[data-member="omp"] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgba(16, 6, 40, 0.70) 0%, rgba(16, 6, 40, 0.25) 16%, transparent 32%),
+    linear-gradient(0deg, rgba(16, 6, 40, 0.56) 0%, rgba(16, 6, 40, 0.16) 32%, transparent 48%);
+}
+
+[data-member="omp"] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #c4b5fd 0%, #f5d0fe 6%, #bae6fd 12%, #a5f3fc 18%, #ddd6fe 24%, #c4b5fd 30%);
+  opacity: calc(0.06 + var(--engage) * 0.24);
+}
+
+[data-member="omp"] .mcard-frame-foil {
+  background: conic-gradient(from calc(var(--px) * 140deg + 160deg) at var(--mx) var(--my), #ddd6fe, #fbcfe8, #bae6fd, #a7f3d0, #ddd6fe);
+  opacity: calc(0.32 + var(--engage) * 0.34);
+}
+
+[data-member="omp"] .mcard-hdr { color: #ffffff; }
+
+[data-member="omp"] .mcard-panel {
+  color: #1e1145;
+  background: rgba(248, 245, 255, 0.96);
+  box-shadow: 0 1.2cqw 3.8cqw rgba(18, 8, 48, 0.34), inset 0 0 0 1px rgba(196, 181, 253, 0.55);
+}
+
+[data-member="omp"] .mcard-chip-btn.is-active {
+  background: linear-gradient(120deg, #38bdf8, #8b5cf6, #ec4899);
+  color: #ffffff;
+}
+
+[data-member="omp"] .omp-tile {
+  background: conic-gradient(from 30deg, #38bdf8, #a78bfa, #f472b6, var(--glow, #c4b5fd), #38bdf8);
+  box-shadow: 0 1.4cqw 3cqw rgba(16, 6, 40, 0.45);
+}
+
+[data-member="omp"] .omp-tile .mcard-tile-in {
+  color: #ffffff;
+  background: radial-gradient(130% 100% at 30% 15%, #5b21b6 0%, #2e1065 56%, #14082e 100%);
+}
+
+[data-member="omp"] .omp-tile .mcard-tile-tl { color: #f0abfc; }
+[data-member="omp"] .omp-tile .mcard-tile-sym { color: #ffffff; font-size: 5.4cqw; line-height: 1.2; }
+
+/* 5. ZCODE / QWEN / MINIMAL (Magpie modal compatibility + fallback) */
+[data-member="zcode"] .mcard-front { background: #fcfaf4; }
+[data-member="zcode"] .mcard-front::before {
+  content: ""; position: absolute; inset: 2.8cqw; border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #1b3175, #3d63db 50%, #dfaf54);
+}
+[data-member="zcode"] .mcard-art { background: #152762; }
+[data-member="zcode"] .mcard-hdr { color: #fcfaf4; }
+[data-member="zcode"] .mcard-panel { color: #13203d; background: rgba(252, 250, 244, 0.96); }
+
+[data-member="qwen"] .mcard-front { background: #f4f1fc; }
+[data-member="qwen"] .mcard-front::before {
+  content: ""; position: absolute; inset: 2.8cqw; border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #7c3aed, #db2777 50%, #38bdf8);
+}
+[data-member="qwen"] .mcard-art { background: #2e1065; }
+[data-member="qwen"] .mcard-hdr { color: #ffffff; }
+[data-member="qwen"] .mcard-panel { color: #1e1145; background: rgba(248, 245, 255, 0.96); }
+
+[data-member="minimal"] .mcard-front { background: #f6f8fc; }
+[data-member="minimal"] .mcard-front::before {
+  content: ""; position: absolute; inset: 2.8cqw; border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #cbd5e1, #94a3b8 55%, #64748b);
+}
+[data-member="minimal"] .mcard-art {
+  background:
+    linear-gradient(rgba(30, 41, 59, 0.05) 1px, transparent 1px) 0 0 / 4.5cqw 4.5cqw,
+    linear-gradient(90deg, rgba(30, 41, 59, 0.05) 1px, transparent 1px) 0 0 / 4.5cqw 4.5cqw,
+    radial-gradient(120% 90% at 35% 18%, #ffffff 0%, #eef2f9 58%, #e2e8f0 100%);
+}
+[data-member="minimal"] .mcard-hdr { color: #1e293b; }
+[data-member="minimal"] .mcard-panel { color: #0f172a; background: rgba(255, 255, 255, 0.96); }
+
+.mcard-wordmark {
+  padding: 0.7cqw 2cqw;
+  border-radius: 1.2cqw;
+  font: 800 2.55cqw/1.1 var(--font-mono);
+  letter-spacing: 0.08em;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.38);
+}
+
+/* Dock for Magpie Modal */
+.mcard-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--rim-white);
+  box-shadow: var(--shadow-lift);
+  z-index: 2;
+}
+
+.mcard-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.mcard-dock-btn.is-active {
+  background: var(--surface-selected);
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 700;
+}
+
+@keyframes mcard-tile-pop {
+  0% { transform: scale(0.84); }
+  100% { transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcard-emblem-tile.pop {
+    animation: none !important;
+  }
+}
