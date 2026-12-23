@@ -791,3 +791,55 @@
 .magpie-hidden-windows.is-hidden {
   display: none;
 }
+
+/* Magpie Drag-and-Drop Reordering */
+.magpie-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-muted);
+  font-size: 12px;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+  opacity: 0.55;
+  margin-right: 4px;
+  transition: opacity 0.14s var(--ease), color 0.14s var(--ease);
+}
+
+.provider-card:hover .magpie-drag-grip {
+  opacity: 0.95;
+  color: var(--ink-soft);
+}
+
+.provider-card[draggable="true"] {
+  cursor: grab;
+}
+
+.provider-card.is-dragging,
+.quota-window.is-dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.provider-card.is-drag-over {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.quota-window[draggable="true"] {
+  cursor: grab;
+  border-radius: 6px;
+  transition: background 0.12s var(--ease), box-shadow 0.12s var(--ease);
+}
+
+.quota-window[draggable="true"]:hover {
+  background: var(--surface-subtle);
+}
+
+.quota-window.is-drag-over {
+  box-shadow: 0 -2px 0 0 var(--blue);
+}
+
+.quota-window.is-drag-over-after {
+  box-shadow: 0 2px 0 0 var(--blue);
+}

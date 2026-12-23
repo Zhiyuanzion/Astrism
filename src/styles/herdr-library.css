@@ -300,10 +300,7 @@
   outline: 2px solid var(--blue);
   outline-offset: -2px;
 }
-/* 侧栏展开时隐藏顶栏重复的展开/收起侧栏按钮，折叠后在顶栏显示以便重新展开 */
-.herdr-layout:not(.sidebar-closed) #library-toggle {
-  display: none;
-}
+/* 保留顶栏 #library-toggle 在侧栏展开与折叠时均可见，方便鼠标一键收起/展开侧栏 */
 
 /* 通用界面模块开关（由 ui-prefs.js 写入 <html> data-hide-* 控制） */
 :root[data-hide-chief="true"] #hub-chief-card,

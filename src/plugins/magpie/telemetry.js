@@ -180,6 +180,7 @@ export function telemetry(ctx, state) {
     surface: "glass", // blend | glass | card | contrast
     layout: "auto",   // auto | single | stacked
     windows: "both",  // both | 5h | 7d
+    hiddenProviders: [],
   };
 
   function clampScale(v) {
@@ -203,10 +204,13 @@ export function telemetry(ctx, state) {
           surface: ["blend", "glass", "card", "contrast"].includes(parsed?.surface) ? parsed.surface : DEFAULT_DOCK_PREFS.surface,
           layout: ["auto", "single", "stacked"].includes(parsed?.layout) ? parsed.layout : DEFAULT_DOCK_PREFS.layout,
           windows: ["both", "5h", "7d"].includes(parsed?.windows) ? parsed.windows : DEFAULT_DOCK_PREFS.windows,
+          hiddenProviders: Array.isArray(parsed?.hiddenProviders)
+            ? parsed.hiddenProviders.map((x) => String(x)).filter(Boolean)
+            : [],
         };
       }
     } catch {}
-    return { ...DEFAULT_DOCK_PREFS, scale: legacyScale };
+    return { ...DEFAULT_DOCK_PREFS, hiddenProviders: [], scale: legacyScale };
   }
 
   function writeDockPrefs(next) {
@@ -287,7 +291,26 @@ export function telemetry(ctx, state) {
         .join("")}
     `;
 
+    const allProviders = Array.isArray(hostEl._allDockLabels) ? hostEl._allDockLabels : [];
+    const hiddenSet = new Set(prefs.hiddenProviders || []);
+    const providerSection = allProviders.length
+      ? `
+      <div class="quota-menu-section">显示供应商（可多选）</div>
+      ${allProviders
+        .map((p) => {
+          const shown = !hiddenSet.has(p.label);
+          const text = p.fullName && p.fullName !== p.label ? `${p.label} · ${p.fullName}` : p.label;
+          return `<button type="button" class="quota-menu-item ${shown ? "is-active" : ""}" data-kind="provider" data-val="${escapeHtml(p.label)}">
+            <span class="quota-menu-check">${shown ? "✓" : ""}</span>
+            <span>${escapeHtml(text)}</span>
+          </button>`;
+        })
+        .join("")}
+      <div class="quota-menu-sep"></div>`
+      : "";
+
     menu.innerHTML = `
+      ${providerSection}
       ${renderGroup("与背景区分度", "surface", surfaceItems, prefs.surface)}
       <div class="quota-menu-sep"></div>
       ${renderGroup("排列方式", "layout", layoutItems, prefs.layout)}
@@ -312,7 +335,18 @@ export function telemetry(ctx, state) {
       if (!btn) return;
       e.stopPropagation();
       const { kind, val } = btn.dataset;
-      if (kind === "surface") {
+      if (kind === "provider") {
+        const curHidden = new Set(readDockPrefs().hiddenProviders || []);
+        if (curHidden.has(val)) curHidden.delete(val);
+        else curHidden.add(val);
+        writeDockPrefs({ hiddenProviders: Array.from(curHidden) });
+        const nowShown = !curHidden.has(val);
+        btn.classList.toggle("is-active", nowShown);
+        const chk = btn.querySelector(".quota-menu-check");
+        if (chk) chk.textContent = nowShown ? "✓" : "";
+        renderQuotaDock(hostEl);
+        return;
+      } else if (kind === "surface") {
         writeDockPrefs({ surface: val });
         syncDockLayout(hostEl);
       } else if (kind === "layout") {
@@ -440,7 +474,7 @@ export function telemetry(ctx, state) {
       }
     }
     const priority = ["GPT", "AGY", "CLD", "QWN", "GLM", "DS"];
-    const slots = Array.from(grouped.entries())
+    const allSlots = Array.from(grouped.entries())
       .sort(([a], [b]) => {
         const ia = priority.indexOf(a);
         const ib = priority.indexOf(b);
@@ -448,10 +482,23 @@ export function telemetry(ctx, state) {
         return a.localeCompare(b);
       })
       .map(([label, item]) => ({ label, item }));
+    hostEl._allDockLabels = allSlots.map(({ label, item }) => ({
+      label,
+      fullName: String(item?.display_name || item?.provider || label),
+    }));
 
-    if (!slots.length) {
+    if (!allSlots.length) {
       hostEl.hidden = true;
       hostEl.replaceChildren();
+      return;
+    }
+    const hiddenSet = new Set(prefs.hiddenProviders || []);
+    const slots = allSlots.filter(({ label }) => !hiddenSet.has(label));
+    if (!slots.length) {
+      hostEl.hidden = false;
+      hostEl.innerHTML = `<span class="quota-dock-row is-offline"><span class="quota-dock-lead"><span class="quota-dock-name">已隐藏全部 · 右键选择供应商</span></span></span>`;
+      hostEl.onclick = () => ctx.open();
+      syncDockLayout(hostEl);
       return;
     }
 

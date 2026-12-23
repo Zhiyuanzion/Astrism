@@ -530,7 +530,7 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
     };
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
@@ -609,6 +609,22 @@ async fn run(
         .map_err(|e| format!("无法启动 {}：{e}", session.agent))?;
     let stdout = child.stdout.take().ok_or("无法读取代理输出")?;
     let stdin = child.stdin.take().ok_or("无法写入代理输入")?;
+    let stderr_task = child.stderr.take().map(|stderr| {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            let mut tail: Vec<String> = Vec::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    if tail.len() >= 3 {
+                        tail.remove(0);
+                    }
+                    tail.push(trimmed.chars().take(240).collect());
+                }
+            }
+            tail.join(" | ")
+        })
+    });
     let result = drive(Some(app), session, protocol, first, stdout, stdin, |id| async move {
         super::herdr::bind_agent_session(app, session, &id).await
     }).await;
@@ -619,7 +635,25 @@ async fn run(
     {
         let _ = child.kill().await;
     }
-    result
+    let stderr_tail = if let Some(task) = stderr_task {
+        tokio::time::timeout(Duration::from_millis(400), task)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    match result {
+        Ok(v) => Ok(v),
+        Err(err) => {
+            if !stderr_tail.is_empty() && !err.contains(&stderr_tail) {
+                Err(format!("{err}（stderr: {stderr_tail}）"))
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 pub(super) async fn codex_turn(

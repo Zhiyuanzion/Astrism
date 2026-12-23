@@ -16,7 +16,7 @@ function windowHideKey(provider, rawName) {
   return `${String(provider || "unknown").toLowerCase()}::${String(rawName || "").trim().toLowerCase()}`;
 }
 
-function renderWindowBar(win, nowMs = Date.now(), hideKey = "") {
+function renderWindowBar(win, nowMs = Date.now(), hideKey = "", providerKey = "") {
   const name = win.name || win.label || "Quota";
   const pendingReset = isQuotaResetPending(win.reset_at, nowMs);
   const rem = pendingReset ? 100 : win.remaining_pct;
@@ -27,9 +27,13 @@ function renderWindowBar(win, nowMs = Date.now(), hideKey = "") {
   const cd = formatRelativeCountdown(win.reset_at, nowMs);
   const resetStr = cd.short ? (cd.pending ? cd.short : `重置 ${cd.short}`) : "";
   const runsOutStr = !pendingReset && win.runs_out_at ? `预计耗尽 ${formatShortDateTime(win.runs_out_at)}` : "";
+  const dragAttrs =
+    hideKey && providerKey
+      ? `draggable="true" data-window-key="${escapeHtml(hideKey)}" data-window-provider="${escapeHtml(providerKey)}"`
+      : "";
 
   return `
-    <div class="quota-window ${asideCls}">
+    <div class="quota-window ${asideCls}" ${dragAttrs}>
       <div class="quota-row-label">
         <span>
           ${escapeHtml(name)}
@@ -102,10 +106,11 @@ function groupByProvider(items) {
 }
 
 function renderGroupedWindows(item, windows, nowMs) {
+  const pKey = String(item.provider || "unknown").toLowerCase();
   const isAgy = /^(agy-cli|agy|antigravity)$/i.test(String(item.provider || ""));
   if (!isAgy) {
     return `<div class="quota-windows-list">${windows
-      .map((w) => renderWindowBar(w, nowMs, windowHideKey(item.provider, w.name || w.label)))
+      .map((w) => renderWindowBar(w, nowMs, windowHideKey(item.provider, w.name || w.label), pKey))
       .join("")}</div>`;
   }
   const buckets = new Map();
@@ -119,7 +124,7 @@ function renderGroupedWindows(item, windows, nowMs) {
   }
   if (buckets.size <= 1) {
     return `<div class="quota-windows-list">${windows
-      .map((w) => renderWindowBar(w, nowMs, windowHideKey(item.provider, w.name || w.label)))
+      .map((w) => renderWindowBar(w, nowMs, windowHideKey(item.provider, w.name || w.label), pKey))
       .join("")}</div>`;
   }
   return `
@@ -128,7 +133,7 @@ function renderGroupedWindows(item, windows, nowMs) {
         .map(
           ([family, list]) => `
         <div class="ag-group-heading"><span>${escapeHtml(family)}</span></div>
-        ${list.map((w) => renderWindowBar(w, nowMs, w._hideKey)).join("")}
+        ${list.map((w) => renderWindowBar(w, nowMs, w._hideKey, pKey)).join("")}
       `
         )
         .join("")}
@@ -146,6 +151,8 @@ const DEFAULT_MAGPIE_PREFS = Object.freeze({
   hiddenProviders: [],
   hiddenWindows: [],
   collapsedProviders: {},
+  providerOrder: [],
+  windowOrder: {},
 });
 
 function readMagpiePrefs() {
@@ -165,9 +172,21 @@ function readMagpiePrefs() {
         raw.collapsedProviders && typeof raw.collapsedProviders === "object" && !Array.isArray(raw.collapsedProviders)
           ? { ...raw.collapsedProviders }
           : {},
+      providerOrder: Array.isArray(raw.providerOrder) ? raw.providerOrder.map((x) => String(x).toLowerCase()) : [],
+      windowOrder:
+        raw.windowOrder && typeof raw.windowOrder === "object" && !Array.isArray(raw.windowOrder)
+          ? { ...raw.windowOrder }
+          : {},
     };
   } catch {
-    return { ...DEFAULT_MAGPIE_PREFS, hiddenProviders: [], hiddenWindows: [], collapsedProviders: {} };
+    return {
+      ...DEFAULT_MAGPIE_PREFS,
+      hiddenProviders: [],
+      hiddenWindows: [],
+      collapsedProviders: {},
+      providerOrder: [],
+      windowOrder: {},
+    };
   }
 }
 
@@ -178,10 +197,11 @@ function writeMagpiePrefs(prefs) {
 }
 
 function filterAccountWindows(item, windows, prefs, nowMs) {
+  const pKey = String(item.provider || "unknown").toLowerCase();
   const hiddenSet = new Set(prefs.hiddenWindows || []);
   let list = hiddenSet.size
     ? windows.filter((w) => !hiddenSet.has(windowHideKey(item.provider, w.name || w.label)))
-    : windows;
+    : [...windows];
   if (prefs.windowMode === "primary") {
     const primary = list.filter((w) =>
       /(5h|5\s*小时|7d|7\s*天|weekly|week|周|daily|day|日)/i.test(String(w.name || w.label || ""))
@@ -192,6 +212,17 @@ function filterAccountWindows(item, windows, prefs, nowMs) {
       if (isQuotaResetPending(w.reset_at, nowMs)) return false;
       const rem = w.remaining_pct;
       return rem !== null && rem !== undefined && Number(rem) <= 25;
+    });
+  }
+  const order = Array.isArray(prefs.windowOrder?.[pKey]) ? prefs.windowOrder[pKey] : [];
+  if (order.length) {
+    const rank = new Map(order.map((k, idx) => [k, idx]));
+    list.sort((a, b) => {
+      const ka = windowHideKey(item.provider, a.name || a.label);
+      const kb = windowHideKey(item.provider, b.name || b.label);
+      const ra = rank.has(ka) ? rank.get(ka) : 9999;
+      const rb = rank.has(kb) ? rank.get(kb) : 9999;
+      return ra - rb;
     });
   }
   return list;
@@ -536,6 +567,17 @@ export function initMagpieView(ctx,state,loadModels) {
     const visibleGroups = groups.filter(
       (grp) => !hiddenSet.has(String(grp.provider || "unknown").toLowerCase())
     );
+    const provOrder = Array.isArray(prefs.providerOrder) ? prefs.providerOrder : [];
+    if (provOrder.length) {
+      const rank = new Map(provOrder.map((k, idx) => [k, idx]));
+      visibleGroups.sort((a, b) => {
+        const ka = String(a.provider || "unknown").toLowerCase();
+        const kb = String(b.provider || "unknown").toLowerCase();
+        const ra = rank.has(ka) ? rank.get(ka) : 9999;
+        const rb = rank.has(kb) ? rank.get(kb) : 9999;
+        return ra - rb;
+      });
+    }
     if (!visibleGroups.length) {
       return `
         <div class="empty-state">
@@ -615,10 +657,11 @@ export function initMagpieView(ctx,state,loadModels) {
             : `<div class="account-note" style="padding:4px 0;">已隐藏停用/异常账号</div>`;
 
         return `
-          <div class="card provider-card ${cardCls}" ${cardStyle}>
+          <div class="card provider-card ${cardCls}" draggable="true" data-provider-key="${escapeHtml(pKey)}" ${cardStyle}>
             <div class="quota-card-head">
               <div>
                 <div class="quota-provider">
+                  <span class="magpie-drag-grip" title="拖动调整卡片排序" aria-hidden="true">⋮⋮</span>
                   <span>${escapeHtml(grp.displayName)}</span>
                   <span class="tag">${escapeHtml(grp.provider)}</span>
                 </div>
@@ -848,10 +891,160 @@ export function initMagpieView(ctx,state,loadModels) {
       return;
     }
     if (e.target.closest("#magpie-reset-prefs")) {
-      prefs = { ...DEFAULT_MAGPIE_PREFS, hiddenProviders: [], hiddenWindows: [], collapsedProviders: {} };
+      prefs = {
+        ...DEFAULT_MAGPIE_PREFS,
+        hiddenProviders: [],
+        hiddenWindows: [],
+        collapsedProviders: {},
+        providerOrder: [],
+        windowOrder: {},
+      };
       writeMagpiePrefs(prefs);
       render();
     }
+  });
+
+  let dragState = null;
+  function clearDragVisuals() {
+    for (const el of quotaGridEl.querySelectorAll(".is-dragging, .is-drag-over, .is-drag-over-after")) {
+      el.classList.remove("is-dragging", "is-drag-over", "is-drag-over-after");
+    }
+  }
+
+  quotaGridEl.addEventListener("dragstart", (e) => {
+    if (e.target.closest("button, a, input, summary")) {
+      e.preventDefault();
+      return;
+    }
+    const winEl = e.target.closest(".quota-window[data-window-key]");
+    if (winEl) {
+      e.stopPropagation();
+      dragState = {
+        type: "window",
+        key: winEl.dataset.windowKey,
+        provider: winEl.dataset.windowProvider,
+      };
+      winEl.classList.add("is-dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", dragState.key);
+      }
+      return;
+    }
+    const cardEl = e.target.closest(".provider-card[data-provider-key]");
+    if (cardEl) {
+      dragState = { type: "card", key: cardEl.dataset.providerKey };
+      cardEl.classList.add("is-dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", dragState.key);
+      }
+    }
+  });
+
+  quotaGridEl.addEventListener("dragover", (e) => {
+    if (!dragState) return;
+    if (dragState.type === "window") {
+      const target = e.target.closest(".quota-window[data-window-key]");
+      if (!target || target.dataset.windowProvider !== dragState.provider || target.dataset.windowKey === dragState.key) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      for (const el of quotaGridEl.querySelectorAll(".quota-window.is-drag-over, .quota-window.is-drag-over-after")) {
+        if (el !== target) el.classList.remove("is-drag-over", "is-drag-over-after");
+      }
+      const rect = target.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      target.classList.toggle("is-drag-over", !after);
+      target.classList.toggle("is-drag-over-after", after);
+      return;
+    }
+    if (dragState.type === "card") {
+      const target = e.target.closest(".provider-card[data-provider-key]");
+      if (!target || target.dataset.providerKey === dragState.key) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      for (const el of quotaGridEl.querySelectorAll(".provider-card.is-drag-over")) {
+        if (el !== target) el.classList.remove("is-drag-over");
+      }
+      target.classList.add("is-drag-over");
+    }
+  });
+
+  quotaGridEl.addEventListener("drop", (e) => {
+    if (!dragState) return;
+    if (dragState.type === "window") {
+      const target = e.target.closest(".quota-window[data-window-key]");
+      if (!target || target.dataset.windowProvider !== dragState.provider || target.dataset.windowKey === dragState.key) {
+        clearDragVisuals();
+        dragState = null;
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const card = target.closest(".provider-card");
+      const currentKeys = Array.from(
+        (card || quotaGridEl).querySelectorAll(`.quota-window[data-window-provider="${CSS.escape(dragState.provider)}"]`)
+      )
+        .map((el) => el.dataset.windowKey)
+        .filter((k, idx, arr) => k && arr.indexOf(k) === idx);
+      const fromIdx = currentKeys.indexOf(dragState.key);
+      const toIdx = currentKeys.indexOf(target.dataset.windowKey);
+      if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+        const rect = target.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        currentKeys.splice(fromIdx, 1);
+        let insertIdx = currentKeys.indexOf(target.dataset.windowKey);
+        if (after) insertIdx += 1;
+        currentKeys.splice(insertIdx, 0, dragState.key);
+        prefs.windowOrder = { ...(prefs.windowOrder || {}), [dragState.provider]: currentKeys };
+        writeMagpiePrefs(prefs);
+        clearDragVisuals();
+        dragState = null;
+        render();
+        return;
+      }
+      clearDragVisuals();
+      dragState = null;
+      return;
+    }
+    if (dragState.type === "card") {
+      const target = e.target.closest(".provider-card[data-provider-key]");
+      if (!target || target.dataset.providerKey === dragState.key) {
+        clearDragVisuals();
+        dragState = null;
+        return;
+      }
+      e.preventDefault();
+      const currentKeys = Array.from(quotaGridEl.querySelectorAll(".provider-card[data-provider-key]"))
+        .map((el) => el.dataset.providerKey)
+        .filter(Boolean);
+      const fromIdx = currentKeys.indexOf(dragState.key);
+      const toIdx = currentKeys.indexOf(target.dataset.providerKey);
+      if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+        const rect = target.getBoundingClientRect();
+        const after = e.clientX > rect.left + rect.width / 2;
+        currentKeys.splice(fromIdx, 1);
+        let insertIdx = currentKeys.indexOf(target.dataset.providerKey);
+        if (after) insertIdx += 1;
+        currentKeys.splice(insertIdx, 0, dragState.key);
+        prefs.providerOrder = currentKeys;
+        writeMagpiePrefs(prefs);
+        clearDragVisuals();
+        dragState = null;
+        render();
+        return;
+      }
+      clearDragVisuals();
+      dragState = null;
+    }
+  });
+
+  quotaGridEl.addEventListener("dragend", () => {
+    clearDragVisuals();
+    dragState = null;
   });
 
   quotaGridEl.addEventListener("click", (e) => {
