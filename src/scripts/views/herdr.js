@@ -3753,7 +3753,7 @@ export function initHerdrView(container, hooks = {}) {
                       ? "Magpie 已接入 · 需本机 CLI 或在插件设置指定路径"
                       : "未检测到本地 CLI · 可在设置中关闭或配置路径";
                 return `
-                  <button class="agent-pill-btn ${isAct ? "is-active" : ""} ${!a.available && !isLive ? "is-uninstalled" : ""}" type="button" data-pick-agent="${escapeHtml(a.agent_type)}" aria-label="${escapeHtml(a.name)}" aria-pressed="${isAct}" title="${escapeHtml(`${a.name} · ${statusTip}`)}">`
+                  <button class="agent-pill-btn ${isAct ? "is-active" : ""} ${!a.available && !isLive ? "is-uninstalled" : ""}" type="button" data-pick-agent="${escapeHtml(a.agent_type)}" aria-label="${escapeHtml(a.name)}" aria-pressed="${isAct}" title="${escapeHtml(`${a.name} · ${statusTip}`)}">
                     <span class="agent-pill-icon-wrap">
                       ${agentSvg(a.agent_type, customAgentIconByType)}
                       ${isLive ? `<span class="agent-pill-dot"></span>` : ""}
