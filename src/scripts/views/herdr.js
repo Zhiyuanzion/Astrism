@@ -1892,6 +1892,46 @@ export function initHerdrView(container, hooks = {}) {
   let syncModelPicker = null;
   let selectedNewChatFolderId = null;
   let selectedNewChatAgent = null;
+  const AGENT_FOLDER_STORAGE_KEY = "astrism.agentWorkspaceMap";
+  function loadAgentFolderMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(AGENT_FOLDER_STORAGE_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+  function saveAgentFolderChoice(agentType, id) {
+    const key = catalogKey(agentType);
+    if (!key || !id) return;
+    const map = loadAgentFolderMap();
+    map[key] = id;
+    try {
+      localStorage.setItem(AGENT_FOLDER_STORAGE_KEY, JSON.stringify(map));
+    } catch {}
+  }
+  function resolveFolderForAgent(agentType) {
+    const key = catalogKey(agentType);
+    if (!key) return null;
+    const saved = loadAgentFolderMap()[key];
+    if (saved === TEMP_CHAT_FOLDER_ID) return TEMP_CHAT_FOLDER_ID;
+    if (saved && projectFolders.some((f) => f.id === saved)) return saved;
+    const byDefault = projectFolders.find(
+      (f) => f.default_agent_type && catalogKey(f.default_agent_type) === key,
+    );
+    if (byDefault) return byDefault.id;
+    const recentRows = [
+      ...(store.herdr.agentSessions || []),
+      ...(historySessions || []),
+    ]
+      .filter((s) => s && catalogKey(s.agent) === key && s.cwd)
+      .sort((a, b) => Number(b.updated_at || b.created_at || 0) - Number(a.updated_at || a.created_at || 0));
+    for (const s of recentRows) {
+      const fid = folderId(s.cwd);
+      if (fid && projectFolders.some((f) => f.id === fid)) return fid;
+    }
+    return null;
+  }
   const selectedDeckModelByAgent = new Map();
   const selectedDeckThinkingByAgent = new Map();
   let loadingDetailId = null;
@@ -2128,6 +2168,18 @@ export function initHerdrView(container, hooks = {}) {
     return pluginHostActive ? null : undefined;
   }
 
+  function hasMagpieProviderForAgent(agentType) {
+    const items = (store.magpie?.items || []).filter((it) => it && it.enabled !== false && !it.error);
+    if (!items.length) return false;
+    const key = catalogKey(agentType);
+    if (key === "claude") return items.some((it) => /claude|anthropic/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
+    if (key === "codex") return items.some((it) => /codex|openai|chatgpt/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
+    if (key === "agy") return items.some((it) => /agy|antigravity/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
+    if (key === "dsh") return items.some((it) => /deepseek/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
+    if (key === "pi" || key === "omp") return items.length > 0;
+    return false;
+  }
+
   function getEnabledAgents() {
     const liveGroups = getUniqueLiveAgents(store.herdr.sessions.filter((s) => !isShellSession(s)));
     const liveByType = new Map(liveGroups.map((g) => [String(g.agent || "").toLowerCase(), g]));
@@ -2135,19 +2187,22 @@ export function initHerdrView(container, hooks = {}) {
 
     const managedOff = new Set(
       agentsCatalog
-        .filter((a) => a?.enabled === false || a?.available === false)
+        .filter((a) => a?.enabled === false)
         .map((a) => String(a.agent_type || a.agentType || "").toLowerCase())
     );
     for (const a of agentsCatalog) {
       const type = a?.agent_type || a?.agentType;
       if (!type) continue;
-      if (a?.enabled === false || a?.available === false) continue;
+      if (a?.enabled === false) continue;
       if (isAgentPluginDisabled(type)) continue;
       const liveGroup = liveByType.get(String(type).toLowerCase()) || null;
+      const available = Boolean(a.available !== false);
+      const magpieConnected = hasMagpieProviderForAgent(type);
       byType.set(type, {
         agent_type: type,
         name: agentDisplayName(type, agentsCatalog),
-        available: Boolean(a.available !== false),
+        available,
+        magpieConnected,
         enabled: true,
         liveGroup,
       });
@@ -2161,6 +2216,7 @@ export function initHerdrView(container, hooks = {}) {
           agent_type: g.agent,
           name: agentDisplayName(g.agent, agentsCatalog),
           available: true,
+          magpieConnected: hasMagpieProviderForAgent(g.agent),
           enabled: true,
           liveGroup: g,
         });
@@ -2170,6 +2226,12 @@ export function initHerdrView(container, hooks = {}) {
     return Array.from(byType.values()).sort((a, b) => {
       if (Boolean(a.liveGroup) !== Boolean(b.liveGroup)) {
         return a.liveGroup ? -1 : 1;
+      }
+      if (Boolean(a.available) !== Boolean(b.available)) {
+        return a.available ? -1 : 1;
+      }
+      if (Boolean(a.magpieConnected) !== Boolean(b.magpieConnected)) {
+        return a.magpieConnected ? -1 : 1;
       }
       return 0;
     });
@@ -3668,7 +3730,8 @@ export function initHerdrView(container, hooks = {}) {
         selectedNewChatAgent = (preferred || enabledAgents[0])?.agent_type || null;
       }
       if (selectedNewChatFolderId == null) {
-        selectedNewChatFolderId = projectFolders[0]?.id ?? TEMP_CHAT_FOLDER_ID;
+        selectedNewChatFolderId =
+          resolveFolderForAgent(selectedNewChatAgent) ?? projectFolders[0]?.id ?? TEMP_CHAT_FOLDER_ID;
       }
       const isTempChat = selectedNewChatFolderId === TEMP_CHAT_FOLDER_ID;
       const curFolder = isTempChat
@@ -3682,8 +3745,15 @@ export function initHerdrView(container, hooks = {}) {
               .map((a) => {
                 const isAct = a.agent_type === curAgent;
                 const isLive = Boolean(a.liveGroup);
+                const statusTip = isLive
+                  ? "终端已就绪"
+                  : a.available
+                    ? "发送时自动启动终端"
+                    : a.magpieConnected
+                      ? "Magpie 已接入 · 需本机 CLI 或在插件设置指定路径"
+                      : "未检测到本地 CLI · 可在设置中关闭或配置路径";
                 return `
-                  <button class="agent-pill-btn ${isAct ? "is-active" : ""}" type="button" data-pick-agent="${escapeHtml(a.agent_type)}" aria-label="${escapeHtml(a.name)}" aria-pressed="${isAct}" title="${escapeHtml(`${a.name}${isLive ? " · 终端已就绪" : " · 发送时自动启动终端"}`)}">
+                  <button class="agent-pill-btn ${isAct ? "is-active" : ""} ${!a.available && !isLive ? "is-uninstalled" : ""}" type="button" data-pick-agent="${escapeHtml(a.agent_type)}" aria-label="${escapeHtml(a.name)}" aria-pressed="${isAct}" title="${escapeHtml(`${a.name} · ${statusTip}`)}">`
                     <span class="agent-pill-icon-wrap">
                       ${agentSvg(a.agent_type, customAgentIconByType)}
                       ${isLive ? `<span class="agent-pill-dot"></span>` : ""}
@@ -3754,9 +3824,16 @@ export function initHerdrView(container, hooks = {}) {
         attachments.bind(promptEl, NEW_FILES, selectedNewChatAgent);
         const agent = enabledAgents.find((a) => a.agent_type === selectedNewChatAgent);
         if (!agent) return;
+        const identitySub = agent.liveGroup
+          ? "终端已就绪"
+          : agent.available
+            ? "发送时启动终端"
+            : agent.magpieConnected
+              ? "Magpie 已接入 · 请确认本地 CLI 或路径"
+              : "未检测到本地 CLI · 可在设置中关闭或指定路径";
         subpanelPaneEl.querySelector(".new-chat-identity").innerHTML = `
           <strong>${escapeHtml(agent.name)}</strong>
-          <span class="${agent.liveGroup ? "is-live" : ""}">${agent.liveGroup ? "终端已就绪" : "发送时启动终端"}</span>`;
+          <span class="${agent.liveGroup ? "is-live" : ""}">${identitySub}</span>`;
       }
 
       function wireAgentPillClicks() {
@@ -3796,6 +3873,11 @@ export function initHerdrView(container, hooks = {}) {
       function selectNewChatAgent(nextAgentType) {
         if (!nextAgentType || nextAgentType === selectedNewChatAgent) return;
         selectedNewChatAgent = nextAgentType;
+        const agentFolderId = resolveFolderForAgent(nextAgentType);
+        if (agentFolderId && agentFolderId !== selectedNewChatFolderId) {
+          if (folderPickerCtrl) folderPickerCtrl.setValue(agentFolderId);
+          applyFolderSelectionUi(agentFolderId, { persist: false });
+        }
         renderSelectedAgent();
         pillsHost.innerHTML = renderPillButtonsHtml(nextAgentType);
         wireAgentPillClicks();
@@ -3815,8 +3897,11 @@ export function initHerdrView(container, hooks = {}) {
       const createProjBtn = subpanelPaneEl.querySelector("#btn-new-chat-create-project");
       const branchEl = subpanelPaneEl.querySelector("#new-chat-branch");
 
-      function applyFolderSelectionUi(id) {
+      function applyFolderSelectionUi(id, { persist = true } = {}) {
         selectedNewChatFolderId = id;
+        if (persist && selectedNewChatAgent && id) {
+          saveAgentFolderChoice(selectedNewChatAgent, id);
+        }
         const folder = projectFolders.find((f) => f.id === id);
         const isTemp = id === TEMP_CHAT_FOLDER_ID;
         branchEl.textContent = isTemp ? "临时会话 · 独立目录" : folder?.path || "请选择文件夹";
@@ -3845,9 +3930,9 @@ export function initHerdrView(container, hooks = {}) {
           compact: true,
           searchable: projectFolders.length > 5,
           dropDirection: "up",
-          onChange: applyFolderSelectionUi,
+          onChange: (id) => applyFolderSelectionUi(id, { persist: true }),
         });
-        applyFolderSelectionUi(selectedNewChatFolderId);
+        applyFolderSelectionUi(selectedNewChatFolderId, { persist: false });
       };
       syncFolderPicker();
       tempToggleBtn.addEventListener("click", () => {
@@ -3856,7 +3941,7 @@ export function initHerdrView(container, hooks = {}) {
         const previous = projectFolders.find((f) => f.id === lastFolderId) || projectFolders[0];
         const next = isTemp && previous ? previous.id : TEMP_CHAT_FOLDER_ID;
         folderPickerCtrl.setValue(next);
-        applyFolderSelectionUi(next);
+        applyFolderSelectionUi(next, { persist: true });
       });
       createProjBtn?.addEventListener("click", () => openAddFolderModal());
 
@@ -3901,6 +3986,7 @@ export function initHerdrView(container, hooks = {}) {
           const targetDir = await resolveTargetWorkingDir(isTemp, folder);
           const session = await api.herdrAgentCreate(agent, targetDir || null, Array.from(text.split(/\r?\n/)[0] || files[0]?.name || "").slice(0,60).join("") || null, model, thinking);
           if (!session?.id) throw new Error("创建会话失败");
+          if (folderIdAtSubmit) saveAgentFolderChoice(agent, folderIdAtSubmit);
           if (!isTemp && targetDir) rememberDir(targetDir);
           attachments.consume(NEW_FILES, files);
           const unchanged = newChatDraft === original;
@@ -4582,7 +4668,12 @@ export function initHerdrView(container, hooks = {}) {
     ) : null;
     const currentId = folderId(current);
     if (current && !currentId) return openFolderChat(TEMP_CHAT_FOLDER_ID);
+    const preferredForAgent = resolveFolderForAgent(selectedNewChatAgent);
+    if (!currentId && preferredForAgent === TEMP_CHAT_FOLDER_ID) {
+      return openFolderChat(TEMP_CHAT_FOLDER_ID);
+    }
     const folder = projectFolders.find((f) => f.id === currentId)
+      || projectFolders.find((f) => f.id === preferredForAgent)
       || projectFolders.find((f) => f.id === selectedNewChatFolderId)
       || projectFolders[0];
     openFolderChat(folder?.id ?? TEMP_CHAT_FOLDER_ID);

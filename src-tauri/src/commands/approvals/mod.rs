@@ -448,7 +448,22 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
                 .ok_or("找不到代理安装目录")?
                 .join("node_modules");
             if agent == "claude" {
-                bin = modules.join("@anthropic-ai/claude-code/bin/claude.exe");
+                let found_claude = [
+                    bin.with_extension("exe"),
+                    modules.join("@anthropic-ai/claude-code/bin/claude.exe"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                if let Some(exe) = found_claude {
+                    bin = exe;
+                } else {
+                    let js_entry = modules.join("@anthropic-ai/claude-code/cli.js");
+                    if js_entry.is_file() {
+                        node_script = Some(js_entry);
+                    } else {
+                        bin = modules.join("@anthropic-ai/claude-code/bin/claude.exe");
+                    }
+                }
             } else {
                 let arch = if cfg!(target_arch = "aarch64") {
                     "aarch64"
@@ -519,6 +534,7 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
+    crate::commands::herdr::inject_proxy_env(&mut cmd);
     Ok(cmd)
 }
 

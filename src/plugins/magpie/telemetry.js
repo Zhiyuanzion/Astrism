@@ -420,15 +420,34 @@ export function telemetry(ctx, state) {
       return;
     }
     const items = (state.items || []).filter((it) => it.enabled !== false && !it.error);
-    const pickLowest = (regex) =>
-      items
-        .filter((it) => regex.test(String(it.provider || "")))
-        .sort((a, b) => (a.min_remaining_pct ?? 999) - (b.min_remaining_pct ?? 999))[0] || null;
-
-    const slots = [
-      { label: "GPT", item: pickLowest(/^(codex|chatgpt|openai)$/i) },
-      { label: "AGY", item: pickLowest(/^(agy-cli|agy|antigravity)$/i) },
-    ].filter((s) => s.item);
+    const shortDockLabel = (it) => {
+      const prov = String(it?.provider || "").toLowerCase();
+      if (/^(codex|chatgpt|openai)$/.test(prov)) return "GPT";
+      if (/^(agy-cli|agy|antigravity)$/.test(prov)) return "AGY";
+      if (/^(claude|anthropic)$/.test(prov)) return "CLD";
+      if (/deepseek/.test(prov)) return "DS";
+      if (/qwen/.test(prov)) return "QWN";
+      if (/glm|zhipu/.test(prov)) return "GLM";
+      return String(it?.display_name || it?.provider || "").slice(0, 6).toUpperCase();
+    };
+    const grouped = new Map();
+    for (const it of items) {
+      const label = shortDockLabel(it);
+      if (!label) continue;
+      const prev = grouped.get(label);
+      if (!prev || (it.min_remaining_pct ?? 999) < (prev.min_remaining_pct ?? 999)) {
+        grouped.set(label, it);
+      }
+    }
+    const priority = ["GPT", "AGY", "CLD", "QWN", "GLM", "DS"];
+    const slots = Array.from(grouped.entries())
+      .sort(([a], [b]) => {
+        const ia = priority.indexOf(a);
+        const ib = priority.indexOf(b);
+        if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        return a.localeCompare(b);
+      })
+      .map(([label, item]) => ({ label, item }));
 
     if (!slots.length) {
       hostEl.hidden = true;

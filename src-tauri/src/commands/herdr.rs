@@ -221,28 +221,27 @@ fn detect_windows_proxy() -> (Option<String>, Option<String>, Option<String>) {
 /// Inherit Windows system proxy or PowerShell profile proxy into child agent CLIs
 /// when no explicit proxy env var is already present in the GUI process.
 #[cfg(target_os = "windows")]
-fn inject_proxy_env(cmd: &mut Command) {
+pub(crate) fn inject_proxy_env(cmd: &mut Command) {
     let has_any = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
         .iter()
         .any(|k| std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false));
-    if has_any {
-        return;
+    let mut active_proxy = has_any;
+    if !has_any {
+        let (http_p, https_p, all_p) = detect_windows_proxy();
+        if let Some(ref p) = http_p {
+            cmd.env("HTTP_PROXY", p).env("http_proxy", p);
+            active_proxy = true;
+        }
+        if let Some(ref p) = https_p {
+            cmd.env("HTTPS_PROXY", p).env("https_proxy", p);
+            active_proxy = true;
+        }
+        if let Some(ref p) = all_p {
+            cmd.env("ALL_PROXY", p).env("all_proxy", p);
+            active_proxy = true;
+        }
     }
-    let (http_p, https_p, all_p) = detect_windows_proxy();
-    let mut injected = false;
-    if let Some(ref p) = http_p {
-        cmd.env("HTTP_PROXY", p).env("http_proxy", p);
-        injected = true;
-    }
-    if let Some(ref p) = https_p {
-        cmd.env("HTTPS_PROXY", p).env("https_proxy", p);
-        injected = true;
-    }
-    if let Some(ref p) = all_p {
-        cmd.env("ALL_PROXY", p).env("all_proxy", p);
-        injected = true;
-    }
-    if injected
+    if active_proxy
         && std::env::var("NO_PROXY").map(|v| v.trim().is_empty()).unwrap_or(true)
         && std::env::var("no_proxy").map(|v| v.trim().is_empty()).unwrap_or(true)
     {
@@ -252,7 +251,7 @@ fn inject_proxy_env(cmd: &mut Command) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn inject_proxy_env(_cmd: &mut Command) {}
+pub(crate) fn inject_proxy_env(_cmd: &mut Command) {}
 
 /// Resolve the `hc` executable: explicit config path → PATH → default install dir.
 pub fn resolve_hc_path(configured: &str) -> Result<PathBuf, String> {
@@ -2376,13 +2375,33 @@ fn claude_catalog(settings: &Value) -> Value {
         }
         models.push(model);
     }
+    let mut source = "Claude Code settings.json";
+    if models.is_empty() {
+        source = "Claude Code built-in defaults";
+        for (id, label, sub) in [
+            ("claude-opus-4-6", "Claude Opus 4.6", "旗舰深度推理与复杂工程"),
+            ("claude-sonnet-4-6", "Claude Sonnet 4.6", "均衡速度与编码能力"),
+            ("claude-haiku-4-5", "Claude Haiku 4.5", "轻量快速响应"),
+        ] {
+            let mut model = json!({
+                "id": id,
+                "label": label,
+                "sub": sub,
+                "thinking": thinking_levels,
+            });
+            if let Some(level) = configured_thinking.as_deref() {
+                model["default_thinking"] = json!(level);
+            }
+            models.push(model);
+        }
+    }
     json!({
-        "source": "Claude Code settings.json",
-        "configured_model": claude_default(settings),
+        "source": source,
+        "configured_model": claude_default(settings).or(Some("claude-opus-4-6")),
         "configured_thinking": configured_thinking,
         "thinking_embedded": false,
         "thinking_levels": thinking_levels,
-        "warning": models.is_empty().then_some("Claude Code 配置中没有模型列表"),
+        "warning": Value::Null,
         "models": models,
     })
 }
@@ -2548,13 +2567,37 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
 }
 
 pub(crate) const MANAGED_AGENTS: &[(&str, &str)] = &[
+    ("pi", "Pi"),
     ("codex", "Codex"),
+    ("omp", "OMP"),
     ("antigravity", "Antigravity"),
+    ("claude", "Claude"),
+    ("dsh", "DSH"),
 ];
 
 fn command_on_path(name: &str) -> Option<String> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    #[cfg(windows)]
+    {
+        let home = home_dir_path();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let local_pb = PathBuf::from(local);
+            dirs.push(local_pb.join("npm"));
+            dirs.push(local_pb.join("Programs").join("claude"));
+            dirs.push(local_pb.join("AnthropicClaude"));
+        }
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".claude").join("local"));
+        dirs.push(home.join(".bun").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join(".antigravity").join("bin"));
+    }
+    for dir in dirs {
         for ext in ["exe", "cmd", "bat"] {
             let candidate = dir.join(format!("{name}.{ext}"));
             if candidate.is_file() {
