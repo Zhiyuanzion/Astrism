@@ -1107,7 +1107,9 @@ export const api = {
   async getWindowState() {
     return invokeCmd("hub_get_window_state").catch(() => ({ maximized: false, focused: true }));
   },
-  async setNativeTheme(dark) {
-    return invokeCmd("hub_set_theme", { dark: Boolean(dark) }).catch(() => {});
+  async setNativeTheme(dark, vibrancy = null) {
+    const payload = { dark: Boolean(dark) };
+    if (typeof vibrancy === "string" && vibrancy) payload.vibrancy = vibrancy;
+    return invokeCmd("hub_set_theme", payload).catch(() => {});
   },
 };

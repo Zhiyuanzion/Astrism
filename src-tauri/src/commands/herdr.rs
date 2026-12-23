@@ -1330,9 +1330,9 @@ async fn streaming_agy_turn(
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
     intelligent_ui_enabled: bool,
 ) -> Result<Value, String> {
-    if !images.is_empty() {
-        return Err("Antigravity 暂不支持图片附件，请切换到 Codex、Claude、Pi 或 OMP".into());
-    }
+    // `agy` uses `--print=<prompt>` and reads staged image/file paths from the
+    // `[Panel附件:...]` receipt embedded in `prompt` rather than Pi/OMP `@path` args.
+    let _ = images;
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);

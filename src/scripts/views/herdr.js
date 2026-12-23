@@ -2269,12 +2269,41 @@ export function initHerdrView(container, hooks = {}) {
 
   function observeComposerFit(footEl) {
     if (!footEl || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect?.width ?? footEl.offsetWidth;
-      const fit = w < 390 ? "4" : w < 460 ? "3" : w < 540 ? "2" : w < 640 ? "1" : "0";
-      if (footEl.dataset.fit !== fit) footEl.dataset.fit = fit;
-    });
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const w = footEl.clientWidth;
+      if (!w) return;
+      const left = footEl.querySelector(".composer-foot-left");
+      const right = footEl.querySelector(".composer-foot-right");
+      if (!left || !right) return;
+      const fits = () => {
+        if (footEl.scrollWidth > footEl.clientWidth + 1) return false;
+        if (left.scrollWidth > left.clientWidth + 1) return false;
+        const rRect = right.getBoundingClientRect();
+        for (const child of left.children) {
+          if (child.hidden || !child.offsetParent) continue;
+          if (child.getBoundingClientRect().right > rRect.left - 4) return false;
+        }
+        return true;
+      };
+      let chosen = "4";
+      for (let lvl = 0; lvl <= 4; lvl++) {
+        footEl.dataset.fit = String(lvl);
+        if (fits()) { chosen = String(lvl); break; }
+      }
+      if (footEl.dataset.fit !== chosen) footEl.dataset.fit = chosen;
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(measure);
+    };
+    const ro = new ResizeObserver(schedule);
     ro.observe(footEl);
+    if (typeof MutationObserver !== "undefined") {
+      const mo = new MutationObserver(schedule);
+      mo.observe(footEl, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "style"] });
+    }
+    schedule();
   }
   observeComposerFit(container.querySelector("#chat-composer-foot"));
 
@@ -2284,6 +2313,15 @@ export function initHerdrView(container, hooks = {}) {
     if (!slot) return host.replaceChildren();
     try {slot.render(host,agent,model);} catch (e) {host.replaceChildren();console.warn(e);}
   }
+
+  function renderQuotaDock() {
+    const host=container.querySelector("#sidebar-quota-dock");
+    if (!host) return;
+    const slot=getService("agentTelemetry");
+    if (!slot?.renderDock) { host.hidden=true; return host.replaceChildren(); }
+    try {slot.renderDock(host);} catch (e) {host.hidden=true;host.replaceChildren();console.warn(e);}
+  }
+  renderQuotaDock();
 
   let serviceSet="";
   let iuiChatState = Boolean(getService("intelligentUi")?.isChatEnabled?.());
@@ -2332,6 +2370,7 @@ export function initHerdrView(container, hooks = {}) {
       serviceSet=next;
     }
     if (topic === "plugins" || topic === "plugin:agentTelemetry" || topic === "all") {
+      renderQuotaDock();
       if (activeSubView === "chat") {
         const id = store.herdr.selectedSessionId;
         const past = historySessions.find((h) => `past:${h.id}` === id);
@@ -3669,7 +3708,6 @@ export function initHerdrView(container, hooks = {}) {
               <div class="harness-composer-foot" id="new-chat-composer-foot" data-fit="0">
                 <div class="composer-foot-left">
                   <div class="model-picker-wrap" id="new-chat-model-picker"></div>
-                  <select class="new-chat-access" hidden></select>
                 </div>
                 <div class="composer-foot-right">
                   <div class="composer-telemetry-wrap" id="new-chat-telemetry-capsule"></div>
@@ -3687,6 +3725,7 @@ export function initHerdrView(container, hooks = {}) {
                   <div id="new-chat-folder-host"></div>
                 </div>
                 <span id="new-chat-branch"></span>
+                <select class="new-chat-access" hidden></select>
                 <button type="button" class="meta-action-btn ${isTempChat ? "is-active" : ""}" id="btn-new-chat-temp-toggle" title="切换临时聊天">临时聊天</button>
                 <button type="button" class="meta-action-btn" id="btn-new-chat-create-project" title="选择已有文件夹或新建文件夹">+ 添加文件夹</button>
                 <span id="new-chat-msg" role="status"></span>

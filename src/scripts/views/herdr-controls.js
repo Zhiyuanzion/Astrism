@@ -179,7 +179,9 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
   jump.hidden = true;
   jump.textContent = "↓ 回到最新";
   wrap.prepend(jump);
-  wrap.querySelector("#chat-composer-foot .composer-foot-right").prepend(strip);
+  const foot = wrap.querySelector("#chat-composer-foot");
+  if (foot) foot.before(strip);
+  else wrap.querySelector(".harness-composer-card")?.append(strip);
 
   const label = strip.querySelector(".herdr-run-label");
   const timer = strip.querySelector("time");
