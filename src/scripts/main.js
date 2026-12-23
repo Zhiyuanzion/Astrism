@@ -8,6 +8,7 @@ import {
   subscribeStore,
   writeLocalConfig,
 } from "./store.js";
+import { applyUiPrefsToDocument, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
 import { renderHighlightedMatch } from "./ui-utils.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
@@ -20,14 +21,16 @@ const THEME_META = {
     svg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>`,
   },
   light: {
-    label: "主题：浅色瓷白",
+    label: "主题：明亮",
     svg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
   },
   dark: {
-    label: "主题：深色曜石",
+    label: "主题：暗夜",
     svg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
   },
 };
+
+applyUiPrefsToDocument();
 
 // Suppress the WebView's native context menu; right-click is handled by
 // the app's own menus. Editable fields keep the native copy/paste menu.
@@ -40,7 +43,7 @@ document.addEventListener(
   true
 );
 
-function initSettingsView(container, onSaved, onThemePick) {
+function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
   container.innerHTML = `
     <div class="view-header">
       <div class="view-title-group">
@@ -54,17 +57,72 @@ function initSettingsView(container, onSaved, onThemePick) {
     </div>
 
     <div class="view-scroll">
-      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-        <div>
-          <div class="quota-provider" style="font-size:14px;">外观主题</div>
-          <div class="account-note" style="padding:2px 0 0;">瓷白蓝金（浅色）/ 深海曜石（暗色），同步切换 Windows 原生窗口材质</div>
+      <section class="card" id="settings-appearance-card">
+        <div class="quota-card-head"><span class="quota-account">外观与窗口材质</span><small>点击即刻生效并保存在本机</small></div>
+        <div class="chat-display-row">
+          <div><div>外观主题</div><small>跟随系统深浅色，或固定明亮 / 暗夜模式</small></div>
+          <div class="theme-segmented" id="settings-theme-seg" role="group" aria-label="外观主题">
+            <button type="button" class="theme-seg-btn" data-theme-opt="auto">跟随系统</button>
+            <button type="button" class="theme-seg-btn" data-theme-opt="light">明亮</button>
+            <button type="button" class="theme-seg-btn" data-theme-opt="dark">暗夜</button>
+          </div>
         </div>
-        <div class="theme-segmented" id="settings-theme-seg" role="group" aria-label="外观主题">
-          <button type="button" class="theme-seg-btn" data-theme-opt="auto">跟随系统</button>
-          <button type="button" class="theme-seg-btn" data-theme-opt="light">浅色瓷白</button>
-          <button type="button" class="theme-seg-btn" data-theme-opt="dark">深色曜石</button>
+        <div class="chat-display-row">
+          <div><div>窗口毛玻璃</div><small>关闭后切换为纯色实底界面，减少 GPU 合成开销</small></div>
+          <div class="theme-segmented" data-uipref-group="vibrancyToggle" role="group" aria-label="窗口毛玻璃">
+            <button type="button" class="theme-seg-btn" data-uipref-val="on">开启</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="off">关闭</button>
+          </div>
         </div>
-      </div>
+        <div class="chat-display-row" id="settings-vibrancy-detail-row">
+          <div><div>毛玻璃透度与材质</div><small>选择 Acrylic 模糊透明度或 Windows 11 原生 Mica</small></div>
+          <div class="theme-segmented" data-uipref-group="vibrancyMode" role="group" aria-label="毛玻璃材质">
+            <button type="button" class="theme-seg-btn" data-uipref-val="acrylic-light">轻透</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="acrylic">标准</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="acrylic-strong">浓雾</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="mica">Mica</button>
+          </div>
+        </div>
+        <div class="chat-display-row">
+          <div><div>界面紧凑度</div><small>调整顶栏与按钮尺寸，适配不同屏幕空间</small></div>
+          <div class="theme-segmented" data-uipref-group="density" role="group" aria-label="界面紧凑度">
+            <button type="button" class="theme-seg-btn" data-uipref-val="comfortable">舒适</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="compact">紧凑</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="settings-modules-card">
+        <div class="quota-card-head"><span class="quota-account">界面模块与功能开关</span><small>按需显示或隐藏模块，打造适合自己的工作台</small></div>
+        <div class="chat-display-row">
+          <div><div>侧栏「中枢」总调度</div><small>默认关闭；需要统一调度记忆与多代理时再开启</small></div>
+          <div class="theme-segmented" data-uipref-group="showChief" role="group" aria-label="侧栏中枢">
+            <button type="button" class="theme-seg-btn" data-uipref-val="false">关闭</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="true">开启</button>
+          </div>
+        </div>
+        <div class="chat-display-row">
+          <div><div>侧栏「群聊」区块</div><small>多 Agent 协作群聊入口列表</small></div>
+          <div class="theme-segmented" data-uipref-group="showSwarmSidebar" role="group" aria-label="侧栏群聊">
+            <button type="button" class="theme-seg-btn" data-uipref-val="true">开启</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="false">关闭</button>
+          </div>
+        </div>
+        <div class="chat-display-row">
+          <div><div>左下角额度栏</div><small>常驻显示常用模型剩余额度，右键可细调样式</small></div>
+          <div class="theme-segmented" data-uipref-group="showQuotaDock" role="group" aria-label="左下角额度栏">
+            <button type="button" class="theme-seg-btn" data-uipref-val="true">开启</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="false">关闭</button>
+          </div>
+        </div>
+        <div class="chat-display-row">
+          <div><div>顶栏状态指标</div><small>在顶部标题栏展示活跃 Agent 数量与插件状态</small></div>
+          <div class="theme-segmented" data-uipref-group="showTopbarMetrics" role="group" aria-label="顶栏状态指标">
+            <button type="button" class="theme-seg-btn" data-uipref-val="true">开启</button>
+            <button type="button" class="theme-seg-btn" data-uipref-val="false">关闭</button>
+          </div>
+        </div>
+      </section>
 
       <section id="settings-chat-display" class="card">
         <div class="quota-card-head"><span class="quota-account">聊天与权限</span><small>更改后自动保存到本机</small></div>
@@ -111,6 +169,57 @@ function initSettingsView(container, onSaved, onThemePick) {
   const tipEl = container.querySelector("#settings-save-tip");
   const themeSeg = container.querySelector("#settings-theme-seg");
   const agentsListEl = container.querySelector("#settings-agents-list");
+  let lastEnabledVibrancy = readUiPrefs().vibrancy !== "off" ? readUiPrefs().vibrancy : "acrylic";
+
+  function syncUiPrefControls(prefs = readUiPrefs()) {
+    const isVibOn = prefs.vibrancy !== "off";
+    if (isVibOn) lastEnabledVibrancy = prefs.vibrancy;
+    const detailRow = container.querySelector("#settings-vibrancy-detail-row");
+    if (detailRow) detailRow.hidden = !isVibOn;
+
+    const map = {
+      vibrancyToggle: isVibOn ? "on" : "off",
+      vibrancyMode: isVibOn ? prefs.vibrancy : lastEnabledVibrancy,
+      density: prefs.density,
+      showChief: String(prefs.showChief),
+      showSwarmSidebar: String(prefs.showSwarmSidebar),
+      showQuotaDock: String(prefs.showQuotaDock),
+      showTopbarMetrics: String(prefs.showTopbarMetrics),
+    };
+    for (const [group, activeVal] of Object.entries(map)) {
+      const host = container.querySelector(`[data-uipref-group="${group}"]`);
+      if (!host) continue;
+      for (const btn of host.querySelectorAll("[data-uipref-val]")) {
+        const active = btn.dataset.uiprefVal === activeVal;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", String(active));
+      }
+    }
+  }
+
+  for (const host of container.querySelectorAll("[data-uipref-group]")) {
+    host.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-uipref-val]");
+      if (!btn) return;
+      const group = host.dataset.uiprefGroup;
+      const val = btn.dataset.uiprefVal;
+      let next;
+      if (group === "vibrancyToggle") {
+        next = updateUiPrefs({ vibrancy: val === "off" ? "off" : lastEnabledVibrancy });
+        onVibrancyChange?.(next.vibrancy);
+      } else if (group === "vibrancyMode") {
+        lastEnabledVibrancy = val;
+        next = updateUiPrefs({ vibrancy: val });
+        onVibrancyChange?.(next.vibrancy);
+      } else if (group === "density") {
+        next = updateUiPrefs({ density: val });
+      } else {
+        next = updateUiPrefs({ [group]: val === "true" });
+      }
+      syncUiPrefControls(next);
+    });
+  }
+  syncUiPrefControls();
 
   async function loadAgents() {
     if (!agentsListEl) return;
@@ -556,7 +665,7 @@ async function bootstrap() {
     const resolved = THEME_ORDER.includes(mode) ? mode : "auto";
     document.documentElement.dataset.theme = resolved;
     const isDark = resolved === "dark" || (resolved === "auto" && Boolean(systemDarkQuery?.matches));
-    api.setNativeTheme(isDark);
+    api.setNativeTheme(isDark, readUiPrefs().vibrancy);
     plugins.emit("theme",{mode:resolved,dark:isDark});
     const meta = THEME_META[resolved] || THEME_META.auto;
     themeBtn.innerHTML = meta.svg;
@@ -571,7 +680,12 @@ async function bootstrap() {
     await savePartialConfig(api, { theme: next }).catch(() => {});
   }
 
-  const settingsCtrl = initSettingsView(views.settings, refreshAll, setThemePreference);
+  const settingsCtrl = initSettingsView(
+    views.settings,
+    refreshAll,
+    setThemePreference,
+    () => applyTheme(store.config.theme || "auto")
+  );
   settingsCtrl.syncForm(store.config);
   applyTheme(store.config.theme || "auto");
 
@@ -619,7 +733,9 @@ async function bootstrap() {
     openChief: () => herdrCtrl.openChief(),
     openSwarmRoom: (rid) => herdrCtrl.openSwarmRoom(rid),
   });
-  document.getElementById("btn-quick-search").addEventListener("click", () => quickSearch.open());
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-quick-search]")) quickSearch.open();
+  });
 
   const maxBtn = document.getElementById("btn-win-max");
   const topbarActions = document.querySelector(".topbar-actions");

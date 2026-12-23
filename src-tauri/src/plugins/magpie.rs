@@ -754,7 +754,7 @@ pub fn parse_agy_usage_json(payload: &Value) -> Option<MagpieQuotaItem> {
     Some(MagpieQuotaItem {
         id: "agy-cli:local-agy".to_string(),
         provider: "agy-cli".to_string(),
-        display_name: "Antigravity (agy CLI)".to_string(),
+        display_name: "Antigravity (AGY)".to_string(),
         account: "agy CLI 实时额度".to_string(),
         kind: Some("account".to_string()),
         enabled: true,
@@ -884,7 +884,7 @@ pub async fn magpie_get_quotas(
         res.items.push(MagpieQuotaItem {
             id: "agy-cli:local-agy".to_string(),
             provider: "agy-cli".to_string(),
-            display_name: "Antigravity (agy CLI)".to_string(),
+            display_name: "Antigravity (AGY)".to_string(),
             account: "agy CLI".to_string(),
             kind: Some("account".to_string()),
             enabled: true,
@@ -903,7 +903,7 @@ pub async fn magpie_get_quotas(
         res.items.push(MagpieQuotaItem {
             id: "agy-cli:local-agy".to_string(),
             provider: "agy-cli".to_string(),
-            display_name: "Antigravity (agy CLI)".to_string(),
+            display_name: "Antigravity (AGY)".to_string(),
             account: "正在从 agy CLI 刷新实时额度...".to_string(),
             kind: Some("account".to_string()),
             enabled: true,

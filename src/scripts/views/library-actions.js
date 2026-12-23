@@ -30,7 +30,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   header.querySelector("span").outerHTML = `<button type="button" id="library-view" aria-haspopup="menu" title="分组与排序"><span></span>${icon("down",12)}</button>`;
   $("#btn-toggle-folders").insertAdjacentHTML("beforebegin",iconButton("filter","筛选对话","options",'aria-haspopup="menu"'));
   header.insertAdjacentHTML("afterend",'<button id="library-clear" type="button" hidden></button>');
-  sidebar.insertAdjacentHTML("beforeend",`<footer class="library-footer">
+  sidebar.insertAdjacentHTML("beforeend",`<button type="button" id="sidebar-quota-dock" class="sidebar-quota-dock" title="点击打开 Magpie 额度明细" hidden></button><footer class="library-footer">
     <button type="button" id="library-activity" title="查看动态 (Ctrl+Alt+U)">${icon("activity")}动态<span></span></button>
     <button type="button" id="library-archive" title="恢复已归档的对话">${icon("archive")}归档<span></span></button>
     ${iconButton("organize","整理侧栏","more",'aria-haspopup="menu"')}
@@ -88,6 +88,8 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     size();
     lib.save();
   }
+  const sidebarCollapseBtn = $("#sidebar-collapse-btn");
+  if (sidebarCollapseBtn) sidebarCollapseBtn.onclick = toggle;
   function view(next,by="all") {
     if (prefs.view !== "activity") previousView = prefs.view;
     prefs.view = next;

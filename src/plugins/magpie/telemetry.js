@@ -90,29 +90,46 @@ export function telemetry(ctx, state) {
     const primary = windows.find((w) => !w.aside && w.remaining_pct != null) || windows[0] || null;
     const secondary = windows.filter((w) => w !== primary && !w.aside && w.remaining_pct != null)[0] || null;
 
+    const compactProviderLabel = (it) => {
+      const prov = String(it?.provider || "").toLowerCase();
+      const disp = String(it?.display_name || "");
+      if (prov === "agy-cli" || prov === "agy" || prov === "antigravity" || /antigravity|agy\s*cli/i.test(disp)) {
+        return "AGY";
+      }
+      return disp || it?.provider || "";
+    };
+    const compactWindowLabel = (raw, fallback) => {
+      const s = String(raw || fallback || "").trim();
+      if (/weekly|7\s*d|7\s*day/i.test(s)) return "7D";
+      if (/5\s*h|5\s*hour/i.test(s)) return "5H";
+      return s;
+    };
+
     const pPending = primary ? isQuotaResetPending(primary.reset_at, nowMs) : false;
     const pPct = primary ? (pPending ? 100 : Number(primary.remaining_pct)) : item.min_remaining_pct;
     const pLevel = pPct != null && pPct <= 10 ? "is-danger" : pPct != null && pPct <= 25 ? "is-warn" : "";
-    const pCd = primary ? formatRelativeCountdown(primary.reset_at, nowMs) : { short: "", full: "" };
+    const pLabel = compactWindowLabel(primary?.label, "5H");
 
     const sPending = secondary ? isQuotaResetPending(secondary.reset_at, nowMs) : false;
     const sPct = secondary ? (sPending ? 100 : Number(secondary.remaining_pct)) : null;
+    const sLabel = compactWindowLabel(secondary?.label, "7D");
+
+    const capsuleProvider = compactProviderLabel(item);
 
     hostEl.innerHTML = `
       <button type="button" class="composer-telemetry-capsule" title="${escapeHtml(`${item.display_name || item.provider} (${item.account}) · 点击查看明细`)}">
         <span class="telemetry-dot ${pLevel}"></span>
-        <span class="telemetry-provider">${escapeHtml(item.display_name || item.provider)}</span>
+        <span class="telemetry-provider">${escapeHtml(capsuleProvider)}</span>
         ${
           pPct != null
             ? `<span class="telemetry-sep"></span>
-               <span class="telemetry-val ${pLevel}">${escapeHtml(primary?.label || "5h")} ${pPct.toFixed(0)}%</span>
-               ${pCd.short ? `<span class="telemetry-reset">${escapeHtml(pCd.short)}</span>` : ""}`
+               <span class="telemetry-val ${pLevel}">${escapeHtml(pLabel)} ${pPct.toFixed(0)}%</span>`
             : ""
         }
         ${
           sPct != null
             ? `<span class="telemetry-sep telemetry-secondary"></span>
-               <span class="telemetry-val telemetry-secondary">${escapeHtml(secondary?.label || "7d")} ${sPct.toFixed(0)}%</span>`
+               <span class="telemetry-val telemetry-secondary">${escapeHtml(sLabel)} ${sPct.toFixed(0)}%</span>`
             : ""
         }
       </button>
@@ -156,8 +173,329 @@ export function telemetry(ctx, state) {
     });
   }
 
+  const DOCK_SCALE_KEY = "astrism.quotaDockScale";
+  const DOCK_PREFS_KEY = "astrism.quotaDockPrefs";
+  const DEFAULT_DOCK_PREFS = {
+    scale: 1,
+    surface: "glass", // blend | glass | card | contrast
+    layout: "auto",   // auto | single | stacked
+    windows: "both",  // both | 5h | 7d
+  };
+
+  function clampScale(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(1.85, Math.max(0.75, +n.toFixed(2)));
+  }
+
+  function readDockPrefs() {
+    let legacyScale = 1;
+    try {
+      const rawLegacy = Number(localStorage.getItem(DOCK_SCALE_KEY));
+      if (Number.isFinite(rawLegacy)) legacyScale = clampScale(rawLegacy);
+    } catch {}
+    try {
+      const raw = localStorage.getItem(DOCK_PREFS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          scale: clampScale(parsed?.scale ?? legacyScale),
+          surface: ["blend", "glass", "card", "contrast"].includes(parsed?.surface) ? parsed.surface : DEFAULT_DOCK_PREFS.surface,
+          layout: ["auto", "single", "stacked"].includes(parsed?.layout) ? parsed.layout : DEFAULT_DOCK_PREFS.layout,
+          windows: ["both", "5h", "7d"].includes(parsed?.windows) ? parsed.windows : DEFAULT_DOCK_PREFS.windows,
+        };
+      }
+    } catch {}
+    return { ...DEFAULT_DOCK_PREFS, scale: legacyScale };
+  }
+
+  function writeDockPrefs(next) {
+    const merged = { ...readDockPrefs(), ...next };
+    merged.scale = clampScale(merged.scale);
+    try {
+      localStorage.setItem(DOCK_PREFS_KEY, JSON.stringify(merged));
+      localStorage.setItem(DOCK_SCALE_KEY, merged.scale.toFixed(2));
+    } catch {}
+    return merged;
+  }
+
+  let activeDockMenu = null;
+  function closeDockMenu() {
+    if (activeDockMenu) {
+      activeDockMenu.remove();
+      activeDockMenu = null;
+    }
+  }
+
+  function syncDockLayout(hostEl) {
+    if (!hostEl || hostEl.hidden) return;
+    const prefs = readDockPrefs();
+    hostEl.dataset.surface = prefs.surface;
+    hostEl.dataset.windows = prefs.windows;
+    hostEl.style.setProperty("--quota-scale", prefs.scale.toFixed(2));
+
+    const rows = hostEl.querySelectorAll(".quota-dock-row:not(.is-offline)");
+    if (rows.length < 2) {
+      hostEl.dataset.layout = "stacked";
+      return;
+    }
+    if (prefs.layout === "single" || prefs.layout === "stacked") {
+      hostEl.dataset.layout = prefs.layout;
+      return;
+    }
+    // Auto mode: fit onto a single horizontal row when width allows, otherwise stack into 2 aligned rows.
+    hostEl.dataset.layout = "single";
+    const fitsSingle = hostEl.scrollWidth <= hostEl.clientWidth + 1;
+    if (!fitsSingle) {
+      hostEl.dataset.layout = "stacked";
+    }
+  }
+
+  function openDockContextMenu(hostEl, clientX, clientY) {
+    closeDockMenu();
+    const prefs = readDockPrefs();
+    const menu = document.createElement("div");
+    menu.className = "quota-dock-menu";
+    menu.setAttribute("role", "menu");
+
+    const surfaceItems = [
+      { id: "blend", label: "透明融入（与背景齐平）" },
+      { id: "glass", label: "轻毛玻璃（默认）" },
+      { id: "card", label: "清晰卡片（明显区分）" },
+      { id: "contrast", label: "高对比实体" },
+    ];
+    const layoutItems = [
+      { id: "auto", label: "自动（能一行就一行）" },
+      { id: "single", label: "始终单行" },
+      { id: "stacked", label: "始终两行对齐" },
+    ];
+    const windowItems = [
+      { id: "both", label: "显示 5H + 7D" },
+      { id: "5h", label: "仅显示 5H" },
+      { id: "7d", label: "仅显示 7D" },
+    ];
+
+    const renderGroup = (title, kind, list, activeId) => `
+      <div class="quota-menu-section">${title}</div>
+      ${list
+        .map(
+          (it) => `<button type="button" class="quota-menu-item ${it.id === activeId ? "is-active" : ""}" data-kind="${kind}" data-val="${it.id}">
+            <span class="quota-menu-check">${it.id === activeId ? "✓" : ""}</span>
+            <span>${it.label}</span>
+          </button>`,
+        )
+        .join("")}
+    `;
+
+    menu.innerHTML = `
+      ${renderGroup("与背景区分度", "surface", surfaceItems, prefs.surface)}
+      <div class="quota-menu-sep"></div>
+      ${renderGroup("排列方式", "layout", layoutItems, prefs.layout)}
+      <div class="quota-menu-sep"></div>
+      ${renderGroup("显示维度", "windows", windowItems, prefs.windows)}
+      <div class="quota-menu-sep"></div>
+      <div class="quota-menu-section">字号缩放 (${Math.round(prefs.scale * 100)}%)</div>
+      <div class="quota-menu-scale-row">
+        <button type="button" class="quota-menu-chip" data-kind="scale" data-val="down">缩小 -</button>
+        <button type="button" class="quota-menu-chip" data-kind="scale" data-val="reset">100%</button>
+        <button type="button" class="quota-menu-chip" data-kind="scale" data-val="up">放大 +</button>
+      </div>
+      <div class="quota-menu-sep"></div>
+      <button type="button" class="quota-menu-item" data-kind="action" data-val="open">
+        <span class="quota-menu-check"></span>
+        <span>打开 Magpie 额度面板</span>
+      </button>
+    `;
+
+    menu.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-kind]");
+      if (!btn) return;
+      e.stopPropagation();
+      const { kind, val } = btn.dataset;
+      if (kind === "surface") {
+        writeDockPrefs({ surface: val });
+        syncDockLayout(hostEl);
+      } else if (kind === "layout") {
+        writeDockPrefs({ layout: val });
+        syncDockLayout(hostEl);
+      } else if (kind === "windows") {
+        writeDockPrefs({ windows: val });
+        renderQuotaDock(hostEl);
+      } else if (kind === "scale") {
+        const cur = readDockPrefs().scale;
+        const nextScale = val === "reset" ? 1 : clampScale(cur + (val === "up" ? 0.08 : -0.08));
+        writeDockPrefs({ scale: nextScale });
+        syncDockLayout(hostEl);
+      } else if (kind === "action" && val === "open") {
+        ctx.open();
+      }
+      closeDockMenu();
+    });
+
+    document.body.appendChild(menu);
+    activeDockMenu = menu;
+
+    const rect = menu.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.min(Math.max(pad, clientX), Math.max(pad, window.innerWidth - rect.width - pad));
+    const top = Math.min(Math.max(pad, clientY - rect.height), Math.max(pad, window.innerHeight - rect.height - pad));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    const onOutside = (ev) => {
+      if (!menu.contains(ev.target)) {
+        closeDockMenu();
+        cleanup();
+      }
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        closeDockMenu();
+        cleanup();
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("mousedown", onOutside, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", closeDockMenu);
+    };
+    setTimeout(() => {
+      window.addEventListener("mousedown", onOutside, true);
+      window.addEventListener("keydown", onKey, true);
+      window.addEventListener("resize", closeDockMenu, { once: true });
+    }, 0);
+  }
+
+  function bindDockInteractions(hostEl) {
+    const prefs = readDockPrefs();
+    hostEl.style.setProperty("--quota-scale", prefs.scale.toFixed(2));
+    hostEl.dataset.surface = prefs.surface;
+    hostEl.title = "左键打开 Magpie 明细 · 右键自定义背景/排版 · 滚轮缩放";
+    if (hostEl.dataset.quotaBound === "1") return;
+    hostEl.dataset.quotaBound = "1";
+
+    hostEl.addEventListener(
+      "wheel",
+      (e) => {
+        if (!e.deltaY) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const dir = e.deltaY < 0 ? 1 : -1;
+        const cur = readDockPrefs().scale;
+        writeDockPrefs({ scale: clampScale(cur + dir * 0.08) });
+        syncDockLayout(hostEl);
+      },
+      { passive: false },
+    );
+
+    hostEl.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openDockContextMenu(hostEl, e.clientX, e.clientY);
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      let raf = 0;
+      const ro = new ResizeObserver(() => {
+        if (!raf) {
+          raf = requestAnimationFrame(() => {
+            raf = 0;
+            syncDockLayout(hostEl);
+          });
+        }
+      });
+      ro.observe(hostEl);
+    }
+  }
+
+  function renderQuotaDock(hostEl) {
+    if (!hostEl) return;
+    bindDockInteractions(hostEl);
+    const prefs = readDockPrefs();
+    if (!state.online) {
+      hostEl.hidden = false;
+      hostEl.innerHTML = `<span class="quota-dock-row is-offline"><span class="quota-dock-lead"><span class="quota-dock-dot is-offline"></span><span class="quota-dock-name">额度离线</span></span></span>`;
+      hostEl.onclick = () => ctx.open();
+      syncDockLayout(hostEl);
+      return;
+    }
+    const items = (state.items || []).filter((it) => it.enabled !== false && !it.error);
+    const pickLowest = (regex) =>
+      items
+        .filter((it) => regex.test(String(it.provider || "")))
+        .sort((a, b) => (a.min_remaining_pct ?? 999) - (b.min_remaining_pct ?? 999))[0] || null;
+
+    const slots = [
+      { label: "GPT", item: pickLowest(/^(codex|chatgpt|openai)$/i) },
+      { label: "AGY", item: pickLowest(/^(agy-cli|agy|antigravity)$/i) },
+    ].filter((s) => s.item);
+
+    if (!slots.length) {
+      hostEl.hidden = true;
+      hostEl.replaceChildren();
+      return;
+    }
+
+    const nowMs = Date.now();
+    const levelClass = (pct) =>
+      pct == null ? "is-offline" : pct <= 10 ? "is-danger" : pct <= 25 ? "is-warn" : "is-ok";
+    const pctText = (w) => {
+      if (!w || w.remaining_pct == null) return null;
+      const pend = isQuotaResetPending(w.reset_at, nowMs);
+      return pend ? 100 : Number(w.remaining_pct);
+    };
+    const pickWindow = (it, re) => {
+      const all = Array.isArray(it.windows) ? it.windows : [];
+      const found = all.find((w) => !w.aside && w.remaining_pct != null && re.test(`${w.label || ""} ${w.name || ""}`));
+      if (found) return found;
+      return all.find((w) => w.remaining_pct != null && re.test(`${w.label || ""} ${w.name || ""}`)) || null;
+    };
+
+    const show5h = prefs.windows !== "7d";
+    const show7d = prefs.windows !== "5h";
+
+    hostEl.hidden = false;
+    hostEl.innerHTML = slots
+      .map(({ label, item }) => {
+        const w5 = item.window_5h || pickWindow(item, /5\s*h|5\s*hour/i);
+        const w7 = item.window_weekly || pickWindow(item, /weekly|7\s*d|7\s*day/i);
+        const p5 = pctText(w5);
+        const p7 = pctText(w7);
+        const minPct = item.min_remaining_pct ?? Math.min(...[p5, p7].filter((v) => v != null));
+        const dotCls = levelClass(Number.isFinite(minPct) ? minPct : null);
+        return `<span class="quota-dock-row">
+          <span class="quota-dock-lead">
+            <span class="quota-dock-dot ${dotCls}"></span>
+            <span class="quota-dock-name">${escapeHtml(label)}</span>
+          </span>
+          ${
+            show5h
+              ? `<span class="quota-dock-metric">${
+                  p5 != null
+                    ? `<span class="quota-dock-win">5H</span><span class="quota-dock-val ${levelClass(p5)}">${p5.toFixed(0)}%</span>`
+                    : ""
+                }</span>`
+              : ""
+          }
+          ${
+            show7d
+              ? `<span class="quota-dock-metric">${
+                  p7 != null
+                    ? `<span class="quota-dock-win">7D</span><span class="quota-dock-val ${levelClass(p7)}">${p7.toFixed(0)}%</span>`
+                    : ""
+                }</span>`
+              : ""
+          }
+        </span>`;
+      })
+      .join("");
+    hostEl.onclick = () => ctx.open();
+    syncDockLayout(hostEl);
+  }
+
   return {
     render: renderTelemetryCapsule,
+    renderDock: renderQuotaDock,
     get stamp() {
       return state.fetchedAtMs;
     },

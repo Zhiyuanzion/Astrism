@@ -1340,7 +1340,9 @@ async fn streaming_agy_turn(
         plugin_cfg,
         None,
     )?;
-    super::attachments::add_image_args(&mut argv, images)?;
+    // `agy` uses `--print=<prompt>` and reads staged image/file paths from the
+    // `[Panel附件:...]` receipt embedded in `prompt` rather than Pi/OMP `@path` args.
+    let _ = images;
     let configured_cli = plugin_cfg.cli_path.trim();
     let executable = if !configured_cli.is_empty() && Path::new(configured_cli).is_file() {
         PathBuf::from(configured_cli)
