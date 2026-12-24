@@ -1131,20 +1131,32 @@ pub(crate) async fn agent_turn(
     if prompt.trim().is_empty() {
         return Err("Agent 指令不能为空".to_string());
     }
+    let (custom_cmd, plugin_cfg, intelligent_ui_enabled, memory_block) = {
+        let cfg = state.config.read().await;
+        let dreaming = state.dreaming_state.read().await;
+        (
+            custom_agent_command(&cfg, agent),
+            cfg.plugins.agent_config(agent),
+            !cfg.plugins.is_plugin_disabled("intelligent-ui"),
+            crate::plugins::rolllog_dreaming::render_memory_block(&cfg.plugins, &dreaming, agent),
+        )
+    };
+    let native_sys = custom_cmd.is_none()
+        && crate::plugins::rolllog_dreaming::supports_native_system_prompt(agent);
+    let effective_prompt = if native_sys {
+        prompt.trim().to_string()
+    } else {
+        crate::plugins::rolllog_dreaming::prepend_prompt_memory(
+            prompt.trim(),
+            memory_block.as_deref(),
+        )
+    };
     let spec = super::agents::TurnSpec {
         agent_session_id,
         model,
         thinking,
         ephemeral,
-        prompt: prompt.trim(),
-    };
-    let (custom_cmd, plugin_cfg, intelligent_ui_enabled) = {
-        let cfg = state.config.read().await;
-        (
-            custom_agent_command(&cfg, agent),
-            cfg.plugins.agent_config(agent),
-            !cfg.plugins.is_plugin_disabled("intelligent-ui"),
-        )
+        prompt: &effective_prompt,
     };
     let pi_entry = if !plugin_cfg.cli_path.trim().is_empty()
         && Path::new(plugin_cfg.cli_path.trim()).is_file()
@@ -1157,15 +1169,19 @@ pub(crate) async fn agent_turn(
     let custom = custom_cmd.is_some();
     let iui_prompt = intelligent_ui_enabled
         .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(false));
+    let combined_sys = crate::plugins::rolllog_dreaming::combine_system_prompts(
+        iui_prompt,
+        if native_sys { memory_block.as_deref() } else { None },
+    );
     let argv = match custom_cmd {
-        Some(cmd) => vec![cmd, prompt.trim().to_string()],
+        Some(cmd) => vec![cmd, effective_prompt.clone()],
         None => super::agents::turn_argv_for_with_options(
             agent,
             &spec,
             pi_entry.as_deref(),
             subagent_ext_path.map(std::path::Path::new),
             &plugin_cfg,
-            iui_prompt,
+            combined_sys.as_deref(),
         )?,
     };
     // npm's Windows .cmd shims cannot be passed to raw machine.exec.
@@ -1505,10 +1521,13 @@ async fn streaming_agy_turn(
     images: &[PathBuf],
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
     intelligent_ui_enabled: bool,
+    memory_prompt: Option<&str>,
 ) -> Result<Value, String> {
     // `agy` uses `--print=<prompt>` and reads staged image/file paths from the
     // `[Panel附件:...]` receipt embedded in `prompt` rather than Pi/OMP `@path` args.
     let _ = images;
+    let effective_prompt =
+        crate::plugins::rolllog_dreaming::prepend_prompt_memory(prompt, memory_prompt);
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);
@@ -1521,7 +1540,7 @@ async fn streaming_agy_turn(
             model,
             thinking,
             ephemeral: false,
-            prompt,
+            prompt: &effective_prompt,
         },
         None,
         None,
@@ -1991,6 +2010,7 @@ async fn streaming_agent_turn(
     images: &[PathBuf],
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
     intelligent_ui_enabled: bool,
+    memory_prompt: Option<&str>,
 ) -> Result<Value, String> {
     let agent = super::agents::adapter_for(&session.agent).key();
     if agent == "agy" {
@@ -2004,6 +2024,7 @@ async fn streaming_agent_turn(
             images,
             plugin_cfg,
             intelligent_ui_enabled,
+            memory_prompt,
         )
         .await;
     }
@@ -2022,6 +2043,8 @@ async fn streaming_agent_turn(
     let has_mcp = agent == "pi" && state.mcp.is_some();
     let iui_prompt = intelligent_ui_enabled
         .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(has_mcp));
+    let combined_sys =
+        crate::plugins::rolllog_dreaming::combine_system_prompts(iui_prompt, memory_prompt);
     let mut argv = super::agents::turn_argv_for_with_options(
         agent,
         &super::agents::TurnSpec {
@@ -2034,7 +2057,7 @@ async fn streaming_agent_turn(
         pi_entry.as_deref(),
         Some(state.subagent_ext_path.as_path()),
         plugin_cfg,
-        iui_prompt,
+        combined_sys.as_deref(),
     )?;
     let use_rpc = matches!(agent, "pi" | "omp");
     let rpc_images = if use_rpc && !images.is_empty() {
@@ -2520,24 +2543,30 @@ async fn dispatch_chat_turn(
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
 ) -> Result<Value, String> {
-    let (custom, plugin_cfg, intelligent_ui_enabled) = {
+    let (custom, plugin_cfg, intelligent_ui_enabled, memory_block) = {
         let cfg = state.config.read().await;
+        let dreaming = state.dreaming_state.read().await;
         let custom = custom_agent_command(&cfg, &session.agent).is_some();
         check_agent_dispatch_allowed(&cfg, &session.agent, custom)?;
         (
             custom,
             cfg.plugins.agent_config(&session.agent),
             !cfg.plugins.is_plugin_disabled("intelligent-ui"),
+            crate::plugins::rolllog_dreaming::render_memory_block(
+                &cfg.plugins,
+                &dreaming,
+                &session.agent,
+            ),
         )
     };
     let adapter = super::agents::adapter_for(&session.agent);
     let key = if custom { "custom" } else { adapter.key() };
     let input = super::attachments::prepare(app, key, prompt, attachments).await?;
     match key {
-        "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled).await,
-        "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled).await,
+        "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled, memory_block.as_deref()).await,
+        "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled, memory_block.as_deref()).await,
         _ if !custom && adapter.streams() => {
-            let turn = streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &plugin_cfg, intelligent_ui_enabled);
+            let turn = streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &plugin_cfg, intelligent_ui_enabled, memory_block.as_deref());
             super::run_control::controlled(app, &session.id, turn).await
         },
         _ => {

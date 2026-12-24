@@ -2,13 +2,14 @@ import { getService, listServices } from "../plugins/services.js";
 import { BUILTIN_AGENT_KEYS } from "../../plugins/agents/shared.js";
 const gateway=()=>getService("modelGateway");
 const downloads=()=>getService("downloads");
+const dreaming=()=>getService("memoryDreaming");
 const gatewayModels=()=>gateway()?.models || [];
 import { agentServiceKey, isSendKey } from "../chat-display.js";
 import { swarmCalls, swarmResult } from "./hive.js";
 import { api } from "../api.js";
 import { renderMemoryCloudSvg } from "../memory-cloud.js";
 import { mountPopoverSelect } from "../popover-select.js";
-import { escapeHtml, formatTime, notifyStore, store } from "../store.js";
+import { escapeHtml, formatTime, notifyStore, store, subscribeStore } from "../store.js";
 import { buildSwarmOverviewData, renderSwarmTopologySvg } from "../swarm-overview.js";
 
 const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
@@ -116,8 +117,12 @@ const STEP_STATUS_MAP = {
 
 const STARTER_PROMPTS = [
   {
+    title: "巡检项目进度",
+    prompt: "盘点我当前各项目的目录、Git 分支与近期提交，汇总一份项目进度表。",
+  },
+  {
     title: "统筹代码任务",
-    prompt: "帮我拆解一个开发任务：先梳理需求与边界，再把核心逻辑派给 Codex，前端或校验交给 Antigravity，给出分步计划。",
+    prompt: "先检查当前项目的目录与 Git 变更，再帮我拆解下一步开发计划：核心逻辑派给 Codex，前端或校验交给 Antigravity。",
   },
   {
     title: "下载并归档偏好",service:"downloads",
@@ -126,10 +131,6 @@ const STARTER_PROMPTS = [
   {
     title: "设置定时巡检",
     prompt: "帮我建一个每 60 分钟运行一次的定时巡检计划，检查活跃会话和任务状态。",
-  },
-  {
-    title: "问答与记忆检索",
-    prompt: "结合 SOUL.md、AGENTS.md 和我的置顶长期记忆，评估当前最适合由哪个 Agent 来处理下一个复杂改动。",
   },
 ];
 
@@ -158,10 +159,20 @@ export function normalizeAgentKey(raw) {
 export function buildLiveContextSnapshot() {
   const liveTerms = store.herdr.sessions
     .filter((s) => s.is_live)
-    .map((s) => `${s.agent} (term=${s.id}, status=${s.status}, model=${s.model || "default"})`);
+    .map((s) => `${s.agent} (term=${s.id}, status=${s.status}, model=${s.model || "default"}${s.project ? `, project=${s.project}` : ""})`);
+
+  const projects = new Set();
+  for (const s of store.herdr.sessions || []) {
+    if (s?.project) projects.add(String(s.project).trim());
+  }
+  for (const s of store.herdr.agentSessions || []) {
+    if (s?.cwd) projects.add(String(s.cwd).trim());
+  }
+  const projectList = [...projects].filter(Boolean).slice(0, 12);
 
   return [
     `Herdr: ${store.herdr.online ? "在线" : "离线"}; 活跃终端: ${liveTerms.length ? liveTerms.join("; ") : "暂无(按需自动启动)"}`,
+    `已知项目提示: ${projectList.length ? projectList.join(" | ") : "可调用 list_projects 工具发现本机项目"}`,
     gateway() ? "模型额度: "+gateway().summary() : "模型网关插件未启用",
     downloads() ? "下载服务: "+downloads().summary() : "下载服务未启用，请勿生成下载计划",
   ].join("\n");
@@ -319,6 +330,42 @@ function applyNexusStateSnapshot(next) {
   notifyStore("nexus");
 }
 
+const DREAMING_CATEGORY_LABELS = {
+  profile: "画像",
+  preference: "偏好",
+  constraint: "约束",
+  project: "项目",
+  timeline: "时间线",
+  fact: "事实",
+};
+
+function getDreamingTakeoverContext() {
+  const svc = dreaming();
+  const takingOver = Boolean(svc && svc.isTakingOverNexus?.());
+  if (!takingOver) {
+    return {
+      takingOver: false,
+      svc: null,
+      snap: null,
+      memories: store.nexus.memories || [],
+    };
+  }
+  const snap = svc.getSnapshot?.() || null;
+  const items = Array.isArray(snap?.items) ? snap.items : [];
+  const memories = items
+    .filter((it) => it.temporal_state !== "expired")
+    .map((it) => ({
+      id: it.id,
+      tag: DREAMING_CATEGORY_LABELS[it.category] || it.category || "事实",
+      content: it.content,
+      pinned: Boolean(it.pinned),
+      created_at_ms: it.updated_at_ms || it.created_at_ms || 0,
+      scope: it.scope || "global",
+      fromDreaming: true,
+    }));
+  return { takingOver: true, svc, snap, memories };
+}
+
 function openMemoryCloudModal() {
   const existing = document.getElementById("hub-cloud-modal");
   if (existing) existing.remove();
@@ -343,7 +390,8 @@ function openMemoryCloudModal() {
   let selId = "";
 
   function paint() {
-    stage.innerHTML = renderMemoryCloudSvg(store.nexus.memories, {
+    const { memories } = getDreamingTakeoverContext();
+    stage.innerHTML = renderMemoryCloudSvg(memories, {
       selectedTag: selTag,
       selectedId: selId,
       width: 680,
@@ -363,7 +411,8 @@ function openMemoryCloudModal() {
     }
     const memNode = e.target.closest("[data-cloud-mem]");
     if (memNode) {
-      const m = store.nexus.memories.find((x) => x.id === memNode.dataset.cloudMem);
+      const { memories } = getDreamingTakeoverContext();
+      const m = memories.find((x) => x.id === memNode.dataset.cloudMem);
       selId = m?.id || "";
       if (m) {
         preview.textContent = `[${m.tag}] ${m.pinned ? "(置顶) " : ""}${m.content}`;
@@ -415,14 +464,29 @@ function renderDrawerBodyHtml(tab, uiState) {
   }
 
   if (tab === "cloud") {
+    const { takingOver, snap, memories } = getDreamingTakeoverContext();
+    const dreamApplied =
+      snap?.stats?.applied_agent_count ?? (snap?.agents_catalog || []).filter((a) => a.enabled).length;
+    const dreamTotal = snap?.stats?.total_agent_count ?? (snap?.agents_catalog || []).length;
     const filtered = uiState.cloudTag
-      ? store.nexus.memories.filter((m) => (m.tag || "未分类") === uiState.cloudTag)
-      : store.nexus.memories;
+      ? memories.filter((m) => (m.tag || "未分类") === uiState.cloudTag)
+      : memories;
     const selectedMem = uiState.cloudMemId
-      ? store.nexus.memories.find((m) => m.id === uiState.cloudMemId)
+      ? memories.find((m) => m.id === uiState.cloudMemId)
       : null;
 
     return `
+      ${
+        takingOver
+          ? `<div class="rld-orch-notice" data-orch-dreaming-banner>
+              <span class="rld-orch-notice-text">已由 <strong>RollLog-Dreaming</strong> 接管 · ${dreamApplied}/${dreamTotal} 目标</span>
+              <span class="rld-orch-notice-actions">
+                <button class="rld-orch-link" type="button" data-orch-dream-now>做梦</button>
+                <button class="rld-orch-link" type="button" data-orch-dream-open>工作台 ↗</button>
+              </span>
+            </div>`
+          : ""
+      }
       <div class="mem-cloud-wrap">
         <div class="mem-cloud-head">
           <span>知识关联云图</span>
@@ -436,7 +500,7 @@ function renderDrawerBodyHtml(tab, uiState) {
           </div>
         </div>
         <div class="mem-cloud-canvas" data-orch-cloud-stage>
-          ${renderMemoryCloudSvg(store.nexus.memories, {
+          ${renderMemoryCloudSvg(memories, {
             selectedTag: uiState.cloudTag,
             selectedId: uiState.cloudMemId,
             width: 300,
@@ -452,13 +516,13 @@ function renderDrawerBodyHtml(tab, uiState) {
 
       <form class="nexus-mini-form" data-orch-form="memory">
         <div style="display:flex;gap:6px;">
-          <input class="input" name="tag" placeholder="标签，如：架构 / 偏好" required />
+          <input class="input" name="tag" placeholder="${takingOver ? "分类：偏好 / 约束 / 项目 / 事实" : "标签，如：架构 / 偏好"}" required />
           <label class="toggle-check" style="flex-shrink:0;">
             <input type="checkbox" name="pinned" checked />
             <span>置顶</span>
           </label>
         </div>
-        <textarea class="input" name="content" rows="2" placeholder="写入长期记忆..." required></textarea>
+        <textarea class="input" name="content" rows="2" placeholder="${takingOver ? "直接写入 RollLog-Dreaming 跨 Agent 记忆..." : "写入长期记忆..."}" required></textarea>
         <button class="btn btn-sm btn-primary" type="submit">写入记忆节点</button>
       </form>
 
@@ -470,7 +534,14 @@ function renderDrawerBodyHtml(tab, uiState) {
                   (m) => `
                 <div class="nexus-drawer-card ${m.pinned ? "is-pinned" : ""}">
                   <div class="nexus-drawer-card-head">
-                    <span class="tag">${escapeHtml(m.tag || "记忆")}</span>
+                    <div style="display:flex;align-items:center;gap:4px;">
+                      <span class="tag">${escapeHtml(m.tag || "记忆")}</span>
+                      ${
+                        m.fromDreaming
+                          ? `<span class="tag">${m.scope === "global" ? "统一" : escapeHtml(m.scope)}</span>`
+                          : ""
+                      }
+                    </div>
                     <span class="account-note">${escapeHtml(formatAge(m.created_at_ms))}</span>
                   </div>
                   <div class="nexus-mem-text">${escapeHtml(m.content)}</div>
@@ -586,6 +657,20 @@ function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { openHer
   }
 
   drawerBodyEl.onclick = async (e) => {
+    if (e.target.closest("[data-orch-dream-now]")) {
+      await dreaming()?.dreamNow?.({ force: true, prefer_llm: true });
+      store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
+      rerenderDrawer();
+      return;
+    }
+    if (e.target.closest("[data-orch-dream-agents]")) {
+      dreaming()?.openAgents?.();
+      return;
+    }
+    if (e.target.closest("[data-orch-dream-open]")) {
+      dreaming()?.open?.();
+      return;
+    }
     const cloudExpand = e.target.closest("[data-orch-cloud-expand]");
     if (cloudExpand) {
       openMemoryCloudModal();
@@ -645,8 +730,13 @@ function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { openHer
 
     const memPin = e.target.closest("[data-orch-mem-pin]");
     if (memPin) {
-      const next = await api.nexusToggleMemoryPin(memPin.dataset.orchMemPin);
-      applyNexusStateSnapshot(next);
+      const { takingOver, svc } = getDreamingTakeoverContext();
+      if (takingOver && svc?.togglePin) {
+        await svc.togglePin(memPin.dataset.orchMemPin);
+      } else {
+        const next = await api.nexusToggleMemoryPin(memPin.dataset.orchMemPin);
+        applyNexusStateSnapshot(next);
+      }
       store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
       rerenderDrawer();
       return;
@@ -654,8 +744,13 @@ function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { openHer
 
     const memDel = e.target.closest("[data-orch-mem-del]");
     if (memDel) {
-      const next = await api.nexusDeleteMemory(memDel.dataset.orchMemDel);
-      applyNexusStateSnapshot(next);
+      const { takingOver, svc } = getDreamingTakeoverContext();
+      if (takingOver && svc?.deleteItem) {
+        await svc.deleteItem(memDel.dataset.orchMemDel);
+      } else {
+        const next = await api.nexusDeleteMemory(memDel.dataset.orchMemDel);
+        applyNexusStateSnapshot(next);
+      }
       store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
       rerenderDrawer();
       return;
@@ -693,7 +788,19 @@ function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { openHer
       const content = String(fd.get("content") || "").trim();
       const pinned = Boolean(fd.get("pinned"));
       if (!content) return;
-      applyNexusStateSnapshot(await api.nexusAddMemory(tag, content, pinned));
+      const { takingOver, svc } = getDreamingTakeoverContext();
+      if (takingOver && svc?.upsertItem) {
+        await svc.upsertItem({
+          category: tag,
+          content,
+          pinned,
+          scope: "global",
+          temporal_state: "active",
+          sources: ["nexus"],
+        });
+      } else {
+        applyNexusStateSnapshot(await api.nexusAddMemory(tag, content, pinned));
+      }
       store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
       rerenderDrawer();
     } else if (formType === "schedule") {
@@ -982,6 +1089,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
               <div class="harness-composer-foot">
                 <div class="composer-foot-left" style="gap:6px;">
                   <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
+                  <span class="nexus-perm-pill" title="只读工具（项目/目录/文件/Git/会话/状态）免确认自动执行；写操作、命令执行、下载与派发须经你确认">只读自动 · 变更审批</span>
                 </div>
                 <button class="send-circle-btn" id="chief-send-btn" title="发送 (Enter)" ${store.nexus.thinking ? "disabled" : ""}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -1173,6 +1281,54 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     wireDrawerInteractions(drawerBodyEl, sharedUiState, paintDrawerBody, { openHerdrSession });
   }
 
+  function buildToolTracesHtml(traces, { live = false } = {}) {
+    if (!Array.isArray(traces) || !traces.length) return "";
+    const rowsHtml = traces
+      .map((t) => {
+        const status = t.status || "done";
+        const dotCls =
+          status === "running" ? "is-running" : status === "error" ? "is-err" : "is-done";
+        const label = t.label || t.name || "只读工具";
+        const summary = t.summary || "";
+        const detail = t.detail || "";
+        return `
+          <div class="nexus-tool-row ${dotCls}">
+            <span class="nexus-tool-dot ${dotCls}"></span>
+            <span class="nexus-tool-label">${escapeHtml(label)}</span>
+            ${summary ? `<span class="nexus-tool-summary">${escapeHtml(summary)}</span>` : ""}
+            ${detail ? `<span class="nexus-tool-detail">${escapeHtml(detail)}</span>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+
+    if (live) {
+      return `
+        <div class="nexus-tool-live">
+          <div class="nexus-tool-live-head">
+            <span class="nexus-tool-ro-badge">只读自动</span>
+            <span>正在核实本地信息（${traces.length} 项）</span>
+          </div>
+          <div class="nexus-tool-list">${rowsHtml}</div>
+        </div>
+      `;
+    }
+
+    const errCount = traces.filter((t) => t.status === "error").length;
+    const summaryText = errCount
+      ? `已自动执行 ${traces.length} 项只读核实（${errCount} 项受限或失败）`
+      : `已自动执行 ${traces.length} 项只读核实`;
+    return `
+      <details class="nexus-tool-trace">
+        <summary class="nexus-tool-trace-sum">
+          <span class="nexus-tool-ro-badge">只读自动</span>
+          <span>${escapeHtml(summaryText)}</span>
+        </summary>
+        <div class="nexus-tool-list">${rowsHtml}</div>
+      </details>
+    `;
+  }
+
   function paintFeed() {
     const msgs = store.nexus.messages || [];
     if (!msgs.length && !store.nexus.thinking) {
@@ -1180,7 +1336,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         <div class="nexus-welcome">
           <img class="chief-welcome-avatar" src="${escapeHtml(chiefAvatar)}" alt="" />
           <h2>你好，我是 ${escapeHtml(chiefName)}</h2>
-          <p>${gateway() ? "结合工作区档案与长期记忆统筹对话与调度。" : "启用模型网关插件后即可使用中枢对话。"}</p>
+          <p>${gateway() ? "只读查询自动核实本地项目、Git 与会话；写操作与任务派发经你确认后执行。" : "启用模型网关插件后即可使用中枢对话。"}</p>
           <div class="nexus-starter-grid">
             ${starters.map(
               (item, idx) => `
@@ -1212,6 +1368,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         }
         const plan = msg.plan;
         const planHtml = plan ? buildPlanCardHtml(msg, plan) : "";
+        const tracesHtml = buildToolTracesHtml(msg.tool_traces, { live: false });
         const modelLabel = getGatewayModelDisplay(msg.model || store.nexus.brain_model || curBrainModel);
         return `
           <div class="nexus-msg-row is-bot">
@@ -1224,6 +1381,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
                 <span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
               </div>
               <div class="nexus-msg-bot">
+                ${tracesHtml}
                 <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
                 ${planHtml}
               </div>
@@ -1233,6 +1391,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       })
       .join("");
 
+    const liveToolsHtml = buildToolTracesHtml(store.nexus.streamingTools, { live: true });
     const streamHtml = store.nexus.thinking
       ? `
         <div class="nexus-msg-row is-bot">
@@ -1241,14 +1400,17 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
             <div class="nexus-msg-meta">
               <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
               <span class="nexus-msg-model">${escapeHtml(getGatewayModelDisplay(store.nexus.brain_model || curBrainModel))}</span>
-              <span class="nexus-bot-time">思考中...</span>
+              <span class="nexus-bot-time">${store.nexus.streamingTools?.length ? "只读核实中..." : "思考中..."}</span>
             </div>
             <div class="nexus-msg-bot is-streaming">
+              ${liveToolsHtml}
               <div class="md-body">${
                 store.nexus.streamingText
                   ? renderSafeMarkdown
                     ? renderSafeMarkdown(store.nexus.streamingText)
                     : escapeHtml(store.nexus.streamingText)
+                  : store.nexus.streamingTools?.length
+                  ? `<p style="color:var(--ink-muted);">正在汇总只读检查结果...</p>`
                   : `<p style="color:var(--ink-muted);">正在阅读 SOUL.md、AGENTS.md 与置顶记忆...</p>`
               }</div>
             </div>
@@ -1316,6 +1478,13 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
               </div>
             </div>
             ${
+              st.kind === "agent" && (isDraft || st.cwd)
+                ? isDraft
+                  ? `<input class="nexus-step-cwd" data-step-field="cwd" data-step-idx="${idx}" placeholder="工作目录（可选，留空用默认目录）" value="${escapeHtml(st.cwd || "")}" />`
+                  : `<div class="nexus-step-cwd-readonly">目录: ${escapeHtml(st.cwd || "")}</div>`
+                : ""
+            }
+            ${
               isDraft
                 ? `<textarea class="nexus-step-payload" data-step-field="payload" data-step-idx="${idx}" rows="2">${escapeHtml(st.payload || "")}</textarea>`
                 : `<div class="nexus-step-readonly">${escapeHtml(st.payload || "")}</div>`
@@ -1355,12 +1524,23 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   paintFeed();
   paintDrawerBody();
 
+  subscribeStore((topic) => {
+    if (
+      (topic === "plugin:memoryDreaming" || topic === "plugins") &&
+      sharedUiState.chiefDrawerTab === "cloud" &&
+      drawerBodyEl.isConnected
+    ) {
+      paintDrawerBody();
+    }
+  });
+
   async function askChief(text) {
     if (!gateway()) return openPlugins?.();
     const clean = String(text || "").trim();
     if (!clean || store.nexus.thinking) return;
     store.nexus.thinking = true;
     store.nexus.streamingText = "";
+    store.nexus.streamingTools = [];
     store.nexus.messages = [
       ...store.nexus.messages,
       { id: `u-${Date.now()}`, role: "user", content: clean, plan: null, timestamp_ms: Date.now() },
@@ -1373,11 +1553,13 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       const res = await api.nexusAskBrain(clean, buildLiveContextSnapshot());
       store.nexus.thinking = false;
       store.nexus.streamingText = "";
+      store.nexus.streamingTools = [];
       if (res?.state) applyNexusStateSnapshot(res.state);
       else applyNexusStateSnapshot(await api.nexusLoadState());
     } catch (err) {
       store.nexus.thinking = false;
       store.nexus.streamingText = "";
+      store.nexus.streamingTools = [];
       store.nexus.messages.push({
         id: `err-${Date.now()}`,
         role: "nexus",
@@ -1394,6 +1576,9 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     if (!btn) return;
     sharedUiState.chiefDrawerTab = btn.dataset.tab;
     paintDrawerBody();
+    if (sharedUiState.chiefDrawerTab === "cloud" && dreaming()?.isTakingOverNexus?.()) {
+      void dreaming()?.refresh?.().catch(() => {});
+    }
   });
 
   sendBtn.addEventListener("click", () => askChief(inputEl.value));
@@ -1423,11 +1608,14 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         const chk = cardEl.querySelector(`[data-step-field="enabled"][data-step-idx="${idx}"]`);
         const tgt = cardEl.querySelector(`[data-step-field="target"][data-step-idx="${idx}"]`);
         const pay = cardEl.querySelector(`[data-step-field="payload"][data-step-idx="${idx}"]`);
+        const cwd = cardEl.querySelector(`[data-step-field="cwd"][data-step-idx="${idx}"]`);
+        const cwdVal = cwd ? cwd.value.trim() : (st.cwd || "");
         return {
           ...st,
           enabled: chk ? chk.checked : st.enabled,
           target: tgt ? tgt.value.trim() : st.target,
           payload: pay ? pay.value.trim() : st.payload,
+          cwd: cwdVal || null,
         };
       });
       if (!downloads() && editedPlan.steps.some(s=>s.enabled && s.kind==="aria2")) {

@@ -3,6 +3,7 @@
 import gateway from "./magpie/manifest.js";
 import downloads from "./aria2/manifest.js";
 import intelligentUi from "./intelligent-ui/manifest.js";
+import rolllogDreaming from "./rolllog-dreaming/manifest.js";
 import agentClaude from "./agent-claude/manifest.js";
 import agentCodex from "./agent-codex/manifest.js";
 import agentPi from "./agent-pi/manifest.js";
@@ -27,6 +28,12 @@ export const bundled = [
     manifest: intelligentUi,
     load: () => import("./intelligent-ui/index.js"),
     style: new URL("./intelligent-ui/style.css", import.meta.url).href,
+  },
+  {
+    manifest: rolllogDreaming,
+    load: () => import("./rolllog-dreaming/index.js"),
+    preview: () => import("./rolllog-dreaming/preview.js"),
+    style: new URL("./rolllog-dreaming/style.css", import.meta.url).href,
   },
   {
     manifest: agentClaude,

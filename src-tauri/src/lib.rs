@@ -223,6 +223,7 @@ pub fn run() {
             let config_path = config_dir.join("config.json");
             let window_state_path = config_dir.join("window-state.json");
             let nexus_state_path = config_dir.join("nexus_state.json");
+            let dreaming_state_path = config_dir.join("rolllog_dreaming.json");
             let agent_sessions_path = config_dir.join("agent_sessions.json");
             let herdr_dir = config_dir.join("herdr");
             let subagent_ext_path = herdr_dir.join("herdr-subagent.ts");
@@ -230,6 +231,10 @@ pub fn run() {
             let _ = commands::herdr::ensure_subagent_extension(&subagent_ext_path);
             let initial_cfg = load_persisted_config(&config_path);
             let initial_nexus = commands::nexus::load_persisted_nexus_state(&nexus_state_path);
+            let initial_dreaming = plugins::rolllog_dreaming::load_persisted_state(
+                &dreaming_state_path,
+                &initial_nexus.memories,
+            );
             let saved_win = window_state::load(&window_state_path);
             let initial_max = saved_win.is_some_and(|s| s.maximized);
             let initial_dark = initial_cfg.theme == "dark";
@@ -257,6 +262,8 @@ pub fn run() {
                 subagent_ext_path: subagent_ext_path.clone(),
                 nexus_state_path,
                 nexus_state: RwLock::new(initial_nexus),
+                dreaming_state_path,
+                dreaming_state: RwLock::new(initial_dreaming),
                 mcp,
             });
 

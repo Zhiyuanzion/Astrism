@@ -1225,6 +1225,8 @@ mod tests {
             subagent_ext_path: tmp.join("ext.ts"),
             nexus_state_path: tmp.join("nexus.json"),
             nexus_state: RwLock::new(NexusState::default()),
+            dreaming_state_path: tmp.join("rolllog_dreaming.json"),
+            dreaming_state: Default::default(),
             mcp: None,
         });
         (state, rx)

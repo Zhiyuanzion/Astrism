@@ -48,7 +48,21 @@ pub struct AppState {
     pub subagent_ext_path: PathBuf,
     pub nexus_state_path: PathBuf,
     pub nexus_state: RwLock<NexusState>,
+    pub dreaming_state_path: PathBuf,
+    pub dreaming_state: RwLock<crate::plugins::rolllog_dreaming::DreamingState>,
     pub mcp: Option<std::sync::Arc<crate::mcp_bridge::McpBridge>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NexusToolTrace {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub summary: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +72,8 @@ pub struct NexusStep {
     pub title: String,
     pub kind: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub payload: String,
     pub interval_minutes: Option<u64>,
     pub enabled: bool,
@@ -74,6 +90,7 @@ impl Default for NexusStep {
             title: String::new(),
             kind: "agent".to_string(),
             target: String::new(),
+            cwd: None,
             payload: String::new(),
             interval_minutes: None,
             enabled: true,
@@ -111,6 +128,8 @@ pub struct NexusMessage {
     pub content: String,
     pub plan: Option<NexusPlan>,
     pub mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_traces: Vec<NexusToolTrace>,
     pub timestamp_ms: u64,
 }
 
@@ -122,6 +141,7 @@ impl Default for NexusMessage {
             content: String::new(),
             plan: None,
             mission_id: None,
+            tool_traces: Vec::new(),
             timestamp_ms: 0,
         }
     }

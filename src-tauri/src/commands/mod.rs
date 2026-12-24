@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::State;
 
 // Keep the previous complete file if the new data cannot be written.
-fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let tmp = path.with_extension(format!(
         "{}.{}.{}.tmp",

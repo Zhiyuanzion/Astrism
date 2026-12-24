@@ -1,0 +1,1551 @@
+//! Read-only tools automatically executed by the Nexus chief ("中枢") during
+//! `nexus_ask_brain`. Every tool in this module is strictly read-only, bounded
+//! in output/time, and enforces sensitive-file/system-path protections.
+//! Write operations, shell builds/tests, downloads, schedules, and agent
+//! dispatches remain gated behind explicit user approval (`nexus-plan`).
+
+use crate::commands::transcripts;
+use crate::models::AppState;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+
+const MAX_DIR_ENTRIES: usize = 200;
+const MAX_READ_LINES: usize = 300;
+const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
+const MAX_DIFF_CHARS: usize = 16_000;
+const MAX_SEARCH_FILES: usize = 2_000;
+const MAX_SEARCH_FILE_BYTES: u64 = 512 * 1024;
+const MAX_SEARCH_DEPTH: usize = 8;
+const GIT_TIMEOUT_SECS: u64 = 8;
+
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".cache",
+    ".turbo",
+    ".parcel-cache",
+    "out",
+    "coverage",
+    ".svelte-kit",
+];
+
+const BLOCKED_PATH_SEGMENTS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    "windows",
+    "system32",
+    "syswow64",
+    "programdata",
+    "keychain",
+    "keychains",
+    "vault",
+];
+
+const BLOCKED_EXACT_NAMES: &[&str] = &[
+    ".env",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".git-credentials",
+    "id_rsa",
+    "id_dsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "authorized_keys",
+    "known_hosts",
+    "kubeconfig",
+    "cookies",
+    "login data",
+    "web data",
+    "shadow",
+    "passwd",
+];
+
+const BLOCKED_EXTENSIONS: &[&str] = &[
+    "env", "pem", "key", "p12", "pfx", "ppk", "jks", "kdbx", "p8", "ovpn", "lnk",
+];
+
+const CODE_EXTENSIONS: &[&str] = &[
+    "rs", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "go", "java", "kt", "c", "cc", "cpp", "h",
+    "hpp", "cs", "rb", "php", "swift", "scala", "vue", "svelte", "html", "css", "scss", "less",
+    "md", "mdx", "sql", "sh", "ps1", "bat", "cmd", "gd", "lua", "zig", "ex", "exs",
+];
+
+const SENSITIVE_NAME_SUBSTRINGS: &[&str] = &[
+    "credential",
+    "secret",
+    "passwd",
+    "password",
+    "private_key",
+    "private-key",
+    "service_account",
+    "service-account",
+    "serviceaccount",
+    "api_key",
+    "api-key",
+    "apikey",
+    "access_token",
+    "access-token",
+    "refresh_token",
+    "refresh-token",
+    "bearer_token",
+    "keystore",
+];
+
+pub fn definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_projects",
+                "description": "只读列出本机已知项目目录（汇总面板会话、各 Agent 历史记录与蜂巢工作区），包含路径、会话数、最近使用的 Agent、最后活跃时间与 Git 分支。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "include_git_branch": {
+                            "type": "boolean",
+                            "description": "是否顺便读取每个 Git 项目的当前分支，默认 true。"
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_directory",
+                "description": "只读列出指定本地目录的文件和子目录（自动跳过 node_modules/.git/target 等重目录及敏感文件）。不可扫描磁盘根目录。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "要查看的本地目录绝对路径。" },
+                        "max_depth": { "type": "integer", "description": "遍历深度，1 或 2，默认 1。" },
+                        "include_hidden": { "type": "boolean", "description": "是否显示普通隐藏文件（敏感文件始终屏蔽），默认 false。" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "只读查看本地文本文件内容，支持行号范围读取。自动拦截二进制文件与密钥/环境变量等敏感文件。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "要读取的本地文件绝对路径。" },
+                        "start_line": { "type": "integer", "description": "起始行号（从 1 开始），默认 1。" },
+                        "end_line": { "type": "integer", "description": "结束行号（含），默认从 start_line 起读 200 行，单次最多 300 行。" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "search_files",
+                "description": "在指定项目目录中只读搜索文本内容，返回匹配的相对路径、行号与代码片段。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "搜索根目录的绝对路径。" },
+                        "query": { "type": "string", "description": "要搜索的文本关键词。" },
+                        "case_sensitive": { "type": "boolean", "description": "是否区分大小写，默认 false。" },
+                        "file_ext": { "type": "string", "description": "可选，仅搜索指定扩展名（如 rs、js、md、json，不带点）。" },
+                        "max_results": { "type": "integer", "description": "最多返回条数（1-80），默认 40。" }
+                    },
+                    "required": ["path", "query"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "git_inspect",
+                "description": "对本地 Git 仓库执行只读检查（status、log、branches、diff_stat、diff）。严禁任何修改操作。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Git 仓库所在目录的绝对路径。" },
+                        "action": {
+                            "type": "string",
+                            "enum": ["status", "log", "branches", "diff_stat", "diff"],
+                            "description": "只读检查动作。"
+                        },
+                        "limit": { "type": "integer", "description": "仅 action=log 时有效，返回提交条数（1-30），默认 10。" },
+                        "target_ref": { "type": "string", "description": "可选，diff_stat/diff 对比目标（如 HEAD~1 或 main）。" }
+                    },
+                    "required": ["path", "action"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_sessions",
+                "description": "只读查看各 Agent 的近期会话列表（含标题、项目目录、分支、模型、最后消息与记录路径）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "agent": { "type": "string", "description": "可选，按 Agent 过滤（claude/codex/antigravity/pi/omp/dsh）。" },
+                        "project": { "type": "string", "description": "可选，按项目路径关键词过滤。" },
+                        "limit": { "type": "integer", "description": "返回数量（1-50），默认 20。" }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_session",
+                "description": "只读查看指定 Agent 会话的最近若干轮对话摘要（可通过 list_sessions 获取 path 或 session_id）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "会话 transcript 文件路径。" },
+                        "session_id": { "type": "string", "description": "或会话 session_id。" },
+                        "last_turns": { "type": "integer", "description": "查看最近几轮对话（1-20），默认 8。" }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "inspect_hub_state",
+                "description": "只读查看当前面板中枢的任务派发记录（含步骤结果与报错）、定时任务、蜂巢群聊与长期记忆。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "section": {
+                            "type": "string",
+                            "enum": ["all", "missions", "schedules", "swarms", "memories"],
+                            "description": "要查看的分区，默认 all。"
+                        }
+                    }
+                }
+            }
+        }),
+    ]
+}
+
+pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
+    let args: Value = serde_json::from_str(args_json).unwrap_or_else(|_| json!({}));
+    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim();
+    match name {
+        "list_projects" => ("列出项目".to_string(), "扫描已知工作区与会话项目".to_string()),
+        "list_directory" => {
+            let p = str_arg("path");
+            ("浏览目录".to_string(), compact_path_label(p))
+        }
+        "read_file" => {
+            let p = str_arg("path");
+            let s = args.get("start_line").and_then(Value::as_u64);
+            let e = args.get("end_line").and_then(Value::as_u64);
+            let range = match (s, e) {
+                (Some(a), Some(b)) => format!(" (L{a}-L{b})"),
+                (Some(a), None) => format!(" (L{a}+)"),
+                _ => String::new(),
+            };
+            (
+                "读取文件".to_string(),
+                format!("{}{}", compact_path_label(p), range),
+            )
+        }
+        "search_files" => {
+            let q = str_arg("query");
+            let p = str_arg("path");
+            (
+                "搜索代码".to_string(),
+                format!("\"{}\" · {}", truncate_chars(q, 32), compact_path_label(p)),
+            )
+        }
+        "git_inspect" => {
+            let action = str_arg("action");
+            let p = str_arg("path");
+            (
+                "Git 检查".to_string(),
+                format!("{action} · {}", compact_path_label(p)),
+            )
+        }
+        "list_sessions" => {
+            let agent = str_arg("agent");
+            let project = str_arg("project");
+            let mut parts = Vec::new();
+            if !agent.is_empty() {
+                parts.push(format!("agent={agent}"));
+            }
+            if !project.is_empty() {
+                parts.push(compact_path_label(project));
+            }
+            let summary = if parts.is_empty() {
+                "近期 Agent 会话".to_string()
+            } else {
+                parts.join(" · ")
+            };
+            ("查看会话".to_string(), summary)
+        }
+        "read_session" => {
+            let sid = str_arg("session_id");
+            let p = str_arg("path");
+            let target = if !sid.is_empty() {
+                truncate_chars(sid, 28)
+            } else {
+                compact_path_label(p)
+            };
+            ("阅读会话记录".to_string(), target)
+        }
+        "inspect_hub_state" => {
+            let sec = str_arg("section");
+            let label = match sec {
+                "missions" => "派发任务记录",
+                "schedules" => "定时任务",
+                "swarms" => "蜂巢群聊",
+                "memories" => "长期记忆",
+                _ => "任务 / 定时 / 蜂巢 / 记忆",
+            };
+            ("查看面板状态".to_string(), label.to_string())
+        }
+        other => (other.to_string(), truncate_chars(args_json, 48)),
+    }
+}
+
+pub async fn execute(
+    state: &AppState,
+    name: &str,
+    args_json: &str,
+) -> Result<(String, String), String> {
+    let args: Value = if args_json.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(args_json).map_err(|err| format!("工具参数 JSON 解析失败: {err}"))?
+    };
+
+    match name {
+        "list_projects" => exec_list_projects(state, &args).await,
+        "list_directory" => exec_list_directory(&args).await,
+        "read_file" => exec_read_file(&args).await,
+        "search_files" => exec_search_files(&args).await,
+        "git_inspect" => exec_git_inspect(&args).await,
+        "list_sessions" => exec_list_sessions(state, &args).await,
+        "read_session" => exec_read_session(&args).await,
+        "inspect_hub_state" => exec_inspect_hub_state(state, &args).await,
+        _ => Err(format!("未知的只读工具: {name}")),
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((idx, _)) => format!("{}…", &text[..idx]),
+        None => text.to_string(),
+    }
+}
+
+fn compact_path_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "(未指定路径)".to_string();
+    }
+    let norm = trimmed.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 3 {
+        trimmed.to_string()
+    } else {
+        format!("…/{}", parts[parts.len() - 2..].join("/"))
+    }
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(['\\', '/']);
+    #[cfg(target_os = "windows")]
+    {
+        let stripped = trimmed
+            .strip_prefix(r"\\?\")
+            .unwrap_or(trimmed)
+            .replace('/', "\\");
+        stripped.to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        trimmed.to_string()
+    }
+}
+
+fn display_clean_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(target_os = "windows")]
+    {
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        raw.into_owned()
+    }
+}
+
+pub(crate) fn is_drive_or_fs_root(path: &Path) -> bool {
+    let mut normal_count = 0usize;
+    for comp in path.components() {
+        if matches!(comp, Component::Normal(_)) {
+            normal_count += 1;
+        }
+    }
+    normal_count == 0
+}
+
+pub(crate) fn is_sensitive_filename(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    if BLOCKED_EXACT_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    if lower.starts_with(".env.") || lower.starts_with("id_rsa") || lower.starts_with("id_ed25519")
+    {
+        return true;
+    }
+    if let Some((_, ext)) = lower.rsplit_once('.') {
+        if BLOCKED_EXTENSIONS.contains(&ext) {
+            return true;
+        }
+        // Allow normal source code files even if named e.g. `token_parser.rs` or `secret_box.ts`.
+        if CODE_EXTENSIONS.contains(&ext) {
+            return false;
+        }
+    }
+    SENSITIVE_NAME_SUBSTRINGS
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+pub(crate) fn validate_safe_path(raw: &str, allow_file: bool, allow_dir: bool) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("请提供本地绝对路径".to_string());
+    }
+    let canonical = fs::canonicalize(&path).map_err(|_| format!("路径不存在或无法访问: {trimmed}"))?;
+
+    if is_drive_or_fs_root(&canonical) {
+        return Err("出于安全与性能限制，不允许直接操作磁盘根目录".to_string());
+    }
+
+    for comp in canonical.components() {
+        if let Component::Normal(seg) = comp {
+            let lower = seg.to_string_lossy().to_ascii_lowercase();
+            if BLOCKED_PATH_SEGMENTS.contains(&lower.as_str()) {
+                return Err(format!("出于安全策略，禁止访问敏感或系统路径: {}", seg.to_string_lossy()));
+            }
+        }
+    }
+
+    let meta = fs::metadata(&canonical).map_err(|_| format!("无法读取路径属性: {trimmed}"))?;
+    if meta.is_file() {
+        if !allow_file {
+            return Err("目标路径是文件，需要目录路径".to_string());
+        }
+        let fname = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if is_sensitive_filename(fname) {
+            return Err(format!("出于安全策略，禁止读取敏感文件: {fname}"));
+        }
+    } else if meta.is_dir() {
+        if !allow_dir {
+            return Err("目标路径是目录，需要文件路径".to_string());
+        }
+    } else {
+        return Err("不支持的文件类型".to_string());
+    }
+
+    Ok(canonical)
+}
+
+pub(crate) fn is_safe_git_ref(r: &str) -> bool {
+    let trimmed = r.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && !trimmed.starts_with('-')
+        && !trimmed.contains("..")
+        && trimmed.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '.' | '_' | '/' | '~' | '^' | ':' | '-' | '@')
+        })
+}
+
+async fn run_git_readonly(cwd: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(cwd);
+    for a in args {
+        cmd.arg(a);
+    }
+    cmd.kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
+        .await
+        .map_err(|_| format!("git 命令超时（>{timeout_secs}s）"))?
+        .map_err(|err| format!("执行 git 失败（请确认已安装 git）: {err}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim_end().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim_end().to_string();
+    if !output.status.success() {
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!(
+            "git 返回失败: {}",
+            truncate_chars(&detail, 400)
+        ));
+    }
+    Ok(stdout)
+}
+
+#[derive(Default)]
+struct ProjectAgg {
+    path: String,
+    sources: BTreeSet<String>,
+    agents: BTreeSet<String>,
+    session_count: usize,
+    last_active_ms: u64,
+    branch: Option<String>,
+}
+
+async fn exec_list_projects(state: &AppState, args: &Value) -> Result<(String, String), String> {
+    let include_git = args
+        .get("include_git_branch")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let panel_sessions = state.agent_sessions.read().await.clone();
+    let swarm_dirs: Vec<(String, String)> = {
+        let nexus = state.nexus_state.read().await;
+        nexus
+            .swarm_rooms
+            .iter()
+            .filter_map(|r| {
+                let dir = r.project_dir.trim();
+                (!dir.is_empty()).then(|| (dir.to_string(), r.title.clone()))
+            })
+            .collect()
+    };
+
+    let history = tokio::task::spawn_blocking(|| transcripts::list_history_sessions(None, 250))
+        .await
+        .map_err(|err| format!("扫描历史会话失败: {err}"))?;
+
+    let mut map: BTreeMap<String, ProjectAgg> = BTreeMap::new();
+    let mut record = |raw_path: &str,
+                      source: &str,
+                      agent: Option<&str>,
+                      updated_ms: u64,
+                      branch: Option<&str>,
+                      count_session: bool| {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(canon) = validate_safe_path(trimmed, false, true) else {
+            return;
+        };
+        let clean = display_clean_path(&canon);
+        let key = normalize_path_key(&clean);
+        let entry = map.entry(key).or_insert_with(|| ProjectAgg {
+            path: clean,
+            ..ProjectAgg::default()
+        });
+        entry.sources.insert(source.to_string());
+        if let Some(a) = agent.filter(|s| !s.trim().is_empty()) {
+            entry.agents.insert(a.to_string());
+        }
+        if count_session {
+            entry.session_count += 1;
+        }
+        if updated_ms > entry.last_active_ms {
+            entry.last_active_ms = updated_ms;
+        }
+        if entry.branch.is_none() {
+            if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+                entry.branch = Some(b.to_string());
+            }
+        }
+    };
+
+    for s in &panel_sessions {
+        record(&s.cwd, "panel_session", Some(&s.agent), s.updated_ms, None, true);
+    }
+    for h in &history {
+        record(
+            &h.cwd,
+            "history",
+            Some(&h.agent),
+            h.updated_at,
+            h.branch.as_deref(),
+            true,
+        );
+    }
+    for (dir, _) in &swarm_dirs {
+        record(dir, "swarm", None, 0, None, false);
+    }
+
+    let mut items: Vec<ProjectAgg> = map.into_values().collect();
+    items.sort_by(|a, b| {
+        b.last_active_ms
+            .cmp(&a.last_active_ms)
+            .then_with(|| b.session_count.cmp(&a.session_count))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    if include_git {
+        for item in items.iter_mut().take(25) {
+            let dir = PathBuf::from(&item.path);
+            if dir.join(".git").exists() {
+                if let Ok(branch) =
+                    run_git_readonly(&dir, &["rev-parse", "--abbrev-ref", "HEAD"], 2).await
+                {
+                    if !branch.is_empty() {
+                        item.branch = Some(branch);
+                    }
+                }
+            }
+        }
+    }
+
+    let total = items.len();
+    let payload: Vec<Value> = items
+        .into_iter()
+        .take(50)
+        .map(|item| {
+            let is_git = Path::new(&item.path).join(".git").exists();
+            json!({
+                "path": item.path,
+                "is_git": is_git,
+                "git_branch": item.branch,
+                "session_count": item.session_count,
+                "agents": item.agents.into_iter().collect::<Vec<_>>(),
+                "sources": item.sources.into_iter().collect::<Vec<_>>(),
+                "last_active_ms": item.last_active_ms,
+            })
+        })
+        .collect();
+
+    let out = serde_json::to_string_pretty(&json!({
+        "total_projects": total,
+        "projects": payload,
+    }))
+    .unwrap_or_default();
+    Ok((truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS), format!("发现 {total} 个项目")))
+}
+
+async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let max_depth = args
+        .get("max_depth")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 2) as usize;
+    let include_hidden = args
+        .get("include_hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    tokio::task::spawn_blocking(move || {
+        let root = validate_safe_path(&raw_path, false, true)?;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+
+        fn walk(
+            root: &Path,
+            dir: &Path,
+            depth: usize,
+            max_depth: usize,
+            include_hidden: bool,
+            entries: &mut Vec<Value>,
+            truncated: &mut bool,
+        ) {
+            if depth > max_depth || *truncated {
+                return;
+            }
+            let Ok(read_dir) = fs::read_dir(dir) else {
+                return;
+            };
+            let mut items: Vec<fs::DirEntry> = read_dir.flatten().collect();
+            items.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
+
+            for entry in items {
+                if entries.len() >= MAX_DIR_ENTRIES {
+                    *truncated = true;
+                    return;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_ascii_lowercase();
+                if !include_hidden && name.starts_with('.') && name != ".gitignore" {
+                    continue;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    if BLOCKED_PATH_SEGMENTS.contains(&lower.as_str()) {
+                        continue;
+                    }
+                    let rel = entry
+                        .path()
+                        .strip_prefix(root)
+                        .unwrap_or(&entry.path())
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let skipped = SKIP_DIRS.contains(&lower.as_str());
+                    entries.push(json!({
+                        "path": format!("{rel}/"),
+                        "kind": "dir",
+                        "skipped_subtree": skipped,
+                    }));
+                    if !skipped && depth < max_depth {
+                        walk(
+                            root,
+                            &entry.path(),
+                            depth + 1,
+                            max_depth,
+                            include_hidden,
+                            entries,
+                            truncated,
+                        );
+                    }
+                } else if ft.is_file() {
+                    if is_sensitive_filename(&name) {
+                        continue;
+                    }
+                    let rel = entry
+                        .path()
+                        .strip_prefix(root)
+                        .unwrap_or(&entry.path())
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    entries.push(json!({
+                        "path": rel,
+                        "kind": "file",
+                        "size_bytes": size,
+                    }));
+                }
+            }
+        }
+
+        walk(&root, &root, 1, max_depth, include_hidden, &mut entries, &mut truncated);
+        let count = entries.len();
+        let out = serde_json::to_string_pretty(&json!({
+            "root": display_clean_path(&root),
+            "count": count,
+            "truncated": truncated,
+            "entries": entries,
+        }))
+        .unwrap_or_default();
+        Ok((
+            truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS),
+            format!("{count} 项{}", if truncated { "（已截断）" } else { "" }),
+        ))
+    })
+    .await
+    .map_err(|err| format!("读取目录任务失败: {err}"))?
+}
+
+async fn exec_read_file(args: &Value) -> Result<(String, String), String> {
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let start_line = args
+        .get("start_line")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as usize;
+    let end_line_opt = args.get("end_line").and_then(Value::as_u64).map(|n| n as usize);
+
+    tokio::task::spawn_blocking(move || {
+        let file_path = validate_safe_path(&raw_path, true, false)?;
+        let meta = fs::metadata(&file_path).map_err(|err| format!("无法读取文件信息: {err}"))?;
+        if meta.len() > MAX_READ_BYTES {
+            return Err(format!(
+                "文件体积过大（{} 字节），超过单次只读上限 {} 字节",
+                meta.len(),
+                MAX_READ_BYTES
+            ));
+        }
+
+        let mut f = fs::File::open(&file_path).map_err(|err| format!("打开文件失败: {err}"))?;
+        let mut bytes = Vec::with_capacity(meta.len().min(MAX_READ_BYTES) as usize);
+        f.read_to_end(&mut bytes)
+            .map_err(|err| format!("读取文件失败: {err}"))?;
+
+        let sample_len = bytes.len().min(8192);
+        if bytes[..sample_len].contains(&0) {
+            return Err("目标文件看起来是二进制文件，不支持文本读取".to_string());
+        }
+
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        let total_lines = lines.len();
+        let default_end = start_line.saturating_add(199);
+        let requested_end = end_line_opt.unwrap_or(default_end).max(start_line);
+        let capped_end = requested_end
+            .min(start_line.saturating_add(MAX_READ_LINES - 1))
+            .min(total_lines.max(1));
+
+        let mut body = String::new();
+        let mut actual_end = start_line.saturating_sub(1);
+        let mut char_truncated = false;
+        if start_line <= total_lines {
+            for (idx, line) in lines[start_line - 1..capped_end].iter().enumerate() {
+                let line_no = start_line + idx;
+                let formatted = format!("{line_no:>5} | {line}\n");
+                if body.chars().count() + formatted.chars().count() > MAX_TOOL_OUTPUT_CHARS - 500 {
+                    char_truncated = true;
+                    break;
+                }
+                body.push_str(&formatted);
+                actual_end = line_no;
+            }
+        }
+
+        let out = serde_json::to_string_pretty(&json!({
+            "path": display_clean_path(&file_path),
+            "total_lines": total_lines,
+            "start_line": start_line,
+            "end_line": actual_end,
+            "truncated": char_truncated || actual_end < total_lines,
+            "content": body,
+        }))
+        .unwrap_or_default();
+        Ok((out, format!("L{start_line}-L{actual_end} / 共 {total_lines} 行")))
+    })
+    .await
+    .map_err(|err| format!("读取文件任务失败: {err}"))?
+}
+
+async fn exec_search_files(args: &Value) -> Result<(String, String), String> {
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if query.is_empty() {
+        return Err("搜索关键词 query 不能为空".to_string());
+    }
+    let case_sensitive = args
+        .get("case_sensitive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let file_ext = args
+        .get("file_ext")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let max_results = args
+        .get("max_results")
+        .and_then(Value::as_u64)
+        .unwrap_or(40)
+        .clamp(1, 80) as usize;
+
+    tokio::task::spawn_blocking(move || {
+        let root = validate_safe_path(&raw_path, false, true)?;
+        let needle = if case_sensitive {
+            query.clone()
+        } else {
+            query.to_ascii_lowercase()
+        };
+
+        let mut matches = Vec::new();
+        let mut files_scanned = 0usize;
+        let mut truncated = false;
+
+        fn scan(
+            root: &Path,
+            dir: &Path,
+            depth: usize,
+            needle: &str,
+            case_sensitive: bool,
+            file_ext: Option<&str>,
+            max_results: usize,
+            files_scanned: &mut usize,
+            matches: &mut Vec<String>,
+            truncated: &mut bool,
+        ) {
+            if depth > MAX_SEARCH_DEPTH || *truncated {
+                return;
+            }
+            let Ok(read_dir) = fs::read_dir(dir) else {
+                return;
+            };
+            let mut items: Vec<fs::DirEntry> = read_dir.flatten().collect();
+            items.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
+
+            for entry in items {
+                if matches.len() >= max_results || *files_scanned >= MAX_SEARCH_FILES {
+                    *truncated = true;
+                    return;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_ascii_lowercase();
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    if SKIP_DIRS.contains(&lower.as_str())
+                        || BLOCKED_PATH_SEGMENTS.contains(&lower.as_str())
+                        || name.starts_with('.')
+                    {
+                        continue;
+                    }
+                    scan(
+                        root,
+                        &entry.path(),
+                        depth + 1,
+                        needle,
+                        case_sensitive,
+                        file_ext,
+                        max_results,
+                        files_scanned,
+                        matches,
+                        truncated,
+                    );
+                } else if ft.is_file() {
+                    if is_sensitive_filename(&name) {
+                        continue;
+                    }
+                    if let Some(ext_filter) = file_ext {
+                        let ext = entry
+                            .path()
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|s| s.to_ascii_lowercase());
+                        if ext.as_deref() != Some(ext_filter) {
+                            continue;
+                        }
+                    }
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    if meta.len() > MAX_SEARCH_FILE_BYTES {
+                        continue;
+                    }
+                    *files_scanned += 1;
+                    let Ok(bytes) = fs::read(entry.path()) else {
+                        continue;
+                    };
+                    if bytes[..bytes.len().min(4096)].contains(&0) {
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&bytes);
+                    let rel = entry
+                        .path()
+                        .strip_prefix(root)
+                        .unwrap_or(&entry.path())
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    for (idx, line) in text.lines().enumerate() {
+                        let hit = if case_sensitive {
+                            line.contains(needle)
+                        } else {
+                            line.to_ascii_lowercase().contains(needle)
+                        };
+                        if hit {
+                            matches.push(format!(
+                                "{}:{}: {}",
+                                rel,
+                                idx + 1,
+                                truncate_chars(line.trim(), 180)
+                            ));
+                            if matches.len() >= max_results {
+                                *truncated = true;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        scan(
+            &root,
+            &root,
+            0,
+            &needle,
+            case_sensitive,
+            file_ext.as_deref(),
+            max_results,
+            &mut files_scanned,
+            &mut matches,
+            &mut truncated,
+        );
+
+        let hit_count = matches.len();
+        let out = serde_json::to_string_pretty(&json!({
+            "root": display_clean_path(&root),
+            "query": query,
+            "files_scanned": files_scanned,
+            "match_count": hit_count,
+            "truncated": truncated,
+            "matches": matches,
+        }))
+        .unwrap_or_default();
+        Ok((
+            truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS),
+            format!("{hit_count} 处命中（扫描 {files_scanned} 文件）"),
+        ))
+    })
+    .await
+    .map_err(|err| format!("搜索文件任务失败: {err}"))?
+}
+
+async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
+    let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status")
+        .trim();
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 30);
+    let target_ref = args
+        .get("target_ref")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let repo_dir = validate_safe_path(raw_path, false, true)?;
+    if let Some(r) = target_ref {
+        if !is_safe_git_ref(r) {
+            return Err(format!("非法的 git target_ref 参数: {r}"));
+        }
+    }
+
+    let limit_str = limit.to_string();
+    let stdout = match action {
+        "status" => run_git_readonly(&repo_dir, &["status", "--short", "--branch"], GIT_TIMEOUT_SECS).await?,
+        "log" => {
+            run_git_readonly(
+                &repo_dir,
+                &[
+                    "log",
+                    "-n",
+                    &limit_str,
+                    "--date=short",
+                    "--pretty=format:%h %ad %an | %s",
+                ],
+                GIT_TIMEOUT_SECS,
+            )
+            .await?
+        }
+        "branches" => run_git_readonly(&repo_dir, &["branch", "-vv", "--no-color"], GIT_TIMEOUT_SECS).await?,
+        "diff_stat" => {
+            if let Some(r) = target_ref {
+                run_git_readonly(&repo_dir, &["diff", "--stat", r], GIT_TIMEOUT_SECS).await?
+            } else {
+                run_git_readonly(&repo_dir, &["diff", "--stat"], GIT_TIMEOUT_SECS).await?
+            }
+        }
+        "diff" => {
+            if let Some(r) = target_ref {
+                run_git_readonly(&repo_dir, &["diff", "--no-color", r], GIT_TIMEOUT_SECS).await?
+            } else {
+                run_git_readonly(&repo_dir, &["diff", "--no-color"], GIT_TIMEOUT_SECS).await?
+            }
+        }
+        other => return Err(format!("不支持的 git_inspect action: {other}")),
+    };
+
+    let line_count = stdout.lines().count();
+    let body = if action == "diff" {
+        truncate_chars(&stdout, MAX_DIFF_CHARS)
+    } else {
+        truncate_chars(&stdout, MAX_TOOL_OUTPUT_CHARS)
+    };
+    let out = serde_json::to_string_pretty(&json!({
+        "repo": display_clean_path(&repo_dir),
+        "action": action,
+        "lines": line_count,
+        "output": if body.is_empty() { "(无输出)" } else { &body },
+    }))
+    .unwrap_or_default();
+    Ok((out, format!("{action} · {line_count} 行")))
+}
+
+async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, String), String> {
+    let agent_filter = args
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let project_filter = args
+        .get("project")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().replace('\\', "/").to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .clamp(1, 50) as usize;
+
+    let panel_sessions = state.agent_sessions.read().await.clone();
+    let af_clone = agent_filter.clone();
+    let history = tokio::task::spawn_blocking(move || {
+        transcripts::list_history_sessions(af_clone.as_deref(), 200)
+    })
+    .await
+    .map_err(|err| format!("读取会话列表失败: {err}"))?;
+
+    let mut rows: Vec<Value> = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+
+    for h in history {
+        if let Some(pf) = project_filter.as_deref() {
+            let cwd_norm = h.cwd.replace('\\', "/").to_ascii_lowercase();
+            if !cwd_norm.contains(pf) {
+                continue;
+            }
+        }
+        seen_ids.insert(h.session_id.clone());
+        rows.push(json!({
+            "session_id": h.session_id,
+            "agent": h.agent,
+            "title": truncate_chars(&h.title, 100),
+            "cwd": h.cwd,
+            "branch": h.branch,
+            "model": h.model,
+            "updated_at": h.updated_at,
+            "last_message": h.last_message.map(|m| truncate_chars(&m, 160)),
+            "path": h.path,
+        }));
+        if rows.len() >= limit {
+            break;
+        }
+    }
+
+    if rows.len() < limit {
+        for s in panel_sessions {
+            if let Some(af) = agent_filter.as_deref() {
+                if !s.agent.eq_ignore_ascii_case(af) {
+                    continue;
+                }
+            }
+            if let Some(pf) = project_filter.as_deref() {
+                let cwd_norm = s.cwd.replace('\\', "/").to_ascii_lowercase();
+                if !cwd_norm.contains(pf) {
+                    continue;
+                }
+            }
+            let sid = s.agent_session_id.clone().unwrap_or_else(|| s.id.clone());
+            if seen_ids.contains(&sid) {
+                continue;
+            }
+            rows.push(json!({
+                "session_id": sid,
+                "agent": s.agent,
+                "title": truncate_chars(&s.title, 100),
+                "cwd": s.cwd,
+                "model": s.model,
+                "updated_at": s.updated_ms,
+                "panel_managed_id": s.id,
+            }));
+            if rows.len() >= limit {
+                break;
+            }
+        }
+    }
+
+    let count = rows.len();
+    let out = serde_json::to_string_pretty(&json!({
+        "count": count,
+        "sessions": rows,
+    }))
+    .unwrap_or_default();
+    Ok((truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS), format!("{count} 条会话")))
+}
+
+async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let session_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let last_turns = args
+        .get("last_turns")
+        .and_then(Value::as_u64)
+        .unwrap_or(8)
+        .clamp(1, 20) as usize;
+
+    if raw_path.is_none() && session_id.is_none() {
+        return Err("请至少提供 path 或 session_id".to_string());
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let target_path = if let Some(p) = raw_path {
+            PathBuf::from(p)
+        } else {
+            let sid = session_id.as_deref().unwrap_or("");
+            let found = transcripts::list_history_sessions(None, 250)
+                .into_iter()
+                .find(|h| h.session_id == sid || h.id == sid)
+                .ok_or_else(|| format!("未找到 session_id 对应的会话记录: {sid}"))?;
+            PathBuf::from(found.path)
+        };
+
+        if transcripts::session_agent_for_path(&target_path).is_none() {
+            return Err("目标路径不是受支持的 Agent 会话记录文件".to_string());
+        }
+
+        let (transcript, _) = transcripts::load_session_path(&target_path, Some(400), None)
+            .ok_or_else(|| "无法读取或解析该会话记录".to_string())?;
+
+        let total = transcript.detail.turns.len();
+        let start = total.saturating_sub(last_turns);
+        let turns_json: Vec<Value> = transcript.detail.turns[start..]
+            .iter()
+            .map(|turn| {
+                let mut text_parts = Vec::new();
+                let mut tool_names = Vec::new();
+                for block in &turn.blocks {
+                    if block.block_type == "text" {
+                        if let Some(t) = block.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            text_parts.push(truncate_chars(t, 1200));
+                        }
+                    } else if let Some(tn) = block.tool_name.as_deref().filter(|s| !s.is_empty()) {
+                        tool_names.push(tn.to_string());
+                    }
+                }
+                json!({
+                    "role": turn.role,
+                    "timestamp": turn.timestamp,
+                    "text": truncate_chars(&text_parts.join("\n"), 1600),
+                    "tools": tool_names,
+                })
+            })
+            .collect();
+
+        let shown = turns_json.len();
+        let out = serde_json::to_string_pretty(&json!({
+            "agent": transcript.detail.agent_type,
+            "session_id": transcript.session_id,
+            "title": transcript.detail.title,
+            "model": transcript.detail.model,
+            "total_turns": transcript.detail.total_turns,
+            "shown_turns": shown,
+            "turns": turns_json,
+        }))
+        .unwrap_or_default();
+        Ok((
+            truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS),
+            format!("最近 {shown}/{total} 轮"),
+        ))
+    })
+    .await
+    .map_err(|err| format!("读取会话记录任务失败: {err}"))?
+}
+
+async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(String, String), String> {
+    let section = args
+        .get("section")
+        .and_then(Value::as_str)
+        .unwrap_or("all")
+        .trim();
+
+    let nexus = state.nexus_state.read().await.clone();
+    let mut obj = serde_json::Map::new();
+
+    if matches!(section, "all" | "missions") {
+        let missions: Vec<Value> = nexus
+            .missions
+            .iter()
+            .take(12)
+            .map(|m| {
+                let steps: Vec<Value> = m
+                    .steps
+                    .iter()
+                    .map(|s| {
+                        json!({
+                            "title": s.title,
+                            "kind": s.kind,
+                            "target": s.target,
+                            "cwd": s.cwd,
+                            "status": s.status,
+                            "result": s.result.as_deref().map(|r| truncate_chars(r, 400)),
+                            "error": s.error.as_deref().map(|e| truncate_chars(e, 240)),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": m.id,
+                    "goal": m.goal,
+                    "status": m.status,
+                    "created_at_ms": m.created_at_ms,
+                    "steps": steps,
+                })
+            })
+            .collect();
+        obj.insert("missions".to_string(), json!(missions));
+    }
+
+    if matches!(section, "all" | "schedules") {
+        let schedules: Vec<Value> = nexus
+            .schedules
+            .iter()
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "target": s.target,
+                    "interval_minutes": s.interval_minutes,
+                    "enabled": s.enabled,
+                    "last_run_ms": s.last_run_ms,
+                    "last_status": s.last_status,
+                })
+            })
+            .collect();
+        obj.insert("schedules".to_string(), json!(schedules));
+    }
+
+    if matches!(section, "all" | "swarms") {
+        let rooms: Vec<Value> = nexus
+            .swarm_rooms
+            .iter()
+            .take(10)
+            .map(|r| {
+                let recent: Vec<Value> = r
+                    .messages
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .rev()
+                    .map(|m| {
+                        json!({
+                            "sender": m.sender_name,
+                            "content": truncate_chars(&m.content, 240),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": r.id,
+                    "title": r.title,
+                    "goal": r.goal,
+                    "project_dir": r.project_dir,
+                    "members": r.members.iter().map(|m| format!("{}({})", m.display_name, m.status)).collect::<Vec<_>>(),
+                    "recent_messages": recent,
+                })
+            })
+            .collect();
+        obj.insert("swarm_rooms".to_string(), json!(rooms));
+    }
+
+    if matches!(section, "all" | "memories") {
+        let memories: Vec<Value> = nexus
+            .memories
+            .iter()
+            .take(25)
+            .map(|m| {
+                json!({
+                    "tag": m.tag,
+                    "pinned": m.pinned,
+                    "content": truncate_chars(&m.content, 240),
+                })
+            })
+            .collect();
+        obj.insert("memories".to_string(), json!(memories));
+    }
+
+    let detail = format!(
+        "任务 {} · 定时 {} · 蜂巢 {} · 记忆 {}",
+        nexus.missions.len(),
+        nexus.schedules.len(),
+        nexus.swarm_rooms.len(),
+        nexus.memories.len()
+    );
+    let out = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default();
+    Ok((truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS), detail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(prefix: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("astrism-nexus-tools-{prefix}-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sensitive_file_filter_blocks_secrets_and_allows_source_code() {
+        for blocked in [
+            ".env",
+            ".env.local",
+            ".env.production",
+            "server.pem",
+            "private.key",
+            "id_rsa",
+            "id_ed25519",
+            "credentials.json",
+            "secrets.yaml",
+            "api_key.txt",
+            ".npmrc",
+            "client.p12",
+        ] {
+            assert!(is_sensitive_filename(blocked), "should block {blocked}");
+        }
+        for allowed in [
+            "Cargo.toml",
+            "package.json",
+            "README.md",
+            "nexus.rs",
+            "token_parser.rs",
+            "auth_middleware.ts",
+            "orchestrator.js",
+        ] {
+            assert!(!is_sensitive_filename(allowed), "should allow {allowed}");
+        }
+    }
+
+    #[test]
+    fn rejects_drive_root_and_unsafe_git_refs() {
+        #[cfg(target_os = "windows")]
+        {
+            assert!(validate_safe_path(r"C:\", false, true).is_err());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(validate_safe_path("/", false, true).is_err());
+        }
+        assert!(is_safe_git_ref("HEAD~1"));
+        assert!(is_safe_git_ref("origin/main"));
+        assert!(!is_safe_git_ref("--exec=evil"));
+        assert!(!is_safe_git_ref("-n"));
+        assert!(!is_safe_git_ref("main..HEAD"));
+    }
+
+    #[tokio::test]
+    async fn list_read_and_search_respect_security_and_line_ranges() {
+        let dir = make_temp_dir("fs");
+        fs::write(dir.join(".env"), "API_KEY=super-secret").unwrap();
+        fs::write(dir.join("notes.md"), "line1\nhello world\nline3\nline4\n").unwrap();
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        fs::write(dir.join("node_modules").join("dep.js"), "hello world").unwrap();
+
+        let (dir_json, _) = exec_list_directory(&json!({
+            "path": dir.to_string_lossy(),
+            "max_depth": 2
+        }))
+        .await
+        .unwrap();
+        assert!(dir_json.contains("notes.md"));
+        assert!(!dir_json.contains(".env"));
+        assert!(!dir_json.contains("dep.js"));
+
+        assert!(exec_read_file(&json!({
+            "path": dir.join(".env").to_string_lossy()
+        }))
+        .await
+        .is_err());
+
+        let (read_json, _) = exec_read_file(&json!({
+            "path": dir.join("notes.md").to_string_lossy(),
+            "start_line": 2,
+            "end_line": 3
+        }))
+        .await
+        .unwrap();
+        assert!(read_json.contains("hello world"));
+        assert!(read_json.contains("line3"));
+        assert!(!read_json.contains("line4"));
+
+        let (search_json, _) = exec_search_files(&json!({
+            "path": dir.to_string_lossy(),
+            "query": "HELLO"
+        }))
+        .await
+        .unwrap();
+        assert!(search_json.contains("notes.md:2"));
+        assert!(!search_json.contains("dep.js"));
+        assert!(!search_json.contains(".env"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn definitions_expose_all_eight_readonly_tools() {
+        let defs = definitions();
+        let names: Vec<&str> = defs
+            .iter()
+            .filter_map(|d| d["function"]["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "list_projects",
+                "list_directory",
+                "read_file",
+                "search_files",
+                "git_inspect",
+                "list_sessions",
+                "read_session",
+                "inspect_hub_state",
+            ]
+        );
+    }
+}

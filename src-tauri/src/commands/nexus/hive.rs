@@ -806,6 +806,7 @@ fn build_turn_argv(
     thinking: Option<&str>,
     permission_mode: Option<&str>,
     prompt: &str,
+    system_prompt: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let _ = check_agent_enabled(cfg, canonical)?;
     let spec_meta = agent_plugins::spec_for(canonical)
@@ -863,12 +864,13 @@ fn build_turn_argv(
     };
 
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut argv = agents::turn_argv_for_with_config(
+    let mut argv = agents::turn_argv_for_with_options(
         dkey,
         &turn_spec,
         pi_entry.as_deref(),
         None,
         &plugin_cfg,
+        system_prompt,
     )?;
 
     #[cfg(windows)]
@@ -923,14 +925,32 @@ async fn execute_agent_turn(
     if ctrl.is_cancelled() {
         return Err("运行已中止".into());
     }
-    let cfg = state.config.read().await.clone();
+    let (cfg, memory_block) = {
+        let cfg = state.config.read().await.clone();
+        let block = if crate::plugins::rolllog_dreaming::is_enabled_for_target(&cfg.plugins, "swarm")
+            && crate::plugins::rolllog_dreaming::is_enabled_for_target(&cfg.plugins, canonical)
+        {
+            let dreaming = state.dreaming_state.read().await;
+            crate::plugins::rolllog_dreaming::render_memory_block(&cfg.plugins, &dreaming, canonical)
+        } else {
+            None
+        };
+        (cfg, block)
+    };
+    let native_sys = crate::plugins::rolllog_dreaming::supports_native_system_prompt(canonical);
+    let effective_prompt = if native_sys {
+        prompt.to_string()
+    } else {
+        crate::plugins::rolllog_dreaming::prepend_prompt_memory(prompt, memory_block.as_deref())
+    };
     let argv = build_turn_argv(
         &cfg,
         canonical,
         meta.model.as_deref(),
         meta.thinking.as_deref(),
         meta.permission_mode.as_deref(),
-        prompt,
+        &effective_prompt,
+        if native_sys { memory_block.as_deref() } else { None },
     )?;
     let mut params = json!({
         "argv": argv,
@@ -2743,6 +2763,8 @@ mod tests {
                 subagent_ext_path: Default::default(),
                 nexus_state_path: tmp.join("nexus.json"),
                 nexus_state: RwLock::new(nexus),
+                dreaming_state_path: tmp.join("rolllog_dreaming.json"),
+                dreaming_state: Default::default(),
                 mcp: None,
             },
             rx,

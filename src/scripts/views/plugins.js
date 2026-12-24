@@ -1,5 +1,7 @@
 import { api, isTauriEnv } from "../api.js";
-import { escapeHtml as esc } from "../store.js";
+import { escapeHtml as esc, store } from "../store.js";
+import { getService } from "../plugins/services.js";
+import { mountPopoverSelect } from "../popover-select.js";
 import {
   API_VERSION,
   glyph,
@@ -34,6 +36,33 @@ const sample = {
   ],
 };
 
+function gatewayModelOptions(currentValue = "") {
+  const gw = getService("modelGateway");
+  const models = Array.isArray(gw?.models) ? gw.models : [];
+  const brainModel = String(store.nexus?.brain_model || "").trim();
+  const opts = [
+    {
+      value: "",
+      label: "跟随中枢主脑模型",
+      sub: brainModel || "默认",
+    },
+  ];
+  for (const m of models) {
+    const id = String(m?.id || "").trim();
+    if (!id || opts.some((o) => o.value === id)) continue;
+    opts.push({
+      value: id,
+      label: String(m.display_name || id),
+      sub: String(m.owned_by || gw?.name || ""),
+    });
+  }
+  const cur = String(currentValue || "").trim();
+  if (cur && !opts.some((o) => o.value === cur)) {
+    opts.splice(1, 0, { value: cur, label: cur, sub: "当前已保存" });
+  }
+  return opts;
+}
+
 function settingsHtml(item) {
   const fields = item.manifest.fields || [];
   if (!fields.length) return '<p class="plugin-message">此插件没有需要配置的选项。</p>';
@@ -43,6 +72,13 @@ function settingsHtml(item) {
         const secret = f.type === "password",
           configured = secret && item.settings[f.presence];
         const value = secret ? "" : (item.settings[f.key] ?? f.default ?? "");
+        if (f.picker === "gateway-model") {
+          return `<div class="plugin-field">
+            <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>
+            <input id="plugin-setting-${esc(f.key)}" type="hidden" name="${esc(f.key)}" value="${esc(String(value))}" />
+            <div class="plugin-model-picker-host" data-model-picker-for="${esc(f.key)}"></div>
+          </div>`;
+        }
         return `<div class="plugin-field">
         <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}${secret ? `<small>${configured ? "已配置" : "未配置"}</small>` : ""}</label>
         <input id="plugin-setting-${esc(f.key)}" class="input" type="${esc(f.type)}" name="${esc(f.key)}" value="${esc(String(value))}"
@@ -253,6 +289,34 @@ export function initPluginPanel(container, host) {
       ${active.def.local ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
+    const modelHosts = detail.querySelectorAll("[data-model-picker-for]");
+    if (modelHosts.length) {
+      const mountAll = () => {
+        for (const hostEl of detail.querySelectorAll("[data-model-picker-for]")) {
+          const fieldKey = hostEl.dataset.modelPickerFor;
+          const hiddenInput = detail.querySelector(`#plugin-setting-${fieldKey}`);
+          if (!hiddenInput) continue;
+          const ctrl = mountPopoverSelect(hostEl, {
+            value: hiddenInput.value,
+            options: gatewayModelOptions(hiddenInput.value),
+            placeholder: "跟随中枢主脑模型",
+            searchable: true,
+            dropDirection: "down",
+            onChange: (val) => {
+              hiddenInput.value = val;
+            },
+          });
+          hostEl._popoverCtrl = ctrl;
+        }
+      };
+      mountAll();
+      const gw = getService("modelGateway");
+      if (gw && (!gw.models || !gw.models.length) && typeof gw.loadModels === "function") {
+        void gw.loadModels().then(() => {
+          if (detail.querySelector("[data-model-picker-for]")) mountAll();
+        }).catch(() => {});
+      }
+    }
     paintHealth();
   }
 
@@ -470,6 +534,19 @@ export function initPluginPanel(container, host) {
             const input = b.form.elements.namedItem(f.key);
             input.value = f.default ?? "";
             input.disabled = false;
+            const hostEl = b.form.querySelector(`[data-model-picker-for="${f.key}"]`);
+            if (hostEl) {
+              mountPopoverSelect(hostEl, {
+                value: input.value,
+                options: gatewayModelOptions(input.value),
+                placeholder: "跟随中枢主脑模型",
+                searchable: true,
+                dropDirection: "down",
+                onChange: (val) => {
+                  input.value = val;
+                },
+              });
+            }
           }
           for (const check of b.form.querySelectorAll("[data-clear]")) check.checked = false;
           feedback("已填入默认值，点击保存后生效。");

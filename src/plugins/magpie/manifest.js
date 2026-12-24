@@ -7,7 +7,7 @@ export default {
   category: "模型服务",
   icon: "chart",
   accent: "blue",
-  description: "查看订阅额度、用量趋势与模型列表。为聊天提供额度提示，为中枢和群聊协调提供模型网关。",
+  description: "查看订阅额度、用量趋势、模型列表，并统一管理已接入 Agent 的 Magpie 资源库（Skills、MCP 与插件）。",
   permissions: [
     "view",
     "settings",
@@ -20,7 +20,7 @@ export default {
     "workspace",
     "poll",
   ],
-  commands: ["quotas", "models", "history", "test"],
+  commands: ["quotas", "models", "history", "test", "libraryOverview", "libraryAction"],
   events: ["hub-agy-quota-updated"],
   services: ["modelGateway", "agentTelemetry"],
   fields: [
@@ -32,6 +32,20 @@ export default {
       reloadOnChange: true,
       presence: "hasToken",
       defaultConfigured: true,
+    },
+    {
+      key: "cliPath",
+      label: "Magpie CLI 路径",
+      type: "text",
+      default: "",
+      placeholder: "留空自动探测（如 magpie.com / magpie）",
+    },
+    {
+      key: "configDir",
+      label: "Magpie 配置目录",
+      type: "text",
+      default: "",
+      placeholder: "留空自动探测（含 library.json 的目录）",
     },
   ],
 };

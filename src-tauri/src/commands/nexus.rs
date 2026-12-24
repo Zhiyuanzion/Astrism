@@ -1,9 +1,10 @@
 pub mod hive;
+mod tools;
 use crate::plugins;
 use super::herdr::agent_turn_session_id_for_room;
 use crate::models::{
     now_ms, AppState, NexusMemory, NexusMessage, NexusMission, NexusPlan, NexusSchedule,
-    NexusState, NexusStep, OrchestratorDocs, SwarmMember, SwarmMessage, SwarmRoom,
+    NexusState, NexusStep, NexusToolTrace, OrchestratorDocs, SwarmMember, SwarmMessage, SwarmRoom,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -23,7 +24,8 @@ const MISSION_LIMIT: usize = 60;
 const SCHEDULE_RUNNING: &str = "运行中";
 const SWARM_MAX_HOP: u8 = 2;
 const AGENT_TURN_TIMEOUT_SECS: u64 = 180;
-const DEFAULT_SOUL: &str = "# 人格与决策\n\n你是用户的 AI 总协调员，负责澄清目标、汇总进展并协调分工。\n沟通时结论先行，以短句为主。\n仅当用户明确要求拆解任务或安排执行时，才输出待确认的方案。经用户确认后再派发。\n";
+const MAX_BRAIN_TOOL_ROUNDS: usize = 8;
+const DEFAULT_SOUL: &str = "# 人格与决策\n\n你是用户的 AI 总协调员，负责核实状态、澄清目标、汇总进展并协调分工。\n沟通时结论先行，以短句为主。\n只读查询（项目、目录、文件、Git、会话、面板状态）直接调用内置只读工具自动核实并作答；凡涉及改代码、跑命令、下载或派发任务，输出待确认方案经用户确认后再执行。\n";
 const DEFAULT_AGENTS: &str = "# 成员分工\n\n- Claude Code：复杂架构、代码审查与多文件重构。\n- Codex：后端、逻辑与测试。\n- Antigravity：前端、全栈与系统分析。\n- Pi：快速编码与脚本。\n- OMP：轻量定制 Agent。\n- DSH：深度推理与问题诊断。\n\n群聊中可用 `@agent` 点名，互相呼叫协同。\n";
 const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：默认用中文，先给结论，再补充必要细节。\n- 常用环境：当前工作区、Herdr Agent 终端与 aria2 下载。目录及运行状态以实时上下文为准。\n";
 
@@ -129,6 +131,14 @@ pub fn sync_memory_md(docs_dir: &Path, memories: &[NexusMemory]) -> Result<(), S
     create_docs_dir(docs_dir)?;
     let path = docs_dir.join("MEMORY.md");
     write_atomic(&path, memory_markdown(memories).as_bytes())
+        .map_err(|err| format!("同步 {} 失败: {err}", path.display()))
+}
+
+pub(crate) fn write_memory_md_raw(state_path: &Path, markdown: &str) -> Result<(), String> {
+    let docs_dir = orchestrator_docs_dir(state_path);
+    create_docs_dir(&docs_dir)?;
+    let path = docs_dir.join("MEMORY.md");
+    write_atomic(&path, markdown.as_bytes())
         .map_err(|err| format!("同步 {} 失败: {err}", path.display()))
 }
 
@@ -289,11 +299,13 @@ fn parse_plan(body: &str) -> Option<NexusPlan> {
             "memory" => "memory",
             _ => "agent",
         };
+        let cwd = text("cwd").trim().to_string();
         plan.steps.push(NexusStep {
             id: nexus_id(),
             title: text("title").to_string(),
             kind: kind.to_string(),
             target: text("target").to_string(),
+            cwd: (!cwd.is_empty()).then_some(cwd),
             payload: text("payload").to_string(),
             interval_minutes: step.get("interval_minutes").and_then(Value::as_u64),
             ..NexusStep::default()
@@ -329,27 +341,43 @@ fn excerpt(text: &str, limit: usize) -> &str {
 }
 
 fn chief_system_prompt(state: &NexusState, docs: &OrchestratorDocs, live_context: &str) -> String {
+    chief_system_prompt_with_memory(state, docs, live_context, None)
+}
+
+fn chief_system_prompt_with_memory(
+    state: &NexusState,
+    docs: &OrchestratorDocs,
+    live_context: &str,
+    memory_override: Option<&str>,
+) -> String {
     let chief_name = &state.chief_name;
-    let memories = &state.memories;
-    let mut recent: Vec<_> = memories.iter().filter(|memory| !memory.pinned).collect();
-    recent.sort_by_key(|memory| std::cmp::Reverse(memory.created_at_ms));
-    let memory_text = memories
-        .iter()
-        .filter(|memory| memory.pinned)
-        .chain(recent.into_iter().take(10))
-        .map(|memory| format!("[{}] {}", memory.tag, memory.content))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let memory_text = match memory_override {
+        Some(custom) => custom.to_string(),
+        None => {
+            let memories = &state.memories;
+            let mut recent: Vec<_> = memories.iter().filter(|memory| !memory.pinned).collect();
+            recent.sort_by_key(|memory| std::cmp::Reverse(memory.created_at_ms));
+            memories
+                .iter()
+                .filter(|memory| memory.pinned)
+                .chain(recent.into_iter().take(10))
+                .map(|memory| format!("[{}] {}", memory.tag, memory.content))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
 
     format!(
-        r#"你是 {chief_name}，用户的个人 AI 总协调员。用简洁的中文回复。
-普通聊天或提问直接回答，无需计划。仅当用户明确要求拆解任务或安排执行时，才在说明后附上一个 `nexus-plan` JSON 代码块。计划可包含编码、研究、aria2 下载、定时任务与记忆操作。
-本轮只拟定草案。用户审阅、编辑并点击「确认派发」后才执行。回复时不要自行使用工具或启动任务。下列记忆与实时状态只作为上下文。
+        r#"你是 {chief_name}，用户的个人 AI 总协调员。用简洁的中文回复，结论先行。
+
+权限分级（严格遵守）：
+1. 只读权限（免确认自动执行）：你已配备内置只读工具（list_projects、list_directory、read_file、search_files、git_inspect、list_sessions、read_session、inspect_hub_state）。当用户询问项目列表、目录结构、代码内容、Git 分支/变更/提交、历史会话或面板任务状态时，必须直接调用这些只读工具核实一手事实并给出结论，不要靠猜，也不要为纯只读巡检输出 `nexus-plan`。
+2. 写操作与派发权限（必须经用户确认）：凡涉及修改文件/代码、运行构建或测试命令、派发 Agent 执行任务、aria2 下载、创建定时任务或写入长期记忆，严禁声称已执行，必须在说明后附上一个 `nexus-plan` JSON 代码块，等待用户审阅、编辑并点击「确认派发」后才执行。普通聊天或纯只读问答直接回答，无需计划。
 
 ```nexus-plan
-{{"summary":"简述本轮调度方案","steps":[{{"title":"任务标题","kind":"agent|aria2|schedule|memory","target":"claude|codex|antigravity|pi|custom:omp|dsh 或下载 URL 或标签","payload":"详细可执行指令 / aria2 备注 / 记忆内容","interval_minutes":60}}]}}
+{{"summary":"简述本轮调度方案","steps":[{{"title":"任务标题","kind":"agent|aria2|schedule|memory","target":"claude|codex|antigravity|pi|custom:omp|dsh 或下载 URL 或标签","cwd":"项目绝对路径（仅 agent 步骤可选）","payload":"详细可执行指令 / aria2 备注 / 记忆内容","interval_minutes":60}}]}}
 ```
-每一步只选一种 kind。schedule 的 target 是 Agent，interval_minutes 用于周期任务。
+每一步只选一种 kind。schedule 的 target 是 Agent，interval_minutes 用于周期任务。下列记忆与实时状态只作为参考上下文。
 
 SOUL.md
 {soul}
@@ -363,7 +391,7 @@ USER.md
 长期记忆
 {memory_text}
 
-实时状态（活跃 Agent、Magpie / agy 配额、aria2 速度和目录）
+实时状态（活跃 Agent、已知项目提示、Magpie / agy 配额、aria2 速度和目录）
 {live_context}"#,
         soul = excerpt(&docs.soul_md, 2000),
         agents = excerpt(&docs.agents_md, 2000),
@@ -690,21 +718,143 @@ pub async fn nexus_ask_brain(
 
     let docs = read_orchestrator_docs(&state).await?;
     let live_context = live_context.as_deref().unwrap_or_default();
-    let system_prompt = chief_system_prompt(&snapshot, &docs, live_context);
+    let dreaming_override = {
+        let cfg = state.config.read().await;
+        if plugins::rolllog_dreaming::is_taking_over_nexus(&cfg.plugins) {
+            let dreaming = state.dreaming_state.read().await;
+            Some(
+                plugins::rolllog_dreaming::render_memory_block(&cfg.plugins, &dreaming, "nexus")
+                    .unwrap_or_default(),
+            )
+        } else {
+            None
+        }
+    };
+    let system_prompt = chief_system_prompt_with_memory(
+        &snapshot,
+        &docs,
+        live_context,
+        dreaming_override.as_deref(),
+    );
 
     let mut api_messages = Vec::with_capacity(history_msgs.len() + 2);
     api_messages.push(json!({ "role": "system", "content": system_prompt }));
     api_messages.extend(history_msgs);
     api_messages.push(json!({ "role": "user", "content": message }));
 
-    let raw_reply = plugins::chat(
-        &state,
-        &snapshot.brain_model,
-        snapshot.brain_reasoning_effort.as_deref(),
-        api_messages,
-        &PromptEvents::Brain(app.clone()),
-    )
-    .await?;
+    let tool_defs = tools::definitions();
+    let mut tool_traces: Vec<NexusToolTrace> = Vec::new();
+    let mut raw_reply = String::new();
+    let mut completed = false;
+
+    for round in 0..MAX_BRAIN_TOOL_ROUNDS {
+        if round > 0 {
+            let _ = app.emit(
+                "nexus-brain-delta",
+                json!({ "delta": "", "accumulated": "", "reset": true }),
+            );
+        }
+        let turn = plugins::chat_with_tools(
+            &state,
+            &snapshot.brain_model,
+            snapshot.brain_reasoning_effort.as_deref(),
+            api_messages.clone(),
+            Some(&tool_defs),
+            &PromptEvents::Brain(app.clone()),
+        )
+        .await?;
+
+        if turn.tool_calls.is_empty() {
+            raw_reply = turn.content;
+            completed = true;
+            break;
+        }
+
+        let assistant_tool_calls: Vec<Value> = turn
+            .tool_calls
+            .iter()
+            .map(|tc| {
+                json!({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": tc.arguments,
+                    }
+                })
+            })
+            .collect();
+        api_messages.push(json!({
+            "role": "assistant",
+            "content": if turn.content.trim().is_empty() { Value::Null } else { json!(turn.content) },
+            "tool_calls": assistant_tool_calls,
+        }));
+
+        for tc in &turn.tool_calls {
+            let (label, summary) = tools::describe_call(&tc.name, &tc.arguments);
+            let trace_id = format!("{}-{round}-{}", tc.id, tool_traces.len());
+            let _ = app.emit(
+                "nexus-brain-tool",
+                json!({
+                    "id": trace_id,
+                    "name": tc.name,
+                    "label": label,
+                    "summary": summary,
+                    "status": "running",
+                }),
+            );
+
+            let (tool_content, status, detail) =
+                match tools::execute(&state, &tc.name, &tc.arguments).await {
+                    Ok((output, detail)) => (output, "done".to_string(), Some(detail)),
+                    Err(err) => (
+                        json!({ "error": err }).to_string(),
+                        "error".to_string(),
+                        Some(err),
+                    ),
+                };
+
+            let trace = NexusToolTrace {
+                id: trace_id,
+                name: tc.name.clone(),
+                label,
+                summary,
+                status,
+                detail,
+            };
+            let _ = app.emit("nexus-brain-tool", json!(&trace));
+            tool_traces.push(trace);
+
+            api_messages.push(json!({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": tool_content,
+            }));
+        }
+    }
+
+    if !completed || raw_reply.trim().is_empty() {
+        let _ = app.emit(
+            "nexus-brain-delta",
+            json!({ "delta": "", "accumulated": "", "reset": true }),
+        );
+        if !completed {
+            api_messages.push(json!({
+                "role": "user",
+                "content": "已达到本轮只读工具调用上限，请基于以上已获取的信息直接用简洁中文给出结论和汇总。",
+            }));
+        }
+        let final_turn = plugins::chat_with_tools(
+            &state,
+            &snapshot.brain_model,
+            snapshot.brain_reasoning_effort.as_deref(),
+            api_messages,
+            None,
+            &PromptEvents::Brain(app.clone()),
+        )
+        .await?;
+        raw_reply = final_turn.content;
+    }
 
     if raw_reply.trim().is_empty() {
         return Err("Magpie 未返回有效回复正文".to_string());
@@ -716,6 +866,7 @@ pub async fn nexus_ask_brain(
         role: "nexus".to_string(),
         content,
         plan,
+        tool_traces,
         timestamp_ms: now_ms(),
         ..NexusMessage::default()
     };
@@ -1601,7 +1752,7 @@ fn spawn_agent_step(
         let result = agent_turn_reply(
             &state,
             &agent,
-            None,
+            step.cwd.as_deref(),
             Some(&session_id),
             None,
             None,
@@ -1670,10 +1821,12 @@ pub async fn nexus_dispatch_plan(
     for (index, mut step) in plan.steps.into_iter().enumerate().filter(|(_, step)| step.enabled) {
         match step.kind.as_str() {
             "memory" | "schedule" => {
+                let mut created_mem: Option<NexusMemory> = None;
                 edit_state(&state, |nexus| {
                     let id = if step.kind == "memory" {
                         let memory = new_memory(step.target.clone(), step.payload.clone(), false);
                         let id = memory.id.clone();
+                        created_mem = Some(memory.clone());
                         nexus.memories.insert(0, memory);
                         id
                     } else {
@@ -1696,6 +1849,9 @@ pub async fn nexus_dispatch_plan(
                     store_step(nexus, &mission_id, index, step)
                 })
                 .await?;
+                if let Some(mem) = created_mem {
+                    plugins::rolllog_dreaming::mirror_nexus_add(&state, &mem).await;
+                }
             }
             "aria2" => {
                 let result = plugins::download(&state, &step.target).await;
@@ -1739,20 +1895,25 @@ pub async fn nexus_add_memory(
     content: String,
     pinned: Option<bool>,
 ) -> Result<NexusState, String> {
-    edit_state(&state, |nexus| {
-        nexus.memories.insert(0, new_memory(tag, content, pinned.unwrap_or(false)));
+    let memory = new_memory(tag, content, pinned.unwrap_or(false));
+    let snapshot = edit_state(&state, |nexus| {
+        nexus.memories.insert(0, memory.clone());
         Ok(())
     })
-    .await
+    .await?;
+    plugins::rolllog_dreaming::mirror_nexus_add(&state, &memory).await;
+    Ok(snapshot)
 }
 
 #[tauri::command]
 pub async fn nexus_delete_memory(state: State<'_, AppState>, id: String) -> Result<NexusState, String> {
-    edit_state(&state, |nexus| {
+    let snapshot = edit_state(&state, |nexus| {
         nexus.memories.retain(|memory| memory.id != id);
         Ok(())
     })
-    .await
+    .await?;
+    plugins::rolllog_dreaming::mirror_nexus_delete(&state, &id).await;
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -1760,16 +1921,20 @@ pub async fn nexus_toggle_memory_pin(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<NexusState, String> {
-    edit_state(&state, |nexus| {
+    let mut new_pinned = false;
+    let snapshot = edit_state(&state, |nexus| {
         let memory = nexus
             .memories
             .iter_mut()
             .find(|memory| memory.id == id)
             .ok_or_else(|| "找不到 Nexus 记忆".to_string())?;
         memory.pinned = !memory.pinned;
+        new_pinned = memory.pinned;
         Ok(())
     })
-    .await
+    .await?;
+    plugins::rolllog_dreaming::mirror_nexus_toggle_pin(&state, &id, new_pinned).await;
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -2072,7 +2237,26 @@ mod tests {
         assert!(!prompt.contains("编号<0>"));
         assert!(prompt.contains("aria2 速度 3 MB/s"));
         assert!(prompt.contains("确认派发"));
+        assert!(prompt.contains("list_projects"));
+        assert!(prompt.contains("只读权限"));
         assert!(prompt.ends_with("请安排实验"));
+    }
+
+    #[test]
+    fn parses_step_cwd_and_keeps_legacy_message_compat() {
+        let md = r#"方案如下：
+```nexus-plan
+{"summary":"修复测试","steps":[{"title":"运行检查","kind":"agent","target":"codex","cwd":"d:\\code\\panel","payload":"修复编译警告"}]}
+```"#;
+        let (_, plan) = extract_nexus_plan(md);
+        let plan = plan.unwrap();
+        assert_eq!(plan.steps[0].cwd.as_deref(), Some(r"d:\code\panel"));
+
+        let legacy: NexusMessage = serde_json::from_str(
+            r#"{"id":"m1","role":"nexus","content":"hello","timestamp_ms":1}"#,
+        )
+        .unwrap();
+        assert!(legacy.tool_traces.is_empty());
     }
 
     #[test]

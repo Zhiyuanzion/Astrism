@@ -1,3 +1,4 @@
+mod library;
 mod models;
 use crate::models::{now_ms, AppState};
 use models::*;
@@ -1051,9 +1052,87 @@ async fn resolve_magpie_model(
         .ok_or_else(|| "Magpie 暂无可用模型，请先检查 Magpie 供应商连接".to_string())
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolCallItem {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChatCompletionTurn {
+    pub content: String,
+    pub tool_calls: Vec<ToolCallItem>,
+    #[allow(dead_code)]
+    pub finish_reason: Option<String>,
+}
+
+#[derive(Default)]
+struct StreamAccumulator {
+    tool_calls: std::collections::BTreeMap<usize, ToolCallItem>,
+    finish_reason: Option<String>,
+}
+
+impl StreamAccumulator {
+    fn ingest_tool_calls(&mut self, list: &[Value]) {
+        for (pos, tc) in list.iter().enumerate() {
+            let idx = tc
+                .get("index")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(pos);
+            let entry = self.tool_calls.entry(idx).or_default();
+            if let Some(id) = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                entry.id = id.to_string();
+            }
+            if let Some(func) = tc.get("function") {
+                if let Some(name) = func
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    if entry.name.is_empty() {
+                        entry.name = name.to_string();
+                    } else if !entry.name.ends_with(name) {
+                        entry.name.push_str(name);
+                    }
+                }
+                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                    entry.arguments.push_str(args);
+                }
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<ToolCallItem> {
+        self.tool_calls
+            .into_iter()
+            .filter_map(|(idx, mut item)| {
+                if item.name.trim().is_empty() {
+                    return None;
+                }
+                if item.id.trim().is_empty() {
+                    item.id = format!("call_{idx}");
+                }
+                Some(item)
+            })
+            .collect()
+    }
+}
+
 // HTTP chunks may end inside a UTF-8 code point. Decode complete SSE lines
 // only and flush the last line at EOF, even without a trailing newline.
+#[cfg(test)]
 fn chat_deltas(pending: &mut Vec<u8>, bytes: &[u8]) -> Vec<String> {
+    let mut acc = StreamAccumulator::default();
+    chat_stream_deltas(pending, bytes, &mut acc)
+}
+
+fn chat_stream_deltas(
+    pending: &mut Vec<u8>,
+    bytes: &[u8],
+    acc: &mut StreamAccumulator,
+) -> Vec<String> {
     let mut out = Vec::new();
     for part in bytes.split_inclusive(|b| *b == b'\n') {
         pending.extend_from_slice(part);
@@ -1066,12 +1145,24 @@ fn chat_deltas(pending: &mut Vec<u8>, bytes: &[u8]) -> Vec<String> {
             .and_then(|data| serde_json::from_str::<Value>(data).ok())
         {
             let choice = &event["choices"][0];
+            if let Some(reason) = choice["finish_reason"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                acc.finish_reason = Some(reason.to_string());
+            }
             if let Some(text) = choice["delta"]["content"]
                 .as_str()
                 .or_else(|| choice["message"]["content"].as_str())
                 .filter(|text| !text.is_empty())
             {
                 out.push(text.to_string());
+            }
+            if let Some(tcs) = choice["delta"]["tool_calls"]
+                .as_array()
+                .or_else(|| choice["message"]["tool_calls"].as_array())
+            {
+                acc.ingest_tool_calls(tcs);
             }
         }
         pending.clear();
@@ -1088,32 +1179,84 @@ pub(super) async fn stream_chat(
     timeout_secs: u64,
     delta_sink: &dyn super::DeltaSink,
 ) -> Result<String, String> {
+    let turn = stream_chat_with_tools(
+        http,
+        cfg,
+        preferred_model,
+        reasoning_effort,
+        messages,
+        None,
+        timeout_secs,
+        delta_sink,
+    )
+    .await?;
+    Ok(turn.content)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn stream_chat_with_tools(
+    http: &reqwest::Client,
+    cfg: &Config,
+    preferred_model: &str,
+    reasoning_effort: Option<&str>,
+    messages: Vec<Value>,
+    tools: Option<&[Value]>,
+    timeout_secs: u64,
+    delta_sink: &dyn super::DeltaSink,
+) -> Result<ChatCompletionTurn, String> {
     let clean_base = cfg.magpie_url.trim().trim_end_matches('/');
     if clean_base.is_empty() {
         return Err("Magpie 服务地址不能为空".to_string());
     }
     let model = resolve_magpie_model(http, cfg, preferred_model).await?;
     let url = format!("{clean_base}/v1/chat/completions");
-    let mut payload = serde_json::Map::new();
-    payload.insert("model".to_string(), json!(model));
-    payload.insert("messages".to_string(), json!(messages));
-    payload.insert("stream".to_string(), json!(true));
-    if let Some(effort) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
-        payload.insert("reasoning_effort".to_string(), json!(effort));
-    }
-    let mut req = http
-        .post(&url)
-        .timeout(Duration::from_secs(timeout_secs))
-        .json(&Value::Object(payload));
-    if !cfg.magpie_token.trim().is_empty() {
-        req = req.bearer_auth(cfg.magpie_token.trim());
-    }
-    let mut resp = req
-        .send()
-        .await
-        .map_err(|err| format!("连接 Magpie 模型接口失败: {err}"))?;
-    let status = resp.status();
-    if !status.is_success() {
+
+    let has_tool_history = messages
+        .iter()
+        .any(|m| m.get("role").and_then(Value::as_str) == Some("tool"));
+    let mut use_tools = tools.filter(|t| !t.is_empty());
+
+    let mut resp = loop {
+        let mut payload = serde_json::Map::new();
+        payload.insert("model".to_string(), json!(model));
+        payload.insert("messages".to_string(), json!(messages));
+        payload.insert("stream".to_string(), json!(true));
+        if let Some(effort) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+            payload.insert("reasoning_effort".to_string(), json!(effort));
+        }
+        if let Some(t) = use_tools {
+            payload.insert("tools".to_string(), json!(t));
+            payload.insert("tool_choice".to_string(), json!("auto"));
+        }
+        let mut req = http
+            .post(&url)
+            .timeout(Duration::from_secs(timeout_secs))
+            .json(&Value::Object(payload));
+        if !cfg.magpie_token.trim().is_empty() {
+            req = req.bearer_auth(cfg.magpie_token.trim());
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| format!("连接 Magpie 模型接口失败: {err}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            break resp;
+        }
+        if use_tools.is_some()
+            && !has_tool_history
+            && matches!(status.as_u16(), 400 | 422)
+        {
+            let body = resp.text().await.unwrap_or_default();
+            eprintln!(
+                "Magpie 模型 {} 不支持 tools 参数 (HTTP {}), 回退为纯对话: {}",
+                model,
+                status,
+                super::service_message(&body, &cfg.magpie_token)
+            );
+            use_tools = None;
+            continue;
+        }
         let body = resp.text().await.unwrap_or_default();
         let err_msg = serde_json::from_str::<Value>(&body)
             .ok()
@@ -1123,11 +1266,12 @@ pub(super) async fn stream_chat(
             "Magpie HTTP {status} · {}",
             super::service_message(&err_msg, &cfg.magpie_token)
         ));
-    }
+    };
 
     let mut raw_buf = Vec::new();
     let mut pending = Vec::new();
     let mut accumulated = String::new();
+    let mut acc = StreamAccumulator::default();
     loop {
         let chunk = resp
             .chunk()
@@ -1135,10 +1279,10 @@ pub(super) async fn stream_chat(
             .map_err(|err| format!("读取 Magpie 流失败: {err}"))?;
         let bytes = chunk.as_deref().unwrap_or(b"\n");
         // Some gateways return a single JSON message despite stream=true.
-        if accumulated.is_empty() {
+        if accumulated.is_empty() && acc.tool_calls.is_empty() {
             raw_buf.extend_from_slice(bytes);
         }
-        for delta in chat_deltas(&mut pending, bytes) {
+        for delta in chat_stream_deltas(&mut pending, bytes, &mut acc) {
             accumulated.push_str(&delta);
             delta_sink.emit(&delta, &accumulated).await;
         }
@@ -1147,14 +1291,28 @@ pub(super) async fn stream_chat(
         }
     }
 
-    if accumulated.trim().is_empty() {
+    if accumulated.trim().is_empty() && acc.tool_calls.is_empty() {
         if let Ok(parsed) = serde_json::from_slice::<Value>(&raw_buf) {
-            if let Some(txt) = parsed["choices"][0]["message"]["content"].as_str() {
+            let choice = &parsed["choices"][0];
+            if let Some(txt) = choice["message"]["content"].as_str() {
                 accumulated = txt.to_string();
+            }
+            if let Some(tcs) = choice["message"]["tool_calls"].as_array() {
+                acc.ingest_tool_calls(tcs);
+            }
+            if let Some(reason) = choice["finish_reason"].as_str() {
+                acc.finish_reason = Some(reason.to_string());
             }
         }
     }
-    Ok(accumulated)
+
+    let finish_reason = acc.finish_reason.clone();
+    let tool_calls = acc.finish();
+    Ok(ChatCompletionTurn {
+        content: accumulated,
+        tool_calls,
+        finish_reason,
+    })
 }
 
 #[cfg(test)]
@@ -1182,6 +1340,33 @@ mod tests {
             parts.extend(super::chat_deltas(&mut pending, b"\n"));
             assert_eq!(parts, ["你好", "，继续👋"]);
             assert!(super::chat_deltas(&mut pending, b"data: [DONE]\n\n").is_empty());
+        }
+    }
+
+    #[test]
+    fn assembles_streaming_tool_calls_across_chunks() {
+        let input = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"git_inspect\",\"arguments\":\"{\\\"path\\\":\\\"d:/\"}}]}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"panel\\\",\\\"action\\\":\\\"status\\\"}\"}}]}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"type\":\"function\",\"function\":{\"name\":\"list_projects\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n",
+            "data: [DONE]\n",
+        );
+        for size in [7usize, 23, input.len()] {
+            let mut pending = Vec::new();
+            let mut acc = super::StreamAccumulator::default();
+            for chunk in input.as_bytes().chunks(size) {
+                let _ = super::chat_stream_deltas(&mut pending, chunk, &mut acc);
+            }
+            let _ = super::chat_stream_deltas(&mut pending, b"\n", &mut acc);
+            assert_eq!(acc.finish_reason.as_deref(), Some("tool_calls"));
+            let calls = acc.finish();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].id, "call_a");
+            assert_eq!(calls[0].name, "git_inspect");
+            assert_eq!(calls[0].arguments, r#"{"path":"d:/panel","action":"status"}"#);
+            assert_eq!(calls[1].id, "call_1");
+            assert_eq!(calls[1].name, "list_projects");
+            assert_eq!(calls[1].arguments, "{}");
         }
     }
 
@@ -1455,12 +1640,16 @@ mod tests {
 pub struct Config {
     pub magpie_url: String,
     pub magpie_token: String,
+    pub magpie_cli_path: String,
+    pub magpie_config_dir: String,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             magpie_url: "http://127.0.0.1:3425".into(),
             magpie_token: "magpie".into(),
+            magpie_cli_path: String::new(),
+            magpie_config_dir: String::new(),
         }
     }
 }
@@ -1469,6 +1658,10 @@ impl Default for Config {
 struct Patch {
     url: Option<String>,
     token: Option<String>,
+    #[serde(rename = "cliPath")]
+    cli_path: Option<String>,
+    #[serde(rename = "configDir")]
+    config_dir: Option<String>,
 }
 fn apply(cfg: &mut Config, patch: Patch) -> Result<(), String> {
     if let Some(url) = patch.url {
@@ -1482,27 +1675,52 @@ fn apply(cfg: &mut Config, patch: Patch) -> Result<(), String> {
     if let Some(token) = patch.token {
         cfg.magpie_token = token;
     }
+    if let Some(cli_path) = patch.cli_path {
+        cfg.magpie_cli_path = cli_path.trim().to_owned();
+    }
+    if let Some(config_dir) = patch.config_dir {
+        cfg.magpie_config_dir = config_dir.trim().to_owned();
+    }
     Ok(())
 }
 
 pub(super) const PLUGIN: super::Plugin = super::Plugin {
     id: "magpie",
-    commands: &["quotas", "models", "history", "test"],
+    commands: &[
+        "quotas",
+        "models",
+        "history",
+        "test",
+        "libraryOverview",
+        "libraryAction",
+    ],
     menu: &[],
-    settings: |all| json!({"url":all.magpie.magpie_url,"hasToken":!all.magpie.magpie_token.is_empty()}),
+    settings: |all| {
+        json!({
+            "url": all.magpie.magpie_url,
+            "hasToken": !all.magpie.magpie_token.is_empty(),
+            "cliPath": all.magpie.magpie_cli_path,
+            "configDir": all.magpie.magpie_config_dir,
+        })
+    },
     configure: |all, patch| apply(&mut all.magpie, super::decode(patch)?),
     invoke: |state, all, command, input| {
         Box::pin(async move {
             let mut cfg = all.magpie.clone();
             if command == "test" {
                 apply(&mut cfg, super::decode(input)?)?;
+                let url = cfg.magpie_url.clone();
+                let token = (!cfg.magpie_token.is_empty()).then_some(cfg.magpie_token.clone());
+                return Ok(json!(magpie_list_models(state, url, token).await?));
             }
-            let url = cfg.magpie_url;
-            let token = (!cfg.magpie_token.is_empty()).then_some(cfg.magpie_token);
+            let url = cfg.magpie_url.clone();
+            let token = (!cfg.magpie_token.is_empty()).then_some(cfg.magpie_token.clone());
             Ok(match command {
                 "quotas" => json!(magpie_get_quotas(state, url, token).await?),
-                "models" | "test" => json!(magpie_list_models(state, url, token).await?),
+                "models" => json!(magpie_list_models(state, url, token).await?),
                 "history" => json!(magpie_get_history(state, url, token).await?),
+                "libraryOverview" => json!(library::get_overview(all, &cfg).await?),
+                "libraryAction" => library::run_action(all, &cfg, input).await?,
                 _ => return Err("无效的模型网关命令".into()),
             })
         })

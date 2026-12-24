@@ -10,6 +10,7 @@ import {
   isStaleTimestamp,
 } from "../../scripts/ui-utils.js";
 import { matchProviderGijinka, openGijinkaCardModal } from "./gijinka-card.js";
+import { createMagpieLibraryController } from "./library.js";
 import { createMonoUsageController } from "./usage-mono.js";
 
 function windowHideKey(provider, rawName) {
@@ -300,6 +301,7 @@ export function initMagpieView(ctx,state,loadModels) {
         <div class="tab-group" id="magpie-view-tabs">
           <button class="tab-btn is-active" data-mtab="quotas">额度监控</button>
           <button class="tab-btn" data-mtab="requests">请求与用量明细</button>
+          <button class="tab-btn" data-mtab="library">资源库</button>
         </div>
         <button class="btn btn-sm" id="magpie-display-toggle-btn">显示选项</button>
         <button class="btn btn-sm" id="magpie-cfg-toggle-btn">连接设置</button>
@@ -405,6 +407,8 @@ export function initMagpieView(ctx,state,loadModels) {
         </div>
         <div id="magpie-history-body"></div>
       </div>
+
+      <div class="is-hidden" id="magpie-library-view" style="display:none;"></div>
     </div>
   `;
 
@@ -417,6 +421,7 @@ export function initMagpieView(ctx,state,loadModels) {
   const quotaGridEl = container.querySelector("#magpie-quota-grid");
   const requestsCardEl = container.querySelector("#magpie-requests-card");
   const requestsBodyEl = container.querySelector("#magpie-requests-body");
+  const libraryViewEl = container.querySelector("#magpie-library-view");
   const displayToggleBtn = container.querySelector("#magpie-display-toggle-btn");
   const prefsBarEl = container.querySelector("#magpie-prefs-bar");
   const providerTogglesEl = container.querySelector("#magpie-provider-toggles");
@@ -425,8 +430,9 @@ export function initMagpieView(ctx,state,loadModels) {
   const monoUsage = createMonoUsageController(requestsBodyEl, {
     loadQuotaHistory: () => ctx.call("history"),
   });
+  const libraryCtrl = createMagpieLibraryController(libraryViewEl, ctx);
   let modal;
-  ctx.onDispose(()=>{monoUsage.dispose();modal?.close();});
+  ctx.onDispose(()=>{monoUsage.dispose();libraryCtrl.dispose();modal?.close();});
   const historyCardEl = container.querySelector("#magpie-history-card");
   const historyBodyEl = container.querySelector("#magpie-history-body");
   const historyBtn = container.querySelector("#magpie-history-btn");
@@ -700,6 +706,24 @@ export function initMagpieView(ctx,state,loadModels) {
     currentGroups = groupByProvider(items);
     syncPrefsBar();
 
+    if (activeMagpieTab === "library") {
+      usageStripEl.classList.add("is-hidden");
+      prefsBarEl.classList.add("is-hidden");
+      displayToggleBtn.classList.remove("btn-primary");
+      displayToggleBtn.style.display = "none";
+      quotaGridEl.style.display = "none";
+      requestsCardEl.classList.add("is-hidden");
+      requestsCardEl.style.display = "none";
+      libraryViewEl.classList.remove("is-hidden");
+      libraryViewEl.style.display = "block";
+      libraryCtrl.ensureLoaded();
+      return;
+    }
+
+    displayToggleBtn.style.display = "";
+    libraryViewEl.classList.add("is-hidden");
+    libraryViewEl.style.display = "none";
+
     if (activeMagpieTab === "requests") {
       quotaGridEl.style.display = "none";
       requestsCardEl.classList.remove("is-hidden");
@@ -813,6 +837,9 @@ export function initMagpieView(ctx,state,loadModels) {
     } catch (err) {
       state.online = false;
       state.error = String(err?.message || err);
+    }
+    if (activeMagpieTab === "library") {
+      await libraryCtrl.refresh();
     }
     render();
     if (ctx.signal.aborted) return;
@@ -1099,5 +1126,5 @@ export function initMagpieView(ctx,state,loadModels) {
 
   ctx.onNative("hub-agy-quota-updated",ctx.refresh).catch(e=>ctx.status("error",e.message));
 
-  return { refresh };
+  return { refresh, syncLibrary: () => libraryCtrl.syncNow() };
 }

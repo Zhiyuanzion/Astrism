@@ -21,6 +21,7 @@ export function activate(ctx) {
   }
   const view = initMagpieView(ctx, state, loadModels);
   ctx.commands.register("refresh", "刷新额度和模型", ctx.refresh);
+  ctx.commands.register("librarySync", "同步 Magpie 资源库到接入 Agent", view.syncLibrary);
   ctx.commands.register("settings", "配置模型网关", ctx.settings.open);
   ctx.metric("最低额度", "--");
   ctx.search((query) =>

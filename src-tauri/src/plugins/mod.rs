@@ -3,6 +3,7 @@
 pub mod agents;
 mod aria2;
 mod magpie;
+pub mod rolllog_dreaming;
 #[cfg(all(test, target_os = "windows"))]
 mod webview_test;
 
@@ -22,6 +23,7 @@ const API_VERSION: u32 = 1;
 const PLUGINS: &[Plugin] = &[
     magpie::PLUGIN,
     aria2::PLUGIN,
+    rolllog_dreaming::PLUGIN,
     agents::claude::PLUGIN,
     agents::codex::PLUGIN,
     agents::pi::PLUGIN,
@@ -41,6 +43,8 @@ pub struct PluginConfig {
     aria2: aria2::Config,
     #[serde(default)]
     pub agents: agents::AgentsConfig,
+    #[serde(default)]
+    pub rolllog_dreaming: rolllog_dreaming::Config,
     disabled_plugins: BTreeSet<String>,
 }
 
@@ -258,6 +262,8 @@ pub(crate) trait DeltaSink: Sync {
     fn emit<'a>(&'a self, delta: &'a str, accumulated: &'a str) -> BoxFuture<'a, ()>;
 }
 
+pub(crate) use magpie::ChatCompletionTurn;
+
 pub(crate) async fn chat(
     state: &AppState,
     model: &str,
@@ -270,6 +276,22 @@ pub(crate) async fn chat(
         biased;
         _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
         response=magpie::stream_chat(&state.http,&cfg.magpie,model,effort,messages,180,sink)=>response,
+    }
+}
+
+pub(crate) async fn chat_with_tools(
+    state: &AppState,
+    model: &str,
+    effort: Option<&str>,
+    messages: Vec<Value>,
+    tools: Option<&[Value]>,
+    sink: &dyn DeltaSink,
+) -> Result<ChatCompletionTurn, String> {
+    let (cfg, mut changed) = permit(state, &magpie::PLUGIN, None).await?;
+    tokio::select! {
+        biased;
+        _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
+        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,180,sink)=>response,
     }
 }
 
@@ -500,6 +522,8 @@ mod tests {
             mcp: None,
             nexus_state_path: Default::default(),
             nexus_state: Default::default(),
+            dreaming_state_path: Default::default(),
+            dreaming_state: Default::default(),
         }
     }
 

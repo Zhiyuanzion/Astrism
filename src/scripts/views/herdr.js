@@ -6173,11 +6173,38 @@ export function initHerdrView(container, hooks = {}) {
 
   api.listen("nexus-brain-delta", ({ payload }) => {
     if (!store.nexus.thinking || !payload) return;
-    if (typeof payload.accumulated === "string") {
+    if (payload.reset) {
+      store.nexus.streamingText = "";
+    } else if (typeof payload.accumulated === "string") {
       store.nexus.streamingText = payload.accumulated;
     } else if (typeof payload.delta === "string") {
       store.nexus.streamingText += payload.delta;
     }
+    if (activeSubView === "chief") {
+      if (typeof subpanelPaneEl.__orchPaintFeed === "function") {
+        subpanelPaneEl.__orchPaintFeed();
+      } else {
+        renderSubpanel("chief");
+      }
+    }
+  });
+
+  api.listen("nexus-brain-tool", ({ payload }) => {
+    if (!store.nexus.thinking || !payload) return;
+    const list = Array.isArray(store.nexus.streamingTools) ? [...store.nexus.streamingTools] : [];
+    const id = String(payload.id || "");
+    const item = {
+      id,
+      name: String(payload.name || ""),
+      label: String(payload.label || payload.name || "只读工具"),
+      summary: String(payload.summary || ""),
+      status: String(payload.status || "running"),
+      detail: payload.detail ? String(payload.detail) : "",
+    };
+    const idx = id ? list.findIndex((t) => t.id === id) : -1;
+    if (idx >= 0) list[idx] = item;
+    else list.push(item);
+    store.nexus.streamingTools = list;
     if (activeSubView === "chief") {
       if (typeof subpanelPaneEl.__orchPaintFeed === "function") {
         subpanelPaneEl.__orchPaintFeed();

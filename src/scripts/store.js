@@ -51,6 +51,7 @@ export const store = {
       docs_dir: "",
     },
     streamingText: "",
+    streamingTools: [],
     thinking: false,
     swarmStreaming: {},
     delegateFeed: [],
