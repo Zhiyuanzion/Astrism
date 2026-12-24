@@ -5,7 +5,7 @@ const command = (label,shortcut,run) => ({label,shortcut,run});
 
 export function installLibraryNavigation({container,list,lib,active,selected,rows,folders,controls,isVisible,
   open,openNew,addFolder,currentPath,markRead,mark,pin,renameChat,archive,showArchive,activity,toggle,
-  copyPath,copyFile,notify,showHelp,revealFolder,create,view,beforeOpen,projects,discuss,settings,effort}) {
+  copyPath,copyFile,notify,showHelp,revealFolder,create,view,beforeOpen,projects,settings,effort}) {
   const back = container.querySelector("#library-back");
   const forward = container.querySelector("#library-forward");
   let history = [], cursor = -1, moving = false;
@@ -72,7 +72,6 @@ export function installLibraryNavigation({container,list,lib,active,selected,row
     command("新建临时聊天","Ctrl+Alt+O",() => openNew(null)),
     command("添加文件夹","Ctrl+O",addFolder),
     command("切换文件夹","Ctrl+Alt+Shift+O",projects),
-    command("并排新对话","Ctrl+Alt+S",withChat(discuss)),
     command("选择思考强度","Ctrl+Shift+M",effort),
     command("打开设置","Ctrl+,",settings),
     command("切换侧栏","Ctrl+B",toggle),

@@ -1554,6 +1554,9 @@ async fn streaming_agy_turn(
     let mut reply = String::new();
     let mut deltas = String::new();
     let mut thinking_text = String::new();
+    let mut tools: Vec<Value> = Vec::new();
+    let mut active_tools: HashMap<i64, (String, Value)> = HashMap::new();
+    let mut step_saw_thinking: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut tokens_out: u64 = 0;
     let mut duration_ms: u64 = 0;
     let mut agent_session_id = session.agent_session_id.clone();
@@ -1599,6 +1602,9 @@ async fn streaming_agy_turn(
                 }
                 Some("step_update") => {
                     let su = &ev["step_update"];
+                    let step_idx = su["step_index"].as_i64().unwrap_or(-1);
+                    let step_type = su["step_type"].as_str().unwrap_or("");
+                    let step_state = su["state"].as_str().unwrap_or("");
                     if awaiting_session {
                         if let Some(id) = su["conversation_id"]
                             .as_str()
@@ -1611,6 +1617,123 @@ async fn streaming_agy_turn(
                             agent_session_id = Some(id.to_string());
                         }
                     }
+
+                    // 1. Live tool call lifecycle (`step_type == "tool"`)
+                    if step_type.eq_ignore_ascii_case("tool") {
+                        let tool_info = &su["tool_info"];
+                        let tool_name = su["tool_name"]
+                            .as_str()
+                            .or_else(|| tool_info["name"].as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        let args = tool_info
+                            .get("parameters")
+                            .or_else(|| tool_info.get("args"))
+                            .or_else(|| tool_info.get("input"))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        let call_id = format!("agy-step-{step_idx}");
+                        let is_done = step_state.eq_ignore_ascii_case("DONE")
+                            || step_state.eq_ignore_ascii_case("ERROR")
+                            || step_state.eq_ignore_ascii_case("FAILED")
+                            || step_state.eq_ignore_ascii_case("CANCELLED");
+
+                        // If this is a todo/steps tool, also emit a live plan update.
+                        if matches!(
+                            tool_name.to_ascii_lowercase().as_str(),
+                            "update_steps" | "update_plan" | "todo_write" | "todowrite" | "write_todos" | "set_todos"
+                        ) {
+                            let steps_val = args
+                                .get("steps")
+                                .or_else(|| args.get("plan"))
+                                .or_else(|| args.get("todos"))
+                                .or_else(|| args.get("tasks"))
+                                .cloned();
+                            if let Some(steps) = steps_val {
+                                let _ = app.emit(
+                                    "herdr-log",
+                                    HerdrLogEvent {
+                                        session_id: sid.clone(),
+                                        seq: None,
+                                        kind: "plan".to_string(),
+                                        content: String::new(),
+                                        timestamp_ms: now_ms(),
+                                        raw: Some(json!({ "plan": steps })),
+                                    },
+                                );
+                            }
+                        }
+
+                        if !is_done {
+                            active_tools.insert(step_idx, (tool_name.clone(), args.clone()));
+                            let _ = app.emit(
+                                "herdr-log",
+                                HerdrLogEvent {
+                                    session_id: sid.clone(),
+                                    seq: None,
+                                    kind: "tool".to_string(),
+                                    content: String::new(),
+                                    timestamp_ms: now_ms(),
+                                    raw: Some(json!({
+                                        "phase": "start",
+                                        "toolCallId": call_id,
+                                        "toolName": tool_name,
+                                        "args": args,
+                                    })),
+                                },
+                            );
+                        } else {
+                            let prev = active_tools.remove(&step_idx);
+                            let final_args = if args.is_null() {
+                                prev.map(|(_, a)| a).unwrap_or(Value::Null)
+                            } else {
+                                args
+                            };
+                            let is_error = step_state.eq_ignore_ascii_case("ERROR")
+                                || step_state.eq_ignore_ascii_case("FAILED")
+                                || tool_info["is_error"].as_bool().unwrap_or(false)
+                                || tool_info["error"].as_str().is_some_and(|s| !s.trim().is_empty());
+                            let output_str = tool_info["output"]
+                                .as_str()
+                                .or_else(|| tool_info["error"].as_str())
+                                .or_else(|| su["error"].as_str())
+                                .map(|s| s.chars().take(4000).collect::<String>())
+                                .unwrap_or_default();
+                            let tool_dur_ms = su["duration_seconds"]
+                                .as_f64()
+                                .map(|s| (s * 1000.0).round() as u64)
+                                .unwrap_or(0);
+                            let _ = app.emit(
+                                "herdr-log",
+                                HerdrLogEvent {
+                                    session_id: sid.clone(),
+                                    seq: None,
+                                    kind: "tool".to_string(),
+                                    content: output_str.clone(),
+                                    timestamp_ms: now_ms(),
+                                    raw: Some(json!({
+                                        "phase": "end",
+                                        "toolCallId": call_id,
+                                        "toolName": tool_name,
+                                        "args": final_args,
+                                        "durationMs": tool_dur_ms,
+                                        "isError": is_error,
+                                    })),
+                                },
+                            );
+                            tools.push(json!({
+                                "toolCallId": call_id,
+                                "toolName": tool_name,
+                                "args": final_args,
+                                "text": output_str,
+                                "durationMs": tool_dur_ms,
+                                "is_error": is_error,
+                                "phase": "end",
+                            }));
+                        }
+                    }
+
+                    // 2. Live text & thinking deltas / summaries
                     if let Some(delta) = su["text_delta"].as_str().filter(|s| !s.is_empty()) {
                         deltas.push_str(delta);
                         let _ = app.emit(
@@ -1625,7 +1748,15 @@ async fn streaming_agy_turn(
                             },
                         );
                     }
-                    if let Some(delta) = su["thinking_delta"].as_str().filter(|s| !s.is_empty()) {
+                    let explicit_thinking = su["thinking_delta"]
+                        .as_str()
+                        .or_else(|| su["thinking"].as_str())
+                        .or_else(|| su["thought"].as_str())
+                        .or_else(|| su["thinking_summary"].as_str())
+                        .or_else(|| su["thought_summary"].as_str())
+                        .filter(|s| !s.is_empty());
+                    if let Some(delta) = explicit_thinking {
+                        step_saw_thinking.insert(step_idx);
                         thinking_text.push_str(delta);
                         let _ = app.emit(
                             "herdr-log",
@@ -1638,6 +1769,32 @@ async fn streaming_agy_turn(
                                 raw: Some(json!({"delta": true})),
                             },
                         );
+                    } else if step_type.eq_ignore_ascii_case("agent_response")
+                        && step_state.eq_ignore_ascii_case("DONE")
+                        && !step_saw_thinking.contains(&step_idx)
+                    {
+                        let think_tok = su["usage"]["thinking_tokens"].as_u64().unwrap_or(0);
+                        if think_tok > 0 {
+                            step_saw_thinking.insert(step_idx);
+                            let dur_s = su["duration_seconds"].as_f64().unwrap_or(0.0);
+                            let summary = if dur_s >= 0.1 {
+                                format!("已思考 {dur_s:.1}s · {think_tok} thinking tokens\n")
+                            } else {
+                                format!("已思考 · {think_tok} thinking tokens\n")
+                            };
+                            thinking_text.push_str(&summary);
+                            let _ = app.emit(
+                                "herdr-log",
+                                HerdrLogEvent {
+                                    session_id: sid.clone(),
+                                    seq: None,
+                                    kind: "thinking".to_string(),
+                                    content: summary,
+                                    timestamp_ms: now_ms(),
+                                    raw: Some(json!({"delta": true})),
+                                },
+                            );
+                        }
                     }
                     let out_tok = su["usage"]["output_tokens"].as_u64().unwrap_or(0);
                     if out_tok > 0
@@ -1741,7 +1898,7 @@ async fn streaming_agy_turn(
         "actual_model": model,
         "actual_thinking": Value::Null,
         "cost_usd": Value::Null,
-        "tools": [],
+        "tools": tools,
         "thinking_text": thinking_text,
         "agent_session_id": agent_session_id,
         "tokens_out": tokens_out,
@@ -2146,12 +2303,19 @@ async fn streaming_agent_turn(
                     let tool_name = ev["toolName"].as_str().unwrap_or("tool").to_string();
                     let call_id = ev["toolCallId"].as_str().unwrap_or("").to_string();
                     let result_text = block_text(&ev["result"]["content"]);
+                    let result_diff = ev["result"]["details"]["diff"]
+                        .as_str()
+                        .or_else(|| ev["result"]["diff"].as_str())
+                        .or_else(|| ev["diff"].as_str())
+                        .map(|s| s.chars().take(24000).collect::<String>());
                     let duration = ev["durationMs"].as_u64().unwrap_or(0);
                     let is_err = ev["isError"].as_bool().unwrap_or(false);
+                    let input_val = tool_inputs.remove(&call_id).unwrap_or_else(|| ev["args"].clone());
                     tools.push(json!({
                         "name": tool_name,
-                        "input": tool_inputs.remove(&call_id).unwrap_or_else(|| ev["args"].clone()),
+                        "input": input_val,
                         "output": result_text.clone(),
+                        "diff": result_diff,
                         "is_error": is_err,
                         "duration_ms": duration,
                     }));
@@ -2166,6 +2330,7 @@ async fn streaming_agent_turn(
                             raw: Some(json!({
                                 "toolCallId": call_id, "toolName": tool_name,
                                 "phase": "end", "isError": is_err, "durationMs": duration,
+                                "diff": result_diff,
                                 "text": result_text.chars().take(2000).collect::<String>(),
                             })),
                         },

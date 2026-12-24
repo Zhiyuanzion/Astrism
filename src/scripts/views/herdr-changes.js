@@ -4,8 +4,10 @@ import { escapeHtml } from "../store.js";
 // operations. A path in an assistant message, shell command, or diff-looking
 // prose is not evidence of an edit. These cards never open paths or run URLs.
 const direct = new Map([
-  ["write", "写入"], ["write_file", "写入"], ["edit", "修改"],
-  ["edit_file", "修改"], ["multiedit", "修改"], ["notebookedit", "修改"],
+  ["write", "写入"], ["write_file", "写入"], ["write_to_file", "写入"], ["file_write", "写入"], ["create_file", "新增"],
+  ["edit", "修改"], ["edit_file", "修改"], ["file_edit", "修改"], ["multiedit", "修改"], ["str_replace", "修改"],
+  ["patch", "修改"], ["replace_file_content", "修改"], ["multi_replace_file_content", "修改"],
+  ["notebookedit", "修改"],
 ]);
 const patch = new Map([["add", "新增"], ["update", "修改"], ["delete", "删除"]]);
 const kindClass = new Map([["新增", "add"], ["写入", "write"], ["修改", "update"], ["删除", "delete"]]);
@@ -20,6 +22,7 @@ const REVIEW_META = {
   flagged: { label: "待关注", aria: "切换审阅状态（当前待关注）" },
 };
 const reviewMemory = loadReviewState();
+const cardRecordMemory = new Map();
 
 function loadReviewState() {
   const map = new Map();
@@ -189,12 +192,23 @@ function escapeDiff(diff) {
     (parsed.truncated ? "\n…差异预览已截断" : "") + "</pre></details>";
 }
 
-function card(kind, path, move, diff) {
+function card(kind, path, move, diff, note = "", snippets = []) {
   if (!kind || !safePath(path)) return null;
   const target = safePath(move) ? move : null;
   const hasDiff = typeof diff === "string" && diff.length > 0;
   const parsed = hasDiff ? parseUnifiedDiff(diff, 24000) : null;
   const key = reviewKey(kind, path, target, diff);
+  cardRecordMemory.set(key, {
+    kind,
+    path: target || path,
+    diff: hasDiff ? diff : "",
+    note: typeof note === "string" ? note.trim() : "",
+    snippets: Array.isArray(snippets) ? snippets : [],
+  });
+  if (cardRecordMemory.size > 400) {
+    const firstKey = cardRecordMemory.keys().next().value;
+    if (firstKey) cardRecordMemory.delete(firstKey);
+  }
   const status = reviewMemory.get(key) || "unreviewed";
   const meta = REVIEW_META[status];
   const cls = kindClass.get(kind) || "update";
@@ -284,6 +298,44 @@ export function installChangeReviewHandlers(root) {
   });
 }
 
+function synthesizeDirectDiff(name, args, toolDiff = "") {
+  if (typeof toolDiff === "string" && toolDiff.trim()) return toolDiff;
+  if (!args || typeof args !== "object") return "";
+  if (typeof args.diff === "string" && args.diff.trim()) return args.diff;
+  if (typeof args.patch === "string" && args.patch.trim()) return args.patch;
+  const lines = [];
+  const pushBlock = (oldText, newText) => {
+    const oldStr = typeof oldText === "string" ? oldText.replace(/\r\n/g, "\n") : "";
+    const newStr = typeof newText === "string" ? newText.replace(/\r\n/g, "\n") : "";
+    if (!oldStr && !newStr) return;
+    if (lines.length) lines.push("@@ ... @@");
+    if (oldStr) {
+      for (const l of oldStr.split("\n")) lines.push("-" + l);
+    }
+    if (newStr) {
+      for (const l of newStr.split("\n")) lines.push("+" + l);
+    }
+  };
+  const chunks = args.Edits || args.ReplacementChunks || args.edits || args.hunks;
+  if (Array.isArray(chunks) && chunks.length) {
+    for (const ch of chunks) {
+      pushBlock(
+        ch?.Target ?? ch?.TargetContent ?? ch?.target ?? ch?.old_string ?? ch?.oldText ?? ch?.old_text ?? ch?.old_str,
+        ch?.Replacement ?? ch?.ReplacementContent ?? ch?.replacement ?? ch?.new_string ?? ch?.newText ?? ch?.new_text ?? ch?.new_str
+      );
+    }
+  } else {
+    const oldVal = args.target ?? args.Target ?? args.TargetContent ?? args.old_string ?? args.oldText ?? args.old_text ?? args.old_str ?? "";
+    const newVal = args.replacement ?? args.Replacement ?? args.ReplacementContent ?? args.new_string ?? args.newText ?? args.new_text ?? args.new_str ?? args.content ?? args.Content ?? args.CodeContent ?? args.text ?? "";
+    pushBlock(oldVal, newVal);
+  }
+  return lines.join("\n");
+}
+
+function isMultiFileEditsTool(name, args) {
+  return /(?:^|_)apply_edits$/i.test(name) && Array.isArray(args?.edits);
+}
+
 export function changeCards(tools) {
   const cards = [];
   let totalAdded = 0;
@@ -298,11 +350,31 @@ export function changeCards(tools) {
     if (typeof args === "string") {
       try { args = JSON.parse(args); } catch { continue; }
     }
+    const commonNote = args?.explanation || args?.description || args?.summary || args?.reason || args?.note || args?.comment || args?.Description || "";
     if (name === "apply_patch") {
       const files = t.files || args?.files;
       if (!Array.isArray(files)) continue;
       for (const f of files) {
-        const result = card(patch.get(f?.kind), f?.path, f?.move_path, f?.diff);
+        const result = card(patch.get(f?.kind), f?.path, f?.move_path, f?.diff, f?.note || f?.description || commonNote);
+        if (result) {
+          cards.push(result.html);
+          totalAdded += result.added;
+          totalRemoved += result.removed;
+          if (result.hasDiff) diffCount++;
+          if (result.status === "reviewed") reviewedCount++;
+          if (result.status === "flagged") flaggedCount++;
+        }
+      }
+    } else if (isMultiFileEditsTool(name, args)) {
+      for (const ed of args.edits) {
+        const kind = typeof ed?.create === "string" ? "写入" : "修改";
+        const synthDiff = typeof ed?.create === "string"
+          ? synthesizeDirectDiff("write", { content: ed.create })
+          : synthesizeDirectDiff("edit", { hunks: ed?.hunks });
+        const snippets = typeof ed?.create === "string"
+          ? [{ old: "", next: ed.create }]
+          : (ed?.hunks || []).map(h => ({ old: h?.target || "", next: h?.replacement || "" })).filter(s => s.next);
+        const result = card(kind, ed?.path, null, synthDiff, commonNote, snippets);
         if (result) {
           cards.push(result.html);
           totalAdded += result.added;
@@ -313,9 +385,26 @@ export function changeCards(tools) {
         }
       }
     } else if (direct.has(name)) {
-      const result = card(direct.get(name), args?.file_path || args?.path || args?.notebook_path);
+      const rawPath = args?.file_path || args?.path || args?.Path || args?.TargetFile || args?.notebook_path;
+      const synthDiff = synthesizeDirectDiff(name, args, t.diff || "");
+      const snippets = [];
+      const rep = args?.replacement ?? args?.Replacement ?? args?.ReplacementContent ?? args?.new_string ?? args?.newText ?? args?.new_text ?? args?.new_str ?? args?.content ?? args?.Content ?? args?.CodeContent ?? args?.text;
+      const old = args?.target ?? args?.Target ?? args?.TargetContent ?? args?.old_string ?? args?.oldText ?? args?.old_text ?? args?.old_str;
+      if (typeof rep === "string" && rep.length) snippets.push({ old: typeof old === "string" ? old : "", next: rep });
+      const chunks = args?.Edits || args?.ReplacementChunks || args?.edits;
+      if (Array.isArray(chunks)) {
+        for (const ch of chunks) {
+          const chRep = ch?.Replacement ?? ch?.ReplacementContent ?? ch?.replacement ?? ch?.new_string ?? ch?.newText ?? ch?.new_text ?? ch?.new_str;
+          const chOld = ch?.Target ?? ch?.TargetContent ?? ch?.target ?? ch?.old_string ?? ch?.oldText ?? ch?.old_text ?? ch?.old_str;
+          if (typeof chRep === "string" && chRep.length) snippets.push({ old: typeof chOld === "string" ? chOld : "", next: chRep });
+        }
+      }
+      const result = card(direct.get(name), rawPath, null, synthDiff, commonNote, snippets);
       if (result) {
         cards.push(result.html);
+        totalAdded += result.added;
+        totalRemoved += result.removed;
+        if (result.hasDiff) diffCount++;
         if (result.status === "reviewed") reviewedCount++;
         if (result.status === "flagged") flaggedCount++;
       }
@@ -356,6 +445,221 @@ export function changeRelativePath(cwd, path) {
   }
   if (/[:*?"<>|]/.test(rel) || rel.split("/").some(s => !s || s === "." || s === ".." || /[. ]$/.test(s))) return null;
   return rel;
+}
+
+export function getChangeRecordForCard(key, cwd) {
+  if (!key || !cwd) return null;
+  const saved = cardRecordMemory.get(key);
+  if (!saved) return null;
+  const rel = changeRelativePath(cwd, saved.path);
+  if (!rel) return null;
+  const rec = {
+    relPath: rel,
+    kind: saved.kind || "修改",
+    added: 0,
+    removed: 0,
+    addedLines: new Set(),
+    removedBefore: new Map(),
+    diffs: saved.diff ? [saved.diff] : [],
+    snippets: saved.snippets || [],
+    notes: saved.note ? [saved.note] : [],
+  };
+  if (saved.diff) {
+    const parsed = parseUnifiedDiff(saved.diff, 48000);
+    rec.added = parsed.added;
+    rec.removed = parsed.removed;
+    if (parsed.hasHunks) {
+      let pendingRemoved = [];
+      let lastNewLine = 1;
+      for (const line of parsed.lines) {
+        if (line.kind === "hunk" || line.kind === "meta") { pendingRemoved = []; continue; }
+        if (line.kind === "removed") {
+          pendingRemoved.push(line.text.slice(1));
+        } else if (line.kind === "added") {
+          const ln = line.newNum ?? lastNewLine;
+          lastNewLine = ln + 1;
+          rec.addedLines.add(ln);
+          if (pendingRemoved.length) {
+            rec.removedBefore.set(ln, [...(rec.removedBefore.get(ln) || []), ...pendingRemoved]);
+            pendingRemoved = [];
+          }
+        } else {
+          const ln = line.newNum ?? lastNewLine;
+          lastNewLine = ln + 1;
+          if (pendingRemoved.length) {
+            rec.removedBefore.set(ln, [...(rec.removedBefore.get(ln) || []), ...pendingRemoved]);
+            pendingRemoved = [];
+          }
+        }
+      }
+    }
+  }
+  return rec;
+}
+
+export function extractTurnChanges(tools, cwd, assistantText = "") {
+  if (!cwd) return [];
+  const byRel = new Map();
+
+  // Extract optional explicit agent annotations from assistant prose:
+  // `[file-note: path/to/file] explanation` or `> note(path/to/file): explanation`
+  const proseNotes = new Map();
+  if (typeof assistantText === "string" && assistantText.trim()) {
+    const noteRe = /\[(?:file-note|note|说明)\s*:\s*([^\]]+)\]\s*(.+)/gi;
+    let m;
+    while ((m = noteRe.exec(assistantText)) !== null) {
+      const rel = changeRelativePath(cwd, m[1].trim());
+      const note = m[2].trim();
+      if (rel && note) {
+        const key = rel.toLowerCase();
+        if (!proseNotes.has(key)) proseNotes.set(key, []);
+        proseNotes.get(key).push(note);
+      }
+    }
+  }
+
+  const ensure = (rawPath, kind) => {
+    const rel = changeRelativePath(cwd, rawPath);
+    if (!rel) return null;
+    const key = rel.toLowerCase();
+    let rec = byRel.get(key);
+    if (!rec) {
+      rec = {
+        relPath: rel,
+        kind: kind || "修改",
+        added: 0,
+        removed: 0,
+        addedLines: new Set(),
+        removedBefore: new Map(),
+        diffs: [],
+        snippets: [],
+        notes: [...(proseNotes.get(key) || [])],
+      };
+      byRel.set(key, rec);
+    } else if (kind && rec.kind === "修改" && kind !== "修改") {
+      rec.kind = kind;
+    }
+    return rec;
+  };
+
+  const pushNote = (rec, raw) => {
+    if (!rec || typeof raw !== "string") return;
+    const text = raw.trim();
+    if (text && !rec.notes.includes(text)) rec.notes.push(text);
+  };
+
+  const applyDiffToRec = (rec, diffText) => {
+    if (!rec || typeof diffText !== "string" || !diffText.trim()) return;
+    rec.diffs.push(diffText);
+    const parsed = parseUnifiedDiff(diffText, 48000);
+    rec.added += parsed.added;
+    rec.removed += parsed.removed;
+    let pendingRemoved = [];
+    let lastNewLine = 1;
+    for (const line of parsed.lines) {
+      if (line.kind === "hunk" || line.kind === "meta") {
+        pendingRemoved = [];
+        continue;
+      }
+      if (line.kind === "removed") {
+        pendingRemoved.push(line.text.slice(1));
+      } else if (line.kind === "added") {
+        const ln = line.newNum ?? lastNewLine;
+        lastNewLine = ln + 1;
+        rec.addedLines.add(ln);
+        if (pendingRemoved.length) {
+          const existing = rec.removedBefore.get(ln) || [];
+          existing.push(...pendingRemoved);
+          rec.removedBefore.set(ln, existing);
+          pendingRemoved = [];
+        }
+      } else {
+        const ln = line.newNum ?? lastNewLine;
+        lastNewLine = ln + 1;
+        if (pendingRemoved.length) {
+          const existing = rec.removedBefore.get(ln) || [];
+          existing.push(...pendingRemoved);
+          rec.removedBefore.set(ln, existing);
+          pendingRemoved = [];
+        }
+      }
+    }
+  };
+
+  for (const t of tools || []) {
+    if (!t || t.is_error || t.isError || (t.phase ? t.phase !== "end" : t.is_error !== false)) continue;
+    const name = String(t.toolName || t.name || "").toLowerCase();
+    let args = t.args || t.input;
+    if (typeof args === "string") {
+      try { args = JSON.parse(args); } catch { continue; }
+    }
+    const commonNote = args?.explanation || args?.description || args?.summary || args?.reason || args?.note || args?.comment || args?.Description || "";
+
+    if (name === "apply_patch") {
+      const files = t.files || args?.files;
+      if (!Array.isArray(files)) continue;
+      for (const f of files) {
+        const rec = ensure(f?.move_path || f?.path, patch.get(f?.kind) || "修改");
+        if (!rec) continue;
+        applyDiffToRec(rec, f?.diff);
+        pushNote(rec, f?.note || f?.description || commonNote);
+      }
+    } else if (isMultiFileEditsTool(name, args)) {
+      for (const ed of args.edits) {
+        const rec = ensure(ed?.path, typeof ed?.create === "string" ? "写入" : "修改");
+        if (!rec) continue;
+        pushNote(rec, commonNote);
+        if (typeof ed?.create === "string") {
+          rec.diffs.push(synthesizeDirectDiff("write", { content: ed.create }));
+          rec.snippets.push({ old: "", next: ed.create });
+          rec.added += ed.create.split(/\r?\n/).length;
+        } else if (Array.isArray(ed?.hunks)) {
+          rec.diffs.push(synthesizeDirectDiff("edit", { hunks: ed.hunks }));
+          for (const h of ed.hunks) {
+            if (typeof h?.replacement === "string" && h.replacement.length) {
+              rec.snippets.push({ old: typeof h.target === "string" ? h.target : "", next: h.replacement });
+              rec.added += h.replacement.split(/\r?\n/).length;
+              if (typeof h.target === "string" && h.target.length) rec.removed += h.target.split(/\r?\n/).length;
+            }
+          }
+        }
+      }
+    } else if (direct.has(name)) {
+      const rawPath = args?.file_path || args?.path || args?.Path || args?.TargetFile || args?.notebook_path;
+      const rec = ensure(rawPath, direct.get(name));
+      if (!rec) continue;
+      pushNote(rec, commonNote);
+      if (typeof t.diff === "string" && t.diff.trim()) {
+        applyDiffToRec(rec, t.diff);
+      } else {
+        const synthDiff = synthesizeDirectDiff(name, args);
+        if (synthDiff) rec.diffs.push(synthDiff);
+        const rep = args?.replacement ?? args?.Replacement ?? args?.ReplacementContent ?? args?.new_string ?? args?.newText ?? args?.new_text ?? args?.new_str ?? args?.content ?? args?.Content ?? args?.CodeContent ?? args?.text;
+        const old = args?.target ?? args?.Target ?? args?.TargetContent ?? args?.old_string ?? args?.oldText ?? args?.old_text ?? args?.old_str;
+        if (typeof rep === "string" && rep.length) {
+          rec.snippets.push({ old: typeof old === "string" ? old : "", next: rep });
+          const repLines = rep.split(/\r?\n/).length;
+          const oldLines = typeof old === "string" && old.length ? old.split(/\r?\n/).length : 0;
+          rec.added += repLines;
+          rec.removed += oldLines;
+        }
+        const chunks = args?.Edits || args?.ReplacementChunks || args?.edits;
+        if (Array.isArray(chunks)) {
+          for (const ch of chunks) {
+            const chRep = ch?.Replacement ?? ch?.ReplacementContent ?? ch?.replacement ?? ch?.new_string ?? ch?.newText ?? ch?.new_text ?? ch?.new_str;
+            const chOld = ch?.Target ?? ch?.TargetContent ?? ch?.target ?? ch?.old_string ?? ch?.oldText ?? ch?.old_text ?? ch?.old_str;
+            if (typeof chRep === "string" && chRep.length) {
+              rec.snippets.push({ old: typeof chOld === "string" ? chOld : "", next: chRep });
+              rec.added += chRep.split(/\r?\n/).length;
+              if (typeof chOld === "string" && chOld.length) rec.removed += chOld.split(/\r?\n/).length;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return [...byRel.values()];
 }
 
 export function prepareChangeButtons(root, cwd) {

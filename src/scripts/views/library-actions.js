@@ -3,8 +3,7 @@ import {PINNED, VIEWS, SORTS, FILTERS, moveItem} from "./chat-library.js";
 import {icon,iconButton} from "./library-groups.js";
 import {libraryDialogs} from "./library-dialogs.js";
 import {installLibraryNavigation} from "./library-navigation.js";
-import {installReference} from "./library-reference.js";
-import {openProjectFiles} from "./project-files.js";
+import {openProjectFiles, syncProjectFilesRoot} from "./project-files.js";
 import {showConfirmDialog} from "../ui-utils.js";
 
 const split = {separator:true};
@@ -20,8 +19,6 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   const sidebar = $(".harness-sidebar");
   const list = $("#herdr-session-list");
   const layout = $(".herdr-layout");
-  const companion = installReference({container,open,notify,...reference});
-  const discuss = row => companion.show(row,true);
   const projects = () => dialogs.projects(folders(),rows(),revealFolder,openNew,addFolder);
   const header = $(".folder-section-head");
   const active = () => rows().find(r => r.sid === selected() && !r.archived);
@@ -41,7 +38,6 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("back","后退 (Ctrl+[)","back")}
     ${iconButton("forward","前进 (Ctrl+])","forward")}</div>`);
   bar.insertAdjacentHTML("beforeend",`<div class="library-nav">
-    ${iconButton("parallel","并排新对话 (Ctrl+Alt+S)","parallel")}
     ${iconButton("files","浏览项目文件 (Ctrl+Shift+E)","folder")}
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
     ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
@@ -100,8 +96,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   function commit() {lib.save(); refresh();}
   function showSidebar() {prefs.hidden = false; size();}
   function toggle() {
-    if (layout.classList.contains("reference-narrow") && !prefs.hidden) companion.close();
-    else prefs.hidden = !prefs.hidden;
+    prefs.hidden = !prefs.hidden;
     size();
     lib.save();
   }
@@ -118,14 +113,14 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   function activity() {view(prefs.view === "activity" ? previousView : "activity");}
   function setPref(key,value) {prefs[key] = value;commit();}
   function topState() {
-    $("#library-files").hidden = !currentPath();
+    const path = currentPath();
+    $("#library-files").hidden = !path;
     $("#library-find").hidden = !selected();
-    $("#library-parallel").hidden = !/^(chat-|past:)/.test(selected() || "");
+    syncProjectFilesRoot(path);
   }
   function paint(data) {
     topState();
     const shown = data.filter(r => !r.archived);
-    if (companion.source() && !shown.some(r => r.key === companion.source().key)) companion.close();
     $("#library-view span").textContent = VIEWS[prefs.view];
     $("#library-view").title = "分组与排序 · " + SORTS[prefs.sort];
     $("#library-filter").setAttribute("aria-pressed",String(filter !== "all"));
@@ -267,8 +262,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
       menuItem("重命名",() => renameChat(row),"Ctrl+Alt+R"),
       menuItem(row.unread ? "标为已读" : "标为未读",() => mark(row),"Ctrl+Shift+U"),
       menuItem("归档对话",() => archive([row]),"Ctrl+Shift+A",locked(row)),
-      split,menuItem("并排新对话",() => discuss(row),"Ctrl+Alt+S"),
-      menuItem("固定为侧边参考",() => companion.show(row,false)),
+      split,
       ...(s.agent === "codex" && (s.session_id || s.agent_session_id) && !nativeId.startsWith("hub-") ?
         [menuItem("创建 Codex 分支…",() => dialogs.edit("创建 Codex 分支",("分支 · "+s.title).slice(0,200),
           title => fork(row,title),{hint:"在本机 Codex 保存独立分支，沿用原历史。不会发送消息。"}))] : []),
@@ -396,7 +390,6 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   });
 
   function revealFolder(f) {
-    if (layout.classList.contains("reference-narrow")) companion.close();
     view("folders");
     reveal(f.id,true);
   }
@@ -414,7 +407,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   const navigation = installLibraryNavigation({
     container,list,lib,active,selected,rows,folders,controls,isVisible,open,openNew,addFolder,currentPath,
     markRead,mark,pin,renameChat,archive,showArchive,activity,toggle,copyPath,copyFile,notify,
-    showHelp:dialogs.shortcuts,revealFolder,create:() => create(),view,projects,discuss,settings,effort,
+    showHelp:dialogs.shortcuts,revealFolder,create:() => create(),view,projects,settings,effort,
     beforeOpen:r => {
       if (filter !== "all" || (prefs.view === "activity" && !r.busy && !r.draft && !r.attention)) view("folders");
     },
@@ -433,7 +426,6 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   $("#library-archive").onclick = showArchive;
   $("#library-organize").onclick = e => organize(e.currentTarget);
   $("#library-toggle").onclick = toggle;
-  $("#library-parallel").onclick = () => {const row=active();if (row) discuss(row);};
   $("#library-files").onclick = () => {if (currentPath()) openProjectFiles(currentPath());};
   $("#library-find").onclick = () => controls.openFind();
   $("#library-more").onclick = e => {

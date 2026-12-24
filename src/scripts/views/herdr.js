@@ -12,14 +12,14 @@ import {
 
 const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
 import { api } from "../api.js";
-import { openProjectFiles } from "./project-files.js";
+import { openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import { createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, stageFiles, NEW_FILES } from "./attachments.js";
 import { installHerdrControls } from "./herdr-controls.js";
 import { createLibrary, folderId } from "./chat-library.js";
 import { installLibrary } from "./library-actions.js";
 import { sessionSources } from "./library-search.js";
 import { icon, libraryGroups, renderChat } from "./library-groups.js";
-import { changeCards, changeRelativePath, installChangeReviewHandlers, prepareChangeButtons } from "./herdr-changes.js";
+import { changeCards, changeRelativePath, extractTurnChanges, getChangeRecordForCard, installChangeReviewHandlers, prepareChangeButtons } from "./herdr-changes.js";
 import { installSwarmPanel, nativeRun, groupRun } from "./swarm-panel.js";
 import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, swarmCalls, swarmResult } from "./hive.js";
 import {
@@ -969,25 +969,42 @@ function safeParseJson(text) {
   }
 }
 
+const TODO_ICON_DONE = '<svg class="tp-icon is-done" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M6.8 10.2l2.2 2.2 4.4-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const TODO_ICON_ACTIVE = '<svg class="tp-icon is-doing" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5" stroke-dasharray="32 18" stroke-linecap="round"/><circle cx="10" cy="10" r="3" fill="currentColor"/></svg>';
+const TODO_ICON_PENDING = '<svg class="tp-icon is-pending" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.4" opacity="0.55"/></svg>';
+const TODO_ICON_FAILED = '<svg class="tp-icon is-failed" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M7.3 7.3l5.4 5.4M12.7 7.3l-5.4 5.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+
 function todoHtml(steps) {
   if (!Array.isArray(steps)) return "";
   const rows = steps.map(s => ({
     title: typeof s === "string" ? s : s?.step || s?.content || s?.title || s?.text || s?.task || s?.subject || s?.description,
-    done: /^(completed|done|finished)$/i.test(s?.status) || s?.completed === true,
+    done: /^(completed|done|finished|skipped)$/i.test(s?.status) || s?.completed === true,
     active: /^(in_progress|inProgress|running|active)$/i.test(s?.status),
+    failed: /^(failed|error|cancelled|canceled)$/i.test(s?.status),
   })).filter(r => typeof r.title === "string" && r.title.trim());
   if (!rows.length) return "";
-  return `<section class="turn-plan"><strong>待办 · ${rows.filter(r => r.done).length}/${rows.length}</strong>
-    <ul>${rows.map(r => `<li class="${r.done ? "done" : r.active ? "doing" : ""}"><span aria-label="${r.done ? "已完成" : r.active ? "进行中" : "待处理"}">${r.done ? "✓" : r.active ? "◉" : "○"}</span>${escapeHtml(r.title)}</li>`).join("")}</ul></section>`;
+  return `<section class="turn-plan" aria-label="任务步骤">
+    <ul>${rows.map(r => {
+      const cls = r.failed ? "failed" : r.done ? "done" : r.active ? "doing" : "pending";
+      const label = r.failed ? "失败" : r.done ? "已完成" : r.active ? "进行中" : "待处理";
+      const icon = r.failed ? TODO_ICON_FAILED : r.done ? TODO_ICON_DONE : r.active ? TODO_ICON_ACTIVE : TODO_ICON_PENDING;
+      return `<li class="${cls}" title="${escapeHtml(r.title)}"><span class="tp-status" aria-label="${label}">${icon}</span><span class="tp-title">${escapeHtml(r.title)}</span></li>`;
+    }).join("")}</ul></section>`;
+}
+
+function extractPlanSteps(name, args) {
+  if (!/^(update_plan|update_steps|todo_?write|todo_?list|write_todos|set_todos)$/i.test(String(name || ""))) return null;
+  if (typeof args === "string") {
+    try { args = JSON.parse(args); } catch { return null; }
+  }
+  if (Array.isArray(args?.phases)) return args.phases.flatMap(phase => phase?.tasks || []);
+  const steps = args?.steps || args?.plan || args?.todos || args?.tasks || args?.items || (Array.isArray(args) ? args : null);
+  return Array.isArray(steps) && steps.length ? steps : null;
 }
 
 function toolPlan(name, args) {
-  if (!/^(update_plan|todo_?write|todo_?list|write_todos|set_todos)$/i.test(name)) return "";
-  if (typeof args === "string") {
-    try { args = JSON.parse(args); } catch { return ""; }
-  }
-  if (Array.isArray(args?.phases)) return todoHtml(args.phases.flatMap(phase => phase?.tasks || []));
-  return todoHtml(args?.plan || args?.todos || args?.tasks || args?.items || args);
+  const steps = extractPlanSteps(name, args);
+  return steps ? todoHtml(steps) : "";
 }
 
 function renderUiWidgetPart(part, streaming = false) {
@@ -3246,7 +3263,33 @@ export function initHerdrView(container, hooks = {}) {
       else row.empty = true;
     }
     const fragment = timelineFragment(parts.join(""), bodies);
-    prepareChangeButtons(fragment, projectForChanges(sid));
+    const changesCwd = projectForChanges(sid);
+    prepareChangeButtons(fragment, changesCwd);
+    if (changesCwd) {
+      let turnTools = null;
+      let turnText = "";
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const r = rows[i];
+        if (r?.entry?.kind === "assistant" && (r.entry.tools?.length || r.entry.raw?.agent_meta?.tools?.length)) {
+          turnTools = r.entry.raw?.agent_meta?.tools || r.entry.tools || [];
+          turnText = r.entry.content || "";
+          break;
+        }
+        if (r?.turn?.role === "assistant" && Array.isArray(r.turn.blocks)) {
+          const blocks = r.turn.blocks;
+          const resById = new Map(blocks.filter(b => b.block_type === "tool_result" && b.tool_use_id).map(b => [b.tool_use_id, b]));
+          const comp = blocks
+            .filter(b => b.block_type === "tool_use" && !b.is_error && (!b.tool_use_id || resById.get(b.tool_use_id)?.is_error === false))
+            .map(b => ({ name: b.tool_name, input: b.input_preview, is_error: false }));
+          if (comp.length) {
+            turnTools = comp;
+            turnText = blocks.filter(b => b.block_type === "text" && b.text).map(b => b.text).join("\n");
+            break;
+          }
+        }
+      }
+      updateTurnChanges(changesCwd, turnTools ? extractTurnChanges(turnTools, changesCwd, turnText) : []);
+    }
     hydrateIntelligentUi(fragment);
     // When a stream finishes, keep any details the reader is inspecting open.
     const previous = old[start];
@@ -5486,6 +5529,13 @@ export function initHerdrView(container, hooks = {}) {
   function upsertStreamTool(entry, payload) {
     if (!Array.isArray(entry.tools)) entry.tools = [];
     const raw = payload.raw || {};
+    const planSteps = !raw.isError && extractPlanSteps(raw.toolName, raw.args);
+    if (planSteps) {
+      const existingPlan = entry.parts.find((p) => p.kind === "plan");
+      if (existingPlan) existingPlan.steps = planSteps;
+      else entry.parts.push({ kind: "plan", steps: planSteps });
+      return;
+    }
     const id = String(raw.toolCallId || "");
     const phase = raw.phase === "end" ? "end" : raw.phase === "update" ? "update" : "start";
     const index = id ? entry.tools.findIndex((t) => t.toolCallId === id) : -1;
@@ -5510,6 +5560,7 @@ export function initHerdrView(container, hooks = {}) {
     if (phase !== "start") tool.text = String(payload.content ?? raw.text ?? tool.text);
     if (raw.durationMs != null) tool.durationMs = Number(raw.durationMs) || 0;
     if (raw.isError != null) tool.is_error = Boolean(raw.isError);
+    if (typeof raw.diff === "string" && raw.diff) tool.diff = raw.diff;
   }
 
   function paintStream(stream, bubble) {
@@ -5566,8 +5617,10 @@ export function initHerdrView(container, hooks = {}) {
     toolGroups.forEach(updateToolGroupSummary);
     if (changesUpdated) {
       const changes = bubble.querySelector(".herdr-stream-changes");
+      const cwd = projectForChanges(feed?.sid);
       changes.innerHTML = changeCards(entry.tools);
-      prepareChangeButtons(changes, projectForChanges(feed?.sid));
+      prepareChangeButtons(changes, cwd);
+      if (cwd) updateTurnChanges(cwd, extractTurnChanges(entry.tools, cwd, entry.content || ""), { autoFollow: true });
     }
     if (view.speed.textContent !== entry.speed) view.speed.textContent = entry.speed;
   }
@@ -6485,6 +6538,9 @@ export function initHerdrView(container, hooks = {}) {
       try {
         if (copyChange) btn.textContent = await copyTextToClipboard(path) ? "已复制" : "复制失败";
         else if (relative) {
+          const cardEl = btn.closest(".herdr-file-change[data-review-key]");
+          const rec = cardEl ? getChangeRecordForCard(cardEl.dataset.reviewKey, cwd) : null;
+          if (rec) mergeTurnChange(cwd, rec);
           if (projectForChanges(sid) === cwd && btn.isConnected) await openProjectFiles(cwd, relative);
         }
       } catch { btn.textContent = "无法预览"; }

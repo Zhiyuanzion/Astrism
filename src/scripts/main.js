@@ -72,10 +72,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <span>聊天与权限</span>
         </button>
-        <button type="button" class="dsh-nav-btn" data-stab="agents" role="tab" aria-selected="false">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2a4 4 0 0 1 4 4v2h2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg>
-          <span>Agent 接入</span>
-        </button>
         <button type="button" class="dsh-nav-btn" data-stab="core" role="tab" aria-selected="false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           <span>桌面与核心</span>
@@ -192,23 +188,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
 
         <div class="dsh-settings-pane is-hidden" data-spane="chat">
           <section id="settings-chat-display" class="dsh-chat-display-wrap"></section>
-        </div>
-
-        <div class="dsh-settings-pane is-hidden" data-spane="agents">
-          <div class="dsh-pane-head">
-            <div>
-              <div class="dsh-row-title">Agent 接入管理</div>
-              <div class="dsh-row-desc">启用、停用内置 CLI Agent，或添加自定义本地命令</div>
-            </div>
-          </div>
-          <div id="settings-agents-list" class="agent-manage-list">
-            <div class="account-note">加载中...</div>
-          </div>
-          <div class="agent-custom-form" style="margin-top:12px;">
-            <input class="input input-sm" id="settings-agent-name" type="text" placeholder="自定义 Agent 名称" />
-            <input class="input input-sm input-mono" id="settings-agent-cmd" type="text" placeholder="可执行命令或完整路径，如 my-cli 或 C:\path\cli.exe" />
-            <button class="btn btn-sm btn-primary" type="button" id="settings-agent-add">添加自定义 Agent</button>
-          </div>
         </div>
 
         <div class="dsh-settings-pane is-hidden" data-spane="core">

@@ -27,6 +27,7 @@ export function installReference({container,open,openNew,read,quote,notify}) {
     container.querySelector("#library-toggle")?.setAttribute("aria-expanded",String(!layout.classList.contains("sidebar-closed")));
   }
   function show(row,create) {
+    document.querySelector("#project-files-dock [data-close]")?.click();
     source=row;
     const current = ++generation;
     side.hidden=false;

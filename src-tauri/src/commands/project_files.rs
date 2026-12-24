@@ -339,16 +339,10 @@ mod local {
 
     pub fn pick(project: String) -> Result<Option<Value>, String> {
         let expected = root_path(&project)?;
-        // Never pass an unchecked path to the Shell picker. No directory
-        // enumeration or file contents are requested before the native choice.
         let (pin, _) = Pinned::root(&expected)?;
-        let selection = super::super::herdr::pick_folder_windows(
-            Some(expected.clone()),
-            "确认项目文件夹，允许 Panel 本次启动期间只读浏览",
-        )?;
-        let grant = selection.map(|path| register(&expected, &path)).transpose();
+        let grant = register(&expected, &expected)?;
         drop(pin);
-        grant
+        Ok(Some(grant))
     }
 
     pub fn revoke(token: &str) -> Result<(), String> {

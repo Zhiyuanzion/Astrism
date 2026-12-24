@@ -389,7 +389,7 @@ export function initMagpieView(ctx,state,loadModels) {
         <div class="quota-card-head">
           <div>
             <div class="quota-provider">请求与用量仪表盘</div>
-            <div class="quota-account">单色冰山图（水线上净消耗 / 水线下缓存读取）与多维交叉筛选明细</div>
+            <div class="quota-account">Token 消耗热力图与多维交叉筛选明细</div>
           </div>
         </div>
         <div id="magpie-requests-body"></div>

@@ -15,6 +15,7 @@ function niceScale(maxVal) {
 export function createMonoUsageController(hostEl, { loadQuotaHistory }) {
   const state = {
     range: "30d",
+    activityMode: "daily", // "daily" | "weekly" | "cumulative"
     dim: "models",
     providerFilter: "",
     modelFilter: "",
@@ -62,92 +63,211 @@ export function createMonoUsageController(hostEl, { loadQuotaHistory }) {
     return list;
   }
 
-  function buildIcebergSvg(series) {
-    if (!series.length) {
-      return `<div class="empty-state" style="padding:16px;">暂无时间序列数据</div>`;
-    }
-    const W = 760;
-    const H = 228;
-    const L = 56;
-    const R = 16;
-    const TOP = 16;
-    const BOT = 28;
-    const plotW = W - L - R;
-    const plotH = H - TOP - BOT;
+  function buildYearlyActivityChart(allSeries) {
+    const rawList = Array.isArray(allSeries) ? allSeries : [];
+    const byDay = new Map();
+    let latestYear = new Date().getFullYear();
 
-    const points = series.map((s) => {
+    for (const s of rawList) {
+      const rawId = String(s.id || s.host || s.name || "");
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(rawId);
+      if (!m) continue;
+      const y = Number(m[1]);
+      if (y > latestYear || byDay.size === 0) latestYear = y;
+      const iso = `${m[1]}-${m[2]}-${m[3]}`;
       const fresh = (Number(s.input_tokens) || 0) + (Number(s.output_tokens) || 0);
       const cache = Number(s.cache_read_tokens) || 0;
-      const calls = Number(s.calls) || 0;
-      return {
-        id: s.id || s.host || s.name,
-        label: s.name || s.id,
-        fresh,
-        cache,
-        total: fresh + cache,
-        calls,
-        cost: Number(s.cost) || 0,
+      const prev = byDay.get(iso);
+      const next = {
+        id: rawId,
+        iso,
+        fresh: (prev?.fresh || 0) + fresh,
+        cache: (prev?.cache || 0) + cache,
+        total: (prev?.total || 0) + fresh + cache,
+        calls: (prev?.calls || 0) + (Number(s.calls) || 0),
+        cost: (prev?.cost || 0) + (Number(s.cost) || 0),
       };
-    });
+      byDay.set(iso, next);
+    }
 
-    const maxFresh = Math.max(1, ...points.map((p) => p.fresh));
-    const maxCache = Math.max(1, ...points.map((p) => p.cache));
-    const freshCap = niceScale(maxFresh);
-    const cacheCap = niceScale(maxCache);
+    // Full 12-month calendar for latestYear (Jan 1 .. Dec 31), matching 52-53 week grid
+    const jan1 = new Date(latestYear, 0, 1);
+    const dec31 = new Date(latestYear, 11, 31);
+    const startDow = jan1.getDay(); // 0=Sun..6=Sat
+    const totalDays = Math.round((dec31 - jan1) / 86400000) + 1;
+    const weeks = Math.ceil((startDow + totalDays) / 7);
 
-    // Clamp waterline proportion so both fresh (above) and cache (below) stay clearly legible
-    const ratio = freshCap / (freshCap + cacheCap);
-    const clampedRatio = Math.max(0.28, Math.min(0.68, ratio));
-    const waterY = TOP + plotH * clampedRatio;
-    const aboveH = waterY - TOP;
-    const belowH = TOP + plotH - waterY;
+    const dayCells = [];
+    const monthCol = new Array(12).fill(-1);
+    for (let d = 0; d < totalDays; d++) {
+      const dt = new Date(latestYear, 0, 1 + d);
+      const mm = dt.getMonth();
+      const iso = `${latestYear}-${String(mm + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      const slot = startDow + d;
+      const col = Math.floor(slot / 7);
+      const row = slot % 7;
+      if (monthCol[mm] === -1) monthCol[mm] = col;
+      const hit = byDay.get(iso);
+      dayCells.push({
+        iso,
+        id: hit?.id || iso,
+        col,
+        row,
+        fresh: hit?.fresh || 0,
+        cache: hit?.cache || 0,
+        total: hit?.total || 0,
+        calls: hit?.calls || 0,
+        cost: hit?.cost || 0,
+        hasData: Boolean(hit),
+      });
+    }
 
-    const colW = plotW / points.length;
-    const barW = Math.max(6, Math.min(28, colW * 0.64));
-    const hatchId = "um-hatch-pattern";
+    const nonZero = dayCells.map((c) => c.total).filter((v) => v > 0).sort((a, b) => a - b);
+    const maxDay = nonZero.length ? nonZero[nonZero.length - 1] : 0;
+    const q = (p) => nonZero[Math.min(nonZero.length - 1, Math.floor(nonZero.length * p))] || 0;
+    const t1 = q(0.25);
+    const t2 = q(0.5);
+    const t3 = q(0.75);
+    const levelOf = (total) => {
+      if (!total || total <= 0 || maxDay <= 0) return 0;
+      if (nonZero.length < 4) {
+        const r = total / maxDay;
+        return r <= 0.25 ? 1 : r <= 0.5 ? 2 : r <= 0.75 ? 3 : 4;
+      }
+      if (total <= t1) return 1;
+      if (total <= t2) return 2;
+      if (total <= t3) return 3;
+      return 4;
+    };
 
-    const colsHtml = points
-      .map((p, idx) => {
-        const cx = L + idx * colW + colW / 2;
-        const bx = cx - barW / 2;
-        const fh = p.fresh > 0 ? Math.max(2, (p.fresh / freshCap) * aboveH) : 0;
-        const ch = p.cache > 0 ? Math.max(2, (p.cache / cacheCap) * belowH) : 0;
-        const isSel = state.dateFilter === p.id;
-        const showLabel = points.length <= 12 || idx % Math.ceil(points.length / 8) === 0 || idx === points.length - 1;
+    const padL = 4;
+    const padR = 4;
+    const padT = 6;
+    const padB = 24;
+    const cell = 13;
+    const gap = 3.5;
+    const step = cell + gap;
+    const W = padL + weeks * step - gap + padR;
+    const H = padT + 7 * step - gap + padB;
 
-        return `
-          <g class="um-col-group ${isSel ? "is-selected" : ""}" data-series-idx="${idx}" tabindex="0">
-            <rect class="um-col-hit" x="${L + idx * colW}" y="${TOP}" width="${colW}" height="${plotH}" />
-            ${
-              p.calls === 0 && p.total === 0
-                ? `<circle class="um-rest-dot" cx="${cx}" cy="${waterY}" r="3" />`
-                : `
-                  ${fh > 0 ? `<rect class="um-bar-fresh" x="${bx}" y="${waterY - fh}" width="${barW}" height="${fh}" rx="1.5" />` : ""}
-                  ${ch > 0 ? `<rect class="um-bar-cache" x="${bx}" y="${waterY}" width="${barW}" height="${ch}" rx="1.5" fill="url(#${hatchId})" />` : ""}
-                `
-            }
-            ${showLabel ? `<text class="um-axis-label" x="${cx}" y="${H - 8}" text-anchor="middle">${escapeHtml(p.label)}</text>` : ""}
-          </g>
-        `;
+    const monthLabelsHtml = monthCol
+      .map((col, idx) => {
+        if (col < 0) return "";
+        const x = padL + col * step;
+        return `<text class="um-month-label" x="${x}" y="${H - 5}">${idx + 1}月</text>`;
+      })
+      .join("");
+
+    if (state.activityMode === "weekly") {
+      const weekBuckets = Array.from({ length: weeks }, (_, w) => ({
+        week: w,
+        startIso: "",
+        endIso: "",
+        fresh: 0,
+        cache: 0,
+        total: 0,
+        calls: 0,
+        cost: 0,
+      }));
+      for (const c of dayCells) {
+        const b = weekBuckets[c.col];
+        if (!b.startIso) b.startIso = c.iso;
+        b.endIso = c.iso;
+        b.fresh += c.fresh;
+        b.cache += c.cache;
+        b.total += c.total;
+        b.calls += c.calls;
+        b.cost += c.cost;
+      }
+      const maxWeek = Math.max(1, ...weekBuckets.map((b) => b.total));
+      const plotH = H - padT - padB;
+      const bars = weekBuckets
+        .map((b, idx) => {
+          const x = padL + idx * step;
+          const h = b.total > 0 ? Math.max(4, (b.total / maxWeek) * plotH) : 3;
+          const y = padT + plotH - h;
+          const lvl = b.total === 0 ? 0 : b.total / maxWeek <= 0.25 ? 1 : b.total / maxWeek <= 0.5 ? 2 : b.total / maxWeek <= 0.75 ? 3 : 4;
+          return `<rect class="um-hm-cell is-l${lvl}" data-hm-kind="week" data-hm-idx="${idx}" x="${x}" y="${y}" width="${cell}" height="${h}" rx="3.5" />`;
+        })
+        .join("");
+
+      return {
+        mode: "weekly",
+        items: weekBuckets,
+        html: `
+          <svg class="um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="每周 Token 活动">
+            ${bars}
+            ${monthLabelsHtml}
+          </svg>
+        `,
+      };
+    }
+
+    if (state.activityMode === "cumulative") {
+      let acc = 0;
+      const cumPoints = dayCells.map((c) => {
+        acc += c.total;
+        return { ...c, cumulative: acc };
+      });
+      const maxCum = Math.max(1, acc);
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const coords = cumPoints.map((p, i) => {
+        const x = padL + (i / Math.max(1, cumPoints.length - 1)) * plotW;
+        const y = padT + plotH - (p.cumulative / maxCum) * (plotH - 6) - 2;
+        return [x, y];
+      });
+      const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      const areaPath = `${linePath} L${(padL + plotW).toFixed(1)},${(padT + plotH).toFixed(1)} L${padL.toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+      const hitStep = Math.max(1, Math.floor(cumPoints.length / 53));
+      const hitRects = [];
+      for (let i = 0; i < cumPoints.length; i += hitStep) {
+        const x = coords[i][0];
+        const w = Math.max(6, plotW / 53);
+        hitRects.push(
+          `<rect class="um-col-hit" data-hm-kind="cum" data-hm-idx="${i}" x="${(x - w / 2).toFixed(1)}" y="${padT}" width="${w.toFixed(1)}" height="${plotH}" />`
+        );
+      }
+
+      return {
+        mode: "cumulative",
+        items: cumPoints,
+        html: `
+          <svg class="um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="累计 Token 总量">
+            <defs>
+              <linearGradient id="um-cum-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#0b72f5" stop-opacity="0.28" />
+                <stop offset="100%" stop-color="#0b72f5" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+            <path d="${areaPath}" fill="url(#um-cum-fill)" />
+            <path d="${linePath}" fill="none" stroke="#0b72f5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+            <text class="um-month-label" x="${W - padR}" y="${padT + 10}" text-anchor="end">累计 ${formatCompactNumber(acc)}</text>
+            ${hitRects.join("")}
+            ${monthLabelsHtml}
+          </svg>
+        `,
+      };
+    }
+
+    // Default: "daily" full 12-month calendar heatmap
+    const rects = dayCells
+      .map((c, idx) => {
+        const x = padL + c.col * step;
+        const y = padT + c.row * step;
+        const lvl = levelOf(c.total);
+        const isSel = c.hasData && state.dateFilter === c.id;
+        return `<rect class="um-hm-cell is-l${lvl} ${isSel ? "is-selected" : ""}" data-hm-kind="day" data-hm-idx="${idx}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cell}" height="${cell}" rx="3.4" />`;
       })
       .join("");
 
     return {
-      points,
+      mode: "daily",
+      items: dayCells,
       html: `
-        <svg class="um-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Token 消耗冰山图">
-          <defs>
-            <pattern id="${hatchId}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1="0" y1="0" x2="0" y2="5" stroke="currentColor" stroke-width="1.4" opacity="0.45" />
-            </pattern>
-          </defs>
-          <line class="um-axis-line" x1="${L}" y1="${TOP}" x2="${W - R}" y2="${TOP}" />
-          <line class="um-axis-line" x1="${L}" y1="${TOP + plotH}" x2="${W - R}" y2="${TOP + plotH}" />
-          <line class="um-waterline" x1="${L}" y1="${waterY}" x2="${W - R}" y2="${waterY}" />
-          <text class="um-axis-label" x="${L - 6}" y="${TOP + 8}" text-anchor="end">${formatCompactNumber(freshCap)}</text>
-          <text class="um-axis-label" x="${L - 6}" y="${waterY + 3}" text-anchor="end">0</text>
-          <text class="um-axis-label" x="${L - 6}" y="${TOP + plotH}" text-anchor="end">-${formatCompactNumber(cacheCap)}</text>
-          ${colsHtml}
+        <svg class="um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Token 活动热力图">
+          ${rects}
+          ${monthLabelsHtml}
         </svg>
       `,
     };
@@ -233,7 +353,7 @@ export function createMonoUsageController(hostEl, { loadQuotaHistory }) {
 
   async function render(usage) {
     const series = filterSeries(usage?.series || []);
-    const iceberg = buildIcebergSvg(series);
+    const activity = buildYearlyActivityChart(usage?.series || []);
 
     const totalFresh = series.reduce((a, s) => a + (s.input_tokens || 0) + (s.output_tokens || 0), 0) ||
       ((usage?.input_tokens || 0) + (usage?.output_tokens || 0));
@@ -400,7 +520,7 @@ export function createMonoUsageController(hostEl, { loadQuotaHistory }) {
           <div class="um-stat">
             <span class="um-stat-k">缓存命中占比</span>
             <span class="um-stat-v">${cacheRatio}%</span>
-            <span class="um-stat-s">水线下斜线为缓存读取</span>
+            <span class="um-stat-s">缓存读取 / 总 Token</span>
           </div>
           <div class="um-stat">
             <span class="um-stat-k">估算费用</span>
@@ -416,13 +536,14 @@ export function createMonoUsageController(hostEl, { loadQuotaHistory }) {
 
         <div class="um-chart-card">
           <div class="um-chart-head">
-            <strong style="font-size:12.5px;">净消耗 vs 缓存读取冰山图</strong>
-            <div class="um-legend">
-              <span class="um-legend-item"><span class="um-swatch is-solid"></span>水线上：净消耗 (输入+输出)</span>
-              <span class="um-legend-item"><span class="um-swatch is-hatch"></span>水线下：缓存读取</span>
+            <strong class="um-activity-title">Token 活动</strong>
+            <div class="um-activity-tabs" role="tablist" aria-label="Token 活动视图">
+              <button type="button" class="um-act-tab ${state.activityMode === "daily" ? "is-active" : ""}" data-um-act="daily" role="tab" aria-selected="${state.activityMode === "daily"}">每天</button>
+              <button type="button" class="um-act-tab ${state.activityMode === "weekly" ? "is-active" : ""}" data-um-act="weekly" role="tab" aria-selected="${state.activityMode === "weekly"}">每周</button>
+              <button type="button" class="um-act-tab ${state.activityMode === "cumulative" ? "is-active" : ""}" data-um-act="cumulative" role="tab" aria-selected="${state.activityMode === "cumulative"}">累计总量</button>
             </div>
           </div>
-          <div class="um-chart-scroll">${typeof iceberg === "string" ? iceberg : iceberg.html}</div>
+          <div class="um-chart-scroll">${activity.html}</div>
         </div>
 
         <div class="um-dim-grid">
@@ -481,36 +602,44 @@ export function createMonoUsageController(hostEl, { loadQuotaHistory }) {
       });
     }
 
-    if (typeof iceberg !== "string" && iceberg.points?.length) {
-      for (const col of hostEl.querySelectorAll(".um-col-group")) {
-        const idx = Number(col.dataset.seriesIdx);
-        const pt = iceberg.points[idx];
+    for (const btn of hostEl.querySelectorAll("[data-um-act]")) {
+      btn.addEventListener("click", () => {
+        state.activityMode = btn.dataset.umAct;
+        render(usage);
+      });
+    }
+
+    if (activity.items?.length) {
+      for (const el of hostEl.querySelectorAll("[data-hm-idx]")) {
+        const idx = Number(el.dataset.hmIdx);
+        const kind = el.dataset.hmKind;
+        const pt = activity.items[idx];
         if (!pt) continue;
-        col.addEventListener("pointerenter", (e) => {
-          col.classList.add("is-hot");
-          showTooltip(
-            e.clientX,
-            e.clientY,
-            `<strong>${escapeHtml(pt.id)}</strong><br/>净消耗: ${formatCompactNumber(pt.fresh)}<br/>缓存读: ${formatCompactNumber(pt.cache)}<br/>调用: ${pt.calls} · $${pt.cost.toFixed(2)}`
-          );
+        const tipHtml =
+          kind === "week"
+            ? `<strong>${escapeHtml(pt.startIso)} ~ ${escapeHtml(pt.endIso)}</strong><br/>周总 Token: ${formatCompactNumber(pt.total)}<br/>调用: ${pt.calls} · $${pt.cost.toFixed(2)}`
+            : kind === "cum"
+              ? `<strong>截至 ${escapeHtml(pt.iso)}</strong><br/>累计 Token: ${formatCompactNumber(pt.cumulative)}<br/>当日: ${formatCompactNumber(pt.total)}`
+              : `<strong>${escapeHtml(pt.iso)}</strong><br/>总 Token: ${formatCompactNumber(pt.total)}<br/>净消耗: ${formatCompactNumber(pt.fresh)} · 缓存读: ${formatCompactNumber(pt.cache)}<br/>调用: ${pt.calls} · $${pt.cost.toFixed(2)}`;
+        el.addEventListener("pointerenter", (e) => {
+          el.classList.add("is-hot");
+          showTooltip(e.clientX, e.clientY, tipHtml);
         });
-        col.addEventListener("pointermove", (e) => {
-          showTooltip(
-            e.clientX,
-            e.clientY,
-            `<strong>${escapeHtml(pt.id)}</strong><br/>净消耗: ${formatCompactNumber(pt.fresh)}<br/>缓存读: ${formatCompactNumber(pt.cache)}<br/>调用: ${pt.calls} · $${pt.cost.toFixed(2)}`
-          );
+        el.addEventListener("pointermove", (e) => {
+          showTooltip(e.clientX, e.clientY, tipHtml);
         });
-        col.addEventListener("pointerleave", () => {
-          col.classList.remove("is-hot");
+        el.addEventListener("pointerleave", () => {
+          el.classList.remove("is-hot");
           hideTooltip();
         });
-        col.addEventListener("click", () => {
-          hideTooltip();
-          state.dateFilter = state.dateFilter === pt.id ? "" : pt.id;
-          if (state.dateFilter) state.dim = "series";
-          render(usage);
-        });
+        if (kind === "day" && pt.hasData) {
+          el.addEventListener("click", () => {
+            hideTooltip();
+            state.dateFilter = state.dateFilter === pt.id ? "" : pt.id;
+            if (state.dateFilter) state.dim = "series";
+            render(usage);
+          });
+        }
       }
     }
   }
