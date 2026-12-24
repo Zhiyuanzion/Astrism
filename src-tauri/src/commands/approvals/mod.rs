@@ -260,10 +260,18 @@ fn resume_id(session: &AgentChatSession) -> Option<&str> {
         .filter(|s| !s.is_empty() && !s.starts_with("hub-"))
 }
 
+enum SteerAction {
+    /// Expect a Codex JSON-RPC response matching `request_id` and `turnId`.
+    AwaitTurnId { packet: Value, expected_turn_id: String },
+    /// Fire-and-forget stdin message (e.g. Claude Code `stream-json` user frame):
+    /// once written and flushed, log steer and acknowledge immediately.
+    Immediate(Value),
+}
+
 trait Protocol {
     /// Available as soon as the CLI accepts a thread, before the first reply.
     fn native_id(&self) -> &str;
-    fn steer(&self, _text: &str, _id: u64) -> Result<(Value, String), String> {
+    fn steer(&self, _text: &str, _id: u64) -> Result<SteerAction, String> {
         Err("当前代理不支持插话".into())
     }
     fn receive(&mut self, turn: &mut Turn<'_>, event: &Value) -> Result<Option<Value>, String>;
@@ -345,9 +353,21 @@ async fn drive<F: std::future::Future<Output = Result<(), String>>>(
             Some(msg) = steering.recv(), if pending.is_none() => {
                 request_id += 1;
                 match protocol.steer(&msg.text, request_id) {
-                    Ok((packet, expected)) => {
+                    Ok(SteerAction::AwaitTurnId { packet, expected_turn_id }) => {
                         send(&mut writer, &packet).await?;
-                        pending = Some((msg, expected));
+                        pending = Some((msg, expected_turn_id));
+                    }
+                    Ok(SteerAction::Immediate(packet)) => {
+                        match send(&mut writer, &packet).await {
+                            Ok(()) => {
+                                turn.log("steer", &msg.text, json!({}));
+                                let _ = msg.receipt.send(Ok(()));
+                            }
+                            Err(e) => {
+                                let _ = msg.receipt.send(Err(e.clone()));
+                                return Err(e);
+                            }
+                        }
                     }
                     Err(e) => { let _ = msg.receipt.send(Err(e)); }
                 }
@@ -710,8 +730,9 @@ pub(super) async fn claude_turn(
     // In bypassPermissions (YOLO) the CLI still forwards safety-check requests
     // to its permission host; the panel answers them automatically instead of
     // surfacing approval cards.
-    let auto_allow = crate::plugins::agents::resolve_permission_mode(permission_mode, plugin_cfg)
-        == "bypassPermissions";
+    let effective_mode =
+        crate::plugins::agents::resolve_permission_mode(permission_mode, plugin_cfg);
+    let auto_allow = effective_mode == "bypassPermissions";
     super::run_control::controlled(app, &session.id, async {
         let mut cmd = local_command_with_path(session, Some(&plugin_cfg.cli_path))?;
         let _mcp_cfg = if let Some(bridge) = mcp {
@@ -736,7 +757,9 @@ pub(super) async fn claude_turn(
             app,
             session,
             cmd,
-            claude::Claude::default().with_auto_allow(auto_allow),
+            claude::Claude::default()
+                .with_requested_mode(effective_mode)
+                .with_auto_allow(auto_allow),
             first,
         )
         .await

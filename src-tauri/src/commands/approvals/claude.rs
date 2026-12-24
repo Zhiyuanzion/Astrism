@@ -118,6 +118,8 @@ pub(super) struct Claude {
     last_text: String,
     tools: HashMap<String, String>,
     thinking: String,
+    requested_mode: String,
+    effective_mode: Option<String>,
     /// `bypassPermissions` (YOLO) auto-approves the requests the CLI still
     /// forwards to its permission host (ask rules, protected paths, the
     /// dangerous-rm safety check) instead of surfacing approval cards.
@@ -127,6 +129,11 @@ pub(super) struct Claude {
 impl Claude {
     pub(super) fn with_auto_allow(mut self, auto_allow: bool) -> Self {
         self.auto_allow = auto_allow;
+        self
+    }
+
+    pub(super) fn with_requested_mode(mut self, mode: &str) -> Self {
+        self.requested_mode = mode.trim().to_string();
         self
     }
 }
@@ -207,6 +214,18 @@ impl Protocol for Claude {
         &self.session_id
     }
 
+    fn steer(&self, text: &str, _id: u64) -> Result<SteerAction, String> {
+        Ok(SteerAction::Immediate(json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{ "type": "text", "text": text }]
+            },
+            "parent_tool_use_id": null,
+            "session_id": self.session_id,
+        })))
+    }
+
     fn receive(&mut self, t: &mut Turn<'_>, event: &Value) -> Result<Option<Value>, String> {
         let typ = event["type"].as_str().unwrap_or("");
         if let Some(sid) = event["session_id"].as_str().filter(|s| !s.is_empty()) {
@@ -218,7 +237,26 @@ impl Protocol for Claude {
             self.session_id = sid.into();
         }
         match typ {
-            "system" if event["subtype"] == "init" => self.model = event["model"].clone(),
+            "system" if event["subtype"] == "init" => {
+                self.model = event["model"].clone();
+                if let Some(actual) = event["permissionMode"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.effective_mode = Some(actual.to_string());
+                    let requested = self.requested_mode.as_str();
+                    if actual == "plan" && requested != "plan" {
+                        let note = if requested == "bypassPermissions" {
+                            "提示：当前请求的权限模式为 YOLO (bypassPermissions)，但 Claude Code 实际以 plan（仅规划）模式启动，可能受本机 ~/.claude/settings.json 的 defaultMode 或 disableBypassPermissionsMode 限制。"
+                        } else {
+                            "提示：Claude Code 实际以 plan（仅规划）模式启动，可能受本机 ~/.claude/settings.json 的 permissions.defaultMode 配置影响。"
+                        };
+                        t.log("system", note, json!({"requestedMode": requested, "effectiveMode": actual}));
+                    } else if requested == "bypassPermissions" && actual != "bypassPermissions" {
+                        let note = format!(
+                            "提示：当前请求的权限模式为 YOLO (bypassPermissions)，但 Claude Code 实际以 {actual} 模式启动，请检查本机 ~/.claude/settings.json 是否设置了 disableBypassPermissionsMode。"
+                        );
+                        t.log("system", &note, json!({"requestedMode": requested, "effectiveMode": actual}));
+                    }
+                }
+            }
             "control_request" => request(t, event, self.auto_allow)?,
             "control_cancel_request" => t.cancel(&event["request_id"]),
             "stream_event" if event["event"]["delta"]["type"] == "text_delta" => {

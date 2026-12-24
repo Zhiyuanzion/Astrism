@@ -4,9 +4,43 @@ use futures_util::StreamExt;
 use models::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+const MAX_HISTORY_ITEMS: usize = 500;
+static HISTORY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn history_lock() -> &'static Mutex<()> {
+    HISTORY_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn history_path(state: &AppState) -> PathBuf {
+    state.config_path.with_file_name("aria2_history.json")
+}
+
+fn extract_first_uri(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    obj.get("files")
+        .and_then(|f| f.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|f| f.get("uris"))
+        .and_then(|u| u.as_array())
+        .and_then(|a| a.first())
+        .and_then(|u| u.get("uri"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
 
 pub fn build_rpc_params(secret: &str, params: Vec<Value>) -> Vec<Value> {
     let trimmed = secret.trim();
@@ -116,11 +150,18 @@ fn parse_task(v: &Value) -> Option<Aria2Task> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    let uri = extract_first_uri(obj);
+    let num_files = obj
+        .get("files")
+        .and_then(|f| f.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
 
     Some(Aria2Task {
         name: derive_task_name(obj, &gid),
         gid,
         status,
+        uri,
         file_path,
         dir,
         total_length,
@@ -128,6 +169,7 @@ fn parse_task(v: &Value) -> Option<Aria2Task> {
         download_speed,
         upload_speed,
         connections,
+        num_files,
         progress_pct,
         error_message,
     })
@@ -254,6 +296,252 @@ pub async fn pause_all_aria2(
     Ok(res.as_str().unwrap_or("OK").to_string())
 }
 
+pub async fn unpause_all_aria2(
+    client: &reqwest::Client,
+    rpc_url: &str,
+    secret: &str,
+) -> Result<String, String> {
+    let params = Value::Array(build_rpc_params(secret, vec![]));
+    let res = send_jsonrpc(client, rpc_url, "aria2.unpauseAll", params, secret).await?;
+    Ok(res.as_str().unwrap_or("OK").to_string())
+}
+
+pub async fn purge_download_result_aria2(
+    client: &reqwest::Client,
+    rpc_url: &str,
+    secret: &str,
+) -> Result<String, String> {
+    let params = Value::Array(build_rpc_params(secret, vec![]));
+    let res = send_jsonrpc(client, rpc_url, "aria2.purgeDownloadResult", params, secret).await?;
+    Ok(res.as_str().unwrap_or("OK").to_string())
+}
+
+fn load_history_unlocked(path: &Path) -> Vec<Aria2HistoryItem> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<Aria2HistoryItem>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_history_unlocked(path: &Path, items: &[Aria2HistoryItem]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::to_string_pretty(items)
+        .map_err(|e| format!("序列化下载历史失败: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::write(path, body).map_err(|e| format!("写入下载历史失败: {e}"))
+}
+
+pub fn sync_history_from_tasks(path: &Path, tasks: &[Aria2Task]) -> Result<(), String> {
+    let stopped_like: Vec<&Aria2Task> = tasks
+        .iter()
+        .filter(|t| matches!(t.status.as_str(), "complete" | "error" | "removed"))
+        .collect();
+    if stopped_like.is_empty() {
+        return Ok(());
+    }
+    let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut items = load_history_unlocked(path);
+    let mut changed = false;
+    let now = now_ms();
+
+    for task in stopped_like {
+        if let Some(existing) = items.iter_mut().find(|h| h.gid == task.gid) {
+            let mut item_changed = false;
+            if existing.status != task.status {
+                existing.status = task.status.clone();
+                existing.recorded_at = now;
+                item_changed = true;
+            }
+            if existing.name != task.name && !task.name.trim().is_empty() {
+                existing.name = task.name.clone();
+                item_changed = true;
+            }
+            if task.uri.is_some() && existing.uri != task.uri {
+                existing.uri = task.uri.clone();
+                item_changed = true;
+            }
+            if task.dir.is_some() && existing.dir != task.dir {
+                existing.dir = task.dir.clone();
+                item_changed = true;
+            }
+            if task.file_path.is_some() && existing.file_path != task.file_path {
+                existing.file_path = task.file_path.clone();
+                item_changed = true;
+            }
+            if task.total_length > 0 && existing.total_length != task.total_length {
+                existing.total_length = task.total_length;
+                item_changed = true;
+            }
+            if existing.completed_length != task.completed_length {
+                existing.completed_length = task.completed_length;
+                item_changed = true;
+            }
+            if existing.error_message != task.error_message {
+                existing.error_message = task.error_message.clone();
+                item_changed = true;
+            }
+            if existing.recorded_at == 0 {
+                existing.recorded_at = now;
+                item_changed = true;
+            }
+            if item_changed {
+                changed = true;
+            }
+        } else {
+            items.push(Aria2HistoryItem {
+                gid: task.gid.clone(),
+                name: task.name.clone(),
+                uri: task.uri.clone(),
+                dir: task.dir.clone(),
+                file_path: task.file_path.clone(),
+                total_length: task.total_length,
+                completed_length: task.completed_length,
+                status: task.status.clone(),
+                error_message: task.error_message.clone(),
+                recorded_at: now,
+                file_exists: false,
+            });
+            changed = true;
+        }
+    }
+
+    if changed {
+        items.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at));
+        if items.len() > MAX_HISTORY_ITEMS {
+            items.truncate(MAX_HISTORY_ITEMS);
+        }
+        save_history_unlocked(path, &items)?;
+    }
+    Ok(())
+}
+
+pub fn list_history(path: &Path) -> Vec<Aria2HistoryItem> {
+    let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut items = load_history_unlocked(path);
+    items.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at));
+    for item in &mut items {
+        item.file_exists = item
+            .file_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|p| Path::new(p).exists());
+    }
+    items
+}
+
+pub fn delete_history_item(path: &Path, gid: &str) -> Result<bool, String> {
+    let clean = gid.trim();
+    if clean.is_empty() {
+        return Err("历史记录 GID 不能为空".to_string());
+    }
+    let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut items = load_history_unlocked(path);
+    let before = items.len();
+    items.retain(|item| item.gid != clean);
+    let removed = items.len() != before;
+    if removed {
+        save_history_unlocked(path, &items)?;
+    }
+    Ok(removed)
+}
+
+pub fn clear_history_items(path: &Path, status: Option<&str>) -> Result<usize, String> {
+    let _guard = history_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut items = load_history_unlocked(path);
+    let before = items.len();
+    match status.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("failed") => items.retain(|item| item.status == "complete"),
+        Some(target) => items.retain(|item| item.status != target),
+        None => items.clear(),
+    }
+    let removed = before.saturating_sub(items.len());
+    if removed > 0 {
+        save_history_unlocked(path, &items)?;
+    }
+    Ok(removed)
+}
+
+#[cfg(target_os = "windows")]
+fn pick_directory_sync(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    unsafe {
+        let hr_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let should_uninit = hr_init.is_ok();
+        let res = (|| -> Result<Option<String>, String> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("无法打开文件夹选择器: {e}"))?;
+            let opts = dialog
+                .GetOptions()
+                .map_err(|e| format!("读取选择器选项失败: {e}"))?;
+            dialog
+                .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
+                .map_err(|e| format!("配置选择器选项失败: {e}"))?;
+            dialog
+                .SetTitle(&HSTRING::from("选择 aria2 下载保存目录"))
+                .ok();
+            if let Some(dir) = initial_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let norm = dir.replace('/', "\\");
+                if Path::new(&norm).is_dir() {
+                    let wide = HSTRING::from(norm);
+                    if let Ok(folder) =
+                        SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                    {
+                        let _ = dialog.SetFolder(&folder);
+                    }
+                }
+            }
+            if let Err(err) = dialog.Show(None) {
+                // HRESULT_FROM_WIN32(ERROR_CANCELLED) == 0x800704C7
+                if err.code().0 as u32 == 0x800704C7 {
+                    return Ok(None);
+                }
+                return Err(format!("文件夹选择失败: {err}"));
+            }
+            let item = dialog
+                .GetResult()
+                .map_err(|e| format!("获取所选目录失败: {e}"))?;
+            let raw_ptr = item
+                .GetDisplayName(SIGDN_FILESYSPATH)
+                .map_err(|e| format!("读取目录路径失败: {e}"))?;
+            let path_str = raw_ptr
+                .to_string()
+                .map_err(|e| format!("目录路径解码失败: {e}"))?;
+            CoTaskMemFree(Some(raw_ptr.0 as _));
+            Ok(Some(path_str))
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_directory_sync(_initial_dir: Option<String>) -> Result<Option<String>, String> {
+    Err("当前平台暂不支持原生目录选择".to_string())
+}
+
 pub async fn aria2_get_overview(
     state: &AppState,
     rpc_url: String,
@@ -280,7 +568,20 @@ pub async fn aria2_get_overview(
         ]
     ]);
     let result = send_jsonrpc(&state.http, &rpc_url, "system.multicall", calls, &secret).await?;
-    parse_overview_multicall(&result).map_err(|message| rpc_error(&message, &secret))
+    let overview =
+        parse_overview_multicall(&result).map_err(|message| rpc_error(&message, &secret))?;
+    let _ = sync_history_from_tasks(&history_path(state), &overview.stopped);
+    Ok(overview)
+}
+
+#[derive(Default)]
+pub struct Aria2AddOptions {
+    pub dir: Option<String>,
+    pub split: Option<u32>,
+    pub out: Option<String>,
+    pub max_download_limit: Option<String>,
+    pub headers: Option<Vec<String>>,
+    pub pause: Option<bool>,
 }
 
 pub async fn aria2_add_uri(
@@ -288,24 +589,61 @@ pub async fn aria2_add_uri(
     rpc_url: String,
     secret: String,
     uri: String,
-    dir: Option<String>,
-    split: Option<u32>,
+    options: Aria2AddOptions,
 ) -> Result<String, String> {
     let trimmed = uri.trim();
     if trimmed.is_empty() {
         return Err("下载链接不能为空".to_string());
     }
     let mut opts = serde_json::Map::new();
-    if let Some(d) = dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(d) = options
+        .dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         opts.insert("dir".to_string(), Value::String(d.to_string()));
     }
-    if let Some(sp) = split.filter(|&n| n > 0) {
+    if let Some(sp) = options.split.filter(|&n| n > 0) {
         let clamped = sp.min(64).to_string();
         opts.insert("split".to_string(), Value::String(clamped.clone()));
         opts.insert(
             "max-connection-per-server".to_string(),
             Value::String(clamped),
         );
+    }
+    if let Some(out) = options
+        .out
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.insert("out".to_string(), Value::String(out.to_string()));
+    }
+    if let Some(limit) = options
+        .max_download_limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        opts.insert(
+            "max-download-limit".to_string(),
+            Value::String(limit.to_string()),
+        );
+    }
+    if let Some(headers) = options.headers {
+        let clean: Vec<Value> = headers
+            .into_iter()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .map(Value::String)
+            .collect();
+        if !clean.is_empty() {
+            opts.insert("header".to_string(), Value::Array(clean));
+        }
+    }
+    if options.pause == Some(true) {
+        opts.insert("pause".to_string(), Value::String("true".to_string()));
     }
     let mut args = vec![json!([trimmed])];
     if !opts.is_empty() {
@@ -561,6 +899,75 @@ mod tests {
         assert_eq!(overview.active[0].progress_pct, 25.0);
         assert_eq!(overview.stopped.len(), 1);
         assert_eq!(overview.stopped[0].name, "archive.tar.gz");
+        assert_eq!(
+            overview.stopped[0].uri.as_deref(),
+            Some("https://example.com/archive.tar.gz?token=1")
+        );
+    }
+
+    #[test]
+    fn syncs_lists_deletes_and_clears_history() {
+        use super::{
+            clear_history_items, delete_history_item, list_history, sync_history_from_tasks,
+            Aria2Task,
+        };
+        let tmp = std::env::temp_dir().join(format!(
+            "hub-panel-aria2-history-test-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+
+        let tasks = vec![
+            Aria2Task {
+                gid: "g1".into(),
+                status: "complete".into(),
+                name: "ok.zip".into(),
+                uri: Some("https://example.com/ok.zip".into()),
+                file_path: Some(tmp.to_string_lossy().into_owned()),
+                dir: Some("D:/Downloads".into()),
+                total_length: 1024,
+                completed_length: 1024,
+                download_speed: 0,
+                upload_speed: 0,
+                connections: 0,
+                num_files: 1,
+                progress_pct: 100.0,
+                error_message: None,
+            },
+            Aria2Task {
+                gid: "g2".into(),
+                status: "error".into(),
+                name: "fail.bin".into(),
+                uri: Some("https://example.com/fail.bin".into()),
+                file_path: None,
+                dir: Some("D:/Downloads".into()),
+                total_length: 2048,
+                completed_length: 512,
+                download_speed: 0,
+                upload_speed: 0,
+                connections: 0,
+                num_files: 1,
+                progress_pct: 25.0,
+                error_message: Some("HTTP 404".into()),
+            },
+        ];
+        sync_history_from_tasks(&tmp, &tasks).unwrap();
+        let list = list_history(&tmp);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().find(|i| i.gid == "g1").unwrap().file_exists);
+
+        // Clearing only failed items keeps complete items.
+        let cleared_failed = clear_history_items(&tmp, Some("failed")).unwrap();
+        assert_eq!(cleared_failed, 1);
+        let after_failed = list_history(&tmp);
+        assert_eq!(after_failed.len(), 1);
+        assert_eq!(after_failed[0].gid, "g1");
+
+        // Deleting by gid removes the remaining entry.
+        assert!(delete_history_item(&tmp, "g1").unwrap());
+        assert!(list_history(&tmp).is_empty());
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -597,6 +1004,10 @@ struct Download {
     uri: String,
     dir: Option<String>,
     split: Option<u32>,
+    out: Option<String>,
+    max_download_limit: Option<String>,
+    headers: Option<Vec<String>>,
+    pause: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -609,6 +1020,21 @@ struct Control {
 #[serde(deny_unknown_fields)]
 struct File {
     path: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryDelete {
+    gid: String,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct HistoryClear {
+    status: Option<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PickDir {
+    initial_dir: Option<String>,
 }
 
 fn apply(cfg: &mut Config, patch: Patch) -> Result<(), String> {
@@ -638,7 +1064,20 @@ fn apply(cfg: &mut Config, patch: Patch) -> Result<(), String> {
 pub(super) const PLUGIN: super::Plugin = super::Plugin {
     id: "aria2",
     commands: &[
-        "overview", "test", "addUri", "options", "control", "pauseAll", "open", "reveal",
+        "overview",
+        "test",
+        "addUri",
+        "options",
+        "control",
+        "pauseAll",
+        "unpauseAll",
+        "purgeDownloadResult",
+        "open",
+        "reveal",
+        "history",
+        "deleteHistory",
+        "clearHistory",
+        "pickDir",
     ],
     menu: &[("pauseAll", "暂停全部 aria2 任务")],
     settings: |all| {
@@ -664,8 +1103,14 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
                             url,
                             secret,
                             req.uri,
-                            req.dir.or(Some(cfg.aria2_download_dir)),
-                            req.split.or(Some(cfg.aria2_split))
+                            Aria2AddOptions {
+                                dir: req.dir.or(Some(cfg.aria2_download_dir)),
+                                split: req.split.or(Some(cfg.aria2_split)),
+                                out: req.out,
+                                max_download_limit: req.max_download_limit,
+                                headers: req.headers,
+                                pause: req.pause,
+                            }
                         )
                         .await?
                     )
@@ -681,6 +1126,10 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
                     .await?
                 ),
                 "pauseAll" => json!(pause_all_aria2(&state.http, &url, &secret).await?),
+                "unpauseAll" => json!(unpause_all_aria2(&state.http, &url, &secret).await?),
+                "purgeDownloadResult" => {
+                    json!(purge_download_result_aria2(&state.http, &url, &secret).await?)
+                }
                 "control" => {
                     let req: Control = super::decode(input)?;
                     json!(aria2_control(state, url, secret, req.action, req.gid).await?)
@@ -693,6 +1142,30 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
                         aria2_reveal_in_folder(req.path)?;
                     }
                     Value::Null
+                }
+                "history" => json!(list_history(&history_path(state))),
+                "deleteHistory" => {
+                    let req: HistoryDelete = super::decode(input)?;
+                    json!(delete_history_item(&history_path(state), &req.gid)?)
+                }
+                "clearHistory" => {
+                    let req: HistoryClear = super::decode(input)?;
+                    json!(clear_history_items(
+                        &history_path(state),
+                        req.status.as_deref()
+                    )?)
+                }
+                "pickDir" => {
+                    let req: PickDir = super::decode(input)?;
+                    let initial = req.initial_dir.or_else(|| {
+                        (!cfg.aria2_download_dir.trim().is_empty())
+                            .then_some(cfg.aria2_download_dir)
+                    });
+                    let picked =
+                        tokio::task::spawn_blocking(move || pick_directory_sync(initial))
+                            .await
+                            .map_err(|e| format!("目录选择任务异常: {e}"))??;
+                    json!(picked)
                 }
                 _ => return Err("无效的下载命令".into()),
             })

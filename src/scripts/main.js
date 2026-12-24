@@ -221,6 +221,23 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
               <input class="input input-mono" id="cfg-herdr-hc-path" name="herdr_hc_path" type="text" placeholder="例如 C:\\Users\\you\\AppData\\Local\\Programs\\herdr-core\\hc.exe" />
             </div>
           </form>
+          <div class="dsh-row about-card">
+            <div class="about-brand">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="9.4" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.15" stroke-dasharray="18 6 4 6" />
+                <path d="M12 2.4L14.35 9.65L21.6 12L14.35 14.35L12 21.6L9.65 14.35L2.4 12L9.65 9.65L12 2.4Z" fill="var(--gold, #c99c47)" />
+                <circle cx="12" cy="12" r="1.85" fill="var(--surface-paper, #fff)" fill-opacity="0.94" />
+              </svg>
+              <div>
+                <div class="about-title-row">
+                  <strong>Astrism</strong>
+                  <span class="tag" id="settings-about-version">v0.1.0</span>
+                </div>
+                <div class="about-meta" id="settings-about-meta">Local AI Agent &amp; Swarm Workspace</div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm" id="settings-copy-about">复制环境信息</button>
+          </div>
         </div>
       </div>
     </div>
@@ -893,6 +910,34 @@ async function bootstrap() {
   }
   api.getWindowState().then(applyWindowState);
   void api.listen("hub-window-state", ({ payload }) => applyWindowState(payload)).catch(console.warn);
+
+  let currentAppInfo = { name: "Astrism", version: "0.1.0", os: "windows", arch: "x86_64", debug: false };
+  api.getAppInfo().then((info) => {
+    if (!info) return;
+    currentAppInfo = info;
+    const ver = `v${info.version || "0.1.0"}`;
+    const envSummary = `${info.name || "Astrism"} ${ver} · ${info.os || "unknown"}/${info.arch || "unknown"}${info.debug ? " (dev)" : ""}`;
+    const topBadge = document.getElementById("app-version-badge");
+    if (topBadge) topBadge.textContent = ver;
+    const brandMark = document.getElementById("brand-mark");
+    if (brandMark) brandMark.title = envSummary;
+    const aboutVer = document.getElementById("settings-about-version");
+    if (aboutVer) aboutVer.textContent = ver;
+    const aboutMeta = document.getElementById("settings-about-meta");
+    if (aboutMeta) aboutMeta.textContent = `${info.os || "unknown"}/${info.arch || "unknown"}${info.debug ? " · dev build" : " · release"}`;
+  });
+  document.getElementById("settings-copy-about")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const text = `${currentAppInfo.name} v${currentAppInfo.version} (${currentAppInfo.os}/${currentAppInfo.arch}${currentAppInfo.debug ? ", dev" : ""})`;
+    try {
+      await api.copyText(text);
+      const prev = btn.textContent;
+      btn.textContent = "已复制";
+      setTimeout(() => { btn.textContent = prev; }, 1400);
+    } catch {
+      // ignore clipboard errors
+    }
+  });
 
   document.querySelector(".rail").addEventListener("click", (e) => {
     if (e.target.closest("[data-open-swarm]")) {

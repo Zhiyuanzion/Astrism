@@ -2340,6 +2340,8 @@ export function initHerdrView(container, hooks = {}) {
   function observeComposerFit(footEl) {
     if (!footEl || typeof ResizeObserver === "undefined") return;
     let raf = 0;
+    let lastWidth = -1;
+    let lastChildCount = -1;
     const measure = () => {
       raf = 0;
       const w = footEl.clientWidth;
@@ -2347,6 +2349,7 @@ export function initHerdrView(container, hooks = {}) {
       const left = footEl.querySelector(".composer-foot-left");
       const right = footEl.querySelector(".composer-foot-right");
       if (!left || !right) return;
+      const childCount = left.childElementCount + right.childElementCount;
       const fits = () => {
         if (footEl.scrollWidth > footEl.clientWidth + 1) return false;
         if (left.scrollWidth > left.clientWidth + 1) return false;
@@ -2357,6 +2360,9 @@ export function initHerdrView(container, hooks = {}) {
         }
         return true;
       };
+      if (w === lastWidth && childCount === lastChildCount && fits()) return;
+      lastWidth = w;
+      lastChildCount = childCount;
       let chosen = "4";
       for (let lvl = 0; lvl <= 4; lvl++) {
         footEl.dataset.fit = String(lvl);
@@ -2371,7 +2377,7 @@ export function initHerdrView(container, hooks = {}) {
     ro.observe(footEl);
     if (typeof MutationObserver !== "undefined") {
       const mo = new MutationObserver(schedule);
-      mo.observe(footEl, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "style"] });
+      mo.observe(footEl, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class"] });
     }
     schedule();
   }
@@ -4377,9 +4383,10 @@ export function initHerdrView(container, hooks = {}) {
     return store.herdr.agentSessions.find(s => s.id === sid);
   }
 
+  const STEERABLE_AGENTS = new Set(["codex", "claude", "pi", "omp"]);
   function canSteer(sid) {
     const run = controls.run(sid);
-    return !!run && !run.stopping && catalogKey(sessionFor(sid)?.agent) === "codex";
+    return !!run && !run.stopping && STEERABLE_AGENTS.has(catalogKey(sessionFor(sid)?.agent));
   }
 
   function paintAccess(access, agent) {
@@ -4414,10 +4421,8 @@ export function initHerdrView(container, hooks = {}) {
       (!live && !chat && !past) || sendingTerminals.has(sid) || (busy && !text && !files) ||
       legacyRun(sid) || (!!past && !detailsBySessionId.has(sid)));
     const ready = canSteer(sid);
-    steerBtn.hidden = !ready;
+    steerBtn.hidden = true;
     if (sid === composerSid && queues.has(sid) && queueBox.dataset.steer !== String(ready)) paintQueue();
-    steerBtn.textContent = preferSteer ? "排队" : "插话";
-    steerBtn.title = preferSteer ? "加入队列" : "直接插话 (Alt+Enter)";
     steerBtn.disabled = !direct || steering.has(sid);
   }
 
@@ -4447,7 +4452,6 @@ export function initHerdrView(container, hooks = {}) {
       label.title = [item.text, ...item.files.map(f => f.name)].filter(Boolean).join(" · ");
       label.textContent = `排队 ${i+1}　${label.title}`;
       row.append(label);
-      if (canSteer(sid) && !item.files.length) button(row, "插话", () => steer(item));
       button(row, "取回", () => {
         if (promptInput.value || attachments.has(sid)) return controls.setNotice(sid, "请先处理输入框中的草稿");
         removeQueued(sid, item);
@@ -4455,7 +4459,7 @@ export function initHerdrView(container, hooks = {}) {
         setDraft(sid, item.text);
         promptInput.focus();
       });
-      button(row, "移除", () => removeQueued(sid, item));
+      if (canSteer(sid) && !item.files.length) button(row, "插话", () => steer(item));
       queueBox.append(row);
     });
   }
@@ -4480,7 +4484,7 @@ export function initHerdrView(container, hooks = {}) {
     const draft = promptInput.value;
     const text = item?.text ?? override ?? draft.trim();
     if (!canSteer(sid) || steering.has(sid) || !text || (!item && attachments.has(sid))) {
-      controls.setNotice(sid, "当前仅支持在 Codex 运行时插入纯文本");
+      controls.setNotice(sid, "当前仅支持在运行中的代理对话里插入纯文本");
       return;
     }
     steering.add(sid);

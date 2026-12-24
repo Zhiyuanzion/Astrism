@@ -14,6 +14,7 @@
 #library-grip:focus-visible { outline:none; }
 .herdr-layout.is-sizing { cursor:col-resize; user-select:none; }
 .herdr-layout.is-sizing * { cursor:col-resize !important; user-select:none !important; }
+.conv-row { contain:layout style; }
 .harness-topbar { padding-inline:10px; gap:8px; }
 .harness-topbar .harness-breadcrumb { flex:1; }
 .harness-breadcrumb .tag { flex:none; }

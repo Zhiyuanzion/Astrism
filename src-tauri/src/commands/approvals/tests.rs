@@ -551,6 +551,82 @@ async fn steer_targets_the_running_turn_and_waits_for_ack() {
 }
 
 #[tokio::test]
+async fn claude_steer_writes_stream_json_user_message_immediately() {
+    use crate::commands::run_control::{herdr_running_turns, herdr_steer_turn, Registration};
+    let sid = "past:claude:test-steering";
+    let (_guard, _cancel) = Registration::start(sid).unwrap();
+    let mut peer = Peer::new(sid, "claude", true);
+    let _first = peer.read().await;
+    peer.write(json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "thread-a",
+        "model": "claude-sonnet-4",
+        "permissionMode": "default"
+    }))
+    .await;
+    let turns = serde_json::to_value(herdr_running_turns().unwrap()).unwrap();
+    let run = turns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["session_id"] == sid)
+        .unwrap()["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let steering = tokio::spawn(herdr_steer_turn(sid.into(), run, "改用简单实现".into()));
+    let packet = peer.read().await;
+    assert_eq!(packet["type"], "user");
+    assert_eq!(packet["message"]["role"], "user");
+    assert_eq!(packet["message"]["content"][0]["text"], "改用简单实现");
+    timeout(Duration::from_secs(2), steering)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    peer.task.abort();
+    let _ = peer.task.await;
+}
+
+#[test]
+fn claude_init_warns_when_cli_falls_back_to_plan_mode() {
+    let session = AgentChatSession {
+        id: "chat-plan-warn".into(),
+        agent: "claude".into(),
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut turn = Turn {
+        app: None,
+        session: &session,
+        callbacks: HashMap::new(),
+        seen: HashSet::new(),
+        tx,
+        outbox: Vec::new(),
+        logs: Vec::new(),
+        declined: false,
+        started: Instant::now(),
+    };
+    let mut claude = claude::Claude::default().with_requested_mode("bypassPermissions");
+    claude
+        .receive(
+            &mut turn,
+            &json!({
+                "type": "system",
+                "subtype": "init",
+                "session_id": "thread-plan",
+                "model": "claude-sonnet-4",
+                "permissionMode": "plan"
+            }),
+        )
+        .unwrap();
+    assert!(turn.logs.iter().any(|(kind, content, _)| {
+        *kind == "system" && content.contains("plan") && content.contains("settings.json")
+    }));
+}
+
+#[tokio::test]
 async fn explicit_modes_require_matching_cli_permissions_before_a_prompt() {
     for (resume, mode, policy, sandbox) in [
         (false, "ask", "untrusted", "workspace-write"),

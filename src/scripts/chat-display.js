@@ -13,7 +13,7 @@ const GLOBAL_OPTIONS = {
 
 const GLOBAL_HINTS = {
   sendKey: "Shift + Enter 始终换行。适用于普通对话和群聊。",
-  busy: "插话仅支持运行中的 Codex 纯文本，其余消息排队。Alt + Enter 可直接插话。",
+  busy: "插话支持运行中的 Codex、Claude Code、Pi、OMP 纯文本，其余消息排队。Alt + Enter 可直接插话。",
 };
 
 // Fallback descriptors used only before the plugin host boots (or in isolated

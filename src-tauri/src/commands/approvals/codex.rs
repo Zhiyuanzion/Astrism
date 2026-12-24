@@ -347,17 +347,17 @@ impl Protocol for Codex {
         &self.thread
     }
 
-    fn steer(&self, text: &str, id: u64) -> Result<(Value, String), String> {
+    fn steer(&self, text: &str, id: u64) -> Result<SteerAction, String> {
         if self.thread.is_empty() || self.turn.is_empty() {
             return Err("Codex 尚未开始回复，请稍后插话".into());
         }
-        Ok((
-            json!({"id":id,"method":"turn/steer","params":{
+        Ok(SteerAction::AwaitTurnId {
+            packet: json!({"id":id,"method":"turn/steer","params":{
                 "threadId":self.thread, "expectedTurnId":self.turn,
                 "input":[{"type":"text","text":text,"text_elements":[]}]
             }}),
-            self.turn.clone(),
-        ))
+            expected_turn_id: self.turn.clone(),
+        })
     }
 
     fn receive(&mut self, t: &mut Turn<'_>, event: &Value) -> Result<Option<Value>, String> {

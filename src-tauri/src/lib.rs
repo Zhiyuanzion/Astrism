@@ -166,6 +166,26 @@ fn hub_focus_window(app: AppHandle) {
     show_main_window(&app);
 }
 
+#[derive(Clone, serde::Serialize)]
+struct AppInfoPayload {
+    name: &'static str,
+    version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    debug: bool,
+}
+
+#[tauri::command]
+fn hub_get_app_info() -> AppInfoPayload {
+    AppInfoPayload {
+        name: "Astrism",
+        version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        debug: cfg!(debug_assertions),
+    }
+}
+
 #[tauri::command]
 fn hub_get_window_state(window: tauri::WebviewWindow) -> WindowStatePayload {
     WindowStatePayload {
@@ -266,7 +286,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::with_id("hub-tray")
                 .menu(&menu)
-                .tooltip("Astrism")
+                .tooltip(concat!("Astrism v", env!("CARGO_PKG_VERSION")))
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
@@ -378,6 +398,7 @@ pub fn run() {
             mcp_bridge::hub_mcp_info,
             hub_focus_window,
             hub_get_window_state,
+            hub_get_app_info,
             commands::project_files::project_files_pick,
             commands::project_files::project_files_list,
             commands::project_files::project_files_preview,

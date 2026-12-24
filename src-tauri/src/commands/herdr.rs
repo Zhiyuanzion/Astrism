@@ -218,6 +218,29 @@ fn detect_windows_proxy() -> (Option<String>, Option<String>, Option<String>) {
     (None, None, None)
 }
 
+#[cfg(target_os = "windows")]
+type ProxyTuple = (Option<String>, Option<String>, Option<String>);
+
+#[cfg(target_os = "windows")]
+fn detect_windows_proxy_cached() -> ProxyTuple {
+    use std::sync::{Mutex, OnceLock};
+    const TTL: Duration = Duration::from_secs(30);
+    static CACHE: OnceLock<Mutex<Option<(std::time::Instant, ProxyTuple)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((at, ref cached)) = *guard {
+            if at.elapsed() < TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let detected = detect_windows_proxy();
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((std::time::Instant::now(), detected.clone()));
+    }
+    detected
+}
+
 /// Inherit Windows system proxy or PowerShell profile proxy into child agent CLIs
 /// when no explicit proxy env var is already present in the GUI process.
 #[cfg(target_os = "windows")]
@@ -227,7 +250,7 @@ pub(crate) fn inject_proxy_env(cmd: &mut Command) {
         .any(|k| std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false));
     let mut active_proxy = has_any;
     if !has_any {
-        let (http_p, https_p, all_p) = detect_windows_proxy();
+        let (http_p, https_p, all_p) = detect_windows_proxy_cached();
         if let Some(ref p) = http_p {
             cmd.env("HTTP_PROXY", p).env("http_proxy", p);
             active_proxy = true;
@@ -1728,6 +1751,77 @@ async fn streaming_agy_turn(
     }))
 }
 
+/// Convert a `pi`/`omp` print-mode argv (`-p --mode json ... [--] <prompt>`)
+/// into an interactive RPC-mode argv (`--mode rpc ...`) that accepts JSONL
+/// commands (`prompt`, `steer`, `get_state`) on stdin.
+fn rpc_turn_argv(agent: &str, mut argv: Vec<String>) -> Vec<String> {
+    if !argv.is_empty() {
+        argv.pop();
+    }
+    if agent == "omp" && argv.last().map(String::as_str) == Some("--") {
+        argv.pop();
+    }
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0;
+    while i < argv.len() {
+        if argv[i] == "-p" || argv[i] == "--print" {
+            i += 1;
+            continue;
+        }
+        if argv[i] == "--mode" && i + 1 < argv.len() && argv[i + 1] == "json" {
+            out.push("--mode".to_string());
+            out.push("rpc".to_string());
+            i += 2;
+            continue;
+        }
+        out.push(argv[i].clone());
+        i += 1;
+    }
+    out
+}
+
+async fn encode_rpc_images(images: &[PathBuf]) -> Result<Vec<Value>, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut out = Vec::with_capacity(images.len());
+    for path in images {
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|e| format!("读取图片失败：{e}"))?;
+        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            "image/jpeg"
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            "image/gif"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            return Err("不支持的图片格式".into());
+        };
+        out.push(json!({
+            "type": "image",
+            "data": STANDARD.encode(bytes),
+            "mimeType": mime,
+        }));
+    }
+    Ok(out)
+}
+
+async fn write_rpc_line(
+    stdin: &mut tokio::process::ChildStdin,
+    payload: &Value,
+) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec(payload).map_err(|e| format!("编码 RPC 请求失败：{e}"))?;
+    bytes.push(b'\n');
+    tokio::time::timeout(Duration::from_secs(15), async {
+        stdin.write_all(&bytes).await?;
+        stdin.flush().await
+    })
+    .await
+    .map_err(|_| "写入代理 stdin 超时".to_string())?
+    .map_err(|e| format!("写入代理 stdin 失败：{e}"))
+}
+
 /// Hidden console; the reply/meta is returned when the turn completes.
 #[allow(clippy::too_many_arguments)]
 async fn streaming_agent_turn(
@@ -1785,11 +1879,22 @@ async fn streaming_agent_turn(
         plugin_cfg,
         iui_prompt,
     )?;
-    super::attachments::add_image_args(&mut argv, images)?;
+    let use_rpc = matches!(agent, "pi" | "omp");
+    let rpc_images = if use_rpc && !images.is_empty() {
+        encode_rpc_images(images).await?
+    } else {
+        Vec::new()
+    };
+    if use_rpc {
+        argv = rpc_turn_argv(agent, argv);
+    } else {
+        super::attachments::add_image_args(&mut argv, images)?;
+    }
+    let mut prefix_args: Vec<String> = Vec::new();
     let executable = if agent == "omp" {
-        configured_cli
-            .map(PathBuf::from)
-            .unwrap_or_else(super::agents::omp::executable)
+        let (prog, extra) = super::agents::omp::resolve_launch(configured_cli);
+        prefix_args = extra;
+        prog
     } else if agent == "pi" {
         if let Some(cli) = configured_cli {
             let cli_path = Path::new(cli);
@@ -1812,6 +1917,7 @@ async fn streaming_agent_turn(
         PathBuf::from(&argv[0])
     };
     let mut cmd = Command::new(executable);
+    cmd.args(&prefix_args);
     cmd.args(&argv[1..]);
     if let Some(mcp) = state.mcp.as_deref() {
         mcp.apply_env(&mut cmd, &session.id);
@@ -1819,7 +1925,11 @@ async fn streaming_agent_turn(
     if !session.cwd.trim().is_empty() {
         cmd.current_dir(session.cwd.trim());
     }
-    cmd.stdin(std::process::Stdio::null())
+    cmd.stdin(if use_rpc {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -1828,6 +1938,25 @@ async fn streaming_agent_turn(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 {agent} 失败: {e}"))?;
+    let mut child_stdin = if use_rpc {
+        let mut stdin = child.stdin.take().ok_or("无法写入代理输入")?;
+        write_rpc_line(&mut stdin, &json!({"id": "state-1", "type": "get_state"})).await?;
+        let mut prompt_cmd = json!({
+            "id": "prompt-1",
+            "type": "prompt",
+            "message": prompt,
+        });
+        if !rpc_images.is_empty() {
+            prompt_cmd["images"] = json!(rpc_images);
+        }
+        write_rpc_line(&mut stdin, &prompt_cmd).await?;
+        Some(stdin)
+    } else {
+        None
+    };
+    let mut steering = use_rpc.then(|| super::run_control::listen_steer(&session.id));
+    let mut pending_steer: Option<(String, super::run_control::Steer)> = None;
+    let mut steer_seq: u64 = 0;
     let started = std::time::Instant::now();
     let sid = session.id.clone();
     let mut reply = String::new();
@@ -1859,13 +1988,107 @@ async fn streaming_agent_turn(
     });
     if let Some(stdout) = child.stdout.take() {
         let mut lines = BufReader::new(stdout).lines();
-        while let Some(line) = tokio::time::timeout(Duration::from_secs(600), lines.next_line())
-            .await.map_err(|_| format!("{agent} 已有 10 分钟没有输出，已停止等待"))?
-            .map_err(|e| format!("读取 {agent} 输出失败。{e}"))? {
+        loop {
+            let line = tokio::select! {
+                res = tokio::time::timeout(Duration::from_secs(600), lines.next_line()) => {
+                    match res
+                        .map_err(|_| format!("{agent} 已有 10 分钟没有输出，已停止等待"))?
+                        .map_err(|e| format!("读取 {agent} 输出失败。{e}"))?
+                    {
+                        Some(l) => l,
+                        None => break,
+                    }
+                }
+                Some(msg) = async {
+                    match steering.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if pending_steer.is_none() => {
+                    if let Some(stdin) = child_stdin.as_mut() {
+                        steer_seq += 1;
+                        let req_id = format!("steer-{steer_seq}");
+                        let cmd = json!({
+                            "id": req_id,
+                            "type": "steer",
+                            "message": msg.text,
+                        });
+                        match write_rpc_line(stdin, &cmd).await {
+                            Ok(()) => {
+                                pending_steer = Some((req_id, msg));
+                            }
+                            Err(e) => {
+                                let _ = msg.receipt.send(Err(e));
+                            }
+                        }
+                    } else {
+                        let _ = msg.receipt.send(Err("当前代理不支持插话".into()));
+                    }
+                    continue;
+                }
+            };
             let Ok(ev) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
             match ev["type"].as_str() {
+                Some("response") => {
+                    let resp_id = ev["id"].as_str().unwrap_or("");
+                    if resp_id == "state-1" && ev["success"] == true && awaiting_session {
+                        if let Some(id) = ev["data"]["sessionId"].as_str().filter(|id| !id.trim().is_empty()) {
+                            awaiting_session = false;
+                            if agent_session_id.as_deref() != Some(id) && sid.starts_with("chat-") {
+                                bind_agent_session(app, session, id).await?;
+                            }
+                            agent_session_id = Some(id.to_string());
+                        }
+                    } else if resp_id == "prompt-1" {
+                        if ev["success"] == false {
+                            let msg = ev["error"].as_str().unwrap_or("提交消息失败");
+                            turn_error = Some(msg.to_string());
+                            break;
+                        }
+                        if ev["data"]["disposition"].as_str() == Some("handled")
+                            || ev["data"]["agentInvoked"] == false
+                        {
+                            settled = true;
+                            break;
+                        }
+                    } else if pending_steer
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == resp_id)
+                    {
+                        let (_, msg) = pending_steer.take().unwrap();
+                        if ev["success"] == true {
+                            let _ = app.emit(
+                                "herdr-log",
+                                HerdrLogEvent {
+                                    session_id: sid.clone(),
+                                    seq: None,
+                                    kind: "steer".to_string(),
+                                    content: msg.text.clone(),
+                                    timestamp_ms: now_ms(),
+                                    raw: Some(json!({})),
+                                },
+                            );
+                            let _ = msg.receipt.send(Ok(()));
+                        } else {
+                            let err = ev["error"]
+                                .as_str()
+                                .unwrap_or("代理拒绝了本次插话")
+                                .to_string();
+                            let _ = msg.receipt.send(Err(err));
+                        }
+                    }
+                }
+                Some("prompt_result") if ev["id"].as_str() == Some("prompt-1") => {
+                    if ev["status"].as_str() == Some("error") && turn_error.is_none() {
+                        if let Some(msg) = ev["error"]["message"].as_str() {
+                            turn_error = Some(msg.to_string());
+                        }
+                    }
+                    settled = true;
+                    break;
+                }
                 Some("session") if awaiting_session => {
                     if let Some(id) = ev["id"].as_str().filter(|id| !id.trim().is_empty()) {
                         awaiting_session = false;
@@ -2046,12 +2269,28 @@ async fn streaming_agent_turn(
             }
         }
     }
-    if settled {
-        let _ = child.kill().await;
+    if let Some((_, msg)) = pending_steer.take() {
+        let _ = msg.receipt.send(Err("这一轮已结束，插话未送达".into()));
     }
-    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-        .await.map_err(|_| format!("{agent} 未正常结束"))?
-        .map_err(|e| e.to_string())?;
+    // Close RPC stdin so pi/omp shuts down cleanly before we fall back to kill.
+    drop(child_stdin);
+    let status = if settled {
+        match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+            Ok(res) => res.map_err(|e| e.to_string())?,
+            Err(_) => {
+                let _ = child.kill().await;
+                tokio::time::timeout(Duration::from_secs(5), child.wait())
+                    .await
+                    .map_err(|_| format!("{agent} 未正常结束"))?
+                    .map_err(|e| e.to_string())?
+            }
+        }
+    } else {
+        tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .map_err(|_| format!("{agent} 未正常结束"))?
+            .map_err(|e| e.to_string())?
+    };
     let stderr = tokio::time::timeout(Duration::from_secs(1), stderr_task).await
         .ok().and_then(Result::ok).unwrap_or_default();
     if let Some(error) = turn_error {
@@ -5505,5 +5744,46 @@ enabled = false
     fn codex_dir_create(dir: &std::path::Path) -> &std::path::Path {
         std::fs::create_dir_all(dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn rpc_turn_argv_converts_pi_and_omp_print_args_to_rpc_mode() {
+        let pi_args = super::rpc_turn_argv(
+            "pi",
+            vec![
+                "node".into(),
+                "cli.js".into(),
+                "-p".into(),
+                "--mode".into(),
+                "json".into(),
+                "--session-id".into(),
+                "s-1".into(),
+                "--model".into(),
+                "m".into(),
+                "hello".into(),
+            ],
+        );
+        assert_eq!(
+            pi_args,
+            vec!["node", "cli.js", "--mode", "rpc", "--session-id", "s-1", "--model", "m"]
+        );
+
+        let omp_args = super::rpc_turn_argv(
+            "omp",
+            vec![
+                "omp".into(),
+                "-p".into(),
+                "--mode".into(),
+                "json".into(),
+                "--resume".into(),
+                "r-1".into(),
+                "--".into(),
+                "hello".into(),
+            ],
+        );
+        assert_eq!(
+            omp_args,
+            vec!["omp", "--mode", "rpc", "--resume", "r-1"]
+        );
     }
 }

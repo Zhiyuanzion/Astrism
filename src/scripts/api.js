@@ -1107,6 +1107,15 @@ export const api = {
   async getWindowState() {
     return invokeCmd("hub_get_window_state").catch(() => ({ maximized: false, focused: true }));
   },
+  async getAppInfo() {
+    return invokeCmd("hub_get_app_info").catch(() => ({
+      name: "Astrism",
+      version: "0.1.0",
+      os: "windows",
+      arch: "x86_64",
+      debug: false,
+    }));
+  },
   async setNativeTheme(dark, vibrancy = null) {
     const payload = { dark: Boolean(dark) };
     if (typeof vibrancy === "string" && vibrancy) payload.vibrancy = vibrancy;

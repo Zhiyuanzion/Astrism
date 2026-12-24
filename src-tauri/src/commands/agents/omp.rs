@@ -7,11 +7,82 @@ use std::path::Path;
 pub struct Omp;
 
 pub fn executable() -> std::path::PathBuf {
-    std::env::var_os("LOCALAPPDATA")
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .map(|p| p.join("Tern/omp/bin/omp.exe"))
         .filter(|p| p.is_file())
+    {
+        return local;
+    }
+    crate::commands::herdr::find_agent_executable("omp")
+        .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "omp".into())
+}
+
+#[cfg(windows)]
+fn resolve_bun_exe(shim_dir: Option<&Path>) -> Option<std::path::PathBuf> {
+    if let Some(dir) = shim_dir {
+        for candidate in [
+            dir.join("bun.exe"),
+            dir.join("node_modules/bun/bin/bun.exe"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+        for candidate in [
+            appdata.join("npm/bun.exe"),
+            appdata.join("npm/node_modules/bun/bin/bun.exe"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) {
+        let candidate = profile.join(".bun/bin/bun.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    crate::commands::herdr::find_agent_executable("bun")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+}
+
+/// Resolve OMP's real executable + prefix args. On Windows, npm's `omp.cmd`
+/// shim rejects multiline args (`batch file arguments are invalid`), so we
+/// unwrap it to `bun.exe <.../@oh-my-pi/pi-coding-agent/dist/cli.js>`.
+pub fn resolve_launch(configured_cli: Option<&str>) -> (std::path::PathBuf, Vec<String>) {
+    let bin = configured_cli
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(executable);
+    #[cfg(windows)]
+    {
+        let is_exe = bin
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+        if !is_exe {
+            let shim_dir = bin.parent();
+            let cli_js = shim_dir
+                .map(|d| d.join("node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"))
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    std::env::var_os("APPDATA")
+                        .map(std::path::PathBuf::from)
+                        .map(|p| p.join("npm/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"))
+                        .filter(|p| p.is_file())
+                });
+            if let (Some(bun), Some(entry)) = (resolve_bun_exe(shim_dir), cli_js) {
+                return (bun, vec![entry.to_string_lossy().into_owned()]);
+            }
+        }
+    }
+    (bin, Vec::new())
 }
 
 fn parse_models(stdout: &str) -> CatalogResult {

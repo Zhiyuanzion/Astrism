@@ -49,13 +49,15 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   const widthMin = 180;
   const widthMax = () => Math.max(widthMin, Math.min(720, layout.clientWidth - 360));
   function size() {
+    const maxW = widthMax();
     layout.classList.toggle("sidebar-closed",prefs.hidden);
     $("#library-toggle").setAttribute("aria-expanded",String(!prefs.hidden));
-    if (prefs.width) layout.style.setProperty("--library-width",Math.max(widthMin, Math.min(prefs.width,widthMax()))+"px");
+    const clamped = prefs.width ? Math.max(widthMin, Math.min(prefs.width, maxW)) : 0;
+    if (clamped) layout.style.setProperty("--library-width",clamped+"px");
     else layout.style.removeProperty("--library-width");
     grip.setAttribute("aria-valuemin",String(widthMin));
-    grip.setAttribute("aria-valuemax",String(widthMax()));
-    grip.setAttribute("aria-valuenow",String(sidebar.offsetWidth || 248));
+    grip.setAttribute("aria-valuemax",String(maxW));
+    grip.setAttribute("aria-valuenow",String(clamped || sidebar.offsetWidth || 248));
   }
   size();
   new ResizeObserver(size).observe(layout);
@@ -63,15 +65,30 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     prefs.width = next === 0 ? 0 : Math.max(widthMin, Math.min(widthMax(),Math.round(next)));
     size();
   }
+  let dragRaf = 0;
+  let dragTargetX = 0;
+  let dragOriginLeft = 0;
   grip.onpointerdown = e => {
     if (e.button !== 0) return;
     grip.setPointerCapture(e.pointerId);
+    dragOriginLeft = sidebar.getBoundingClientRect().left;
     layout.classList.add("is-sizing");
   };
   grip.onpointermove = e => {
-    if (grip.hasPointerCapture(e.pointerId)) setWidth(e.clientX - sidebar.getBoundingClientRect().left);
+    if (!grip.hasPointerCapture(e.pointerId)) return;
+    dragTargetX = e.clientX;
+    if (!dragRaf) {
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = 0;
+        setWidth(dragTargetX - dragOriginLeft);
+      });
+    }
   };
-  grip.onlostpointercapture = () => {layout.classList.remove("is-sizing"); lib.save();};
+  grip.onlostpointercapture = () => {
+    if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+    layout.classList.remove("is-sizing");
+    lib.save();
+  };
   grip.ondblclick = () => {setWidth(0); lib.save();};
   grip.onkeydown = e => {
     if (!["ArrowRight","ArrowLeft","Home","End","Enter"].includes(e.key)) return;
