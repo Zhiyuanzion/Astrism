@@ -17,7 +17,7 @@ fn finish_plugin_probe(app: AppHandle, probe: State<'_, Probe>, result: String) 
 fn packaged_plugin_panel() {
     // A WebView2 profile can stay locked until the hosting process exits.
     // Run in a fresh process so the parent can clean up even on test failure.
-    const PROBE: &str = "HUB_PANEL_WEBVIEW_PROBE";
+    const PROBE: &str = "ASTRISM_WEBVIEW_PROBE";
     if let Some(dir) = std::env::var_os(PROBE) {
         let sandbox = std::path::PathBuf::from(dir).join("sandbox");
         std::fs::create_dir(&sandbox).unwrap();
@@ -25,7 +25,7 @@ fn packaged_plugin_panel() {
         return;
     }
     let temp = std::env::temp_dir().join(format!(
-        "hub-panel-webview-test-{}-{}",
+        "astrism-webview-test-{}-{}",
         std::process::id(),
         crate::models::now_ms()
     ));
@@ -70,13 +70,13 @@ fn run_probe(temp: &std::path::Path) {
         )
         .unwrap();
     let (url, server) = tauri::async_runtime::block_on(super::tests::server(json!({
-        "id":"hub-panel","jsonrpc":"2.0","result":[[{"downloadSpeed":"65536","numActive":"1"}],[[]],[[]],[[]]]
+        "id":"astrism","jsonrpc":"2.0","result":[[{"downloadSpeed":"65536","numActive":"1"}],[[]],[[]],[[]]]
     })));
     let profile = temp.join("profile");
     let (tx, rx) = mpsc::channel();
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
-    context.config_mut().identifier = "local.hub.panel.test".into();
+    context.config_mut().identifier = "local.astrism.test".into();
     let probe=r###"
       const errors=[];
       window.addEventListener("error",event=>errors.push(String(event.message)));

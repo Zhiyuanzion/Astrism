@@ -1137,8 +1137,8 @@ function renderChatEntryHtml(entry, index, bodies, editable, options = {}) {
   `;
 }
 
-const RECENT_DIRS_KEY = "hub-panel.recent-dirs";
-const COLLAPSED_FOLDERS_KEY = "hub-panel.collapsed-folders";
+const RECENT_DIRS_KEY = "astrism.recent-dirs";
+const COLLAPSED_FOLDERS_KEY = "astrism.collapsed-folders";
 
 function loadCollapsedFolders() {
   try {

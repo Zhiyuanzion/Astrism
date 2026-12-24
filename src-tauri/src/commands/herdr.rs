@@ -3367,18 +3367,18 @@ pub(crate) fn agent_turn_session_id_for_room(room_id: &str, agent_type: &str) ->
 /// The pi extension that bridges every pi session directly into Astrism's
 /// local loopback MCP server (no direct `hc exec` bypass). Exposes all 4 tools:
 /// `hub_ui_render`, `hub_list_agents`, `hub_delegate_agent`, `hub_handoff_agent`.
-pub const SUBAGENT_EXTENSION_TS: &str = r#"// hub-panel MCP bridge extension (auto-generated; do not edit by hand)
+pub const SUBAGENT_EXTENSION_TS: &str = r#"// astrism MCP bridge extension (auto-generated; do not edit by hand)
 import { Type } from "typebox";
 
 export default function (pi) {
   let nextRpcId = 1;
 
   async function callHubMcp(toolName, args, signal) {
-    const url = (process.env.HUB_PANEL_MCP_URL || "").trim();
-    const token = (process.env.HUB_PANEL_MCP_TOKEN || "").trim();
-    const sessionId = (process.env.HUB_PANEL_SESSION_ID || "").trim();
+    const url = (process.env.ASTRISM_MCP_URL || "").trim();
+    const token = (process.env.ASTRISM_MCP_TOKEN || "").trim();
+    const sessionId = (process.env.ASTRISM_SESSION_ID || "").trim();
     if (!url || !token) {
-      throw new Error("Astrism 本地 MCP 服务未注入（缺少 HUB_PANEL_MCP_URL 或 HUB_PANEL_MCP_TOKEN）");
+      throw new Error("Astrism 本地 MCP 服务未注入（缺少 ASTRISM_MCP_URL 或 ASTRISM_MCP_TOKEN）");
     }
     const headers = {
       "Content-Type": "application/json",
@@ -5084,7 +5084,7 @@ pub async fn herdr_send_prompt(
     if text.is_empty() {
         return Err("指令内容不能为空".to_string());
     }
-    let mut params = json!({"terminal": tid, "text": text, "caller": "hub-panel"});
+    let mut params = json!({"terminal": tid, "text": text, "caller": "astrism"});
     if wait.unwrap_or(false) {
         params["wait"] = json!(true);
         params["timeout"] = json!(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
@@ -5225,7 +5225,7 @@ pub fn herdr_ensure_temp_chat_dir(app: AppHandle) -> Result<String, String> {
     let base = app
         .path()
         .app_data_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("hub-panel"));
+        .unwrap_or_else(|_| std::env::temp_dir().join("astrism"));
     let dir = base.join("chat-sessions");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时聊天目录失败: {e}"))?;
     Ok(dir.to_string_lossy().to_string())
@@ -5568,7 +5568,7 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         use tokio::net::windows::named_pipe::ServerOptions;
         use std::time::Duration;
-        let name = format!(r"\\.\pipe\hub-panel-test-{}-{}", std::process::id(), super::now_ms());
+        let name = format!(r"\\.\pipe\astrism-test-{}-{}", std::process::id(), super::now_ms());
         let server = ServerOptions::new().first_pipe_instance(true).create(&name).unwrap();
         let responder = async {
             server.connect().await.unwrap();
@@ -5866,10 +5866,10 @@ mod tests {
         std::fs::write(
             codex_dir_create(&codex_dir).join("config.toml"),
             r#"
-[mcp_servers.hub_panel]
+[mcp_servers.astrism]
 url = "http://127.0.0.1:9999/mcp"
 
-[mcp_servers.hub_panel.env]
+[mcp_servers.astrism.env]
 FOO = "bar"
 
 [mcp_servers."my-fs"]
@@ -5887,7 +5887,7 @@ enabled = false
             "---\ndescription: 性能分析\n---\n",
         ).unwrap();
         let codex = super::collect_agent_mentions("codex", &home, None, None, Some(&cwd));
-        assert_eq!(find(&codex, "hub_panel").unwrap()["kind"], "mcp");
+        assert_eq!(find(&codex, "astrism").unwrap()["kind"], "mcp");
         assert_eq!(find(&codex, "my-fs").unwrap()["kind"], "mcp");
         assert_eq!(find(&codex, "reviewer").unwrap()["kind"], "plugin");
         assert!(find(&codex, "off_plugin").is_none());

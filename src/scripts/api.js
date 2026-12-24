@@ -253,7 +253,7 @@ const mockState = {
     agents_md: "# AGENTS.md — 群聊与多 Agent 协作手册\n\n- **Antigravity**: UI / 前端设计 / 系统分析与全局协调。\n- **Codex (`gpt-6.2-sol`)**: Rust 后端 / 算法重构 / 单元测试。\n- **Pi**: 敏捷脚本与快速验证。\n- **OMP (`custom:omp`)**: 轻量专项代理。\n\n在 Swarm 群聊中使用 `@agent` 点名即可拉起对应成员接力回复。",
     user_md: "# USER.md — 操作者档案\n\n- 偏好简洁中文汇报。\n- 下载工具: aria2 (:6800)，网关: Magpie (:3425)，控制面: Herdr。",
     memory_md: "# MEMORY.md — 自动同步长期记忆\n\n- [架构偏好] (置顶) 前端 UI 由主控直写，非 UI Rust 后端优先委托 Codex。\n",
-    docs_dir: "Mock:/AppData/local.hub.panel/orchestrator",
+    docs_dir: "Mock:/AppData/local.astrism/orchestrator",
   },
 };
 
@@ -389,7 +389,7 @@ async function invokeCmd(cmd, args = {}) {
     case "herdr_agent_mentions": {
       const a = String(args.agent || "claude").toLowerCase();
       const items = [
-        { id: "hub_panel", label: "hub_panel", kind: "mcp", desc: "内置回环 MCP 服务（Swarm/UI）", source: "mcp" },
+        { id: "astrism", label: "astrism", kind: "mcp", desc: "内置回环 MCP 服务（Swarm/UI）", source: "mcp" },
       ];
       if (a.includes("claude")) {
         items.unshift(

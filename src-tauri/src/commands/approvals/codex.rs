@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn initialize() -> Value {
     json!({"id":1, "method":"initialize", "params":{
-        "clientInfo":{"name":"hub_panel", "title":"Astrism", "version":env!("CARGO_PKG_VERSION")},
+        "clientInfo":{"name":"astrism", "title":"Astrism", "version":env!("CARGO_PKG_VERSION")},
         "capabilities":{"experimentalApi":true, "requestAttestation":false, "requiredHumanApproval":true}
     }})
 }

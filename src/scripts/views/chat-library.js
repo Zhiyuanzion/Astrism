@@ -38,7 +38,7 @@ export function folderId(path) {
   if (!raw || raw === "-") return null;
   const key = (raw.startsWith("\\\\") ? "\\" : "") + raw.replace(/\\+/g, "\\").replace(/\\+$/, "").toLowerCase();
   // The Tauri temporary working directory is an implementation detail.
-  if (/(^|\\)(local\.hub\.panel|hub-panel)\\chat-sessions$/.test(key)) return null;
+  if (/(^|\\)(local\.astrism|astrism)\\chat-sessions$/.test(key)) return null;
   return "cwd:" + key;
 }
 

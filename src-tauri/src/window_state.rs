@@ -216,7 +216,7 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let directory = std::env::temp_dir().join(format!(
-            "hub-panel-winstate-{}-{}",
+            "astrism-winstate-{}-{}",
             std::process::id(),
             nonce
         ));

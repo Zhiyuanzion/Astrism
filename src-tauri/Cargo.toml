@@ -1,12 +1,12 @@
 [package]
-name = "hub-panel"
+name = "astrism"
 version = "0.1.0"
 description = "Local desktop workspace for AI agents, Swarm collaboration, and plugins"
 authors = ["Astrism"]
 edition = "2021"
 
 [lib]
-name = "hub_panel_lib"
+name = "astrism_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

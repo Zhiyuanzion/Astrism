@@ -128,15 +128,15 @@ pub fn developer_instructions_args(text: &str) -> Vec<String> {
 pub fn mcp_args(url: &str, session_id: &str) -> Vec<String> {
     let mut args = vec![
         "-c".to_string(),
-        format!("mcp_servers.hub_panel.url=\"{}\"", toml_escape(url)),
+        format!("mcp_servers.astrism.url=\"{}\"", toml_escape(url)),
         "-c".to_string(),
-        "mcp_servers.hub_panel.bearer_token_env_var=\"HUB_PANEL_MCP_TOKEN\"".to_string(),
+        "mcp_servers.astrism.bearer_token_env_var=\"ASTRISM_MCP_TOKEN\"".to_string(),
     ];
     let sid = session_id.trim();
     if !sid.is_empty() {
         args.push("-c".to_string());
         args.push(format!(
-            "mcp_servers.hub_panel.http_headers={{ \"X-Hub-Session-Id\" = \"{}\" }}",
+            "mcp_servers.astrism.http_headers={{ \"X-Hub-Session-Id\" = \"{}\" }}",
             toml_escape(sid)
         ));
     }

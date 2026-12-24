@@ -17,15 +17,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::AbortHandle;
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
-pub const SERVER_NAME: &str = "hub-panel";
+pub const SERVER_NAME: &str = "astrism";
 pub const SERVER_VERSION: &str = "1.0.0";
 pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_UI_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_PERSISTED_UI_WIDGETS: usize = 30;
 pub const SESSION_HEADER: &str = "x-hub-session-id";
-pub const ENV_MCP_URL: &str = "HUB_PANEL_MCP_URL";
-pub const ENV_MCP_TOKEN: &str = "HUB_PANEL_MCP_TOKEN";
-pub const ENV_SESSION_ID: &str = "HUB_PANEL_SESSION_ID";
+pub const ENV_MCP_URL: &str = "ASTRISM_MCP_URL";
+pub const ENV_MCP_TOKEN: &str = "ASTRISM_MCP_TOKEN";
+pub const ENV_SESSION_ID: &str = "ASTRISM_SESSION_ID";
 
 static NEXT_WIDGET_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
@@ -285,7 +285,7 @@ impl McpBridge {
         }
     }
 
-    /// Build Codex `-c` overrides that register `hub_panel` as an HTTP MCP server.
+    /// Build Codex `-c` overrides that register `astrism` as an HTTP MCP server.
     /// Uses `bearer_token_env_var` so the secret token stays off the CLI argv.
     pub fn codex_mcp_args(&self, session_id: &str) -> Vec<String> {
         crate::plugins::agents::codex::mcp_args(&self.url, session_id)
@@ -294,7 +294,7 @@ impl McpBridge {
     /// Write a short-lived session MCP config JSON file for Claude Code `--mcp-config`.
     /// Dropped automatically when the returned guard leaves scope.
     pub fn write_claude_mcp_config(&self, session_id: &str) -> Result<TempMcpConfig, String> {
-        let dir = std::env::temp_dir().join("hub-panel-mcp");
+        let dir = std::env::temp_dir().join("astrism-mcp");
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("无法创建临时 MCP 配置目录：{e}"))?;
         let seq = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
@@ -316,7 +316,7 @@ impl McpBridge {
         }
         let body = json!({
             "mcpServers": {
-                "hub_panel": {
+                "astrism": {
                     "type": "http",
                     "url": self.url,
                     "headers": headers,
@@ -1350,7 +1350,7 @@ mod tests {
         .await;
         assert_eq!(s_init, 200);
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(init["result"]["serverInfo"]["name"], "hub-panel");
+        assert_eq!(init["result"]["serverInfo"]["name"], "astrism");
 
         let (s_notif, _) = mcp_call(
             &bridge,
@@ -1545,21 +1545,21 @@ mod tests {
             let guard = bridge.write_claude_mcp_config("chat-abc").unwrap();
             let p = guard.path().to_path_buf();
             let content: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-            assert_eq!(content["mcpServers"]["hub_panel"]["type"], "http");
-            assert_eq!(content["mcpServers"]["hub_panel"]["url"], bridge.url());
+            assert_eq!(content["mcpServers"]["astrism"]["type"], "http");
+            assert_eq!(content["mcpServers"]["astrism"]["url"], bridge.url());
             assert_eq!(
-                content["mcpServers"]["hub_panel"]["headers"]["Authorization"],
+                content["mcpServers"]["astrism"]["headers"]["Authorization"],
                 format!("Bearer {}", bridge.token())
             );
             assert_eq!(
-                content["mcpServers"]["hub_panel"]["headers"]["X-Hub-Session-Id"],
+                content["mcpServers"]["astrism"]["headers"]["X-Hub-Session-Id"],
                 "chat-abc"
             );
             let codex_args = bridge.codex_mcp_args("chat-abc");
-            assert!(codex_args.iter().any(|a| a.contains("mcp_servers.hub_panel.url=")));
-            assert!(codex_args.iter().any(|a| a.contains("HUB_PANEL_MCP_TOKEN")));
+            assert!(codex_args.iter().any(|a| a.contains("mcp_servers.astrism.url=")));
+            assert!(codex_args.iter().any(|a| a.contains("ASTRISM_MCP_TOKEN")));
             assert!(codex_args.iter().any(|a| {
-                a.contains("mcp_servers.hub_panel.http_headers=")
+                a.contains("mcp_servers.astrism.http_headers=")
                     && a.contains("X-Hub-Session-Id")
                     && a.contains("chat-abc")
             }));

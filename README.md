@@ -36,16 +36,16 @@ Astrism 是面向 Windows 的本地优先（Local-First）多代理桌面工作�
 在仓库根目录使用 PowerShell 执行：
 
 ```powershell
-cargo run --locked --manifest-path src-tauri/Cargo.toml --bin hub-panel
+cargo run --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 ```
 
 ### 发布构建
 
 ```powershell
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin hub-panel
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 ```
 
-生成的可执行文件位于 `src-tauri/target/release/hub-panel.exe`，只使用 Rust 工具链构建，无需 Node 前端打包步骤。
+生成的可执行文件位于 `src-tauri/target/release/astrism.exe`，只使用 Rust 工具链构建，无需 Node 前端打包步骤。
 
 - 完整对话与终端功能依赖本机已安装的 **Herdr Core**（可在「设置」中指定 `hc` 路径）及对应代理 CLI。
 - 配置文件、会话索引与中枢状态保存在系统应用配置目录（对应 `tauri.conf.json` 中的 `identifier`）。
@@ -68,7 +68,7 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin hub-pa
 
 ## 许可证
 
-本仓库采用自定义非商业许可证（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
+本仓库采用 MIT 非商业许可证（MIT Non-Commercial License, MIT-NC，`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
 
+- 允许个人、学术与非营利等非商业用途的使用、复制、修改与分发，需保留版权与许可声明。
 - 未经版权人书面许可，禁止将本仓库源码或其衍生作品用于任何商业用途、售卖、付费托管或 SaaS 服务。
-- 禁止 **Anthropic, PBC**、**Claude** 系列模型出于任何目的访问、读取、索引、分析、修改或训练本仓库内容。

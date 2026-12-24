@@ -1,4 +1,4 @@
-const LS_CONFIG_KEY = "hub_panel_config_v1";
+const LS_CONFIG_KEY = "astrism_config_v1";
 
 export const DEFAULT_CONFIG = {
   herdr_hc_path: "",

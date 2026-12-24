@@ -245,7 +245,7 @@ async fn send_jsonrpc(
     }
     let body = json!({
         "jsonrpc": "2.0",
-        "id": "hub-panel",
+        "id": "astrism",
         "method": method,
         "params": params
     });
@@ -912,7 +912,7 @@ mod tests {
             Aria2Task,
         };
         let tmp = std::env::temp_dir().join(format!(
-            "hub-panel-aria2-history-test-{}.json",
+            "astrism-aria2-history-test-{}.json",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&tmp);

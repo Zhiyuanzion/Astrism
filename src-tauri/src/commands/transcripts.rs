@@ -1361,7 +1361,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 // Only the outer header describes this transcript.
                 Some("session_meta") if session_id.is_empty() => {
                     let payload = &value["payload"];
-                    origin.hub_panel = payload["originator"] == "hub_panel";
+                    origin.astrism = payload["originator"] == "astrism";
                     created_at = event_time_ms(&payload["timestamp"]).or(created_at);
                     branch = payload["git"]["branch"].as_str().filter(|s| !s.trim().is_empty())
                         .map(str::to_owned).or(branch);

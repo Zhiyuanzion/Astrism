@@ -7,7 +7,7 @@ use std::path::Path;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Origin {
-    pub hub_panel: bool,
+    pub astrism: bool,
     pub sidechain: bool,
     sdk: bool,
     parent_uuid: Option<String>,
@@ -243,7 +243,7 @@ fn recover_id(
     rows: &[HistorySession],
 ) -> Option<String> {
     let row = unique(rows.iter().filter(|row| {
-        row.origin.hub_panel
+        row.origin.astrism
             && row.history_base.is_none()
             && row.forked_from.is_none()
             && same_launch(chat, row)
@@ -481,7 +481,7 @@ mod tests {
         let raw = format!(
             "{}\n{}\n",
             json!({"type":"session_meta","payload":{"id":"native","cwd":"D:/project",
-                "timestamp":chat.created_ms+2_000,"originator":"hub_panel"}}),
+                "timestamp":chat.created_ms+2_000,"originator":"astrism"}}),
             json!({"type":"response_item","payload":{"type":"message","role":"user",
                 "content":[{"type":"input_text","text":"整理结果"}]}})
         );
@@ -504,7 +504,7 @@ mod tests {
         for mode in 0..5 {
             let mut copy = row.clone();
             match mode {
-                0 => copy.origin.hub_panel = false,
+                0 => copy.origin.astrism = false,
                 1 => copy.created_at += 20_000,
                 2 => copy.forked_from = Some("elsewhere".into()),
                 3 => copy.parent_thread = Some("parent".into()),

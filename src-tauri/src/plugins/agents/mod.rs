@@ -95,9 +95,9 @@ pub struct PermissionOption {
 
 pub fn mcp_env_vars(url: &str, token: &str, session_id: &str) -> [(&'static str, String); 3] {
     [
-        ("HUB_PANEL_MCP_URL", url.to_string()),
-        ("HUB_PANEL_MCP_TOKEN", token.to_string()),
-        ("HUB_PANEL_SESSION_ID", session_id.trim().to_string()),
+        ("ASTRISM_MCP_URL", url.to_string()),
+        ("ASTRISM_MCP_TOKEN", token.to_string()),
+        ("ASTRISM_SESSION_ID", session_id.trim().to_string()),
     ]
 }
 

@@ -10,7 +10,7 @@ use windows::{
 };
 
 pub fn claim() -> Result<Option<OwnedHandle>> {
-    open_or_signal(w!("Local\\local.hub.panel.activate"))
+    open_or_signal(w!("Local\\local.astrism.activate"))
 }
 
 fn open_or_signal(name: PCWSTR) -> Result<Option<OwnedHandle>> {
@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn second_process_signals_first_and_exit_releases_lock() {
-        let name = w!("Local\\local.hub.panel.test.activate");
+        let name = w!("Local\\local.astrism.test.activate");
         if std::env::var_os("PANEL_TEST_SECOND_LAUNCH").is_some() {
             assert!(open_or_signal(name).unwrap().is_none());
             return;
