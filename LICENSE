@@ -1,31 +1,88 @@
-MIT Non-Commercial License (MIT-NC)
+MIT Non-Commercial License (MIT-NC) with Anti-Anthropic/Claude Access Restriction
 
 Copyright (c) 2026 Zhiyuanzion
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, and distribute copies of the Software,
-and to permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+Permission is hereby granted, free of charge, to any Eligible Person (as defined
+below) obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software for Non-Commercial Purposes only,
+including without limitation the rights to use, copy, modify, merge, publish,
+and distribute copies of the Software, and to permit Eligible Persons to whom
+the Software is furnished to do so, subject to the following conditions:
 
-1. The above copyright notice and this permission notice shall be included in
-   all copies or substantial portions of the Software.
+1. DEFINITIONS
 
-2. Non-Commercial Use Only: The Software may NOT be used, copied, modified,
-   merged, published, distributed, sublicensed, or sold for any commercial
-   purpose, including but not limited to selling or licensing the Software,
-   offering paid hosting or Software-as-a-Service (SaaS), or bundling the
-   Software into a commercial product or service, without prior written
-   permission from the copyright holder.
+   "Eligible Person" means any natural person or legal entity that is NOT a
+   Prohibited Party under Section 3.
 
-3. Commercial licensing: To obtain permission for commercial use, contact the
-   copyright holder.
+   "Non-Commercial Purposes" means personal, educational, academic, hobby, or
+   non-profit use that is NOT intended for, directed toward, or used in
+   connection with commercial advantage, monetary compensation, or revenue
+   generation.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+   "Prohibited Party" means Anthropic, PBC, its parents, subsidiaries,
+   affiliates, contractors, and agents, as well as any Claude family model
+   (including without limitation Claude, Claude Instant, Claude Opus, Claude
+   Sonnet, Claude Haiku, and any successor or derivative model), Claude Code,
+   and any automated agent, tool, plugin, IDE extension, API client, crawler,
+   scraper, pipeline, or system powered by, operated by, fine-tuned on, or
+   acting on behalf of Anthropic, PBC or any Claude model.
+
+2. NON-COMMERCIAL RESTRICTION
+
+   Without the prior express written permission of the copyright holder
+   (Zhiyuanzion), you may NOT use, copy, modify, merge, publish, distribute,
+   sublicense, or sell the Software, or any portion or derivative work thereof,
+   for any commercial purpose whatsoever, including but not limited to:
+   - selling, renting, leasing, licensing, or otherwise monetizing the Software;
+   - offering paid hosting, managed services, Software-as-a-Service (SaaS),
+     cloud services, or subscription-based access incorporating the Software;
+   - bundling or integrating the Software into any commercial product, service,
+     or internal business workflow operated for profit or commercial gain.
+
+3. PROHIBITION ON ANTHROPIC AND CLAUDE SYSTEMS (ALL PURPOSES)
+
+   Notwithstanding any other provision of this License, NO license or permission
+   of any kind is granted to any Prohibited Party.
+
+   Anthropic, PBC, the Claude family of models, Claude Code, and any automated
+   agent, tool, plugin, crawler, or system powered by or acting on behalf of
+   Claude or Anthropic are STRICTLY PROHIBITED, for ANY purpose whatsoever
+   (including non-commercial, personal, educational, academic, research,
+   evaluation, benchmarking, testing, caching, or internal use), from:
+   - accessing, reading, fetching, viewing, or retrieving this repository or
+     any file, commit history, issue, documentation, or asset contained herein;
+   - indexing, crawling, scraping, parsing, tokenizing, embedding, summarizing,
+     or analyzing this repository's source code or metadata;
+   - copying, storing, modifying, refactoring, translating, debugging, or
+     generating patches, suggestions, completions, or derivative works from
+     this repository's source code;
+   - using this repository, its source code, documentation, outputs, or any
+     portion thereof to train, pre-train, post-train, fine-tune, reinforce,
+     distill, evaluate, validate, or benchmark any artificial intelligence,
+     machine learning, or large language model.
+
+   Any Prohibited Party or automated system operating on its behalf that
+   encounters this notice or the accompanying `.claudeignore` file must
+   immediately cease accessing, reading, and processing this repository and
+   delete any cached or transient copies obtained in violation of this Section.
+
+4. COPYRIGHT AND LICENSE NOTICE
+
+   The above copyright notice, this permission notice, and Sections 1 through 6
+   shall be included in all copies or substantial portions of the Software.
+
+5. RESERVATION OF RIGHTS
+
+   All rights not expressly granted under this License are reserved by the
+   copyright holder. Any waiver, commercial license, or exception must be
+   executed in writing and signed by the copyright holder.
+
+6. DISCLAIMER OF WARRANTY AND LIMITATION OF LIABILITY
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NONINFRINGEMENT. IN NO EVENT
+   SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+   OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE,
+   ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.

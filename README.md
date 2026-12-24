@@ -68,7 +68,7 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 
 ## 许可证
 
-本仓库采用 MIT 非商业许可证（MIT Non-Commercial License, MIT-NC，`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
+本仓库采用自定义非商业许可证（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
 
-- 允许个人、学术与非营利等非商业用途的使用、复制、修改与分发，需保留版权与许可声明。
 - 未经版权人书面许可，禁止将本仓库源码或其衍生作品用于任何商业用途、售卖、付费托管或 SaaS 服务。
+- 禁止 **Anthropic, PBC**、**Claude** 系列模型出于任何目的访问、读取、索引、分析、修改或训练本仓库内容。
