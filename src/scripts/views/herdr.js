@@ -1229,13 +1229,21 @@ function agentDefaultModel(agent) {
 async function loadAgentCatalog(agent) {
   const key = catalogKey(agent);
   const cached = AGENT_CATALOG_CACHE.get(key);
-  if (cached) return cached.request ?? cached;
+  if (cached && (cached.source === "pending" || (cached.source !== "error" && Array.isArray(cached.models) && cached.models.length > 0))) {
+    return cached.request ?? cached;
+  }
   // Both pickers must await the real request. Resolving a pending placeholder
   // immediately would keep remounting the picker and starve the IPC response.
   const pending = { models: [], thinkingEmbedded: false, source: "pending" };
   AGENT_CATALOG_CACHE.set(key, pending);
   pending.request = fetchAgentCatalog(key).then((catalog) => {
-    if (AGENT_CATALOG_CACHE.get(key) === pending) AGENT_CATALOG_CACHE.set(key, catalog);
+    if (AGENT_CATALOG_CACHE.get(key) === pending) {
+      if (catalog.source === "error" || !Array.isArray(catalog.models) || catalog.models.length === 0) {
+        AGENT_CATALOG_CACHE.delete(key);
+      } else {
+        AGENT_CATALOG_CACHE.set(key, catalog);
+      }
+    }
     return catalog;
   });
   return pending.request;
@@ -2415,6 +2423,16 @@ export function initHerdrView(container, hooks = {}) {
         const cur = past ? { id, agent: past.agent, model: detailsBySessionId.get(id)?.model || past.model }
           : store.herdr.agentSessions.find((s) => s.id === id);
         if (cur) mountChatComposerPickers(cur);
+      } else if (activeSubView.startsWith("swarm:")) {
+        const fields = [...subpanelPaneEl.querySelectorAll("textarea,input")].map((e) => [e.id, e.name, e.value, e.checked]);
+        renderSubpanel(activeSubView);
+        subpanelPaneEl.querySelectorAll("textarea,input").forEach((e, i) => {
+          const f = fields[i];
+          if (f && f[0] === e.id && f[1] === e.name) {
+            e.value = f[2];
+            e.checked = f[3];
+          }
+        });
       }
     }
     if (topic==="plugins") {

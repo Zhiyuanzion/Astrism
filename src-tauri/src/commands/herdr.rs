@@ -2489,26 +2489,60 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
         "claude" | "claude-code" => Ok(claude_catalog(&claude_settings())),
         "antigravity" | "agy" => {
             let adapter = super::agents::adapter_for("agy");
-            let mut cmd = Command::new(find_agent_executable("antigravity").unwrap_or_else(|| "agy".into()));
+            let agy_bin = {
+                let native = super::agents::agy::resolve_agy_binary();
+                if native.is_file() {
+                    native.to_string_lossy().into_owned()
+                } else {
+                    find_agent_executable("antigravity").unwrap_or_else(|| "agy".into())
+                }
+            };
+            let cache_path = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(home_dir_path)
+                .join("herdr")
+                .join("agy_models_cache.txt");
+            let mut cmd = Command::new(&agy_bin);
             cmd.arg("models").stdin(std::process::Stdio::null()).kill_on_drop(true);
             hide_console(&mut cmd);
             inject_proxy_env(&mut cmd);
             let mut sign_in = false;
             let mut catalog = adapter.parse_catalog("");
-            if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(12), cmd.output()).await {
+            if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(25), cmd.output()).await {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 sign_in = stderr.contains("Please sign in") || stdout.contains("Please sign in");
                 if out.status.success() {
                     catalog = adapter.parse_catalog(&stdout);
-                    if catalog.models.is_empty() { catalog = adapter.parse_catalog(&stderr); }
+                    if catalog.models.is_empty() {
+                        catalog = adapter.parse_catalog(&stderr);
+                    } else if let Some(parent) = cache_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                        let _ = std::fs::write(&cache_path, stdout.as_bytes());
+                    }
                 }
             }
             if catalog.models.is_empty() {
-                if let Ok(res) = herdr_request(&state, "machine.exec", json!({"argv":["agy","models"],"timeout":12}), Duration::from_secs(14)).await {
+                if let Ok(res) = herdr_request(&state, "machine.exec", json!({"argv":["agy","models"],"timeout":25}), Duration::from_secs(27)).await {
                     let bytes = base64_decode(res["stdout"].as_str().unwrap_or_default());
-                    catalog = adapter.parse_catalog(&String::from_utf8_lossy(&bytes));
+                    let text = String::from_utf8_lossy(&bytes);
+                    catalog = adapter.parse_catalog(&text);
+                    if !catalog.models.is_empty() {
+                        if let Some(parent) = cache_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                            let _ = std::fs::write(&cache_path, text.as_bytes());
+                        }
+                    }
                     sign_in |= String::from_utf8_lossy(&base64_decode(res["stderr"].as_str().unwrap_or_default())).contains("Please sign in");
+                }
+            }
+            if catalog.models.is_empty() {
+                if let Ok(cached_raw) = std::fs::read_to_string(&cache_path) {
+                    let cached_cat = adapter.parse_catalog(&cached_raw);
+                    if !cached_cat.models.is_empty() {
+                        catalog = cached_cat;
+                        catalog.source = "agy models (cached)".to_string();
+                    }
                 }
             }
             let (configured, _) = agent_configured_model("antigravity");
