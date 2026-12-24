@@ -4427,7 +4427,7 @@ export function initHerdrView(container, hooks = {}) {
     return store.herdr.agentSessions.find(s => s.id === sid);
   }
 
-  const STEERABLE_AGENTS = new Set(["codex", "claude", "pi", "omp"]);
+  const STEERABLE_AGENTS = new Set(["codex", "claude", "pi", "omp", "antigravity", "agy"]);
   function canSteer(sid) {
     const run = controls.run(sid);
     return !!run && !run.stopping && STEERABLE_AGENTS.has(catalogKey(sessionFor(sid)?.agent));

@@ -1508,8 +1508,26 @@ fn forward_delegate_event(
     );
 }
 
+fn build_agy_steer_prompt(
+    previous_prompt: &str,
+    steer_text: &str,
+    has_bound_session: bool,
+) -> String {
+    let steer = steer_text.trim();
+    if has_bound_session {
+        steer.to_string()
+    } else {
+        format!(
+            "{}\n\n[用户运行中插话补充/纠正]\n{}",
+            previous_prompt.trim(),
+            steer
+        )
+    }
+}
+
 /// Run an Antigravity (`agy`) turn as a direct child process in `stream-json` mode,
-/// honoring plugin CLI override/extra args, MCP Bridge env injection, and Intelligent UI.
+/// honoring plugin CLI override/extra args, MCP Bridge env injection, Intelligent UI,
+/// and runtime steering (interrupting the active child and resuming seamlessly).
 #[allow(clippy::too_many_arguments)]
 async fn streaming_agy_turn(
     app: &AppHandle,
@@ -1531,81 +1549,113 @@ async fn streaming_agy_turn(
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);
-    let iui_prompt = intelligent_ui_enabled
-        .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(false));
-    let argv = super::agents::turn_argv_for_with_options(
-        "agy",
-        &super::agents::TurnSpec {
-            agent_session_id: session.agent_session_id.as_deref(),
-            model,
-            thinking,
-            ephemeral: false,
-            prompt: &effective_prompt,
-        },
-        None,
-        None,
-        plugin_cfg,
-        iui_prompt,
-    )?;
     let executable = configured_cli
         .map(PathBuf::from)
         .or_else(|| find_agent_executable("antigravity").map(PathBuf::from))
         .unwrap_or_else(super::agents::agy::resolve_agy_binary);
-    let mut cmd = Command::new(executable);
-    cmd.args(&argv[1..]);
-    if let Some(mcp) = state.mcp.as_deref() {
-        mcp.apply_env(&mut cmd, &session.id);
-    }
-    if !session.cwd.trim().is_empty() {
-        cmd.current_dir(session.cwd.trim());
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    hide_console(&mut cmd);
-    inject_proxy_env(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动 agy 失败: {e}"))?;
-    let started = std::time::Instant::now();
+    let mut steering = super::run_control::listen_steer(&session.id);
     let sid = session.id.clone();
-    let mut reply = String::new();
-    let mut deltas = String::new();
+    let mut current_prompt = effective_prompt;
     let mut thinking_text = String::new();
     let mut tools: Vec<Value> = Vec::new();
-    let mut active_tools: HashMap<i64, (String, Value)> = HashMap::new();
-    let mut step_saw_thinking: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut tokens_out: u64 = 0;
     let mut duration_ms: u64 = 0;
     let mut agent_session_id = session.agent_session_id.clone();
     let mut awaiting_session = agent_session_id
         .as_deref()
         .is_none_or(|id| id.is_empty() || id.starts_with("hub-"));
-    let mut last_progress = std::time::Instant::now() - Duration::from_secs(10);
-    let mut turn_error: Option<String> = None;
-    let mut settled = false;
-    let stderr = child.stderr.take().ok_or("无法读取错误输出")?;
-    let stderr_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        let mut tail = String::new();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if !line.trim().is_empty() {
-                tail = line.chars().take(400).collect();
-            }
+
+    loop {
+        let iui_prompt = intelligent_ui_enabled
+            .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(false));
+        let argv = super::agents::turn_argv_for_with_options(
+            "agy",
+            &super::agents::TurnSpec {
+                agent_session_id: agent_session_id.as_deref(),
+                model,
+                thinking,
+                ephemeral: false,
+                prompt: &current_prompt,
+            },
+            None,
+            None,
+            plugin_cfg,
+            iui_prompt,
+        )?;
+        let mut cmd = Command::new(&executable);
+        cmd.args(&argv[1..]);
+        if let Some(mcp) = state.mcp.as_deref() {
+            mcp.apply_env(&mut cmd, &session.id);
         }
-        tail
-    });
-    if let Some(stdout) = child.stdout.take() {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Some(line) = tokio::time::timeout(Duration::from_secs(600), lines.next_line())
-            .await
-            .map_err(|_| "agy 已有 10 分钟没有输出，已停止等待".to_string())?
-            .map_err(|e| format!("读取 agy 输出失败。{e}"))?
-        {
-            let Ok(ev) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
+        if !session.cwd.trim().is_empty() {
+            cmd.current_dir(session.cwd.trim());
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        hide_console(&mut cmd);
+        inject_proxy_env(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("启动 agy 失败: {e}"))?;
+        let started = std::time::Instant::now();
+        let mut reply = String::new();
+        let mut deltas = String::new();
+        let mut active_tools: HashMap<i64, (String, Value)> = HashMap::new();
+        let mut step_saw_thinking: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut last_progress = std::time::Instant::now() - Duration::from_secs(10);
+        let mut turn_error: Option<String> = None;
+        let mut settled = false;
+        let mut steered_next: Option<String> = None;
+        let stderr = child.stderr.take().ok_or("无法读取错误输出")?;
+        let stderr_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            let mut tail = String::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if !line.trim().is_empty() {
+                    tail = line.chars().take(400).collect();
+                }
+            }
+            tail
+        });
+        if let Some(stdout) = child.stdout.take() {
+            let mut lines = BufReader::new(stdout).lines();
+            loop {
+                let line = tokio::select! {
+                    biased;
+                    Some(msg) = steering.recv() => {
+                        let has_bound = agent_session_id
+                            .as_deref()
+                            .is_some_and(|id| !id.is_empty() && !id.starts_with("hub-"));
+                        let _ = app.emit(
+                            "herdr-log",
+                            HerdrLogEvent {
+                                session_id: sid.clone(),
+                                seq: None,
+                                kind: "steer".to_string(),
+                                content: msg.text.clone(),
+                                timestamp_ms: now_ms(),
+                                raw: Some(json!({})),
+                            },
+                        );
+                        let _ = msg.receipt.send(Ok(()));
+                        steered_next = Some(build_agy_steer_prompt(&current_prompt, &msg.text, has_bound));
+                        break;
+                    }
+                    res = tokio::time::timeout(Duration::from_secs(600), lines.next_line()) => {
+                        match res
+                            .map_err(|_| "agy 已有 10 分钟没有输出，已停止等待".to_string())?
+                            .map_err(|e| format!("读取 agy 输出失败。{e}"))?
+                        {
+                            Some(l) => l,
+                            None => break,
+                        }
+                    }
+                };
+                let Ok(ev) = serde_json::from_str::<Value>(line.trim()) else {
+                    continue;
+                };
             match ev["event"].as_str() {
                 Some("init") if awaiting_session => {
                     if let Some(id) = ev["conversation_id"]
@@ -1877,54 +1927,62 @@ async fn streaming_agy_turn(
                 }
                 _ => {}
             }
-        }
-    }
-    if reply.trim().is_empty() && !deltas.trim().is_empty() {
-        reply = deltas;
-    }
-    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-        .await
-        .map_err(|_| "agy 未正常结束".to_string())?
-        .map_err(|e| e.to_string())?;
-    let stderr = tokio::time::timeout(Duration::from_secs(1), stderr_task)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    if let Some(error) = turn_error {
-        return Err(format!(
-            "agy 请求失败。{}",
-            error.chars().take(400).collect::<String>()
-        ));
-    }
-    if reply.trim().is_empty() || (!settled && !status.success()) {
-        return Err(format!(
-            "agy 未完成回复。{}",
-            if stderr.is_empty() {
-                "请检查模型和连接，或稍后重试"
-            } else {
-                &stderr
             }
-        ));
+        }
+        if let Some(next_prompt) = steered_next {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            stderr_task.abort();
+            current_prompt = next_prompt;
+            continue;
+        }
+        if reply.trim().is_empty() && !deltas.trim().is_empty() {
+            reply = deltas;
+        }
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .map_err(|_| "agy 未正常结束".to_string())?
+            .map_err(|e| e.to_string())?;
+        let stderr = tokio::time::timeout(Duration::from_secs(1), stderr_task)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        if let Some(error) = turn_error {
+            return Err(format!(
+                "agy 请求失败。{}",
+                error.chars().take(400).collect::<String>()
+            ));
+        }
+        if reply.trim().is_empty() || (!settled && !status.success()) {
+            return Err(format!(
+                "agy 未完成回复。{}",
+                if stderr.is_empty() {
+                    "请检查模型和连接，或稍后重试"
+                } else {
+                    &stderr
+                }
+            ));
+        }
+        let tok_per_sec = if duration_ms > 0 {
+            tokens_out as f64 / (duration_ms as f64 / 1000.0)
+        } else {
+            0.0
+        };
+        return Ok(json!({
+            "reply": reply.trim(),
+            "actual_model": model,
+            "actual_thinking": Value::Null,
+            "cost_usd": Value::Null,
+            "tools": tools,
+            "thinking_text": thinking_text,
+            "agent_session_id": agent_session_id,
+            "tokens_out": tokens_out,
+            "duration_ms": duration_ms,
+            "tok_per_sec": tok_per_sec,
+            "mode": "json-stream",
+        }));
     }
-    let tok_per_sec = if duration_ms > 0 {
-        tokens_out as f64 / (duration_ms as f64 / 1000.0)
-    } else {
-        0.0
-    };
-    Ok(json!({
-        "reply": reply.trim(),
-        "actual_model": model,
-        "actual_thinking": Value::Null,
-        "cost_usd": Value::Null,
-        "tools": tools,
-        "thinking_text": thinking_text,
-        "agent_session_id": agent_session_id,
-        "tokens_out": tokens_out,
-        "duration_ms": duration_ms,
-        "tok_per_sec": tok_per_sec,
-        "mode": "json-stream",
-    }))
 }
 
 /// Convert a `pi`/`omp` print-mode argv (`-p --mode json ... [--] <prompt>`)
@@ -5405,10 +5463,21 @@ pub async fn hub_pick_folder(default_dir: Option<String>) -> Result<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::{
-        diff_suffix, normalize_agent_key,
+        build_agy_steer_prompt, diff_suffix, normalize_agent_key,
         resolve_hc_path, session_from_terminal, validate_terminal_id,
     };
     use serde_json::json;
+
+    #[test]
+    fn agy_steer_prompt_resumes_directly_when_bound_and_merges_when_unbound() {
+        assert_eq!(
+            build_agy_steer_prompt("先写文档", "  改用英文写  ", true),
+            "改用英文写"
+        );
+        let merged = build_agy_steer_prompt("先写文档", "改用英文写", false);
+        assert!(merged.contains("先写文档"));
+        assert!(merged.contains("改用英文写"));
+    }
 
     #[test]
     fn bind_once_without_replacing_live_chat_or_resurrecting_deleted_rows() {
