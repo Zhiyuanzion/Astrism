@@ -90,6 +90,15 @@
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
 }
 
+.new-chat-agent-head .agent-pill-btn.is-uninstalled {
+  opacity: 0.62;
+}
+
+.new-chat-agent-head .agent-pill-btn.is-uninstalled:hover,
+.new-chat-agent-head .agent-pill-btn.is-uninstalled.is-active {
+  opacity: 0.96;
+}
+
 .new-chat-agent-head .agent-pill-label {
   min-width: 0;
   max-width: 16ch;

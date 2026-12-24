@@ -328,8 +328,8 @@ pub async fn prepare(
 }
 
 fn build_input(root: &Path, agent: &str, text: &str, ids: &[String]) -> Result<Prepared, String> {
-    if !matches!(agent, "codex" | "claude" | "pi" | "omp") {
-        return Err("此代理不支持附件，请切换到 Codex、Claude、Pi 或 OMP；未发送任何内容".into());
+    if !matches!(agent, "codex" | "claude" | "pi" | "omp" | "agy" | "antigravity") {
+        return Err("此代理不支持附件，请切换到 Codex、Claude、Pi、OMP 或 Antigravity；未发送任何内容".into());
     }
     if ids.len() > MAX_FILES {
         return Err("每条消息最多添加 8 个文件".into());
@@ -359,6 +359,9 @@ fn build_input(root: &Path, agent: &str, text: &str, ids: &[String]) -> Result<P
                 return Err("Claude 单张图片不能超过 5 MiB".into());
             }
             receipt["source"] = json!("image");
+            if matches!(agent, "agy" | "antigravity") {
+                receipt["path"] = json!(m.path);
+            }
             images.push(m.path);
         } else {
             receipt["source"] = json!("file");
@@ -488,7 +491,7 @@ mod tests {
         )
         .unwrap();
         let ids = vec![image.id.clone(), doc.id, long.id];
-        for agent in ["codex", "claude", "pi", "omp"] {
+        for agent in ["codex", "claude", "pi", "omp", "agy"] {
             let prepared = build_input(&dir.0, agent, "", &ids).unwrap();
             assert_eq!(prepared.images, [image.path.clone()]);
             assert!(prepared.prompt.contains("请查看附件。"));

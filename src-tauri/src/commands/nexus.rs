@@ -24,7 +24,7 @@ const SCHEDULE_RUNNING: &str = "运行中";
 const SWARM_MAX_HOP: u8 = 2;
 const AGENT_TURN_TIMEOUT_SECS: u64 = 180;
 const DEFAULT_SOUL: &str = "# 人格与决策\n\n你是用户的 AI 总协调员，负责澄清目标、汇总进展并协调分工。\n沟通时结论先行，以短句为主。\n仅当用户明确要求拆解任务或安排执行时，才输出待确认的方案。经用户确认后再派发。\n";
-const DEFAULT_AGENTS: &str = "# 成员分工\n\n- Codex：后端、逻辑与测试。\n- Antigravity：前端、全栈与系统分析。\n- Pi：快速编码与脚本。\n- OMP：轻量定制 Agent。\n\n群聊中可用 `@agent` 点名，互相呼叫协同。\n";
+const DEFAULT_AGENTS: &str = "# 成员分工\n\n- Claude Code：复杂架构、代码审查与多文件重构。\n- Codex：后端、逻辑与测试。\n- Antigravity：前端、全栈与系统分析。\n- Pi：快速编码与脚本。\n- OMP：轻量定制 Agent。\n- DSH：深度推理与问题诊断。\n\n群聊中可用 `@agent` 点名，互相呼叫协同。\n";
 const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：默认用中文，先给结论，再补充必要细节。\n- 常用环境：当前工作区、Herdr Agent 终端与 aria2 下载。目录及运行状态以实时上下文为准。\n";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -347,7 +347,7 @@ fn chief_system_prompt(state: &NexusState, docs: &OrchestratorDocs, live_context
 本轮只拟定草案。用户审阅、编辑并点击「确认派发」后才执行。回复时不要自行使用工具或启动任务。下列记忆与实时状态只作为上下文。
 
 ```nexus-plan
-{{"summary":"简述本轮调度方案","steps":[{{"title":"任务标题","kind":"agent|aria2|schedule|memory","target":"codex|antigravity|pi|custom:omp 或下载 URL 或标签","payload":"详细可执行指令 / aria2 备注 / 记忆内容","interval_minutes":60}}]}}
+{{"summary":"简述本轮调度方案","steps":[{{"title":"任务标题","kind":"agent|aria2|schedule|memory","target":"claude|codex|antigravity|pi|custom:omp|dsh 或下载 URL 或标签","payload":"详细可执行指令 / aria2 备注 / 记忆内容","interval_minutes":60}}]}}
 ```
 每一步只选一种 kind。schedule 的 target 是 Agent，interval_minutes 用于周期任务。
 
@@ -389,10 +389,12 @@ fn brain_prompt(
 fn agent_name(name: &str) -> String {
     let name = name.trim();
     match name.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude code" | "cc" => "claude".to_string(),
         "codex" | "codex-cli" | "openai codex" => "codex".to_string(),
         "antigravity" | "agy" | "google antigravity" => "antigravity".to_string(),
         "pi" | "pi-agent" | "pi coding agent" => "pi".to_string(),
         "omp" | "custom:omp" | "oh-my-pi" | "oh my pi" => "custom:omp".to_string(),
+        "dsh" | "deepseek" => "dsh".to_string(),
         _ => name.to_string(),
     }
 }
@@ -758,11 +760,13 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         for (member, name) in members.iter().zip(&names) {
             let key = member.agent_type.to_lowercase();
             let is_alias = match token {
+                "claude" | "claude-code" | "cc" => key == "claude" || key.contains("claude"),
                 "codex" => key.contains("codex"),
                 "antigravity" | "agy" => key.contains("antigravity") || key.contains("agy"),
                 "pi" => key == "pi",
                 "omp" | "custom:omp" => key.contains("omp"),
-                _ => false,
+                "dsh" => key == "dsh",
+                _ => !token.is_empty() && (key == token || key.strip_prefix("custom:") == Some(token)),
             };
             if (all || is_alias || (!token.is_empty() && token == name)) && seen.insert(key) {
                 mentions.push(member.agent_type.clone());
@@ -782,10 +786,12 @@ fn new_swarm_member(
         return Err("成员类型不能为空".to_string());
     }
     let (display_name, default_role) = match agent_type.as_str() {
+        "claude" => ("Claude Code", "复杂架构、代码审查与多文件重构"),
         "codex" => ("Codex", "后端、逻辑与测试"),
         "antigravity" => ("Antigravity", "前端、全栈与系统分析"),
         "pi" => ("Pi", "快速编码与脚本"),
         "custom:omp" => ("OMP", "轻量定制 Agent"),
+        "dsh" => ("DSH", "深度推理与问题诊断"),
         _ => (agent_type.as_str(), "群聊协作"),
     };
     Ok(SwarmMember {
@@ -1083,8 +1089,20 @@ fn swarm_prompt(
     } else {
         room.project_dir.trim().to_string()
     };
+    let mention_hints = if room.members.is_empty() {
+        "`@agent`".to_string()
+    } else {
+        room.members
+            .iter()
+            .map(|m| {
+                let handle = m.agent_type.strip_prefix("custom:").unwrap_or(&m.agent_type);
+                format!("`@{handle}`")
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
     format!(
-        "你是 {speaker}，负责{role}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各 Agent 拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 `@codex` / `@antigravity` / `@pi` / `@omp` 点名。\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}\n\n实时上下文\n{live_context}\n{ping}\n请回应触发本轮的看板消息\n{}：{}",
+        "你是 {speaker}，负责{role}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各 Agent 拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}\n\n实时上下文\n{live_context}\n{ping}\n请回应触发本轮的看板消息\n{}：{}",
         room.title,
         dir_note,
         trigger.sender_name,
@@ -2181,5 +2199,47 @@ mod tests {
         assert!(prompt.contains("D:\\code\\panel"));
         assert!(!prompt.contains("SOUL.md"));
         assert!(!prompt.contains("MEMORY.md"));
+    }
+
+    #[test]
+    fn swarm_supports_claude_dsh_and_custom_plugin_agents() {
+        assert_eq!(agent_name("claude"), "claude");
+        assert_eq!(agent_name("claude-code"), "claude");
+        assert_eq!(agent_name("cc"), "claude");
+        assert_eq!(agent_name("dsh"), "dsh");
+
+        let claude = new_swarm_member("claude-code", None, None).unwrap();
+        assert_eq!(claude.agent_type, "claude");
+        assert_eq!(claude.display_name, "Claude Code");
+
+        let dsh = new_swarm_member("dsh", None, None).unwrap();
+        assert_eq!(dsh.agent_type, "dsh");
+        assert_eq!(dsh.display_name, "DSH");
+
+        let custom = new_swarm_member("custom:mybot", None, None).unwrap();
+        assert_eq!(custom.agent_type, "custom:mybot");
+
+        let members = [claude, dsh, custom];
+        assert_eq!(
+            parse_swarm_mentions("@cc 审查一下，@dsh 分析原因，@mybot 跑回归", &members),
+            ["claude", "dsh", "custom:mybot"]
+        );
+
+        let room = SwarmRoom {
+            id: "r2".to_string(),
+            title: "插件联调群".to_string(),
+            project_dir: "E:\\Agent_output\\Projects\\Astrism".to_string(),
+            members: members.to_vec(),
+            ..SwarmRoom::default()
+        };
+        let trigger = SwarmMessage {
+            sender_name: "用户".to_string(),
+            content: "@claude 看下架构".to_string(),
+            ..SwarmMessage::default()
+        };
+        let prompt = super::swarm_prompt(&room, &trigger, "Claude Code", "架构", "在线", false);
+        assert!(prompt.contains("`@claude`"));
+        assert!(prompt.contains("`@dsh`"));
+        assert!(prompt.contains("`@mybot`"));
     }
 }

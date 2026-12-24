@@ -1,8 +1,9 @@
-import { getService } from "../plugins/services.js";
+import { getService, listServices } from "../plugins/services.js";
+import { BUILTIN_AGENT_KEYS } from "../../plugins/agents/shared.js";
 const gateway=()=>getService("modelGateway");
 const downloads=()=>getService("downloads");
 const gatewayModels=()=>gateway()?.models || [];
-import { isSendKey } from "../chat-display.js";
+import { agentServiceKey, isSendKey } from "../chat-display.js";
 import { swarmCalls, swarmResult } from "./hive.js";
 import { api } from "../api.js";
 import { renderMemoryCloudSvg } from "../memory-cloud.js";
@@ -10,20 +11,81 @@ import { mountPopoverSelect } from "../popover-select.js";
 import { escapeHtml, formatTime, notifyStore, store } from "../store.js";
 import { buildSwarmOverviewData, renderSwarmTopologySvg } from "../swarm-overview.js";
 
-const KNOWN_AGENTS = [
-  { id: "antigravity", label: "Antigravity" },
-  { id: "codex", label: "Codex" },
-  { id: "pi", label: "Pi" },
-  { id: "custom:omp", label: "OMP" },
-];
+const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
+
+const FALLBACK_AGENT_LABELS = {
+  claude: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  pi: "Pi",
+  "custom:omp": "OMP",
+  dsh: "DSH",
+};
+
+/**
+ * Dynamically read Swarm-eligible agents from active Agent plugins (`agent:*` services)
+ * merged with Herdr's enabled agent catalog (for custom non-builtin agents).
+ */
+function getPluginSwarmAgents() {
+  const rows = Array.isArray(store.herdr.agents) ? store.herdr.agents : [];
+  const rowByNorm = new Map();
+  for (const r of rows) {
+    const rawType = r?.agent_type || r?.agentType;
+    if (!rawType) continue;
+    rowByNorm.set(normalizeAgentKey(rawType), r);
+  }
+
+  const pluginServices = listServices("agent:");
+  const pluginHostActive = pluginServices.length > 0;
+  const byId = new Map();
+
+  // 1. Primary source: active Agent plugins registered in the plugin host.
+  for (const svc of pluginServices) {
+    const desc = svc.value || {};
+    const rawKey = String(desc.key || svc.name.slice("agent:".length)).trim();
+    if (!rawKey) continue;
+    const id = normalizeAgentKey(rawKey);
+    const row = rowByNorm.get(id);
+    if (row && row.enabled === false) continue;
+    if (!byId.has(id)) {
+      byId.set(id, {
+        id,
+        label: desc.name || row?.display_name || row?.name || FALLBACK_AGENT_LABELS[id] || rawKey,
+        available: row ? row.available !== false : true,
+        pluginId: desc.pluginId || svc.ownerId || "",
+      });
+    }
+  }
+
+  // 2. Also include custom/non-builtin enabled agents from Herdr catalog
+  //    (skip built-in agents whose plugin is disabled when plugin host is active).
+  for (const [id, row] of rowByNorm.entries()) {
+    if (byId.has(id)) continue;
+    if (row.enabled === false) continue;
+    const svcKey = agentServiceKey(id);
+    if (pluginHostActive && BUILTIN_AGENT_PLUGIN_SET.has(svcKey) && !getService("agent:" + svcKey)) {
+      continue;
+    }
+    byId.set(id, {
+      id,
+      label: row.display_name || row.name || FALLBACK_AGENT_LABELS[id] || id,
+      available: row.available !== false,
+      pluginId: "",
+    });
+  }
+
+  // 3. Fallback only if neither plugins nor catalog have loaded yet.
+  if (!byId.size && !pluginHostActive && !rows.length) {
+    for (const [id, label] of Object.entries(FALLBACK_AGENT_LABELS)) {
+      byId.set(id, { id, label, available: true, pluginId: "" });
+    }
+  }
+
+  return Array.from(byId.values());
+}
 
 function enabledKnownAgents() {
-  const rows = Array.isArray(store.herdr.agents) ? store.herdr.agents : null;
-  if (!rows || !rows.length) return KNOWN_AGENTS;
-  return KNOWN_AGENTS.filter((a) => {
-    const row = rows.find((r) => normalizeAgentKey(r.agent_type) === normalizeAgentKey(a.id));
-    return !row || (row.enabled !== false && row.available !== false);
-  });
+  return getPluginSwarmAgents();
 }
 
 const PRESET_AVATARS = [
@@ -83,11 +145,14 @@ function formatAge(ms) {
 
 export function normalizeAgentKey(raw) {
   const s = String(raw || "").trim().toLowerCase();
-  if (s === "omp" || s.includes("omp")) return "custom:omp";
-  if (s.includes("agy") || s.includes("antigravity")) return "antigravity";
+  if (!s) return "antigravity";
+  if (s === "omp" || s === "custom:omp" || s.includes("omp")) return "custom:omp";
+  if (s === "agy" || s === "antigravity" || s.includes("agy") || s.includes("antigravity")) return "antigravity";
+  if (s === "claude" || s === "claude-code" || s.includes("claude")) return "claude";
   if (s.includes("codex")) return "codex";
   if (s === "pi") return "pi";
-  return raw || "antigravity";
+  if (s === "dsh" || s.includes("deepseek")) return "dsh";
+  return s;
 }
 
 export function buildLiveContextSnapshot() {
@@ -776,25 +841,43 @@ export function openNewSwarmModal({
         <div id="swm-folder-host"></div>
       </div>
       <div class="inline-field">
-        <label>群聊成员与各自模型</label>
+        <label>群聊成员与各自模型 <span class="account-note">（来自已启用的 Agent 插件）</span></label>
         <div class="swarm-pick-rows" id="swm-members">
-          ${enabledKnownAgents().map(
-            (a) => `
+          ${(() => {
+            const agents = getPluginSwarmAgents();
+            if (!agents.length) {
+              return `<div class="account-note" style="padding:8px 0;">当前未启用任何 Agent 插件，请先在「插件」页启用本地代理插件。</div>`;
+            }
+            const preferred = ["claude", "codex", "antigravity"];
+            const defaultChecked = new Set(
+              preferred.filter((id) => agents.some((a) => a.id === id)).slice(0, 2)
+            );
+            if (defaultChecked.size < 2) {
+              for (const a of agents) {
+                if (defaultChecked.size >= 2) break;
+                defaultChecked.add(a.id);
+              }
+            }
+            return agents
+              .map(
+                (a, idx) => `
             <div class="swarm-pick-row">
               <label class="swarm-pick-chip">
-                <input type="checkbox" value="${escapeHtml(a.id)}" ${a.id === "antigravity" || a.id === "codex" ? "checked" : ""} />
+                <input type="checkbox" value="${escapeHtml(a.id)}" ${defaultChecked.has(a.id) ? "checked" : ""} />
                 ${agentSvgFn ? agentSvgFn(a.id) : ""}
                 <span>${escapeHtml(a.label)}</span>
               </label>
-              <div class="swarm-pick-model" data-swm-model="${escapeHtml(a.id)}"></div>
+              <div class="swarm-pick-model" data-swm-model="${escapeHtml(a.id)}" data-swm-idx="${idx}" data-swm-total="${agents.length}"></div>
             </div>
           `
-          ).join("")}
+              )
+              .join("");
+          })()}
         </div>
       </div>
       <div class="hub-modal-foot">
         <button class="btn btn-sm" type="button" id="swm-cancel">取消</button>
-        <button class="btn btn-sm btn-primary" type="button" id="swm-create">创建并进群</button>
+        <button class="btn btn-sm btn-primary" type="button" id="swm-create" ${getPluginSwarmAgents().length ? "" : "disabled"}>创建并进群</button>
       </div>
     </div>
   `;
@@ -813,7 +896,9 @@ export function openNewSwarmModal({
   const mountSwmModelPicker = (host, ensured = false) => {
     if (!host || !host.isConnected) return;
     const agentType = host.dataset.swmModel;
-    const dropDir = agentType === "pi" || agentType === "custom:omp" ? "up" : "down";
+    const idx = Number(host.dataset.swmIdx || 0);
+    const total = Number(host.dataset.swmTotal || 0);
+    const dropDir = total > 3 && idx >= total - 2 ? "up" : "down";
     mountPopoverSelect(host, {
       value: chosenModels[agentType] || "",
       placeholder: "默认模型",
@@ -845,7 +930,9 @@ export function openNewSwarmModal({
   backdrop.querySelector("#swm-create").addEventListener("click", async () => {
     const title = backdrop.querySelector("#swm-title-input").value.trim() || "协同工作群";
     const members = Array.from(backdrop.querySelectorAll('#swm-members input:checked')).map((el) => el.value);
-    const chosenList = members.length ? members : ["antigravity", "codex"];
+    const fallbackAgents = getPluginSwarmAgents().slice(0, 2).map((a) => a.id);
+    const chosenList = members.length ? members : fallbackAgents;
+    if (!chosenList.length) return;
     const nextState = await api.swarmCreateRoom(title, chosenList, chosenModels, chosenDir || null);
     applyNexusStateSnapshot(nextState);
     const createdRoom = nextState.swarm_rooms?.[0];

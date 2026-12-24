@@ -57,6 +57,37 @@ fn load_persisted_config(path: &PathBuf) -> HubConfig {
     HubConfig::default()
 }
 
+use std::sync::atomic::AtomicU8;
+
+// 0 = acrylic, 1 = acrylic-light, 2 = acrylic-strong, 3 = mica, 4 = off
+static CURRENT_VIBRANCY_MODE: AtomicU8 = AtomicU8::new(0);
+
+fn parse_vibrancy_mode(mode: &str) -> u8 {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "acrylic-light" | "light" => 1,
+        "acrylic-strong" | "strong" => 2,
+        "mica" => 3,
+        "off" | "none" | "solid" => 4,
+        _ => 0,
+    }
+}
+
+fn current_theme_dark(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .and_then(|s| s.config.try_read().ok().map(|cfg| cfg.theme == "dark"))
+        .unwrap_or(false)
+}
+
+fn reapply_window_vibrancy(app: &AppHandle) {
+    let app_handle = app.clone();
+    let dark = current_theme_dark(app);
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = apply_window_theme_vibrancy(&window, dark);
+        }
+    });
+}
+
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let visible = window.is_visible().unwrap_or(false);
@@ -67,6 +98,7 @@ fn toggle_main_window(app: &AppHandle) {
             let _ = window.show();
             let _ = window.unminimize();
             let _ = window.set_focus();
+            let _ = apply_window_theme_vibrancy(&window, current_theme_dark(app));
             let _ = app.emit("hub-window-visibility", true);
         }
     }
@@ -77,6 +109,7 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        let _ = apply_window_theme_vibrancy(&window, current_theme_dark(app));
         let _ = app.emit("hub-window-visibility", true);
     }
 }
@@ -85,8 +118,30 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
     #[cfg(target_os = "windows")]
     {
         win_frame::set_immersive_dark_mode(window, dark);
-        // Prefer Mica over Acrylic on Windows 11 to avoid WebView2 compositor flicker
-        // during resize, focus transitions, and layered CSS repaints.
+        let mode = CURRENT_VIBRANCY_MODE.load(Ordering::Acquire);
+        if mode == 4 {
+            let _ = window_vibrancy::clear_acrylic(window);
+            let _ = window_vibrancy::clear_mica(window);
+            return false;
+        }
+        if mode == 3 {
+            let _ = window_vibrancy::clear_acrylic(window);
+            if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
+                return true;
+            }
+        }
+        let tint = match (mode, dark) {
+            (1, true) => Some((18, 22, 32, 92)),
+            (1, false) => Some((246, 249, 255, 96)),
+            (2, true) => Some((18, 22, 32, 198)),
+            (2, false) => Some((246, 249, 255, 208)),
+            (_, true) => Some((18, 22, 32, 138)),
+            (_, false) => Some((246, 249, 255, 148)),
+        };
+        let _ = window_vibrancy::clear_mica(window);
+        if window_vibrancy::apply_acrylic(window, tint).is_ok() {
+            return true;
+        }
         if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
             return true;
         }
@@ -120,7 +175,10 @@ fn hub_get_window_state(window: tauri::WebviewWindow) -> WindowStatePayload {
 }
 
 #[tauri::command]
-fn hub_set_theme(app: AppHandle, dark: bool) {
+fn hub_set_theme(app: AppHandle, dark: bool, vibrancy: Option<String>) {
+    if let Some(v) = vibrancy {
+        CURRENT_VIBRANCY_MODE.store(parse_vibrancy_mode(&v), Ordering::Release);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = apply_window_theme_vibrancy(&window, dark);
     }
@@ -185,10 +243,24 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let monitor = window.current_monitor().ok().flatten();
                 let _ = window_state::place(&window, monitor.as_ref(), saved_win);
-                let vib_ok = apply_window_theme_vibrancy(&window, initial_dark);
                 #[cfg(target_os = "windows")]
                 {
-                    let _ = win_frame::install(&window, !vib_ok);
+                    let _ = win_frame::install(&window, false);
+                }
+                let vib_ok = apply_window_theme_vibrancy(&window, initial_dark);
+                #[cfg(target_os = "windows")]
+                if !vib_ok {
+                    let _ = win_frame::install(&window, true);
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let vib_app = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        for delay_ms in [180u64, 550u64] {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            reapply_window_vibrancy(&vib_app);
+                        }
+                    });
                 }
             }
 

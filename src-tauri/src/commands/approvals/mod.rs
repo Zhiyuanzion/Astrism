@@ -389,6 +389,41 @@ fn native_command(agent: &str) -> Result<Command, String> {
     native_command_with_path(agent, None)
 }
 
+#[cfg(windows)]
+fn find_codex_exe_under(dir: &std::path::Path, depth: u8) -> Option<PathBuf> {
+    if depth == 0 || !dir.is_dir() {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("codex.exe"))
+            {
+                return Some(path);
+            }
+        } else if path.is_dir() {
+            let skip = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'));
+            if !skip {
+                subdirs.push(path);
+            }
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = find_codex_exe_under(&sub, depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Command, String> {
     let override_path = cli_path
         .map(str::trim)
@@ -399,6 +434,8 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
             .or_else(|| find_agent_executable(agent))
             .ok_or_else(|| format!("找不到 {agent} 可执行文件"))?,
     );
+    #[cfg(windows)]
+    let mut node_script: Option<PathBuf> = None;
     #[cfg(windows)]
     {
         if bin
@@ -411,7 +448,22 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
                 .ok_or("找不到代理安装目录")?
                 .join("node_modules");
             if agent == "claude" {
-                bin = modules.join("@anthropic-ai/claude-code/bin/claude.exe");
+                let found_claude = [
+                    bin.with_extension("exe"),
+                    modules.join("@anthropic-ai/claude-code/bin/claude.exe"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                if let Some(exe) = found_claude {
+                    bin = exe;
+                } else {
+                    let js_entry = modules.join("@anthropic-ai/claude-code/cli.js");
+                    if js_entry.is_file() {
+                        node_script = Some(js_entry);
+                    } else {
+                        bin = modules.join("@anthropic-ai/claude-code/bin/claude.exe");
+                    }
+                }
             } else {
                 let arch = if cfg!(target_arch = "aarch64") {
                     "aarch64"
@@ -425,26 +477,64 @@ fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Comma
                 };
                 let vendor =
                     format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
-                bin = [
-                    modules.join(&vendor),
+                let vendor_bin =
+                    format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/bin/codex.exe");
+                let direct_vendor =
+                    format!("@openai/codex/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
+                let found_exe = [
+                    bin.with_extension("exe"),
+                    modules.join("@openai/codex/node_modules").join(&vendor_bin),
                     modules.join("@openai/codex/node_modules").join(&vendor),
+                    modules.join(&vendor_bin),
+                    modules.join(&vendor),
+                    modules.join(&direct_vendor),
+                    modules.join(format!("@openai/{package}/bin/codex.exe")),
+                    modules.join("@openai/codex/bin/codex.exe"),
                 ]
                 .into_iter()
                 .find(|p| p.is_file())
-                .ok_or("未找到 Codex 原生程序，请安装支持 app-server 的 CLI。")?;
+                .or_else(|| find_codex_exe_under(&modules.join("@openai"), 9));
+
+                if let Some(exe) = found_exe {
+                    bin = exe;
+                } else {
+                    let js_entry = modules.join("@openai/codex/bin/codex.js");
+                    if js_entry.is_file() {
+                        node_script = Some(js_entry);
+                    } else {
+                        return Err(
+                            "未找到 Codex 原生程序，请安装支持 app-server 的 CLI。".into(),
+                        );
+                    }
+                }
             }
         }
     }
-    if !bin.is_absolute() || !bin.is_file() {
-        return Err(format!("未找到可用的 {agent} 原生程序，请检查 PATH。"));
-    }
-    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    let mut cmd = if let Some(script) = node_script {
+        let mut c = Command::new("node");
+        c.arg(script);
+        c
+    } else {
+        if !bin.is_absolute() || !bin.is_file() {
+            return Err(format!("未找到可用的 {agent} 原生程序，请检查 PATH。"));
+        }
+        Command::new(bin)
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        if !bin.is_absolute() || !bin.is_file() {
+            return Err(format!("未找到可用的 {agent} 原生程序，请检查 PATH。"));
+        }
+        Command::new(bin)
+    };
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
+    crate::commands::herdr::inject_proxy_env(&mut cmd);
     Ok(cmd)
 }
 
@@ -519,6 +609,22 @@ async fn run(
         .map_err(|e| format!("无法启动 {}：{e}", session.agent))?;
     let stdout = child.stdout.take().ok_or("无法读取代理输出")?;
     let stdin = child.stdin.take().ok_or("无法写入代理输入")?;
+    let stderr_task = child.stderr.take().map(|stderr| {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            let mut tail: Vec<String> = Vec::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    if tail.len() >= 3 {
+                        tail.remove(0);
+                    }
+                    tail.push(trimmed.chars().take(240).collect());
+                }
+            }
+            tail.join(" | ")
+        })
+    });
     let result = drive(Some(app), session, protocol, first, stdout, stdin, |id| async move {
         super::herdr::bind_agent_session(app, session, &id).await
     }).await;
@@ -529,7 +635,25 @@ async fn run(
     {
         let _ = child.kill().await;
     }
-    result
+    let stderr_tail = if let Some(task) = stderr_task {
+        tokio::time::timeout(Duration::from_millis(400), task)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    match result {
+        Ok(v) => Ok(v),
+        Err(err) => {
+            if !stderr_tail.is_empty() && !err.contains(&stderr_tail) {
+                Err(format!("{err}（stderr: {stderr_tail}）"))
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 pub(super) async fn codex_turn(

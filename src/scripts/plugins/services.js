@@ -14,3 +14,12 @@ export function provideService(owner, name, value) {
   };
 }
 export const serviceFor = (name) => ready(name)?.owner.id;
+export function listServices(prefix = "") {
+  const out = [];
+  for (const [name, entry] of services.entries()) {
+    if (entry?.owner.phase !== "active") continue;
+    if (prefix && !name.startsWith(prefix)) continue;
+    out.push({ name, value: entry.value, ownerId: entry.owner.id });
+  }
+  return out;
+}

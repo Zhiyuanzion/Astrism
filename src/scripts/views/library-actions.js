@@ -30,7 +30,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   header.querySelector("span").outerHTML = `<button type="button" id="library-view" aria-haspopup="menu" title="分组与排序"><span></span>${icon("down",12)}</button>`;
   $("#btn-toggle-folders").insertAdjacentHTML("beforebegin",iconButton("filter","筛选对话","options",'aria-haspopup="menu"'));
   header.insertAdjacentHTML("afterend",'<button id="library-clear" type="button" hidden></button>');
-  sidebar.insertAdjacentHTML("beforeend",`<footer class="library-footer">
+  sidebar.insertAdjacentHTML("beforeend",`<button type="button" id="sidebar-quota-dock" class="sidebar-quota-dock" title="点击打开 Magpie 额度明细" hidden></button><footer class="library-footer">
     <button type="button" id="library-activity" title="查看动态 (Ctrl+Alt+U)">${icon("activity")}动态<span></span></button>
     <button type="button" id="library-archive" title="恢复已归档的对话">${icon("archive")}归档<span></span></button>
     ${iconButton("organize","整理侧栏","more",'aria-haspopup="menu"')}
@@ -46,20 +46,21 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
     ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
   const grip = $("#library-grip");
-  const widthMax = () => Math.max(224,Math.min(480,layout.clientWidth - 410));
+  const widthMin = 180;
+  const widthMax = () => Math.max(widthMin, Math.min(720, layout.clientWidth - 360));
   function size() {
     layout.classList.toggle("sidebar-closed",prefs.hidden);
     $("#library-toggle").setAttribute("aria-expanded",String(!prefs.hidden));
-    if (prefs.width) layout.style.setProperty("--library-width",Math.min(prefs.width,widthMax())+"px");
+    if (prefs.width) layout.style.setProperty("--library-width",Math.max(widthMin, Math.min(prefs.width,widthMax()))+"px");
     else layout.style.removeProperty("--library-width");
-    grip.setAttribute("aria-valuemin","224");
+    grip.setAttribute("aria-valuemin",String(widthMin));
     grip.setAttribute("aria-valuemax",String(widthMax()));
-    grip.setAttribute("aria-valuenow",String(sidebar.offsetWidth || 224));
+    grip.setAttribute("aria-valuenow",String(sidebar.offsetWidth || 248));
   }
   size();
   new ResizeObserver(size).observe(layout);
   function setWidth(next) {
-    prefs.width = next === 0 ? 0 : Math.max(224, Math.min(widthMax(),Math.round(next)));
+    prefs.width = next === 0 ? 0 : Math.max(widthMin, Math.min(widthMax(),Math.round(next)));
     size();
   }
   grip.onpointerdown = e => {
@@ -75,7 +76,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   grip.onkeydown = e => {
     if (!["ArrowRight","ArrowLeft","Home","End","Enter"].includes(e.key)) return;
     e.preventDefault();
-    setWidth(e.key === "Enter" ? 0 : e.key === "Home" ? 224 : e.key === "End" ? widthMax() :
+    setWidth(e.key === "Enter" ? 0 : e.key === "Home" ? widthMin : e.key === "End" ? widthMax() :
       sidebar.offsetWidth + (e.key === "ArrowLeft" ? -12 : 12));
     lib.save();
   };
@@ -87,6 +88,8 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     size();
     lib.save();
   }
+  const sidebarCollapseBtn = $("#sidebar-collapse-btn");
+  if (sidebarCollapseBtn) sidebarCollapseBtn.onclick = toggle;
   function view(next,by="all") {
     if (prefs.view !== "activity") previousView = prefs.view;
     prefs.view = next;

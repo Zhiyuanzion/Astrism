@@ -8,6 +8,7 @@ import {
   subscribeStore,
   writeLocalConfig,
 } from "./store.js";
+import { applyUiPrefsToDocument, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
 import { renderHighlightedMatch } from "./ui-utils.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
@@ -20,14 +21,16 @@ const THEME_META = {
     svg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>`,
   },
   light: {
-    label: "主题：浅色瓷白",
+    label: "主题：明亮",
     svg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
   },
   dark: {
-    label: "主题：深色曜石",
+    label: "主题：暗夜",
     svg: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
   },
 };
+
+applyUiPrefsToDocument();
 
 // Suppress the WebView's native context menu; right-click is handled by
 // the app's own menus. Editable fields keep the native copy/paste menu.
@@ -40,67 +43,187 @@ document.addEventListener(
   true
 );
 
-function initSettingsView(container, onSaved, onThemePick) {
+function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
   container.innerHTML = `
-    <div class="view-header">
-      <div class="view-title-group">
-        <span class="view-title">设置</span>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <span id="settings-save-tip" style="font-size:12px;color:var(--success);"></span>
-        <button class="btn btn-sm" id="settings-reset-btn">恢复默认端口</button>
-        <button class="btn btn-sm btn-primary" id="settings-save-btn">保存并立即刷新</button>
-      </div>
-    </div>
-
-    <div class="view-scroll">
-      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-        <div>
-          <div class="quota-provider" style="font-size:14px;">外观主题</div>
-          <div class="account-note" style="padding:2px 0 0;">瓷白蓝金（浅色）/ 深海曜石（暗色），同步切换 Windows 原生窗口材质</div>
+    <div class="dsh-settings-modal" role="dialog" aria-modal="true" aria-label="设置">
+      <div class="view-header dsh-settings-head">
+        <div class="view-title-group">
+          <span class="view-title">设置</span>
         </div>
-        <div class="theme-segmented" id="settings-theme-seg" role="group" aria-label="外观主题">
-          <button type="button" class="theme-seg-btn" data-theme-opt="auto">跟随系统</button>
-          <button type="button" class="theme-seg-btn" data-theme-opt="light">浅色瓷白</button>
-          <button type="button" class="theme-seg-btn" data-theme-opt="dark">深色曜石</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span id="settings-save-tip" style="font-size:12px;color:var(--success);"></span>
+          <button class="btn btn-sm" id="settings-reset-btn">恢复默认端口</button>
+          <button class="btn btn-sm btn-primary" id="settings-save-btn">保存并刷新</button>
+          <button type="button" class="dsh-modal-close" id="settings-close-btn" title="关闭设置 (Esc)" aria-label="关闭设置">×</button>
         </div>
       </div>
 
-      <section id="settings-chat-display" class="card">
-        <div class="quota-card-head"><span class="quota-account">聊天与权限</span><small>更改后自动保存到本机</small></div>
-      </section>
-      <form id="settings-form" class="settings-grid">
-        <div class="card">
-          <div class="quota-card-head">
-            <span class="quota-account">Herdr Core</span>
-            <span class="tag">本地 hc · 自动探测</span>
+      <div class="dsh-settings-shell">
+      <aside class="dsh-settings-nav" id="settings-nav" role="tablist" aria-label="设置分类">
+        <button type="button" class="dsh-nav-btn is-active" data-stab="general" role="tab" aria-selected="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+          <span>通用设置</span>
+        </button>
+        <button type="button" class="dsh-nav-btn" data-stab="modules" role="tab" aria-selected="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>界面模块</span>
+        </button>
+        <button type="button" class="dsh-nav-btn" data-stab="chat" role="tab" aria-selected="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>聊天与权限</span>
+        </button>
+        <button type="button" class="dsh-nav-btn" data-stab="agents" role="tab" aria-selected="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2a4 4 0 0 1 4 4v2h2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg>
+          <span>Agent 接入</span>
+        </button>
+        <button type="button" class="dsh-nav-btn" data-stab="core" role="tab" aria-selected="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <span>桌面与核心</span>
+        </button>
+        <div class="dsh-nav-sep"></div>
+        <button type="button" class="dsh-nav-btn" data-manage-plugins>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></svg>
+          <span>插件管理</span>
+        </button>
+      </aside>
+
+      <div class="dsh-settings-body">
+        <div class="dsh-settings-pane" data-spane="general">
+          <div class="dsh-row dsh-row-block">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">外观</div>
+              <div class="dsh-row-desc">选择明亮、暗夜或跟随系统深浅色</div>
+            </div>
+            <div class="dsh-appearance-grid" id="settings-theme-seg" role="group" aria-label="外观主题">
+              <button type="button" class="dsh-appearance-card" data-theme-opt="light">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+                <span>明亮</span>
+              </button>
+              <button type="button" class="dsh-appearance-card" data-theme-opt="dark">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                <span>暗夜</span>
+              </button>
+              <button type="button" class="dsh-appearance-card" data-theme-opt="auto">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+                <span>跟随系统</span>
+              </button>
+            </div>
           </div>
-          <div class="form-field">
-            <label for="cfg-herdr-hc-path">hc 可执行文件路径（留空自动探测）</label>
-            <input class="input input-mono" id="cfg-herdr-hc-path" name="herdr_hc_path" type="text" placeholder="例如 C:\\Users\\you\\AppData\\Local\\Programs\\herdr-core\\hc.exe" />
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">窗口毛玻璃</div>
+              <div class="dsh-row-desc">关闭后切换为纯色实底界面，减少 GPU 合成开销</div>
+            </div>
+            <button type="button" class="dsh-switch" data-uipref-switch="vibrancyToggle" role="switch" aria-checked="true" aria-label="窗口毛玻璃"><span class="dsh-switch-thumb"></span></button>
+          </div>
+
+          <div class="dsh-row" id="settings-vibrancy-detail-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">毛玻璃透度与材质</div>
+              <div class="dsh-row-desc">自由切换 Acrylic 透明度或 Windows 11 原生 Mica</div>
+            </div>
+            <div class="theme-segmented" data-uipref-group="vibrancyMode" role="group" aria-label="毛玻璃材质">
+              <button type="button" class="theme-seg-btn" data-uipref-val="acrylic-light">轻透</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="acrylic">标准</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="acrylic-strong">浓雾</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="mica">Mica</button>
+            </div>
+          </div>
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">字号大小</div>
+              <div class="dsh-row-desc">影响会话内容的阅读字号</div>
+            </div>
+            <div class="theme-segmented" data-uipref-group="chatFontSize" role="group" aria-label="字号大小">
+              <button type="button" class="theme-seg-btn" data-uipref-val="13">13px</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="14">14px</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="15">15px</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="16">16px</button>
+            </div>
+          </div>
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">界面紧凑度</div>
+              <div class="dsh-row-desc">调整顶栏与控件尺寸，适配不同屏幕空间</div>
+            </div>
+            <div class="theme-segmented" data-uipref-group="density" role="group" aria-label="界面紧凑度">
+              <button type="button" class="theme-seg-btn" data-uipref-val="comfortable">舒适</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="compact">紧凑</button>
+            </div>
           </div>
         </div>
 
-        <div class="card settings-plugin-link">
-          <div><strong>插件</strong><p>在插件面板管理扩展、服务连接和密钥。</p></div>
-          <button type="button" class="btn btn-sm" data-manage-plugins>管理插件</button>
+        <div class="dsh-settings-pane is-hidden" data-spane="modules">
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">侧栏「中枢」总调度</div>
+              <div class="dsh-row-desc">默认关闭；需要统一调度记忆与多代理时再开启</div>
+            </div>
+            <button type="button" class="dsh-switch" data-uipref-switch="showChief" role="switch" aria-checked="false" aria-label="侧栏中枢"><span class="dsh-switch-thumb"></span></button>
+          </div>
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">侧栏「群聊」区块</div>
+              <div class="dsh-row-desc">多 Agent 协作群聊入口列表</div>
+            </div>
+            <button type="button" class="dsh-switch" data-uipref-switch="showSwarmSidebar" role="switch" aria-checked="true" aria-label="侧栏群聊"><span class="dsh-switch-thumb"></span></button>
+          </div>
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">左下角额度栏</div>
+              <div class="dsh-row-desc">常驻显示常用模型剩余额度，右键可自定义样式</div>
+            </div>
+            <button type="button" class="dsh-switch" data-uipref-switch="showQuotaDock" role="switch" aria-checked="true" aria-label="左下角额度栏"><span class="dsh-switch-thumb"></span></button>
+          </div>
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">顶栏状态指标</div>
+              <div class="dsh-row-desc">在顶部标题栏展示活跃 Agent 数量与插件状态</div>
+            </div>
+            <button type="button" class="dsh-switch" data-uipref-switch="showTopbarMetrics" role="switch" aria-checked="true" aria-label="顶栏状态指标"><span class="dsh-switch-thumb"></span></button>
+          </div>
         </div>
 
-        <div class="card" style="grid-column: 1 / -1;">
-          <div class="quota-card-head">
-            <span class="quota-account">Agent 接入管理</span>
-            <span class="tag">启用 / 停用</span>
+        <div class="dsh-settings-pane is-hidden" data-spane="chat">
+          <section id="settings-chat-display" class="dsh-chat-display-wrap"></section>
+        </div>
+
+        <div class="dsh-settings-pane is-hidden" data-spane="agents">
+          <div class="dsh-pane-head">
+            <div>
+              <div class="dsh-row-title">Agent 接入管理</div>
+              <div class="dsh-row-desc">启用、停用内置 CLI Agent，或添加自定义本地命令</div>
+            </div>
           </div>
           <div id="settings-agents-list" class="agent-manage-list">
             <div class="account-note">加载中...</div>
           </div>
-          <div class="agent-custom-form">
+          <div class="agent-custom-form" style="margin-top:12px;">
             <input class="input input-sm" id="settings-agent-name" type="text" placeholder="自定义 Agent 名称" />
             <input class="input input-sm input-mono" id="settings-agent-cmd" type="text" placeholder="可执行命令或完整路径，如 my-cli 或 C:\path\cli.exe" />
             <button class="btn btn-sm btn-primary" type="button" id="settings-agent-add">添加自定义 Agent</button>
           </div>
         </div>
-      </form>
+
+        <div class="dsh-settings-pane is-hidden" data-spane="core">
+          <form id="settings-form" class="dsh-core-form">
+            <div class="dsh-row dsh-row-block">
+              <div class="dsh-row-meta">
+                <div class="dsh-row-title">Herdr Core 本地引擎</div>
+                <div class="dsh-row-desc">留空时自动探测本地 hc.exe，也可手动指定路径</div>
+              </div>
+              <input class="input input-mono" id="cfg-herdr-hc-path" name="herdr_hc_path" type="text" placeholder="例如 C:\\Users\\you\\AppData\\Local\\Programs\\herdr-core\\hc.exe" />
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
     </div>
   `;
 
@@ -111,6 +234,96 @@ function initSettingsView(container, onSaved, onThemePick) {
   const tipEl = container.querySelector("#settings-save-tip");
   const themeSeg = container.querySelector("#settings-theme-seg");
   const agentsListEl = container.querySelector("#settings-agents-list");
+  const navEl = container.querySelector("#settings-nav");
+  let lastEnabledVibrancy = readUiPrefs().vibrancy !== "off" ? readUiPrefs().vibrancy : "acrylic";
+
+  navEl?.addEventListener("click", (e) => {
+    const tabBtn = e.target.closest("[data-stab]");
+    if (!tabBtn) return;
+    const target = tabBtn.dataset.stab;
+    for (const btn of navEl.querySelectorAll("[data-stab]")) {
+      const active = btn === tabBtn;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    for (const pane of container.querySelectorAll("[data-spane]")) {
+      pane.classList.toggle("is-hidden", pane.dataset.spane !== target);
+    }
+    if (target === "agents") loadAgents();
+  });
+
+  function syncUiPrefControls(prefs = readUiPrefs()) {
+    const isVibOn = prefs.vibrancy !== "off";
+    if (isVibOn) lastEnabledVibrancy = prefs.vibrancy;
+    const detailRow = container.querySelector("#settings-vibrancy-detail-row");
+    if (detailRow) detailRow.hidden = !isVibOn;
+
+    const switchMap = {
+      vibrancyToggle: isVibOn,
+      showChief: prefs.showChief,
+      showSwarmSidebar: prefs.showSwarmSidebar,
+      showQuotaDock: prefs.showQuotaDock,
+      showTopbarMetrics: prefs.showTopbarMetrics,
+    };
+    for (const [key, checked] of Object.entries(switchMap)) {
+      const sw = container.querySelector(`[data-uipref-switch="${key}"]`);
+      if (!sw) continue;
+      sw.classList.toggle("is-on", Boolean(checked));
+      sw.setAttribute("aria-checked", String(Boolean(checked)));
+    }
+
+    const segMap = {
+      vibrancyMode: isVibOn ? prefs.vibrancy : lastEnabledVibrancy,
+      density: prefs.density,
+      chatFontSize: String(prefs.chatFontSize || 14),
+    };
+    for (const [group, activeVal] of Object.entries(segMap)) {
+      const host = container.querySelector(`[data-uipref-group="${group}"]`);
+      if (!host) continue;
+      for (const btn of host.querySelectorAll("[data-uipref-val]")) {
+        const active = btn.dataset.uiprefVal === activeVal;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", String(active));
+      }
+    }
+  }
+
+  for (const sw of container.querySelectorAll("[data-uipref-switch]")) {
+    sw.addEventListener("click", () => {
+      const key = sw.dataset.uiprefSwitch;
+      const cur = readUiPrefs();
+      let next;
+      if (key === "vibrancyToggle") {
+        const turningOn = cur.vibrancy === "off";
+        next = updateUiPrefs({ vibrancy: turningOn ? lastEnabledVibrancy : "off" });
+        onVibrancyChange?.(next.vibrancy);
+      } else {
+        next = updateUiPrefs({ [key]: !cur[key] });
+      }
+      syncUiPrefControls(next);
+    });
+  }
+
+  for (const host of container.querySelectorAll("[data-uipref-group]")) {
+    host.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-uipref-val]");
+      if (!btn) return;
+      const group = host.dataset.uiprefGroup;
+      const val = btn.dataset.uiprefVal;
+      let next;
+      if (group === "vibrancyMode") {
+        lastEnabledVibrancy = val;
+        next = updateUiPrefs({ vibrancy: val });
+        onVibrancyChange?.(next.vibrancy);
+      } else if (group === "chatFontSize") {
+        next = updateUiPrefs({ chatFontSize: Number(val) });
+      } else {
+        next = updateUiPrefs({ [group]: val });
+      }
+      syncUiPrefControls(next);
+    });
+  }
+  syncUiPrefControls();
 
   async function loadAgents() {
     if (!agentsListEl) return;
@@ -556,7 +769,7 @@ async function bootstrap() {
     const resolved = THEME_ORDER.includes(mode) ? mode : "auto";
     document.documentElement.dataset.theme = resolved;
     const isDark = resolved === "dark" || (resolved === "auto" && Boolean(systemDarkQuery?.matches));
-    api.setNativeTheme(isDark);
+    api.setNativeTheme(isDark, readUiPrefs().vibrancy);
     plugins.emit("theme",{mode:resolved,dark:isDark});
     const meta = THEME_META[resolved] || THEME_META.auto;
     themeBtn.innerHTML = meta.svg;
@@ -571,7 +784,12 @@ async function bootstrap() {
     await savePartialConfig(api, { theme: next }).catch(() => {});
   }
 
-  const settingsCtrl = initSettingsView(views.settings, refreshAll, setThemePreference);
+  const settingsCtrl = initSettingsView(
+    views.settings,
+    refreshAll,
+    setThemePreference,
+    () => applyTheme(store.config.theme || "auto")
+  );
   settingsCtrl.syncForm(store.config);
   applyTheme(store.config.theme || "auto");
 
@@ -595,19 +813,60 @@ async function bootstrap() {
     updateTopBar();
   });
 
-  views.settings.querySelector("[data-manage-plugins]").onclick=()=>switchView("plugins");
+  views.settings.querySelector("[data-manage-plugins]").onclick = () => {
+    closeSettingsModal();
+    switchView("plugins");
+  };
+
+  let lastMainView = "herdr";
+  function closeSettingsModal() {
+    if (views.settings.classList.contains("is-hidden")) return;
+    views.settings.classList.add("is-hidden");
+    store.activeView = lastMainView;
+    for (const btn of document.querySelectorAll(".rail-btn[data-view]")) {
+      btn.classList.toggle("is-active", btn.dataset.view === lastMainView);
+    }
+  }
+
+  views.settings.addEventListener("click", (e) => {
+    if (e.target === views.settings || e.target.closest("#settings-close-btn")) {
+      closeSettingsModal();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !views.settings.classList.contains("is-hidden")) {
+      closeSettingsModal();
+    }
+  });
+
   function switchView(name,id) {
     if (!Object.hasOwn(views,name)) name="plugins";
+    if (name === "settings") {
+      if (!views.settings.classList.contains("is-hidden")) {
+        closeSettingsModal();
+        return;
+      }
+      views.settings.classList.remove("is-hidden");
+      store.activeView = "settings";
+      plugins.emit("view", "settings");
+      for (const btn of document.querySelectorAll(".rail-btn[data-view]")) {
+        btn.classList.toggle("is-active", btn.dataset.view === "settings");
+      }
+      settingsCtrl?.loadAgents?.();
+      return;
+    }
+    lastMainView = name;
+    views.settings.classList.add("is-hidden");
     store.activeView = name;
     plugins.emit("view",name);
     if (name==="plugins") pluginPanel.show(id);
     for (const [key, el] of Object.entries(views)) {
+      if (key === "settings") continue;
       el.classList.toggle("is-hidden", key !== name);
     }
     for (const btn of document.querySelectorAll(".rail-btn[data-view]")) {
       btn.classList.toggle("is-active", btn.dataset.view === name);
     }
-    if (name === "settings") settingsCtrl?.loadAgents?.();
     if (name === "herdr") herdrCtrl.renderConversation();
   }
 
@@ -619,7 +878,9 @@ async function bootstrap() {
     openChief: () => herdrCtrl.openChief(),
     openSwarmRoom: (rid) => herdrCtrl.openSwarmRoom(rid),
   });
-  document.getElementById("btn-quick-search").addEventListener("click", () => quickSearch.open());
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-quick-search]")) quickSearch.open();
+  });
 
   const maxBtn = document.getElementById("btn-win-max");
   const topbarActions = document.querySelector(".topbar-actions");
