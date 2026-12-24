@@ -6,9 +6,12 @@ Astrism 是面向 Windows 的本地优先（Local-First）多代理桌面工作�
 
 | 模块 | 说明 |
 | --- | --- |
-| **多代理工作区** | 统一接入 Claude、Codex、Pi、OMP、Antigravity、DSH 等本机 CLI 代理与自定义代理；按原生会话编号归组历史记录，支持审批控制、附件与只读项目文件浏览。 |
-| **Swarm / Hive 协作** | 点击侧栏分支图标、会话成员数或对话内的「打开 Swarm」即可进入。提供总览、看板、成员与六边形拓扑图（Hex Graph），共享同一份协作记录。 |
-| **插件系统** | 点击左下角插件图标管理扩展。支持独立启停、连接测试及导入声明式本地工具包。 |
+| **多代理工作区** | 统一接入 Claude、Codex、Pi、OMP、Antigravity、DSH 等本机 CLI 代理与自定义代理；按原生会话编号归组历史记录，支持审批控制、附件、独立文件树与实时 diff 预览。 |
+| **中枢（Nexus）** | 汇总项目状态、会话历史与分工。只读查询（目录浏览、读取文件、全文搜索、Git 检查、会话与面板状态）由内置只读工具自动核实；写操作、构建测试与任务派发先生成待确认方案，经用户确认后再执行。 |
+| **模型与用量** | 接入 Magpie 网关，查看订阅额度、使用趋势与模型目录，并在对话中展示 token 用量与年度热力图。 |
+| **Swarm / Hive 协作** | 点击侧栏分支图标、会话成员数或对话内的「打开 Swarm」即可进入。提供总览、看板、成员与六边形拓扑图（Hex Graph），共享同一份协作记录，支持 `@成员` 点名与多代理接力。 |
+| **插件系统** | 点击左下角插件图标管理扩展。内置 Magpie、aria2、Intelligent UI、RollLog-Dreaming 等插件，支持独立启停、连接测试及导入声明式本地工具包；Magpie Library 可统一管理已接入 Agent 的 Skills、MCP Servers 与插件。 |
+| **长期记忆（RollLog-Dreaming）** | 仿 Dreaming V3 的异步记忆巩固：扫描中枢对话、Swarm 群聊与 Agent RollLog，自动合成活体用户画像并接管 `MEMORY.md`，支持按单个 Agent 细粒度开关记忆注入并预览上下文。 |
 | **快捷面板** | 按 `Ctrl + K` 搜索会话与入口，输入 `>` 查找并执行命令。 |
 
 
@@ -17,6 +20,7 @@ Astrism 是面向 Windows 的本地优先（Local-First）多代理桌面工作�
 - **零前端打包**：前端静态资源直接由 Tauri 从 `src/` 嵌入，使用原生 ES Modules 与 CSS Tokens，无繁重构建链路。
 - **回环鉴权**：内置 MCP Bridge 严格绑定 `127.0.0.1`，每次启动生成新的 256-bit 随机 Bearer Token 并校验 `Origin`，拒绝跨站访问。
 - **纯数据本地插件**：导入的本地插件清单严格限制为声明式 JSON 数据并用 `textContent` 渲染，不执行第三方脚本。
+- **只读工具边界**：中枢自动执行的工具全部为只读查询，统一限制输出长度与超时，并拦截敏感文件名、系统路径与符号链接逃逸。
 
 ## 构建与运行
 
@@ -29,11 +33,19 @@ Astrism 是面向 Windows 的本地优先（Local-First）多代理桌面工作�
 
 ### 本地启动
 
-在仓库根目录使用 PowerShell 执行（将 `Cargo.toml` 中的包名更新为 `astrism` 后）：
+在仓库根目录使用 PowerShell 执行：
 
 ```powershell
-cargo run --locked --manifest-path src-tauri/Cargo.toml --bin astrism
+cargo run --locked --manifest-path src-tauri/Cargo.toml --bin hub-panel
 ```
+
+### 发布构建
+
+```powershell
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin hub-panel
+```
+
+生成的可执行文件位于 `src-tauri/target/release/hub-panel.exe`，只使用 Rust 工具链构建，无需 Node 前端打包步骤。
 
 - 完整对话与终端功能依赖本机已安装的 **Herdr Core**（可在「设置」中指定 `hc` 路径）及对应代理 CLI。
 - 配置文件、会话索引与中枢状态保存在系统应用配置目录（对应 `tauri.conf.json` 中的 `identifier`）。
