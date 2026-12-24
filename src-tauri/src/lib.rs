@@ -61,6 +61,7 @@ use std::sync::atomic::AtomicU8;
 
 // 0 = acrylic, 1 = acrylic-light, 2 = acrylic-strong, 3 = mica, 4 = off
 static CURRENT_VIBRANCY_MODE: AtomicU8 = AtomicU8::new(0);
+static CURRENT_DARK_MODE: AtomicBool = AtomicBool::new(false);
 
 fn parse_vibrancy_mode(mode: &str) -> u8 {
     match mode.trim().to_ascii_lowercase().as_str() {
@@ -72,10 +73,8 @@ fn parse_vibrancy_mode(mode: &str) -> u8 {
     }
 }
 
-fn current_theme_dark(app: &AppHandle) -> bool {
-    app.try_state::<AppState>()
-        .and_then(|s| s.config.try_read().ok().map(|cfg| cfg.theme == "dark"))
-        .unwrap_or(false)
+fn current_theme_dark(_app: &AppHandle) -> bool {
+    CURRENT_DARK_MODE.load(Ordering::Acquire)
 }
 
 fn reapply_window_vibrancy(app: &AppHandle) {
@@ -131,11 +130,11 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
             }
         }
         let tint = match (mode, dark) {
-            (1, true) => Some((18, 22, 32, 92)),
+            (1, true) => Some((14, 18, 26, 178)),
             (1, false) => Some((246, 249, 255, 96)),
-            (2, true) => Some((18, 22, 32, 198)),
+            (2, true) => Some((12, 16, 24, 234)),
             (2, false) => Some((246, 249, 255, 208)),
-            (_, true) => Some((18, 22, 32, 138)),
+            (_, true) => Some((14, 18, 26, 212)),
             (_, false) => Some((246, 249, 255, 148)),
         };
         let _ = window_vibrancy::clear_mica(window);
@@ -196,6 +195,7 @@ fn hub_get_window_state(window: tauri::WebviewWindow) -> WindowStatePayload {
 
 #[tauri::command]
 fn hub_set_theme(app: AppHandle, dark: bool, vibrancy: Option<String>) {
+    CURRENT_DARK_MODE.store(dark, Ordering::Release);
     if let Some(v) = vibrancy {
         CURRENT_VIBRANCY_MODE.store(parse_vibrancy_mode(&v), Ordering::Release);
     }
@@ -238,6 +238,7 @@ pub fn run() {
             let saved_win = window_state::load(&window_state_path);
             let initial_max = saved_win.is_some_and(|s| s.maximized);
             let initial_dark = initial_cfg.theme == "dark";
+            CURRENT_DARK_MODE.store(initial_dark, Ordering::Release);
 
             let mcp = match tauri::async_runtime::block_on(
                 mcp_bridge::McpBridge::start_for_app(app.handle().clone()),
