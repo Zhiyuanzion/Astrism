@@ -950,6 +950,8 @@ export const api = {
   resolveApproval: (sessionId, key, allow, session = false) => invokeCmd("herdr_approval_resolve", { sessionId, key, allow, session }),
   loadConfig: () => invokeCmd("hub_load_config"),
   copyText: (text) => invokeCmd("hub_copy_text", { text }),
+  openLocalPath: (path, baseDir = null) => invokeCmd("hub_open_local_path", { path, baseDir }),
+  revealLocalPath: (path, baseDir = null) => invokeCmd("hub_reveal_local_path", { path, baseDir }),
   saveConfig: (config) => invokeCmd("hub_save_config", { config }),
   pluginList: () => invokeCmd("plugin_list"),
   pluginConfigure: (id, {enabled = null, settings = null}) =>
