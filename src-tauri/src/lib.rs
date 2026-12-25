@@ -25,7 +25,7 @@ use commands::{
         hub_pick_folder,
     },
     approvals::{herdr_approval_resolve, herdr_approvals_pending},
-    hub_copy_text, hub_load_config, hub_open_local_path, hub_reveal_local_path, hub_save_config,
+    hub_copy_text, hub_load_config, hub_save_config,
     nexus::hive::{hive_start, hive_message},
     nexus::{
         nexus_add_memory, nexus_ask_brain, nexus_cancel_plan, nexus_clear_chat,
@@ -403,8 +403,6 @@ pub fn run() {
             herdr_approvals_pending,
             herdr_approval_resolve,
             hub_copy_text,
-            hub_open_local_path,
-            hub_reveal_local_path,
             mcp_bridge::hub_mcp_info,
             hub_focus_window,
             hub_get_window_state,

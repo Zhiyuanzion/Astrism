@@ -175,12 +175,11 @@ function renderInlineMarkdown(escapedLine) {
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
     return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   });
-  s = s.replace(/\[([^\]]+)\]\((?:&lt;([^&\n]+?)&gt;|([^)\s]+))\)/g, (full, label, angleTarget, plainTarget) => {
-    const target = angleTarget || plainTarget || "";
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, target) => {
     if (/^https?:\/\//i.test(target)) return full;
     const localPath = normalizeLocalLinkPath(target);
     if (!localPath) return full;
-    return `<button type="button" class="md-local-link" data-local-path="${localPath}" title="${localPath}（单击打开文件 · 双击打开所在文件夹）">${label}</button>`;
+    return `<button type="button" class="md-local-link" data-local-path="${localPath}" title="${localPath}">${label}</button>`;
   });
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
@@ -6529,96 +6528,29 @@ export function initHerdrView(container, hooks = {}) {
     root.scrollIntoView({ block: "nearest" });
   }
 
-  let localLinkClickTimer = null;
-  let localLinkClickPath = "";
-
-  function currentLocalLinkBaseDir() {
-    if (activeSubView === "chat") {
-      return projectForChanges(feed?.sid) || null;
-    }
-    if (activeSubView.startsWith("swarm:")) {
-      const room = roomById(activeSubView.slice(6));
-      return room?.project_dir || null;
-    }
-    return null;
-  }
-
-  async function triggerLocalLinkAction(path, mode) {
-    const cwd = currentLocalLinkBaseDir();
-    try {
-      if (mode === "reveal") {
-        await api.revealLocalPath(path, cwd);
-      } else {
-        await api.openLocalPath(path, cwd);
-      }
-    } catch (err) {
-      const copied = await copyTextToClipboard(path);
-      const detail = err?.message || String(err || "");
-      controls?.setNotice?.(
-        copied
-          ? `${mode === "reveal" ? "无法打开文件夹" : "无法打开文件"}${detail ? `（${detail}）` : ""}，已复制路径：${path}`
-          : `${mode === "reveal" ? "无法打开文件夹" : "无法打开文件"}：${path}`
-      );
-    }
-  }
-
-  function handleLocalLinkClick(e) {
-    const localLink = e.target.closest(".md-local-link[data-local-path]");
-    if (!localLink) return false;
-    const path = localLink.dataset.localPath || "";
-    if (!path) return true;
-    e.preventDefault();
-    if (e.detail >= 2) {
-      if (localLinkClickTimer) {
-        clearTimeout(localLinkClickTimer);
-        localLinkClickTimer = null;
-      }
-      localLinkClickPath = "";
-      return true;
-    }
-    if (localLinkClickTimer) {
-      clearTimeout(localLinkClickTimer);
-      localLinkClickTimer = null;
-    }
-    localLinkClickPath = path;
-    localLinkClickTimer = setTimeout(() => {
-      localLinkClickTimer = null;
-      const targetPath = localLinkClickPath;
-      localLinkClickPath = "";
-      if (targetPath) void triggerLocalLinkAction(targetPath, "open");
-    }, 240);
-    return true;
-  }
-
-  function handleLocalLinkDblClick(e) {
-    const localLink = e.target.closest(".md-local-link[data-local-path]");
-    if (!localLink) return false;
-    const path = localLink.dataset.localPath || "";
-    if (!path) return true;
-    e.preventDefault();
-    if (localLinkClickTimer) {
-      clearTimeout(localLinkClickTimer);
-      localLinkClickTimer = null;
-    }
-    localLinkClickPath = "";
-    void triggerLocalLinkAction(path, "reveal");
-    return true;
-  }
-
-  subpanelPaneEl?.addEventListener("click", (e) => {
-    handleLocalLinkClick(e);
-  });
-  subpanelPaneEl?.addEventListener("dblclick", (e) => {
-    handleLocalLinkDblClick(e);
-  });
-  chatPaneEl.addEventListener("dblclick", (e) => {
-    handleLocalLinkDblClick(e);
-  });
-
   chatPaneEl.addEventListener("click", async (e) => {
     const earlier = e.target.closest("[data-load-earlier]");
     if (earlier) { await loadEarlier(earlier); return; }
-    if (handleLocalLinkClick(e)) return;
+    const localLink = e.target.closest(".md-local-link[data-local-path]");
+    if (localLink) {
+      const path = localLink.dataset.localPath || "";
+      if (!path) return;
+      const sid = feed?.sid;
+      const cwd = projectForChanges(sid);
+      const relative = changeRelativePath(cwd, path);
+      try {
+        if (relative && cwd) {
+          await openProjectFiles(cwd, relative);
+        } else {
+          const copied = await copyTextToClipboard(path);
+          controls?.setNotice?.(copied ? `已复制路径：${path}` : "无法打开此路径");
+        }
+      } catch {
+        const copied = await copyTextToClipboard(path);
+        controls?.setNotice?.(copied ? `无法预览，已复制路径：${path}` : "无法打开此路径");
+      }
+      return;
+    }
     const copyChange = e.target.closest("[data-copy-change]");
     const openChange = e.target.closest("[data-open-change]");
     if (copyChange || openChange) {
