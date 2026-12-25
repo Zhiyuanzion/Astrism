@@ -108,24 +108,24 @@
   --success: #6ccb5f;
   --success-soft: rgba(108, 203, 95, 0.16);
 
-  --surface-shell: rgba(16, 20, 30, 0.22);
+  --surface-shell: rgba(14, 18, 26, 0.76);
   --surface-topbar: transparent;
   --surface-rail: transparent;
   --surface-sidebar: transparent;
   --surface-panel: transparent;
-  --surface-canvas: rgba(24, 29, 40, 0.64);
-  --surface-paper: rgba(34, 40, 54, 0.78);
+  --surface-canvas: rgba(20, 25, 36, 0.88);
+  --surface-paper: rgba(28, 34, 48, 0.92);
   --surface-subtle: rgba(255, 255, 255, 0.05);
   --surface-selected: rgba(96, 205, 255, 0.14);
   --surface-hover: rgba(255, 255, 255, 0.06);
-  --surface-glass: linear-gradient(155deg, rgba(42, 49, 64, 0.95) 0%, rgba(30, 35, 46, 0.92) 100%);
-  --surface-glass-hover: linear-gradient(155deg, rgba(50, 58, 76, 0.96) 0%, rgba(36, 42, 56, 0.94) 100%);
-  --surface-input: rgba(25, 30, 41, 0.92);
-  --surface-input-focus: rgba(30, 36, 48, 0.98);
-  --surface-overlay: rgba(28, 34, 48, 0.76);
-  --surface-quota-canvas: rgba(18, 22, 32, 0.36);
-  --surface-quota-glass: rgba(28, 34, 48, 0.46);
-  --surface-quota-glass-hover: rgba(38, 46, 64, 0.62);
+  --surface-glass: linear-gradient(155deg, rgba(36, 43, 58, 0.96) 0%, rgba(24, 29, 40, 0.94) 100%);
+  --surface-glass-hover: linear-gradient(155deg, rgba(44, 52, 70, 0.97) 0%, rgba(30, 36, 50, 0.95) 100%);
+  --surface-input: rgba(20, 25, 36, 0.95);
+  --surface-input-focus: rgba(25, 31, 44, 0.98);
+  --surface-overlay: rgba(22, 27, 38, 0.92);
+  --surface-quota-canvas: rgba(16, 20, 30, 0.74);
+  --surface-quota-glass: rgba(24, 30, 42, 0.82);
+  --surface-quota-glass-hover: rgba(34, 42, 58, 0.88);
   --surface-quota-subtle: rgba(255, 255, 255, 0.06);
   --blur-quota: blur(16px) saturate(1.25);
 
@@ -164,24 +164,24 @@
     --success: #6ccb5f;
     --success-soft: rgba(108, 203, 95, 0.16);
 
-    --surface-shell: rgba(16, 20, 30, 0.22);
+    --surface-shell: rgba(14, 18, 26, 0.76);
     --surface-topbar: transparent;
     --surface-rail: transparent;
     --surface-sidebar: transparent;
     --surface-panel: transparent;
-    --surface-canvas: rgba(24, 29, 40, 0.64);
-    --surface-paper: rgba(34, 40, 54, 0.78);
+    --surface-canvas: rgba(20, 25, 36, 0.88);
+    --surface-paper: rgba(28, 34, 48, 0.92);
     --surface-subtle: rgba(255, 255, 255, 0.05);
     --surface-selected: rgba(96, 205, 255, 0.14);
     --surface-hover: rgba(255, 255, 255, 0.06);
-    --surface-glass: linear-gradient(155deg, rgba(42, 49, 64, 0.95) 0%, rgba(30, 35, 46, 0.92) 100%);
-    --surface-glass-hover: linear-gradient(155deg, rgba(50, 58, 76, 0.96) 0%, rgba(36, 42, 56, 0.94) 100%);
-    --surface-input: rgba(25, 30, 41, 0.92);
-    --surface-input-focus: rgba(30, 36, 48, 0.98);
-    --surface-overlay: rgba(28, 34, 48, 0.76);
-    --surface-quota-canvas: rgba(18, 22, 32, 0.36);
-    --surface-quota-glass: rgba(28, 34, 48, 0.46);
-    --surface-quota-glass-hover: rgba(38, 46, 64, 0.62);
+    --surface-glass: linear-gradient(155deg, rgba(36, 43, 58, 0.96) 0%, rgba(24, 29, 40, 0.94) 100%);
+    --surface-glass-hover: linear-gradient(155deg, rgba(44, 52, 70, 0.97) 0%, rgba(30, 36, 50, 0.95) 100%);
+    --surface-input: rgba(20, 25, 36, 0.95);
+    --surface-input-focus: rgba(25, 31, 44, 0.98);
+    --surface-overlay: rgba(22, 27, 38, 0.92);
+    --surface-quota-canvas: rgba(16, 20, 30, 0.74);
+    --surface-quota-glass: rgba(24, 30, 42, 0.82);
+    --surface-quota-glass-hover: rgba(34, 42, 58, 0.88);
     --surface-quota-subtle: rgba(255, 255, 255, 0.06);
     --blur-quota: blur(16px) saturate(1.25);
 
@@ -242,8 +242,8 @@
 }
 
 :root[data-vibrancy="acrylic-light"][data-theme="dark"] {
-  --surface-shell: rgba(16, 20, 29, 0.24);
-  --surface-canvas: rgba(24, 30, 42, 0.56);
+  --surface-shell: rgba(14, 18, 26, 0.58);
+  --surface-canvas: rgba(20, 25, 36, 0.78);
 }
 
 :root[data-vibrancy="acrylic-strong"] {
@@ -252,18 +252,18 @@
 }
 
 :root[data-vibrancy="acrylic-strong"][data-theme="dark"] {
-  --surface-shell: rgba(16, 20, 29, 0.62);
-  --surface-canvas: rgba(24, 30, 42, 0.86);
+  --surface-shell: rgba(14, 18, 26, 0.86);
+  --surface-canvas: rgba(20, 25, 36, 0.94);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-vibrancy="acrylic-light"][data-theme="auto"] {
-    --surface-shell: rgba(16, 20, 29, 0.24);
-    --surface-canvas: rgba(24, 30, 42, 0.56);
+    --surface-shell: rgba(14, 18, 26, 0.58);
+    --surface-canvas: rgba(20, 25, 36, 0.78);
   }
   :root[data-vibrancy="acrylic-strong"][data-theme="auto"] {
-    --surface-shell: rgba(16, 20, 29, 0.62);
-    --surface-canvas: rgba(24, 30, 42, 0.86);
+    --surface-shell: rgba(14, 18, 26, 0.86);
+    --surface-canvas: rgba(20, 25, 36, 0.94);
   }
 }
 
