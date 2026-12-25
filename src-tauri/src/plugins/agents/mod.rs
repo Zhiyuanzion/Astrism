@@ -105,11 +105,33 @@ pub fn mcp_env_vars(url: &str, token: &str, session_id: &str) -> [(&'static str,
 pub struct AgentPluginSpec {
     pub plugin_id: &'static str,
     pub agent_key: &'static str,
+    pub aliases: &'static [&'static str],
+    /// Key emitted by `herdr_list_agents` and accepted by chat/herdr dispatch.
+    pub dispatch_key: &'static str,
+    /// Canonical `SwarmMember.agent_type` used by Nexus/Swarm rooms.
+    pub swarm_agent_type: &'static str,
+    /// Agent identifier in Magpie Library (`library.json`).
+    pub magpie_id: &'static str,
+    /// Short display label (e.g. `Claude`, `Antigravity`).
+    pub display_name: &'static str,
+    /// Full descriptive name (e.g. `Claude Code`, `Antigravity`).
+    pub full_name: &'static str,
+    /// Default role description when added to a Swarm room.
+    pub default_swarm_role: &'static str,
+    /// Priority rank when selecting a Hive lead agent (smaller = higher priority).
+    pub lead_priority: u8,
     pub permissions: &'static [PermissionOption],
     pub thinking_levels: &'static [&'static str],
     pub thinking_embedded: bool,
     pub supports_approvals: bool,
     pub supports_streaming: bool,
+    pub supports_continue: bool,
+    pub continue_requires_cwd: bool,
+    pub supports_steer: bool,
+    pub supports_attachments: bool,
+    pub max_image_bytes: Option<u64>,
+    pub supports_native_system_prompt: bool,
+    pub supports_catalog: bool,
     pub mcp_transport: &'static str,
 }
 
@@ -122,22 +144,34 @@ pub const ALL_SPECS: &[AgentPluginSpec] = &[
     dsh::SPEC,
 ];
 
+fn matches_spec(spec: &AgentPluginSpec, normalized: &str) -> bool {
+    spec.agent_key == normalized
+        || spec.dispatch_key == normalized
+        || spec.magpie_id == normalized
+        || spec
+            .swarm_agent_type
+            .strip_prefix("custom:")
+            .unwrap_or(spec.swarm_agent_type)
+            == normalized
+        || spec.display_name.eq_ignore_ascii_case(normalized)
+        || spec.full_name.eq_ignore_ascii_case(normalized)
+        || spec.aliases.iter().any(|a| a.eq_ignore_ascii_case(normalized))
+}
+
 /// Map any known agent key or alias (`antigravity`, `claude-code`, `custom:omp`, ...)
 /// to its canonical plugin agent key.
 pub fn canonical_key(raw: &str) -> Option<&'static str> {
     let mut key = raw.trim().to_ascii_lowercase();
     if let Some(rest) = key.strip_prefix("custom:") {
-        key = rest.to_string();
+        key = rest.trim().to_string();
     }
-    match key.as_str() {
-        "claude" | "claude-code" => Some("claude"),
-        "codex" => Some("codex"),
-        "pi" => Some("pi"),
-        "omp" => Some("omp"),
-        "agy" | "antigravity" => Some("agy"),
-        "dsh" => Some("dsh"),
-        _ => None,
+    if key.is_empty() {
+        return None;
     }
+    ALL_SPECS
+        .iter()
+        .find(|s| matches_spec(s, &key))
+        .map(|s| s.agent_key)
 }
 
 pub fn spec_for(agent: &str) -> Option<&'static AgentPluginSpec> {
@@ -145,22 +179,55 @@ pub fn spec_for(agent: &str) -> Option<&'static AgentPluginSpec> {
     ALL_SPECS.iter().find(|s| s.agent_key == key)
 }
 
+pub fn spec_for_magpie_id(id: &str) -> Option<&'static AgentPluginSpec> {
+    let norm = id.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return None;
+    }
+    ALL_SPECS.iter().find(|s| s.magpie_id == norm)
+}
+
+pub fn lead_priority_specs() -> Vec<&'static AgentPluginSpec> {
+    let mut list: Vec<&'static AgentPluginSpec> = ALL_SPECS.iter().collect();
+    list.sort_by_key(|s| s.lead_priority);
+    list
+}
+
 pub fn plugin_id_for(agent: &str) -> Option<&'static str> {
     spec_for(agent).map(|s| s.plugin_id)
 }
 
 pub fn capabilities_value(spec: &AgentPluginSpec, cfg: &AgentPluginConfig) -> Value {
-    let default_permission = if cfg.permission_mode.trim().is_empty() {
-        "inherit"
+    let configured = cfg.permission_mode.trim();
+    let default_permission = if !configured.is_empty()
+        && spec.permissions.iter().any(|p| p.value == configured)
+    {
+        configured
     } else {
-        cfg.permission_mode.trim()
+        spec.permissions
+            .first()
+            .map(|p| p.value)
+            .unwrap_or("inherit")
     };
     json!({
+        "agent_key": spec.agent_key,
+        "dispatch_key": spec.dispatch_key,
+        "magpie_id": spec.magpie_id,
+        "display_name": spec.display_name,
+        "full_name": spec.full_name,
+        "aliases": spec.aliases,
         "permissions": spec.permissions,
         "thinking_levels": spec.thinking_levels,
         "thinking_embedded": spec.thinking_embedded,
         "supports_approvals": spec.supports_approvals,
         "supports_streaming": spec.supports_streaming,
+        "supports_continue": spec.supports_continue,
+        "continue_requires_cwd": spec.continue_requires_cwd,
+        "supports_steer": spec.supports_steer,
+        "supports_attachments": spec.supports_attachments,
+        "max_image_bytes": spec.max_image_bytes,
+        "supports_native_system_prompt": spec.supports_native_system_prompt,
+        "supports_catalog": spec.supports_catalog,
         "mcp_transport": spec.mcp_transport,
         "default_permission": default_permission,
         "default_thinking": cfg.default_thinking.trim(),
@@ -278,7 +345,8 @@ pub fn apply_patch(
 ) -> Result<(), String> {
     if let Some(mode) = patch.permission_mode {
         let mode = mode.trim();
-        let mode = if mode.is_empty() { "inherit" } else { mode };
+        let fallback = spec.permissions.first().map(|p| p.value).unwrap_or("inherit");
+        let mode = if mode.is_empty() { fallback } else { mode };
         if !spec.permissions.iter().any(|p| p.value == mode) {
             return Err(format!("{} 不支持的权限模式：{mode}", spec.plugin_id));
         }
@@ -399,9 +467,38 @@ mod tests {
             assert!(caps["thinking_embedded"].is_boolean());
             assert!(caps["supports_approvals"].is_boolean());
             assert!(caps["supports_streaming"].is_boolean());
-            assert_eq!(caps["default_permission"], "inherit");
+            assert!(caps["supports_continue"].is_boolean());
+            assert!(caps["continue_requires_cwd"].is_boolean());
+            assert!(caps["supports_steer"].is_boolean());
+            assert!(caps["supports_attachments"].is_boolean());
+            assert!(caps["supports_native_system_prompt"].is_boolean());
+            assert!(caps["supports_catalog"].is_boolean());
+            let expected_default = spec_for(agent)
+                .and_then(|s| s.permissions.first())
+                .map(|p| p.value)
+                .unwrap_or("inherit");
+            assert_eq!(caps["default_permission"], expected_default);
             assert_eq!(caps["default_thinking"], "");
         }
+        assert_eq!(
+            lead_priority_specs()
+                .iter()
+                .map(|s| s.agent_key)
+                .collect::<Vec<_>>(),
+            vec!["codex", "claude", "pi", "omp", "agy", "dsh"]
+        );
+        assert_eq!(
+            spec_for_magpie_id("antigravity").map(|s| s.agent_key),
+            Some("agy")
+        );
+        assert_eq!(canonical_key("Claude Code"), Some("claude"));
+        assert_eq!(canonical_key("cc"), Some("claude"));
+        assert_eq!(canonical_key("oh-my-pi"), Some("omp"));
+        assert_eq!(canonical_key("deepseek"), Some("dsh"));
+        assert!(spec_for("agy").unwrap().supports_streaming);
+        assert!(spec_for("agy").unwrap().supports_continue);
+        assert!(!spec_for("agy").unwrap().continue_requires_cwd);
+        assert!(!spec_for("dsh").unwrap().supports_continue);
     }
 
     #[test]

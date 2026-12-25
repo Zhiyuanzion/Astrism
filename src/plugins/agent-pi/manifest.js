@@ -1,8 +1,15 @@
-import { buildAgentManifest } from "../agents/shared.js";
+import { buildAgentManifest } from "../agents/factory.js";
 
 export const AGENT_DEF = {
   key: "pi",
+  aliases: ["pi-agent", "pi coding agent"],
+  dispatchKey: "pi",
+  swarmAgentType: "pi",
+  magpieId: "pi",
   name: "Pi",
+  shortName: "Pi",
+  avatar: "assets/agents/pi.webp",
+  theme: { color: "#64748b", badge: "Pi" },
   accent: "teal",
   icon: "compass",
   description: "本地 Pi Coding Agent CLI 代理插件，提供独立权限模式、思考等级与工具/参数配置。",
@@ -23,6 +30,14 @@ export const AGENT_DEF = {
   thinkingEmbedded: false,
   supportsApprovals: false,
   supportsStreaming: true,
+  supportsContinue: true,
+  continueRequiresCwd: true,
+  supportsSteer: true,
+  supportsAttachments: true,
+  maxImageBytes: null,
+  supportsNativeSystemPrompt: true,
+  supportsCatalog: true,
+  magpieMatchesAny: true,
 };
 
 export default buildAgentManifest(AGENT_DEF);

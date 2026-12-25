@@ -255,6 +255,32 @@ mod tests {
     }
 
     #[test]
+    fn turn_argv_with_config_applies_real_agy_permission_modes() {
+        let adapter = adapter_for("agy");
+        let req = spec(None, None, None, "hi");
+        for (mode, expected) in [
+            ("auto", vec!["--mode", "auto"]),
+            ("accept-edits", vec!["--mode", "accept-edits"]),
+            ("plan", vec!["--mode", "plan"]),
+            ("sandbox", vec!["--sandbox"]),
+            ("turbo", vec!["--dangerously-skip-permissions"]),
+        ] {
+            let cfg = crate::plugins::agents::AgentPluginConfig {
+                permission_mode: mode.into(),
+                ..Default::default()
+            };
+            let argv = adapter.turn_argv_with_config(&req, None, None, &cfg).unwrap();
+            for flag in expected {
+                assert!(
+                    argv.iter().any(|a| a == flag),
+                    "mode {mode} missing flag {flag} in {argv:?}"
+                );
+            }
+            assert_eq!(argv.last().map(String::as_str), Some("--print=hi"));
+        }
+    }
+
+    #[test]
     fn parses_tsv_catalog() {
         let stdout = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n";
         let cat = adapter_for("agy").parse_catalog(stdout);

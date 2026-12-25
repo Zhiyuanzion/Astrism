@@ -2969,7 +2969,15 @@ async fn dispatch_chat_turn(
         "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled, memory_block.as_deref()).await,
         "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled, memory_block.as_deref()).await,
         _ if !custom && adapter.streams() => {
-            let turn = streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &plugin_cfg, intelligent_ui_enabled, memory_block.as_deref());
+            let mut effective_cfg = plugin_cfg.clone();
+            if let Some(mode) = approval_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "inherit")
+            {
+                effective_cfg.permission_mode = mode.to_string();
+            }
+            let turn = streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &effective_cfg, intelligent_ui_enabled, memory_block.as_deref());
             super::run_control::controlled(app, &session.id, turn).await
         },
         _ => {
@@ -3270,7 +3278,9 @@ fn local_claude_picker() {
 /// Resolve the catalog from the same local agent used to run chat turns.
 #[tauri::command]
 pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> Result<Value, String> {
-    let key = normalize_agent_key(&agent);
+    let key = crate::plugins::agents::canonical_key(&agent)
+        .map(str::to_string)
+        .unwrap_or_else(|| normalize_agent_key(&agent));
     match key.as_str() {
         "pi" => {
             let adapter = super::agents::adapter_for("pi");
@@ -3322,8 +3332,8 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
             data["configured_thinking"] = json!(thinking);
             Ok(data)
         }
-        "claude" | "claude-code" => Ok(claude_catalog(&claude_settings())),
-        "antigravity" | "agy" => {
+        "claude" => Ok(claude_catalog(&claude_settings())),
+        "agy" => {
             let adapter = super::agents::adapter_for("agy");
             let agy_bin = {
                 let native = super::agents::agy::resolve_agy_binary();
@@ -3436,15 +3446,6 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
     }
 }
 
-pub(crate) const MANAGED_AGENTS: &[(&str, &str)] = &[
-    ("pi", "Pi"),
-    ("codex", "Codex"),
-    ("omp", "OMP"),
-    ("antigravity", "Antigravity"),
-    ("claude", "Claude"),
-    ("dsh", "DSH"),
-];
-
 fn command_on_path(name: &str) -> Option<String> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
@@ -3483,16 +3484,16 @@ fn command_on_path(name: &str) -> Option<String> {
 }
 
 pub(crate) fn find_agent_executable(agent: &str) -> Option<String> {
-    match agent {
-        "pi" => pi_cli_entry().or_else(|| command_on_path("pi")),
-        "codex" => command_on_path("codex"),
-        "omp" => command_on_path("omp"),
-        "antigravity" => command_on_path("agy").or_else(|| {
+    match crate::plugins::agents::canonical_key(agent) {
+        Some("pi") => pi_cli_entry().or_else(|| command_on_path("pi")),
+        Some("codex") => command_on_path("codex"),
+        Some("omp") => command_on_path("omp"),
+        Some("agy") => command_on_path("agy").or_else(|| {
             let bin = super::agents::agy::resolve_agy_binary();
             bin.is_file().then(|| bin.to_string_lossy().into_owned())
         }).or_else(|| command_on_path("antigravity")),
-        "claude" => command_on_path("claude"),
-        "dsh" => command_on_path("dsh"),
+        Some("claude") => command_on_path("claude"),
+        Some("dsh") => command_on_path("dsh"),
         _ => command_on_path(agent),
     }
 }
@@ -3509,22 +3510,22 @@ pub(crate) fn find_agent_executable_with_plugin(
 }
 
 fn agent_configured_model(agent: &str) -> (Option<String>, Option<String>) {
-    match agent {
-        "claude" | "claude-code" => {
+    match crate::plugins::agents::canonical_key(agent) {
+        Some("claude") => {
             let settings = claude_settings();
             (
                 claude_default(&settings).map(str::to_owned),
                 claude_configured_thinking(&settings),
             )
         }
-        "pi" => pi_configured_default(),
-        "omp" => omp_configured_default(),
-        "codex" => {
+        Some("pi") => pi_configured_default(),
+        Some("omp") => omp_configured_default(),
+        Some("codex") => {
             let Some(path) = super::agents::codex::config_path() else { return (None, None) };
             let content = std::fs::read_to_string(path).unwrap_or_default();
             codex_configured_default(&content)
         }
-        "antigravity" => {
+        Some("agy") => {
             let path = home_dir_path()
                 .join(".gemini")
                 .join("antigravity-cli")
@@ -3568,8 +3569,8 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
 pub async fn herdr_list_agents(state: State<'_, AppState>) -> Result<Value, String> {
     let cfg = state.config.read().await.clone();
     let mut rows = Vec::new();
-    for (id, label) in MANAGED_AGENTS {
-        rows.push(build_managed_agent_row(id, label, &cfg));
+    for spec in crate::plugins::agents::ALL_SPECS {
+        rows.push(build_managed_agent_row(spec.dispatch_key, spec.display_name, &cfg));
     }
     let disabled = &cfg.agent_disabled;
     for custom in &cfg.custom_agents {
@@ -3629,7 +3630,7 @@ pub async fn herdr_add_custom_agent(
     }
     {
         let mut cfg = state.config.write().await;
-        if MANAGED_AGENTS.iter().any(|(known, _)| *known == id) {
+        if crate::plugins::agents::canonical_key(&id).is_some() {
             id = format!("{id}-custom");
         }
         if cfg.custom_agents.iter().any(|c| c.id == id) {
@@ -5398,6 +5399,22 @@ pub async fn herdr_get_agent_session(
     }).await.map_err(|e| format!("读取历史失败：{e}"))
 }
 
+fn validate_continue_target(agent: &str, session_id: &str, cwd: &str) -> Result<(), String> {
+    let Some(spec) = crate::plugins::agents::spec_for(agent) else {
+        return Err(format!("该 agent 暂不支持续聊: {agent}"));
+    };
+    if !spec.supports_continue {
+        return Err(format!("该 agent 暂不支持续聊: {agent}"));
+    }
+    if session_id.trim().is_empty() {
+        return Err("该会话缺少 session id，无法续聊".to_string());
+    }
+    if spec.continue_requires_cwd && cwd.trim().is_empty() {
+        return Err("该会话缺少 session id 或工作目录，无法续聊".to_string());
+    }
+    Ok(())
+}
+
 /// Continue a stored agent session from its transcript file (past-conversation chat).
 #[tauri::command]
 pub async fn herdr_continue_agent_session(
@@ -5413,12 +5430,7 @@ pub async fn herdr_continue_agent_session(
     let path_buf = PathBuf::from(&path);
     let target = super::transcripts::session_target(&path_buf)
         .ok_or_else(|| "找不到该会话的 agent 信息".to_string())?;
-    if target.session_id.trim().is_empty() || target.cwd.trim().is_empty() {
-        return Err("该会话缺少 session id 或工作目录，无法续聊".to_string());
-    }
-    if !matches!(target.agent.as_str(), "pi" | "omp" | "codex" | "claude") {
-        return Err(format!("该 agent 暂不支持续聊: {}", target.agent));
-    }
+    validate_continue_target(&target.agent, &target.session_id, &target.cwd)?;
     let effective_model = model
         .as_deref()
         .map(str::trim)
@@ -6456,5 +6468,15 @@ enabled = false
         assert_eq!(steps["steps"][0]["title"], "Step A");
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validates_agy_continue_chat_targets() {
+        assert!(super::validate_continue_target("agy", "cid-123", "D:\\code\\panel").is_ok());
+        assert!(super::validate_continue_target("agy", "cid-123", "").is_ok());
+        assert!(super::validate_continue_target("antigravity", "cid-123", "").is_ok());
+        assert!(super::validate_continue_target("agy", "", "D:\\code\\panel").is_err());
+        assert!(super::validate_continue_target("codex", "cid-123", "").is_err());
+        assert!(super::validate_continue_target("unknown", "cid-123", "D:\\code\\panel").is_err());
     }
 }

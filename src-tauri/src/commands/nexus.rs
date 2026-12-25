@@ -416,15 +416,10 @@ fn brain_prompt(
 
 fn agent_name(name: &str) -> String {
     let name = name.trim();
-    match name.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" | "claude code" | "cc" => "claude".to_string(),
-        "codex" | "codex-cli" | "openai codex" => "codex".to_string(),
-        "antigravity" | "agy" | "google antigravity" => "antigravity".to_string(),
-        "pi" | "pi-agent" | "pi coding agent" => "pi".to_string(),
-        "omp" | "custom:omp" | "oh-my-pi" | "oh my pi" => "custom:omp".to_string(),
-        "dsh" | "deepseek" => "dsh".to_string(),
-        _ => name.to_string(),
+    if let Some(spec) = crate::plugins::agents::spec_for(name) {
+        return spec.swarm_agent_type.to_string();
     }
+    name.to_string()
 }
 
 fn target_agent(target: &str, brain_agent: &str) -> String {
@@ -908,16 +903,15 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         let token = display_name
             .filter(|name| name.len() > token.len())
             .map_or(token, String::as_str);
+        let token_spec = crate::plugins::agents::spec_for(token);
         for (member, name) in members.iter().zip(&names) {
             let key = member.agent_type.to_lowercase();
-            let is_alias = match token {
-                "claude" | "claude-code" | "cc" => key == "claude" || key.contains("claude"),
-                "codex" => key.contains("codex"),
-                "antigravity" | "agy" => key.contains("antigravity") || key.contains("agy"),
-                "pi" => key == "pi",
-                "omp" | "custom:omp" => key.contains("omp"),
-                "dsh" => key == "dsh",
-                _ => !token.is_empty() && (key == token || key.strip_prefix("custom:") == Some(token)),
+            let is_alias = if let Some(spec) = token_spec {
+                crate::plugins::agents::canonical_key(&key) == Some(spec.agent_key)
+                    || (spec.agent_key.len() > 2 && key.contains(spec.agent_key))
+                    || (spec.dispatch_key.len() > 2 && key.contains(spec.dispatch_key))
+            } else {
+                !token.is_empty() && (key == token || key.strip_prefix("custom:") == Some(token))
             };
             if (all || is_alias || (!token.is_empty() && token == name)) && seen.insert(key) {
                 mentions.push(member.agent_type.clone());
@@ -936,15 +930,9 @@ fn new_swarm_member(
     if agent_type.is_empty() {
         return Err("成员类型不能为空".to_string());
     }
-    let (display_name, default_role) = match agent_type.as_str() {
-        "claude" => ("Claude Code", "复杂架构、代码审查与多文件重构"),
-        "codex" => ("Codex", "后端、逻辑与测试"),
-        "antigravity" => ("Antigravity", "前端、全栈与系统分析"),
-        "pi" => ("Pi", "快速编码与脚本"),
-        "custom:omp" => ("OMP", "轻量定制 Agent"),
-        "dsh" => ("DSH", "深度推理与问题诊断"),
-        _ => (agent_type.as_str(), "群聊协作"),
-    };
+    let (display_name, default_role) = crate::plugins::agents::spec_for(&agent_type)
+        .map(|s| (s.full_name, s.default_swarm_role))
+        .unwrap_or((agent_type.as_str(), "群聊协作"));
     Ok(SwarmMember {
         display_name: display_name.to_string(),
         role: role

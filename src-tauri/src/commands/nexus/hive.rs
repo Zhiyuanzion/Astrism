@@ -19,7 +19,6 @@ const DEFAULT_MAX_CONCURRENCY: u32 = 4;
 const MAX_CONCURRENCY_LIMIT: u32 = 8;
 const DEFAULT_MAX_HANDOFFS: u32 = 4;
 const MAX_TASKS_PER_TURN: usize = 12;
-const LEAD_PRIORITY: &[&str] = &["codex", "claude", "pi", "omp", "agy", "dsh"];
 const TURN_TIMEOUT_SECS: u64 = 600;
 const MAX_OBSERVATION_CHARS: usize = 1600;
 const MAX_TOTAL_HISTORY_CHARS: usize = 12000;
@@ -201,27 +200,15 @@ fn resolve_room_id(request_id: Option<&str>) -> Result<String, String> {
 }
 
 fn dispatch_key(canonical: &str) -> &'static str {
-    match canonical {
-        "claude" => "claude",
-        "codex" => "codex",
-        "pi" => "pi",
-        "omp" => "omp",
-        "agy" => "antigravity",
-        "dsh" => "dsh",
-        _ => "codex",
-    }
+    agent_plugins::spec_for(canonical)
+        .map(|s| s.dispatch_key)
+        .unwrap_or("codex")
 }
 
 fn display_name(canonical: &str) -> &'static str {
-    match canonical {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "pi" => "Pi",
-        "omp" => "OMP",
-        "agy" => "Antigravity",
-        "dsh" => "DSH",
-        _ => "Agent",
-    }
+    agent_plugins::spec_for(canonical)
+        .map(|s| s.display_name)
+        .unwrap_or("Agent")
 }
 
 fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<&'static str, String> {
@@ -241,9 +228,9 @@ fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<&'static str, Strin
 }
 
 fn enabled_agents(cfg: &HubConfig) -> Vec<&'static str> {
-    LEAD_PRIORITY
-        .iter()
-        .copied()
+    agent_plugins::lead_priority_specs()
+        .into_iter()
+        .map(|s| s.agent_key)
         .filter(|key| check_agent_enabled(cfg, key).is_ok())
         .collect()
 }

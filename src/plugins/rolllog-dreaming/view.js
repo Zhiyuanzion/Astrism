@@ -1,6 +1,7 @@
 import { renderMemoryCloudSvg } from "../../scripts/memory-cloud.js";
 import { mountPopoverSelect } from "../../scripts/popover-select.js";
 import { escapeHtml, store } from "../../scripts/store.js";
+import { BUILTIN_AGENT_KEYS } from "../agents/shared.js";
 
 const CATEGORY_LABELS = {
   profile: "画像",
@@ -1089,7 +1090,7 @@ export function initDreamingView(ctx, state) {
       if (!item) return;
       const curScope = item.scope || "global";
       const fallbackAgent =
-        (item.sources || []).find((s) => ["claude", "codex", "agy", "pi", "omp", "dsh"].includes(s)) || "codex";
+        (item.sources || []).find((s) => BUILTIN_AGENT_KEYS.includes(s)) || BUILTIN_AGENT_KEYS[0] || "codex";
       const nextScope = curScope === "global" ? fallbackAgent : "global";
       try {
         applySnapshot(

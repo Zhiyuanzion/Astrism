@@ -1,5 +1,11 @@
 import { api } from "../api.js";
 import { escapeHtml as esc, formatTime } from "../store.js";
+import {
+  agentShortName,
+  agentToneFor,
+  canonicalAgentKey,
+  resolveAgentDef,
+} from "../../plugins/agents/shared.js";
 
 const LABELS = {
   group: "群聊",
@@ -32,18 +38,6 @@ const STATUS = {
   interrupted: "已中断",
 };
 
-const KNOWN_NAMES = {
-  codex: "Codex",
-  claude: "Claude",
-  antigravity: "Antigravity",
-  agy: "Antigravity",
-  pi: "Pi",
-  omp: "OMP",
-  "custom:omp": "OMP",
-  dsh: "DSH",
-};
-
-const AGENT_TONES = ["claude", "codex", "pi", "omp", "agy", "dsh"];
 const DONE_STATES = new Set(["done", "completed", "recorded", "skipped"]);
 const ACTIVE_STATES = new Set(["planning", "working", "running"]);
 const WAIT_STATES = new Set(["pending", "paused", "idle"]);
@@ -66,22 +60,12 @@ function statusTone(st) {
 }
 
 function agentTone(key) {
-  const k = String(key || "").toLowerCase().replace(/^custom:/, "");
-  if (k.includes("claude")) return "claude";
-  if (k.includes("codex") || k.includes("openai")) return "codex";
-  if (k === "pi" || k.startsWith("pi-")) return "pi";
-  if (k.includes("omp")) return "omp";
-  if (k.includes("agy") || k.includes("antigravity") || k.includes("gemini")) return "agy";
-  if (k.includes("dsh") || k.includes("deepseek")) return "dsh";
-  let hash = 0;
-  for (let i = 0; i < k.length; i++) hash = (hash * 31 + k.charCodeAt(i)) | 0;
-  return AGENT_TONES[Math.abs(hash) % AGENT_TONES.length];
+  return agentToneFor(key);
 }
 
 function shortAgentLabel(key) {
-  const k = String(key || "").toLowerCase().replace(/^custom:/, "");
+  const k = canonicalAgentKey(key, { fuzzy: true });
   if (!k) return "lead";
-  if (k.includes("antigravity")) return "agy";
   if (k.length <= 10) return k;
   return k.slice(0, 9) + "…";
 }
@@ -94,7 +78,8 @@ function isGenericMemberName(name, agentType) {
   if (GENERIC_MEMBER_NAMES.has(n)) return true;
   const a = String(agentType || "").trim().toLowerCase().replace(/^custom:/, "");
   if (a && n === a) return true;
-  if (a && n === (KNOWN_NAMES[a] || "").toLowerCase()) return true;
+  const def = resolveAgentDef(agentType);
+  if (def && (n === def.key || n === def.name?.toLowerCase() || n === def.shortName?.toLowerCase())) return true;
   return false;
 }
 
@@ -112,7 +97,7 @@ export function memberDisplayMeta(m) {
       subtitle: "",
     };
   }
-  const fallbackName = rawName || KNOWN_NAMES[String(agentType).toLowerCase()] || shortAgentLabel(agentType);
+  const fallbackName = rawName || (resolveAgentDef(agentType) ? agentShortName(agentType) : "") || shortAgentLabel(agentType);
   return {
     isTaskTitle: false,
     title: fallbackName,
@@ -217,8 +202,7 @@ export function agentName(room, key) {
   if (!key) return "主代理";
   const member = room?.members?.find((m) => (m.key || m.agent_type) === key);
   if (member?.display_name) return member.display_name;
-  const k = String(key).toLowerCase();
-  return KNOWN_NAMES[k] || key;
+  return resolveAgentDef(key) ? agentShortName(key) : key;
 }
 
 export function isAutonomousHive(room) {

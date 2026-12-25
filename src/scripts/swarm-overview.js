@@ -1,23 +1,8 @@
 import { escapeHtml } from "./store.js";
-
-const AGENT_THEME = {
-  claude: { color: "#d97706", badge: "CC" },
-  antigravity: { color: "#256ce0", badge: "AGY" },
-  codex: { color: "#138a57", badge: "CDX" },
-  pi: { color: "#64748b", badge: "Pi" },
-  "custom:omp": { color: "#7c3aed", badge: "OMP" },
-  dsh: { color: "#0284c7", badge: "DSH" },
-};
+import { agentThemeFor } from "../plugins/agents/shared.js";
 
 function agentTheme(agentType) {
-  const k = String(agentType || "").toLowerCase();
-  if (k.includes("claude")) return AGENT_THEME.claude;
-  if (k.includes("omp")) return AGENT_THEME["custom:omp"];
-  if (k.includes("codex")) return AGENT_THEME.codex;
-  if (k.includes("agy") || k.includes("antigravity")) return AGENT_THEME.antigravity;
-  if (k === "pi") return AGENT_THEME.pi;
-  if (k === "dsh" || k.includes("deepseek")) return AGENT_THEME.dsh;
-  return { color: "#0ea5e9", badge: String(agentType || "AG").slice(0, 3).toUpperCase() };
+  return agentThemeFor(agentType);
 }
 
 function normDirName(projectDir) {

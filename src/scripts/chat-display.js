@@ -1,7 +1,12 @@
 import { getService } from "./plugins/services.js";
 import { escapeHtml, subscribeStore } from "./store.js";
 import { showConfirmDialog } from "./ui-utils.js";
-import { BUILTIN_AGENT_KEYS } from "../plugins/agents/shared.js";
+import {
+  BUILTIN_AGENT_DEFS,
+  BUILTIN_AGENT_KEYS,
+  agentFallbackDescriptor,
+  canonicalAgentKey,
+} from "../plugins/agents/shared.js";
 
 const GLOBAL_OPTIONS = {
   sendKey: ["发送快捷键", { enter: "Enter", ctrl: "Ctrl + Enter" }],
@@ -11,57 +16,15 @@ const GLOBAL_OPTIONS = {
   attachments: ["消息附件", { preview: "图片缩略图", compact: "仅文件名" }],
 };
 
+const STEERABLE_NAMES = BUILTIN_AGENT_DEFS.filter((d) => d.supportsSteer).map((d) => d.name).join("、");
+
 const GLOBAL_HINTS = {
   sendKey: "Shift + Enter 始终换行。适用于普通对话和群聊。",
-  busy: "插话支持运行中的 Codex、Claude Code、Pi、OMP 纯文本，其余消息排队。Alt + Enter 可直接插话。",
-};
-
-// Fallback descriptors used only before the plugin host boots (or in isolated
-// tests that mount views without booting the plugin host).
-const LEGACY_ACCESS_FALLBACK = {
-  codex: {
-    key: "codex",
-    name: "Codex",
-    permissions: [
-      { value: "inherit", label: "跟随 CLI", hint: "沿用本机 CLI 的审批策略与沙箱。需要审批时由你决定。", danger: false },
-      { value: "readonly", label: "只读", hint: "只读沙箱，禁止提权。无法写入项目。", danger: false },
-      { value: "ask", label: "严格审批", hint: "工作区内可写，执行不受信任的命令前请求审批。", danger: false },
-      { value: "auto", label: "按需审批", hint: "工作区内可写，需要额外权限时请求审批。", danger: false },
-      {
-        value: "yolo",
-        label: "YOLO",
-        hint: "不等待审批，允许完全访问本机。仅用于可信任务。",
-        danger: true,
-        confirmMessage: "启用 YOLO 后，普通 Codex 对话将跳过命令审批并获得完整文件和网络访问权限，可能修改或删除工作区以外的文件。此选择将在重启后保留。确定启用？",
-      },
-    ],
-  },
-  claude: {
-    key: "claude",
-    name: "Claude Code",
-    permissions: [
-      { value: "inherit", label: "跟随 CLI", hint: "使用 Claude Code 本机权限配置。", danger: false },
-      { value: "default", label: "标准", hint: "使用标准权限规则，需要授权时询问。", danger: false },
-      { value: "acceptEdits", label: "自动编辑", hint: "自动允许工作区编辑和部分文件操作，其他操作仍可能询问。", danger: false },
-      { value: "auto", label: "自动审核", hint: "由 Claude Code 自动审核操作，需本机版本、模型和账号支持。", danger: false },
-      { value: "plan", label: "计划", hint: "先分析并制定计划。", danger: false },
-      { value: "dontAsk", label: "不询问并拒绝", hint: "自动拒绝需要询问的操作，已允许的操作照常执行。", danger: false },
-      {
-        value: "bypassPermissions",
-        label: "YOLO",
-        hint: "跳过常规权限检查，可能修改或删除工作区外的文件。",
-        danger: true,
-        confirmMessage: "Claude Code 将跳过常规权限检查，可能修改或删除工作区外的文件。此设置重启后保留。确定启用？",
-      },
-    ],
-  },
+  busy: `插话支持运行中的 ${STEERABLE_NAMES || "本地代理"} 纯文本，其余消息排队。Alt + Enter 可直接插话。`,
 };
 
 export function agentServiceKey(agent) {
-  const key = String(agent || "").trim().toLowerCase().replace(/^custom:/, "");
-  if (key === "antigravity" || key === "agy") return "agy";
-  if (key === "claude-code") return "claude";
-  return key;
+  return canonicalAgentKey(agent);
 }
 
 export function getAgentCapabilities(agent) {
@@ -92,7 +55,7 @@ function resolveAccessDescriptor(agent, capabilities) {
   const key = agentServiceKey(agent);
   if (!key) return null;
   const source = capabilities !== undefined ? capabilities : getAgentCapabilities(agent);
-  const fallback = capabilities === undefined ? LEGACY_ACCESS_FALLBACK[key] : null;
+  const fallback = capabilities === undefined ? agentFallbackDescriptor(key) : null;
   const cap = source || fallback;
   if (!cap) return null;
   const permissions = normalizePermissions(cap);
@@ -119,8 +82,9 @@ for (const [name, [, choices]] of Object.entries(GLOBAL_OPTIONS)) {
   chatDisplay[name] = Object.hasOwn(choices, saved?.[name]) ? saved[name] : Object.keys(choices)[0];
 }
 for (const key of BUILTIN_AGENT_KEYS) {
+  const def = agentFallbackDescriptor(key);
   if (typeof saved?.[key] === "string" && saved[key]) chatDisplay[key] = saved[key];
-  else if (LEGACY_ACCESS_FALLBACK[key]) chatDisplay[key] = LEGACY_ACCESS_FALLBACK[key].permissions[0].value;
+  else if (def?.permissions?.length) chatDisplay[key] = def.permissions[0].value;
 }
 if (saved && typeof saved === "object") {
   for (const [k, v] of Object.entries(saved)) {

@@ -1,8 +1,16 @@
-import { buildAgentManifest } from "../agents/shared.js";
+import { buildAgentManifest } from "../agents/factory.js";
 
 export const AGENT_DEF = {
   key: "codex",
+  aliases: ["codex-cli", "openai codex"],
+  fuzzyKeywords: ["openai"],
+  dispatchKey: "codex",
+  swarmAgentType: "codex",
+  magpieId: "codex",
   name: "Codex",
+  shortName: "Codex",
+  avatar: "assets/agents/codex.png",
+  theme: { color: "#138a57", badge: "CDX" },
   accent: "blue",
   icon: "blocks",
   description: "本地 Codex CLI 代理插件，提供独立审批与沙箱权限模式、思考等级与参数配置。",
@@ -24,6 +32,14 @@ export const AGENT_DEF = {
   thinkingEmbedded: false,
   supportsApprovals: true,
   supportsStreaming: true,
+  supportsContinue: true,
+  continueRequiresCwd: true,
+  supportsSteer: true,
+  supportsAttachments: true,
+  maxImageBytes: null,
+  supportsNativeSystemPrompt: true,
+  supportsCatalog: true,
+  magpieProviderPattern: /codex|openai|chatgpt/i,
 };
 
 export default buildAgentManifest(AGENT_DEF);

@@ -1654,11 +1654,16 @@ pub(super) fn list_managed_history(
     limit: usize,
     associate: impl FnOnce(&mut [HistorySession]),
 ) -> Vec<HistorySession> {
-    let filter = agent_filter.map(|s| s.trim().to_lowercase());
+    let filter = agent_filter.map(|s| {
+        let trimmed = s.trim();
+        crate::plugins::agents::canonical_key(trimmed)
+            .map(str::to_string)
+            .unwrap_or_else(|| trimmed.to_lowercase())
+    });
     let mut found: Vec<HistorySession> = Vec::new();
     for (root, agent) in session_roots() {
         if let Some(f) = filter.as_deref() {
-            if !f.is_empty() && f != agent && !(f == "antigravity" && agent == "agy") {
+            if !f.is_empty() && f != agent {
                 continue;
             }
         }
@@ -1923,6 +1928,7 @@ pub fn load_chat_session_history(
         let (transcript, page) = load_session_path(path, limit, snapshot_end)?;
         (transcript.session_id.as_deref() == Some(sid)).then_some((transcript, page))
     };
+    let agent = crate::plugins::agents::canonical_key(agent).unwrap_or(agent);
     if agent == "codex" {
         if sid.starts_with("hub-") { return None; }
         // A resumed thread can have newer segments days after creation.
@@ -1932,7 +1938,7 @@ pub fn load_chat_session_history(
         return load_matching(Path::new(&entry.path));
     }
     let home = home_dir()?;
-    if matches!(agent, "agy" | "antigravity") {
+    if agent == "agy" {
         if !is_safe_agy_session_id(sid) {
             return None;
         }

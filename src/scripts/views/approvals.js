@@ -1,4 +1,5 @@
 import { api } from "../api.js";
+import { agentShortName } from "../../plugins/agents/shared.js";
 import { looksLikeDiff, renderDiffElement, sanitizeVisibleText } from "./herdr-changes.js";
 
 // Events never include actionable data. Always reconcile with the authoritative
@@ -65,7 +66,7 @@ export function mountApprovals(root, onPending = () => {}) {
     shell.open = expanded;
     const summary = document.createElement("summary");
     shell.append(summary);
-    const agent = row.agent === "codex" ? "Codex" : row.agent === "claude" ? "Claude" : row.agent;
+    const agent = agentShortName(row.agent);
     text(summary, "strong", row.action);
     text(summary, "span", agent + " · " + (row.title || row.session_id));
     const meta = text(shell, "div", "", "approval-meta");

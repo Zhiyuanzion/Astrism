@@ -1076,8 +1076,12 @@ async fn handle_ui_render(
 async fn handle_list_agents(backend: &Backend) -> Result<Value, ToolError> {
     let cfg = backend.read_config().await;
     let mut agents = Vec::new();
-    for (id, label) in crate::commands::herdr::MANAGED_AGENTS {
-        let row = crate::commands::herdr::build_managed_agent_row(id, label, &cfg);
+    for spec in crate::plugins::agents::ALL_SPECS {
+        let row = crate::commands::herdr::build_managed_agent_row(
+            spec.dispatch_key,
+            spec.display_name,
+            &cfg,
+        );
         if row["enabled"].as_bool() != Some(true) {
             continue;
         }

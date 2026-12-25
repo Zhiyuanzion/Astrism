@@ -86,11 +86,12 @@
 .turn-plan .pending { color:var(--ink-muted); }
 .turn-plan .failed { color:var(--danger); }
 .tp-icon.is-doing .tp-ring {
+  transform-box: view-box;
   transform-origin: 10px 10px;
+  will-change: transform;
   animation: tpSpin 1.15s linear infinite;
 }
 .tp-icon.is-doing .tp-dot {
-  transform-origin: 10px 10px;
   animation: tpPulse 1.4s ease-in-out infinite;
 }
 @keyframes tpSpin {
@@ -98,8 +99,8 @@
   to { transform: rotate(360deg); }
 }
 @keyframes tpPulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.42; transform: scale(0.72); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tp-icon.is-doing .tp-ring,
@@ -115,6 +116,7 @@
   background: var(--surface-paper);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
   overflow: hidden;
+  contain: layout style;
   font-size: 13px;
 }
 .herdr-pinned-plan[hidden] { display: none; }

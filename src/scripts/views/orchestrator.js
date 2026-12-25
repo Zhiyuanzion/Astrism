@@ -1,5 +1,5 @@
 import { getService, listServices } from "../plugins/services.js";
-import { BUILTIN_AGENT_KEYS } from "../../plugins/agents/shared.js";
+import { BUILTIN_AGENT_DEFS, BUILTIN_AGENT_KEYS, agentSwarmType } from "../../plugins/agents/shared.js";
 const gateway=()=>getService("modelGateway");
 const downloads=()=>getService("downloads");
 const dreaming=()=>getService("memoryDreaming");
@@ -14,14 +14,9 @@ import { buildSwarmOverviewData, renderSwarmTopologySvg } from "../swarm-overvie
 
 const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
 
-const FALLBACK_AGENT_LABELS = {
-  claude: "Claude Code",
-  codex: "Codex",
-  antigravity: "Antigravity",
-  pi: "Pi",
-  "custom:omp": "OMP",
-  dsh: "DSH",
-};
+const FALLBACK_AGENT_LABELS = Object.fromEntries(
+  BUILTIN_AGENT_DEFS.map((d) => [d.swarmAgentType || d.key, d.name || d.shortName || d.key]),
+);
 
 /**
  * Dynamically read Swarm-eligible agents from active Agent plugins (`agent:*` services)
@@ -145,15 +140,7 @@ function formatAge(ms) {
 }
 
 export function normalizeAgentKey(raw) {
-  const s = String(raw || "").trim().toLowerCase();
-  if (!s) return "antigravity";
-  if (s === "omp" || s === "custom:omp" || s.includes("omp")) return "custom:omp";
-  if (s === "agy" || s === "antigravity" || s.includes("agy") || s.includes("antigravity")) return "antigravity";
-  if (s === "claude" || s === "claude-code" || s.includes("claude")) return "claude";
-  if (s.includes("codex")) return "codex";
-  if (s === "pi") return "pi";
-  if (s === "dsh" || s.includes("deepseek")) return "dsh";
-  return s;
+  return agentSwarmType(raw, "antigravity");
 }
 
 export function buildLiveContextSnapshot() {

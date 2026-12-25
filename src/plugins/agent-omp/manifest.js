@@ -1,8 +1,15 @@
-import { buildAgentManifest } from "../agents/shared.js";
+import { buildAgentManifest } from "../agents/factory.js";
 
 export const AGENT_DEF = {
   key: "omp",
+  aliases: ["oh-my-pi", "oh my pi"],
+  dispatchKey: "omp",
+  swarmAgentType: "custom:omp",
+  magpieId: "omp",
   name: "OMP",
+  shortName: "OMP",
+  avatar: "assets/agents/omp.png",
+  theme: { color: "#7c3aed", badge: "OMP" },
   accent: "teal",
   icon: "compass",
   description: "本地 OMP CLI 代理插件，提供独立权限模式、思考等级与参数配置。",
@@ -23,6 +30,14 @@ export const AGENT_DEF = {
   thinkingEmbedded: false,
   supportsApprovals: false,
   supportsStreaming: true,
+  supportsContinue: true,
+  continueRequiresCwd: true,
+  supportsSteer: true,
+  supportsAttachments: true,
+  maxImageBytes: null,
+  supportsNativeSystemPrompt: true,
+  supportsCatalog: true,
+  magpieMatchesAny: true,
 };
 
 export default buildAgentManifest(AGENT_DEF);

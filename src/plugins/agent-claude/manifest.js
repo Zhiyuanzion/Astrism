@@ -1,8 +1,15 @@
-import { buildAgentManifest } from "../agents/shared.js";
+import { buildAgentManifest } from "../agents/factory.js";
 
 export const AGENT_DEF = {
   key: "claude",
+  aliases: ["claude-code", "claude code", "cc"],
+  dispatchKey: "claude",
+  swarmAgentType: "claude",
+  magpieId: "claude",
   name: "Claude Code",
+  shortName: "Claude",
+  avatar: "assets/agents/claude.webp",
+  theme: { color: "#d97706", badge: "CC" },
   accent: "violet",
   icon: "blocks",
   description: "本地 Claude Code CLI 代理插件，提供独立权限模式、思考等级（low/medium/high/max）、工具白名单与参数配置。",
@@ -26,6 +33,14 @@ export const AGENT_DEF = {
   thinkingEmbedded: false,
   supportsApprovals: true,
   supportsStreaming: true,
+  supportsContinue: true,
+  continueRequiresCwd: true,
+  supportsSteer: true,
+  supportsAttachments: true,
+  maxImageBytes: 5 * 1024 * 1024,
+  supportsNativeSystemPrompt: true,
+  supportsCatalog: true,
+  magpieProviderPattern: /claude|anthropic/i,
 };
 
 export default buildAgentManifest(AGENT_DEF);

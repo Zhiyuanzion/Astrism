@@ -25,16 +25,31 @@ const STALE_PLANNED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const BUILTIN_TARGETS: &[(&str, &str, &str, &str)] = &[
+const HUB_TARGETS: &[(&str, &str, &str, &str)] = &[
     ("nexus", "中枢总控", "hub", "hub-system-prompt"),
     ("swarm", "Swarm 群聊", "hub", "swarm-context"),
-    ("claude", "Claude Code", "agent", "native-system-prompt"),
-    ("codex", "Codex", "agent", "native-system-prompt"),
-    ("agy", "Antigravity", "agent", "prompt-context-prefix"),
-    ("pi", "Pi", "agent", "native-system-prompt"),
-    ("omp", "OMP", "agent", "native-system-prompt"),
-    ("dsh", "DSH", "agent", "prompt-context-prefix"),
 ];
+
+fn builtin_targets() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    let mut out = Vec::with_capacity(HUB_TARGETS.len() + crate::plugins::agents::ALL_SPECS.len());
+    out.extend_from_slice(HUB_TARGETS);
+    for spec in crate::plugins::agents::ALL_SPECS {
+        let mode = if spec.supports_native_system_prompt {
+            "native-system-prompt"
+        } else {
+            "prompt-context-prefix"
+        };
+        out.push((spec.agent_key, spec.full_name, "agent", mode));
+    }
+    out
+}
+
+fn is_builtin_target(key: &str) -> bool {
+    HUB_TARGETS.iter().any(|(k, _, _, _)| *k == key)
+        || crate::plugins::agents::ALL_SPECS
+            .iter()
+            .any(|s| s.agent_key == key)
+}
 
 fn next_id(prefix: &str) -> String {
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -42,9 +57,9 @@ fn next_id(prefix: &str) -> String {
 }
 
 fn default_apply_agents() -> BTreeMap<String, bool> {
-    BUILTIN_TARGETS
-        .iter()
-        .map(|(key, _, _, _)| ((*key).to_string(), true))
+    builtin_targets()
+        .into_iter()
+        .map(|(key, _, _, _)| (key.to_string(), true))
         .collect()
 }
 
@@ -310,10 +325,8 @@ pub(crate) fn canonical_target_key(raw: &str) -> String {
 }
 
 pub(crate) fn supports_native_system_prompt(agent: &str) -> bool {
-    matches!(
-        canonical_target_key(agent).as_str(),
-        "claude" | "codex" | "pi" | "omp"
-    )
+    let key = canonical_target_key(agent);
+    crate::plugins::agents::spec_for(&key).is_some_and(|s| s.supports_native_system_prompt)
 }
 
 pub(crate) fn is_taking_over_nexus(cfg: &PluginConfig) -> bool {
@@ -331,7 +344,7 @@ pub(crate) fn is_enabled_for_target(cfg: &PluginConfig, target: &str) -> bool {
     if let Some(&enabled) = cfg.rolllog_dreaming.apply_agents.get(&key) {
         return enabled;
     }
-    if BUILTIN_TARGETS.iter().any(|(k, _, _, _)| *k == key) {
+    if is_builtin_target(&key) {
         true
     } else {
         cfg.rolllog_dreaming.default_for_custom
@@ -812,7 +825,7 @@ async fn state_payload(state: &AppState) -> Value {
     let legacy_count = state.nexus_state.read().await.memories.len();
 
     let mut catalog = Vec::new();
-    for &(key, label, kind, injection_mode) in BUILTIN_TARGETS {
+    for (key, label, kind, injection_mode) in builtin_targets() {
         let available = if kind == "agent" {
             !cfg.plugins.is_agent_plugin_disabled(key)
         } else {
@@ -830,7 +843,7 @@ async fn state_payload(state: &AppState) -> Value {
     }
     for custom in &cfg.custom_agents {
         let key = canonical_target_key(&custom.id);
-        if key.is_empty() || BUILTIN_TARGETS.iter().any(|(k, _, _, _)| *k == key) {
+        if key.is_empty() || is_builtin_target(&key) {
             continue;
         }
         catalog.push(json!({
@@ -844,7 +857,7 @@ async fn state_payload(state: &AppState) -> Value {
         }));
     }
     for (k, _) in &cfg.plugins.rolllog_dreaming.apply_agents {
-        if !BUILTIN_TARGETS.iter().any(|(bk, _, _, _)| *bk == k)
+        if !is_builtin_target(k)
             && !cfg.custom_agents.iter().any(|c| canonical_target_key(&c.id) == *k)
         {
             catalog.push(json!({
@@ -1888,10 +1901,10 @@ fn invoke<'a>(
                 let dreaming = state.dreaming_state.read().await.clone();
                 let enabled = is_enabled_for_target(&cfg, &canon);
                 let prompt = render_memory_block(&cfg, &dreaming, &canon).unwrap_or_default();
-                let injection_mode = BUILTIN_TARGETS
-                    .iter()
+                let injection_mode = builtin_targets()
+                    .into_iter()
                     .find(|(k, _, _, _)| *k == canon)
-                    .map(|(_, _, _, mode)| *mode)
+                    .map(|(_, _, _, mode)| mode)
                     .unwrap_or("prompt-context-prefix");
                 Ok(json!({
                     "target": target,

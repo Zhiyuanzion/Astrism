@@ -6,70 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy)]
-struct ManagedAgentDef {
-    panel_key: &'static str,
-    magpie_id: &'static str,
-    label: &'static str,
-}
-
-const MANAGED_AGENTS: &[ManagedAgentDef] = &[
-    ManagedAgentDef {
-        panel_key: "claude",
-        magpie_id: "claude",
-        label: "Claude",
-    },
-    ManagedAgentDef {
-        panel_key: "codex",
-        magpie_id: "codex",
-        label: "Codex",
-    },
-    ManagedAgentDef {
-        panel_key: "pi",
-        magpie_id: "pi",
-        label: "Pi",
-    },
-    ManagedAgentDef {
-        panel_key: "omp",
-        magpie_id: "omp",
-        label: "OMP",
-    },
-    ManagedAgentDef {
-        panel_key: "agy",
-        magpie_id: "antigravity",
-        label: "Antigravity",
-    },
-    ManagedAgentDef {
-        panel_key: "dsh",
-        magpie_id: "dsh",
-        label: "DSH",
-    },
-];
-
 fn is_managed_magpie_id(id: &str) -> bool {
-    let norm = id.trim().to_ascii_lowercase();
-    MANAGED_AGENTS.iter().any(|a| a.magpie_id == norm)
+    crate::plugins::agents::spec_for_magpie_id(id).is_some()
 }
 
 fn canonical_managed_magpie_id(id: &str) -> Option<&'static str> {
-    let norm = id.trim().to_ascii_lowercase();
-    MANAGED_AGENTS
-        .iter()
-        .find(|a| a.magpie_id == norm)
-        .map(|a| a.magpie_id)
+    crate::plugins::agents::spec_for_magpie_id(id).map(|s| s.magpie_id)
 }
 
 fn native_agent_label_to_managed(label: &str) -> Option<(&'static str, &'static str)> {
-    let norm = label.trim().to_ascii_lowercase();
-    match norm.as_str() {
-        "claude" | "claude code" => Some(("claude", "Claude")),
-        "codex" => Some(("codex", "Codex")),
-        "pi" => Some(("pi", "Pi")),
-        "omp" => Some(("omp", "OMP")),
-        "antigravity" | "agy" => Some(("antigravity", "Antigravity")),
-        "dsh" => Some(("dsh", "DSH")),
-        _ => None,
-    }
+    crate::plugins::agents::spec_for(label).map(|s| (s.magpie_id, s.display_name))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,13 +183,13 @@ pub enum LibraryActionRequest {
 }
 
 fn managed_agent_infos(all: &PluginConfig) -> Vec<ManagedAgentInfo> {
-    MANAGED_AGENTS
+    crate::plugins::agents::ALL_SPECS
         .iter()
-        .map(|def| ManagedAgentInfo {
-            panel_key: def.panel_key.to_string(),
-            magpie_id: def.magpie_id.to_string(),
-            label: def.label.to_string(),
-            enabled: !all.is_agent_plugin_disabled(def.panel_key),
+        .map(|spec| ManagedAgentInfo {
+            panel_key: spec.agent_key.to_string(),
+            magpie_id: spec.magpie_id.to_string(),
+            label: spec.display_name.to_string(),
+            enabled: !all.is_agent_plugin_disabled(spec.agent_key),
         })
         .collect()
 }

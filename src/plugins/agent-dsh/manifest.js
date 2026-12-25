@@ -1,8 +1,15 @@
-import { buildAgentManifest } from "../agents/shared.js";
+import { buildAgentManifest } from "../agents/factory.js";
 
 export const AGENT_DEF = {
   key: "dsh",
+  aliases: ["deepseek"],
+  dispatchKey: "dsh",
+  swarmAgentType: "dsh",
+  magpieId: "dsh",
   name: "DSH",
+  shortName: "DSH",
+  avatar: "assets/agents/deepseek.webp",
+  theme: { color: "#0284c7", badge: "DSH" },
   accent: "blue",
   icon: "note",
   description: "本地 DeepSeek Harness (dsh) CLI 代理插件，提供独立权限模式、工具限制与参数配置。",
@@ -23,6 +30,14 @@ export const AGENT_DEF = {
   thinkingEmbedded: false,
   supportsApprovals: false,
   supportsStreaming: false,
+  supportsContinue: false,
+  continueRequiresCwd: true,
+  supportsSteer: false,
+  supportsAttachments: false,
+  maxImageBytes: null,
+  supportsNativeSystemPrompt: false,
+  supportsCatalog: false,
+  magpieProviderPattern: /deepseek/i,
 };
 
 export default buildAgentManifest(AGENT_DEF);

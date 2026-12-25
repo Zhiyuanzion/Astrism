@@ -131,14 +131,13 @@ pub fn normalize_agent_key(raw: &str) -> String {
 /// Registry lookup; unknown keys fall back to a generic adapter that treats
 /// the key as the executable name and stdout as the reply.
 pub fn adapter_for(agent: &str) -> &'static dyn AgentAdapter {
-    let key = normalize_agent_key(agent);
-    match key.as_str() {
-        "pi" => &pi::Pi,
-        "codex" => &codex::Codex,
-        "antigravity" | "agy" => &agy::Agy,
-        "omp" => &omp::Omp,
-        "claude" => &claude::Claude,
-        "dsh" => &dsh::Dsh,
+    match crate::plugins::agents::canonical_key(agent) {
+        Some("pi") => &pi::Pi,
+        Some("codex") => &codex::Codex,
+        Some("agy") => &agy::Agy,
+        Some("omp") => &omp::Omp,
+        Some("claude") => &claude::Claude,
+        Some("dsh") => &dsh::Dsh,
         _ => &generic::Generic,
     }
 }

@@ -1,4 +1,11 @@
 import { api } from "../api.js";
+import { getAgentCapabilities } from "../chat-display.js";
+import {
+  BUILTIN_AGENT_DEFS,
+  agentMaxImageBytes,
+  agentShortName,
+  agentSupportsAttachments,
+} from "../../plugins/agents/shared.js";
 
 const MiB = 1024 * 1024;
 const MAX_FILES = 8;
@@ -7,7 +14,9 @@ const MAX_TOTAL = 20 * MiB;
 const MAX_TEXT_PREVIEW = 65536;
 const ID = /^[a-f0-9]{64}$/;
 const RASTER = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const AGENTS = new Set(["codex", "claude", "pi", "omp", "agy", "antigravity", "agy-cli"]);
+const SUPPORTED_ATTACHMENT_NAMES = BUILTIN_AGENT_DEFS.filter((d) => d.supportsAttachments)
+  .map((d) => d.shortName || d.name)
+  .join("、");
 const nameMime = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 const thumbnails = new WeakMap();
 export const NEW_FILES = Symbol("new-chat-files");
@@ -46,11 +55,13 @@ function describe(file) {
 function validation(files, agent, mode) {
   if (!files.length) return "";
   if (mode === "readonly") return "此终端已结束，不能上传文件。";
-  if (mode !== "terminal" && !AGENTS.has(String(agent).toLowerCase())) {
-    return "这个代理不支持附件。请选择 Codex、Claude、Pi、OMP 或 Antigravity，或移除附件。";
+  const cap = getAgentCapabilities(agent);
+  if (mode !== "terminal" && !agentSupportsAttachments(agent, cap)) {
+    return `这个代理不支持附件。请选择 ${SUPPORTED_ATTACHMENT_NAMES}，或移除附件。`;
   }
   if (files.length > MAX_FILES) return "一条消息最多添加 8 个文件。";
   let total = 0;
+  const maxImageBytes = agentMaxImageBytes(agent, cap);
   for (const item of files) {
     if (!item.size) return item.name + " 为空或无法读取，请选择普通文件。";
     if (item.size > MAX_ONE) return item.name + " 超过单文件上限 8 MiB。";
@@ -60,8 +71,8 @@ function validation(files, agent, mode) {
     if (mode !== "terminal" && item.mime?.startsWith("image/") && !RASTER.has(item.mime) && ext(item.name) !== "svg") {
       return item.name + "：图片输入支持 PNG、JPEG、WebP 和 GIF。";
     }
-    if (mode !== "terminal" && RASTER.has(item.mime) && String(agent).toLowerCase() === "claude" && item.size > 5 * MiB) {
-      return "Claude 每张图片最多 5 MiB。";
+    if (mode !== "terminal" && RASTER.has(item.mime) && maxImageBytes && item.size > maxImageBytes) {
+      return `${agentShortName(agent)} 每张图片最多 ${Math.round(maxImageBytes / MiB)} MiB。`;
     }
     total += item.size;
   }

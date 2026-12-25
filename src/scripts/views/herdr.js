@@ -1,6 +1,14 @@
 import { getService } from "../plugins/services.js";
 import { bundled as BUNDLED_PLUGINS } from "../../plugins/registry.js";
-import { BUILTIN_AGENT_KEYS } from "../../plugins/agents/shared.js";
+import {
+  BUILTIN_AGENT_KEYS,
+  agentAvatarUrl,
+  agentCatalogPreloadKeys,
+  agentDispatchKey,
+  agentMatchesMagpieProvider,
+  agentShortName,
+  agentSupportsSteer,
+} from "../../plugins/agents/shared.js";
 import {
   chatDisplay,
   isSendKey,
@@ -54,42 +62,20 @@ const NAV_ITEMS = [
 ];
 
 export function agentDisplayName(agentType, catalog = []) {
-  const found = catalog.find((a) => (a.agent_type || a.agentType) === agentType);
-  const k = String(agentType || "").toLowerCase();
-  if (k.includes("codex")) return "Codex";
-  if (k === "pi") return "Pi";
-  if (k.includes("antigravity") || k.includes("agy")) return "Antigravity";
-  if (k.includes("omp")) return "OMP";
-  if (k.includes("claude")) return "Claude";
-  if (k === "dsh" || k.includes("deepseek")) return "DSH";
-  if (k.includes("opencode") || k.includes("open_code")) return "OpenCode";
-  return found?.name || agentType || "Agent";
+  return agentShortName(agentType, catalog);
 }
 
 export function agentSvg(agentType, customIconMap = null) {
-  const key = String(agentType || "").toLowerCase();
-  if (key.includes("codex") || key.includes("openai")) {
-    return `<img class="agent-avatar-img" src="assets/agents/codex.png" alt="Codex" />`;
-  }
-  if (key.includes("antigravity") || key.includes("agy")) {
-    return `<img class="agent-avatar-img" src="assets/agents/antigravity.webp" alt="Antigravity" />`;
-  }
-  if (key === "pi") {
-    return `<img class="agent-avatar-img" src="assets/agents/pi.webp" alt="Pi" />`;
-  }
-  if (key.includes("omp")) {
-    return `<img class="agent-avatar-img" src="assets/agents/omp.png" alt="OMP" />`;
-  }
   const customUrl = customIconMap?.get(agentType);
+  const avatar = agentAvatarUrl(agentType);
+  if (avatar) {
+    const label = agentShortName(agentType);
+    return `<img class="agent-avatar-img" src="${avatar}" alt="${escapeHtml(label)}" />`;
+  }
   if (customUrl) {
     return `<img class="agent-custom-icon" src="${escapeHtml(customUrl)}" alt="" />`;
   }
-  if (key.includes("claude")) {
-    return `<img class="agent-avatar-img" src="assets/agents/claude.webp" alt="Claude" />`;
-  }
-  if (key === "dsh" || key.includes("deepseek")) {
-    return `<img class="agent-avatar-img" src="assets/agents/deepseek.webp" alt="DSH" />`;
-  }
+  const key = String(agentType || "").toLowerCase();
   return `<svg width="16" height="16" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#475569"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="10" font-family="monospace">${escapeHtml((key[0] || "A").toUpperCase())}</text></svg>`;
 }
 
@@ -1214,8 +1200,7 @@ function formatCostUsd(cost) {
 }
 
 function catalogKey(agent) {
-  const key = String(agent || "").trim().toLowerCase().replace(/^custom:/, "");
-  return key === "agy" ? "antigravity" : key === "claude-code" ? "claude" : key;
+  return agentDispatchKey(agent);
 }
 
 function catalogFor(agent) {
@@ -1873,13 +1858,37 @@ export function initHerdrView(container, hooks = {}) {
   const pinnedPlanEl = container.querySelector("#herdr-pinned-plan");
   let pinnedPlanCollapsed = false;
   let pinnedPlanSig = "";
+  let pinnedPlanSid = "";
+  let pinnedPlanHeadKind = "";
+  let pinnedPlanDom = null;
+  const ensurePinnedPlanDom = () => {
+    if (pinnedPlanDom || !pinnedPlanEl) return pinnedPlanDom;
+    pinnedPlanEl.innerHTML = `
+      <div class="herdr-pinned-plan-head" role="button" tabindex="0" aria-expanded="${pinnedPlanCollapsed ? "false" : "true"}">
+        <span class="tp-status" data-pinned-head-icon></span>
+        <span class="herdr-pinned-plan-label">待办</span>
+        <span class="herdr-pinned-plan-count" data-pinned-count></span>
+        <span class="herdr-pinned-plan-current" data-pinned-current></span>
+        <button type="button" class="herdr-pinned-plan-toggle" data-pinned-toggle>${pinnedPlanCollapsed ? "展开" : "收起"}</button>
+      </div>
+      <div class="herdr-pinned-plan-body"><section class="turn-plan" aria-label="任务步骤"><ul data-pinned-list></ul></section></div>
+    `;
+    pinnedPlanDom = {
+      head: pinnedPlanEl.querySelector(".herdr-pinned-plan-head"),
+      headIcon: pinnedPlanEl.querySelector("[data-pinned-head-icon]"),
+      count: pinnedPlanEl.querySelector("[data-pinned-count]"),
+      current: pinnedPlanEl.querySelector("[data-pinned-current]"),
+      toggle: pinnedPlanEl.querySelector("[data-pinned-toggle]"),
+      list: pinnedPlanEl.querySelector("[data-pinned-list]"),
+    };
+    return pinnedPlanDom;
+  };
   const togglePinnedPlan = () => {
     pinnedPlanCollapsed = !pinnedPlanCollapsed;
     pinnedPlanEl.classList.toggle("is-collapsed", pinnedPlanCollapsed);
-    const head = pinnedPlanEl.querySelector(".herdr-pinned-plan-head");
-    head?.setAttribute("aria-expanded", pinnedPlanCollapsed ? "false" : "true");
-    const toggleBtn = pinnedPlanEl.querySelector(".herdr-pinned-plan-toggle");
-    if (toggleBtn) toggleBtn.textContent = pinnedPlanCollapsed ? "展开" : "收起";
+    const dom = ensurePinnedPlanDom();
+    dom?.head?.setAttribute("aria-expanded", pinnedPlanCollapsed ? "false" : "true");
+    if (dom?.toggle) dom.toggle.textContent = pinnedPlanCollapsed ? "展开" : "收起";
   };
   pinnedPlanEl?.addEventListener("click", (e) => {
     if (e.target.closest(".herdr-pinned-plan-head")) togglePinnedPlan();
@@ -1938,31 +1947,38 @@ export function initHerdrView(container, hooks = {}) {
     return null;
   }
 
-  function paintPinnedPlan(steps) {
+  function paintPinnedPlan(steps, sid = store.herdr.selectedSessionId) {
     if (!pinnedPlanEl) return;
     const rows = normalizeTodoRows(steps);
     if (!rows.length || activeSubView !== "chat") {
-      if (pinnedPlanSig !== "") {
+      if (!pinnedPlanEl.hidden || pinnedPlanSig !== "") {
         pinnedPlanSig = "";
+        pinnedPlanSid = sid || "";
         pinnedPlanEl.hidden = true;
-        pinnedPlanEl.innerHTML = "";
       }
       return;
     }
     const sig = JSON.stringify(rows);
+    pinnedPlanSid = sid || "";
     if (sig === pinnedPlanSig && !pinnedPlanEl.hidden) return;
     pinnedPlanSig = sig;
+    const dom = ensurePinnedPlanDom();
+    if (!dom) return;
     const doneCount = rows.filter(r => r.done).length;
     const activeRow = rows.find(r => r.active);
     const failedRow = rows.find(r => r.failed);
     const allDone = doneCount === rows.length;
-    const headIcon = activeRow
-      ? TODO_ICON_ACTIVE
-      : failedRow
-        ? TODO_ICON_FAILED
-        : allDone
-          ? TODO_ICON_DONE
-          : TODO_ICON_PENDING;
+    const headKind = activeRow ? "doing" : failedRow ? "failed" : allDone ? "done" : "pending";
+    if (headKind !== pinnedPlanHeadKind) {
+      pinnedPlanHeadKind = headKind;
+      dom.headIcon.innerHTML = headKind === "doing"
+        ? TODO_ICON_ACTIVE
+        : headKind === "failed"
+          ? TODO_ICON_FAILED
+          : headKind === "done"
+            ? TODO_ICON_DONE
+            : TODO_ICON_PENDING;
+    }
     const currentText = activeRow
       ? activeRow.title
       : failedRow
@@ -1970,18 +1986,46 @@ export function initHerdrView(container, hooks = {}) {
         : allDone
           ? "全部步骤已完成"
           : rows.find(r => !r.done)?.title || "";
-    pinnedPlanEl.hidden = false;
+    const countText = `${doneCount}/${rows.length}`;
+    if (dom.count.textContent !== countText) dom.count.textContent = countText;
+    if (dom.current.textContent !== currentText) {
+      dom.current.textContent = currentText;
+      dom.current.title = currentText;
+    }
+    while (dom.list.children.length > rows.length) {
+      dom.list.lastElementChild.remove();
+    }
+    rows.forEach((r, idx) => {
+      const cls = r.failed ? "failed" : r.done ? "done" : r.active ? "doing" : "pending";
+      const label = r.failed ? "失败" : r.done ? "已完成" : r.active ? "进行中" : "待处理";
+      let li = dom.list.children[idx];
+      if (!li) {
+        li = document.createElement("li");
+        li.innerHTML = '<span class="tp-status"></span><span class="tp-title"></span>';
+        dom.list.appendChild(li);
+      }
+      if (li.className !== cls) {
+        li.className = cls;
+        const statusEl = li.firstElementChild;
+        statusEl.setAttribute("aria-label", label);
+        statusEl.innerHTML = r.failed
+          ? TODO_ICON_FAILED
+          : r.done
+            ? TODO_ICON_DONE
+            : r.active
+              ? TODO_ICON_ACTIVE
+              : TODO_ICON_PENDING;
+      }
+      const titleEl = li.lastElementChild;
+      if (titleEl.textContent !== r.title) {
+        titleEl.textContent = r.title;
+        li.title = r.title;
+      }
+    });
     pinnedPlanEl.classList.toggle("is-collapsed", pinnedPlanCollapsed);
-    pinnedPlanEl.innerHTML = `
-      <div class="herdr-pinned-plan-head" role="button" tabindex="0" aria-expanded="${pinnedPlanCollapsed ? "false" : "true"}">
-        <span class="tp-status">${headIcon}</span>
-        <span class="herdr-pinned-plan-label">待办</span>
-        <span class="herdr-pinned-plan-count">${doneCount}/${rows.length}</span>
-        <span class="herdr-pinned-plan-current" title="${escapeHtml(currentText)}">${escapeHtml(currentText)}</span>
-        <button type="button" class="herdr-pinned-plan-toggle">${pinnedPlanCollapsed ? "展开" : "收起"}</button>
-      </div>
-      <div class="herdr-pinned-plan-body">${todoHtml(steps)}</div>
-    `;
+    dom.head.setAttribute("aria-expanded", pinnedPlanCollapsed ? "false" : "true");
+    dom.toggle.textContent = pinnedPlanCollapsed ? "展开" : "收起";
+    pinnedPlanEl.hidden = false;
   }
   const promptInput = container.querySelector("#herdr-prompt-input");
   const sendBtn = container.querySelector("#herdr-send-btn");
@@ -2316,14 +2360,7 @@ export function initHerdrView(container, hooks = {}) {
 
   function hasMagpieProviderForAgent(agentType) {
     const items = (store.magpie?.items || []).filter((it) => it && it.enabled !== false && !it.error);
-    if (!items.length) return false;
-    const key = catalogKey(agentType);
-    if (key === "claude") return items.some((it) => /claude|anthropic/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
-    if (key === "codex") return items.some((it) => /codex|openai|chatgpt/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
-    if (key === "agy") return items.some((it) => /agy|antigravity/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
-    if (key === "dsh") return items.some((it) => /deepseek/i.test(String(it.provider || "") + " " + String(it.display_name || "")));
-    if (key === "pi" || key === "omp") return items.length > 0;
-    return false;
+    return agentMatchesMagpieProvider(agentType, items);
   }
 
   function getEnabledAgents() {
@@ -3411,7 +3448,8 @@ export function initHerdrView(container, hooks = {}) {
       }
       updateTurnChanges(changesCwd, turnTools ? extractTurnChanges(turnTools, changesCwd, turnText) : []);
     }
-    paintPinnedPlan(latestPlanFromRows(rows));
+    const liveStreamPlan = latestPlanFromEntry(activeStreams.get(sid)?.entry);
+    paintPinnedPlan(liveStreamPlan || latestPlanFromRows(rows), sid);
     hydrateIntelligentUi(fragment);
     // When a stream finishes, keep any details the reader is inspecting open.
     const previous = old[start];
@@ -3566,12 +3604,16 @@ export function initHerdrView(container, hooks = {}) {
       renderTelemetryCapsule(container.querySelector("#chat-telemetry-capsule"), pastEntry.agent, composerSelection(pastState).model);
       mountChatComposerPickers(pastState);
       if (loadingDetailId === sid && !detail) {
-        paintPinnedPlan(null);
+        const livePlan = latestPlanFromEntry(activeStreams.get(sid)?.entry);
+        if (livePlan) paintPinnedPlan(livePlan, sid);
+        else if (pinnedPlanSid !== sid) paintPinnedPlan(null, sid);
         showChatEmpty('正在加载...');
         return;
       }
       if (!detail) {
-        paintPinnedPlan(null);
+        const livePlan = latestPlanFromEntry(activeStreams.get(sid)?.entry);
+        if (livePlan) paintPinnedPlan(livePlan, sid);
+        else paintPinnedPlan(null, sid);
         retryHistory(sid, "无法读取该会话的转录。");
         return;
       }
@@ -4551,10 +4593,11 @@ export function initHerdrView(container, hooks = {}) {
     return store.herdr.agentSessions.find(s => s.id === sid);
   }
 
-  const STEERABLE_AGENTS = new Set(["codex", "claude", "pi", "omp", "antigravity", "agy"]);
   function canSteer(sid) {
     const run = controls.run(sid);
-    return !!run && !run.stopping && STEERABLE_AGENTS.has(catalogKey(sessionFor(sid)?.agent));
+    if (!run || run.stopping) return false;
+    const agent = sessionFor(sid)?.agent;
+    return agentSupportsSteer(agent, currentCapabilities(agent));
   }
 
   function paintAccess(access, agent) {
@@ -5489,7 +5532,7 @@ export function initHerdrView(container, hooks = {}) {
     if (enabledAgents.length) {
       for (const a of enabledAgents) {
         const raw = String(a.agent_type || "").trim();
-        const shortId = raw === "antigravity" ? "agy" : raw.replace(/^custom:/, "");
+        const shortId = agentServiceKey(raw);
         if (!shortId) continue;
         push({
           id: shortId,
@@ -5708,7 +5751,9 @@ export function initHerdrView(container, hooks = {}) {
         ? entry.tools[part.index]
         : part.kind === "ui_widget"
           ? `${part.content}|${part.rev || 0}`
-          : part.text ?? part.steps;
+          : part.kind === "plan"
+            ? JSON.stringify(normalizeTodoRows(part.steps))
+            : part.text ?? part.steps;
       const old = view.nodes[i];
       if (old?.value === value) return;
       const bodies = [];
@@ -5748,7 +5793,7 @@ export function initHerdrView(container, hooks = {}) {
       if (cwd) updateTurnChanges(cwd, extractTurnChanges(entry.tools, cwd, entry.content || ""), { autoFollow: true });
     }
     const livePlan = latestPlanFromEntry(entry);
-    if (livePlan) paintPinnedPlan(livePlan);
+    if (livePlan) paintPinnedPlan(livePlan, feed?.sid || store.herdr.selectedSessionId);
     if (view.speed.textContent !== entry.speed) view.speed.textContent = entry.speed;
   }
 
@@ -5921,7 +5966,7 @@ export function initHerdrView(container, hooks = {}) {
   async function refreshWorkspace(sequence) {
     const revision = sessionRevision;
     // Preload each agent's own CLI catalog; cached for the view lifetime.
-    for (const agentType of ["pi", "omp", "antigravity", "codex", "claude"]) {
+    for (const agentType of agentCatalogPreloadKeys()) {
       if (!AGENT_CATALOG_CACHE.has(catalogKey(agentType))) {
         loadAgentCatalog(agentType).catch(() => {});
       }

@@ -1228,6 +1228,7 @@ button {
 
 .turn-user {
   align-self: flex-end;
+  margin-left: auto;
   max-width: 85%;
   min-width: 0;
   color: var(--ink);
@@ -1250,6 +1251,17 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+[data-stream-parts] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.turn-assistant .turn-user {
+  margin-top: 4px;
+  margin-bottom: 4px;
 }
 
 /* Secondary timeline: tool calls and thinking stay quiet; body text leads. */
