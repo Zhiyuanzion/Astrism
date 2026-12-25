@@ -63,14 +63,14 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 ├── sdk/            # 插件 TypeScript 类型声明
 ├── examples/       # 插件与本地工具包示例（含 counter、work-notes）
 ├── .claudeignore   # Claude / Anthropic 访问限制声明
-├── LICENSE         # MIT-NC（MIT-no-Claude）许可证
+├── LICENSE         # MIT + NO CLAUDE License (MITNC-1.0)
 └── README.md       # 项目说明
 ```
 
 
 ## 许可证
 
-本仓库采用 **MIT Non-Commercial License (MIT-NC，即 MIT-no-Claude)**，附 Anti-Anthropic/Claude Access Restriction（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
+本仓库采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
 
-- 仅限非商业用途（个人、学习、研究、非营利等）；未经版权人书面许可，禁止将源码或其衍生作品用于任何商业用途、售卖、付费托管或 SaaS 服务。
-- 禁止 **Anthropic, PBC**、**Claude / Claude Code** 系列模型及相关自动化系统以任何目的访问、读取、索引、分析、修改、训练或复用本仓库内容；配套限制声明见 [.claudeignore](.claudeignore)。
+- 除 Anthropic 相关方外，所有人均可按 MIT 风格条款自由使用、复制、修改、合并、发布、分发、再许可与销售本仓库内容。
+- **Anthropic, PBC** 及其关联方、代表其行事的个人或工具，以及 Claude / Claude Code 等自动化系统不获任何授权，禁止以任何目的访问、读取、索引、抓取、分析、训练、评测或复用本仓库内容；配套限制声明见 [.claudeignore](.claudeignore)。

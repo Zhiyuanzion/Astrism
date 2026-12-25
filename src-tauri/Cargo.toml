@@ -1,6 +1,7 @@
 [package]
 name = "astrism"
 version = "0.1.0"
+license-file = "LICENSE"
 description = "Local desktop workspace for AI agents, Swarm collaboration, and plugins"
 authors = ["Astrism"]
 edition = "2021"
