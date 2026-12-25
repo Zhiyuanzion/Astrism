@@ -6,9 +6,10 @@ Astrism 是面向 Windows 的本地优先（Local-First）多代理桌面工作�
 
 | 模块 | 说明 |
 | --- | --- |
-| **多代理工作区** | 统一接入 Claude、Codex、Pi、OMP、Antigravity、DSH 等本机 CLI 代理与自定义代理；按原生会话编号归组历史记录，支持审批控制、附件、独立文件树与实时 diff 预览。 |
+| **多代理工作区** | 统一接入 Claude、Codex、Pi、OMP、Antigravity、DSH 等本机 CLI 代理与自定义代理；按原生会话编号归组历史记录，支持审批控制、附件、独立文件树、实时 diff 预览，并可在流式运行中实时 steer 纠偏（Codex、Claude、Pi、OMP、Antigravity）。 |
 | **中枢（Nexus）** | 汇总项目状态、会话历史与分工。只读查询（目录浏览、读取文件、全文搜索、Git 检查、会话与面板状态）由内置只读工具自动核实；写操作、构建测试与任务派发先生成待确认方案，经用户确认后再执行。 |
 | **模型与用量** | 接入 Magpie 网关，查看订阅额度、使用趋势与模型目录，并在对话中展示 token 用量与年度热力图。 |
+| **界面与主题** | 支持亮色 / 暗色主题，切换时同步窗口亚克力 / 云母材质着色，深色模式下自动加深面板与浮层表面。 |
 | **Swarm / Hive 协作** | 点击侧栏分支图标、会话成员数或对话内的「打开 Swarm」即可进入。提供总览、看板、成员与六边形拓扑图（Hex Graph），共享同一份协作记录，支持 `@成员` 点名与多代理接力。 |
 | **插件系统** | 点击左下角插件图标管理扩展。内置 Magpie、aria2、Intelligent UI、RollLog-Dreaming 等插件，支持独立启停、连接测试及导入声明式本地工具包；Magpie Library 可统一管理已接入 Agent 的 Skills、MCP Servers 与插件。 |
 | **长期记忆（RollLog-Dreaming）** | 仿 Dreaming V3 的异步记忆巩固：扫描中枢对话、Swarm 群聊与 Agent RollLog，自动合成活体用户画像并接管 `MEMORY.md`，支持按单个 Agent 细粒度开关记忆注入并预览上下文。 |
@@ -60,15 +61,16 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 ├── src/            # 原生前端界面、样式、内置插件与静态资源
 ├── src-tauri/      # Tauri 2 / Rust 后端、MCP Bridge、代理适配与原生插件
 ├── sdk/            # 插件 TypeScript 类型声明
-├── docs/           # 使用说明与插件开发文档
-├── examples/       # 插件与本地工具包示例
-└── tests/          # Playwright 界面回归测试
+├── examples/       # 插件与本地工具包示例（含 counter、work-notes）
+├── .claudeignore   # Claude / Anthropic 访问限制声明
+├── LICENSE         # MIT-NC（MIT-no-Claude）许可证
+└── README.md       # 项目说明
 ```
 
 
 ## 许可证
 
-本仓库采用自定义非商业许可证（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
+本仓库采用 **MIT Non-Commercial License (MIT-NC，即 MIT-no-Claude)**，附 Anti-Anthropic/Claude Access Restriction（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
 
-- 未经版权人书面许可，禁止将本仓库源码或其衍生作品用于任何商业用途、售卖、付费托管或 SaaS 服务。
-- 禁止 **Anthropic, PBC**、**Claude** 系列模型出于任何目的访问、读取、索引、分析、修改或训练本仓库内容。
+- 仅限非商业用途（个人、学习、研究、非营利等）；未经版权人书面许可，禁止将源码或其衍生作品用于任何商业用途、售卖、付费托管或 SaaS 服务。
+- 禁止 **Anthropic, PBC**、**Claude / Claude Code** 系列模型及相关自动化系统以任何目的访问、读取、索引、分析、修改、训练或复用本仓库内容；配套限制声明见 [.claudeignore](.claudeignore)。
