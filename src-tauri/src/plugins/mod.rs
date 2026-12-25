@@ -2,6 +2,7 @@
 //! webview. The same capability check also covers tray actions and Nexus jobs.
 pub mod agents;
 mod aria2;
+pub mod composer_predictions;
 mod magpie;
 pub mod rolllog_dreaming;
 #[cfg(all(test, target_os = "windows"))]
@@ -20,10 +21,12 @@ use tauri::{
 use tokio::sync::watch;
 
 const API_VERSION: u32 = 1;
+const DEFAULT_DISABLED_PLUGINS: &[&str] = &[composer_predictions::PLUGIN_ID];
 const PLUGINS: &[Plugin] = &[
     magpie::PLUGIN,
     aria2::PLUGIN,
     rolllog_dreaming::PLUGIN,
+    composer_predictions::PLUGIN,
     agents::claude::PLUGIN,
     agents::codex::PLUGIN,
     agents::pi::PLUGIN,
@@ -31,6 +34,10 @@ const PLUGINS: &[Plugin] = &[
     agents::agy::PLUGIN,
     agents::dsh::PLUGIN,
 ];
+
+fn is_default_disabled(id: &str) -> bool {
+    DEFAULT_DISABLED_PLUGINS.contains(&id)
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -45,6 +52,10 @@ pub struct PluginConfig {
     pub agents: agents::AgentsConfig,
     #[serde(default)]
     pub rolllog_dreaming: rolllog_dreaming::Config,
+    #[serde(default)]
+    pub composer_predictions: composer_predictions::Config,
+    #[serde(default)]
+    enabled_plugins: BTreeSet<String>,
     disabled_plugins: BTreeSet<String>,
 }
 
@@ -54,11 +65,16 @@ impl PluginConfig {
     }
 
     pub(crate) fn is_plugin_disabled(&self, id: &str) -> bool {
-        self.disabled_plugins.contains(id)
+        if is_default_disabled(id) {
+            !self.enabled_plugins.contains(id) || self.disabled_plugins.contains(id)
+        } else {
+            self.disabled_plugins.contains(id)
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn set_plugin_disabled_for_test(&mut self, id: &str) {
+        self.enabled_plugins.remove(id);
         self.disabled_plugins.insert(id.to_string());
     }
 
@@ -97,7 +113,7 @@ struct Plugin {
 
 impl Plugin {
     fn enabled(&self, cfg: &PluginConfig) -> bool {
-        !cfg.disabled_plugins.contains(self.id)
+        !cfg.is_plugin_disabled(self.id)
     }
     fn info(&self, cfg: &PluginConfig) -> Value {
         json!({"id":self.id, "apiVersion":API_VERSION,"enabled":self.enabled(cfg),
@@ -114,10 +130,12 @@ impl Plugin {
         }
         match enabled {
             Some(false) => {
+                cfg.enabled_plugins.remove(self.id);
                 cfg.disabled_plugins.insert(self.id.to_string());
             }
             Some(true) => {
                 cfg.disabled_plugins.remove(self.id);
+                cfg.enabled_plugins.insert(self.id.to_string());
             }
             None => {}
         }
@@ -190,6 +208,9 @@ pub async fn plugin_configure(
     let mut current = state.config.write().await;
     let mut next = current.clone();
     plugin.update(&mut next.plugins, enabled, settings)?;
+    if plugin.id == composer_predictions::PLUGIN_ID {
+        composer_predictions::sync_codex_takeover(&mut next.plugins)?;
+    }
     if let Some(is_enabled) = enabled {
         if let Some(spec) = agents::ALL_SPECS.iter().find(|s| s.plugin_id == plugin.id) {
             next.agent_disabled.retain(|d| {

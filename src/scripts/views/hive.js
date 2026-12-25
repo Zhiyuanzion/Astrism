@@ -192,9 +192,9 @@ function agentPill(agentType, label) {
   return `<span class="swarm-agent-pill" data-agent-tone="${esc(tone)}">${esc(text)}</span>`;
 }
 
-function badgeAvatar(avatarFn, agentType, name) {
+function badgeAvatar(avatarFn, agentType, name, cell = null) {
   const tone = agentTone(agentType);
-  const inner = avatarFn ? avatarFn(agentType) : esc(String(name || agentType || "?").slice(0, 1).toUpperCase());
+  const inner = avatarFn ? avatarFn(agentType, cell) : esc(String(name || agentType || "?").slice(0, 1).toUpperCase());
   return `<span class="swarm-avatar-badge" data-agent-tone="${esc(tone)}">${inner}</span>`;
 }
 
@@ -1512,35 +1512,95 @@ function buildHiveMapModel(room) {
     }
   } else if (isGroup) {
     const members = room.members || [];
-    const devIdx = addDevice(clampText(room.title || "协作群", 14), "session");
+    const messages = room.messages || [];
+    const rootDevIdx = addDevice(clampText(room.title || "协作群", 14), "session");
+    const workingCount = members.filter((m) => m.status === "working").length;
+    addCell({
+      id: "__root__",
+      device: rootDevIdx,
+      isRoot: true,
+      agentType: "chief",
+      title: room.title || "群聊",
+      shortLabel: clampUnits(room.title || "群聊", 9),
+      badge: "群聊",
+      subtitle: room.goal || `${members.length} 位成员`,
+      status: workingCount > 0 ? "running" : "done",
+      statusLabel: workingCount > 0 ? `${workingCount} 执行中` : `${members.length} 位成员`,
+      tone: workingCount > 0 ? "running" : "done",
+      busy: workingCount > 0,
+      waiting: false,
+      asked: false,
+      failed: false,
+      isHandoff: false,
+      preview: room.goal || `共 ${members.length} 位成员 · ${messages.length} 条消息`,
+      actionLabel: "查看成员",
+      actionType: "members",
+      cls: "is-root",
+    });
+
+    const memberCellIds = new Map();
+    const memberById = new Map();
+    const memberByName = new Map();
     members.forEach((m, idx) => {
+      const cid = m.id || m.key || `grp-${idx}`;
       const meta = memberDisplayMeta(m);
+      const title = m.display_name || meta.title || shortAgentLabel(m.agent_type);
       const tone = m.status === "working" ? "running" : "done";
+      const lastMsg = [...messages]
+        .reverse()
+        .find((msg) => (msg.member_id && msg.member_id === m.id) || (!msg.member_id && msg.agent_type === m.agent_type && msg.sender_name === m.display_name));
+      const previewText = lastMsg?.content
+        ? cleanMessagePreview(lastMsg.content)
+        : m.role || meta.subtitle || "等待发言";
       addCell({
-        id: `grp-${idx}`,
-        device: devIdx,
-        isRoot: idx === 0,
+        id: cid,
+        device: rootDevIdx,
+        isRoot: false,
         agentType: m.agent_type,
-        title: meta.title,
-        shortLabel: clampUnits(meta.title || shortAgentLabel(m.agent_type), 9),
+        avatar: m.avatar || null,
+        memberId: cid,
+        title,
+        shortLabel: clampUnits(title, 9),
         badge: shortAgentLabel(m.agent_type),
-        subtitle: meta.subtitle || "群聊成员",
+        subtitle: [m.role, m.model].filter(Boolean).join(" · ") || "群聊成员",
         status: m.status === "working" ? "working" : "idle",
-        statusLabel: m.status === "working" ? "执行中" : "就绪",
+        statusLabel: m.status === "working" ? "发言中" : "就绪",
         tone,
         busy: tone === "running",
         waiting: false,
         asked: false,
         failed: false,
         isHandoff: false,
-        preview: meta.subtitle || "协作群成员",
-        actionLabel: "查看成员",
+        preview: previewText,
+        actionLabel: "管理成员",
         actionType: "members",
-        cls: idx === 0 ? "is-root" : "",
+        cls: "",
       });
+      memberCellIds.set(cid, m);
+      if (m.id) memberById.set(m.id, cid);
+      if (m.display_name) memberByName.set(String(m.display_name).toLowerCase(), cid);
+      addEdge("__root__", cid, false, m.status === "working");
     });
-    for (let i = 1; i < members.length; i++) {
-      addEdge("grp-0", `grp-${i}`, false, members[i]?.status === "working");
+
+    // Add golden handoff edges for real @mention relays between members.
+    const seenRelay = new Set();
+    for (const msg of messages) {
+      const fromCid = (msg.member_id && memberById.get(msg.member_id))
+        || (msg.sender_name && memberByName.get(String(msg.sender_name).toLowerCase()));
+      if (!fromCid || !msg.content) continue;
+      const lower = String(msg.content).toLowerCase();
+      for (const [cid, target] of memberCellIds.entries()) {
+        if (cid === fromCid) continue;
+        const nameHit = target.display_name && lower.includes(`@${String(target.display_name).toLowerCase()}`);
+        const idHit = target.id && lower.includes(`@${String(target.id).toLowerCase()}`);
+        if (nameHit || idHit) {
+          const edgeKey = `${fromCid}->${cid}`;
+          if (!seenRelay.has(edgeKey)) {
+            seenRelay.add(edgeKey);
+            addEdge(fromCid, cid, true, target.status === "working");
+          }
+        }
+      }
     }
   } else {
     const steps = room.hive?.steps || [];
@@ -1725,7 +1785,7 @@ function hiveCellSheetHtml(model, cell, avatar) {
         ? " is-running"
         : "";
   return `<div class="hive-sheet-head">
-      ${badgeAvatar(avatar, cell.agentType, cell.title)}
+      ${badgeAvatar(avatar, cell.agentType, cell.title, cell)}
       <div class="hive-sheet-id">
         <div class="hive-sheet-name-row">
           <strong>${esc(cell.title)}</strong>
@@ -1918,7 +1978,7 @@ function renderHiveMap(room, avatar, ui) {
         : c.isHandoff
           ? hiveHandoffMarkSvg(16)
           : avatar
-            ? avatar(c.agentType)
+            ? avatar(c.agentType, c)
             : esc((c.badge || "A").slice(0, 1));
       const subText = c.isRoot ? "主节点" : c.isHandoff ? "移交" : c.badge ? clampUnits(c.badge, 8) : "";
       return `<button type="button" class="${cls}" ${dataAttrs} title="${esc(tip)}" aria-label="${esc(tip)}" aria-pressed="${isPicked ? "true" : "false"}" style="left:${(pos.x - boxW / 2).toFixed(1)}px;top:${(pos.y - boxH / 2).toFixed(1)}px;width:${boxW}px;height:${boxH}px">
@@ -2651,4 +2711,209 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
     }
   };
   paint();
+}
+
+const embeddedTopoUi = new Map();
+
+/**
+ * Mount the reusable Swarm hexagonal honeycomb topology map into any container
+ * (e.g. group chat right sidebar Overview tab).
+ */
+export function mountHiveTopology(host, room, { avatar, onOpenMembers } = {}) {
+  if (!host || !room) return;
+  const projectedRoom = room.hive
+    ? room
+    : { ...room, hive: { mode: "group", steps: [] } };
+  const stateKey = room.id || "__embedded__";
+  let ui = embeddedTopoUi.get(stateKey);
+  if (!ui) {
+    ui = { pickedCell: null, pickedDevice: null, mapView: null };
+    embeddedTopoUi.set(stateKey, ui);
+  }
+
+  let suppressMapClick = false;
+
+  function renderAndBind() {
+    if (!host.isConnected) return;
+    host.innerHTML = renderHiveMap(projectedRoom, avatar, ui);
+    const wrap = host.querySelector(".hive-map-wrap");
+    if (!wrap) return;
+    const viewport = wrap.querySelector(".hive-map-viewport");
+    const stage = wrap.querySelector(".hive-map-stage");
+    const readout = wrap.querySelector('[data-map-zoom="reset"]');
+    if (!viewport || !stage) return;
+
+    const mw = Math.max(240, Number(wrap.dataset.mw) || 520);
+    const mh = Math.max(180, Number(wrap.dataset.mh) || 340);
+    const bx = Number(wrap.dataset.bx) || 0;
+    const by = Number(wrap.dataset.by) || 0;
+    const bw = Math.max(160, Number(wrap.dataset.bw) || mw);
+    const bh = Math.max(120, Number(wrap.dataset.bh) || mh);
+
+    const viewSize = () => ({
+      vw: viewport.clientWidth || 320,
+      vh: viewport.clientHeight || 280,
+    });
+    const clampScale = (s) => Math.max(0.45, Math.min(2.2, s));
+    const computeFit = () => {
+      const { vw, vh } = viewSize();
+      const s = clampScale(Math.min((vw - 12) / bw, (vh - 12) / bh, 1.25));
+      return {
+        roomId: projectedRoom.id,
+        scale: s,
+        tx: (vw - bw * s) / 2 - bx * s,
+        ty: (vh - bh * s) / 2 - by * s,
+      };
+    };
+    const computeReset = () => {
+      const { vw, vh } = viewSize();
+      return {
+        roomId: projectedRoom.id,
+        scale: 1,
+        tx: (vw - bw) / 2 - bx,
+        ty: (vh - bh) / 2 - by,
+      };
+    };
+    const applyView = () => {
+      const v = ui.mapView;
+      stage.style.transform = `translate(${v.tx.toFixed(1)}px, ${v.ty.toFixed(1)}px) scale(${v.scale.toFixed(3)})`;
+      if (readout) readout.textContent = `${Math.round(v.scale * 100)}%`;
+    };
+    const zoomAround = (factor, clientX, clientY) => {
+      const rect = viewport.getBoundingClientRect();
+      const px = clientX != null ? clientX - rect.left : (rect.width || 320) / 2;
+      const py = clientY != null ? clientY - rect.top : (rect.height || 280) / 2;
+      const v = ui.mapView;
+      const nextScale = clampScale(v.scale * factor);
+      const ratio = nextScale / v.scale;
+      v.tx = px - (px - v.tx) * ratio;
+      v.ty = py - (py - v.ty) * ratio;
+      v.scale = nextScale;
+      applyView();
+    };
+
+    if (!ui.mapView || ui.mapView.roomId !== projectedRoom.id) {
+      ui.mapView = computeFit();
+    }
+    applyView();
+
+    const tagsBar = wrap.querySelector(".hive-map-tags");
+    if (tagsBar) {
+      tagsBar.onclick = (e) => {
+        const devBtn = e.target.closest("[data-pick-device]");
+        if (!devBtn) return;
+        const idx = Number(devBtn.getAttribute("data-pick-device"));
+        ui.pickedDevice = ui.pickedDevice === idx ? null : idx;
+        ui.pickedCell = null;
+        renderAndBind();
+      };
+    }
+
+    wrap.querySelectorAll("[data-map-zoom]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const act = btn.dataset.mapZoom;
+        if (act === "in") zoomAround(1.25);
+        else if (act === "out") zoomAround(0.8);
+        else if (act === "reset") {
+          ui.mapView = computeReset();
+          applyView();
+        } else if (act === "fit") {
+          ui.mapView = computeFit();
+          applyView();
+        }
+      };
+    });
+
+    viewport.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.target.closest(".hive-map-sheet")) return;
+        e.preventDefault();
+        zoomAround(e.deltaY < 0 ? 1.14 : 0.88, e.clientX, e.clientY);
+      },
+      { passive: false }
+    );
+
+    let drag = null;
+    viewport.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest(".hive-map-sheet")) return;
+      drag = { x: e.clientX, y: e.clientY, tx: ui.mapView.tx, ty: ui.mapView.ty, moved: false, id: e.pointerId };
+    });
+    viewport.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) > 4) {
+        drag.moved = true;
+        viewport.classList.add("is-panning");
+        try {
+          viewport.setPointerCapture(e.pointerId);
+        } catch {}
+      }
+      if (drag.moved) {
+        ui.mapView.tx = drag.tx + dx;
+        ui.mapView.ty = drag.ty + dy;
+        applyView();
+      }
+    });
+    const endDrag = (e) => {
+      if (!drag || (e.pointerId != null && e.pointerId !== drag.id)) return;
+      if (drag.moved) {
+        suppressMapClick = true;
+        setTimeout(() => {
+          suppressMapClick = false;
+        }, 0);
+      }
+      viewport.classList.remove("is-panning");
+      try {
+        viewport.releasePointerCapture(drag.id);
+      } catch {}
+      drag = null;
+    };
+    viewport.addEventListener("pointerup", endDrag);
+    viewport.addEventListener("pointercancel", endDrag);
+
+    viewport.onclick = (e) => {
+      if (suppressMapClick) return;
+      const target = e.target;
+      if (target.closest("[data-sheet-close]")) {
+        ui.pickedCell = null;
+        ui.pickedDevice = null;
+        renderAndBind();
+        return;
+      }
+      if (target.closest("[data-sheet-open]")) {
+        onOpenMembers?.(ui.pickedCell);
+        return;
+      }
+      const pickFromSheet = target.closest("[data-pick-cell]");
+      if (pickFromSheet) {
+        ui.pickedCell = pickFromSheet.getAttribute("data-pick-cell");
+        ui.pickedDevice = null;
+        renderAndBind();
+        return;
+      }
+      if (target.closest(".hive-map-sheet")) return;
+      const cellBtn = target.closest("[data-cell-id]");
+      if (cellBtn) {
+        const cellId = cellBtn.getAttribute("data-cell-id");
+        if (ui.pickedCell === cellId) {
+          onOpenMembers?.(cellId);
+        } else {
+          ui.pickedCell = cellId;
+          ui.pickedDevice = null;
+          renderAndBind();
+        }
+        return;
+      }
+      if (ui.pickedCell != null || ui.pickedDevice != null) {
+        ui.pickedCell = null;
+        ui.pickedDevice = null;
+        renderAndBind();
+      }
+    };
+  }
+
+  renderAndBind();
 }

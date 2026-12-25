@@ -5,7 +5,7 @@ export default {
   apiVersion: 1,
   author: "Astrism",
   category: "界面渲染",
-  icon: "blocks",
+  icon: "intelligent-ui",
   accent: "violet",
   description:
     "将声明式组件标签与 ui-spec JSON 围栏块编译为受白名单约束的原生界面，在对话流中安全渲染卡片、指标、表格、表单、进度条与 SVG 图表。",

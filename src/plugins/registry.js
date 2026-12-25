@@ -4,6 +4,8 @@ import gateway from "./magpie/manifest.js";
 import downloads from "./aria2/manifest.js";
 import intelligentUi from "./intelligent-ui/manifest.js";
 import rolllogDreaming from "./rolllog-dreaming/manifest.js";
+import composerPredictions from "./composer-predictions/manifest.js";
+import swarmHive from "./swarm-hive/manifest.js";
 import agentClaude from "./agent-claude/manifest.js";
 import agentCodex from "./agent-codex/manifest.js";
 import agentPi from "./agent-pi/manifest.js";
@@ -34,6 +36,15 @@ export const bundled = [
     load: () => import("./rolllog-dreaming/index.js"),
     preview: () => import("./rolllog-dreaming/preview.js"),
     style: new URL("./rolllog-dreaming/style.css", import.meta.url).href,
+  },
+  {
+    manifest: composerPredictions,
+    load: () => import("./composer-predictions/index.js"),
+    preview: () => import("./composer-predictions/preview.js"),
+  },
+  {
+    manifest: swarmHive,
+    load: () => import("./swarm-hive/index.js"),
   },
   {
     manifest: agentClaude,

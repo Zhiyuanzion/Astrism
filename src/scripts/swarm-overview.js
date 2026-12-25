@@ -44,8 +44,9 @@ export function buildSwarmOverviewData(room, chiefName = "中枢") {
     if (m.sender_type === "system" && /失败|error|HTTP\s+500/i.test(String(m.content || ""))) {
       errorCount += 1;
     }
-    if (m.agent_type) {
-      const key = String(m.agent_type);
+    const msgKey = m.member_id || m.agent_type;
+    if (msgKey) {
+      const key = String(msgKey);
       msgCountByAgent.set(key, (msgCountByAgent.get(key) || 0) + 1);
       lastReplyByAgent.set(key, m);
     }
@@ -54,7 +55,7 @@ export function buildSwarmOverviewData(room, chiefName = "中枢") {
         ? "__chief__"
         : m.sender_type === "user"
         ? "__user__"
-        : m.agent_type || "";
+        : msgKey || "";
     if (sourceKey && Array.isArray(m.mentions)) {
       for (const target of m.mentions) {
         if (!target || target === sourceKey) continue;
@@ -69,8 +70,9 @@ export function buildSwarmOverviewData(room, chiefName = "中枢") {
   }
 
   const threads = members.map((mem) => {
-    const latest = lastReplyByAgent.get(mem.agent_type) || null;
-    const count = msgCountByAgent.get(mem.agent_type) || 0;
+    const memId = mem.id || mem.agent_type;
+    const latest = lastReplyByAgent.get(memId) || lastReplyByAgent.get(mem.agent_type) || null;
+    const count = msgCountByAgent.get(memId) ?? msgCountByAgent.get(mem.agent_type) ?? 0;
     const sysErr = [...messages]
       .reverse()
       .find(
@@ -97,12 +99,14 @@ export function buildSwarmOverviewData(room, chiefName = "中枢") {
         : "独立上下文待命中，可通过 @点名 或「发言」触发";
 
     return {
+      id: memId,
       agent_type: mem.agent_type,
       display_name: mem.display_name,
+      avatar: mem.avatar || "",
       role: mem.role || "群聊成员",
       model: mem.model || "默认模型",
       reasoning_effort: mem.reasoning_effort || "",
-      connected: Boolean(mem.connection_id),
+      connected: Boolean(mem.connection_id || mem.agent_session_id),
       state,
       count,
       summary,
@@ -163,14 +167,15 @@ export function renderSwarmTopologySvg(
 
   const memberCoords = new Map();
   const nodes = members.map((m, idx) => {
+    const memId = m.id || m.agent_type;
     const angle = (idx / members.length) * Math.PI * 2 - Math.PI / 2;
     const x = cx + Math.cos(angle) * rx;
     const y = cy + Math.sin(angle) * ry;
     const theme = agentTheme(m.agent_type);
-    const thread = data.threads.find((t) => t.agent_type === m.agent_type);
+    const thread = data.threads.find((t) => (t.id || t.agent_type) === memId);
     const nodeR = width >= 460 ? 20 : 16;
-    const item = { member: m, thread, x, y, angle, theme, nodeR };
-    memberCoords.set(m.agent_type, item);
+    const item = { id: memId, member: m, thread, x, y, angle, theme, nodeR };
+    memberCoords.set(memId, item);
     return item;
   });
 
@@ -180,7 +185,7 @@ export function renderSwarmTopologySvg(
     .map((n) => {
       const lit =
         !selectedAgent ||
-        selectedAgent === n.member.agent_type ||
+        selectedAgent === n.id ||
         n.member.status === "working";
       return `
         <line
@@ -228,7 +233,7 @@ export function renderSwarmTopologySvg(
 
   const nodeMarkup = nodes
     .map((n) => {
-      const isSel = selectedAgent === n.member.agent_type;
+      const isSel = selectedAgent === n.id;
       const isWorking = n.member.status === "working";
       const isErr = n.thread?.state === "error";
       const nodeR = n.nodeR;
@@ -244,7 +249,7 @@ export function renderSwarmTopologySvg(
       return `
         <g
           class="swarm-topo-node ${isSel ? "is-selected" : ""} ${isWorking ? "is-working" : ""} ${isErr ? "is-error" : ""}"
-          data-swarm-topo-agent="${escapeHtml(n.member.agent_type)}"
+          data-swarm-topo-agent="${escapeHtml(n.id)}"
         >
           ${
             isWorking || isSel

@@ -4,7 +4,8 @@ use crate::plugins;
 use super::herdr::agent_turn_session_id_for_room;
 use crate::models::{
     now_ms, AppState, NexusMemory, NexusMessage, NexusMission, NexusPlan, NexusSchedule,
-    NexusState, NexusStep, NexusToolTrace, OrchestratorDocs, SwarmMember, SwarmMessage, SwarmRoom,
+    NexusState, NexusStep, NexusToolTrace, OrchestratorDocs, SwarmMember, SwarmMemberSpec,
+    SwarmMessage, SwarmRoom,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -297,9 +298,49 @@ fn parse_plan(body: &str) -> Option<NexusPlan> {
             "aria2" => "aria2",
             "schedule" => "schedule",
             "memory" => "memory",
+            "swarm" | "group" | "room" => "swarm",
             _ => "agent",
         };
         let cwd = text("cwd").trim().to_string();
+        let swarm_members = step
+            .get("swarm_members")
+            .or_else(|| step.get("members"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        if let Some(s) = item.as_str() {
+                            let agent_type = s.trim();
+                            (!agent_type.is_empty()).then(|| SwarmMemberSpec {
+                                agent_type: agent_type.to_string(),
+                                ..SwarmMemberSpec::default()
+                            })
+                        } else if let Some(obj) = item.as_object() {
+                            let opt_str = |k: &str| {
+                                obj.get(k)
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty())
+                                    .map(str::to_string)
+                            };
+                            let agent_type = opt_str("agent_type")
+                                .or_else(|| opt_str("agent"))
+                                .or_else(|| opt_str("type"))?;
+                            Some(SwarmMemberSpec {
+                                agent_type,
+                                display_name: opt_str("display_name").or_else(|| opt_str("name")),
+                                role: opt_str("role"),
+                                avatar: opt_str("avatar"),
+                                model: opt_str("model"),
+                                reasoning_effort: opt_str("reasoning_effort"),
+                            })
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         plan.steps.push(NexusStep {
             id: nexus_id(),
             title: text("title").to_string(),
@@ -308,6 +349,7 @@ fn parse_plan(body: &str) -> Option<NexusPlan> {
             cwd: (!cwd.is_empty()).then_some(cwd),
             payload: text("payload").to_string(),
             interval_minutes: step.get("interval_minutes").and_then(Value::as_u64),
+            swarm_members,
             ..NexusStep::default()
         });
     }
@@ -372,12 +414,12 @@ fn chief_system_prompt_with_memory(
 
 权限分级（严格遵守）：
 1. 只读权限（免确认自动执行）：你已配备内置只读工具（list_projects、list_directory、read_file、search_files、git_inspect、list_sessions、read_session、inspect_hub_state）。当用户询问项目列表、目录结构、代码内容、Git 分支/变更/提交、历史会话或面板任务状态时，必须直接调用这些只读工具核实一手事实并给出结论，不要靠猜，也不要为纯只读巡检输出 `nexus-plan`。
-2. 写操作与派发权限（必须经用户确认）：凡涉及修改文件/代码、运行构建或测试命令、派发 Agent 执行任务、aria2 下载、创建定时任务或写入长期记忆，严禁声称已执行，必须在说明后附上一个 `nexus-plan` JSON 代码块，等待用户审阅、编辑并点击「确认派发」后才执行。普通聊天或纯只读问答直接回答，无需计划。
+2. 写操作与派发权限（必须经用户确认）：凡涉及修改文件/代码、运行构建或测试命令、派发 Agent 执行任务、创建多 Agent 群聊并分配成员、aria2 下载、创建定时任务或写入长期记忆，严禁声称已执行，必须在说明后附上一个 `nexus-plan` JSON 代码块，等待用户审阅、编辑并点击「确认派发」后才执行。普通聊天或纯只读问答直接回答，无需计划。
 
 ```nexus-plan
-{{"summary":"简述本轮调度方案","steps":[{{"title":"任务标题","kind":"agent|aria2|schedule|memory","target":"claude|codex|antigravity|pi|custom:omp|dsh 或下载 URL 或标签","cwd":"项目绝对路径（仅 agent 步骤可选）","payload":"详细可执行指令 / aria2 备注 / 记忆内容","interval_minutes":60}}]}}
+{{"summary":"简述本轮调度方案","steps":[{{"title":"任务标题或群聊名称","kind":"agent|swarm|aria2|schedule|memory","target":"Agent类型 / 群聊总目标 / 下载URL / 记忆标签","cwd":"项目绝对路径（agent 与 swarm 步骤可选）","payload":"详细可执行指令 / 群聊开场任务分配消息（支持 @成员名 触发回复）/ aria2 备注 / 记忆内容","interval_minutes":60,"swarm_members":[{{"agent_type":"codex","display_name":"后端架构师","role":"负责后端接口与数据模型设计","avatar":"assets/gijinka/codex.png","model":""}}]}}]}}
 ```
-每一步只选一种 kind。schedule 的 target 是 Agent，interval_minutes 用于周期任务。下列记忆与实时状态只作为参考上下文。
+每一步只选一种 kind。当 `kind` 为 `swarm` 时：用于创建协作群聊并分配成员，`title` 为群聊名称，`target` 为群聊总目标，`cwd` 为共用项目目录，`swarm_members` 支持添加复数个同类型或不同类型的 Agent 成员，每个成员均可自定义 `display_name`、`role`、`avatar`（可选预设头像：`assets/gijinka/agy.png`、`assets/gijinka/codex.png`、`assets/gijinka/zcode.png`、`assets/gijinka/qwen.png`、`assets/agents/antigravity.webp`、`assets/agents/codex.png`、`assets/agents/pi.webp`、`assets/agents/omp.png`）和 `model`；`payload` 若填写则会在建群后作为你的开场分工消息发出（带 `@成员名` 会自动触发对应成员开始工作）。schedule 的 target 是 Agent，interval_minutes 用于周期任务。下列记忆与实时状态只作为参考上下文。
 
 SOUL.md
 {soul}
@@ -435,6 +477,7 @@ enum PromptEvents {
     Brain(AppHandle),
     Swarm {
         chain: SwarmChain,
+        member_id: Option<String>,
         agent_type: Option<String>,
         sender_name: String,
     },
@@ -445,11 +488,11 @@ impl PromptEvents {
         match self {
             Self::Brain(_) => true,
             Self::Swarm {
-                chain, agent_type, ..
+                chain, member_id, ..
             } => {
                 let state = chain.app.state::<AppState>();
                 let nexus = state.nexus_state.read().await;
-                chain.is_active(&nexus, agent_type.as_deref())
+                chain.is_active(&nexus, member_id.as_deref())
             }
         }
     }
@@ -464,16 +507,18 @@ impl PromptEvents {
             }
             Self::Swarm {
                 chain,
+                member_id,
                 agent_type,
                 sender_name,
             } => {
                 let state = chain.app.state::<AppState>();
                 let nexus = state.nexus_state.read().await;
-                if chain.is_active(&nexus, agent_type.as_deref()) {
+                if chain.is_active(&nexus, member_id.as_deref()) {
                     let _ = chain.app.emit(
                         "swarm-delta",
                         json!({
                             "room_id": chain.room_id,
+                            "member_id": member_id.as_deref().unwrap_or("chief"),
                             "agent_type": agent_type.as_deref().unwrap_or("chief"),
                             "sender_name": sender_name,
                             "accumulated": accumulated,
@@ -885,13 +930,17 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         .iter()
         .map(|member| member.display_name.to_lowercase())
         .collect();
+    let ids: Vec<_> = members
+        .iter()
+        .map(|member| member.effective_id().to_lowercase())
+        .collect();
     for after_at in text.split('@').skip(1) {
         let after_at = after_at.to_lowercase();
         let tail = after_at.strip_prefix("custom:").unwrap_or(&after_at);
         let tail_end = tail.find(|ch| !mention_char(ch)).unwrap_or(tail.len());
         let token = &after_at[..after_at.len() - tail.len() + tail_end];
         let all = matches!(token, "all" | "全体");
-        let display_name = names
+        let matched_name = names
             .iter()
             .filter(|name| {
                 !name.is_empty()
@@ -900,25 +949,154 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
                         .is_some_and(|rest| !rest.starts_with(mention_char))
             })
             .max_by_key(|name| name.len());
-        let token = display_name
+        let token = matched_name
             .filter(|name| name.len() > token.len())
             .map_or(token, String::as_str);
+        if all {
+            for (member, id_lower) in members.iter().zip(&ids) {
+                if seen.insert(id_lower.clone()) {
+                    mentions.push(member.effective_id().to_string());
+                }
+            }
+            continue;
+        }
+        if token.is_empty() {
+            continue;
+        }
+        // 1. Prefer exact display_name match (supports distinguishing duplicate agent types).
+        let mut matched_direct = false;
+        for ((member, name), id_lower) in members.iter().zip(&names).zip(&ids) {
+            if token == name {
+                matched_direct = true;
+                if seen.insert(id_lower.clone()) {
+                    mentions.push(member.effective_id().to_string());
+                }
+            }
+        }
+        if matched_direct {
+            continue;
+        }
+        // 2. Exact member_id match (e.g. @codex-2).
+        for (member, id_lower) in members.iter().zip(&ids) {
+            if token == id_lower || id_lower.strip_prefix("custom:") == Some(token) {
+                matched_direct = true;
+                if seen.insert(id_lower.clone()) {
+                    mentions.push(member.effective_id().to_string());
+                }
+            }
+        }
+        // 3. Fallback to agent_type / canonical alias (e.g. @codex, @cc, @agy).
+        // Also covers duplicated agent types: @codex must reach both codex and codex-2.
         let token_spec = crate::plugins::agents::spec_for(token);
-        for (member, name) in members.iter().zip(&names) {
+        for (member, id_lower) in members.iter().zip(&ids) {
             let key = member.agent_type.to_lowercase();
             let is_alias = if let Some(spec) = token_spec {
                 crate::plugins::agents::canonical_key(&key) == Some(spec.agent_key)
                     || (spec.agent_key.len() > 2 && key.contains(spec.agent_key))
                     || (spec.dispatch_key.len() > 2 && key.contains(spec.dispatch_key))
             } else {
-                !token.is_empty() && (key == token || key.strip_prefix("custom:") == Some(token))
+                key == token || key.strip_prefix("custom:") == Some(token)
             };
-            if (all || is_alias || (!token.is_empty() && token == name)) && seen.insert(key) {
-                mentions.push(member.agent_type.clone());
+            if is_alias && seen.insert(id_lower.clone()) {
+                mentions.push(member.effective_id().to_string());
             }
         }
     }
     mentions
+}
+
+fn unique_member_id(existing: &[SwarmMember], agent_type: &str) -> String {
+    let taken = |cand: &str| {
+        existing
+            .iter()
+            .any(|m| m.effective_id().eq_ignore_ascii_case(cand))
+    };
+    if !taken(agent_type) {
+        return agent_type.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let cand = format!("{agent_type}-{n}");
+        if !taken(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn unique_display_name(existing: &[SwarmMember], base: &str) -> String {
+    let taken = |cand: &str| {
+        existing
+            .iter()
+            .any(|m| m.display_name.eq_ignore_ascii_case(cand))
+    };
+    if !taken(base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let cand = format!("{base} {n}");
+        if !taken(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn build_swarm_member(
+    existing: &[SwarmMember],
+    spec: &SwarmMemberSpec,
+) -> Result<SwarmMember, String> {
+    let agent_type = agent_name(&spec.agent_type);
+    if agent_type.is_empty() {
+        return Err("成员类型不能为空".to_string());
+    }
+    let (default_name, default_role) = crate::plugins::agents::spec_for(&agent_type)
+        .map(|s| (s.full_name, s.default_swarm_role))
+        .unwrap_or((agent_type.as_str(), "群聊协作"));
+    let id = unique_member_id(existing, &agent_type);
+    let display_name = spec
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| unique_display_name(existing, default_name));
+    let role = spec
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_role)
+        .to_string();
+    let avatar = spec
+        .avatar
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let model = spec
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let reasoning_effort = spec
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok(SwarmMember {
+        id,
+        agent_type,
+        display_name,
+        role,
+        avatar,
+        model,
+        reasoning_effort,
+        ..SwarmMember::default()
+    })
 }
 
 fn new_swarm_member(
@@ -926,27 +1104,15 @@ fn new_swarm_member(
     role: Option<&str>,
     model: Option<&str>,
 ) -> Result<SwarmMember, String> {
-    let agent_type = agent_name(agent_type);
-    if agent_type.is_empty() {
-        return Err("成员类型不能为空".to_string());
-    }
-    let (display_name, default_role) = crate::plugins::agents::spec_for(&agent_type)
-        .map(|s| (s.full_name, s.default_swarm_role))
-        .unwrap_or((agent_type.as_str(), "群聊协作"));
-    Ok(SwarmMember {
-        display_name: display_name.to_string(),
-        role: role
-            .map(str::trim)
-            .filter(|role| !role.is_empty())
-            .unwrap_or(default_role)
-            .to_string(),
-        model: model
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_string),
-        agent_type,
-        ..SwarmMember::default()
-    })
+    build_swarm_member(
+        &[],
+        &SwarmMemberSpec {
+            agent_type: agent_type.to_string(),
+            role: role.map(str::to_string),
+            model: model.map(str::to_string),
+            ..SwarmMemberSpec::default()
+        },
+    )
 }
 
 fn swarm_room_mut<'a>(nexus: &'a mut NexusState, id: &str) -> Result<&'a mut SwarmRoom, String> {
@@ -975,31 +1141,43 @@ async fn edit_swarm_room(
 pub async fn swarm_create_room(
     state: State<'_, AppState>,
     title: String,
-    members: Vec<String>,
+    members: Option<Vec<String>>,
     member_models: Option<HashMap<String, String>>,
     project_dir: Option<String>,
+    member_specs: Option<Vec<SwarmMemberSpec>>,
+    goal: Option<String>,
 ) -> Result<NexusState, String> {
     let title = title.trim();
     if title.is_empty() {
         return Err("群聊名称不能为空".to_string());
     }
     let project_dir = project_dir.unwrap_or_default().trim().to_string();
+    let goal = goal.unwrap_or_default().trim().to_string();
     let models_map = member_models.unwrap_or_default();
-    let mut seen = HashSet::new();
-    let members = members
-        .iter()
-        .map(|key| {
-            let norm = agent_name(key);
+    let mut built_members: Vec<SwarmMember> = Vec::new();
+    if let Some(specs) = member_specs.filter(|v| !v.is_empty()) {
+        for spec in &specs {
+            let m = build_swarm_member(&built_members, spec)?;
+            built_members.push(m);
+        }
+    } else {
+        for key in members.unwrap_or_default() {
+            let norm = agent_name(&key);
             let model = models_map
-                .get(key)
+                .get(&key)
                 .or_else(|| models_map.get(&norm))
-                .map(String::as_str);
-            new_swarm_member(key, None, model)
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|member| seen.insert(member.agent_type.to_lowercase()))
-        .collect();
+                .cloned();
+            let m = build_swarm_member(
+                &built_members,
+                &SwarmMemberSpec {
+                    agent_type: key,
+                    model,
+                    ..SwarmMemberSpec::default()
+                },
+            )?;
+            built_members.push(m);
+        }
+    }
     let now = now_ms();
     edit_state(&state, |nexus| {
         nexus.swarm_rooms.insert(
@@ -1007,8 +1185,9 @@ pub async fn swarm_create_room(
             SwarmRoom {
                 id: nexus_id(),
                 title: title.to_string(),
+                goal,
                 project_dir,
-                members,
+                members: built_members,
                 created_at_ms: now,
                 updated_at_ms: now,
                 ..SwarmRoom::default()
@@ -1041,17 +1220,53 @@ pub async fn swarm_add_member(
     agent_type: String,
     role: Option<String>,
     model: Option<String>,
+    display_name: Option<String>,
+    avatar: Option<String>,
+    reasoning_effort: Option<String>,
 ) -> Result<NexusState, String> {
-    let member = new_swarm_member(&agent_type, role.as_deref(), model.as_deref())?;
+    let spec = SwarmMemberSpec {
+        agent_type,
+        display_name,
+        role,
+        avatar,
+        model,
+        reasoning_effort,
+    };
     edit_swarm_room(&state, &room_id, |room| {
-        if room
-            .members
-            .iter()
-            .any(|existing| existing.agent_type.eq_ignore_ascii_case(&member.agent_type))
-        {
-            return Err("该成员已在群聊中".to_string());
-        }
+        let member = build_swarm_member(&room.members, &spec)?;
         room.members.push(member);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn swarm_update_member(
+    state: State<'_, AppState>,
+    room_id: String,
+    member_id: String,
+    display_name: Option<String>,
+    role: Option<String>,
+    avatar: Option<String>,
+) -> Result<NexusState, String> {
+    edit_swarm_room(&state, &room_id, |room| {
+        let member = swarm_member_mut(room, &member_id)?;
+        if let Some(name) = display_name {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                member.display_name = trimmed.to_string();
+            }
+        }
+        if let Some(next_role) = role {
+            let trimmed = next_role.trim();
+            if !trimmed.is_empty() {
+                member.role = trimmed.to_string();
+            }
+        }
+        if let Some(next_avatar) = avatar {
+            let trimmed = next_avatar.trim();
+            member.avatar = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
         Ok(())
     })
     .await
@@ -1063,10 +1278,21 @@ pub async fn swarm_remove_member(
     room_id: String,
     agent_type: String,
 ) -> Result<NexusState, String> {
-    let agent_type = agent_name(&agent_type);
+    let key = agent_type.trim().to_string();
+    let norm = agent_name(&key);
     edit_swarm_room(&state, &room_id, |room| {
-        room.members
-            .retain(|member| !member.agent_type.eq_ignore_ascii_case(&agent_type));
+        if let Some(pos) = room
+            .members
+            .iter()
+            .position(|m| m.effective_id().eq_ignore_ascii_case(&key))
+            .or_else(|| {
+                room.members
+                    .iter()
+                    .position(|m| m.agent_type.eq_ignore_ascii_case(&norm))
+            })
+        {
+            room.members.remove(pos);
+        }
         Ok(())
     })
     .await
@@ -1079,7 +1305,6 @@ pub async fn swarm_set_member_model(
     agent_type: String,
     model: Option<String>,
 ) -> Result<NexusState, String> {
-    let agent_type = agent_name(&agent_type);
     let clean_model = model
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty());
@@ -1098,7 +1323,6 @@ pub async fn swarm_set_member_reasoning(
     agent_type: String,
     reasoning_effort: Option<String>,
 ) -> Result<NexusState, String> {
-    let agent_type = agent_name(&agent_type);
     let clean_effort = reasoning_effort
         .map(|e| e.trim().to_string())
         .filter(|e| !e.is_empty());
@@ -1172,14 +1396,36 @@ pub async fn swarm_clear_room(
     .await
 }
 
+fn swarm_member_ref<'a>(room: &'a SwarmRoom, key: &str) -> Option<&'a SwarmMember> {
+    let key = key.trim();
+    let norm = agent_name(key);
+    room.members
+        .iter()
+        .find(|m| m.effective_id().eq_ignore_ascii_case(key))
+        .or_else(|| {
+            room.members
+                .iter()
+                .find(|m| m.agent_type.eq_ignore_ascii_case(&norm))
+        })
+}
+
 fn swarm_member_mut<'a>(
     room: &'a mut SwarmRoom,
-    agent_type: &str,
+    key: &str,
 ) -> Result<&'a mut SwarmMember, String> {
-    room.members
-        .iter_mut()
-        .find(|member| member.agent_type.eq_ignore_ascii_case(agent_type))
-        .ok_or_else(|| format!("Swarm 群聊中找不到成员 {agent_type}"))
+    let key_trim = key.trim();
+    let norm = agent_name(key_trim);
+    let pos = room
+        .members
+        .iter()
+        .position(|m| m.effective_id().eq_ignore_ascii_case(key_trim))
+        .or_else(|| {
+            room.members
+                .iter()
+                .position(|m| m.agent_type.eq_ignore_ascii_case(&norm))
+        })
+        .ok_or_else(|| format!("Swarm 群聊中找不到成员 {key_trim}"))?;
+    Ok(&mut room.members[pos])
 }
 
 fn swarm_prompt(
@@ -1200,8 +1446,12 @@ fn swarm_prompt(
                 .map(|m| format!(" · 模型 `{m}`"))
                 .unwrap_or_default();
             format!(
-                "- {} (@{})：{}{}",
-                member.display_name, member.agent_type, member.role, model_note
+                "- {} (@{} · {}{})：{}",
+                member.display_name,
+                member.display_name,
+                member.agent_type,
+                model_note,
+                member.role,
             )
         })
         .collect::<Vec<_>>()
@@ -1228,20 +1478,38 @@ fn swarm_prompt(
     } else {
         room.project_dir.trim().to_string()
     };
+    let goal_note = if room.goal.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n群聊总目标：{}", room.goal.trim())
+    };
+    let mut type_counts: HashMap<String, usize> = HashMap::new();
+    for m in &room.members {
+        *type_counts.entry(m.agent_type.to_lowercase()).or_insert(0) += 1;
+    }
     let mention_hints = if room.members.is_empty() {
         "`@agent`".to_string()
     } else {
         room.members
             .iter()
             .map(|m| {
+                let dup = type_counts
+                    .get(&m.agent_type.to_lowercase())
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
                 let handle = m.agent_type.strip_prefix("custom:").unwrap_or(&m.agent_type);
-                format!("`@{handle}`")
+                if dup {
+                    format!("`@{}`", m.display_name)
+                } else {
+                    format!("`@{handle}`")
+                }
             })
             .collect::<Vec<_>>()
             .join(" / ")
     };
     format!(
-        "你是 {speaker}，负责{role}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各 Agent 拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}\n\n实时上下文\n{live_context}\n{ping}\n请回应触发本轮的看板消息\n{}：{}",
+        "你是 {speaker}，负责{role}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各成员拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。{goal_note}\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}\n\n实时上下文\n{live_context}\n{ping}\n请回应触发本轮的看板消息\n{}：{}",
         room.title,
         dir_note,
         trigger.sender_name,
@@ -1274,30 +1542,28 @@ impl SwarmChain {
         })
     }
 
-    fn is_active(&self, nexus: &NexusState, agent_type: Option<&str>) -> bool {
+    fn is_active(&self, nexus: &NexusState, member_key: Option<&str>) -> bool {
         self.room(nexus).is_some_and(|room| {
-            agent_type.is_none_or(|key| {
-                room.members.iter().any(|member| {
-                    member.agent_type.eq_ignore_ascii_case(key) && member.status == "working"
-                })
+            member_key.is_none_or(|key| {
+                swarm_member_ref(room, key).is_some_and(|member| member.status == "working")
             })
         })
     }
 
-    async fn responder_lock(room_id: &str, agent_type: Option<&str>) -> Arc<Mutex<()>> {
-        let responder = agent_type.map_or_else(
+    async fn responder_lock(room_id: &str, member_key: Option<&str>) -> Arc<Mutex<()>> {
+        let responder = member_key.map_or_else(
             || "chief".to_string(),
-            |key| format!("agent/{}", key.to_lowercase()),
+            |key| format!("member/{}", key.to_lowercase()),
         );
         keyed_lock(&SWARM_LOCKS, format!("{room_id}/{responder}")).await
     }
 
     async fn respond(
         &self,
-        agent_type: Option<String>,
+        member_key: Option<String>,
         hop: u8,
     ) -> Result<Option<SwarmRelay>, String> {
-        let _turn = Self::responder_lock(&self.room_id, agent_type.as_deref())
+        let _turn = Self::responder_lock(&self.room_id, member_key.as_deref())
             .await
             .lock_owned()
             .await;
@@ -1309,7 +1575,7 @@ impl SwarmChain {
             if hop > 0 && !room.relay_enabled {
                 return Ok(false);
             }
-            if let Some(key) = &agent_type {
+            if let Some(key) = &member_key {
                 let room = swarm_room_mut(nexus, &self.room_id)?;
                 let Ok(member) = swarm_member_mut(room, key) else {
                     return Ok(false);
@@ -1323,13 +1589,13 @@ impl SwarmChain {
             return Ok(None);
         }
         emit_update(&self.app, &state).await;
-        self.reply(&snapshot, agent_type, hop, false).await
+        self.reply(&snapshot, member_key, hop, false).await
     }
 
     async fn reply(
         &self,
         snapshot: &NexusState,
-        agent_type: Option<String>,
+        member_key: Option<String>,
         hop: u8,
         proactive_ping: bool,
     ) -> Result<Option<SwarmRelay>, String> {
@@ -1343,11 +1609,9 @@ impl SwarmChain {
         else {
             return Ok(None);
         };
-        let member = agent_type.as_deref().and_then(|key| {
-            room.members
-                .iter()
-                .find(|member| member.agent_type.eq_ignore_ascii_case(key))
-        });
+        let member = member_key
+            .as_deref()
+            .and_then(|key| swarm_member_ref(room, key));
         let state = self.app.state::<AppState>();
         let (reply, bound_session_id): (Result<String, String>, Option<String>) =
             if let Some(member) = member {
@@ -1355,7 +1619,8 @@ impl SwarmChain {
                 let res = async {
                     let working_dir = (!room.project_dir.trim().is_empty())
                         .then_some(room.project_dir.trim());
-                    let agent_session_id = agent_turn_session_id_for_room(&self.room_id, &member.agent_type);
+                    let member_eff_id = member.effective_id().to_string();
+                    let agent_session_id = agent_turn_session_id_for_room(&self.room_id, &member_eff_id);
                     let session = member.agent_session_id.as_deref().unwrap_or(&agent_session_id);
                     let prompt = swarm_prompt(
                         room,
@@ -1367,7 +1632,8 @@ impl SwarmChain {
                     );
                     let events = PromptEvents::Swarm {
                         chain: self.clone(),
-                        agent_type: agent_type.clone(),
+                        member_id: Some(member_eff_id),
+                        agent_type: Some(member.agent_type.clone()),
                         sender_name: member.display_name.clone(),
                     };
                     let reply = agent_turn_reply(
@@ -1403,7 +1669,8 @@ impl SwarmChain {
                     );
                     let events = PromptEvents::Swarm {
                         chain: self.clone(),
-                        agent_type: agent_type.clone(),
+                        member_id: None,
+                        agent_type: None,
                         sender_name: snapshot.chief_name.clone(),
                     };
                     let reply = plugins::chat(
@@ -1428,13 +1695,15 @@ impl SwarmChain {
         let sender_name = member
             .map(|m| m.display_name.as_str())
             .unwrap_or(snapshot.chief_name.as_str());
+        let msg_agent_type = member.map(|m| m.agent_type.clone());
+        let msg_member_id = member.map(|m| m.effective_id().to_string());
 
         let (_, relays) = update_state(&state, |nexus| {
-            if !self.is_active(nexus, agent_type.as_deref()) {
+            if !self.is_active(nexus, member_key.as_deref()) {
                 return Ok(None);
             }
             let room = swarm_room_mut(nexus, &self.room_id)?;
-            if let Some(key) = &agent_type {
+            if let Some(key) = &member_key {
                 let m = swarm_member_mut(room, key)?;
                 m.status = "waiting".to_string();
                 if let Some(cid) = &bound_session_id {
@@ -1453,7 +1722,8 @@ impl SwarmChain {
                         SwarmMessage {
                             sender_type: sender_type.to_string(),
                             sender_name: sender_name.to_string(),
-                            agent_type,
+                            agent_type: msg_agent_type,
+                            member_id: msg_member_id,
                             content,
                             mentions,
                             ..SwarmMessage::default()
@@ -1589,8 +1859,18 @@ pub async fn swarm_proactive_ping(
     agent_type: String,
     live_context: Option<String>,
 ) -> Result<NexusState, String> {
-    let agent_type = agent_name(&agent_type);
-    let turn = SwarmChain::responder_lock(&room_id, Some(&agent_type))
+    let resolved_key = {
+        let nexus = state.nexus_state.read().await;
+        let room = nexus
+            .swarm_rooms
+            .iter()
+            .find(|r| r.id == room_id)
+            .ok_or_else(|| "找不到 Swarm 群聊".to_string())?;
+        swarm_member_ref(room, &agent_type)
+            .map(|m| m.effective_id().to_string())
+            .ok_or_else(|| format!("Swarm 群聊中找不到成员 {}", agent_type.trim()))?
+    };
+    let turn = SwarmChain::responder_lock(&room_id, Some(&resolved_key))
         .await
         .try_lock_owned()
         .map_err(|_| "该成员正在回复".to_string())?;
@@ -1598,9 +1878,9 @@ pub async fn swarm_proactive_ping(
     let (snapshot, key) = update_state(&state, |nexus| {
         let room = swarm_room_mut(nexus, &room_id)?;
         hive::require_regular(room)?;
-        let member = swarm_member_mut(room, &agent_type)?;
+        let member = swarm_member_mut(room, &resolved_key)?;
         member.status = "working".to_string();
-        let key = member.agent_type.clone();
+        let key = member.effective_id().to_string();
         let content = format!("请 {} 主动发言。", member.display_name);
         let now = now_ms();
         room.messages.push(SwarmMessage {
@@ -1851,6 +2131,88 @@ pub async fn nexus_dispatch_plan(
                 set_step_reference(&mut step, "dispatched", Ok(format!("nexus-{mission_id}-{index}")));
                 edit_state(&state, |nexus| store_step(nexus, &mission_id, index, step.clone())).await?;
                 spawn_agent_step(app.clone(), mission_id.clone(), index, step, agent);
+            }
+            "swarm" => {
+                let room_title = if step.title.trim().is_empty() {
+                    "中枢协作群".to_string()
+                } else {
+                    step.title.trim().to_string()
+                };
+                let room_goal = step.target.trim().to_string();
+                let room_dir = step.cwd.clone().unwrap_or_default().trim().to_string();
+                let opening = step.payload.trim().to_string();
+                let specs = if step.swarm_members.is_empty() {
+                    vec![SwarmMemberSpec {
+                        agent_type: started.brain_agent.clone(),
+                        ..SwarmMemberSpec::default()
+                    }]
+                } else {
+                    step.swarm_members.clone()
+                };
+                let mut built_members: Vec<SwarmMember> = Vec::new();
+                let mut build_err: Option<String> = None;
+                for spec in &specs {
+                    match build_swarm_member(&built_members, spec) {
+                        Ok(m) => built_members.push(m),
+                        Err(err) => {
+                            build_err = Some(err);
+                            break;
+                        }
+                    }
+                }
+                if let Some(err) = build_err {
+                    set_step_reference(&mut step, "failed", Err(err));
+                    edit_state(&state, |nexus| store_step(nexus, &mission_id, index, step)).await?;
+                } else {
+                    let room_id = nexus_id();
+                    let now = now_ms();
+                    let mut kickoff: Option<(String, Vec<Option<String>>)> = None;
+                    let mut initial_messages = Vec::new();
+                    if !opening.is_empty() {
+                        let mentions = parse_swarm_mentions(&opening, &built_members);
+                        let msg_id = nexus_id();
+                        initial_messages.push(SwarmMessage {
+                            id: msg_id.clone(),
+                            sender_type: "chief".to_string(),
+                            sender_name: started.chief_name.clone(),
+                            content: opening.clone(),
+                            mentions: mentions.clone(),
+                            timestamp_ms: now,
+                            ..SwarmMessage::default()
+                        });
+                        if !mentions.is_empty() {
+                            kickoff = Some((msg_id, mentions.into_iter().map(Some).collect()));
+                        }
+                    }
+                    let room = SwarmRoom {
+                        id: room_id.clone(),
+                        title: room_title,
+                        goal: room_goal,
+                        project_dir: room_dir,
+                        members: built_members,
+                        messages: initial_messages,
+                        created_at_ms: now,
+                        updated_at_ms: now,
+                        ..SwarmRoom::default()
+                    };
+                    let room_id_for_step = room_id.clone();
+                    edit_state(&state, |nexus| {
+                        nexus.swarm_rooms.insert(0, room);
+                        set_step_reference(&mut step, "done", Ok(room_id_for_step));
+                        store_step(nexus, &mission_id, index, step)
+                    })
+                    .await?;
+                    if let Some((anchor_id, targets)) = kickoff {
+                        let chain = SwarmChain {
+                            app: app.clone(),
+                            room_id,
+                            trigger_id: anchor_id.clone(),
+                            anchor_id,
+                            live_context: String::new(),
+                        };
+                        tauri::async_runtime::spawn(chain.run(targets, 0, HashSet::new()));
+                    }
+                }
             }
             _ => {
                 step.status = "failed".to_string();
@@ -2355,9 +2717,7 @@ mod tests {
                 display_name: "Codex".to_string(),
                 role: "后端".to_string(),
                 model: Some("gpt-6.2-sol".to_string()),
-                reasoning_effort: None,
-                agent_session_id: None,
-                status: "waiting".to_string(),
+                ..SwarmMember::default()
             }],
             ..SwarmRoom::default()
         };
@@ -2413,5 +2773,71 @@ mod tests {
         assert!(prompt.contains("`@claude`"));
         assert!(prompt.contains("`@dsh`"));
         assert!(prompt.contains("`@mybot`"));
+    }
+
+    #[test]
+    fn swarm_supports_multiple_instances_custom_profiles_and_chief_plan() {
+        let mut members = Vec::new();
+        let m1 = build_swarm_member(
+            &members,
+            &SwarmMemberSpec {
+                agent_type: "codex".to_string(),
+                display_name: Some("后端架构师".to_string()),
+                role: Some("负责 Rust API 设计".to_string()),
+                avatar: Some("assets/gijinka/codex.png".to_string()),
+                model: Some("gpt-6.2-sol".to_string()),
+                reasoning_effort: None,
+            },
+        )
+        .unwrap();
+        members.push(m1);
+        let m2 = build_swarm_member(
+            &members,
+            &SwarmMemberSpec {
+                agent_type: "codex".to_string(),
+                display_name: Some("测试专家".to_string()),
+                role: Some("负责单元测试与回归".to_string()),
+                avatar: Some("assets/gijinka/qwen.png".to_string()),
+                model: None,
+                reasoning_effort: None,
+            },
+        )
+        .unwrap();
+        members.push(m2);
+
+        assert_eq!(members[0].id, "codex");
+        assert_eq!(members[1].id, "codex-2");
+        assert_eq!(members[0].avatar.as_deref(), Some("assets/gijinka/codex.png"));
+        assert_eq!(members[1].avatar.as_deref(), Some("assets/gijinka/qwen.png"));
+
+        assert_eq!(
+            parse_swarm_mentions("@后端架构师 看一下接口", &members),
+            ["codex"]
+        );
+        assert_eq!(
+            parse_swarm_mentions("@测试专家 补一下单测", &members),
+            ["codex-2"]
+        );
+        assert_eq!(
+            parse_swarm_mentions("@codex 一起核对", &members),
+            ["codex", "codex-2"]
+        );
+        assert_eq!(
+            parse_swarm_mentions("@codex-2 跑一下回归", &members),
+            ["codex-2"]
+        );
+
+        let md = r#"已为你规划群聊。
+
+```nexus-plan
+{"summary":"创建评审群","steps":[{"title":"代码评审群","kind":"swarm","target":"完成接口与前端联调","cwd":"D:\\code\\panel","payload":"@后端架构师 @测试专家 开始评审","swarm_members":[{"agent_type":"codex","display_name":"后端架构师","role":"Rust 后端","avatar":"assets/gijinka/codex.png"},{"agent_type":"codex","display_name":"测试专家","role":"回归测试"}]}]}
+```"#;
+        let (_, plan) = extract_nexus_plan(md);
+        let plan = plan.unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].kind, "swarm");
+        assert_eq!(plan.steps[0].swarm_members.len(), 2);
+        assert_eq!(plan.steps[0].swarm_members[0].display_name.as_deref(), Some("后端架构师"));
+        assert_eq!(plan.steps[0].swarm_members[1].role.as_deref(), Some("回归测试"));
     }
 }

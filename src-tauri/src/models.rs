@@ -65,6 +65,22 @@ pub struct NexusToolTrace {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SwarmMemberSpec {
+    pub agent_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NexusStep {
@@ -76,6 +92,8 @@ pub struct NexusStep {
     pub cwd: Option<String>,
     pub payload: String,
     pub interval_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swarm_members: Vec<SwarmMemberSpec>,
     pub enabled: bool,
     pub status: String,
     pub ref_id: Option<String>,
@@ -93,6 +111,7 @@ impl Default for NexusStep {
             cwd: None,
             payload: String::new(),
             interval_minutes: None,
+            swarm_members: Vec::new(),
             enabled: true,
             status: "pending".to_string(),
             ref_id: None,
@@ -250,21 +269,38 @@ impl Default for NexusState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SwarmMember {
+    #[serde(default)]
+    pub id: String,
     pub agent_type: String,
     pub display_name: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub agent_session_id: Option<String>,
     pub status: String,
 }
 
+impl SwarmMember {
+    pub fn effective_id(&self) -> &str {
+        let trimmed = self.id.trim();
+        if !trimmed.is_empty() {
+            trimmed
+        } else {
+            self.agent_type.as_str()
+        }
+    }
+}
+
 impl Default for SwarmMember {
     fn default() -> Self {
         Self {
+            id: String::new(),
             agent_type: String::new(),
             display_name: String::new(),
             role: String::new(),
+            avatar: None,
             model: None,
             reasoning_effort: None,
             agent_session_id: None,
@@ -280,6 +316,8 @@ pub struct SwarmMessage {
     pub sender_type: String,
     pub sender_name: String,
     pub agent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
     pub content: String,
     pub mentions: Vec<String>,
     pub proactive: bool,
@@ -293,6 +331,7 @@ impl Default for SwarmMessage {
             sender_type: "system".to_string(),
             sender_name: String::new(),
             agent_type: None,
+            member_id: None,
             content: String::new(),
             mentions: Vec::new(),
             proactive: false,

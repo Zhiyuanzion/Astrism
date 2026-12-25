@@ -20,6 +20,7 @@ import {
 
 const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
 import { api } from "../api.js";
+import { extractDisplayMath, renderInlineMath } from "../latex-math.js";
 import { openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import { createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, stageFiles, NEW_FILES } from "./attachments.js";
 import { installHerdrControls } from "./herdr-controls.js";
@@ -151,12 +152,14 @@ function normalizeLocalLinkPath(rawTarget) {
 }
 
 function renderInlineMarkdown(escapedLine) {
-  const codeSpans = [];
-  let s = escapedLine.replace(/`([^`\n]+)`/g, (_, code) => {
-    const idx = codeSpans.length;
-    codeSpans.push(`<code>${code}</code>`);
-    return `\u0001CODE_${idx}\u0001`;
-  });
+  const protectedSpans = [];
+  const pushSpan = (html) => {
+    const idx = protectedSpans.length;
+    protectedSpans.push(html);
+    return `\u0001SPAN_${idx}\u0001`;
+  };
+  let s = escapedLine.replace(/`([^`\n]+)`/g, (_, code) => pushSpan(`<code>${code}</code>`));
+  s = renderInlineMath(s, pushSpan);
 
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
     return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
@@ -171,11 +174,13 @@ function renderInlineMarkdown(escapedLine) {
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
   s = s.replace(/(^|[^\w*])\*([^*\n]+)\*([^\w*]|$)/g, "$1<em>$2</em>$3");
 
-  return s.replace(/\u0001CODE_(\d+)\u0001/g, (_, idx) => codeSpans[Number(idx)] || "");
+  return s.replace(/\u0001SPAN_(\d+)\u0001/g, (_, idx) => protectedSpans[Number(idx)] || "");
 }
 
 export function renderSafeMarkdown(raw) {
-  const safe = escapeHtml(String(raw ?? "").replace(/\r\n/g, "\n"));
+  const normalized = String(raw ?? "").replace(/\r\n/g, "\n");
+  const { text: withoutDisplayMath, blocks: mathBlocks } = extractDisplayMath(normalized);
+  const safe = escapeHtml(withoutDisplayMath);
   const codeBlocks = [];
   const withPlaceholders = safe.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
     const idx = codeBlocks.length;
@@ -201,6 +206,13 @@ export function renderSafeMarkdown(raw) {
     const blockMatch = trimmed.match(/^\u0000BLOCK_(\d+)\u0000$/);
     if (blockMatch) {
       out.push(codeBlocks[Number(blockMatch[1])] || "");
+      i++;
+      continue;
+    }
+
+    const mathBlockMatch = trimmed.match(/^\u0000MATHBLK_(\d+)\u0000$/);
+    if (mathBlockMatch) {
+      out.push(mathBlocks[Number(mathBlockMatch[1])] || "");
       i++;
       continue;
     }
@@ -277,7 +289,7 @@ export function renderSafeMarkdown(raw) {
       const t = lines[i].trim();
       if (
         !t ||
-        /^\u0000BLOCK_\d+\u0000$/.test(t) ||
+        /^\u0000(?:BLOCK|MATHBLK)_\d+\u0000$/.test(t) ||
         /^#{1,4}\s+/.test(t) ||
         t.startsWith("&gt;") ||
         /^[-*+]\s+/.test(t) ||
@@ -1789,6 +1801,7 @@ export function initHerdrView(container, hooks = {}) {
           </div>
           <div class="harness-composer-card">
             <div id="herdr-queue" hidden></div>
+            <div class="herdr-prediction-ghost" id="herdr-prediction-ghost" hidden role="button" tabindex="-1" title="按 Tab 或点击采纳为草稿（不会自动发送）"></div>
             <textarea class="harness-textarea" id="herdr-prompt-input" rows="2" placeholder="发送消息..." disabled></textarea>
             <div class="harness-composer-foot" id="chat-composer-foot" data-fit="0">
               <div class="composer-foot-left">
@@ -2028,6 +2041,104 @@ export function initHerdrView(container, hooks = {}) {
     pinnedPlanEl.hidden = false;
   }
   const promptInput = container.querySelector("#herdr-prompt-input");
+  const predictionGhostEl = container.querySelector("#herdr-prediction-ghost");
+  const predictionsBySession = new Map();
+  const predictionReqSeq = new Map();
+
+  function renderComposerPrediction(sid = composerSid) {
+    if (!predictionGhostEl) return;
+    const predSvc = getService("composerPredictions");
+    const session = sid ? sessionFor(sid) : null;
+    const text = sid ? predictionsBySession.get(sid) : "";
+    const canShow =
+      Boolean(text) &&
+      Boolean(predSvc) &&
+      Boolean(session && predSvc.isAgentEnabled(session.agent)) &&
+      sid === composerSid &&
+      !promptInput.value &&
+      !promptInput.disabled &&
+      !controls.active(sid);
+    if (!canShow) {
+      predictionGhostEl.hidden = true;
+      predictionGhostEl.textContent = "";
+      return;
+    }
+    predictionGhostEl.hidden = false;
+    predictionGhostEl.innerHTML = `<span class="herdr-prediction-text">${escapeHtml(text)}</span><span class="herdr-prediction-hint"><kbd>Tab</kbd> 采纳 · <kbd>Esc</kbd> 忽略</span>`;
+  }
+
+  function clearComposerPrediction(sid = composerSid, cancelBackend = false) {
+    if (!sid) return;
+    predictionsBySession.delete(sid);
+    predictionReqSeq.set(sid, (predictionReqSeq.get(sid) || 0) + 1);
+    if (sid === composerSid) renderComposerPrediction(sid);
+    if (cancelBackend) {
+      void getService("composerPredictions")?.cancel?.(sid);
+    }
+  }
+
+  function acceptComposerPrediction() {
+    const sid = composerSid;
+    const text = sid ? predictionsBySession.get(sid) : "";
+    if (!sid || !text || promptInput.value) return false;
+    predictionsBySession.delete(sid);
+    renderComposerPrediction(sid);
+    setDraft(sid, text);
+    promptInput.focus();
+    try {
+      promptInput.setSelectionRange(text.length, text.length);
+    } catch {}
+    return true;
+  }
+
+  async function requestComposerPrediction(sid, session, meta, turnKey) {
+    const predSvc = getService("composerPredictions");
+    if (!predSvc || !session || !predSvc.isAgentEnabled(session.agent)) return;
+    if (queues.has(sid) || controls.active(sid)) return;
+    const seq = (predictionReqSeq.get(sid) || 0) + 1;
+    predictionReqSeq.set(sid, seq);
+    const detail = (sid.startsWith("past:") ? detailsBySessionId : chatHistoryDetailBySessionId).get(sid);
+    const recent = visibleMessages(sid, detail)
+      .filter((m) => (m.role === "user" || m.role === "assistant") && m.text)
+      .slice(-16)
+      .map((m) => ({ role: m.role, content: String(m.text).slice(0, 4000) }));
+    try {
+      const res = await predSvc.sample({
+        session_id: sid,
+        agent: session.agent,
+        agent_session_id: session.agent_session_id || null,
+        cwd: session.cwd || "",
+        model: meta?.model || session.model || null,
+        thinking: meta?.thinking || session.thinking || null,
+        approval_mode: permissionFor(session.agent),
+        turn_key: String(turnKey || Date.now()),
+        recent_messages: recent,
+      });
+      if (predictionReqSeq.get(sid) !== seq) return;
+      const text = typeof res?.prediction === "string" ? res.prediction.trim() : "";
+      if (text && !controls.active(sid) && (!promptInput.value || sid !== composerSid)) {
+        predictionsBySession.set(sid, text);
+      } else {
+        predictionsBySession.delete(sid);
+      }
+      if (sid === composerSid) renderComposerPrediction(sid);
+    } catch {
+      if (predictionReqSeq.get(sid) === seq) {
+        predictionsBySession.delete(sid);
+        if (sid === composerSid) renderComposerPrediction(sid);
+      }
+    }
+  }
+
+  predictionGhostEl?.addEventListener("click", () => {
+    acceptComposerPrediction();
+  });
+  subscribeStore((topic) => {
+    if (topic === "plugins" || topic === "plugin:composerPredictions") {
+      if (!getService("composerPredictions")) predictionsBySession.clear();
+      renderComposerPrediction(composerSid);
+    }
+  });
   const sendBtn = container.querySelector("#herdr-send-btn");
   function selectedLocalProject() {
     if (activeSubView === "new_chat") return projectFolders.find(f => f.id === selectedNewChatFolderId)?.path;
@@ -2299,10 +2410,13 @@ export function initHerdrView(container, hooks = {}) {
 
   function bindComposer(sid) {
     if (composerSid === sid) return;
+    const prevSid = composerSid;
     closeSlashMenu();
     closeMentionMenu();
     composerSid = sid;
     promptInput.value = drafts.get(sid) || "";
+    if (prevSid) void getService("composerPredictions")?.cancel?.(prevSid);
+    renderComposerPrediction(sid);
   }
 
   function composerSelection(session) {
@@ -2574,9 +2688,23 @@ export function initHerdrView(container, hooks = {}) {
   }
   renderQuotaDock();
 
+  const isSwarmPluginActive = () => Boolean(getService("swarm"));
+  const canShowSwarmTopbar = () => Boolean(getService("swarm")?.showTopbarButton?.());
+  const canUseSwarmSlash = () => Boolean(getService("swarm")?.enableSlashCommand?.());
+  function syncSwarmPluginUi() {
+    const isOrch = activeSubView === "chief" || activeSubView.startsWith("swarm:");
+    const swarmOpenBtn = container.querySelector("#swarm-open");
+    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || !canShowSwarmTopbar();
+    if (isOrch || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    else swarm?.sync();
+  }
+
   let serviceSet="";
   let iuiChatState = Boolean(getService("intelligentUi")?.isChatEnabled?.());
   subscribeStore((topic) => {
+    if (topic === "plugins" || topic === "plugin:swarm") {
+      syncSwarmPluginUi();
+    }
     if (topic === "plugins" || topic === "plugin:intelligentUi") {
       const nextIui = Boolean(getService("intelligentUi")?.isChatEnabled?.());
       if (nextIui !== iuiChatState) {
@@ -2742,9 +2870,9 @@ export function initHerdrView(container, hooks = {}) {
     chiefCardEl?.classList.toggle("is-active", isChief);
     const swarmOpenBtn = container.querySelector("#swarm-open");
     const chiefDrawerBtn = container.querySelector("#chief-drawer-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = isChief;
+    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || !canShowSwarmTopbar();
     if (chiefDrawerBtn) chiefDrawerBtn.hidden = !isChief;
-    if (isChief) swarm?.close({ restore: false });
+    if (isOrch || !isSwarmPluginActive()) swarm?.close({ restore: false });
 
     if (!isChat) {
       controls.hide();
@@ -2774,7 +2902,7 @@ export function initHerdrView(container, hooks = {}) {
         activeTitleEl.textContent = navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
-      if (!isChief) swarm?.sync();
+      if (!isOrch && isSwarmPluginActive()) swarm?.sync();
     } else {
       for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
         btn.classList.toggle("is-active", btn.dataset.subview === "chat");
@@ -3899,6 +4027,7 @@ export function initHerdrView(container, hooks = {}) {
         agentSvg: (t) => agentSvg(t, customAgentIconByType),
         agentDisplayName: (t) => agentDisplayName(t, agentsCatalog),
         openHerdrSession: (sid) => selectSession(sid),
+        openSwarmRoom: (rid) => switchSubView(`swarm:${rid}`),
         openPlugins: hooks.openPlugins,
         onStateChange: () => {
           renderOrchestratorSidebar();
@@ -4550,20 +4679,28 @@ export function initHerdrView(container, hooks = {}) {
       };
       meta.parts = finishParts(pending, reply, meta);
       const content = meta.parts.filter(p => p.kind === "text").map(p => p.text).join("\n\n");
-      appendLog(sid, { kind: "assistant", content, raw: { agent_meta: meta }, timestamp_ms: Date.now() });
+      const completedAt = Date.now();
+      appendLog(sid, { kind: "assistant", content, raw: { agent_meta: meta }, timestamp_ms: completedAt });
       historyLoadedAt = 0;
+      let predictionTarget = session;
       if (past) {
-        session.updated_at = Date.now();
+        session.updated_at = completedAt;
       } else {
         sessionRevision++;
         const current = store.herdr.agentSessions.find((s) => s.id === sid) || session;
-        current.updated_ms = Date.now();
+        current.updated_ms = completedAt;
         current.model = model;
         current.thinking = thinking;
         if (res.agent_session_id) {
           migrateSession(current,{...current,agent_session_id:res.agent_session_id});
           current.agent_session_id = res.agent_session_id;
         }
+        predictionTarget = current;
+      }
+      if (res?.mode !== "approval-denied") {
+        queueMicrotask(() => {
+          void requestComposerPrediction(sid, predictionTarget, meta, completedAt);
+        });
       }
     } catch (err) {
       if (queues.has(sid)) paused.add(sid);
@@ -4723,6 +4860,7 @@ export function initHerdrView(container, hooks = {}) {
     const original = promptInput.value;
     const text = original.trim();
     if (!sid || sid !== composerSid || sendingTerminals.has(sid)) return;
+    clearComposerPrediction(sid, true);
     const files = attachments.snapshot(sid);
     if (!files || (!text && !files.length)) return;
     if (!literal && executeSlash(promptInput)) return;
@@ -5665,6 +5803,8 @@ export function initHerdrView(container, hooks = {}) {
     if (item) applyMention(mentionInput, mentionItems[Number(item.dataset.mentionIdx)]);
   });
   promptInput.addEventListener("input", () => {
+    if (promptInput.value) clearComposerPrediction(composerSid, true);
+    else renderComposerPrediction(composerSid);
     controls.paint();
     setDraft(composerSid, promptInput.value);
     maybeShowSlashMenu(promptInput);
@@ -5672,11 +5812,22 @@ export function initHerdrView(container, hooks = {}) {
   });
   promptInput.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.repeat || mentionKey(promptInput, e) || slashKey(promptInput, e)) return;
+    if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !promptInput.value && !predictionGhostEl?.hidden) {
+      if (acceptComposerPrediction()) {
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === "ArrowUp" && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey &&
         !promptInput.value && sessionFor(composerSid)) {
       const detail = (composerSid.startsWith("past:") ? detailsBySessionId : chatHistoryDetailBySessionId).get(composerSid);
       const last = visibleMessages(composerSid,detail).findLast(m => m.role === "user");
       if (last) {e.preventDefault();fillSlash(promptInput,last.text);return;}
+    }
+    if (e.key === "Escape" && !e.shiftKey && !controls.active(composerSid) && !predictionGhostEl?.hidden && !e.defaultPrevented) {
+      e.preventDefault();
+      clearComposerPrediction(composerSid, true);
+      return;
     }
     if (e.key === "Escape" && !e.shiftKey && controls.active(composerSid) && !e.defaultPrevented) {
       e.preventDefault();
@@ -6284,6 +6435,10 @@ export function initHerdrView(container, hooks = {}) {
     controls.setNotice(origin, message);
   }
   function launchHive(initial, input, origin) {
+    if (!isSwarmPluginActive() || !canUseSwarmSlash()) {
+      notifyHiveLaunch(origin, input, "Swarm 插件已停用或未启用 /swarm 命令，请在插件面板中开启。");
+      return;
+    }
     const original = input?.value;
     const cleanGoal = String(initial || "").trim();
     const group = origin?.startsWith("swarm:");
@@ -6391,17 +6546,17 @@ export function initHerdrView(container, hooks = {}) {
   });
 
   api.listen("swarm-delta", ({ payload }) => {
-    if (!payload || !payload.room_id || !payload.agent_type) return;
+    if (!payload || !payload.room_id || (!payload.member_id && !payload.agent_type)) return;
     const rid = payload.room_id;
-    const agent = payload.agent_type;
+    const key = payload.member_id || payload.agent_type;
     if (!store.nexus.swarmStreaming) store.nexus.swarmStreaming = {};
     if (!store.nexus.swarmStreaming[rid]) store.nexus.swarmStreaming[rid] = {};
     if (payload.done) {
-      delete store.nexus.swarmStreaming[rid][agent];
+      delete store.nexus.swarmStreaming[rid][key];
     } else if (typeof payload.accumulated === "string") {
-      store.nexus.swarmStreaming[rid][agent] = payload.accumulated;
+      store.nexus.swarmStreaming[rid][key] = payload.accumulated;
     } else if (typeof payload.delta === "string") {
-      store.nexus.swarmStreaming[rid][agent] = (store.nexus.swarmStreaming[rid][agent] || "") + payload.delta;
+      store.nexus.swarmStreaming[rid][key] = (store.nexus.swarmStreaming[rid][key] || "") + payload.delta;
     }
     if (activeSubView === `swarm:${rid}`) {
       // Deltas arrive per token burst; repainting the whole feed each time
@@ -6846,7 +7001,7 @@ export function initHerdrView(container, hooks = {}) {
       else if (activeSubView.startsWith("swarm:")) subpanelPaneEl.__orchPaintSwarmFeed?.();
     },
   });
-  swarm.sync();
+  syncSwarmPluginUi();
 
-  return { refresh, openSwarmPanel:()=>swarm.open(), selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
+  return { refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
 }

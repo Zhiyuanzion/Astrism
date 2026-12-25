@@ -465,8 +465,7 @@ export function initDreamingView(ctx, state) {
     tuningEl.innerHTML = `
       <div class="rld-tune-group">
         <div class="rld-tune-head">
-          <span>合成模型（复用网关模型选择器）</span>
-          <span class="rld-tune-val">${curModel ? "指定" : "跟随主脑"}</span>
+          <span>Dreamer</span>
         </div>
         <div class="rld-tune-model-host" data-rld-model-picker></div>
       </div>
@@ -529,7 +528,7 @@ export function initDreamingView(ctx, state) {
         onChange: (val) => {
           void updateTuning(
             { synthesis_model: val },
-            val ? `合成模型已切换为 ${val}` : "合成模型已设为跟随中枢主脑",
+            val ? `Dreamer 已切换为 ${val}` : "Dreamer 已设为跟随中枢主脑",
           );
         },
       });

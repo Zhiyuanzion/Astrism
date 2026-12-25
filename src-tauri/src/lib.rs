@@ -35,6 +35,7 @@ use commands::{
         swarm_clear_room, swarm_create_room, swarm_delete_room, swarm_post_message,
         swarm_proactive_ping, swarm_remove_member, swarm_set_goal, swarm_set_member_model,
         swarm_set_member_reasoning, swarm_set_project_dir, swarm_toggle_relay,
+        swarm_update_member,
     },
 };
 use models::{AppState, HubConfig, WindowStatePayload};
@@ -538,6 +539,7 @@ pub fn run() {
             swarm_create_room,
             swarm_delete_room,
             swarm_add_member,
+            swarm_update_member,
             swarm_remove_member,
             swarm_set_member_model,
             swarm_set_member_reasoning,

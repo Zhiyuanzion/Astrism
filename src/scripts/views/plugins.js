@@ -13,8 +13,12 @@ import {
 
 const msg = (e) => String(e?.message || e);
 const time = (stamp) => (stamp ? new Date(stamp).toLocaleTimeString("zh-CN", { hour12: false }) : "尚未刷新");
-const badge = (m) =>
-  `<span class="plugin-logo" data-accent="${esc(m.accent || "blue")}">${glyph(m.icon, 24)}</span>`;
+const badge = (m) => {
+  if (m.logo && /^assets\/[\w./-]+$/.test(m.logo)) {
+    return `<span class="plugin-logo is-image" data-accent="${esc(m.accent || "blue")}"><img src="${esc(m.logo)}" alt="${esc(m.name || "")}" /></span>`;
+  }
+  return `<span class="plugin-logo" data-accent="${esc(m.accent || "blue")}">${glyph(m.icon, 24)}</span>`;
+};
 const phase = (item) =>
   item.busy
     ? "应用中"
@@ -72,6 +76,16 @@ function settingsHtml(item) {
         const secret = f.type === "password",
           configured = secret && item.settings[f.presence];
         const value = secret ? "" : (item.settings[f.key] ?? f.default ?? "");
+        if (f.type === "checkbox") {
+          const checked = value === true || String(value).trim().toLowerCase() === "true";
+          return `<label class="plugin-bool-field" for="plugin-setting-${esc(f.key)}">
+            <span class="plugin-bool-text">
+              <strong>${esc(f.label)}</strong>
+              ${f.hint ? `<small>${esc(f.hint)}</small>` : ""}
+            </span>
+            <input id="plugin-setting-${esc(f.key)}" type="checkbox" name="${esc(f.key)}" ${checked ? "checked" : ""} />
+          </label>`;
+        }
         if (f.picker === "gateway-model") {
           return `<div class="plugin-field">
             <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>
@@ -276,7 +290,7 @@ export function initPluginPanel(container, host) {
         <h2>${esc(m.name)}<small>v${esc(m.version)}</small></h2>
         <span>${esc(m.author)} · ${esc(m.category)}</span></div>
         <div class="plugin-actions">
-          ${active.phase === "active" ? '<button type="button" class="btn btn-sm" data-action="open">打开插件 ↗</button>' : ""}
+          ${active.phase === "active" && m.permissions.includes("view") ? '<button type="button" class="btn btn-sm" data-action="open">打开插件 ↗</button>' : ""}
           ${active.phase === "failed" && !active.incompatible ? '<button type="button" class="btn btn-sm" data-action="retry">重试</button>' : ""}
           <button type="button" role="switch" class="plugin-toggle" data-action="toggle" aria-label="启用 ${esc(m.name)}" aria-checked="${active.enabled}" ${active.busy || active.incompatible ? "disabled" : ""}>
             <span>${phase(active)}</span><i></i></button>
@@ -400,6 +414,8 @@ export function initPluginPanel(container, host) {
       if (f.type === "password") {
         if (form.querySelector(`[data-clear="${f.key}"]`)?.checked) patch[f.key] = "";
         else if (input.value) patch[f.key] = input.value;
+      } else if (f.type === "checkbox") {
+        patch[f.key] = Boolean(input.checked);
       } else patch[f.key] = f.type === "number" ? Number(input.value) : input.value.trim();
     }
     return patch;
@@ -518,7 +534,25 @@ export function initPluginPanel(container, host) {
           file.click();
           break;
         case "toggle":
-          await host.configure(active.id, { enabled: !active.enabled });
+          if (!active.enabled && active.manifest.enableWarning) {
+            const w = active.manifest.enableWarning;
+            const paragraphs = (Array.isArray(w.body) ? w.body : [w.body])
+              .filter(Boolean)
+              .map((line) => `<p>${esc(line)}</p>`)
+              .join("");
+            prompt(
+              w.title || `开启 ${active.manifest.name}`,
+              `<div class="plugin-risk-banner"><strong>实验性功能 · Token 消耗风险提示</strong>${paragraphs}</div>`,
+              w.confirmLabel || "确认开启",
+              async () => {
+                await host.configure(active.id, { enabled: true });
+                dialog.close();
+                render(true);
+              },
+            );
+          } else {
+            await host.configure(active.id, { enabled: !active.enabled });
+          }
           break;
         case "open":
           host.open(active.id);
@@ -532,7 +566,11 @@ export function initPluginPanel(container, host) {
         case "defaults":
           for (const f of active.manifest.fields) {
             const input = b.form.elements.namedItem(f.key);
-            input.value = f.default ?? "";
+            if (f.type === "checkbox") {
+              input.checked = f.default === true || String(f.default ?? "").toLowerCase() === "true";
+            } else {
+              input.value = f.default ?? "";
+            }
             input.disabled = false;
             const hostEl = b.form.querySelector(`[data-model-picker-for="${f.key}"]`);
             if (hostEl) {

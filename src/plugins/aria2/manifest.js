@@ -5,7 +5,7 @@ export default {
   apiVersion: 1,
   author: "Astrism",
   category: "下载",
-  icon: "download",
+  icon: "aria2",
   accent: "teal",
   description: "添加、暂停和管理下载任务，在顶栏查看实时速度。为中枢提供下载和定时任务支持。",
   permissions: [

@@ -5,7 +5,7 @@ export default {
   apiVersion: 1,
   author: "Astrism",
   category: "长期记忆",
-  icon: "compass",
+  icon: "dreaming",
   accent: "violet",
   description:
     "仿 Dreaming V3 异步记忆巩固架构：扫描中枢对话、Swarm 群聊与 Agent RollLog 自动合成活体用户画像，接管中枢记忆并支持按单个 Agent 细粒度开关注入。",
@@ -54,7 +54,7 @@ export default {
     },
     {
       key: "synthesis_model",
-      label: "合成模型（跟随中枢主脑或指定网关模型）",
+      label: "Dreamer",
       type: "text",
       picker: "gateway-model",
       default: "",

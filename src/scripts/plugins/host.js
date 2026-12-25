@@ -73,7 +73,8 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
       manifest,
       def,
       native: trusted,
-      enabled: saved?.enabled !== false,
+      enabled:
+        typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled,
       settings: { ...defaults, ...saved?.settings },
       phase: "disabled",
       error: "",

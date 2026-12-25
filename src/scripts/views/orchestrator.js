@@ -5,12 +5,12 @@ const downloads=()=>getService("downloads");
 const dreaming=()=>getService("memoryDreaming");
 const gatewayModels=()=>gateway()?.models || [];
 import { agentServiceKey, isSendKey } from "../chat-display.js";
-import { swarmCalls, swarmResult } from "./hive.js";
+import { mountHiveTopology, swarmCalls, swarmResult } from "./hive.js";
 import { api } from "../api.js";
 import { renderMemoryCloudSvg } from "../memory-cloud.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { escapeHtml, formatTime, notifyStore, store, subscribeStore } from "../store.js";
-import { buildSwarmOverviewData, renderSwarmTopologySvg } from "../swarm-overview.js";
+import { buildSwarmOverviewData } from "../swarm-overview.js";
 
 const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
 
@@ -97,6 +97,7 @@ const PRESET_AVATARS = [
 
 const KIND_LABELS = {
   agent: "Agent 执行",
+  swarm: "创建群聊",
   aria2: "aria2 下载",
   schedule: "定时巡检",
   memory: "长期记忆",
@@ -116,6 +117,10 @@ const STARTER_PROMPTS = [
     prompt: "盘点我当前各项目的目录、Git 分支与近期提交，汇总一份项目进度表。",
   },
   {
+    title: "组建协作群聊",
+    prompt: "帮我创建一个多 Agent 协作群聊，按架构设计、编码实现、测试评审分配复数个成员并设定各自职责与头像。",
+  },
+  {
     title: "统筹代码任务",
     prompt: "先检查当前项目的目录与 Git 变更，再帮我拆解下一步开发计划：核心逻辑派给 Codex，前端或校验交给 Antigravity。",
   },
@@ -128,6 +133,196 @@ const STARTER_PROMPTS = [
     prompt: "帮我建一个每 60 分钟运行一次的定时巡检计划，检查活跃会话和任务状态。",
   },
 ];
+
+function memberKeyOf(member) {
+  return String(member?.id || member?.agent_type || "").trim();
+}
+
+function renderMemberAvatarHtml(member, agentSvg, extraClass = "") {
+  const avatar = String(member?.avatar || "").trim();
+  if (avatar) {
+    return `<img class="swarm-avatar-img ${extraClass}" src="${escapeHtml(avatar)}" alt="${escapeHtml(member?.display_name || "")}" />`;
+  }
+  return agentSvg ? agentSvg(member?.agent_type || "") : "";
+}
+
+function resizeAvatarFile(file, maxSize = 160) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!rawUrl) return resolve("");
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round((img.width || maxSize) * scale));
+          const h = Math.max(1, Math.round((img.height || maxSize) * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/webp", 0.86));
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    };
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(file);
+  });
+}
+
+function openAvatarPickerModal({ currentAvatar = "", agentType = "", agentSvg = null, onSelect } = {}) {
+  const existing = document.getElementById("hub-swarm-avatar-modal");
+  if (existing) existing.remove();
+  let selected = String(currentAvatar || "").trim();
+  const backdrop = document.createElement("div");
+  backdrop.id = "hub-swarm-avatar-modal";
+  backdrop.className = "hub-modal-backdrop";
+  backdrop.style.zIndex = "1300";
+  backdrop.innerHTML = `
+    <div class="hub-modal" style="width:min(440px, 92vw);">
+      <div class="hub-modal-head">
+        <h4>选择成员头像</h4>
+        <button class="icon-mini-btn" type="button" id="sav-close">✕</button>
+      </div>
+      <div class="chief-avatar-grid" id="sav-grid">
+        <button type="button" class="chief-avatar-opt ${!selected ? "is-active" : ""}" data-avatar-path="" title="使用默认 Agent 图标">
+          <span class="swarm-avatar-default-opt">${agentSvg ? agentSvg(agentType) : "默认"}</span>
+        </button>
+        ${PRESET_AVATARS.map(
+          (a) => `
+          <button type="button" class="chief-avatar-opt ${selected === a.id ? "is-active" : ""}" data-avatar-path="${escapeHtml(a.id)}" title="${escapeHtml(a.label)}">
+            <img src="${escapeHtml(a.id)}" alt="${escapeHtml(a.label)}" />
+          </button>
+        `
+        ).join("")}
+        <label class="chief-avatar-opt is-upload" title="从本地上传图片作为头像">
+          <span>+ 本地</span>
+          <input type="file" id="sav-upload" accept="image/*" style="display:none;" />
+        </label>
+      </div>
+      <div class="hub-modal-foot">
+        <button class="btn btn-sm" type="button" id="sav-cancel">取消</button>
+        <button class="btn btn-sm btn-primary" type="button" id="sav-confirm">确定</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+  const grid = backdrop.querySelector("#sav-grid");
+  grid.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-avatar-path]");
+    if (!btn) return;
+    selected = btn.dataset.avatarPath || "";
+    for (const el of grid.querySelectorAll(".chief-avatar-opt")) {
+      el.classList.toggle("is-active", el === btn);
+    }
+  });
+  backdrop.querySelector("#sav-upload").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await resizeAvatarFile(file, 160);
+    if (dataUrl) {
+      selected = dataUrl;
+      onSelect?.(selected);
+      backdrop.remove();
+    }
+  });
+  const close = () => backdrop.remove();
+  backdrop.querySelector("#sav-close").addEventListener("click", close);
+  backdrop.querySelector("#sav-cancel").addEventListener("click", close);
+  backdrop.querySelector("#sav-confirm").addEventListener("click", () => {
+    onSelect?.(selected);
+    close();
+  });
+}
+
+function openMemberEditModal({ roomId, member, agentSvg = null, onSaved } = {}) {
+  const existing = document.getElementById("hub-swarm-member-edit-modal");
+  if (existing) existing.remove();
+  const memId = memberKeyOf(member);
+  let selectedAvatar = String(member?.avatar || "").trim();
+  const backdrop = document.createElement("div");
+  backdrop.id = "hub-swarm-member-edit-modal";
+  backdrop.className = "hub-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="hub-modal" style="width:min(460px, 92vw);">
+      <div class="hub-modal-head">
+        <h4>编辑群成员档案</h4>
+        <button class="icon-mini-btn" type="button" id="sme-close">✕</button>
+      </div>
+      <div class="inline-field">
+        <label for="sme-name">成员名称</label>
+        <input class="input" id="sme-name" type="text" value="${escapeHtml(member?.display_name || "")}" placeholder="例如：后端架构师 / 测试专家" />
+      </div>
+      <div class="inline-field">
+        <label for="sme-role">成员职责</label>
+        <textarea class="input" id="sme-role" rows="2" placeholder="描述该成员在群聊中负责的分工与专长...">${escapeHtml(member?.role || "")}</textarea>
+      </div>
+      <div class="inline-field">
+        <label>成员头像</label>
+        <div class="chief-avatar-grid" id="sme-avatar-grid">
+          <button type="button" class="chief-avatar-opt ${!selectedAvatar ? "is-active" : ""}" data-avatar-path="" title="默认 Agent 图标">
+            <span class="swarm-avatar-default-opt">${agentSvg ? agentSvg(member?.agent_type) : "默认"}</span>
+          </button>
+          ${PRESET_AVATARS.map(
+            (a) => `
+            <button type="button" class="chief-avatar-opt ${selectedAvatar === a.id ? "is-active" : ""}" data-avatar-path="${escapeHtml(a.id)}" title="${escapeHtml(a.label)}">
+              <img src="${escapeHtml(a.id)}" alt="${escapeHtml(a.label)}" />
+            </button>
+          `
+          ).join("")}
+          <label class="chief-avatar-opt is-upload" title="从本地上传图片">
+            <span>+ 本地</span>
+            <input type="file" id="sme-avatar-upload" accept="image/*" style="display:none;" />
+          </label>
+        </div>
+      </div>
+      <div class="hub-modal-foot">
+        <button class="btn btn-sm" type="button" id="sme-cancel">取消</button>
+        <button class="btn btn-sm btn-primary" type="button" id="sme-save">保存修改</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+  const grid = backdrop.querySelector("#sme-avatar-grid");
+  grid.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-avatar-path]");
+    if (!btn) return;
+    selectedAvatar = btn.dataset.avatarPath || "";
+    for (const el of grid.querySelectorAll(".chief-avatar-opt")) {
+      el.classList.toggle("is-active", el === btn);
+    }
+  });
+  backdrop.querySelector("#sme-avatar-upload").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await resizeAvatarFile(file, 160);
+    if (dataUrl) {
+      selectedAvatar = dataUrl;
+      for (const el of grid.querySelectorAll(".chief-avatar-opt")) el.classList.remove("is-active");
+    }
+  });
+  const close = () => backdrop.remove();
+  backdrop.querySelector("#sme-close").addEventListener("click", close);
+  backdrop.querySelector("#sme-cancel").addEventListener("click", close);
+  backdrop.querySelector("#sme-save").addEventListener("click", async () => {
+    const displayName = backdrop.querySelector("#sme-name").value.trim();
+    const role = backdrop.querySelector("#sme-role").value.trim();
+    const nextState = await api.swarmUpdateMember(roomId, memId, {
+      displayName: displayName || member?.display_name || "",
+      role: role || member?.role || "群聊协作",
+      avatar: selectedAvatar,
+    });
+    applyNexusStateSnapshot(nextState);
+    onSaved?.(nextState);
+    close();
+  });
+}
 
 function formatAge(ms) {
   if (!ms) return "--";
@@ -904,8 +1099,27 @@ export function openNewSwarmModal({
   const existing = document.getElementById("hub-swarm-modal");
   if (existing) existing.remove();
 
+  const agents = getPluginSwarmAgents();
   let chosenDir = projectFolders[0]?.path || "";
-  const chosenModels = {};
+  let draftSeq = 1;
+  const makeDraft = (agentId, overrides = {}) => {
+    const ag = agents.find((a) => a.id === agentId) || agents[0] || { id: agentId || "antigravity", label: agentId || "Agent" };
+    return {
+      uid: `d-${draftSeq++}`,
+      agent_type: ag.id,
+      display_name: overrides.display_name ?? ag.label,
+      role: overrides.role ?? "",
+      avatar: overrides.avatar ?? "",
+      model: overrides.model ?? "",
+    };
+  };
+  const preferred = ["claude", "codex", "antigravity"];
+  const initAgents = preferred.filter((id) => agents.some((a) => a.id === id)).slice(0, 2);
+  for (const a of agents) {
+    if (initAgents.length >= 2) break;
+    if (!initAgents.includes(a.id)) initAgents.push(a.id);
+  }
+  const draftMembers = initAgents.map((id) => makeDraft(id));
 
   const folderOptions = [
     ...(projectFolders.length
@@ -921,57 +1135,35 @@ export function openNewSwarmModal({
   backdrop.id = "hub-swarm-modal";
   backdrop.className = "hub-modal-backdrop";
   backdrop.innerHTML = `
-    <div class="hub-modal" style="width:min(520px, 94vw);">
+    <div class="hub-modal swarm-create-modal" style="width:min(660px, 95vw);">
       <div class="hub-modal-head">
-        <h4>新建群聊</h4>
+        <h4>新建多 Agent 群聊</h4>
         <button class="icon-mini-btn" type="button" id="swm-close">✕</button>
       </div>
-      <div class="inline-field">
-        <label for="swm-title-input">群聊名称</label>
-        <input class="input" id="swm-title-input" type="text" placeholder="如：前后端联调群 / 漏洞排查群" value="协同工作群" />
-      </div>
-      <div class="inline-field">
-        <label>共用项目文件夹</label>
-        <div id="swm-folder-host"></div>
-      </div>
-      <div class="inline-field">
-        <label>群聊成员与各自模型 <span class="account-note">（来自已启用的 Agent 插件）</span></label>
-        <div class="swarm-pick-rows" id="swm-members">
-          ${(() => {
-            const agents = getPluginSwarmAgents();
-            if (!agents.length) {
-              return `<div class="account-note" style="padding:8px 0;">当前未启用任何 Agent 插件，请先在「插件」页启用本地代理插件。</div>`;
-            }
-            const preferred = ["claude", "codex", "antigravity"];
-            const defaultChecked = new Set(
-              preferred.filter((id) => agents.some((a) => a.id === id)).slice(0, 2)
-            );
-            if (defaultChecked.size < 2) {
-              for (const a of agents) {
-                if (defaultChecked.size >= 2) break;
-                defaultChecked.add(a.id);
-              }
-            }
-            return agents
-              .map(
-                (a, idx) => `
-            <div class="swarm-pick-row">
-              <label class="swarm-pick-chip">
-                <input type="checkbox" value="${escapeHtml(a.id)}" ${defaultChecked.has(a.id) ? "checked" : ""} />
-                ${agentSvgFn ? agentSvgFn(a.id) : ""}
-                <span>${escapeHtml(a.label)}</span>
-              </label>
-              <div class="swarm-pick-model" data-swm-model="${escapeHtml(a.id)}" data-swm-idx="${idx}" data-swm-total="${agents.length}"></div>
-            </div>
-          `
-              )
-              .join("");
-          })()}
+      <div class="swarm-create-grid">
+        <div class="inline-field">
+          <label for="swm-title-input">群聊名称</label>
+          <input class="input" id="swm-title-input" type="text" placeholder="如：前后端联调群 / 漏洞排查群" value="协同工作群" />
         </div>
+        <div class="inline-field">
+          <label>共用项目文件夹</label>
+          <div id="swm-folder-host"></div>
+        </div>
+      </div>
+      <div class="inline-field">
+        <label for="swm-goal-input">群聊总目标 <span class="account-note">（可选）</span></label>
+        <input class="input" id="swm-goal-input" type="text" placeholder="描述本次群聊协作要达成的目标..." />
+      </div>
+      <div class="inline-field">
+        <div class="swarm-builder-head">
+          <label>群聊成员编排 <span class="account-note">（支持添加复数个同类型 Agent，自定义名称、职责与头像）</span></label>
+          <button class="btn btn-sm" type="button" id="swm-add-row" ${agents.length ? "" : "disabled"}>+ 添加成员</button>
+        </div>
+        <div class="swarm-builder-list" id="swm-members"></div>
       </div>
       <div class="hub-modal-foot">
         <button class="btn btn-sm" type="button" id="swm-cancel">取消</button>
-        <button class="btn btn-sm btn-primary" type="button" id="swm-create" ${getPluginSwarmAgents().length ? "" : "disabled"}>创建并进群</button>
+        <button class="btn btn-sm btn-primary" type="button" id="swm-create" ${agents.length ? "" : "disabled"}>创建并进群</button>
       </div>
     </div>
   `;
@@ -987,47 +1179,200 @@ export function openNewSwarmModal({
     },
   });
 
-  const mountSwmModelPicker = (host, ensured = false) => {
-    if (!host || !host.isConnected) return;
-    const agentType = host.dataset.swmModel;
-    const idx = Number(host.dataset.swmIdx || 0);
-    const total = Number(host.dataset.swmTotal || 0);
-    const dropDir = total > 3 && idx >= total - 2 ? "up" : "down";
-    mountPopoverSelect(host, {
-      value: chosenModels[agentType] || "",
-      placeholder: "默认模型",
-      compact: true,
-      searchable: true,
-      dropDirection: dropDir,
-      options: getSwarmMemberModelOptions(agentType, getAgentModelOptions),
-      onChange: (val) => {
-        if (val) chosenModels[agentType] = val;
-        else delete chosenModels[agentType];
-      },
-    });
-    const loaded =
-      typeof isAgentCatalogLoaded === "function"
-        ? isAgentCatalogLoaded(agentType)
-        : (getAgentModelOptions?.(agentType) || []).length > 0;
-    if (!ensured && !loaded && typeof ensureAgentCatalog === "function") {
-      ensureAgentCatalog(agentType).then(() => mountSwmModelPicker(host, true));
+  const membersHost = backdrop.querySelector("#swm-members");
+  const createBtn = backdrop.querySelector("#swm-create");
+
+  function renderBuilderRows() {
+    if (!agents.length) {
+      membersHost.innerHTML = `<div class="account-note" style="padding:8px 0;">当前未启用任何 Agent 插件，请先在「插件」页启用本地代理插件。</div>`;
+      createBtn.disabled = true;
+      return;
     }
-  };
-  for (const host of backdrop.querySelectorAll("[data-swm-model]")) {
-    mountSwmModelPicker(host);
+    createBtn.disabled = draftMembers.length === 0;
+    if (!draftMembers.length) {
+      membersHost.innerHTML = `<div class="empty-state" style="padding:12px;">暂无成员，请点击右上角「+ 添加成员」。</div>`;
+      return;
+    }
+    membersHost.innerHTML = draftMembers
+      .map(
+        (row, idx) => `
+      <div class="swarm-builder-row" data-row-uid="${escapeHtml(row.uid)}">
+        <button type="button" class="swarm-avatar-btn" data-row-avatar="${escapeHtml(row.uid)}" title="点击自定义头像">
+          ${renderMemberAvatarHtml(row, agentSvgFn, "is-md")}
+        </button>
+        <div class="swarm-builder-fields">
+          <div class="swarm-builder-top">
+            <div class="swarm-builder-agent" data-row-agent="${escapeHtml(row.uid)}" data-row-idx="${idx}"></div>
+            <input class="input input-sm swarm-builder-name" type="text" data-row-name="${escapeHtml(row.uid)}" value="${escapeHtml(row.display_name)}" placeholder="成员名称（如：后端架构师）" />
+            <div class="swarm-builder-model" data-row-model="${escapeHtml(row.uid)}" data-row-idx="${idx}"></div>
+          </div>
+          <input class="input input-sm swarm-builder-role" type="text" data-row-role="${escapeHtml(row.uid)}" value="${escapeHtml(row.role)}" placeholder="职责描述（可选，留空使用默认职责）" />
+        </div>
+        <div class="swarm-builder-acts">
+          <button type="button" class="icon-mini-btn" data-row-dup="${escapeHtml(row.uid)}" title="复制该成员">⧉</button>
+          <button type="button" class="icon-mini-btn" data-row-del="${escapeHtml(row.uid)}" title="移除成员">✕</button>
+        </div>
+      </div>
+    `
+      )
+      .join("");
+
+    const total = draftMembers.length;
+    for (const row of draftMembers) {
+      const idx = draftMembers.indexOf(row);
+      const dropDir = total > 2 && idx >= total - 1 ? "up" : "down";
+      const agentHost = membersHost.querySelector(`[data-row-agent="${row.uid}"]`);
+      const modelHost = membersHost.querySelector(`[data-row-model="${row.uid}"]`);
+      const mountRowModel = (ensured = false) => {
+        if (!modelHost || !modelHost.isConnected) return;
+        mountPopoverSelect(modelHost, {
+          value: row.model || "",
+          placeholder: "默认模型",
+          compact: true,
+          searchable: true,
+          dropDirection: dropDir,
+          options: getSwarmMemberModelOptions(row.agent_type, getAgentModelOptions),
+          onChange: (val) => {
+            row.model = val || "";
+          },
+        });
+        const loaded =
+          typeof isAgentCatalogLoaded === "function"
+            ? isAgentCatalogLoaded(row.agent_type)
+            : (getAgentModelOptions?.(row.agent_type) || []).length > 0;
+        if (!ensured && !loaded && typeof ensureAgentCatalog === "function") {
+          ensureAgentCatalog(row.agent_type).then(() => mountRowModel(true));
+        }
+      };
+      if (agentHost) {
+        mountPopoverSelect(agentHost, {
+          value: row.agent_type,
+          compact: true,
+          dropDirection: dropDir,
+          options: agents.map((a) => ({
+            value: a.id,
+            label: a.label,
+            iconHtml: agentSvgFn ? agentSvgFn(a.id) : "",
+          })),
+          onChange: (nextAgent) => {
+            const prevLabel = agents.find((a) => a.id === row.agent_type)?.label || row.agent_type;
+            const nextLabel = agents.find((a) => a.id === nextAgent)?.label || nextAgent;
+            row.agent_type = nextAgent;
+            row.model = "";
+            if (!row.display_name.trim() || row.display_name.trim() === prevLabel) {
+              row.display_name = nextLabel;
+              const nameEl = membersHost.querySelector(`[data-row-name="${row.uid}"]`);
+              if (nameEl) nameEl.value = nextLabel;
+            }
+            if (!row.avatar) {
+              const avBtn = membersHost.querySelector(`[data-row-avatar="${row.uid}"]`);
+              if (avBtn) avBtn.innerHTML = renderMemberAvatarHtml(row, agentSvgFn, "is-md");
+            }
+            mountRowModel();
+          },
+        });
+      }
+      mountRowModel();
+    }
   }
+
+  renderBuilderRows();
+
+  backdrop.querySelector("#swm-add-row")?.addEventListener("click", () => {
+    if (!agents.length) return;
+    const nextAgent = agents[draftMembers.length % agents.length];
+    const countSame = draftMembers.filter((r) => r.agent_type === nextAgent.id).length;
+    draftMembers.push(
+      makeDraft(nextAgent.id, {
+        display_name: countSame ? `${nextAgent.label} ${countSame + 1}` : nextAgent.label,
+      })
+    );
+    renderBuilderRows();
+  });
+
+  membersHost.addEventListener("input", (e) => {
+    const nameEl = e.target.closest("[data-row-name]");
+    if (nameEl) {
+      const row = draftMembers.find((r) => r.uid === nameEl.dataset.rowName);
+      if (row) row.display_name = nameEl.value;
+      return;
+    }
+    const roleEl = e.target.closest("[data-row-role]");
+    if (roleEl) {
+      const row = draftMembers.find((r) => r.uid === roleEl.dataset.rowRole);
+      if (row) row.role = roleEl.value;
+    }
+  });
+
+  membersHost.addEventListener("click", (e) => {
+    const avBtn = e.target.closest("[data-row-avatar]");
+    if (avBtn) {
+      const row = draftMembers.find((r) => r.uid === avBtn.dataset.rowAvatar);
+      if (!row) return;
+      openAvatarPickerModal({
+        currentAvatar: row.avatar,
+        agentType: row.agent_type,
+        agentSvg: agentSvgFn,
+        onSelect: (nextAvatar) => {
+          row.avatar = nextAvatar || "";
+          avBtn.innerHTML = renderMemberAvatarHtml(row, agentSvgFn, "is-md");
+        },
+      });
+      return;
+    }
+    const dupBtn = e.target.closest("[data-row-dup]");
+    if (dupBtn) {
+      const row = draftMembers.find((r) => r.uid === dupBtn.dataset.rowDup);
+      if (!row) return;
+      const idx = draftMembers.indexOf(row);
+      const countSame = draftMembers.filter((r) => r.agent_type === row.agent_type).length;
+      const baseLabel = agents.find((a) => a.id === row.agent_type)?.label || row.agent_type;
+      draftMembers.splice(
+        idx + 1,
+        0,
+        makeDraft(row.agent_type, {
+          display_name: `${baseLabel} ${countSame + 1}`,
+          role: row.role,
+          avatar: row.avatar,
+          model: row.model,
+        })
+      );
+      renderBuilderRows();
+      return;
+    }
+    const delBtn = e.target.closest("[data-row-del]");
+    if (delBtn) {
+      const idx = draftMembers.findIndex((r) => r.uid === delBtn.dataset.rowDel);
+      if (idx >= 0) {
+        draftMembers.splice(idx, 1);
+        renderBuilderRows();
+      }
+    }
+  });
 
   const close = () => backdrop.remove();
   backdrop.querySelector("#swm-close").addEventListener("click", close);
   backdrop.querySelector("#swm-cancel").addEventListener("click", close);
 
-  backdrop.querySelector("#swm-create").addEventListener("click", async () => {
+  createBtn.addEventListener("click", async () => {
     const title = backdrop.querySelector("#swm-title-input").value.trim() || "协同工作群";
-    const members = Array.from(backdrop.querySelectorAll('#swm-members input:checked')).map((el) => el.value);
-    const fallbackAgents = getPluginSwarmAgents().slice(0, 2).map((a) => a.id);
-    const chosenList = members.length ? members : fallbackAgents;
-    if (!chosenList.length) return;
-    const nextState = await api.swarmCreateRoom(title, chosenList, chosenModels, chosenDir || null);
+    const goal = backdrop.querySelector("#swm-goal-input").value.trim();
+    if (!draftMembers.length) return;
+    const memberSpecs = draftMembers.map((r) => ({
+      agent_type: r.agent_type,
+      display_name: r.display_name.trim() || null,
+      role: r.role.trim() || null,
+      avatar: r.avatar.trim() || null,
+      model: r.model.trim() || null,
+    }));
+    const nextState = await api.swarmCreateRoom(
+      title,
+      memberSpecs.map((s) => s.agent_type),
+      null,
+      chosenDir || null,
+      memberSpecs,
+      goal || null
+    );
     applyNexusStateSnapshot(nextState);
     const createdRoom = nextState.swarm_rooms?.[0];
     close();
@@ -1050,7 +1395,7 @@ const sharedUiState = {
   dispatchingMsgId: null,
 };
 
-export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openPlugins, onStateChange } = {}) {
+export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, onStateChange } = {}) {
   const chiefName = store.nexus.chief_name || "中枢";
   const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
   const starters=gateway() ? STARTER_PROMPTS.filter(p=>!p.service || getService(p.service)) : [];
@@ -1442,12 +1787,37 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         const targetControl =
           st.kind === "agent"
             ? `<div data-step-agent-host data-msg-id="${escapeHtml(msg.id)}" data-step-idx="${idx}" data-draft="${isDraft ? "1" : "0"}"></div>`
-            : `<input class="nexus-step-input" data-step-field="target" data-step-idx="${idx}" value="${escapeHtml(st.target || "")}" ${isDraft ? "" : "disabled"} />`;
+            : `<input class="nexus-step-input" data-step-field="target" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "群聊总目标" : ""}" value="${escapeHtml(st.target || "")}" ${isDraft ? "" : "disabled"} />`;
         const jumpBtn =
           st.kind === "agent" && st.ref_id
             ? `<button class="btn btn-sm" type="button" data-orch-jump-session="${escapeHtml(st.ref_id)}">前往会话</button>`
+            : st.kind === "swarm" && st.ref_id
+            ? `<button class="btn btn-sm btn-primary" type="button" data-orch-jump-swarm="${escapeHtml(st.ref_id)}">进入群聊</button>`
             : st.kind === "aria2" && st.status === "done"
             ? `<button class="btn btn-sm" type="button" data-orch-jump-aria2>查看下载</button>`
+            : "";
+        const swarmMembersHtml =
+          st.kind === "swarm" && Array.isArray(st.swarm_members) && st.swarm_members.length
+            ? `<div class="nexus-plan-swarm-members">${st.swarm_members
+                .map(
+                  (m, mi) => `
+                <div class="nexus-plan-member-pill">
+                  ${renderMemberAvatarHtml(m, agentSvg, "is-xs")}
+                  <div class="nexus-plan-member-info">
+                    ${
+                      isDraft
+                        ? `<div class="nexus-plan-member-edit">
+                            <input class="input input-sm" type="text" data-swarm-plan-name="${idx}:${mi}" value="${escapeHtml(m.display_name || m.agent_type)}" placeholder="成员名称" />
+                            <span class="tag">${escapeHtml(m.agent_type)}</span>
+                            <input class="input input-sm" type="text" data-swarm-plan-role="${idx}:${mi}" value="${escapeHtml(m.role || "")}" placeholder="职责分工" />
+                          </div>`
+                        : `<strong>${escapeHtml(m.display_name || m.agent_type)}</strong> <span class="tag">${escapeHtml(m.agent_type)}</span>${m.role ? `<span class="account-note">· ${escapeHtml(m.role)}</span>` : ""}`
+                    }
+                  </div>
+                </div>
+              `
+                )
+                .join("")}</div>`
             : "";
 
         return `
@@ -1465,16 +1835,19 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
               </div>
             </div>
             ${
-              st.kind === "agent" && (isDraft || st.cwd)
+              (st.kind === "agent" || st.kind === "swarm") && (isDraft || st.cwd)
                 ? isDraft
-                  ? `<input class="nexus-step-cwd" data-step-field="cwd" data-step-idx="${idx}" placeholder="工作目录（可选，留空用默认目录）" value="${escapeHtml(st.cwd || "")}" />`
+                  ? `<input class="nexus-step-cwd" data-step-field="cwd" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "共用项目目录（可选，留空用默认目录）" : "工作目录（可选，留空用默认目录）"}" value="${escapeHtml(st.cwd || "")}" />`
                   : `<div class="nexus-step-cwd-readonly">目录: ${escapeHtml(st.cwd || "")}</div>`
                 : ""
             }
+            ${swarmMembersHtml}
             ${
               isDraft
-                ? `<textarea class="nexus-step-payload" data-step-field="payload" data-step-idx="${idx}" rows="2">${escapeHtml(st.payload || "")}</textarea>`
-                : `<div class="nexus-step-readonly">${escapeHtml(st.payload || "")}</div>`
+                ? `<textarea class="nexus-step-payload" data-step-field="payload" data-step-idx="${idx}" rows="2" placeholder="${st.kind === "swarm" ? "可选：建群后由中枢发出的开场分工消息（可 @成员名）" : ""}">${escapeHtml(st.payload || "")}</textarea>`
+                : st.payload
+                ? `<div class="nexus-step-readonly">${escapeHtml(st.payload)}</div>`
+                : ""
             }
             ${st.error ? `<div class="nexus-step-err">${escapeHtml(st.error)}</div>` : ""}
           </div>
@@ -1597,12 +1970,24 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         const pay = cardEl.querySelector(`[data-step-field="payload"][data-step-idx="${idx}"]`);
         const cwd = cardEl.querySelector(`[data-step-field="cwd"][data-step-idx="${idx}"]`);
         const cwdVal = cwd ? cwd.value.trim() : (st.cwd || "");
+        const swarmMembers = Array.isArray(st.swarm_members)
+          ? st.swarm_members.map((m, mi) => {
+              const nameEl = cardEl.querySelector(`[data-swarm-plan-name="${idx}:${mi}"]`);
+              const roleEl = cardEl.querySelector(`[data-swarm-plan-role="${idx}:${mi}"]`);
+              return {
+                ...m,
+                display_name: nameEl ? (nameEl.value.trim() || null) : (m.display_name || null),
+                role: roleEl ? (roleEl.value.trim() || null) : (m.role || null),
+              };
+            })
+          : [];
         return {
           ...st,
           enabled: chk ? chk.checked : st.enabled,
           target: tgt ? tgt.value.trim() : st.target,
           payload: pay ? pay.value.trim() : st.payload,
           cwd: cwdVal || null,
+          swarm_members: swarmMembers,
         };
       });
       if (!downloads() && editedPlan.steps.some(s=>s.enabled && s.kind==="aria2")) {
@@ -1632,103 +2017,24 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       openHerdrSession?.(jumpSess.dataset.orchJumpSession);
       return;
     }
+    const jumpSwarm = e.target.closest("[data-orch-jump-swarm]");
+    if (jumpSwarm) {
+      openSwarmRoom?.(jumpSwarm.dataset.orchJumpSwarm);
+      return;
+    }
     if (e.target.closest("[data-orch-jump-aria2]")) {
       if (downloads()) downloads().open(); else openPlugins?.();
     }
   });
 }
 
-function openSwarmOverviewModal(room, chiefName) {
-  const existing = document.getElementById("hub-swarm-overview-modal");
-  if (existing) existing.remove();
-  const backdrop = document.createElement("div");
-  backdrop.id = "hub-swarm-overview-modal";
-  backdrop.className = "hub-modal-backdrop";
+function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
   const ov = buildSwarmOverviewData(room, chiefName);
-  backdrop.innerHTML = `
-    <div class="hub-modal" style="width:min(820px, 94vw);max-width:94vw;">
-      <div class="hub-modal-head">
-        <h4>群聊总览与拓扑图 · ${escapeHtml(room.title)}</h4>
-        <button class="icon-mini-btn" type="button" id="swarm-ov-modal-close">✕</button>
-      </div>
-      <div class="swarm-goal-card">
-        <div class="swarm-goal-title">${escapeHtml(ov.goalTitle)}</div>
-        <div class="swarm-goal-line">${escapeHtml(ov.goalLine)}</div>
-        <div class="swarm-ov-stats">
-          <span class="tag">成员 ${ov.totalMembers}</span>
-          <span class="tag">消息 ${ov.totalMessages}</span>
-          <span class="tag">接力连线 ${ov.relayEdges.length}</span>
-          ${ov.workingCount ? `<span class="tag is-proactive">进行中 ${ov.workingCount}</span>` : ""}
-        </div>
-      </div>
-      <div class="mem-cloud-modal-stage" id="swarm-ov-modal-stage"></div>
-      <div class="account-note" id="swarm-ov-modal-preview">点击拓扑图中的成员节点查看分工状态与最近发言摘要</div>
-    </div>
-  `;
-  document.body.appendChild(backdrop);
-
-  const stage = backdrop.querySelector("#swarm-ov-modal-stage");
-  const preview = backdrop.querySelector("#swarm-ov-modal-preview");
-  let selAgent = sharedUiState.swarmTopoSelectedAgent || "";
-
-  function paint() {
-    stage.innerHTML = renderSwarmTopologySvg(room, {
-      width: 720,
-      height: 330,
-      selectedAgent: selAgent,
-      chiefName,
-    });
-  }
-  paint();
-
-  stage.addEventListener("click", (e) => {
-    const node = e.target.closest("[data-swarm-topo-agent]");
-    if (node) {
-      const a = node.dataset.swarmTopoAgent;
-      selAgent = selAgent === a ? "" : a;
-      const th = ov.threads.find((t) => t.agent_type === selAgent);
-      preview.textContent = th
-        ? `${th.display_name} · ${th.model}${th.reasoning_effort ? ` · ${th.reasoning_effort}` : ""} · ${th.summary}`
-        : "点击拓扑图中的成员节点查看分工状态与最近发言摘要";
-      paint();
-      return;
-    }
-    if (e.target.closest("[data-swarm-topo-hub]")) {
-      selAgent = "";
-      preview.textContent = `共用目录：${room.project_dir || "默认工作区"}`;
-      paint();
-    }
-  });
-
-  const onEsc = (e) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      document.removeEventListener("keydown", onEsc, true);
-      backdrop.remove();
-    }
-  };
-  document.addEventListener("keydown", onEsc, true);
-  backdrop.querySelector("#swarm-ov-modal-close").addEventListener("click", () => {
-    document.removeEventListener("keydown", onEsc, true);
-    backdrop.remove();
-  });
-}
-
-function buildSwarmOverviewHtml(room, chiefName, { large = false, agentSvg = null } = {}) {
-  const ov = buildSwarmOverviewData(room, chiefName);
-  const svgHtml = renderSwarmTopologySvg(room, {
-    width: large ? 580 : 300,
-    height: large ? 270 : 196,
-    selectedAgent: sharedUiState.swarmTopoSelectedAgent,
-    chiefName,
-  });
-  const selectedThread = sharedUiState.swarmTopoSelectedAgent
-    ? ov.threads.find((t) => t.agent_type === sharedUiState.swarmTopoSelectedAgent)
-    : null;
 
   const threadsHtml = ov.threads.length
     ? ov.threads
         .map((t) => {
+          const tid = t.id || t.agent_type;
           const badgeCls =
             t.state === "working"
               ? "is-live"
@@ -1746,22 +2052,23 @@ function buildSwarmOverviewHtml(room, chiefName, { large = false, agentSvg = nul
               ? `已发言 ${t.count}`
               : "待命";
           return `
-            <div class="swarm-thread-card ${sharedUiState.swarmTopoSelectedAgent === t.agent_type ? "is-selected" : ""}" data-swarm-thread-agent="${escapeHtml(t.agent_type)}">
+            <div class="swarm-thread-card ${sharedUiState.swarmTopoSelectedAgent === tid ? "is-selected" : ""}" data-swarm-thread-agent="${escapeHtml(tid)}">
               <div class="swarm-thread-head">
                 <span class="swarm-member-id">
-                  ${agentSvg ? agentSvg(t.agent_type) : ""}
+                  ${renderMemberAvatarHtml(t, agentSvg, "is-xs")}
                   <strong>${escapeHtml(t.display_name)}</strong>
                 </span>
                 <span class="nexus-pill-state ${badgeCls}">${escapeHtml(badgeText)}</span>
               </div>
               <div class="swarm-thread-meta">
+                <span class="tag">${escapeHtml(t.agent_type)}</span>
                 <span class="tag">${escapeHtml(t.model)}</span>
                 ${t.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(t.reasoning_effort))}</span>` : ""}
               </div>
               <div class="swarm-thread-summary">${escapeHtml(t.summary)}</div>
               <div class="swarm-thread-foot">
-                <span class="account-note">${t.connected ? "ACP 已连接" : "按需自动连接"}</span>
-                <button class="swarm-pill-act" type="button" data-swarm-ping="${escapeHtml(t.agent_type)}">触发发言</button>
+                <span class="account-note">${escapeHtml(t.role || "群聊成员")}</span>
+                <button class="swarm-pill-act" type="button" data-swarm-ping="${escapeHtml(tid)}">触发发言</button>
               </div>
             </div>
           `;
@@ -1810,38 +2117,8 @@ function buildSwarmOverviewHtml(room, chiefName, { large = false, agentSvg = nul
   `;
 
   const topoBlock = `
-    <div class="swarm-topo-wrap">
-      <div class="mem-cloud-head">
-        <span>协作拓扑图</span>
-        <button class="btn btn-sm" type="button" data-swarm-expand-topo>放大图谱</button>
-      </div>
-      <div class="swarm-topo-canvas">${svgHtml}</div>
-      <div class="account-note">
-        ${
-          selectedThread
-            ? `<strong>${escapeHtml(selectedThread.display_name)}</strong>：${escapeHtml(selectedThread.summary)}`
-            : "点击节点可查看该成员分工摘要与最近动态，金色箭头代表真实 @ 接力流转"
-        }
-      </div>
-    </div>
+    <div class="swarm-hive-topo-host" id="swarm-hive-topo-host"></div>
   `;
-
-  if (large) {
-    return `
-      <div class="swarm-overview-grid">
-        <div class="swarm-ov-col-main">
-          ${goalBlock}
-          ${topoBlock}
-        </div>
-        <div class="swarm-ov-col-side">
-          <div class="swarm-ov-section-title">分工线程</div>
-          <div class="swarm-threads-grid is-large">${threadsHtml}</div>
-          <div class="swarm-ov-section-title" style="margin-top:8px;">协作时间线</div>
-          <div class="swarm-timeline">${timelineHtml}</div>
-        </div>
-      </div>
-    `;
-  }
 
   return `
     <div class="swarm-drawer-stack">
@@ -1880,9 +2157,7 @@ export function renderSwarmWorkspace(
   const chiefName = store.nexus.chief_name || "中枢";
   const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
   const folders = typeof getProjectFolders === "function" ? getProjectFolders() || [] : [];
-  const availableToAdd = enabledKnownAgents().filter(
-    (a) => !room.members.some((m) => normalizeAgentKey(m.agent_type) === a.id)
-  );
+  const availableToAdd = enabledKnownAgents();
 
   const folderOptions = [
     ...(room.project_dir && !folders.some((f) => f.path === room.project_dir)
@@ -1912,43 +2187,19 @@ export function renderSwarmWorkspace(
           </div>
 
           <div class="orch-top-right">
-            <div class="swarm-view-switch" id="swarm-view-switch">
-              <button class="tab-btn ${sharedUiState.swarmViewMode !== "overview" ? "is-active" : ""}" type="button" data-swarm-view="board">消息看板</button>
-              <button class="tab-btn ${sharedUiState.swarmViewMode === "overview" ? "is-active" : ""}" type="button" data-swarm-view="overview">Overview 与图</button>
-            </div>
             <label class="toggle-check" title="开启后当 Agent 在群内 @ 其他成员时，对方会自动主动接力回复">
               <input type="checkbox" id="swarm-relay-toggle" ${room.relay_enabled !== false ? "checked" : ""} />
               <span>主动接力</span>
             </label>
             <button class="btn btn-sm" type="button" id="swarm-toggle-drawer">${sharedUiState.swarmDrawerCollapsed ? "展开侧栏" : "收起侧栏"}</button>
-            <button class="btn btn-sm" type="button" id="swarm-clear-btn">清空上下文</button>
           </div>
-        </div>
-
-        <div class="swarm-member-list" id="swarm-member-list">
-          ${(room.members || [])
-            .map(
-              (m) => `
-            <div class="swarm-member-pill ${m.status === "working" ? "is-working" : ""}" title="${escapeHtml(`${m.display_name} · ${m.role}`)}">
-              <span class="swarm-member-id">
-                ${agentSvg ? agentSvg(m.agent_type) : ""}
-                <span>${escapeHtml(m.display_name)}</span>
-                <span class="swarm-state-dot ${m.status === "working" ? "is-working" : ""}"></span>
-              </span>
-              <span class="tag">${escapeHtml(m.model || "默认模型")}${m.reasoning_effort ? ` · ${escapeHtml(formatReasoningShort(m.reasoning_effort))}` : ""}</span>
-              <button class="swarm-pill-act" type="button" data-swarm-ping="${escapeHtml(m.agent_type)}" title="让 ${escapeHtml(m.display_name)} 主动发言">发言</button>
-            </div>
-          `
-            )
-            .join("")}
         </div>
       </div>
 
       <div class="nexus-layout">
         <section class="nexus-chat-col">
-          <div class="swarm-overview-stage ${sharedUiState.swarmViewMode === "overview" ? "" : "is-hidden"}" id="swarm-overview-stage"></div>
-          <div class="nexus-feed ${sharedUiState.swarmViewMode === "overview" ? "is-hidden" : ""}" id="swarm-feed"></div>
-          <div class="nexus-composer-wrap ${sharedUiState.swarmViewMode === "overview" ? "is-hidden" : ""}">
+          <div class="nexus-feed" id="swarm-feed"></div>
+          <div class="nexus-composer-wrap">
             <div class="swarm-mention-bar" id="swarm-mention-bar">
               <button class="swarm-mention-chip" type="button" data-mention="@all">@all 全员</button>
               ${(room.members || [])
@@ -1959,7 +2210,7 @@ export function renderSwarmWorkspace(
                 .join("")}
             </div>
             <div class="harness-composer-card">
-              <textarea class="harness-textarea" id="swarm-input" rows="2" placeholder="在「${escapeHtml(room.title)}」发言，输入 /swarm 发起协作"></textarea>
+              <textarea class="harness-textarea" id="swarm-input" rows="2" placeholder="在「${escapeHtml(room.title)}」发言，支持 @成员 或 @all"></textarea>
               <div class="harness-composer-foot">
                 <span class="account-note">${room.relay_enabled !== false ? "各 Agent 上下文独立 · 仅共享项目文件夹 · 支持 @ 自动接力" : "各 Agent 上下文独立 · 已关闭自动接力"}</span>
                 <button class="send-circle-btn" id="swarm-send-btn" title="发送到群聊">
@@ -1986,8 +2237,6 @@ export function renderSwarmWorkspace(
   `;
 
   const feedEl = paneEl.querySelector("#swarm-feed");
-  const overviewStageEl = paneEl.querySelector("#swarm-overview-stage");
-  const composerWrapEl = paneEl.querySelector(".nexus-composer-wrap");
   const inputEl = paneEl.querySelector("#swarm-input");
   const sendBtn = paneEl.querySelector("#swarm-send-btn");
   const swarmDrawerEl = paneEl.querySelector("#swarm-drawer");
@@ -2010,23 +2259,6 @@ export function renderSwarmWorkspace(
     });
   }
 
-  function paintSwarmOverviewStage() {
-    if (!overviewStageEl) return;
-    const showOv = sharedUiState.swarmViewMode === "overview";
-    overviewStageEl.classList.toggle("is-hidden", !showOv);
-    feedEl.classList.toggle("is-hidden", showOv);
-    composerWrapEl?.classList.toggle("is-hidden", showOv);
-    for (const b of paneEl.querySelectorAll("#swarm-view-switch [data-swarm-view]")) {
-      b.classList.toggle("is-active", b.dataset.swarmView === (showOv ? "overview" : "board"));
-    }
-    if (showOv) {
-      overviewStageEl.innerHTML = buildSwarmOverviewHtml(room, chiefName, {
-        large: true,
-        agentSvg,
-      });
-    }
-  }
-
   function paintSwarmDrawer() {
     const activeTab = ["overview", "members", "settings"].includes(sharedUiState.swarmDrawerTab)
       ? sharedUiState.swarmDrawerTab
@@ -2037,62 +2269,93 @@ export function renderSwarmWorkspace(
 
     if (activeTab === "overview") {
       swarmDrawerBodyEl.innerHTML = buildSwarmOverviewHtml(room, chiefName, {
-        large: false,
         agentSvg,
       });
+      const topoHost = swarmDrawerBodyEl.querySelector("#swarm-hive-topo-host");
+      if (topoHost) {
+        mountHiveTopology(topoHost, room, {
+          avatar: (agentType, cell) =>
+            cell?.avatar
+              ? renderMemberAvatarHtml({ agent_type: agentType, avatar: cell.avatar }, agentSvg, "is-xs")
+              : agentSvg
+                ? agentSvg(agentType)
+                : "",
+          onOpenMembers: () => {
+            sharedUiState.swarmDrawerTab = "members";
+            paintSwarmDrawer();
+          },
+        });
+      }
       return;
     }
 
     if (activeTab === "members") {
       let addSelectedAgent = availableToAdd[0]?.id || "";
       let addSelectedModel = "";
+      let addSelectedAvatar = "";
 
       swarmDrawerBodyEl.innerHTML = `
         <div class="swarm-drawer-stack">
           ${(room.members || [])
-            .map(
-              (m) => `
+            .map((m) => {
+              const mid = memberKeyOf(m);
+              return `
             <div class="swarm-member-card">
               <div class="swarm-member-card-head">
                 <div class="swarm-member-card-id">
-                  ${agentSvg ? agentSvg(m.agent_type) : ""}
-                  <div>
-                    <div style="display:flex;align-items:center;gap:6px;">
+                  ${renderMemberAvatarHtml(m, agentSvg, "is-sm")}
+                  <div style="min-width:0;">
+                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                       <strong style="font-size:12.5px;">${escapeHtml(m.display_name)}</strong>
+                      <span class="tag" style="font-size:10px;">${escapeHtml(m.agent_type)}</span>
                       <span class="swarm-state-dot ${m.status === "working" ? "is-working" : ""}"></span>
                       <span class="account-note">${m.status === "working" ? "发言中" : "等待中"}</span>
                     </div>
-                    <div class="account-note">${escapeHtml(m.role || "群聊成员")}</div>
+                    <div class="account-note" style="margin-top:2px;">${escapeHtml(m.role || "群聊成员")}</div>
                   </div>
                 </div>
-                <div style="display:flex;gap:4px;">
-                  <button class="btn btn-sm" type="button" data-swarm-ping="${escapeHtml(m.agent_type)}" title="触发该成员基于当前共享目录主动发言">发言</button>
-                  <button class="btn btn-sm btn-danger" type="button" data-swarm-remove="${escapeHtml(m.agent_type)}" title="移出群聊">移出</button>
+                <div style="display:flex;gap:4px;flex-shrink:0;">
+                  <button class="btn btn-sm" type="button" data-swarm-edit="${escapeHtml(mid)}" title="编辑名称、职责与头像">编辑</button>
+                  <button class="btn btn-sm" type="button" data-swarm-ping="${escapeHtml(mid)}" title="触发该成员基于当前共享目录主动发言">发言</button>
+                  <button class="btn btn-sm btn-danger" type="button" data-swarm-remove="${escapeHtml(mid)}" title="移出群聊">移出</button>
                 </div>
               </div>
               <div class="swarm-member-card-fields">
                 <div class="swarm-field-row">
                   <span class="swarm-field-label">模型</span>
-                  <div class="swarm-field-control" data-swarm-model-host="${escapeHtml(m.agent_type)}"></div>
+                  <div class="swarm-field-control" data-swarm-model-host="${escapeHtml(mid)}"></div>
                 </div>
                 <div class="swarm-field-row">
                   <span class="swarm-field-label">推理</span>
-                  <div class="swarm-field-control" data-swarm-reasoning-host="${escapeHtml(m.agent_type)}"></div>
+                  <div class="swarm-field-control" data-swarm-reasoning-host="${escapeHtml(mid)}"></div>
                 </div>
               </div>
             </div>
-          `
-            )
+          `;
+            })
             .join("")}
 
           ${
             availableToAdd.length
               ? `
             <div class="swarm-add-member-card">
-              <div style="font-size:12px;font-weight:700;color:var(--ink);">+ 拉入新成员</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <div style="font-size:12px;font-weight:700;color:var(--ink);">+ 拉入新成员 <span class="account-note">（可重复添加同类型 Agent）</span></div>
+                <button type="button" class="swarm-avatar-btn is-sm" id="swarm-add-avatar-btn" title="选择成员头像">
+                  ${agentSvg ? agentSvg(addSelectedAgent) : "头像"}
+                </button>
+              </div>
               <div class="swarm-field-row">
                 <span class="swarm-field-label">Agent</span>
                 <div class="swarm-field-control" id="swarm-add-agent-host"></div>
+              </div>
+              <div class="swarm-field-row">
+                <span class="swarm-field-label">名称</span>
+                <input class="input input-sm swarm-field-control" id="swarm-add-name-input" type="text" placeholder="自定义名称（留空自动编号）" />
+              </div>
+              <div class="swarm-field-row">
+                <span class="swarm-field-label">职责</span>
+                <input class="input input-sm swarm-field-control" id="swarm-add-role-input" type="text" placeholder="自定义职责（如：代码审查 / 测试）" />
               </div>
               <div class="swarm-field-row">
                 <span class="swarm-field-label">模型</span>
@@ -2101,15 +2364,16 @@ export function renderSwarmWorkspace(
               <button class="btn btn-sm btn-primary" type="button" id="swarm-add-member-confirm">拉入群聊</button>
             </div>
           `
-              : `<div class="account-note" style="text-align:center;padding:8px 0;">全部可用 Agent 已在当前群聊中</div>`
+              : `<div class="account-note" style="text-align:center;padding:8px 0;">当前未启用任何 Agent 插件</div>`
           }
         </div>
       `;
 
       for (const mHost of swarmDrawerBodyEl.querySelectorAll("[data-swarm-model-host]")) {
-        const agentType = mHost.dataset.swarmModelHost;
-        const member = (room.members || []).find((m) => m.agent_type === agentType);
+        const memId = mHost.dataset.swarmModelHost;
+        const member = (room.members || []).find((m) => memberKeyOf(m) === memId);
         if (!member) continue;
+        const agentType = member.agent_type;
         const mountMemberPicker = (ensured = false) => {
           if (!mHost.isConnected) return;
           const modelOptions = getSwarmMemberModelOptions(agentType, getAgentModelOptions);
@@ -2125,7 +2389,7 @@ export function renderSwarmWorkspace(
             dropDirection: "down",
             options: modelOptions,
             onChange: async (nextModel) => {
-              applyNexusStateSnapshot(await api.swarmSetMemberModel(roomId, agentType, nextModel || null));
+              applyNexusStateSnapshot(await api.swarmSetMemberModel(roomId, memId, nextModel || null));
               onStateChange?.();
             },
           });
@@ -2141,9 +2405,10 @@ export function renderSwarmWorkspace(
       }
 
       for (const rHost of swarmDrawerBodyEl.querySelectorAll("[data-swarm-reasoning-host]")) {
-        const agentType = rHost.dataset.swarmReasoningHost;
-        const member = (room.members || []).find((m) => m.agent_type === agentType);
+        const memId = rHost.dataset.swarmReasoningHost;
+        const member = (room.members || []).find((m) => memberKeyOf(m) === memId);
         if (!member) continue;
+        const agentType = member.agent_type;
         const rOpts = getSwarmMemberReasoningOptions(
           agentType,
           typeof getAgentReasoningOptions === "function"
@@ -2163,7 +2428,7 @@ export function renderSwarmWorkspace(
           options: rOpts,
           onChange: async (nextEffort) => {
             applyNexusStateSnapshot(
-              await api.swarmSetMemberReasoning(roomId, agentType, nextEffort || "")
+              await api.swarmSetMemberReasoning(roomId, memId, nextEffort || "")
             );
             onStateChange?.();
           },
@@ -2172,6 +2437,27 @@ export function renderSwarmWorkspace(
 
       const addAgentHost = swarmDrawerBodyEl.querySelector("#swarm-add-agent-host");
       const addModelHost = swarmDrawerBodyEl.querySelector("#swarm-add-model-host");
+      const addAvatarBtn = swarmDrawerBodyEl.querySelector("#swarm-add-avatar-btn");
+      const paintAddAvatarBtn = () => {
+        if (!addAvatarBtn) return;
+        addAvatarBtn.innerHTML = renderMemberAvatarHtml(
+          { agent_type: addSelectedAgent, avatar: addSelectedAvatar },
+          agentSvg,
+          "is-sm"
+        );
+      };
+      addAvatarBtn?.addEventListener("click", () => {
+        openAvatarPickerModal({
+          currentAvatar: addSelectedAvatar,
+          agentType: addSelectedAgent,
+          agentSvg,
+          onSelect: (nextAvatar) => {
+            addSelectedAvatar = nextAvatar || "";
+            paintAddAvatarBtn();
+          },
+        });
+      });
+
       const mountAddModelPicker = (agentId, ensured = false, keepValue = false) => {
         if (!addModelHost) return;
         if (!keepValue) addSelectedModel = "";
@@ -2207,6 +2493,7 @@ export function renderSwarmWorkspace(
           })),
           onChange: (agentId) => {
             addSelectedAgent = agentId;
+            paintAddAvatarBtn();
             mountAddModelPicker(agentId);
           },
         });
@@ -2217,8 +2504,17 @@ export function renderSwarmWorkspace(
         .querySelector("#swarm-add-member-confirm")
         ?.addEventListener("click", async () => {
           if (!addSelectedAgent) return;
+          const customName = swarmDrawerBodyEl.querySelector("#swarm-add-name-input")?.value?.trim() || null;
+          const customRole = swarmDrawerBodyEl.querySelector("#swarm-add-role-input")?.value?.trim() || null;
           applyNexusStateSnapshot(
-            await api.swarmAddMember(roomId, addSelectedAgent, null, addSelectedModel || null)
+            await api.swarmAddMember(
+              roomId,
+              addSelectedAgent,
+              customRole,
+              addSelectedModel || null,
+              customName,
+              addSelectedAvatar || null
+            )
           );
           onStateChange?.();
         });
@@ -2252,7 +2548,6 @@ export function renderSwarmWorkspace(
         </div>
 
         <div class="nexus-drawer-card swarm-drawer-actions">
-          <button class="btn btn-sm" type="button" id="swarm-settings-clear">清空消息与会话上下文</button>
           <button class="btn btn-sm btn-danger" type="button" id="swarm-settings-delete">删除当前群聊</button>
         </div>
       </div>
@@ -2291,13 +2586,6 @@ export function renderSwarmWorkspace(
       });
 
     swarmDrawerBodyEl
-      .querySelector("#swarm-settings-clear")
-      ?.addEventListener("click", async () => {
-        applyNexusStateSnapshot(await api.swarmClearRoom(roomId));
-        onStateChange?.();
-      });
-
-    swarmDrawerBodyEl
       .querySelector("#swarm-settings-delete")
       ?.addEventListener("click", async () => {
         applyNexusStateSnapshot(await api.swarmDeleteRoom(roomId));
@@ -2307,14 +2595,6 @@ export function renderSwarmWorkspace(
   }
 
   paintSwarmDrawer();
-  paintSwarmOverviewStage();
-
-  paneEl.querySelector("#swarm-view-switch")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-swarm-view]");
-    if (!btn) return;
-    sharedUiState.swarmViewMode = btn.dataset.swarmView === "overview" ? "overview" : "board";
-    paintSwarmOverviewStage();
-  });
 
   swarmDrawerTabsEl.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-swarm-tab]");
@@ -2381,15 +2661,20 @@ export function renderSwarmWorkspace(
         if (m.sender_type === "system") {
           return `<div class="swarm-sys-note">${escapeHtml(m.content)}</div>`;
         }
+        const memberObj = m.member_id
+          ? (room.members || []).find((x) => memberKeyOf(x) === m.member_id)
+          : m.agent_type
+          ? (room.members || []).find((x) => x.agent_type === m.agent_type && x.display_name === m.sender_name) ||
+            (room.members || []).find((x) => x.agent_type === m.agent_type)
+          : null;
         const avatarHtml =
           m.sender_type === "chief"
             ? `<img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />`
+            : memberObj
+            ? renderMemberAvatarHtml(memberObj, agentSvg, "is-xs")
             : agentSvg
             ? agentSvg(m.agent_type || m.sender_name)
             : "";
-        const memberObj = m.agent_type
-          ? (room.members || []).find((x) => x.agent_type === m.agent_type)
-          : null;
         const modelTag =
           m.sender_type === "chief"
             ? getGatewayModelDisplay(store.nexus.brain_model)
@@ -2401,6 +2686,7 @@ export function renderSwarmWorkspace(
                 <span class="nexus-bot-badge">
                   ${avatarHtml}
                   <span>${escapeHtml(m.sender_name)}</span>
+                  ${memberObj?.role ? `<span class="account-note">${escapeHtml(memberObj.role)}</span>` : ""}
                   ${modelTag ? `<span class="tag">${escapeHtml(modelTag)}</span>` : ""}
                   ${memberObj?.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(memberObj.reasoning_effort))}</span>` : ""}
                   ${m.proactive ? `<span class="tag is-proactive">主动发言</span>` : ""}
@@ -2415,21 +2701,38 @@ export function renderSwarmWorkspace(
       .join("");
 
     const streamHtml = activeStreams
-      .map(
-        ([agentType, text]) => `
+      .map(([streamKey, text]) => {
+        const memberObj =
+          streamKey === "chief"
+            ? null
+            : (room.members || []).find((x) => memberKeyOf(x) === streamKey) ||
+              (room.members || []).find((x) => x.agent_type === streamKey);
+        const sAvatar =
+          streamKey === "chief"
+            ? `<img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />`
+            : memberObj
+            ? renderMemberAvatarHtml(memberObj, agentSvg, "is-xs")
+            : agentSvg
+            ? agentSvg(streamKey)
+            : "";
+        const sName =
+          streamKey === "chief"
+            ? chiefName
+            : memberObj?.display_name || streamKey;
+        return `
         <div class="nexus-msg-row is-bot">
           <div class="nexus-msg-bot is-streaming swarm-board-msg">
             <div class="nexus-bot-head">
               <span class="nexus-bot-badge">
-                ${agentSvg ? agentSvg(agentType) : ""}
-                <span>${escapeHtml(agentType)} 正在输入...</span>
+                ${sAvatar}
+                <span>${escapeHtml(sName)} 正在输入...</span>
               </span>
             </div>
             <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(text) : escapeHtml(text)}</div>
           </div>
         </div>
-      `
-      )
+      `;
+      })
       .join("");
 
     const opened = new Map([...feedEl.querySelectorAll("[data-swarm-call]")].map(el =>
@@ -2450,12 +2753,8 @@ export function renderSwarmWorkspace(
     if (sendBtn.disabled) return;
     const clean = String(text || "").trim();
     if (!clean) return;
-    if (/^\/swarm(?:\s|$)/i.test(clean)) {
-      onSwarm?.(clean.slice(6).trim(), inputEl);
-      return;
-    }
     if (!gateway() && !clean.includes("@")) {
-      inputEl.setCustomValidity("模型网关已停用。可 @ 群成员或用 /swarm 发起协作。");
+      inputEl.setCustomValidity("模型网关已停用，请先 @ 群成员发起对话。");
       inputEl.reportValidity();
       return;
     }
@@ -2474,30 +2773,26 @@ export function renderSwarmWorkspace(
   }
 
   paneEl.querySelector(".orch-shell").addEventListener("click", async (e) => {
-    if (e.target.closest("[data-swarm-expand-topo]")) {
-      openSwarmOverviewModal(room, chiefName);
-      return;
-    }
-    const topoNode = e.target.closest("[data-swarm-topo-agent]");
-    if (topoNode) {
-      const a = topoNode.dataset.swarmTopoAgent || "";
-      sharedUiState.swarmTopoSelectedAgent = sharedUiState.swarmTopoSelectedAgent === a ? "" : a;
-      if (sharedUiState.swarmDrawerTab === "overview") paintSwarmDrawer();
-      if (sharedUiState.swarmViewMode === "overview") paintSwarmOverviewStage();
-      return;
-    }
-    if (e.target.closest("[data-swarm-topo-hub]")) {
-      sharedUiState.swarmTopoSelectedAgent = "";
-      if (sharedUiState.swarmDrawerTab === "overview") paintSwarmDrawer();
-      if (sharedUiState.swarmViewMode === "overview") paintSwarmOverviewStage();
-      return;
-    }
     const saveGoalBtn = e.target.closest("[data-swarm-goal-save]");
     if (saveGoalBtn) {
       const card = saveGoalBtn.closest(".swarm-goal-card");
       const val = card?.querySelector("[data-swarm-goal-input]")?.value?.trim() || "";
       applyNexusStateSnapshot(await api.swarmSetGoal(roomId, val));
       onStateChange?.();
+      return;
+    }
+    const editBtn = e.target.closest("[data-swarm-edit]");
+    if (editBtn) {
+      const targetId = editBtn.dataset.swarmEdit;
+      const member = (room.members || []).find((m) => memberKeyOf(m) === targetId);
+      if (member) {
+        openMemberEditModal({
+          roomId,
+          member,
+          agentSvg,
+          onSaved: () => onStateChange?.(),
+        });
+      }
       return;
     }
     const pingBtn = e.target.closest("[data-swarm-ping]");
@@ -2520,11 +2815,6 @@ export function renderSwarmWorkspace(
     onStateChange?.();
   });
 
-  paneEl.querySelector("#swarm-clear-btn").addEventListener("click", async () => {
-    applyNexusStateSnapshot(await api.swarmClearRoom(roomId));
-    onStateChange?.();
-  });
-
   paneEl.querySelector("#swarm-mention-bar").addEventListener("click", (e) => {
     const chip = e.target.closest("[data-mention]");
     if (!chip) return;
@@ -2534,29 +2824,10 @@ export function renderSwarmWorkspace(
     inputEl.focus();
   });
 
-  const suggestion = document.createElement("button");
-  suggestion.type = "button";
-  suggestion.className = "btn btn-sm";
-  suggestion.textContent = "/swarm　多 Agent 协作";
-  suggestion.hidden = true;
-  suggestion.style.display = "none";
-  inputEl.before(suggestion);
-  const suggest = show => {
-    suggestion.hidden = !show;
-    suggestion.style.display = show ? "" : "none";
-  };
-  inputEl.addEventListener("input", () => suggest(inputEl.value.startsWith("/") && "/swarm".startsWith(inputEl.value.toLowerCase())));
-  suggestion.onclick = () => { suggest(false); postToSwarm("/swarm"); };
   sendBtn.addEventListener("click", () => postToSwarm(inputEl.value));
   inputEl.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Escape") suggest(false);
     if (e.repeat) return;
-    if (!suggestion.hidden && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
-      e.preventDefault();
-      suggestion.click();
-      return;
-    }
     if (isSendKey(e)) {
       e.preventDefault();
       postToSwarm(inputEl.value);

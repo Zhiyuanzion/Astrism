@@ -49,6 +49,7 @@ export function buildAgentManifest(def) {
     author: "Astrism",
     category: "本地代理",
     icon: def.icon || "blocks",
+    logo: def.avatar || "",
     accent: def.accent || "blue",
     description: def.description,
     permissions: ["settings", "commands", "services", "native"],

@@ -776,3 +776,98 @@ pub(super) async fn claude_turn(
     })
     .await
 }
+
+/// Run an ephemeral forked Claude Code prediction on the exact same session,
+/// model, tool ACL, MCP config, and `--append-system-prompt` prefix so Anthropic
+/// prompt cache hits without mutating the main session history.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn claude_sample(
+    session: &AgentChatSession,
+    prompt: &str,
+    model: Option<&str>,
+    thinking: Option<&str>,
+    permission_mode: Option<&str>,
+    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
+    mcp: Option<&crate::mcp_bridge::McpBridge>,
+    intelligent_ui_enabled: bool,
+    memory_prompt: Option<&str>,
+    timeout_secs: u64,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<String, String> {
+    let sid = resume_id(session)
+        .ok_or_else(|| "当前 Claude 对话尚未建立会话，跳过预测".to_string())?;
+    if !sid
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || sid.starts_with('-')
+    {
+        return Err("Claude 会话编号无效".into());
+    }
+    let mut cmd = local_command_with_path(session, Some(&plugin_cfg.cli_path))?;
+    let _mcp_cfg = if let Some(bridge) = mcp {
+        Some(claude::apply_mcp(&mut cmd, &session.id, bridge)?)
+    } else {
+        None
+    };
+    cmd.args([
+        "-p",
+        "--output-format",
+        "json",
+        "--resume",
+        sid,
+        "--fork-session",
+        "--no-session-persistence",
+    ]);
+    let (flags, envs) =
+        crate::plugins::agents::claude::build_cli_flags(permission_mode, thinking, plugin_cfg)?;
+    cmd.args(flags);
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('-')) {
+        cmd.args(["--model", m]);
+    }
+    let iui = intelligent_ui_enabled
+        .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(mcp.is_some()));
+    if let Some(sys_prompt) =
+        crate::plugins::rolllog_dreaming::combine_system_prompts(iui, memory_prompt)
+    {
+        claude::apply_system_prompt(&mut cmd, Some(&sys_prompt));
+    }
+    cmd.arg(prompt);
+    cmd.stdin(Stdio::null());
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动 Claude 预测进程：{e}"))?;
+
+    let wait_future = child.wait_with_output();
+    tokio::pin!(wait_future);
+    let output = tokio::select! {
+        biased;
+        changed = cancel_rx.changed() => {
+            if changed.is_err() || *cancel_rx.borrow() {
+                return Err("预测已取消".to_string());
+            }
+            tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(5, 90)), &mut wait_future)
+                .await
+                .map_err(|_| "Claude 预测超时，已取消".to_string())?
+                .map_err(|e| format!("等待 Claude 预测失败：{e}"))?
+        }
+        res = tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(5, 90)), &mut wait_future) => {
+            res.map_err(|_| "Claude 预测超时，已取消".to_string())?
+                .map_err(|e| format!("等待 Claude 预测失败：{e}"))?
+        }
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Claude 预测返回错误：{}", stderr.trim().chars().take(200).collect::<String>()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Ok(event) = serde_json::from_str::<Value>(stdout.trim()) {
+        if event["type"] == "result" && event["is_error"] != true {
+            return Ok(event["result"].as_str().unwrap_or_default().trim().to_string());
+        }
+    }
+    Ok(stdout.trim().to_string())
+}

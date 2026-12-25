@@ -786,25 +786,46 @@ async function invokeCmd(cmd, args = {}) {
     case "hive_message":
       throw new Error("浏览器预览不执行任务，请使用桌面版面板。");
     case "swarm_create_room": {
-      const labels = { antigravity: "Antigravity", codex: "Codex", pi: "Pi", "custom:omp": "OMP", omp: "OMP" };
+      const labels = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex", pi: "Pi", "custom:omp": "OMP", omp: "OMP", dsh: "DSH" };
       const modelMap = args.memberModels || {};
+      const rawSpecs = Array.isArray(args.memberSpecs) && args.memberSpecs.length
+        ? args.memberSpecs
+        : (args.members || ["antigravity", "codex"]).map((m) => ({ agent_type: m, model: modelMap[m] || null }));
+      const members = [];
+      for (const sp of rawSpecs) {
+        const at = String(sp.agent_type || "").trim();
+        if (!at) continue;
+        let mid = at;
+        let n = 2;
+        while (members.some((x) => (x.id || x.agent_type) === mid)) { mid = `${at}-${n++}`; }
+        const baseName = labels[at] || at;
+        let dname = String(sp.display_name || "").trim();
+        if (!dname) {
+          dname = baseName;
+          let k = 2;
+          while (members.some((x) => x.display_name === dname)) { dname = `${baseName} ${k++}`; }
+        }
+        members.push({
+          id: mid,
+          agent_type: at,
+          display_name: dname,
+          role: String(sp.role || "").trim() || "群聊成员",
+          avatar: String(sp.avatar || "").trim() || null,
+          model: String(sp.model || "").trim() || null,
+          reasoning_effort: String(sp.reasoning_effort || "").trim() || null,
+          terminal_id: null,
+          status: "waiting",
+        });
+      }
       const room = {
         id: `room-${Date.now()}`,
         title: String(args.title || "新协作群").trim(),
-        goal: "",
+        goal: String(args.goal || "").trim(),
         project_dir: String(args.projectDir || mockState.folders[0]?.path || "").trim(),
         relay_enabled: true,
         created_at_ms: Date.now(),
         updated_at_ms: Date.now(),
-        members: (args.members || ["antigravity", "codex"]).map((m) => ({
-          agent_type: m,
-          display_name: labels[m] || m,
-          role: "群聊成员",
-          model: modelMap[m] || null,
-          reasoning_effort: null,
-          terminal_id: null,
-          status: "waiting",
-        })),
+        members,
         messages: [],
       };
       mockState.nexus.swarm_rooms.unshift(room);
@@ -816,34 +837,61 @@ async function invokeCmd(cmd, args = {}) {
     }
     case "swarm_add_member": {
       const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
-      const labels = { antigravity: "Antigravity", codex: "Codex", pi: "Pi", "custom:omp": "OMP", omp: "OMP" };
-      if (r && !r.members.some((m) => m.agent_type === args.agentType)) {
+      const labels = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex", pi: "Pi", "custom:omp": "OMP", omp: "OMP", dsh: "DSH" };
+      if (r) {
+        const at = String(args.agentType || "").trim();
+        let mid = at;
+        let n = 2;
+        while (r.members.some((x) => (x.id || x.agent_type) === mid)) { mid = `${at}-${n++}`; }
+        const baseName = labels[at] || at;
+        let dname = String(args.displayName || "").trim();
+        if (!dname) {
+          dname = baseName;
+          let k = 2;
+          while (r.members.some((x) => x.display_name === dname)) { dname = `${baseName} ${k++}`; }
+        }
         r.members.push({
-          agent_type: args.agentType,
-          display_name: labels[args.agentType] || args.agentType,
-          role: args.role || "群聊成员",
+          id: mid,
+          agent_type: at,
+          display_name: dname,
+          role: String(args.role || "").trim() || "群聊成员",
+          avatar: String(args.avatar || "").trim() || null,
           model: args.model || null,
-          reasoning_effort: null,
+          reasoning_effort: args.reasoningEffort || null,
           terminal_id: null,
           status: "waiting",
         });
       }
       return structuredClone(mockState.nexus);
     }
+    case "swarm_update_member": {
+      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+      const m = r?.members.find((x) => (x.id || x.agent_type) === args.memberId || x.agent_type === args.memberId);
+      if (m) {
+        if (args.displayName != null && String(args.displayName).trim()) m.display_name = String(args.displayName).trim();
+        if (args.role != null && String(args.role).trim()) m.role = String(args.role).trim();
+        if (args.avatar !== undefined) m.avatar = String(args.avatar || "").trim() || null;
+      }
+      return structuredClone(mockState.nexus);
+    }
     case "swarm_remove_member": {
       const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
-      if (r) r.members = r.members.filter((m) => m.agent_type !== args.agentType);
+      if (r) {
+        const idx = r.members.findIndex((m) => (m.id || m.agent_type) === args.agentType);
+        if (idx >= 0) r.members.splice(idx, 1);
+        else r.members = r.members.filter((m) => m.agent_type !== args.agentType);
+      }
       return structuredClone(mockState.nexus);
     }
     case "swarm_set_member_model": {
       const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
-      const m = r?.members.find((x) => x.agent_type === args.agentType);
+      const m = r?.members.find((x) => (x.id || x.agent_type) === args.agentType || x.agent_type === args.agentType);
       if (m) m.model = args.model ? String(args.model).trim() : null;
       return structuredClone(mockState.nexus);
     }
     case "swarm_set_member_reasoning": {
       const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
-      const m = r?.members.find((x) => x.agent_type === args.agentType);
+      const m = r?.members.find((x) => (x.id || x.agent_type) === args.agentType || x.agent_type === args.agentType);
       if (m) {
         const clean = args.reasoningEffort != null ? String(args.reasoningEffort).trim() : "";
         m.reasoning_effort = clean || null;
@@ -1046,12 +1094,14 @@ export const api = {
   },
   hiveMessage: (roomId, content = "", action = "note") =>
     invokeCmd("hive_message", { room_id: roomId, content: String(content ?? ""), action: action || "note" }),
-  swarmCreateRoom: (title, members = [], memberModels = null, projectDir = null) =>
-    invokeCmd("swarm_create_room", { title, members, memberModels, projectDir }),
+  swarmCreateRoom: (title, members = [], memberModels = null, projectDir = null, memberSpecs = null, goal = null) =>
+    invokeCmd("swarm_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
   swarmDeleteRoom: (roomId) =>
     invokeCmd("swarm_delete_room", { roomId }),
-  swarmAddMember: (roomId, agentType, role = null, model = null) =>
-    invokeCmd("swarm_add_member", { roomId, agentType, role, model }),
+  swarmAddMember: (roomId, agentType, role = null, model = null, displayName = null, avatar = null, reasoningEffort = null) =>
+    invokeCmd("swarm_add_member", { roomId, agentType, role, model, displayName, avatar, reasoningEffort }),
+  swarmUpdateMember: (roomId, memberId, { displayName = null, role = null, avatar = undefined } = {}) =>
+    invokeCmd("swarm_update_member", { roomId, memberId, displayName, role, avatar }),
   swarmRemoveMember: (roomId, agentType) =>
     invokeCmd("swarm_remove_member", { roomId, agentType }),
   swarmSetMemberModel: (roomId, agentType, model = null) =>
