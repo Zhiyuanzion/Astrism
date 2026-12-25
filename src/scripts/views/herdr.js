@@ -970,18 +970,22 @@ function safeParseJson(text) {
 }
 
 const TODO_ICON_DONE = '<svg class="tp-icon is-done" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M6.8 10.2l2.2 2.2 4.4-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const TODO_ICON_ACTIVE = '<svg class="tp-icon is-doing" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5" stroke-dasharray="32 18" stroke-linecap="round"/><circle cx="10" cy="10" r="3" fill="currentColor"/></svg>';
+const TODO_ICON_ACTIVE = '<svg class="tp-icon is-doing" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle class="tp-ring" cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6" stroke-dasharray="32 18" stroke-linecap="round"/><circle class="tp-dot" cx="10" cy="10" r="3" fill="currentColor"/></svg>';
 const TODO_ICON_PENDING = '<svg class="tp-icon is-pending" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.4" opacity="0.55"/></svg>';
 const TODO_ICON_FAILED = '<svg class="tp-icon is-failed" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M7.3 7.3l5.4 5.4M12.7 7.3l-5.4 5.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
-function todoHtml(steps) {
-  if (!Array.isArray(steps)) return "";
-  const rows = steps.map(s => ({
+function normalizeTodoRows(steps) {
+  if (!Array.isArray(steps)) return [];
+  return steps.map(s => ({
     title: typeof s === "string" ? s : s?.step || s?.content || s?.title || s?.text || s?.task || s?.subject || s?.description,
     done: /^(completed|done|finished|skipped)$/i.test(s?.status) || s?.completed === true,
     active: /^(in_progress|inProgress|running|active)$/i.test(s?.status),
     failed: /^(failed|error|cancelled|canceled)$/i.test(s?.status),
   })).filter(r => typeof r.title === "string" && r.title.trim());
+}
+
+function todoHtml(steps) {
+  const rows = normalizeTodoRows(steps);
   if (!rows.length) return "";
   return `<section class="turn-plan" aria-label="任务步骤">
     <ul>${rows.map(r => {
@@ -998,7 +1002,10 @@ function extractPlanSteps(name, args) {
     try { args = JSON.parse(args); } catch { return null; }
   }
   if (Array.isArray(args?.phases)) return args.phases.flatMap(phase => phase?.tasks || []);
-  const steps = args?.steps || args?.plan || args?.todos || args?.tasks || args?.items || (Array.isArray(args) ? args : null);
+  let steps = args?.steps || args?.plan || args?.todos || args?.tasks || args?.items || (Array.isArray(args) ? args : null);
+  if (typeof steps === "string") {
+    try { steps = JSON.parse(steps); } catch { return null; }
+  }
   return Array.isArray(steps) && steps.length ? steps : null;
 }
 
@@ -1789,6 +1796,7 @@ export function initHerdrView(container, hooks = {}) {
         <div class="subpanel-scroll is-hidden" id="herdr-subpanel-pane"></div>
 
         <div class="harness-composer-wrap" id="herdr-composer-wrap">
+          <section class="herdr-pinned-plan" id="herdr-pinned-plan" hidden aria-label="当前待办列表"></section>
           <div class="legacy-run-note" hidden>
             <span>这段 OMP 对话以 <code>run</code> 开头，续聊可能继续执行旧任务。</span>
             <button type="button" class="btn btn-sm" data-run-continue>保留上下文</button>
@@ -1862,6 +1870,119 @@ export function initHerdrView(container, hooks = {}) {
   });
   const subpanelPaneEl = container.querySelector("#herdr-subpanel-pane");
   const composerWrapEl = container.querySelector("#herdr-composer-wrap");
+  const pinnedPlanEl = container.querySelector("#herdr-pinned-plan");
+  let pinnedPlanCollapsed = false;
+  let pinnedPlanSig = "";
+  const togglePinnedPlan = () => {
+    pinnedPlanCollapsed = !pinnedPlanCollapsed;
+    pinnedPlanEl.classList.toggle("is-collapsed", pinnedPlanCollapsed);
+    const head = pinnedPlanEl.querySelector(".herdr-pinned-plan-head");
+    head?.setAttribute("aria-expanded", pinnedPlanCollapsed ? "false" : "true");
+    const toggleBtn = pinnedPlanEl.querySelector(".herdr-pinned-plan-toggle");
+    if (toggleBtn) toggleBtn.textContent = pinnedPlanCollapsed ? "展开" : "收起";
+  };
+  pinnedPlanEl?.addEventListener("click", (e) => {
+    if (e.target.closest(".herdr-pinned-plan-head")) togglePinnedPlan();
+  });
+  pinnedPlanEl?.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.closest(".herdr-pinned-plan-head")) {
+      e.preventDefault();
+      togglePinnedPlan();
+    }
+  });
+
+  function latestPlanFromEntry(entry) {
+    if (!entry) return null;
+    const parts = entry.parts || entry.raw?.agent_meta?.parts;
+    const tools = entry.tools || entry.raw?.agent_meta?.tools || [];
+    if (Array.isArray(parts)) {
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const p = parts[i];
+        if (p?.kind === "plan" && Array.isArray(p.steps) && p.steps.length) return p.steps;
+        if (p?.kind === "tool") {
+          const t = tools[p.index];
+          if (t && !t.is_error) {
+            const steps = extractPlanSteps(t.toolName ?? t.name, t.args ?? t.input);
+            if (steps) return steps;
+          }
+        }
+      }
+    }
+    for (let i = tools.length - 1; i >= 0; i--) {
+      const t = tools[i];
+      if (t && !t.is_error) {
+        const steps = extractPlanSteps(t.toolName ?? t.name, t.args ?? t.input);
+        if (steps) return steps;
+      }
+    }
+    return null;
+  }
+
+  function latestPlanFromRows(rows) {
+    for (let i = (rows?.length || 0) - 1; i >= 0; i--) {
+      const r = rows[i];
+      if (r?.entry) {
+        const steps = latestPlanFromEntry(r.entry);
+        if (steps) return steps;
+      }
+      if (r?.turn?.role === "assistant" && Array.isArray(r.turn.blocks)) {
+        for (let j = r.turn.blocks.length - 1; j >= 0; j--) {
+          const b = r.turn.blocks[j];
+          if (b?.block_type === "tool_use" && !b.is_error) {
+            const steps = extractPlanSteps(b.tool_name, b.input_preview);
+            if (steps) return steps;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function paintPinnedPlan(steps) {
+    if (!pinnedPlanEl) return;
+    const rows = normalizeTodoRows(steps);
+    if (!rows.length || activeSubView !== "chat") {
+      if (pinnedPlanSig !== "") {
+        pinnedPlanSig = "";
+        pinnedPlanEl.hidden = true;
+        pinnedPlanEl.innerHTML = "";
+      }
+      return;
+    }
+    const sig = JSON.stringify(rows);
+    if (sig === pinnedPlanSig && !pinnedPlanEl.hidden) return;
+    pinnedPlanSig = sig;
+    const doneCount = rows.filter(r => r.done).length;
+    const activeRow = rows.find(r => r.active);
+    const failedRow = rows.find(r => r.failed);
+    const allDone = doneCount === rows.length;
+    const headIcon = activeRow
+      ? TODO_ICON_ACTIVE
+      : failedRow
+        ? TODO_ICON_FAILED
+        : allDone
+          ? TODO_ICON_DONE
+          : TODO_ICON_PENDING;
+    const currentText = activeRow
+      ? activeRow.title
+      : failedRow
+        ? failedRow.title
+        : allDone
+          ? "全部步骤已完成"
+          : rows.find(r => !r.done)?.title || "";
+    pinnedPlanEl.hidden = false;
+    pinnedPlanEl.classList.toggle("is-collapsed", pinnedPlanCollapsed);
+    pinnedPlanEl.innerHTML = `
+      <div class="herdr-pinned-plan-head" role="button" tabindex="0" aria-expanded="${pinnedPlanCollapsed ? "false" : "true"}">
+        <span class="tp-status">${headIcon}</span>
+        <span class="herdr-pinned-plan-label">待办</span>
+        <span class="herdr-pinned-plan-count">${doneCount}/${rows.length}</span>
+        <span class="herdr-pinned-plan-current" title="${escapeHtml(currentText)}">${escapeHtml(currentText)}</span>
+        <button type="button" class="herdr-pinned-plan-toggle">${pinnedPlanCollapsed ? "展开" : "收起"}</button>
+      </div>
+      <div class="herdr-pinned-plan-body">${todoHtml(steps)}</div>
+    `;
+  }
   const promptInput = container.querySelector("#herdr-prompt-input");
   const sendBtn = container.querySelector("#herdr-send-btn");
   function selectedLocalProject() {
@@ -3290,6 +3411,7 @@ export function initHerdrView(container, hooks = {}) {
       }
       updateTurnChanges(changesCwd, turnTools ? extractTurnChanges(turnTools, changesCwd, turnText) : []);
     }
+    paintPinnedPlan(latestPlanFromRows(rows));
     hydrateIntelligentUi(fragment);
     // When a stream finishes, keep any details the reader is inspecting open.
     const previous = old[start];
@@ -3426,6 +3548,7 @@ export function initHerdrView(container, hooks = {}) {
       promptInput.placeholder = "发送消息，输入 / 查看命令";
       sendBtn.disabled = true;
       clearComposerModelPicker();
+      paintPinnedPlan(null);
       showChatEmpty('请从左侧列表选择聊天会话，或通过"新建会话"创建。');
       return;
     }
@@ -3443,10 +3566,12 @@ export function initHerdrView(container, hooks = {}) {
       renderTelemetryCapsule(container.querySelector("#chat-telemetry-capsule"), pastEntry.agent, composerSelection(pastState).model);
       mountChatComposerPickers(pastState);
       if (loadingDetailId === sid && !detail) {
+        paintPinnedPlan(null);
         showChatEmpty('正在加载...');
         return;
       }
       if (!detail) {
+        paintPinnedPlan(null);
         retryHistory(sid, "无法读取该会话的转录。");
         return;
       }
@@ -5622,6 +5747,8 @@ export function initHerdrView(container, hooks = {}) {
       prepareChangeButtons(changes, cwd);
       if (cwd) updateTurnChanges(cwd, extractTurnChanges(entry.tools, cwd, entry.content || ""), { autoFollow: true });
     }
+    const livePlan = latestPlanFromEntry(entry);
+    if (livePlan) paintPinnedPlan(livePlan);
     if (view.speed.textContent !== entry.speed) view.speed.textContent = entry.speed;
   }
 
@@ -5675,7 +5802,11 @@ export function initHerdrView(container, hooks = {}) {
         if (id && (part?.kind !== type || part.id !== id)) part = entry.parts.find(p => p.kind === type && p.id === id);
         if (!part || part.kind !== type || part.id !== id) {
           part = {kind:type, id, text:""};
-          entry.parts.push(part);
+          if (type === "thinking" && raw?.beforeText && entry.parts.at(-1)?.kind === "text") {
+            entry.parts.splice(entry.parts.length - 1, 0, part);
+          } else {
+            entry.parts.push(part);
+          }
         }
         const text = String(payload.content || "");
         const field = type === "text" ? "content" : "thinking";

@@ -298,6 +298,31 @@ export function installChangeReviewHandlers(root) {
   });
 }
 
+function unwrapCompactValue(val) {
+  if (typeof val === "string") {
+    const t = val.trim();
+    if (
+      (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+      (t.startsWith("[") && t.endsWith("]")) ||
+      (t.startsWith("{") && t.endsWith("}"))
+    ) {
+      try {
+        return unwrapCompactValue(JSON.parse(t));
+      } catch {
+        return val;
+      }
+    }
+    return val;
+  }
+  if (Array.isArray(val)) return val.map(unwrapCompactValue);
+  if (val && typeof val === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) out[k] = unwrapCompactValue(v);
+    return out;
+  }
+  return val;
+}
+
 function synthesizeDirectDiff(name, args, toolDiff = "") {
   if (typeof toolDiff === "string" && toolDiff.trim()) return toolDiff;
   if (!args || typeof args !== "object") return "";
@@ -350,6 +375,7 @@ export function changeCards(tools) {
     if (typeof args === "string") {
       try { args = JSON.parse(args); } catch { continue; }
     }
+    if (args && typeof args === "object") args = unwrapCompactValue(args);
     const commonNote = args?.explanation || args?.description || args?.summary || args?.reason || args?.note || args?.comment || args?.Description || "";
     if (name === "apply_patch") {
       const files = t.files || args?.files;
@@ -436,9 +462,9 @@ export function changeRelativePath(cwd, path) {
   if (!safePath(cwd) || !safePath(path)) return null;
   const win = /^[a-z]:[\\/]/i.test(cwd);
   if (!win || /[:*?"<>|]/.test(cwd.slice(2))) return null;
-  const root = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const root = cwd.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "");
   if (!root || /^[a-z]:$/i.test(root)) return null;
-  let rel = path.replace(/\\/g, "/").replace(/^\.\//, "");
+  let rel = path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "");
   const prefix = root + "/";
   if (rel.toLowerCase().startsWith(prefix.toLowerCase())) {
     rel = rel.slice(prefix.length);
@@ -593,6 +619,7 @@ export function extractTurnChanges(tools, cwd, assistantText = "") {
     if (typeof args === "string") {
       try { args = JSON.parse(args); } catch { continue; }
     }
+    if (args && typeof args === "object") args = unwrapCompactValue(args);
     const commonNote = args?.explanation || args?.description || args?.summary || args?.reason || args?.note || args?.comment || args?.Description || "";
 
     if (name === "apply_patch") {

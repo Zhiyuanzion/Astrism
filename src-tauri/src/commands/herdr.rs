@@ -1525,6 +1525,261 @@ fn build_agy_steer_prompt(
     }
 }
 
+fn is_safe_agy_cid(cid: &str) -> bool {
+    !cid.is_empty()
+        && cid.len() <= 128
+        && cid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn agy_transcript_paths(conversation_id: &str) -> Vec<PathBuf> {
+    if !is_safe_agy_cid(conversation_id) {
+        return Vec::new();
+    }
+    let logs = home_dir_path()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(conversation_id)
+        .join(".system_generated")
+        .join("logs");
+    vec![
+        logs.join("transcript_full.jsonl"),
+        logs.join("transcript.jsonl"),
+    ]
+}
+
+fn unwrap_agy_compact_value(val: &Value) -> Value {
+    match val {
+        Value::String(s) => {
+            let t = s.trim();
+            if (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+                || (t.starts_with('[') && t.ends_with(']'))
+                || (t.starts_with('{') && t.ends_with('}'))
+            {
+                if let Ok(inner) = serde_json::from_str::<Value>(t) {
+                    return unwrap_agy_compact_value(&inner);
+                }
+            }
+            val.clone()
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(unwrap_agy_compact_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), unwrap_agy_compact_value(v)))
+                .collect(),
+        ),
+        _ => val.clone(),
+    }
+}
+
+fn agy_arg_path(v: &Value) -> Option<&str> {
+    v.get("Path")
+        .or_else(|| v.get("path"))
+        .or_else(|| v.get("file_path"))
+        .or_else(|| v.get("TargetFile"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn lookup_agy_transcript_tool_args_from_path(
+    path: &Path,
+    step_idx: i64,
+    tool_name: &str,
+    partial_args: &Value,
+) -> Option<Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let target_path = agy_arg_path(partial_args).map(|p| p.replace('\\', "/").to_ascii_lowercase());
+    let mut best: Option<(i64, bool, Value)> = None;
+
+    for line in raw.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if v["type"].as_str() != Some("PLANNER_RESPONSE") {
+            continue;
+        }
+        let s_idx = v["step_index"].as_i64().unwrap_or(-1);
+        if step_idx >= 0 && s_idx >= step_idx {
+            continue;
+        }
+        let Some(calls) = v["tool_calls"].as_array() else {
+            continue;
+        };
+        for call in calls {
+            let name = call["name"].as_str().unwrap_or("");
+            if !name.eq_ignore_ascii_case(tool_name) {
+                continue;
+            }
+            let decoded = unwrap_agy_compact_value(&call["args"]);
+            if !decoded.is_object() {
+                continue;
+            }
+            let path_matches = match (&target_path, agy_arg_path(&decoded)) {
+                (Some(want), Some(got)) => got.replace('\\', "/").to_ascii_lowercase() == *want,
+                _ => false,
+            };
+            let take = match &best {
+                None => true,
+                Some((prev_idx, prev_match, _)) => {
+                    s_idx > *prev_idx || (s_idx == *prev_idx && path_matches && !*prev_match)
+                }
+            };
+            if take {
+                best = Some((s_idx, path_matches, decoded));
+            }
+        }
+    }
+
+    best.map(|(_, _, found)| {
+        if let (Some(base), Some(full)) = (partial_args.as_object(), found.as_object()) {
+            let mut merged = base.clone();
+            for (k, v) in full {
+                merged.insert(k.clone(), v.clone());
+            }
+            Value::Object(merged)
+        } else {
+            found
+        }
+    })
+}
+
+fn enrich_agy_tool_args(
+    conversation_id: Option<&str>,
+    step_idx: i64,
+    tool_name: &str,
+    partial_args: Value,
+) -> Value {
+    let Some(cid) = conversation_id.map(str::trim).filter(|s| is_safe_agy_cid(s)) else {
+        return partial_args;
+    };
+    for path in agy_transcript_paths(cid) {
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(enriched) =
+            lookup_agy_transcript_tool_args_from_path(&path, step_idx, tool_name, &partial_args)
+        {
+            return enriched;
+        }
+    }
+    partial_args
+}
+
+fn read_agy_transcript_thinking_from_path(
+    path: &Path,
+    min_step_index_exclusive: i64,
+) -> Vec<(i64, String)> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(i64, String)> = Vec::new();
+    for line in raw.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if v["type"].as_str() != Some("PLANNER_RESPONSE") {
+            continue;
+        }
+        let step_idx = v["step_index"].as_i64().unwrap_or(-1);
+        if step_idx <= min_step_index_exclusive {
+            continue;
+        }
+        let Some(thinking) = v["thinking"]
+            .as_str()
+            .or_else(|| v["thought"].as_str())
+            .or_else(|| v["thinking_summary"].as_str())
+            .or_else(|| v["thought_summary"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        rows.push((step_idx, thinking.to_string()));
+    }
+    rows.sort_by_key(|(idx, _)| *idx);
+    rows
+}
+
+fn read_agy_transcript_thinking(
+    conversation_id: &str,
+    min_step_index_exclusive: i64,
+) -> Vec<(i64, String)> {
+    for path in agy_transcript_paths(conversation_id) {
+        if !path.is_file() {
+            continue;
+        }
+        let rows = read_agy_transcript_thinking_from_path(&path, min_step_index_exclusive);
+        if !rows.is_empty() {
+            return rows;
+        }
+    }
+    Vec::new()
+}
+
+fn agy_transcript_max_step_index(conversation_id: &str) -> i64 {
+    let mut max_idx = -1i64;
+    for path in agy_transcript_paths(conversation_id) {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in raw.lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if let Some(idx) = v["step_index"].as_i64() {
+                max_idx = max_idx.max(idx);
+            }
+        }
+        if max_idx >= 0 {
+            break;
+        }
+    }
+    max_idx
+}
+
+fn flush_agy_transcript_thinking(
+    app: &AppHandle,
+    sid: &str,
+    conversation_id: Option<&str>,
+    min_step_index_exclusive: i64,
+    step_saw_thinking: &mut std::collections::HashSet<i64>,
+    thinking_text: &mut String,
+) -> usize {
+    let Some(cid) = conversation_id.map(str::trim).filter(|s| is_safe_agy_cid(s)) else {
+        return 0;
+    };
+    let mut added = 0usize;
+    for (step_idx, summary) in read_agy_transcript_thinking(cid, min_step_index_exclusive) {
+        if !step_saw_thinking.insert(step_idx) {
+            continue;
+        }
+        if !thinking_text.is_empty() && !thinking_text.ends_with('\n') {
+            thinking_text.push_str("\n\n");
+        }
+        thinking_text.push_str(&summary);
+        let _ = app.emit(
+            "herdr-log",
+            HerdrLogEvent {
+                session_id: sid.to_string(),
+                seq: None,
+                kind: "thinking".to_string(),
+                content: summary,
+                timestamp_ms: now_ms(),
+                raw: Some(json!({
+                    "complete": true,
+                    "itemId": format!("agy-think-{step_idx}"),
+                    "beforeText": true,
+                })),
+            },
+        );
+        added += 1;
+    }
+    added
+}
+
 /// Run an Antigravity (`agy`) turn as a direct child process in `stream-json` mode,
 /// honoring plugin CLI override/extra args, MCP Bridge env injection, Intelligent UI,
 /// and runtime steering (interrupting the active child and resuming seamlessly).
@@ -1604,6 +1859,13 @@ async fn streaming_agy_turn(
         let mut deltas = String::new();
         let mut active_tools: HashMap<i64, (String, Value)> = HashMap::new();
         let mut step_saw_thinking: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut turn_min_step_idx: i64 = agent_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && !id.starts_with("hub-"))
+            .map(agy_transcript_max_step_index)
+            .unwrap_or(-1);
+        let mut total_thinking_tokens: u64 = 0;
+        let mut thinking_duration_secs: f64 = 0.0;
         let mut last_progress = std::time::Instant::now() - Duration::from_secs(10);
         let mut turn_error: Option<String> = None;
         let mut settled = false;
@@ -1674,6 +1936,9 @@ async fn streaming_agy_turn(
                     let step_idx = su["step_index"].as_i64().unwrap_or(-1);
                     let step_type = su["step_type"].as_str().unwrap_or("");
                     let step_state = su["state"].as_str().unwrap_or("");
+                    if step_type.eq_ignore_ascii_case("user_input") && step_idx >= 0 {
+                        turn_min_step_idx = turn_min_step_idx.max(step_idx);
+                    }
                     if awaiting_session {
                         if let Some(id) = su["conversation_id"]
                             .as_str()
@@ -1689,18 +1954,32 @@ async fn streaming_agy_turn(
 
                     // 1. Live tool call lifecycle (`step_type == "tool"`)
                     if step_type.eq_ignore_ascii_case("tool") {
+                        flush_agy_transcript_thinking(
+                            app,
+                            &sid,
+                            agent_session_id.as_deref(),
+                            turn_min_step_idx,
+                            &mut step_saw_thinking,
+                            &mut thinking_text,
+                        );
                         let tool_info = &su["tool_info"];
                         let tool_name = su["tool_name"]
                             .as_str()
                             .or_else(|| tool_info["name"].as_str())
                             .unwrap_or("tool")
                             .to_string();
-                        let args = tool_info
+                        let raw_args = tool_info
                             .get("parameters")
                             .or_else(|| tool_info.get("args"))
                             .or_else(|| tool_info.get("input"))
                             .cloned()
                             .unwrap_or(Value::Null);
+                        let args = enrich_agy_tool_args(
+                            agent_session_id.as_deref(),
+                            step_idx,
+                            &tool_name,
+                            raw_args,
+                        );
                         let call_id = format!("agy-step-{step_idx}");
                         let is_done = step_state.eq_ignore_ascii_case("DONE")
                             || step_state.eq_ignore_ascii_case("ERROR")
@@ -1753,10 +2032,16 @@ async fn streaming_agy_turn(
                             );
                         } else {
                             let prev = active_tools.remove(&step_idx);
-                            let final_args = if args.is_null() {
-                                prev.map(|(_, a)| a).unwrap_or(Value::Null)
-                            } else {
-                                args
+                            let final_args = match (&args, prev) {
+                                (Value::Object(cur), Some((_, Value::Object(old)))) => {
+                                    let mut merged = old;
+                                    for (k, v) in cur {
+                                        merged.insert(k.clone(), v.clone());
+                                    }
+                                    Value::Object(merged)
+                                }
+                                (Value::Null, Some((_, old))) => old,
+                                _ => args,
                             };
                             let is_error = step_state.eq_ignore_ascii_case("ERROR")
                                 || step_state.eq_ignore_ascii_case("FAILED")
@@ -1838,30 +2123,22 @@ async fn streaming_agy_turn(
                                 raw: Some(json!({"delta": true})),
                             },
                         );
-                    } else if step_type.eq_ignore_ascii_case("agent_response")
-                        && step_state.eq_ignore_ascii_case("DONE")
-                        && !step_saw_thinking.contains(&step_idx)
-                    {
+                    } else if step_state.eq_ignore_ascii_case("DONE") {
                         let think_tok = su["usage"]["thinking_tokens"].as_u64().unwrap_or(0);
                         if think_tok > 0 {
-                            step_saw_thinking.insert(step_idx);
-                            let dur_s = su["duration_seconds"].as_f64().unwrap_or(0.0);
-                            let summary = if dur_s >= 0.1 {
-                                format!("已思考 {dur_s:.1}s · {think_tok} thinking tokens\n")
-                            } else {
-                                format!("已思考 · {think_tok} thinking tokens\n")
-                            };
-                            thinking_text.push_str(&summary);
-                            let _ = app.emit(
-                                "herdr-log",
-                                HerdrLogEvent {
-                                    session_id: sid.clone(),
-                                    seq: None,
-                                    kind: "thinking".to_string(),
-                                    content: summary,
-                                    timestamp_ms: now_ms(),
-                                    raw: Some(json!({"delta": true})),
-                                },
+                            total_thinking_tokens = total_thinking_tokens.saturating_add(think_tok);
+                            if let Some(dur_s) = su["duration_seconds"].as_f64() {
+                                thinking_duration_secs += dur_s.max(0.0);
+                            }
+                        }
+                        if step_type.eq_ignore_ascii_case("agent_response") {
+                            flush_agy_transcript_thinking(
+                                app,
+                                &sid,
+                                agent_session_id.as_deref(),
+                                turn_min_step_idx,
+                                &mut step_saw_thinking,
+                                &mut thinking_text,
                             );
                         }
                     }
@@ -1913,6 +2190,23 @@ async fn streaming_agy_turn(
                         duration_ms = (secs * 1000.0).round() as u64;
                     }
                     tokens_out = res["usage"]["output_tokens"].as_u64().unwrap_or(tokens_out);
+                    let res_think_tok = res["usage"]["thinking_tokens"].as_u64().unwrap_or(0);
+                    if res_think_tok > total_thinking_tokens {
+                        total_thinking_tokens = res_think_tok;
+                    }
+                    if let Some(secs) = res["duration_seconds"].as_f64() {
+                        if thinking_duration_secs <= 0.0 {
+                            thinking_duration_secs = secs.max(0.0);
+                        }
+                    }
+                    flush_agy_transcript_thinking(
+                        app,
+                        &sid,
+                        agent_session_id.as_deref(),
+                        turn_min_step_idx,
+                        &mut step_saw_thinking,
+                        &mut thinking_text,
+                    );
                     if let Some(status) = res["status"].as_str() {
                         if !status.eq_ignore_ascii_case("SUCCESS") {
                             let msg = res["error"]
@@ -1943,6 +2237,57 @@ async fn streaming_agy_turn(
             .await
             .map_err(|_| "agy 未正常结束".to_string())?
             .map_err(|e| e.to_string())?;
+        // Flush any newly written PLANNER_RESPONSE thinking summaries from agy's
+        // local transcript log after child exit (with brief retries if disk flush lags).
+        if flush_agy_transcript_thinking(
+            app,
+            &sid,
+            agent_session_id.as_deref(),
+            turn_min_step_idx,
+            &mut step_saw_thinking,
+            &mut thinking_text,
+        ) == 0
+            && thinking_text.trim().is_empty()
+            && total_thinking_tokens > 0
+        {
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_millis(45)).await;
+                if flush_agy_transcript_thinking(
+                    app,
+                    &sid,
+                    agent_session_id.as_deref(),
+                    turn_min_step_idx,
+                    &mut step_saw_thinking,
+                    &mut thinking_text,
+                ) > 0
+                {
+                    break;
+                }
+            }
+        }
+        if thinking_text.trim().is_empty() && total_thinking_tokens > 0 {
+            let summary = if thinking_duration_secs >= 0.1 {
+                format!("已思考 {thinking_duration_secs:.1}s · {total_thinking_tokens} thinking tokens")
+            } else {
+                format!("已思考 · {total_thinking_tokens} thinking tokens")
+            };
+            thinking_text.push_str(&summary);
+            let _ = app.emit(
+                "herdr-log",
+                HerdrLogEvent {
+                    session_id: sid.clone(),
+                    seq: None,
+                    kind: "thinking".to_string(),
+                    content: summary,
+                    timestamp_ms: now_ms(),
+                    raw: Some(json!({
+                        "complete": true,
+                        "itemId": "agy-think-fallback",
+                        "beforeText": true,
+                    })),
+                },
+            );
+        }
         let stderr = tokio::time::timeout(Duration::from_secs(1), stderr_task)
             .await
             .ok()
@@ -6048,5 +6393,68 @@ enabled = false
             omp_args,
             vec!["omp", "--mode", "rpc", "--resume", "r-1"]
         );
+    }
+
+    #[test]
+    fn reads_agy_transcript_thinking_after_turn_boundary() {
+        let path = std::env::temp_dir().join(format!(
+            "astrism-agy-thinking-{}.jsonl",
+            std::process::id()
+        ));
+        let sample = [
+            r#"{"step_index":0,"type":"USER_INPUT","content":"old turn"}"#,
+            r#"{"step_index":2,"type":"PLANNER_RESPONSE","thinking":"old thinking should be skipped","content":"old reply"}"#,
+            r#"{"step_index":3,"type":"USER_INPUT","content":"new turn"}"#,
+            r#"{"step_index":5,"type":"PLANNER_RESPONSE","thinking":"First check the transcript schema.","tool_calls":[{"id":"c1","name":"view_file"}]}"#,
+            r#"{"step_index":7,"type":"PLANNER_RESPONSE","thinking":"Patch parser and streaming turn.","content":"Fixed."}"#,
+        ]
+        .join("\n");
+        std::fs::write(&path, sample).unwrap();
+        let rows = super::read_agy_transcript_thinking_from_path(&path, 3);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            rows,
+            vec![
+                (5, "First check the transcript schema.".to_string()),
+                (7, "Patch parser and streaming turn.".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn enriches_agy_tool_args_from_transcript_full() {
+        let path = std::env::temp_dir().join(format!(
+            "astrism-agy-tool-args-{}.jsonl",
+            std::process::id()
+        ));
+        let sample = [
+            r#"{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"D:\\code\\a.rs","Target":"line2","Replacement":"line2_edited"}}]}"#,
+            r#"{"step_index":6,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"Step A","status":"in_progress"}]}}]}"#,
+        ]
+        .join("\n");
+        std::fs::write(&path, sample).unwrap();
+
+        let partial = json!({"Path": "D:\\code\\a.rs"});
+        let full = super::lookup_agy_transcript_tool_args_from_path(
+            &path,
+            5,
+            "edit_file",
+            &partial,
+        )
+        .unwrap();
+        assert_eq!(full["Path"], "D:\\code\\a.rs");
+        assert_eq!(full["Target"], "line2");
+        assert_eq!(full["Replacement"], "line2_edited");
+
+        let steps = super::lookup_agy_transcript_tool_args_from_path(
+            &path,
+            7,
+            "update_steps",
+            &serde_json::Value::Null,
+        )
+        .unwrap();
+        assert_eq!(steps["steps"][0]["title"], "Step A");
+
+        let _ = std::fs::remove_file(&path);
     }
 }

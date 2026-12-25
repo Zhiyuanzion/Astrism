@@ -963,13 +963,68 @@ fn agy_session_id_from_path(path: &Path) -> Option<String> {
     (!id.is_empty() && !id.starts_with('.')).then(|| id.clone())
 }
 
+fn extract_agy_workspace_cwd(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("[agy-fast startup snapshot] Workspace:")
+            .or_else(|| trimmed.strip_prefix("Workspace:"))
+            .or_else(|| trimmed.strip_prefix("Working directory:"))
+            .or_else(|| trimmed.strip_prefix("Command Working Directory:"));
+        if let Some(dir) = rest.map(str::trim).filter(|s| !s.is_empty()) {
+            let clean = dir.trim_matches('"').trim_matches('`').trim();
+            if !clean.is_empty() && !clean.contains('\0') {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn agy_preferred_transcript_path(path: &Path) -> PathBuf {
+    if path.file_name().and_then(|n| n.to_str()) == Some("transcript.jsonl") {
+        let full = path.with_file_name("transcript_full.jsonl");
+        if full.is_file() {
+            return full;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn unwrap_agy_compact_value(val: &Value) -> Value {
+    match val {
+        Value::String(s) => {
+            let t = s.trim();
+            if (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+                || (t.starts_with('[') && t.ends_with(']'))
+                || (t.starts_with('{') && t.ends_with('}'))
+            {
+                if let Ok(inner) = serde_json::from_str::<Value>(t) {
+                    return unwrap_agy_compact_value(&inner);
+                }
+            }
+            val.clone()
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(unwrap_agy_compact_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), unwrap_agy_compact_value(v)))
+                .collect(),
+        ),
+        _ => val.clone(),
+    }
+}
+
 fn parse_agy(text: &str) -> Parsed {
     let mut parsed = Parsed::default();
-    for line in text.lines() {
+    let mut pending_tool_ids: std::collections::VecDeque<(String, String)> =
+        std::collections::VecDeque::new();
+    for (line_idx, line) in text.lines().enumerate() {
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
         let timestamp = value["created_at"].as_str();
+        let step_idx = value["step_index"].as_i64().unwrap_or(line_idx as i64);
         if parsed.model.is_none() {
             parsed.model = value["model"]
                 .as_str()
@@ -978,6 +1033,7 @@ fn parse_agy(text: &str) -> Parsed {
         }
         match value["type"].as_str() {
             Some("USER_INPUT") => {
+                pending_tool_ids.clear();
                 let raw = value["content"].as_str().unwrap_or("");
                 let clean = extract_agy_user_text(raw);
                 if !clean.is_empty() && !is_noise_user_text(&clean) {
@@ -986,15 +1042,30 @@ fn parse_agy(text: &str) -> Parsed {
             }
             Some("PLANNER_RESPONSE") => {
                 let mut blocks = Vec::new();
+                if let Some(thinking) = value["thinking"]
+                    .as_str()
+                    .or_else(|| value["thought"].as_str())
+                    .or_else(|| value["thinking_summary"].as_str())
+                    .or_else(|| value["thought_summary"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    blocks.push(thinking_block(thinking));
+                }
                 if let Some(content) = value["content"].as_str().filter(|s| !s.trim().is_empty()) {
                     blocks.push(text_block(content.trim()));
                 }
                 if let Some(calls) = value["tool_calls"].as_array() {
-                    for call in calls {
+                    for (call_idx, call) in calls.iter().enumerate() {
                         let name = call["name"].as_str().unwrap_or("tool");
-                        let args = &call["args"];
-                        let id = call["id"].as_str();
-                        blocks.push(tool_use_block(id, name, args));
+                        let args = unwrap_agy_compact_value(&call["args"]);
+                        let id = call["id"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("agy-tc-{step_idx}-{call_idx}"));
+                        pending_tool_ids.push_back((id.clone(), name.to_string()));
+                        blocks.push(tool_use_block(Some(&id), name, &args));
                     }
                 }
                 if !blocks.is_empty() {
@@ -1003,9 +1074,17 @@ fn parse_agy(text: &str) -> Parsed {
             }
             Some("GENERIC") => {
                 let is_err = value["exit_code"].as_i64().is_some_and(|c| c != 0);
-                if let Some(content) = value["content"].as_str().filter(|s| !s.trim().is_empty()) {
-                    let preview: String = content.chars().take(1200).collect();
-                    attach_result(&mut parsed.turns, None, None, &preview, is_err);
+                let paired = pending_tool_ids.pop_front();
+                let content = value["content"].as_str().unwrap_or("");
+                let preview: String = content.chars().take(1200).collect();
+                if !preview.trim().is_empty() || paired.is_some() {
+                    attach_result(
+                        &mut parsed.turns,
+                        paired.as_ref().map(|(id, _)| id.as_str()),
+                        paired.as_ref().map(|(_, n)| n.as_str()),
+                        &preview,
+                        is_err,
+                    );
                 }
             }
             _ => {}
@@ -1053,7 +1132,12 @@ fn load(
         return None;
     }
     let (source, path) = locate(agent, cwd, created_ms)?;
-    let text = read_tail(&path, max_bytes).ok()?;
+    let read_path = if source == "agy" {
+        agy_preferred_transcript_path(&path)
+    } else {
+        path.clone()
+    };
+    let text = read_tail(&read_path, max_bytes).ok()?;
     let mut parsed = parse_for(&source, &text);
     let total = parsed.turns.len();
     if total == 0 {
@@ -1339,6 +1423,15 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 if session_id.is_empty() {
                     if let Some(id) = agy_session_id_from_path(path) {
                         session_id = id;
+                    }
+                }
+                if cwd.is_empty() {
+                    if let Some(c) = value["cwd"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        cwd = c.to_string();
+                    } else if value["type"].as_str() == Some("SYSTEM_MESSAGE") {
+                        if let Some(c) = value["content"].as_str().and_then(extract_agy_workspace_cwd) {
+                            cwd = c;
+                        }
                     }
                 }
                 if created_at.is_none() {
@@ -1767,7 +1860,12 @@ pub fn load_session_path(
         list_history_sessions(Some("codex"),0).into_iter()
             .find(|r| r.id == meta.id).map(|r| r.previous).unwrap_or_default()
     } else { Vec::new() };
-    let (text, end, byte_clipped) = read_with_history(path, snapshot_end, max_bytes, &previous,
+    let read_path = if agent == "agy" {
+        agy_preferred_transcript_path(path)
+    } else {
+        path.to_path_buf()
+    };
+    let (text, end, byte_clipped) = read_with_history(&read_path, snapshot_end, max_bytes, &previous,
         |p| session_agent_for_path(p) == Some("codex"))?;
     let mut parsed = parse_for(agent, &text);
     let total = parsed.turns.len();
@@ -2328,9 +2426,9 @@ mod tests {
         }
 
         let raw = [
-            r#"{"type":"USER_INPUT","created_at":"2026-12-22T01:00:00Z","content":"prefix\n<USER_REQUEST>\nFix the bug\n</USER_REQUEST>\nextra"}"#,
-            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-22T01:00:05Z","model":"gemini-4-neon-high","content":"Checking file now.","tool_calls":[{"id":"t1","name":"read_file","args":{"Path":"a.rs"}}]}"#,
-            r#"{"type":"GENERIC","created_at":"2026-12-22T01:00:06Z","exit_code":0,"content":"fn main() {}"}"#,
+            r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-22T01:00:00Z","content":"prefix\n<USER_REQUEST>\nFix the bug\n</USER_REQUEST>\nextra"}"#,
+            r#"{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-22T01:00:05Z","model":"gemini-4-neon-high","thinking":"Need to inspect a.rs before patching.","content":"Checking file now.","tool_calls":[{"name":"edit_file","args":{"Path":"\"D:\\\\code\\\\a.rs\"","Target":"\"old\"","Replacement":"\"new\""}}]}"#,
+            r#"{"step_index":3,"type":"GENERIC","created_at":"2026-12-22T01:00:06Z","exit_code":0,"content":"Made 1 replacement"}"#,
         ]
         .join("\n");
         let parsed = parse_agy(&raw);
@@ -2339,10 +2437,31 @@ mod tests {
         assert_eq!(parsed.turns[0].role, "user");
         assert_eq!(parsed.turns[0].blocks[0].text.as_deref(), Some("Fix the bug"));
         assert_eq!(parsed.turns[1].role, "assistant");
-        assert_eq!(parsed.turns[1].blocks[0].text.as_deref(), Some("Checking file now."));
-        assert_eq!(parsed.turns[1].blocks[1].tool_name.as_deref(), Some("read_file"));
-        assert_eq!(parsed.turns[1].blocks[2].block_type, "tool_result");
-        assert_eq!(parsed.turns[1].blocks[2].output_preview.as_deref(), Some("fn main() {}"));
+        assert_eq!(parsed.turns[1].blocks[0].block_type, "thinking");
+        assert_eq!(
+            parsed.turns[1].blocks[0].text.as_deref(),
+            Some("Need to inspect a.rs before patching.")
+        );
+        assert_eq!(parsed.turns[1].blocks[1].text.as_deref(), Some("Checking file now."));
+        assert_eq!(parsed.turns[1].blocks[2].tool_name.as_deref(), Some("edit_file"));
+        assert_eq!(parsed.turns[1].blocks[2].tool_use_id.as_deref(), Some("agy-tc-2-0"));
+        let decoded_args: Value = serde_json::from_str(
+            parsed.turns[1].blocks[2].input_preview.as_deref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(decoded_args["Path"], "D:\\code\\a.rs");
+        assert_eq!(decoded_args["Target"], "old");
+        assert_eq!(decoded_args["Replacement"], "new");
+        assert_eq!(parsed.turns[1].blocks[3].block_type, "tool_result");
+        assert_eq!(parsed.turns[1].blocks[3].tool_use_id.as_deref(), Some("agy-tc-2-0"));
+        assert_eq!(parsed.turns[1].blocks[3].output_preview.as_deref(), Some("Made 1 replacement"));
+        assert_eq!(
+            extract_agy_workspace_cwd(
+                "prefix\n[agy-fast startup snapshot] Workspace: D:\\code\\nautcle\\nautile\nGit: main"
+            )
+            .as_deref(),
+            Some("D:\\code\\nautcle\\nautile")
+        );
     }
 
     #[test]
