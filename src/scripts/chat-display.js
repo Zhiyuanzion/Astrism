@@ -450,7 +450,7 @@ function collectActiveAgentDescriptors(pluginHostReady) {
     if (descriptor) out.push(descriptor);
   }
   if (!out.length && !pluginHostReady) {
-    for (const key of Object.keys(LEGACY_ACCESS_FALLBACK)) {
+    for (const key of BUILTIN_AGENT_KEYS) {
       const descriptor = resolveAccessDescriptor(key, undefined);
       if (descriptor) out.push(descriptor);
     }
