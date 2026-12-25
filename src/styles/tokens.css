@@ -201,6 +201,30 @@
   }
 }
 
+/* Mica mode relies on native Windows 11 DWM backdrop; disable CSS backdrop-filter
+   inside the transparent WebView2 HWND to prevent DirectComposition flicker. */
+:root[data-vibrancy="mica"] {
+  --blur-overlay: none;
+  --blur-quota: none;
+  --surface-overlay: #ffffff;
+  --surface-quota-glass: rgba(255, 255, 255, 0.86);
+  --surface-quota-glass-hover: rgba(255, 255, 255, 0.96);
+}
+
+:root[data-vibrancy="mica"][data-theme="dark"] {
+  --surface-overlay: #1b2230;
+  --surface-quota-glass: rgba(28, 34, 48, 0.9);
+  --surface-quota-glass-hover: rgba(36, 44, 62, 0.96);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-vibrancy="mica"][data-theme="auto"] {
+    --surface-overlay: #1b2230;
+    --surface-quota-glass: rgba(28, 34, 48, 0.9);
+    --surface-quota-glass-hover: rgba(36, 44, 62, 0.96);
+  }
+}
+
 /* User-controlled vibrancy & solid surface overrides */
 :root[data-vibrancy="off"] {
   --surface-shell: #f3f6fb;

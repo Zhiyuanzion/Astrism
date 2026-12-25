@@ -61,7 +61,32 @@ use std::sync::atomic::AtomicU8;
 
 // 0 = acrylic, 1 = acrylic-light, 2 = acrylic-strong, 3 = mica, 4 = off
 static CURRENT_VIBRANCY_MODE: AtomicU8 = AtomicU8::new(0);
+// High bit set when initialized: (mode << 1) | dark
+static APPLIED_VIBRANCY_STATE: AtomicU8 = AtomicU8::new(0);
 static CURRENT_DARK_MODE: AtomicBool = AtomicBool::new(false);
+// Matches the embedded default bundle icon (dark) until the frontend reports
+// the effective icon preference on boot or change.
+static CURRENT_ICON_DARK: AtomicBool = AtomicBool::new(true);
+
+const APP_ICON_DARK_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+const APP_ICON_LIGHT_PNG: &[u8] = include_bytes!("../icons/icon-light-128.png");
+
+fn apply_app_icon(app: &AppHandle, dark: bool) {
+    let bytes = if dark {
+        APP_ICON_DARK_PNG
+    } else {
+        APP_ICON_LIGHT_PNG
+    };
+    let Ok(icon) = tauri::image::Image::from_bytes(bytes) else {
+        return;
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_icon(icon.clone());
+    }
+    if let Some(tray) = app.tray_by_id("hub-tray") {
+        let _ = tray.set_icon(Some(icon));
+    }
+}
 
 fn parse_vibrancy_mode(mode: &str) -> u8 {
     match mode.trim().to_ascii_lowercase().as_str() {
@@ -116,16 +141,34 @@ fn show_main_window(app: &AppHandle) {
 fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> bool {
     #[cfg(target_os = "windows")]
     {
-        win_frame::set_immersive_dark_mode(window, dark);
         let mode = CURRENT_VIBRANCY_MODE.load(Ordering::Acquire);
+        let desired_state = 0x80 | ((mode & 0x0f) << 1) | u8::from(dark);
+        let prev_state = APPLIED_VIBRANCY_STATE.load(Ordering::Acquire);
+        if prev_state == desired_state {
+            return mode != 4;
+        }
+        let prev_mode = if (prev_state & 0x80) != 0 {
+            Some((prev_state >> 1) & 0x0f)
+        } else {
+            None
+        };
+        win_frame::set_immersive_dark_mode(window, dark);
         if mode == 4 {
-            let _ = window_vibrancy::clear_acrylic(window);
-            let _ = window_vibrancy::clear_mica(window);
+            if prev_mode.is_none_or(|m| m <= 2) {
+                let _ = window_vibrancy::clear_acrylic(window);
+            }
+            if prev_mode.is_none_or(|m| m == 3) {
+                let _ = window_vibrancy::clear_mica(window);
+            }
+            APPLIED_VIBRANCY_STATE.store(desired_state, Ordering::Release);
             return false;
         }
         if mode == 3 {
-            let _ = window_vibrancy::clear_acrylic(window);
+            if prev_mode.is_some_and(|m| m <= 2) {
+                let _ = window_vibrancy::clear_acrylic(window);
+            }
             if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
+                APPLIED_VIBRANCY_STATE.store(desired_state, Ordering::Release);
                 return true;
             }
         }
@@ -137,11 +180,15 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
             (_, true) => Some((14, 18, 26, 212)),
             (_, false) => Some((246, 249, 255, 148)),
         };
-        let _ = window_vibrancy::clear_mica(window);
+        if prev_mode == Some(3) {
+            let _ = window_vibrancy::clear_mica(window);
+        }
         if window_vibrancy::apply_acrylic(window, tint).is_ok() {
+            APPLIED_VIBRANCY_STATE.store(desired_state, Ordering::Release);
             return true;
         }
         if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
+            APPLIED_VIBRANCY_STATE.store(desired_state, Ordering::Release);
             return true;
         }
         // Fall back to Acrylic on Windows 10 (where Mica is unavailable) so transparent
@@ -151,7 +198,9 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
         } else {
             Some((246, 248, 252, 220))
         };
-        window_vibrancy::apply_acrylic(window, tint).is_ok()
+        let ok = window_vibrancy::apply_acrylic(window, tint).is_ok();
+        APPLIED_VIBRANCY_STATE.store(desired_state, Ordering::Release);
+        ok
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -194,13 +243,22 @@ fn hub_get_window_state(window: tauri::WebviewWindow) -> WindowStatePayload {
 }
 
 #[tauri::command]
-fn hub_set_theme(app: AppHandle, dark: bool, vibrancy: Option<String>) {
+fn hub_set_theme(
+    app: AppHandle,
+    dark: bool,
+    vibrancy: Option<String>,
+    icon_dark: Option<bool>,
+) {
     CURRENT_DARK_MODE.store(dark, Ordering::Release);
     if let Some(v) = vibrancy {
         CURRENT_VIBRANCY_MODE.store(parse_vibrancy_mode(&v), Ordering::Release);
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = apply_window_theme_vibrancy(&window, dark);
+    }
+    let next_icon_dark = icon_dark.unwrap_or(dark);
+    if CURRENT_ICON_DARK.swap(next_icon_dark, Ordering::AcqRel) != next_icon_dark {
+        apply_app_icon(&app, next_icon_dark);
     }
 }
 

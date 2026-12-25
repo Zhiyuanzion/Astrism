@@ -348,10 +348,10 @@ export function createAttachments(container) {
     const { sid, agent, mode, add, picker, strip, status, card } = state;
     const files = get(sid);
     const terminal = mode === "terminal";
-    const unsupported = !sid || mode === "readonly" || (!terminal && !AGENTS.has(String(agent).toLowerCase()));
+    const unsupported = !sid || mode === "readonly" || (!terminal && !agentSupportsAttachments(agent, getAgentCapabilities(agent)));
     add.disabled = picker.disabled = unsupported;
     add.title = unsupported
-      ? (!sid || mode === "readonly" ? "当前会话只读" : "此代理不支持附件，请切换到 Codex、Claude、Pi、OMP 或 Antigravity")
+      ? (!sid || mode === "readonly" ? "当前会话只读" : `此代理不支持附件，请切换到 ${SUPPORTED_ATTACHMENT_NAMES}`)
       : terminal ? "上传文件到终端所在机器，不输入命令"
         : "添加文件或图片 · 支持拖入、粘贴截图 · 每个 8 MiB，合计 20 MiB";
     add.setAttribute("aria-label", add.title);

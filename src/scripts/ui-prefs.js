@@ -2,6 +2,7 @@ const STORAGE_KEY = "astrism.uiPrefs";
 
 export const DEFAULT_UI_PREFS = {
   vibrancy: "acrylic", // off | acrylic-light | acrylic | acrylic-strong | mica
+  iconTheme: "auto",   // auto | dark | light
   showChief: false,    // 默认关闭侧栏「中枢」入口
   showSwarmSidebar: true,
   showQuotaDock: true,
@@ -11,6 +12,7 @@ export const DEFAULT_UI_PREFS = {
 };
 
 const VALID_VIBRANCY = new Set(["off", "acrylic-light", "acrylic", "acrylic-strong", "mica"]);
+const VALID_ICON_THEME = new Set(["auto", "dark", "light"]);
 const VALID_DENSITY = new Set(["comfortable", "compact"]);
 const VALID_FONT_SIZES = new Set([13, 14, 15, 16]);
 
@@ -22,6 +24,7 @@ export function readUiPrefs() {
       const fs = Number(p?.chatFontSize);
       return {
         vibrancy: VALID_VIBRANCY.has(p?.vibrancy) ? p.vibrancy : DEFAULT_UI_PREFS.vibrancy,
+        iconTheme: VALID_ICON_THEME.has(p?.iconTheme) ? p.iconTheme : DEFAULT_UI_PREFS.iconTheme,
         showChief: typeof p?.showChief === "boolean" ? p.showChief : DEFAULT_UI_PREFS.showChief,
         showSwarmSidebar: typeof p?.showSwarmSidebar === "boolean" ? p.showSwarmSidebar : DEFAULT_UI_PREFS.showSwarmSidebar,
         showQuotaDock: typeof p?.showQuotaDock === "boolean" ? p.showQuotaDock : DEFAULT_UI_PREFS.showQuotaDock,
@@ -37,6 +40,7 @@ export function readUiPrefs() {
 export function applyUiPrefsToDocument(prefs = readUiPrefs()) {
   const root = document.documentElement;
   root.dataset.vibrancy = prefs.vibrancy;
+  root.dataset.iconTheme = prefs.iconTheme;
   root.dataset.density = prefs.density;
   root.dataset.hideTopbarMetrics = prefs.showTopbarMetrics ? "false" : "true";
   root.dataset.hideChief = prefs.showChief ? "false" : "true";
@@ -48,6 +52,7 @@ export function applyUiPrefsToDocument(prefs = readUiPrefs()) {
 export function updateUiPrefs(patch) {
   const next = { ...readUiPrefs(), ...patch };
   if (!VALID_VIBRANCY.has(next.vibrancy)) next.vibrancy = DEFAULT_UI_PREFS.vibrancy;
+  if (!VALID_ICON_THEME.has(next.iconTheme)) next.iconTheme = DEFAULT_UI_PREFS.iconTheme;
   if (!VALID_DENSITY.has(next.density)) next.density = DEFAULT_UI_PREFS.density;
   if (!VALID_FONT_SIZES.has(Number(next.chatFontSize))) next.chatFontSize = DEFAULT_UI_PREFS.chatFontSize;
   else next.chatFontSize = Number(next.chatFontSize);

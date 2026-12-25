@@ -108,6 +108,18 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
 
           <div class="dsh-row">
             <div class="dsh-row-meta">
+              <div class="dsh-row-title">应用图标</div>
+              <div class="dsh-row-desc">切换任务栏与托盘图标深浅色，或自动随界面主题变化</div>
+            </div>
+            <div class="theme-segmented" data-uipref-group="iconTheme" role="group" aria-label="应用图标">
+              <button type="button" class="theme-seg-btn" data-uipref-val="dark">深色</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="light">浅色</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="auto">随主题</button>
+            </div>
+          </div>
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
               <div class="dsh-row-title">窗口毛玻璃</div>
               <div class="dsh-row-desc">关闭后切换为纯色实底界面，减少 GPU 合成开销</div>
             </div>
@@ -270,6 +282,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
 
     const segMap = {
       vibrancyMode: isVibOn ? prefs.vibrancy : lastEnabledVibrancy,
+      iconTheme: prefs.iconTheme || "auto",
       density: prefs.density,
       chatFontSize: String(prefs.chatFontSize || 14),
     };
@@ -310,6 +323,9 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
       if (group === "vibrancyMode") {
         lastEnabledVibrancy = val;
         next = updateUiPrefs({ vibrancy: val });
+        onVibrancyChange?.(next.vibrancy);
+      } else if (group === "iconTheme") {
+        next = updateUiPrefs({ iconTheme: val });
         onVibrancyChange?.(next.vibrancy);
       } else if (group === "chatFontSize") {
         next = updateUiPrefs({ chatFontSize: Number(val) });
@@ -765,7 +781,10 @@ async function bootstrap() {
     const resolved = THEME_ORDER.includes(mode) ? mode : "auto";
     document.documentElement.dataset.theme = resolved;
     const isDark = resolved === "dark" || (resolved === "auto" && Boolean(systemDarkQuery?.matches));
-    api.setNativeTheme(isDark, readUiPrefs().vibrancy);
+    const prefs = readUiPrefs();
+    const iconDark =
+      prefs.iconTheme === "dark" ? true : prefs.iconTheme === "light" ? false : isDark;
+    api.setNativeTheme(isDark, prefs.vibrancy, iconDark);
     plugins.emit("theme",{mode:resolved,dark:isDark});
     const meta = THEME_META[resolved] || THEME_META.auto;
     themeBtn.innerHTML = meta.svg;

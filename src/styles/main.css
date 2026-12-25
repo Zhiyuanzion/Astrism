@@ -1542,7 +1542,7 @@ button {
   height: 30px;
   border-radius: 50%;
   border: 1px solid rgba(201, 156, 71, 0.72);
-  background: linear-gradient(135deg, #2463d8 0%, #4b94f7 100%);
+  background: var(--blue);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
@@ -3123,9 +3123,9 @@ button {
   align-items: center;
   justify-content: center;
   padding: 28px;
-  background: rgba(15, 23, 42, 0.24);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 #view-settings.is-hidden {
@@ -3133,12 +3133,12 @@ button {
 }
 
 :root[data-theme="dark"] #view-settings {
-  background: rgba(0, 0, 0, 0.48);
+  background: rgba(0, 0, 0, 0.52);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] #view-settings {
-    background: rgba(0, 0, 0, 0.48);
+    background: rgba(0, 0, 0, 0.52);
   }
 }
 
@@ -3149,7 +3149,7 @@ button {
   flex-direction: column;
   overflow: hidden;
   border-radius: 16px;
-  background: var(--surface-paper);
+  background: #ffffff;
   border: 1px solid var(--line-strong);
   box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08);
 }
@@ -7404,7 +7404,7 @@ select.access-native-select[hidden] {
   height: 32px;
   border: none;
   border-radius: 999px;
-  background: linear-gradient(135deg, var(--blue) 0%, var(--blue-light) 100%);
+  background: var(--blue);
   color: #ffffff;
   box-shadow: 0 2px 8px color-mix(in srgb, var(--blue) 28%, transparent);
 }

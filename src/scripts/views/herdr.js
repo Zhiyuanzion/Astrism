@@ -956,7 +956,7 @@ function safeParseJson(text) {
 }
 
 const TODO_ICON_DONE = '<svg class="tp-icon is-done" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M6.8 10.2l2.2 2.2 4.4-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const TODO_ICON_ACTIVE = '<svg class="tp-icon is-doing" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle class="tp-ring" cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6" stroke-dasharray="32 18" stroke-linecap="round"/><circle class="tp-dot" cx="10" cy="10" r="3" fill="currentColor"/></svg>';
+const TODO_ICON_ACTIVE = '<span class="tp-icon is-doing tp-spinner" aria-hidden="true"></span>';
 const TODO_ICON_PENDING = '<svg class="tp-icon is-pending" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.4" opacity="0.55"/></svg>';
 const TODO_ICON_FAILED = '<svg class="tp-icon is-failed" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M7.3 7.3l5.4 5.4M12.7 7.3l-5.4 5.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 

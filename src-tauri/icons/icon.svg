@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Squircle background gradient -->
+    <linearGradient id="bg-grad" x1="48" y1="28" x2="464" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#192A46" />
+      <stop offset="48%" stop-color="#0F1B30" />
+      <stop offset="100%" stop-color="#09101E" />
+    </linearGradient>
+
+    <!-- Inner rim stroke gradient -->
+    <linearGradient id="rim-grad" x1="60" y1="28" x2="452" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="35%" stop-color="#8EC5FF" stop-opacity="0.14" />
+      <stop offset="70%" stop-color="#E5BE6B" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.24" />
+    </linearGradient>
+
+    <!-- Top-edge glossy sheen -->
+    <linearGradient id="top-sheen" x1="256" y1="28" x2="256" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Atmospheric glows -->
+    <radialGradient id="blue-glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#1D4ED8" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#0F1B30" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="gold-glow" cx="50%" cy="50%" r="34%">
+      <stop offset="0%" stop-color="#F6D585" stop-opacity="0.30" />
+      <stop offset="60%" stop-color="#C99C47" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#C99C47" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="core-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1" />
+      <stop offset="45%" stop-color="#FFF2CC" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#F5C76A" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Orbital ring gradient -->
+    <linearGradient id="ring-grad" x1="112" y1="104" x2="408" y2="408" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E5BE6B" stop-opacity="0.62" />
+      <stop offset="45%" stop-color="#7CC4FF" stop-opacity="0.28" />
+      <stop offset="78%" stop-color="#5EA0FF" stop-opacity="0.58" />
+      <stop offset="100%" stop-color="#E5BE6B" stop-opacity="0.22" />
+    </linearGradient>
+
+    <!-- Gold star facets -->
+    <linearGradient id="gold-hi" x1="196" y1="88" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF0BC" />
+      <stop offset="48%" stop-color="#EBC570" />
+      <stop offset="100%" stop-color="#C99A3B" />
+    </linearGradient>
+
+    <linearGradient id="gold-mid" x1="256" y1="256" x2="412" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0CA73" />
+      <stop offset="100%" stop-color="#B9882B" />
+    </linearGradient>
+
+    <linearGradient id="gold-deep" x1="256" y1="256" x2="108" y2="308" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4A449" />
+      <stop offset="100%" stop-color="#8A611C" />
+    </linearGradient>
+
+    <linearGradient id="gold-warm" x1="256" y1="256" x2="296" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E6BC63" />
+      <stop offset="100%" stop-color="#A17222" />
+    </linearGradient>
+
+    <!-- Sapphire blue star facets -->
+    <linearGradient id="blue-hi" x1="256" y1="88" x2="318" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9BD3FF" />
+      <stop offset="50%" stop-color="#4A9BFF" />
+      <stop offset="100%" stop-color="#1E63D6" />
+    </linearGradient>
+
+    <linearGradient id="blue-mid" x1="256" y1="256" x2="416" y2="212" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6CB6FF" />
+      <stop offset="100%" stop-color="#205BC2" />
+    </linearGradient>
+
+    <linearGradient id="blue-deep" x1="256" y1="256" x2="210" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4E94F7" />
+      <stop offset="100%" stop-color="#163F91" />
+    </linearGradient>
+
+    <linearGradient id="blue-soft" x1="100" y1="216" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8CCBFF" />
+      <stop offset="100%" stop-color="#2B74E4" />
+    </linearGradient>
+
+    <!-- Subtle drop shadow for hero star -->
+    <filter id="star-shadow" x="60" y="60" width="392" height="392" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#040914" flood-opacity="0.6" />
+    </filter>
+
+    <clipPath id="squircle-clip">
+      <rect x="28" y="28" width="456" height="456" rx="108" />
+    </clipPath>
+  </defs>
+
+  <!-- Main Rounded-Square Backdrop -->
+  <g clip-path="url(#squircle-clip)">
+    <rect x="28" y="28" width="456" height="456" rx="108" fill="url(#bg-grad)" />
+
+    <!-- Subtle drafting crosshairs -->
+    <line x1="256" y1="54" x2="256" y2="458" stroke="#93C5FD" stroke-opacity="0.06" stroke-width="1.5" />
+    <line x1="54" y1="256" x2="458" y2="256" stroke="#93C5FD" stroke-opacity="0.06" stroke-width="1.5" />
+    <line x1="112" y1="112" x2="400" y2="400" stroke="#E5BE6B" stroke-opacity="0.05" stroke-width="1.5" />
+    <line x1="400" y1="112" x2="112" y2="400" stroke="#93C5FD" stroke-opacity="0.05" stroke-width="1.5" />
+
+    <!-- Ambient Glows -->
+    <ellipse cx="256" cy="240" rx="220" ry="200" fill="url(#blue-glow)" />
+    <circle cx="256" cy="256" r="150" fill="url(#gold-glow)" />
+
+    <!-- Soft top sheen -->
+    <rect x="28" y="28" width="456" height="220" fill="url(#top-sheen)" />
+
+    <!-- Subtle secondary diagonal rays -->
+    <path d="M256 256 L176 176 L216 256 Z" fill="#60A5FA" fill-opacity="0.16" />
+    <path d="M256 256 L336 176 L296 256 Z" fill="#E5BE6B" fill-opacity="0.18" />
+    <path d="M256 256 L336 336 L256 296 Z" fill="#60A5FA" fill-opacity="0.14" />
+    <path d="M256 256 L176 336 L256 296 Z" fill="#E5BE6B" fill-opacity="0.12" />
+
+    <!-- Outer dashed drafting orbit -->
+    <circle
+      cx="256"
+      cy="256"
+      r="164"
+      stroke="url(#ring-grad)"
+      stroke-width="3.5"
+      stroke-linecap="round"
+      stroke-dasharray="210 38 64 38 300 42"
+      transform="rotate(-24 256 256)"
+    />
+
+    <!-- Inner thin guide orbit -->
+    <circle cx="256" cy="256" r="118" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1.5" />
+
+    <!-- Constellation / Swarm orbital nodes -->
+    <circle cx="378" cy="146" r="8.5" fill="#F0CA73" />
+    <circle cx="378" cy="146" r="15" stroke="#F0CA73" stroke-opacity="0.28" stroke-width="2" />
+
+    <circle cx="122" cy="348" r="6.5" fill="#7CC4FF" />
+    <circle cx="122" cy="348" r="12" stroke="#7CC4FF" stroke-opacity="0.26" stroke-width="1.8" />
+
+    <circle cx="394" cy="344" r="5" fill="#E5BE6B" fill-opacity="0.82" />
+
+    <!-- Hero Faceted 4-Point Astrism Star -->
+    <g filter="url(#star-shadow)">
+      <!-- Top tip (256, 78) -->
+      <polygon points="256,78 256,256 212,212" fill="url(#gold-hi)" />
+      <polygon points="256,78 300,212 256,256" fill="url(#blue-hi)" />
+
+      <!-- Right tip (434, 256) -->
+      <polygon points="434,256 256,256 300,212" fill="url(#blue-mid)" />
+      <polygon points="434,256 300,300 256,256" fill="url(#gold-mid)" />
+
+      <!-- Bottom tip (256, 434) -->
+      <polygon points="256,434 256,256 300,300" fill="url(#gold-warm)" />
+      <polygon points="256,434 212,300 256,256" fill="url(#blue-deep)" />
+
+      <!-- Left tip (78, 256) -->
+      <polygon points="78,256 256,256 212,300" fill="url(#gold-deep)" />
+      <polygon points="78,256 212,212 256,256" fill="url(#blue-soft)" />
+
+      <!-- Subtle crisp facet ridge lines -->
+      <line x1="256" y1="78" x2="256" y2="434" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.4" />
+      <line x1="78" y1="256" x2="434" y2="256" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.4" />
+      <line x1="212" y1="212" x2="300" y2="300" stroke="#09101E" stroke-opacity="0.18" stroke-width="1.2" />
+      <line x1="300" y1="212" x2="212" y2="300" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.2" />
+    </g>
+
+    <!-- Luminous Core -->
+    <circle cx="256" cy="256" r="44" fill="url(#core-glow)" opacity="0.72" />
+    <path
+      d="M256 226 L266 246 L286 256 L266 266 L256 286 L246 266 L226 256 L246 246 Z"
+      fill="#FFFFFF"
+      fill-opacity="0.96"
+    />
+    <circle cx="256" cy="256" r="10.5" fill="#FFFDF5" />
+  </g>
+
+  <!-- Crisp Outer Inner-Rim Border -->
+  <rect x="29.5" y="29.5" width="453" height="453" rx="106.5" stroke="url(#rim-grad)" stroke-width="3" />
+</svg>

@@ -1116,9 +1116,10 @@ export const api = {
       debug: false,
     }));
   },
-  async setNativeTheme(dark, vibrancy = null) {
+  async setNativeTheme(dark, vibrancy = null, iconDark = null) {
     const payload = { dark: Boolean(dark) };
     if (typeof vibrancy === "string" && vibrancy) payload.vibrancy = vibrancy;
+    if (typeof iconDark === "boolean") payload.iconDark = iconDark;
     return invokeCmd("hub_set_theme", payload).catch(() => {});
   },
 };

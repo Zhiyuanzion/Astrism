@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Pure crisp airy ice-white squircle background -->
+    <linearGradient id="bg-grad" x1="60" y1="28" x2="452" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#F7FAFF" />
+      <stop offset="100%" stop-color="#EAF2FD" />
+    </linearGradient>
+
+    <!-- Clean cool hairline rim (no muddy grey-brown) -->
+    <linearGradient id="rim-grad" x1="60" y1="28" x2="452" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2ECFA" stop-opacity="0.95" />
+      <stop offset="50%" stop-color="#CFE0F7" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#B8D2F5" stop-opacity="0.95" />
+    </linearGradient>
+
+    <!-- Soft luminous top glow -->
+    <radialGradient id="blue-glow" cx="56%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.16" />
+      <stop offset="60%" stop-color="#93C5FD" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="gold-glow" cx="44%" cy="56%" r="40%">
+      <stop offset="0%" stop-color="#FDE08D" stop-opacity="0.22" />
+      <stop offset="60%" stop-color="#FEF0C7" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="core-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1" />
+      <stop offset="55%" stop-color="#FFFBEB" stop-opacity="0.82" />
+      <stop offset="100%" stop-color="#FDE68A" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Clean azure-to-gold orbital arc -->
+    <linearGradient id="ring-blue" x1="120" y1="100" x2="400" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#3B82F6" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.45" />
+    </linearGradient>
+
+    <!-- Bright champagne / honey-amber gold facets (zero muddy brown!) -->
+    <linearGradient id="gold-hi" x1="205" y1="88" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF1B8" />
+      <stop offset="52%" stop-color="#F9CF63" />
+      <stop offset="100%" stop-color="#EAB030" />
+    </linearGradient>
+
+    <linearGradient id="gold-mid" x1="256" y1="256" x2="420" y2="296" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBD875" />
+      <stop offset="100%" stop-color="#E2A025" />
+    </linearGradient>
+
+    <linearGradient id="gold-deep" x1="256" y1="256" x2="96" y2="302" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0BC42" />
+      <stop offset="100%" stop-color="#D48D1A" />
+    </linearGradient>
+
+    <linearGradient id="gold-warm" x1="256" y1="256" x2="294" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7CC5E" />
+      <stop offset="100%" stop-color="#DC9821" />
+    </linearGradient>
+
+    <!-- Clear vivid azure / sapphire blue facets -->
+    <linearGradient id="blue-hi" x1="256" y1="88" x2="312" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8FD0FF" />
+      <stop offset="50%" stop-color="#3B93FF" />
+      <stop offset="100%" stop-color="#2268E6" />
+    </linearGradient>
+
+    <linearGradient id="blue-mid" x1="256" y1="256" x2="424" y2="216" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6CB9FF" />
+      <stop offset="100%" stop-color="#256CE0" />
+    </linearGradient>
+
+    <linearGradient id="blue-deep" x1="256" y1="256" x2="212" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#53A3FC" />
+      <stop offset="100%" stop-color="#1D5ED4" />
+    </linearGradient>
+
+    <linearGradient id="blue-soft" x1="88" y1="216" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#85CAFF" />
+      <stop offset="100%" stop-color="#2F7CF2" />
+    </linearGradient>
+
+    <!-- Very clean soft sky-blue elevation shadow -->
+    <filter id="star-shadow" x="60" y="60" width="392" height="392" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#2563EB" flood-opacity="0.16" />
+    </filter>
+
+    <clipPath id="squircle-clip">
+      <rect x="28" y="28" width="456" height="456" rx="108" />
+    </clipPath>
+  </defs>
+
+  <!-- Main Clean Rounded-Square Backdrop -->
+  <g clip-path="url(#squircle-clip)">
+    <rect x="28" y="28" width="456" height="456" rx="108" fill="url(#bg-grad)" />
+
+    <!-- Subtle clean glows -->
+    <ellipse cx="272" cy="232" rx="210" ry="190" fill="url(#blue-glow)" />
+    <ellipse cx="238" cy="276" rx="190" ry="170" fill="url(#gold-glow)" />
+
+    <!-- Crisp pure drafting orbital ring (clean blue) -->
+    <circle
+      cx="256"
+      cy="256"
+      r="164"
+      stroke="url(#ring-blue)"
+      stroke-width="3.2"
+      stroke-linecap="round"
+      stroke-dasharray="210 38 64 38 300 42"
+      transform="rotate(-24 256 256)"
+    />
+
+    <!-- Delicate inner circle -->
+    <circle cx="256" cy="256" r="118" stroke="#3B82F6" stroke-opacity="0.10" stroke-width="1.4" />
+
+    <!-- Clean orbital constellation nodes -->
+    <circle cx="378" cy="146" r="8.5" fill="#F5BE42" />
+    <circle cx="378" cy="146" r="15" stroke="#F5BE42" stroke-opacity="0.34" stroke-width="2" />
+
+    <circle cx="122" cy="348" r="6.5" fill="#3B82F6" />
+    <circle cx="122" cy="348" r="12" stroke="#3B82F6" stroke-opacity="0.26" stroke-width="1.8" />
+
+    <circle cx="394" cy="344" r="5" fill="#F5BE42" fill-opacity="0.9" />
+
+    <!-- Hero Faceted 4-Point Astrism Star -->
+    <g filter="url(#star-shadow)">
+      <!-- Top tip (256, 78) -->
+      <polygon points="256,78 256,256 212,212" fill="url(#gold-hi)" />
+      <polygon points="256,78 300,212 256,256" fill="url(#blue-hi)" />
+
+      <!-- Right tip (434, 256) -->
+      <polygon points="434,256 256,256 300,212" fill="url(#blue-mid)" />
+      <polygon points="434,256 300,300 256,256" fill="url(#gold-mid)" />
+
+      <!-- Bottom tip (256, 434) -->
+      <polygon points="256,434 256,256 300,300" fill="url(#gold-warm)" />
+      <polygon points="256,434 212,300 256,256" fill="url(#blue-deep)" />
+
+      <!-- Left tip (78, 256) -->
+      <polygon points="78,256 256,256 212,300" fill="url(#gold-deep)" />
+      <polygon points="78,256 212,212 256,256" fill="url(#blue-soft)" />
+
+      <!-- Crisp white specular ridge highlights -->
+      <line x1="256" y1="78" x2="256" y2="434" stroke="#FFFFFF" stroke-opacity="0.52" stroke-width="1.5" />
+      <line x1="78" y1="256" x2="434" y2="256" stroke="#FFFFFF" stroke-opacity="0.48" stroke-width="1.5" />
+      <line x1="212" y1="212" x2="300" y2="300" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.2" />
+      <line x1="300" y1="212" x2="212" y2="300" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="1.2" />
+    </g>
+
+    <!-- Pure Sparkling Core -->
+    <circle cx="256" cy="256" r="40" fill="url(#core-glow)" opacity="0.8" />
+    <path
+      d="M256 226 L266 246 L286 256 L266 266 L256 286 L246 266 L226 256 L246 246 Z"
+      fill="#FFFFFF"
+    />
+    <circle cx="256" cy="256" r="10.5" fill="#FFFFFF" />
+  </g>
+
+  <!-- Crisp Clean Outer Hairline Rim -->
+  <rect x="29.5" y="29.5" width="453" height="453" rx="106.5" stroke="url(#rim-grad)" stroke-width="2.5" />
+</svg>

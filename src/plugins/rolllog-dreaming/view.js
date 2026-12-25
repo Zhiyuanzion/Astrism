@@ -595,7 +595,7 @@ export function initDreamingView(ctx, state) {
     return `
       ${renderPreviewPanel()}
       <div class="rld-split">
-        <div class="rld-col">
+        <div class="rld-col rld-col-left">
           <div class="rld-panel">
             <div class="rld-panel-head">
               <div>
@@ -626,7 +626,7 @@ export function initDreamingView(ctx, state) {
             }
           </div>
 
-          <div class="rld-panel">
+          <div class="rld-panel rld-panel-summary">
             <div class="rld-panel-head">
               <div>
                 <div class="rld-panel-title">活体记忆摘要（Memory Summary）</div>
@@ -649,7 +649,8 @@ export function initDreamingView(ctx, state) {
           </div>
         </div>
 
-        <div class="rld-col">
+        <div class="rld-col rld-col-right">
+          <div class="rld-col-right-inner">
           ${
             d.unified_memory && (d.cross_agent_brief?.trim() || (d.agent_signals || []).length)
               ? `<div class="rld-unified-brief">
@@ -678,7 +679,7 @@ export function initDreamingView(ctx, state) {
               : ""
           }
 
-          <div class="rld-panel">
+          <div class="rld-panel rld-panel-items">
             <div class="rld-panel-head">
               <div>
                 <div class="rld-panel-title">结构化记忆条目（${filtered.length}）</div>
@@ -782,6 +783,7 @@ export function initDreamingView(ctx, state) {
                   : `<div class="empty-state">当前筛选条件下暂无记忆条目。</div>`
               }
             </div>
+          </div>
           </div>
         </div>
       </div>
