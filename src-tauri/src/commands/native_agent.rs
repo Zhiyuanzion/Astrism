@@ -113,16 +113,16 @@ fn local_defs() -> Vec<Value> {
     defs
 }
 
-fn filter_defs(mut defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig, readonly: bool) -> Vec<Value> {
-    let allow = plugins::agents::csv_tools(&cfg.allowed_tools).unwrap_or_default();
-    let deny = plugins::agents::csv_tools(&cfg.disallowed_tools).unwrap_or_default();
+fn filter_defs(mut defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig, readonly: bool) -> Result<Vec<Value>, String> {
+    let allow = plugins::agents::csv_tools(&cfg.allowed_tools)?;
+    let deny = plugins::agents::csv_tools(&cfg.disallowed_tools)?;
     defs.retain(|d| {
         let n = d["function"]["name"].as_str().unwrap_or_default();
         let mutation = matches!(n, "write_file" | "run_command" | "galaxia_handoff" | "lumen_update_state" | "iris_edit_intent");
         (!readonly || !mutation) && (allow.is_empty() || allow.iter().any(|a| a == n))
             && !deny.iter().any(|a| a == n)
     });
-    defs
+    Ok(defs)
 }
 
 fn ensure_trusted_root(cwd: &str) -> Result<(), String> {
@@ -322,7 +322,7 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
     let thinking = plugins::agents::resolve_thinking(thinking, &plugin_cfg);
     let mut defs = local_defs();
     defs.extend(native::native_definitions(&cfg));
-    let defs = filter_defs(defs, &plugin_cfg, readonly);
+    let defs = filter_defs(defs, &plugin_cfg, readonly)?;
     let backend = backend.native(NativeScope::new(Some(&session.cwd), &session.id));
     let model = model.filter(|m| !m.trim().is_empty()).ok_or("请先选择模型网关中的模型")?;
     let mut turns = load(&state.config_path, &session.id)?;
@@ -427,7 +427,7 @@ pub(crate) async fn headless(state: &AppState, cwd: Option<&str>, model: Option<
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
     let defs = filter_defs(base_tools::definitions().into_iter().filter(|d| {
         matches!(d["function"]["name"].as_str(),Some("list_directory"|"read_file"|"search_files"|"git_inspect"))
-    }).collect(), &plugin_cfg, true);
+    }).collect(), &plugin_cfg, true)?;
     let mut messages = vec![json!({"role":"system","content":format!("{SYSTEM}\n当前为只读协作任务，不提供审批和写工具。工作目录：{}", session.cwd)}),
         json!({"role":"user","content":prompt})];
     let mut count = 0;
@@ -473,10 +473,19 @@ mod tests {
     }
     #[test]
     fn readonly_disables_mutating_tools() {
-        let defs = filter_defs(local_defs(),&Default::default(),true);
+        let defs = filter_defs(local_defs(),&Default::default(),true).unwrap();
         assert!(defs.iter().any(|d|d["function"]["name"]=="read_file"));
         assert!(!defs.iter().any(|d|d["function"]["name"]=="write_file"));
         assert!(!defs.iter().any(|d|d["function"]["name"]=="run_command"));
+    }
+    #[test]
+    fn malformed_tool_policies_fail_closed() {
+        let mut cfg = plugins::agents::AgentPluginConfig::default();
+        cfg.allowed_tools = "-read_file".into();
+        assert!(filter_defs(local_defs(), &cfg, false).is_err());
+        cfg.allowed_tools.clear();
+        cfg.disallowed_tools = "-write_file".into();
+        assert!(filter_defs(local_defs(), &cfg, false).is_err());
     }
     #[tokio::test]
     async fn native_gateway_loop_runs_local_plugin_tools_without_herdr_or_mcp() {

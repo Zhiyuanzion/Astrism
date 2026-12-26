@@ -1153,7 +1153,10 @@ pub(crate) async fn agent_turn(
     subagent_ext_path: Option<&PathBuf>,
 ) -> Result<AgentTurnResult, String> {
     if super::native_agent::is_native(agent) {
-        return super::native_agent::headless(state, cwd, model, thinking, prompt).await;
+        return tokio::time::timeout(
+            Duration::from_secs(timeout_secs.min(600)),
+            super::native_agent::headless(state, cwd, model, thinking, prompt),
+        ).await.map_err(|_| "原生 Agent 协作任务超时".to_string())?;
     }
     if prompt.trim().is_empty() {
         return Err("Agent 指令不能为空".to_string());
