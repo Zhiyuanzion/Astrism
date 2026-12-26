@@ -5,7 +5,7 @@ export default {
   apiVersion: 1,
   author: "Astrism",
   category: "交互增强",
-  icon: "predict",
+  icon: "spark",
   accent: "amber",
   defaultDisabled: true,
   description:

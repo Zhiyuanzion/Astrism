@@ -2,7 +2,7 @@ const STORAGE_KEY = "astrism.uiPrefs";
 
 export const DEFAULT_UI_PREFS = {
   vibrancy: "acrylic", // off | acrylic-light | acrylic | acrylic-strong | mica
-  iconTheme: "auto",   // auto | dark | light
+  iconTheme: "light",  // light | dark | auto
   showChief: false,    // 默认关闭侧栏「中枢」入口
   showSwarmSidebar: true,
   showQuotaDock: true,

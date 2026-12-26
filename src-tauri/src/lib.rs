@@ -89,12 +89,12 @@ static CURRENT_VIBRANCY_MODE: AtomicU8 = AtomicU8::new(0);
 // High bit set when initialized: (mode << 1) | dark
 static APPLIED_VIBRANCY_STATE: AtomicU8 = AtomicU8::new(0);
 static CURRENT_DARK_MODE: AtomicBool = AtomicBool::new(false);
-// Matches the embedded default bundle icon (dark) until the frontend reports
+// Matches the embedded default bundle icon (light) until the frontend reports
 // the effective icon preference on boot or change.
-static CURRENT_ICON_DARK: AtomicBool = AtomicBool::new(true);
+static CURRENT_ICON_DARK: AtomicBool = AtomicBool::new(false);
 
-const APP_ICON_DARK_PNG: &[u8] = include_bytes!("../icons/128x128.png");
-const APP_ICON_LIGHT_PNG: &[u8] = include_bytes!("../icons/icon-light-128.png");
+const APP_ICON_DARK_PNG: &[u8] = include_bytes!("../icons/icon.png");
+const APP_ICON_LIGHT_PNG: &[u8] = include_bytes!("../icons/icon-light.png");
 
 fn apply_app_icon(app: &AppHandle, dark: bool) {
     let bytes = if dark {
