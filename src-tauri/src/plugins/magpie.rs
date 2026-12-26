@@ -1,4 +1,5 @@
 pub(crate) mod library;
+mod limit;
 mod models;
 use crate::models::{now_ms, AppState};
 use models::*;
@@ -675,11 +676,26 @@ pub(crate) async fn get_magpie_json(
     serde_json::from_str::<Value>(&body).map_err(|e| format!("Magpie 返回 JSON 解析失败: {e}"))
 }
 
+async fn fetch_capped_key_quota(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+) -> Option<MagpieQuotasResponse> {
+    let token = token.filter(|token| !token.trim().is_empty())?;
+    let url = format!("{}/v1/magpie/limit", base_url.trim_end_matches('/'));
+    let payload = get_magpie_json(client, &url, Some(token)).await.ok()?;
+    let limit = limit::parse_key_limit(&payload).ok()?;
+    limit.capped.then(|| limit.into_response())
+}
+
 pub async fn fetch_lowest_quota_pct(
     client: &reqwest::Client,
     base_url: &str,
     token: Option<&str>,
 ) -> Result<Option<f64>, String> {
+    if let Some(report) = fetch_capped_key_quota(client, base_url, token).await {
+        return Ok(report.lowest_remaining_pct);
+    }
     let url = format!("{}/v1/magpie/quotas", base_url.trim_end_matches('/'));
     let payload = get_magpie_json(client, &url, token).await?;
     Ok(normalize_quotas_payload(&payload).lowest_remaining_pct)
@@ -1716,7 +1732,12 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
             let url = cfg.magpie_url.clone();
             let token = (!cfg.magpie_token.is_empty()).then_some(cfg.magpie_token.clone());
             Ok(match command {
-                "quotas" => json!(magpie_get_quotas(state, url, token).await?),
+                "quotas" => {
+                    match fetch_capped_key_quota(&state.http, &url, token.as_deref()).await {
+                        Some(report) => json!(report),
+                        None => json!(magpie_get_quotas(state, url, token).await?),
+                    }
+                }
                 "models" => json!(magpie_list_models(state, url, token).await?),
                 "history" => json!(magpie_get_history(state, url, token).await?),
                 "libraryOverview" => json!(library::get_overview(all, &cfg).await?),

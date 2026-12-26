@@ -523,6 +523,19 @@ export function telemetry(ctx, state) {
     hostEl.hidden = false;
     hostEl.innerHTML = slots
       .map(({ label, item }) => {
+        if (item.kind === "limit") {
+          const remaining = item.min_remaining_pct;
+          const amount = item.raw?.remaining || "";
+          return `<span class="quota-dock-row" title="${escapeHtml(amount)}">
+            <span class="quota-dock-lead">
+              <span class="quota-dock-dot ${levelClass(remaining)}"></span>
+              <span class="quota-dock-name">${escapeHtml(label)}</span>
+            </span>
+            <span class="quota-dock-metric">
+              <span class="quota-dock-val ${levelClass(remaining)}">${escapeHtml(amount)} · ${remaining.toFixed(0)}%</span>
+            </span>
+          </span>`;
+        }
         const w5 = item.window_5h || pickWindow(item, /5\s*h|5\s*hour/i);
         const w7 = item.window_weekly || pickWindow(item, /weekly|7\s*d|7\s*day/i);
         const p5 = pctText(w5);
