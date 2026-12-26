@@ -132,7 +132,7 @@ fn reapply_window_vibrancy(app: &AppHandle) {
     let dark = current_theme_dark(app);
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = app_handle.get_webview_window("main") {
-            let _ = apply_window_theme_vibrancy(&window, dark);
+            let _ = apply_window_theme_vibrancy(&window, dark, true);
         }
     });
 }
@@ -147,7 +147,7 @@ fn toggle_main_window(app: &AppHandle) {
             let _ = window.show();
             let _ = window.unminimize();
             let _ = window.set_focus();
-            let _ = apply_window_theme_vibrancy(&window, current_theme_dark(app));
+            let _ = apply_window_theme_vibrancy(&window, current_theme_dark(app), true);
             let _ = app.emit("hub-window-visibility", true);
         }
     }
@@ -158,18 +158,18 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        let _ = apply_window_theme_vibrancy(&window, current_theme_dark(app));
+        let _ = apply_window_theme_vibrancy(&window, current_theme_dark(app), true);
         let _ = app.emit("hub-window-visibility", true);
     }
 }
 
-fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> bool {
+fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool, force: bool) -> bool {
     #[cfg(target_os = "windows")]
     {
         let mode = CURRENT_VIBRANCY_MODE.load(Ordering::Acquire);
         let desired_state = 0x80 | ((mode & 0x0f) << 1) | u8::from(dark);
         let prev_state = APPLIED_VIBRANCY_STATE.load(Ordering::Acquire);
-        if prev_state == desired_state {
+        if !force && prev_state == desired_state {
             return mode != 4;
         }
         let prev_mode = if (prev_state & 0x80) != 0 {
@@ -185,9 +185,11 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
             if prev_mode.is_none_or(|m| m == 3) {
                 let _ = window_vibrancy::clear_mica(window);
             }
+            win_frame::set_glass_frame(window, false);
             APPLIED_VIBRANCY_STATE.store(desired_state, Ordering::Release);
             return false;
         }
+        win_frame::set_glass_frame(window, true);
         if mode == 3 {
             if prev_mode.is_some_and(|m| m <= 2) {
                 let _ = window_vibrancy::clear_acrylic(window);
@@ -229,7 +231,7 @@ fn apply_window_theme_vibrancy(window: &tauri::WebviewWindow, dark: bool) -> boo
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (window, dark);
+        let _ = (window, dark, force);
         false
     }
 }
@@ -279,7 +281,7 @@ fn hub_set_theme(
         CURRENT_VIBRANCY_MODE.store(parse_vibrancy_mode(&v), Ordering::Release);
     }
     if let Some(window) = app.get_webview_window("main") {
-        let _ = apply_window_theme_vibrancy(&window, dark);
+        let _ = apply_window_theme_vibrancy(&window, dark, false);
     }
     let next_icon_dark = icon_dark.unwrap_or(dark);
     if CURRENT_ICON_DARK.swap(next_icon_dark, Ordering::AcqRel) != next_icon_dark {
@@ -360,7 +362,7 @@ pub fn run() {
                 {
                     let _ = win_frame::install(&window, false);
                 }
-                let vib_ok = apply_window_theme_vibrancy(&window, initial_dark);
+                let vib_ok = apply_window_theme_vibrancy(&window, initial_dark, true);
                 #[cfg(target_os = "windows")]
                 if !vib_ok {
                     let _ = win_frame::install(&window, true);

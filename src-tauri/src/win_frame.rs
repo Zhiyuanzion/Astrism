@@ -102,6 +102,30 @@ pub fn set_immersive_dark_mode(window: &tauri::WebviewWindow, dark: bool) {
     }
 }
 
+/// Extends the DWM frame across the full client area for native Acrylic/Mica backdrop,
+/// or restores the 1px top shadow sheet when vibrancy is disabled.
+pub fn set_glass_frame(window: &tauri::WebviewWindow, extend_full: bool) {
+    if let Ok(raw_hwnd) = window.hwnd() {
+        let hwnd = HWND(raw_hwnd.0);
+        let margins = if extend_full {
+            MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            }
+        } else {
+            MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 1,
+                cyBottomHeight: 0,
+            }
+        };
+        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) };
+    }
+}
+
 /// Computes the client rectangle `[left, top, right, bottom]` for a normal (non-maximized)
 /// borderless window: preserves native invisible resize borders on left, right, and bottom,
 /// while leaving `top` untouched so WebView2 client origin `(0, 0)` starts at the exact top edge.
