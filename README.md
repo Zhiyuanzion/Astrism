@@ -119,7 +119,6 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 - [src-tauri/](src-tauri/)：Rust 后端与 Tauri 配置
 - [sdk/](sdk/)：插件 API 类型声明
 - [examples/](examples/)：插件示例与验证脚本
-- [AGENTS.md](AGENTS.md)：工程开发规范
 
 ## 许可证
 

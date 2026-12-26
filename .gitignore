@@ -44,3 +44,7 @@ src/plugins/magpie/preview.js
 # Local docs and test suites
 /docs/
 /tests/
+
+# Local agent instructions (not release documentation)
+[Aa][Gg][Ee][Nn][Tt].[Mm][Dd]
+[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
