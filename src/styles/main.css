@@ -7670,7 +7670,7 @@ select.access-native-select[hidden] {
 }
 
 /* Hide the full character sheet until its portrait has been framed. */
-img[src="assets/gijinka/stella.jpg"] {
+img[src="assets/gijinka/stella.png"] {
   visibility: var(--portrait-ready, hidden);
   content: var(--portrait, normal);
 }

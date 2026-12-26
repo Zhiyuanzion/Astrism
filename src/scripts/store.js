@@ -1,4 +1,4 @@
-export const DEFAULT_CHIEF_AVATAR = "assets/gijinka/stella.jpg";
+export const DEFAULT_CHIEF_AVATAR = "assets/gijinka/stella.png";
 const LS_CONFIG_KEY = "astrism_config_v1";
 
 export const DEFAULT_CONFIG = {

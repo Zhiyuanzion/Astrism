@@ -2509,7 +2509,7 @@ mod tests {
         let gemini = "assets/gijinka/agy.png";
         let mut state: NexusState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();
         migrate_chief_avatar(&mut state);
-        assert_eq!(state.chief_avatar, "assets/gijinka/stella.jpg");
+        assert_eq!(state.chief_avatar, "assets/gijinka/stella.png");
         state.chief_avatar = gemini.into();
         let mut saved: NexusState = serde_json::from_value(json!(state)).unwrap();
         migrate_chief_avatar(&mut saved);

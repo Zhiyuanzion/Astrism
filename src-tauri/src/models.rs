@@ -254,7 +254,7 @@ impl Default for NexusState {
     fn default() -> Self {
         Self {
             chief_name: "中枢".to_string(),
-            chief_avatar: "assets/gijinka/stella.jpg".to_string(),
+            chief_avatar: "assets/gijinka/stella.png".to_string(),
             stella_avatar_migrated: true,
             brain_model: "agy-cli/gemini-4-hydrogen".to_string(),
             brain_reasoning_effort: None,
