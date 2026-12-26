@@ -607,7 +607,7 @@ img[src="assets/gijinka/stella.png"] {
 
 .swarm-pill-act:hover {
   background: var(--blue);
-  color: #fff;
+  color: var(--on-ink);
 }
 
 .swarm-pill-act.is-del {

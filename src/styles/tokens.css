@@ -88,7 +88,7 @@
   --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
 }
 
-/* WinUI 3 Fluent Dark Theme */
+/* WinUI 3 Fluent Dark Theme (Pink & Silver Accent) */
 :root[data-theme="dark"] {
   color-scheme: dark;
 
@@ -97,14 +97,14 @@
   --ink-muted: #94a3b8;
   --on-ink: #0f172a;
 
-  --blue: #60cdff;
-  --blue-light: #89dcff;
-  --blue-soft: rgba(96, 205, 255, 0.16);
-  --gold: #fce100;
-  --gold-light: #fde954;
-  --gold-soft: rgba(252, 225, 0, 0.15);
-  --danger: #ff99a4;
-  --danger-soft: rgba(255, 153, 164, 0.16);
+  --blue: #d47aa6;
+  --blue-light: #e7a2c4;
+  --blue-soft: rgba(212, 122, 166, 0.16);
+  --gold: #b4c0d0;
+  --gold-light: #d6e0ec;
+  --gold-soft: rgba(180, 192, 208, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
   --success: #6ccb5f;
   --success-soft: rgba(108, 203, 95, 0.16);
 
@@ -116,7 +116,7 @@
   --surface-canvas: rgba(20, 25, 36, 0.88);
   --surface-paper: rgba(28, 34, 48, 0.92);
   --surface-subtle: rgba(255, 255, 255, 0.05);
-  --surface-selected: rgba(96, 205, 255, 0.14);
+  --surface-selected: rgba(212, 122, 166, 0.14);
   --surface-hover: rgba(255, 255, 255, 0.06);
   --surface-glass: linear-gradient(155deg, rgba(36, 43, 58, 0.96) 0%, rgba(24, 29, 40, 0.94) 100%);
   --surface-glass-hover: linear-gradient(155deg, rgba(44, 52, 70, 0.97) 0%, rgba(30, 36, 50, 0.95) 100%);
@@ -153,14 +153,14 @@
     --ink-muted: #94a3b8;
     --on-ink: #0f172a;
 
-    --blue: #60cdff;
-    --blue-light: #89dcff;
-    --blue-soft: rgba(96, 205, 255, 0.16);
-    --gold: #fce100;
-    --gold-light: #fde954;
-    --gold-soft: rgba(252, 225, 0, 0.15);
-    --danger: #ff99a4;
-    --danger-soft: rgba(255, 153, 164, 0.16);
+    --blue: #d47aa6;
+    --blue-light: #e7a2c4;
+    --blue-soft: rgba(212, 122, 166, 0.16);
+    --gold: #b4c0d0;
+    --gold-light: #d6e0ec;
+    --gold-soft: rgba(180, 192, 208, 0.14);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.16);
     --success: #6ccb5f;
     --success-soft: rgba(108, 203, 95, 0.16);
 
@@ -172,7 +172,7 @@
     --surface-canvas: rgba(20, 25, 36, 0.88);
     --surface-paper: rgba(28, 34, 48, 0.92);
     --surface-subtle: rgba(255, 255, 255, 0.05);
-    --surface-selected: rgba(96, 205, 255, 0.14);
+    --surface-selected: rgba(212, 122, 166, 0.14);
     --surface-hover: rgba(255, 255, 255, 0.06);
     --surface-glass: linear-gradient(155deg, rgba(36, 43, 58, 0.96) 0%, rgba(24, 29, 40, 0.94) 100%);
     --surface-glass-hover: linear-gradient(155deg, rgba(44, 52, 70, 0.97) 0%, rgba(30, 36, 50, 0.95) 100%);

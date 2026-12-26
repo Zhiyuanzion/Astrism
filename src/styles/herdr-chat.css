@@ -972,7 +972,7 @@
   border-radius: 50%;
   border: 1px solid rgba(201, 156, 71, 0.72);
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;

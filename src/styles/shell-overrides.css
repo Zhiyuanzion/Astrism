@@ -442,7 +442,7 @@
   border: none;
   border-radius: 999px;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-ink);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--blue) 28%, transparent);
 }
 

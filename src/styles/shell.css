@@ -608,7 +608,7 @@ button {
 .btn-primary {
   background: var(--blue);
   border: 1px solid var(--blue);
-  color: #ffffff;
+  color: var(--on-ink);
 }
 
 .btn-primary:hover:not(:disabled) {
