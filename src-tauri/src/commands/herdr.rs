@@ -1342,6 +1342,7 @@ pub async fn herdr_agent_list(state: State<'_, AppState>) -> Result<Vec<AgentCha
 
 #[tauri::command]
 pub async fn herdr_agent_create(
+    app: AppHandle,
     state: State<'_, AppState>,
     agent: String,
     cwd: String,
@@ -1376,11 +1377,13 @@ pub async fn herdr_agent_create(
         Ok(())
     })
     .await?;
+    crate::agent_hooks::session_event(&app, &session, true);
     Ok(session)
 }
 
 #[tauri::command]
 pub async fn herdr_agent_fork(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     title: String,
@@ -1415,17 +1418,20 @@ pub async fn herdr_agent_fork(
         sessions.insert(0, session.clone());
         Ok(())
     }).await.map_err(|e| format!("分支已在 Codex 创建，但面板保存失败。请刷新历史记录。{e}"))?;
+    crate::agent_hooks::session_event(&app, &session, true);
     Ok(session)
 }
 
 #[tauri::command]
-pub async fn herdr_agent_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::mcp_bridge::delete_persisted_ui_widgets(&state.config_path, &id);
-    update_agent_sessions(&state, |sessions| {
-        sessions.retain(|s| s.id != id);
-        Ok(())
-    })
-    .await
+    let deleted = update_agent_sessions(&state, |sessions| {
+        Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
+    }).await?;
+    if let Some(session) = deleted {
+        crate::agent_hooks::session_event(&app, &session, false);
+    }
+    Ok(())
 }
 
 /// Delete a past conversation's transcript file from the agent's session store.
@@ -2012,6 +2018,9 @@ async fn streaming_agy_turn(
                             }
                         }
 
+                        if !active_tools.contains_key(&step_idx) {
+                            crate::agent_hooks::tool(app, session, &tool_name);
+                        }
                         if !is_done {
                             active_tools.insert(step_idx, (tool_name.clone(), args.clone()));
                             let _ = app.emit(
@@ -2684,6 +2693,7 @@ async fn streaming_agent_turn(
                 Some("tool_execution_start") => {
                     let tool_name = ev["toolName"].as_str().unwrap_or("tool").to_string();
                     let call_id = ev["toolCallId"].as_str().unwrap_or("").to_string();
+                    crate::agent_hooks::tool(app, session, &tool_name);
                     tool_inputs.insert(call_id.clone(), ev["args"].clone());
                     let args_summary = summarize_tool_args(&tool_name, &ev["args"]);
                     let _ = app.emit(
@@ -2937,6 +2947,21 @@ pub(crate) fn check_agent_dispatch_allowed(
 /// Panel-created sessions and imported transcripts. Never fall through to a
 /// text-only adapter after an interactive request fails.
 async fn dispatch_chat_turn(
+    app: &AppHandle, state: &AppState, session: &AgentChatSession, prompt: &str,
+    model: Option<&str>, thinking: Option<&str>, attachments: Option<Vec<String>>,
+    approval_mode: Option<String>,
+) -> Result<Value, String> {
+    let mut run = crate::agent_hooks::Run::begin(app, session);
+    let result = dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode).await;
+    run.outcome = match &result {
+        Ok(value) if value["mode"] == "approval-denied" => "denied",
+        Ok(_) => "success",
+        Err(_) => "error",
+    };
+    result
+}
+
+async fn dispatch_chat_inner(
     app: &AppHandle,
     state: &AppState,
     session: &AgentChatSession,

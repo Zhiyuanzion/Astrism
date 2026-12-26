@@ -4163,6 +4163,7 @@ export function initHerdrView(container, hooks = {}) {
                   <div id="new-chat-folder-host"></div>
                 </div>
                 <span id="new-chat-branch"></span>
+                <button type="button" class="meta-action-btn" id="new-chat-trees" title="管理 Git 工作树">工作树</button>
                 <select class="new-chat-access" hidden></select>
                 <button type="button" class="meta-action-btn ${isTempChat ? "is-active" : ""}" id="btn-new-chat-temp-toggle" title="切换临时聊天">临时聊天</button>
                 <button type="button" class="meta-action-btn" id="btn-new-chat-create-project" title="选择已有文件夹或新建文件夹">+ 添加文件夹</button>
@@ -4264,6 +4265,7 @@ export function initHerdrView(container, hooks = {}) {
       const tempToggleBtn = subpanelPaneEl.querySelector("#btn-new-chat-temp-toggle");
       const createProjBtn = subpanelPaneEl.querySelector("#btn-new-chat-create-project");
       const branchEl = subpanelPaneEl.querySelector("#new-chat-branch");
+      subpanelPaneEl.querySelector("#new-chat-trees").onclick = () => hooks.openTrees?.();
 
       function applyFolderSelectionUi(id, { persist = true } = {}) {
         selectedNewChatFolderId = id;
@@ -7008,5 +7010,10 @@ export function initHerdrView(container, hooks = {}) {
   });
   syncSwarmPluginUi();
 
-  return { refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
+  function openProject(path) {
+    rememberDir(path);
+    renderSidebar();
+    openFolderChat(folderId(path));
+  }
+  return { currentProject: selectedLocalProject, openProject, refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
 }

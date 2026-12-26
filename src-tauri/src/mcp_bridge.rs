@@ -196,7 +196,51 @@ impl Drop for TempMcpConfig {
     }
 }
 
+#[derive(Default)]
+struct Activity {
+    requests: u64,
+    rejected: u64,
+    calls: u64,
+    active: u64,
+    failed: u64,
+    recent: std::collections::VecDeque<Value>,
+}
+type Metrics = Arc<std::sync::Mutex<Activity>>;
+
+struct ToolCall {
+    metrics: Metrics,
+    name: &'static str,
+    started: std::time::Instant,
+    ok: bool,
+}
+impl ToolCall {
+    fn new(metrics: &Metrics, name: &str) -> Self {
+        let mut state = metrics.lock().unwrap();
+        state.calls += 1;
+        state.active += 1;
+        Self {
+            metrics: metrics.clone(),
+            name: TOOL_NAMES.iter().copied().find(|key| *key == name).unwrap_or("unknown"),
+            started: std::time::Instant::now(),
+            ok: false,
+        }
+    }
+}
+impl Drop for ToolCall {
+    fn drop(&mut self) {
+        let mut state = self.metrics.lock().unwrap();
+        state.active -= 1;
+        state.failed += u64::from(!self.ok);
+        state.recent.push_front(json!({
+            "time":now_ms(),"name":self.name,"ok":self.ok,"ms":self.started.elapsed().as_millis() as u64
+        }));
+        state.recent.truncate(32);
+    }
+}
+
 pub struct McpBridge {
+    metrics: Metrics,
+    started_ms: u64,
     port: u16,
     url: String,
     token: String,
@@ -238,6 +282,8 @@ impl McpBridge {
         let url = format!("http://127.0.0.1:{port}/mcp");
         let token = generate_token()?;
         let expected_token = Arc::new(token.clone());
+        let metrics = Metrics::default();
+        let activity = metrics.clone();
 
         let handle = tokio::spawn(async move {
             loop {
@@ -246,10 +292,11 @@ impl McpBridge {
                 };
                 let backend = backend.clone();
                 let expected = expected_token.clone();
+                let metrics = activity.clone();
                 tokio::spawn(async move {
                     let _ = tokio::time::timeout(
                         Duration::from_secs(600),
-                        handle_connection(stream, backend, expected),
+                        handle_connection(stream, backend, expected, metrics),
                     )
                     .await;
                 });
@@ -260,6 +307,8 @@ impl McpBridge {
             port,
             url,
             token,
+            metrics,
+            started_ms: now_ms(),
             abort: handle.abort_handle(),
         }))
     }
@@ -368,25 +417,21 @@ pub fn intelligent_ui_system_prompt(has_mcp: bool) -> &'static str {
 /// Read-only status command for UI/settings inspection. Never exposes the Bearer token.
 #[tauri::command]
 pub fn hub_mcp_info(state: State<'_, AppState>) -> Value {
-    if let Some(bridge) = state.mcp.as_ref() {
-        json!({
-            "running": true,
-            "url": bridge.url(),
-            "port": bridge.port(),
-            "protocol_version": PROTOCOL_VERSION,
-            "server_name": SERVER_NAME,
-            "tools": TOOL_NAMES,
-        })
-    } else {
-        json!({
-            "running": false,
-            "url": Value::Null,
-            "port": Value::Null,
-            "protocol_version": PROTOCOL_VERSION,
-            "server_name": SERVER_NAME,
-            "tools": TOOL_NAMES,
-        })
-    }
+    status(state.mcp.as_deref())
+}
+
+fn status(bridge: Option<&McpBridge>) -> Value {
+    let metrics = bridge.map(|b| b.metrics.clone()).unwrap_or_default();
+    let m = metrics.lock().unwrap();
+    json!({
+        "running":bridge.is_some_and(|b| !b.abort.is_finished()),
+        "url":bridge.map(|b| b.url()), "port":bridge.map(|b| b.port()),
+        "started_ms":bridge.map(|b| b.started_ms),
+        "protocol_version":PROTOCOL_VERSION, "server_name":SERVER_NAME,
+        "server_version":SERVER_VERSION,"tools":TOOL_NAMES,
+        "requests":m.requests,"rejected":m.rejected,"calls":m.calls,"active":m.active,
+        "failed":m.failed,"recent":m.recent,
+    })
 }
 
 fn generate_token() -> Result<String, String> {
@@ -657,6 +702,7 @@ async fn handle_connection(
     stream: TcpStream,
     backend: Arc<Backend>,
     expected_token: Arc<String>,
+    metrics: Metrics,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
     let (method, path, headers, body) = match read_http_request(&mut reader).await {
@@ -671,6 +717,7 @@ async fn handle_connection(
 
     let origin = find_header(&headers, "origin");
     if !is_origin_allowed(origin) {
+        metrics.lock().unwrap().rejected += 1;
         return write_json(
             &mut stream,
             "403 Forbidden",
@@ -695,6 +742,7 @@ async fn handle_connection(
         ("POST", "/mcp") => {
             let auth = find_header(&headers, "authorization");
             if !is_authorized(auth, &expected_token) {
+                metrics.lock().unwrap().rejected += 1;
                 return write_json(
                     &mut stream,
                     "401 Unauthorized",
@@ -702,6 +750,7 @@ async fn handle_connection(
                 )
                 .await;
             }
+            metrics.lock().unwrap().requests += 1;
             let header_session_id = find_header(&headers, SESSION_HEADER)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -782,6 +831,10 @@ async fn handle_connection(
                         .get("arguments")
                         .cloned()
                         .unwrap_or_else(|| json!({}));
+                    let mut call = ToolCall::new(&metrics, tool_name);
+                    if let Some(app) = backend.app_handle() {
+                        crate::agent_hooks::bridge_tool(app, header_session_id.as_deref().unwrap_or(""), tool_name);
+                    }
                     let response = match dispatch_tool(
                         &backend,
                         tool_name,
@@ -810,6 +863,8 @@ async fn handle_connection(
                             }),
                         ),
                     };
+                    call.ok = response["result"]["isError"] == false;
+                    drop(call);
                     write_json(&mut stream, "200 OK", &response).await
                 }
                 other => {
@@ -1413,6 +1468,13 @@ mod tests {
         )
         .await;
         assert_eq!(empty_res["result"]["isError"], true);
+        let info = status(Some(&bridge));
+        assert_eq!(info["calls"], 2);
+        assert_eq!(info["failed"], 1);
+        assert_eq!(info["active"], 0);
+        assert_eq!(info["recent"][0]["name"], "hub_ui_render");
+        assert!(!info.to_string().contains(&bridge.token));
+        assert!(!info.to_string().contains("chat-123"));
 
         // Oversized payload rejected (> 64 KiB)
         let big = "a".repeat(MAX_UI_PAYLOAD_BYTES + 1);
