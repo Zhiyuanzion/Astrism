@@ -2205,7 +2205,7 @@ function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
   `;
 
   const topoBlock = `
-    <div class="swarm-hive-topo-host" id="swarm-hive-topo-host"></div>
+    <div class="swarm-hive-topo-host" id="swarm-hive-topo-host" style="height:360px;min-height:320px;display:flex;flex-direction:column;"></div>
   `;
 
   return `
@@ -2355,22 +2355,39 @@ export function renderSwarmWorkspace(
       b.classList.toggle("is-active", b.dataset.swarmTab === activeTab);
     }
 
+    if (paneEl.__swarmStarmapCtrl) {
+      paneEl.__swarmStarmapCtrl.destroy?.();
+      paneEl.__swarmStarmapCtrl = null;
+    }
+
     if (activeTab === "overview") {
       swarmDrawerBodyEl.innerHTML = buildSwarmOverviewHtml(room, chiefName, {
         agentSvg,
       });
       const topoHost = swarmDrawerBodyEl.querySelector("#swarm-hive-topo-host");
       if (topoHost) {
-        mountHiveTopology(topoHost, room, {
-          avatar: (agentType, cell) =>
-            cell?.avatar
-              ? renderMemberAvatarHtml({ agent_type: agentType, avatar: cell.avatar }, agentSvg, "is-xs")
-              : agentSvg
-                ? agentSvg(agentType)
-                : "",
-          onOpenMembers: () => {
+        paneEl.__swarmStarmapCtrl = mountGalaxiaStarmap(topoHost, {
+          level: "session",
+          room,
+          roomId: room.id,
+          projectPath: room.project_dir || "",
+          sessionTitle: room.goal || room.title || "",
+          compact: true,
+          exitLabel: "成员",
+          enableEscape: false,
+          avatar: agentSvg,
+          markdown: renderSafeMarkdown,
+          onExit: () => {
             sharedUiState.swarmDrawerTab = "members";
             paintSwarmDrawer();
+          },
+          onRoomUpdate: (next) => {
+            if (!next?.id) return;
+            const rooms = store.nexus.swarm_rooms || [];
+            const idx = rooms.findIndex((r) => r.id === next.id);
+            if (idx >= 0) rooms[idx] = { ...rooms[idx], ...next };
+            else rooms.push(next);
+            onStateChange?.();
           },
         });
       }
