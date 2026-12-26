@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
 import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./hive.js";
+import { ensureGalaxiaStarmapOverlay } from "./galaxia-starmap.js";
 import { icon } from "./library-groups.js";
 
 const HEAD_STATUS = {
@@ -219,13 +220,22 @@ export function installSwarmPanel(container, hooks) {
     });
   }
   sidebar.innerHTML = `<header class="swarm-panel-head">
-    <span class="swarm-head-brand">${icon("members", 16)}<strong class="swarm-head-title">Swarm</strong></span>
+    <span class="swarm-head-brand">${icon("members", 16)}<strong class="swarm-head-title">Galaxia 实时协作</strong></span>
     <span class="swarm-head-status" hidden><i class="swarm-head-dot"></i><span></span></span>
     <button type="button" class="library-icon" data-swarm-refresh title="刷新协作" aria-label="刷新协作">↻</button>
-    <button type="button" class="library-icon" data-swarm-close title="关闭 Swarm (Esc)" aria-label="关闭 Swarm">${icon("close")}</button>
+    <button type="button" class="library-icon" data-swarm-close title="关闭 Galaxia (Esc)" aria-label="关闭 Galaxia">${icon("close")}</button>
     </header>
+    <div class="galaxia-mini-bar" id="galaxia-mini-bar">
+      <div class="galaxia-mini-info">
+        <span class="galaxia-mini-count" data-galaxia-count><i></i><span>0 位子代理</span></span>
+        <span class="galaxia-disp-pill" data-galaxia-disp-pill data-state="idle">待命</span>
+      </div>
+      <button type="button" class="galaxia-mini-jump" data-open-starmap title="在主工作区打开 Stella 中心星图画布">
+        <span>✦</span><span>打开 Stella 星图</span>
+      </button>
+    </div>
     <div class="swarm-scope" hidden>
-      <strong></strong><select class="input" aria-label="切换 Swarm 任务"></select>
+      <strong></strong><select class="input" aria-label="切换 Galaxia 任务"></select>
     </div>
     <div class="swarm-panel-content"></div>`;
 
@@ -236,6 +246,9 @@ export function installSwarmPanel(container, hooks) {
   const headTitle = sidebar.querySelector(".swarm-head-title");
   const headStatus = sidebar.querySelector(".swarm-head-status");
   const headStatusText = headStatus.querySelector("span");
+  const miniCountEl = sidebar.querySelector("[data-galaxia-count]");
+  const miniPillEl = sidebar.querySelector("[data-galaxia-disp-pill]");
+  const openStarmapBtn = sidebar.querySelector("[data-open-starmap]");
   const closeBtn = sidebar.querySelector("[data-swarm-close]");
   const refresh = sidebar.querySelector("[data-swarm-refresh]");
 
@@ -245,14 +258,55 @@ export function installSwarmPanel(container, hooks) {
   let options = "";
   let previousFocus;
 
-  function updateHeader(run, scopeTitle) {
+  function updateMiniBar(run, allRuns = []) {
+    if (!miniCountEl || !miniPillEl) return;
+    const members = run?.members || [];
+    const steps = run?.hive?.steps || [];
+    const activeSubagents = run
+      ? members.filter((m) => ["working", "running", "planning"].includes(m.status)).length +
+        steps.filter((s) => ["working", "running", "planning"].includes(s.status)).length
+      : 0;
+    const totalCount = run ? members.length || steps.length : allRuns.reduce((n, r) => n + (r.members?.length || 0), 0);
+    const pendingDisp = run?.hive?.pending_dispersion || run?.pending_dispersion;
+    const awaiting = pendingDisp && pendingDisp.status === "awaiting_confirm";
+    const dispMode = run?.hive?.dispersion_mode || run?.dispersion_mode || "confirm";
+    const st = run ? hiveStatus(run) : "idle";
+    const isBusy = activeSubagents > 0 || st === "running" || st === "planning";
+
+    miniCountEl.classList.toggle("is-busy", isBusy);
+    miniCountEl.querySelector("span").textContent = activeSubagents > 0
+      ? `${activeSubagents} 活跃 / 共 ${Math.max(totalCount, activeSubagents)} 位`
+      : totalCount > 0
+        ? `共 ${totalCount} 位子代理`
+        : "暂无活跃子代理";
+
+    if (awaiting) {
+      miniPillEl.dataset.state = "awaiting_confirm";
+      miniPillEl.textContent = "Dispersion 待确认";
+    } else if (isBusy) {
+      miniPillEl.dataset.state = "running";
+      miniPillEl.textContent = dispMode === "auto" ? "全自动色散中" : "色散执行中";
+    } else if (st === "completed" || st === "done") {
+      miniPillEl.dataset.state = "done";
+      miniPillEl.textContent = "已完成";
+    } else if (st === "failed" || st === "error" || st === "interrupted") {
+      miniPillEl.dataset.state = "failed";
+      miniPillEl.textContent = "需关注";
+    } else {
+      miniPillEl.dataset.state = "idle";
+      miniPillEl.textContent = dispMode === "auto" ? "全自动色散" : "确认后色散";
+    }
+  }
+
+  function updateHeader(run, scopeTitle, allRuns = []) {
+    updateMiniBar(run, allRuns);
     if (!run) {
-      headTitle.textContent = "Swarm";
-      headTitle.title = "Swarm";
+      headTitle.textContent = "Galaxia 实时协作";
+      headTitle.title = "Galaxia 实时协作";
       headStatus.hidden = true;
       return;
     }
-    const title = run.goal || run.title || scopeTitle || "Swarm";
+    const title = run.goal || run.title || scopeTitle || "Galaxia 实时协作";
     headTitle.textContent = title;
     headTitle.title = title;
     if (run.hive?.mode === "native") {
@@ -288,10 +342,10 @@ export function installSwarmPanel(container, hooks) {
     trigger.classList.toggle("has-active-swarm", hasBusy);
     trigger.dataset.busy = hasBusy ? "1" : "";
     trigger.title = hasBusy
-      ? `Swarm · 协作进行中（${count} 位成员）`
+      ? `Galaxia · 协作进行中（${count} 位成员）`
       : count
-        ? `Swarm · ${count} 位成员`
-        : "Swarm · 查看协作进度与成员";
+        ? `Galaxia · ${count} 位成员`
+        : "Galaxia · 查看实时协作与 Stella 星图";
     if (sidebar.hidden && !opening) return;
     if (!opening && scope.owner !== owner) {
       if (host.clientWidth < 640) return close({ restore: false });
@@ -313,7 +367,7 @@ export function installSwarmPanel(container, hooks) {
               ? "子代理 · " + run.members.length + (runs.some((r) => r.hive.mode === "group") ? " · " + run.title : "")
               : run.hive.mode === "group"
                 ? "群聊成员 · " + run.members.length
-                : (isAutonomousHive(run) ? "自主 · " : "/swarm · ") + run.goal;
+                : (isAutonomousHive(run) ? "色散 · " : "/galaxia · ") + run.goal;
           return new Option(title, run.id);
         })
       );
@@ -323,11 +377,11 @@ export function installSwarmPanel(container, hooks) {
     source.hidden = runs.length < 2;
     const preferred = id || choices.get(owner);
     current = runs.find((r) => r.id === preferred) || runs[0];
-    updateHeader(current, scope.title);
+    updateHeader(current, scope.title, runs);
     if (!current) {
       if (!pane.querySelector(".swarm-empty")) {
-        pane.innerHTML = `<div class="swarm-empty">${icon("members", 28)}<strong>暂无协作任务</strong>
-          <p>主代理在对话中调用协作/委派工具或子代理时，任务流与移交链路会自动显示在这里</p></div>`;
+        pane.innerHTML = `<div class="swarm-empty">${icon("members", 28)}<strong>暂无 Galaxia 协作任务</strong>
+          <p>在 Stella 主 Bot 中发起 Dispersion 拆解，或在对话中输入 /galaxia 后，星图与协作状态会实时同步到这里</p></div>`;
       }
     } else {
       choices.set(owner, current.id);
@@ -350,7 +404,7 @@ export function installSwarmPanel(container, hooks) {
         onUpdate(next) {
           if (next) hooks.update(next);
           if (current?.id !== roomId) return null;
-          if (next) updateHeader(next, scope.title);
+          if (next) updateHeader(next, scope.title, runs);
           return next || current;
         },
       });
@@ -368,6 +422,39 @@ export function installSwarmPanel(container, hooks) {
 
   trigger.onclick = toggle;
   closeBtn.onclick = () => close();
+  ensureGalaxiaStarmapOverlay();
+  openStarmapBtn?.addEventListener("click", () => {
+    const scope = hooks.scope();
+    const rawId = current?.id || "";
+    const isRealRoom = rawId && !rawId.startsWith("native:") && !rawId.startsWith("group:");
+    const roomId = isRealRoom ? rawId : rawId.startsWith("group:") ? rawId.slice(6) : "";
+    const sessionId =
+      current?.session_id ||
+      (scope?.owner && !String(scope.owner).startsWith("swarm:") && !String(scope.owner).startsWith("chief")
+        ? String(scope.owner).replace(/^(chat|session|past):/, "")
+        : "");
+    const projectPath = current?.project_dir || "";
+    const sessionTitle = current?.goal || current?.title || scope?.title || "";
+    window.dispatchEvent(
+      new CustomEvent("galaxia:open-starmap", {
+        detail: {
+          level: "session",
+          roomId,
+          sessionId,
+          projectPath,
+          sessionTitle,
+          avatar: hooks.avatar,
+          markdown: hooks.markdown,
+          onRoomUpdate: (next) => {
+            if (next) hooks.update?.(next);
+          },
+          onOpenRoom: (rid) => {
+            hooks.openStarmap?.(rid);
+          },
+        },
+      })
+    );
+  });
   source.onchange = () => sync({ id: source.value });
   refresh.onclick = async () => {
     refresh.disabled = true;
@@ -398,6 +485,8 @@ export function installSwarmPanel(container, hooks) {
     "keydown",
     (e) => {
       if (sidebar.hidden || e.key !== "Escape" || e.isComposing || !sidebar.offsetWidth || document.querySelector("dialog[open]")) return;
+      if (document.querySelector("#galaxia-starmap-global-overlay")) return;
+      if (pane.querySelector(".galaxia-3l-root")) return;
       if (!sidebar.contains(e.target) && host.clientWidth >= 940) return;
       e.preventDefault();
       e.stopPropagation();

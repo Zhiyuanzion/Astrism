@@ -784,6 +784,9 @@ async function invokeCmd(cmd, args = {}) {
     }
     case "hive_start":
     case "hive_message":
+    case "galaxia_set_dispersion_mode":
+    case "galaxia_confirm_dispersion":
+    case "galaxia_reject_dispersion":
       throw new Error("浏览器预览不执行任务，请使用桌面版面板。");
     case "swarm_create_room": {
       const labels = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex", pi: "Pi", "custom:omp": "OMP", omp: "OMP", dsh: "DSH" };
@@ -988,6 +991,82 @@ async function invokeCmd(cmd, args = {}) {
       }
       return structuredClone(mockState.nexus);
     }
+    case "iris_scan_project_arch": {
+      const cwd = String(args.cwd || "d:\\demo-project");
+      const useAi = Boolean(args.useAi);
+      return {
+        cwd,
+        total_files: 34,
+        total_loc: 4820,
+        scanned_at_ms: Date.now(),
+        ai_annotated: useAi,
+        dirty: false,
+        truncated: false,
+        nodes: [
+          {
+            id: "src/scripts/views",
+            name: "views",
+            layer: "ui",
+            dir: "src/scripts/views",
+            files: ["src/scripts/views/project-files.js", "src/scripts/views/iris-arch.js"],
+            file_count: 10,
+            loc: 2100,
+            summary: useAi ? "负责代码预览、实时跟随与组件架构可视化。" : "界面视图「views」（10 个文件）。",
+            key_exports: ["openProjectFiles", "openCodePreview", "mountIrisArch"],
+          },
+          {
+            id: "src/plugins/iris",
+            name: "plugins/iris",
+            layer: "plugin",
+            dir: "src/plugins/iris",
+            files: ["src/plugins/iris/index.js"],
+            file_count: 4,
+            loc: 620,
+            summary: useAi ? "Iris 三档可视化插件渲染与状态持久化。" : "插件模块「plugins/iris」（4 个文件）。",
+            key_exports: ["renderIrisWidget"],
+          },
+          {
+            id: "src/scripts",
+            name: "scripts",
+            layer: "service",
+            dir: "src/scripts",
+            files: ["src/scripts/api.js", "src/scripts/main.js"],
+            file_count: 6,
+            loc: 840,
+            summary: useAi ? "前端 Tauri IPC 桥接与事件分发中心。" : "服务与桥接「scripts」（6 个文件）。",
+            key_exports: ["api"],
+          },
+          {
+            id: "src-tauri/src/commands",
+            name: "commands",
+            layer: "backend",
+            dir: "src-tauri/src/commands",
+            files: ["src-tauri/src/commands/project_arch.rs", "src-tauri/src/commands/herdr.rs"],
+            file_count: 8,
+            loc: 910,
+            summary: useAi ? "Rust 后端命令，处理会话流、文件预览与架构扫描。" : "后端逻辑「commands」（8 个文件）。",
+            key_exports: ["iris_scan_project_arch", "scan_project_architecture"],
+          },
+          {
+            id: "src-tauri/src/plugins",
+            name: "plugins",
+            layer: "plugin",
+            dir: "src-tauri/src/plugins",
+            files: ["src-tauri/src/plugins/lumen.rs", "src-tauri/src/plugins/mirage.rs"],
+            file_count: 6,
+            loc: 350,
+            summary: useAi ? "Lumen 项目状态缓存与 Mirage 混合记忆检索。" : "插件模块「plugins」（6 个文件）。",
+            key_exports: ["load_project_state", "save_arch_cache"],
+          },
+        ],
+        edges: [
+          { from: "src/scripts/views", to: "src/scripts", count: 7, relation: useAi ? "调用 IPC" : "调用服务" },
+          { from: "src/scripts/views", to: "src/plugins/iris", count: 3, relation: useAi ? "渲染卡片" : "交互插件" },
+          { from: "src/scripts", to: "src-tauri/src/commands", count: 9, relation: useAi ? "转发命令" : "转发请求" },
+          { from: "src-tauri/src/commands", to: "src-tauri/src/plugins", count: 5, relation: useAi ? "读写缓存" : "驱动插件" },
+        ],
+      };
+    }
     default:
       throw new Error(`未知命令: ${cmd}`);
   }
@@ -1055,6 +1134,8 @@ export const api = {
   projectFilesList: (token, relative) => invokeCmd("project_files_list", { token, relative }),
   projectFilesPreview: (token, relative) => invokeCmd("project_files_preview", { token, relative }),
   projectFilesRevoke: (token) => invokeCmd("project_files_revoke", { token }),
+  irisScanProjectArch: (cwd, { forceRefresh = false, useAi = false } = {}) =>
+    invokeCmd("iris_scan_project_arch", { cwd, forceRefresh, useAi }),
   ensureTempChatDir: () => invokeCmd("herdr_ensure_temp_chat_dir"),
   nexusLoadState: () => invokeCmd("nexus_load_state"),
   nexusSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null) =>
@@ -1088,12 +1169,23 @@ export const api = {
   hiveStart: (payload = {}) => {
     const clean = {};
     for (const [k, v] of Object.entries(payload || {})) {
-      if (v !== undefined) clean[k] = v;
+      if (v === undefined) continue;
+      if (k === "dispersionMode") {
+        clean.dispersion_mode = v;
+      } else {
+        clean[k] = v;
+      }
     }
     return invokeCmd("hive_start", clean);
   },
   hiveMessage: (roomId, content = "", action = "note") =>
     invokeCmd("hive_message", { room_id: roomId, content: String(content ?? ""), action: action || "note" }),
+  galaxiaSetDispersionMode: (roomId, mode) =>
+    invokeCmd("galaxia_set_dispersion_mode", { roomId, mode }),
+  galaxiaConfirmDispersion: (roomId, tasks) =>
+    invokeCmd("galaxia_confirm_dispersion", { roomId, tasks }),
+  galaxiaRejectDispersion: (roomId, reason = "") =>
+    invokeCmd("galaxia_reject_dispersion", { roomId, reason }),
   swarmCreateRoom: (title, members = [], memberModels = null, projectDir = null, memberSpecs = null, goal = null) =>
     invokeCmd("swarm_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
   swarmDeleteRoom: (roomId) =>

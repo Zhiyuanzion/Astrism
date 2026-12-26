@@ -1,5 +1,13 @@
-// Declarative UI compiler & streaming-safe AST builder.
+// Iris 3-Tier Visualization compiler & streaming-safe AST builder.
 // Pure module (no DOM, no eval, no innerHTML): safe for browser and Node tests.
+
+export const IRIS_TIERS = Object.freeze(["light", "standard", "boost"]);
+
+export function normalizeTier(raw, fallback = "standard") {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "light" || s === "standard" || s === "boost") return s;
+  return fallback;
+}
 
 export const ALLOWLIST_CONTAINER_TAGS = new Set([
   "ui-card",
@@ -7,6 +15,9 @@ export const ALLOWLIST_CONTAINER_TAGS = new Set([
   "ui-table",
   "ui-collapse",
   "ui-form",
+  "ui-tabs",
+  "ui-tab",
+  "ui-checklist",
 ]);
 
 export const ALLOWLIST_LEAF_TAGS = new Set([
@@ -16,6 +27,7 @@ export const ALLOWLIST_LEAF_TAGS = new Set([
   "ui-button",
   "ui-progress",
   "ui-chart",
+  "ui-check",
 ]);
 
 export const ALLOWLIST_TAGS = new Set([...ALLOWLIST_CONTAINER_TAGS, ...ALLOWLIST_LEAF_TAGS]);
@@ -32,18 +44,23 @@ const ALLOWLIST_TONES = new Set([
   "violet",
 ]);
 
-const ALLOWLIST_ACTIONS = new Set(["set", "toggle", "increment", "reset", "copy", "submit"]);
+const ALLOWLIST_ACTIONS = new Set(["set", "toggle", "increment", "reset", "copy", "submit", "dispatch"]);
 const ALLOWLIST_INPUT_TYPES = new Set(["text", "number", "select"]);
 const ALLOWLIST_CHART_TYPES = new Set(["bar", "sparkline"]);
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const TAG_NAMES_PATTERN = [...ALLOWLIST_TAGS].join("|");
-const MARKUP_DETECT_RE = new RegExp(`<(?:${TAG_NAMES_PATTERN})(?=[\\s/>]|$)|\`\`\`(?:ui-spec|hub-ui)\\b`, "i");
+const MARKUP_DETECT_RE = new RegExp(
+  `<(?:${TAG_NAMES_PATTERN}|ui-boost)(?=[\\s/>]|$)|\`\`\`(?:ui-spec|hub-ui|iris-boost)\\b`,
+  "i",
+);
 
 const DEFAULT_MAX_NODES = 240;
 const MAX_TABLE_ROWS = 120;
 const MAX_TABLE_COLS = 16;
 const MAX_CHART_POINTS = 64;
+const MAX_TABS = 16;
+const MAX_CHECKS = 120;
 const MAX_ATTR_LEN = 4000;
 
 export function escapeHtml(value) {
@@ -231,7 +248,6 @@ function parseTableRowsFromText(text) {
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
-    // Skip markdown alignment separators like |---|---| or | :---: | ---: |
     if (line.includes("|") && /^\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?$/.test(line)) continue;
     let cells;
     if (line.includes("|")) {
@@ -334,6 +350,12 @@ function findTagEnd(text, startIndex) {
   return -1;
 }
 
+let autoSeq = 0;
+
+function nextId(prefix) {
+  return `${prefix}-${++autoSeq}`;
+}
+
 function buildElementNode(tag, attrs, state, warnings) {
   const name = tag.toLowerCase();
   if (name === "ui-card") {
@@ -365,8 +387,11 @@ function buildElementNode(tag, attrs, state, warnings) {
   if (name === "ui-table") {
     return {
       type: "table",
+      id: isSafeStateKey(attrs.id) ? attrs.id : "",
       title: clip(attrs.title ?? "", 140),
       columns: parseList(attrs.columns).slice(0, MAX_TABLE_COLS),
+      sortable: toBool(attrs.sortable, false),
+      filterable: toBool(attrs.filterable, false),
       rows: [],
     };
   }
@@ -374,6 +399,44 @@ function buildElementNode(tag, attrs, state, warnings) {
     const rawCells = attrs.cells ?? attrs.values ?? "";
     const cells = parseList(rawCells).slice(0, MAX_TABLE_COLS);
     return { type: "row", cells };
+  }
+  if (name === "ui-tabs") {
+    return {
+      type: "tabs",
+      id: isSafeStateKey(attrs.id) ? attrs.id : "",
+      title: clip(attrs.title ?? "", 140),
+      active: attrs.active ? clip(attrs.active, 64) : "",
+      children: [],
+    };
+  }
+  if (name === "ui-tab") {
+    return {
+      type: "tab",
+      id: isSafeStateKey(attrs.id) ? attrs.id : "",
+      title: clip(attrs.title ?? "标签页", 80),
+      active: toBool(attrs.active, false),
+      children: [],
+    };
+  }
+  if (name === "ui-checklist") {
+    return {
+      type: "checklist",
+      id: isSafeStateKey(attrs.id) ? attrs.id : "",
+      title: clip(attrs.title ?? "", 140),
+      children: [],
+    };
+  }
+  if (name === "ui-check") {
+    const id = isSafeStateKey(attrs.id) ? attrs.id : "";
+    const checked = toBool(attrs.checked, false);
+    return {
+      type: "check",
+      id,
+      label: clip(attrs.label ?? "检查项", 240),
+      note: clip(attrs.note ?? "", 240),
+      checked,
+      tone: sanitizeTone(attrs.tone),
+    };
   }
   if (name === "ui-collapse") {
     return {
@@ -384,7 +447,7 @@ function buildElementNode(tag, attrs, state, warnings) {
     };
   }
   if (name === "ui-form") {
-    const id = isSafeStateKey(attrs.id) ? attrs.id : `form-${Math.random().toString(36).slice(2, 8)}`;
+    const id = isSafeStateKey(attrs.id) ? attrs.id : nextId("form");
     return {
       type: "form",
       id,
@@ -471,8 +534,25 @@ function appendTextToFrame(frame, text, state, warnings, budget) {
     }
     return;
   }
-  if (frame.node.type === "metrics") {
-    return; // Ignore stray whitespace/text inside <ui-metrics>
+  if (frame.node.type === "checklist") {
+    // Allow convenient markdown-style "- [x] item" lines inside <ui-checklist>
+    for (const rawLine of String(text).split("\n")) {
+      const m = /^\s*[-*]\s*\[([ xX])\]\s*(.+)$/.exec(rawLine);
+      if (!m) continue;
+      if (frame.node.children.length >= MAX_CHECKS || !budget.take(warnings)) break;
+      frame.node.children.push({
+        type: "check",
+        id: "",
+        label: clip(m[2].trim(), 240),
+        note: "",
+        checked: m[1].toLowerCase() === "x",
+        tone: "",
+      });
+    }
+    return;
+  }
+  if (frame.node.type === "metrics" || frame.node.type === "tabs") {
+    return;
   }
   const trimmed = text.replace(/^\n+|\n+$/g, "");
   if (!trimmed.trim()) return;
@@ -489,6 +569,18 @@ function appendChildToFrame(frame, child) {
   }
   if (frame.node.type === "metrics") {
     if (child.type === "metric") frame.node.children.push(child);
+    return;
+  }
+  if (frame.node.type === "tabs") {
+    if (child.type === "tab" && frame.node.children.length < MAX_TABS) {
+      frame.node.children.push(child);
+    }
+    return;
+  }
+  if (frame.node.type === "checklist") {
+    if (child.type === "check" && frame.node.children.length < MAX_CHECKS) {
+      frame.node.children.push(child);
+    }
     return;
   }
   if (Array.isArray(frame.node.children)) {
@@ -519,7 +611,6 @@ export function compileUiBlock(raw, options = {}) {
       appendTextToFrame(stack[stack.length - 1], text.slice(pos, lt), state, warnings, budget);
     }
 
-    // Check closing tag
     const closeMatch = text.slice(lt).match(/^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/);
     if (closeMatch) {
       const closeTag = closeMatch[1].toLowerCase();
@@ -537,7 +628,6 @@ export function compileUiBlock(raw, options = {}) {
         pos = lt + closeMatch[0].length;
         continue;
       }
-      // Disallowed closing tag: escape as literal text
       warnings.push(`已转义非白名单标签: </${closeTag}>`);
       if (budget.take(warnings)) {
         appendChildToFrame(stack[stack.length - 1], { type: "escaped", raw: closeMatch[0] });
@@ -546,10 +636,8 @@ export function compileUiBlock(raw, options = {}) {
       continue;
     }
 
-    // Check opening or self-closing tag
     const openMatch = text.slice(lt).match(/^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)/);
     if (!openMatch) {
-      // Bare '<' character or truncated tag during streaming
       if (streaming && lt + 1 >= text.length) {
         pending = true;
         appendChildToFrame(stack[stack.length - 1], { type: "pending", kind: "tag", raw: text.slice(lt) });
@@ -574,7 +662,6 @@ export function compileUiBlock(raw, options = {}) {
         });
         break;
       }
-      // Non-streaming truncated tag: render safely as escaped text
       warnings.push(`标签未闭合: <${tagName}>`);
       if (budget.take(warnings)) {
         appendChildToFrame(stack[stack.length - 1], { type: "escaped", raw: clip(text.slice(lt), 400) });
@@ -588,7 +675,6 @@ export function compileUiBlock(raw, options = {}) {
 
     if (!ALLOWLIST_TAGS.has(tagName)) {
       warnings.push(`已拦截非白名单标签: <${tagName}>`);
-      // If it's a script/style/iframe paired block, swallow interior safely as escaped text
       if (tagName === "script" || tagName === "style" || tagName === "iframe") {
         const endRe = new RegExp(`</${tagName}\\s*>`, "i");
         const rest = text.slice(gt + 1);
@@ -620,7 +706,6 @@ export function compileUiBlock(raw, options = {}) {
     pos = gt + 1;
   }
 
-  // Handle unclosed container tags gracefully
   if (stack.length > 1) {
     pending = true;
     for (let i = stack.length - 1; i >= 1; i--) {
@@ -664,11 +749,9 @@ function compileJsonNode(raw, state, warnings, budget) {
         : Array.isArray(raw.components)
           ? raw.components
           : [];
-    if (rawChildren.length) {
-      for (const child of rawChildren) {
-        const compiled = compileJsonNode(child, state, warnings, budget);
-        if (compiled) node.children.push(compiled);
-      }
+    for (const child of rawChildren) {
+      const compiled = compileJsonNode(child, state, warnings, budget);
+      if (compiled) node.children.push(compiled);
     }
     return node;
   }
@@ -727,9 +810,92 @@ function compileJsonNode(raw, state, warnings, budget) {
       : [];
     return {
       type: "table",
+      id: isSafeStateKey(raw.id) ? raw.id : "",
       title: clip(raw.title ?? "", 140),
       columns,
+      sortable: toBool(raw.sortable, false),
+      filterable: toBool(raw.filterable, false),
       rows,
+    };
+  }
+
+  if (rawType === "tabs") {
+    const list = Array.isArray(raw.tabs)
+      ? raw.tabs
+      : Array.isArray(raw.children)
+        ? raw.children
+        : [];
+    const node = {
+      type: "tabs",
+      id: isSafeStateKey(raw.id) ? raw.id : "",
+      title: clip(raw.title ?? "", 140),
+      active: raw.active ? clip(raw.active, 64) : "",
+      children: [],
+    };
+    for (const item of list.slice(0, MAX_TABS)) {
+      const normalized = item && !item.type ? { ...item, type: "tab" } : item;
+      const compiled = compileJsonNode(normalized, state, warnings, budget);
+      if (compiled && compiled.type === "tab") node.children.push(compiled);
+    }
+    return node;
+  }
+
+  if (rawType === "tab") {
+    const node = {
+      type: "tab",
+      id: isSafeStateKey(raw.id) ? raw.id : "",
+      title: clip(raw.title ?? "标签页", 80),
+      active: toBool(raw.active, false),
+      children: [],
+    };
+    if (typeof raw.body === "string" && raw.body.trim()) {
+      node.children.push({ type: "text", text: clip(raw.body, 4000) });
+    }
+    const rawChildren = Array.isArray(raw.children)
+      ? raw.children
+      : Array.isArray(raw.nodes)
+        ? raw.nodes
+        : [];
+    for (const child of rawChildren) {
+      const compiled = compileJsonNode(child, state, warnings, budget);
+      if (compiled) node.children.push(compiled);
+    }
+    return node;
+  }
+
+  if (rawType === "checklist") {
+    const list = Array.isArray(raw.items)
+      ? raw.items
+      : Array.isArray(raw.children)
+        ? raw.children
+        : [];
+    const node = {
+      type: "checklist",
+      id: isSafeStateKey(raw.id) ? raw.id : "",
+      title: clip(raw.title ?? "", 140),
+      children: [],
+    };
+    for (const item of list.slice(0, MAX_CHECKS)) {
+      if (typeof item === "string") {
+        if (!budget.take(warnings)) break;
+        node.children.push({ type: "check", id: "", label: clip(item, 240), note: "", checked: false, tone: "" });
+        continue;
+      }
+      const normalized = item && !item.type ? { ...item, type: "check" } : item;
+      const compiled = compileJsonNode(normalized, state, warnings, budget);
+      if (compiled && compiled.type === "check") node.children.push(compiled);
+    }
+    return node;
+  }
+
+  if (rawType === "check") {
+    return {
+      type: "check",
+      id: isSafeStateKey(raw.id) ? raw.id : "",
+      label: clip(raw.label ?? raw.text ?? "检查项", 240),
+      note: clip(raw.note ?? "", 240),
+      checked: toBool(raw.checked, false),
+      tone: sanitizeTone(raw.tone),
     };
   }
 
@@ -750,17 +916,15 @@ function compileJsonNode(raw, state, warnings, budget) {
         : Array.isArray(raw.components)
           ? raw.components
           : [];
-    if (rawCollapseChildren.length) {
-      for (const child of rawCollapseChildren) {
-        const compiled = compileJsonNode(child, state, warnings, budget);
-        if (compiled) node.children.push(compiled);
-      }
+    for (const child of rawCollapseChildren) {
+      const compiled = compileJsonNode(child, state, warnings, budget);
+      if (compiled) node.children.push(compiled);
     }
     return node;
   }
 
   if (rawType === "form") {
-    const id = isSafeStateKey(raw.id) ? raw.id : `form-${Math.random().toString(36).slice(2, 8)}`;
+    const id = isSafeStateKey(raw.id) ? raw.id : nextId("form");
     const node = {
       type: "form",
       id,
@@ -931,8 +1095,19 @@ export function compileJsonSpec(jsonText, options = {}) {
   };
 }
 
-// Split a full Markdown string into ordinary markdown segments and compiled UI segments.
-// Respects ordinary code fences (e.g. ```html) so code examples are never executed as UI.
+function parseBoostAttrs(attrString) {
+  const warnings = [];
+  const attrs = parseAttributes(attrString, warnings);
+  return {
+    title: clip(attrs.title ?? "", 160),
+    widgetId: isSafeStateKey(attrs["widget-id"] ?? attrs.widgetid ?? attrs.id)
+      ? attrs["widget-id"] ?? attrs.widgetid ?? attrs.id
+      : "",
+    height: attrs.height !== undefined ? toFiniteNumber(attrs.height, undefined) : undefined,
+  };
+}
+
+// Split a full Markdown string into ordinary markdown segments, compiled UI segments, and Boost segments.
 export function parseUiSegments(raw, options = {}) {
   const input = String(raw ?? "").replace(/\r\n/g, "\n");
   if (!input) return [];
@@ -945,7 +1120,9 @@ export function parseUiSegments(raw, options = {}) {
   let mdBuffer = [];
   let uiBuffer = [];
   let jsonBuffer = [];
-  let mode = "md"; // "md" | "code" | "json" | "ui"
+  let boostBuffer = [];
+  let boostMeta = null;
+  let mode = "md"; // "md" | "code" | "json" | "ui" | "boost-fence" | "boost-tag"
   let fenceLen = 0;
   let uiStack = [];
 
@@ -969,6 +1146,20 @@ export function parseUiSegments(raw, options = {}) {
     const compiled = compileJsonSpec(rawJson, { streaming: streaming || isPartial, maxNodes });
     segments.push({ kind: "ui", raw: rawJson, ...compiled });
     jsonBuffer = [];
+  };
+
+  const flushBoost = (isPartial = false) => {
+    const html = boostBuffer.join("\n");
+    segments.push({
+      kind: "boost",
+      html,
+      title: boostMeta?.title || "",
+      widgetId: boostMeta?.widgetId || "",
+      height: boostMeta?.height,
+      pending: streaming || isPartial,
+    });
+    boostBuffer = [];
+    boostMeta = null;
   };
 
   const updateUiStack = (line) => {
@@ -996,7 +1187,6 @@ export function parseUiSegments(raw, options = {}) {
 
       const gt = findTagEnd(line, fullStart + match[0].length);
       if (gt === -1) {
-        // Incomplete opening tag at end of line (likely streaming)
         if (ALLOWLIST_CONTAINER_TAGS.has(tag)) uiStack.push(tag);
         break;
       }
@@ -1028,6 +1218,29 @@ export function parseUiSegments(raw, options = {}) {
       continue;
     }
 
+    if (mode === "boost-fence") {
+      if (new RegExp(`^\`{${fenceLen},}\\s*$`).test(trimmed)) {
+        flushBoost(false);
+        mode = "md";
+      } else {
+        boostBuffer.push(line);
+      }
+      continue;
+    }
+
+    if (mode === "boost-tag") {
+      const closeIdx = line.search(/<\/ui-boost\s*>/i);
+      if (closeIdx >= 0) {
+        const before = line.slice(0, closeIdx);
+        if (before) boostBuffer.push(before);
+        flushBoost(false);
+        mode = "md";
+      } else {
+        boostBuffer.push(line);
+      }
+      continue;
+    }
+
     if (mode === "ui") {
       uiBuffer.push(line);
       updateUiStack(line);
@@ -1039,16 +1252,45 @@ export function parseUiSegments(raw, options = {}) {
     }
 
     // mode === "md"
-    const fenceOpen = trimmed.match(/^(`{3,})\s*([^\s`]*)/);
+    const fenceOpen = trimmed.match(/^(`{3,})\s*([^\s`]*)(?:\s+(.*))?$/);
     if (fenceOpen) {
       const lang = fenceOpen[2].toLowerCase();
       fenceLen = fenceOpen[1].length;
       if ((lang === "ui-spec" || lang === "hub-ui") && allowJsonFence) {
         flushMd();
         mode = "json";
+      } else if (lang === "iris-boost") {
+        flushMd();
+        boostMeta = parseBoostAttrs(fenceOpen[3] || "");
+        mode = "boost-fence";
       } else {
         mdBuffer.push(line);
         mode = "code";
+      }
+      continue;
+    }
+
+    const boostOpen = trimmed.match(/^<ui-boost\b/i);
+    if (boostOpen) {
+      const gt = findTagEnd(line, line.search(/<ui-boost\b/i) + 9);
+      if (gt === -1) {
+        flushMd();
+        boostMeta = { title: "", widgetId: "", height: undefined };
+        mode = "boost-tag";
+        continue;
+      }
+      const startIdx = line.search(/<ui-boost\b/i);
+      const attrStr = line.slice(startIdx + 9, gt);
+      boostMeta = parseBoostAttrs(attrStr);
+      const rest = line.slice(gt + 1);
+      const closeIdx = rest.search(/<\/ui-boost\s*>/i);
+      flushMd();
+      if (closeIdx >= 0) {
+        boostBuffer.push(rest.slice(0, closeIdx));
+        flushBoost(false);
+      } else {
+        if (rest) boostBuffer.push(rest);
+        mode = "boost-tag";
       }
       continue;
     }
@@ -1071,6 +1313,8 @@ export function parseUiSegments(raw, options = {}) {
 
   if (mode === "json") {
     flushJson(true);
+  } else if (mode === "boost-fence" || mode === "boost-tag") {
+    flushBoost(true);
   } else if (mode === "ui") {
     flushUi(true);
   } else {

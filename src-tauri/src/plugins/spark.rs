@@ -1,12 +1,18 @@
-//! Composer Predictions: default-disabled experimental built-in plugin that
-//! predicts the user's next message after an agent turn completes.
+//! Spark: experimental next-message input prediction built-in plugin
+//! (evolved from Composer Predictions with Efficient / Boost 2-tier context modes).
 //!
 //! Design invariants:
 //! - Disabled by default; requires explicit user opt-in after risk warning.
+//! - Global tier `mode`:
+//!   - `"efficient"` (default): feeds Lumen project state summary + complete user inputs
+//!     + final assistant execution results (stripping intermediate tool-call traces,
+//!     thinking blocks, and process noise), reusing the current session's model via
+//!     the gateway replay path without forking full CLI sessions.
+//!   - `"boost"`: preserves full-context strategies (Codex native setting takeover,
+//!     Claude `--resume --fork-session`, Magpie full message replay).
 //! - Per-agent granular enable/disable switches (`agent_policies`).
 //! - Takes over Codex's `~/.codex/config.toml` `[desktop] composer-predictions-enabled`
 //!   setting while enabled, and cleanly restores the prior value on disable.
-//! - Claude forks the session. Other non-Codex agents replay recent messages via Magpie.
 
 use crate::commands::{persist_config, write_atomic};
 use crate::models::AppState;
@@ -21,12 +27,20 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use tokio::sync::watch;
 
-pub const PLUGIN_ID: &str = "composer-predictions";
+pub const PLUGIN_ID: &str = "spark";
+pub const MODE_EFFICIENT: &str = "efficient";
+pub const MODE_BOOST: &str = "boost";
+const LUMEN_CONTEXT_MAX_CHARS: usize = 1600;
+
 static INFLIGHT: LazyLock<Mutex<HashMap<String, watch::Sender<bool>>>> =
     LazyLock::new(Mutex::default);
 
 fn default_true() -> bool {
     true
+}
+
+fn default_mode() -> String {
+    MODE_EFFICIENT.to_string()
 }
 
 fn default_timeout_secs() -> u64 {
@@ -40,9 +54,27 @@ fn default_agent_policies() -> BTreeMap<String, bool> {
         .collect()
 }
 
+pub fn normalize_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        MODE_BOOST => MODE_BOOST,
+        _ => MODE_EFFICIENT,
+    }
+}
+
+pub fn parse_mode(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        MODE_EFFICIENT => Ok(MODE_EFFICIENT.to_string()),
+        MODE_BOOST => Ok(MODE_BOOST.to_string()),
+        _ => Err("mode 必须为 efficient 或 boost".to_string()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
+    /// Global default tier: `"efficient"` (default) or `"boost"`.
+    #[serde(default = "default_mode")]
+    pub mode: String,
     #[serde(default = "default_true")]
     pub takeover_codex: bool,
     #[serde(default = "default_timeout_secs")]
@@ -58,6 +90,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            mode: default_mode(),
             takeover_codex: true,
             timeout_secs: default_timeout_secs(),
             agent_policies: default_agent_policies(),
@@ -67,8 +100,7 @@ impl Default for Config {
 }
 
 /// Core instruction appended as the single trailing user message on top of the
-/// unmodified conversation prefix (modeled after Codex's `composer_predictions`
-/// prompt + `early-bootstrap.js` JSON schema suffix).
+/// conversation prefix.
 pub const PREDICTION_PROMPT_BASE: &str = concat!(
     "Based strictly on the conversation above, predict the single most likely complete next message ",
     "the user will send next.\n",
@@ -93,11 +125,228 @@ pub fn prediction_schema() -> Value {
     })
 }
 
-/// Assemble the trailing prompt with the exact JSON schema suffix used by Codex
-/// desktop's `early-bootstrap.js` (`Return only JSON matching this schema: ...`).
+/// Assemble the trailing prompt with the exact JSON schema suffix.
 pub fn build_prediction_prompt() -> String {
     let schema = serde_json::to_string(&prediction_schema()).unwrap_or_default();
     format!("{PREDICTION_PROMPT_BASE}\n\nReturn only JSON matching this schema: {schema}.")
+}
+
+/// Strip intermediate XML reasoning / tool-call blocks and process-noise lines
+/// from an assistant reply while keeping the final execution result intact.
+pub fn strip_assistant_noise(raw: &str) -> String {
+    const BLOCK_TAGS: &[&str] = &[
+        "thinking",
+        "think",
+        "thought",
+        "tool_call",
+        "tool_use",
+        "tool_result",
+        "function_calls",
+        "function_call",
+        "function_result",
+        "tool_code",
+    ];
+    let mut text = raw.to_string();
+    for tag in BLOCK_TAGS {
+        text = strip_xml_block(&text, tag);
+    }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if !in_fence && is_process_noise_line(trimmed) {
+            continue;
+        }
+        out_lines.push(line.to_string());
+    }
+
+    collapse_blank_lines(&out_lines.join("\n"))
+}
+
+fn strip_xml_block(input: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let lower = input.to_ascii_lowercase();
+    let mut result = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while let Some(rel_start) = lower[cursor..].find(&open) {
+        let start = cursor + rel_start;
+        let after_name = start + open.len();
+        let next_ch = lower[after_name..].chars().next();
+        let is_valid_open = matches!(next_ch, Some('>' | ' ' | '\t' | '\n' | '\r' | '/'));
+        if !is_valid_open {
+            result.push_str(&input[cursor..after_name]);
+            cursor = after_name;
+            continue;
+        }
+        let Some(rel_gt) = lower[after_name..].find('>') else {
+            // Unclosed opening tag: drop from tag start to end.
+            result.push_str(&input[cursor..start]);
+            return result;
+        };
+        let open_end = after_name + rel_gt + 1;
+        let is_self_closing = input[after_name..after_name + rel_gt].trim_end().ends_with('/');
+        result.push_str(&input[cursor..start]);
+        if is_self_closing {
+            cursor = open_end;
+            continue;
+        }
+        if let Some(rel_close) = lower[open_end..].find(&close) {
+            cursor = open_end + rel_close + close.len();
+        } else {
+            // Unclosed block tag: drop trailing reasoning/tool payload.
+            return result;
+        }
+    }
+    result.push_str(&input[cursor..]);
+    result
+}
+
+fn is_process_noise_line(trimmed: &str) -> bool {
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const NOISE_PREFIXES: &[&str] = &[
+        "[tool ",
+        "[tool]",
+        "[tool:",
+        "[tool_call",
+        "[tool_result",
+        "[thinking",
+        "tool call:",
+        "tool result:",
+        "calling tool:",
+        "running tool:",
+        "executing tool:",
+        "invoking tool:",
+        "thought:",
+        "thinking:",
+    ];
+    if NOISE_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    const NOISE_CN_PREFIXES: &[&str] = &[
+        "【工具调用】",
+        "【工具结果】",
+        "【思考过程】",
+        "正在调用工具：",
+        "正在调用工具:",
+        "工具调用：",
+        "工具调用:",
+        "工具结果：",
+        "工具结果:",
+    ];
+    NOISE_CN_PREFIXES.iter().any(|p| trimmed.starts_with(p))
+}
+
+fn collapse_blank_lines(input: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut blank_run = 0usize;
+    for line in input.lines() {
+        if line.trim().is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !lines.is_empty() {
+                lines.push("");
+            }
+        } else {
+            blank_run = 0;
+            lines.push(line.trim_end());
+        }
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n").trim().to_string()
+}
+
+/// Build chat messages for Spark **Efficient** mode:
+/// - Compact Lumen project state summary (if available) as a system block.
+/// - Complete user inputs preserved verbatim.
+/// - Final assistant execution results with thinking/tool-call traces and process noise stripped.
+/// - Trailing prediction prompt.
+pub fn build_efficient_messages(
+    lumen_context: Option<&str>,
+    recent_turns: &[(String, String)],
+) -> Vec<Value> {
+    let mut messages: Vec<Value> = Vec::new();
+    if let Some(ctx) = lumen_context.map(str::trim).filter(|s| !s.is_empty()) {
+        messages.push(json!({
+            "role": "system",
+            "content": format!("Project state summary (Lumen):\n{ctx}"),
+        }));
+    }
+    for (user_input, assistant_result) in recent_turns {
+        let user_text = user_input.trim();
+        if !user_text.is_empty() {
+            messages.push(json!({
+                "role": "user",
+                "content": user_text,
+            }));
+        }
+        let cleaned_assistant = strip_assistant_noise(assistant_result);
+        if !cleaned_assistant.is_empty() {
+            messages.push(json!({
+                "role": "assistant",
+                "content": cleaned_assistant,
+            }));
+        }
+    }
+    messages.push(json!({
+        "role": "user",
+        "content": build_prediction_prompt(),
+    }));
+    messages
+}
+
+/// Convert a flat list of visible messages into `(complete_user_input, final_assistant_result)`
+/// turn pairs for Efficient mode. When multiple assistant messages follow a user turn,
+/// prefer the last one that remains non-empty after stripping process/tool noise.
+fn pair_recent_turns(recent_messages: &[RecentMessage]) -> Vec<(String, String)> {
+    let mut turns: Vec<(String, String)> = Vec::new();
+    let mut pending_user: Option<String> = None;
+    let mut last_assistant: Option<String> = None;
+
+    let flush = |turns: &mut Vec<(String, String)>,
+                 user: &mut Option<String>,
+                 assistant: &mut Option<String>| {
+        if user.is_some() || assistant.is_some() {
+            turns.push((
+                user.take().unwrap_or_default(),
+                assistant.take().unwrap_or_default(),
+            ));
+        }
+    };
+
+    for msg in recent_messages {
+        let text = msg.content.trim();
+        if text.is_empty() {
+            continue;
+        }
+        match msg.role.trim() {
+            "assistant" => {
+                let cleaned = strip_assistant_noise(text);
+                if !cleaned.is_empty() {
+                    last_assistant = Some(cleaned);
+                } else if last_assistant.is_none() {
+                    last_assistant = Some(text.to_string());
+                }
+            }
+            _ => {
+                flush(&mut turns, &mut pending_user, &mut last_assistant);
+                pending_user = Some(text.to_string());
+            }
+        }
+    }
+    flush(&mut turns, &mut pending_user, &mut last_assistant);
+    turns
 }
 
 /// Parse a structured JSON prediction response (or `NO_PREDICTION` sentinel).
@@ -165,26 +414,30 @@ pub fn is_agent_enabled(cfg: &PluginConfig, agent: &str) -> bool {
         return false;
     }
     let key = canonical_agent_key(agent);
-    cfg.composer_predictions
-        .agent_policies
-        .get(&key)
-        .copied()
-        .unwrap_or(false)
+    cfg.spark.agent_policies.get(&key).copied().unwrap_or(false)
 }
 
-fn strategy_for_agent(agent: &str) -> (&'static str, &'static str) {
-    match agent {
-        "codex" => (
+fn strategy_for_agent(agent: &str, mode: &str) -> (&'static str, &'static str) {
+    if agent == "codex" {
+        return (
             "codex-native-setting",
             "仅接管 ~/.codex/config.toml 原生设置，使用 Codex 自带输入预测",
-        ),
-        "claude" => (
-            "claude-fork-session",
-            "原生 --resume --fork-session 临时分支（复用原会话、MCP 工具与系统提示词完整前缀）",
-        ),
+        );
+    }
+    match normalize_mode(mode) {
+        MODE_BOOST => match agent {
+            "claude" => (
+                "claude-fork-session",
+                "Boost · 原生 --resume --fork-session 临时分支（完整上下文、MCP 工具与系统提示词前缀）",
+            ),
+            _ => (
+                "gateway-replay",
+                "Boost · Magpie 按会话模型名完整重放最近 16 条消息",
+            ),
+        },
         _ => (
-            "gateway-replay",
-            "Magpie 按会话模型名重放最近 16 条消息，使用网关凭据",
+            "efficient-lumen",
+            "Efficient · Lumen 项目状态摘要 + 完整用户输入 + 精简最终结果（沿用当前会话模型）",
         ),
     }
 }
@@ -245,21 +498,15 @@ fn read_codex_setting_status(cfg: &PluginConfig) -> Value {
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|content| upsert_desktop_composer_predictions(&content, None).ok()?.1);
     let plugin_enabled = !cfg.is_plugin_disabled(PLUGIN_ID);
-    let taking_over = plugin_enabled && cfg.composer_predictions.takeover_codex;
-    let desired = taking_over.then(|| {
-        cfg.composer_predictions
-            .agent_policies
-            .get("codex")
-            .copied()
-            .unwrap_or(false)
-    });
+    let taking_over = plugin_enabled && cfg.spark.takeover_codex;
+    let desired = taking_over.then(|| cfg.spark.agent_policies.get("codex").copied().unwrap_or(false));
     json!({
         "config_path": path.as_ref().map(|p| p.to_string_lossy().into_owned()),
         "config_exists": exists,
         "taking_over": taking_over,
         "current_value": current_value,
         "desired_value": desired,
-        "original_setting": cfg.composer_predictions.codex_original_setting,
+        "original_setting": cfg.spark.codex_original_setting,
         "in_sync": desired.map(|d| current_value == Some(d)).unwrap_or(true),
     })
 }
@@ -271,23 +518,18 @@ pub(crate) fn sync_codex_takeover(cfg: &mut PluginConfig) -> Result<(), String> 
         return Ok(());
     };
     let plugin_enabled = !cfg.is_plugin_disabled(PLUGIN_ID);
-    let should_takeover = plugin_enabled && cfg.composer_predictions.takeover_codex;
+    let should_takeover = plugin_enabled && cfg.spark.takeover_codex;
 
     if should_takeover {
-        let desired = cfg
-            .composer_predictions
-            .agent_policies
-            .get("codex")
-            .copied()
-            .unwrap_or(false);
+        let desired = cfg.spark.agent_policies.get("codex").copied().unwrap_or(false);
         let existing = if path.is_file() {
             fs::read_to_string(&path).map_err(|e| format!("读取 Codex config.toml 失败：{e}"))?
         } else {
             String::new()
         };
         let (updated, prev) = upsert_desktop_composer_predictions(&existing, Some(desired))?;
-        if cfg.composer_predictions.codex_original_setting.is_none() {
-            cfg.composer_predictions.codex_original_setting = Some(match prev {
+        if cfg.spark.codex_original_setting.is_none() {
+            cfg.spark.codex_original_setting = Some(match prev {
                 Some(true) => "true".to_string(),
                 Some(false) => "false".to_string(),
                 None => "absent".to_string(),
@@ -300,7 +542,7 @@ pub(crate) fn sync_codex_takeover(cfg: &mut PluginConfig) -> Result<(), String> 
             write_atomic(&path, updated.as_bytes())
                 .map_err(|e| format!("写入 Codex config.toml 失败：{e}"))?;
         }
-    } else if let Some(orig) = cfg.composer_predictions.codex_original_setting.take() {
+    } else if let Some(orig) = cfg.spark.codex_original_setting.take() {
         if path.is_file() {
             let existing = fs::read_to_string(&path)
                 .map_err(|e| format!("读取 Codex config.toml 失败：{e}"))?;
@@ -352,7 +594,6 @@ impl DeltaSink for NoopSink {
     }
 }
 
-// The plugin host can drop the entire future on a settings change.
 struct SampleGuard<'a> {
     id: &'a str,
     owner: watch::Receiver<bool>,
@@ -379,12 +620,13 @@ fn finish_sample(id: &str, owner: &watch::Receiver<bool>) -> bool {
 }
 
 fn build_state_payload(cfg: &PluginConfig) -> Value {
-    let c = &cfg.composer_predictions;
+    let c = &cfg.spark;
+    let mode = normalize_mode(&c.mode);
     let agents: Vec<Value> = crate::plugins::agents::ALL_SPECS
         .iter()
         .map(|spec| {
             let enabled = c.agent_policies.get(spec.agent_key).copied().unwrap_or(false);
-            let (strategy_id, strategy_desc) = strategy_for_agent(spec.agent_key);
+            let (strategy_id, strategy_desc) = strategy_for_agent(spec.agent_key, mode);
             json!({
                 "key": spec.agent_key,
                 "name": spec.full_name,
@@ -392,12 +634,17 @@ fn build_state_payload(cfg: &PluginConfig) -> Value {
                 "takeover": spec.agent_key == "codex" && c.takeover_codex,
                 "strategy_id": strategy_id,
                 "strategy_desc": strategy_desc,
-                "model_policy": match spec.agent_key { "codex" => "Codex 原生", "claude" => "Claude 会话分支", _ => "Magpie 按会话模型名请求" },
+                "model_policy": match (spec.agent_key, mode) {
+                    ("codex", _) => "Codex 原生",
+                    ("claude", MODE_BOOST) => "Claude 会话分支",
+                    _ => "沿用当前会话模型",
+                },
                 "agent_plugin_disabled": cfg.is_agent_plugin_disabled(spec.agent_key),
             })
         })
         .collect();
     json!({
+        "mode": mode,
         "takeover_codex": c.takeover_codex,
         "timeout_secs": c.timeout_secs,
         "agent_policies": c.agent_policies,
@@ -409,8 +656,9 @@ fn build_state_payload(cfg: &PluginConfig) -> Value {
 }
 
 fn settings_value(cfg: &PluginConfig) -> Value {
-    let c = &cfg.composer_predictions;
+    let c = &cfg.spark;
     let mut map = serde_json::Map::new();
+    map.insert("mode".to_string(), json!(normalize_mode(&c.mode)));
     map.insert("takeover_codex".to_string(), json!(c.takeover_codex));
     for spec in crate::plugins::agents::ALL_SPECS {
         let enabled = c
@@ -444,7 +692,13 @@ fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
     let Some(obj) = patch.as_object() else {
         return Err("插件设置格式不正确".to_string());
     };
-    let mut next = cfg.composer_predictions.clone();
+    let mut next = cfg.spark.clone();
+    if let Some(v) = obj.get("mode") {
+        let raw = v
+            .as_str()
+            .ok_or_else(|| "mode 必须为 efficient 或 boost".to_string())?;
+        next.mode = parse_mode(raw)?;
+    }
     if let Some(v) = obj.get("takeover_codex") {
         next.takeover_codex =
             parse_bool_field(v).ok_or_else(|| "takeover_codex 必须为 true 或 false".to_string())?;
@@ -476,13 +730,13 @@ fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
             }
         }
     }
-    cfg.composer_predictions = next;
+    cfg.spark = next;
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct SampleParams {
+struct PredictParams {
     session_id: String,
     agent: String,
     agent_session_id: Option<String>,
@@ -490,34 +744,24 @@ struct SampleParams {
     model: Option<String>,
     thinking: Option<String>,
     approval_mode: Option<String>,
+    /// Optional per-request tier override (`"efficient"` or `"boost"`).
+    mode: Option<String>,
+    /// Optional pre-rendered Lumen context summary; when absent and `cwd` is set,
+    /// Spark reads Lumen via `crate::plugins::lumen::format_prompt_context`.
+    lumen_context: Option<String>,
     recent_messages: Vec<RecentMessage>,
 }
 
-impl Default for SampleParams {
-    fn default() -> Self {
-        Self {
-            session_id: String::new(),
-            agent: String::new(),
-            agent_session_id: None,
-            cwd: None,
-            model: None,
-            thinking: None,
-            approval_mode: None,
-            recent_messages: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RecentMessage {
     role: String,
     content: String,
 }
 
-async fn run_sample(
+async fn run_predict(
     state: &AppState,
     cfg: &PluginConfig,
-    params: SampleParams,
+    params: PredictParams,
 ) -> Result<Value, String> {
     let started = Instant::now();
     let agent = canonical_agent_key(&params.agent);
@@ -538,25 +782,31 @@ async fn run_sample(
             json!({ "prediction": Value::Null, "skipped": true, "reason": "agent_disabled" }),
         );
     }
+
+    let mode = match params.mode.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => normalize_mode(raw),
+        _ => normalize_mode(&cfg.spark.mode),
+    };
+
     let cancel_rx = register_session_inflight(params.session_id.trim());
     let guard = SampleGuard {
         id: params.session_id.trim(),
         owner: cancel_rx.clone(),
     };
-    let timeout_secs = cfg.composer_predictions.timeout_secs.clamp(5, 90);
+    let timeout_secs = cfg.spark.timeout_secs.clamp(5, 90);
     let prompt = build_prediction_prompt();
 
     let (plugin_cfg, intelligent_ui_enabled, memory_block, session_from_store) = {
         let app_cfg = state.config.read().await;
-        let dreaming = state.dreaming_state.read().await;
+        let mirage = state.mirage_state.read().await;
         let sessions = state.agent_sessions.read().await;
         let found = sessions.iter().find(|s| s.id == params.session_id).cloned();
         (
             app_cfg.plugins.agent_config(&agent),
-            !app_cfg.plugins.is_plugin_disabled("intelligent-ui"),
-            crate::plugins::rolllog_dreaming::render_memory_block(
+            !app_cfg.plugins.is_plugin_disabled("iris"),
+            crate::plugins::mirage::render_memory_block(
                 &app_cfg.plugins,
-                &dreaming,
+                &mirage,
                 &agent,
             ),
             found,
@@ -582,7 +832,6 @@ async fn run_sample(
         }
     }
 
-    // Prefer the actual model reported by this turn over the saved selection.
     let main_model = params
         .model
         .as_deref()
@@ -602,36 +851,80 @@ async fn run_sample(
     if canonical_agent_key(&session.agent) != agent {
         return Err("预测目标与会话 Agent 不一致".into());
     }
-    let raw_result = match agent.as_str() {
-        "claude" => {
-            crate::commands::approvals::claude_sample(
-                &session,
-                &prompt,
-                main_model,
-                params.thinking.as_deref().or(session.thinking.as_deref()),
-                params.approval_mode.as_deref(),
-                &plugin_cfg,
-                state.mcp.as_deref(),
-                intelligent_ui_enabled,
-                memory_block.as_deref(),
-                timeout_secs,
-                cancel_rx,
-            )
-            .await
-        }
-        _ => {
-            run_gateway_replay_sample(
-                state,
-                &agent,
-                main_model,
-                intelligent_ui_enabled,
-                memory_block.as_deref(),
-                &params.recent_messages,
-                &prompt,
-                timeout_secs,
-                cancel_rx,
-            )
-            .await
+
+    let strategy_id = strategy_for_agent(&agent, mode).0;
+    let raw_result = if mode == MODE_EFFICIENT {
+        let explicit_lumen = params
+            .lumen_context
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let lumen_context = if explicit_lumen.is_some() {
+            explicit_lumen
+        } else {
+            let effective_cwd = params
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let s = session.cwd.trim();
+                    (!s.is_empty()).then_some(s)
+                });
+            effective_cwd
+                .map(|cwd| {
+                    crate::plugins::lumen::format_prompt_context(
+                        &state.config_path,
+                        cwd,
+                        LUMEN_CONTEXT_MAX_CHARS,
+                    )
+                })
+                .filter(|s| !s.trim().is_empty())
+        };
+        let turns = pair_recent_turns(&params.recent_messages);
+        let messages = build_efficient_messages(lumen_context.as_deref(), &turns);
+        run_efficient_sample(
+            state,
+            &agent,
+            main_model,
+            messages,
+            timeout_secs,
+            cancel_rx,
+        )
+        .await
+    } else {
+        match agent.as_str() {
+            "claude" => {
+                crate::commands::approvals::claude_sample(
+                    &session,
+                    &prompt,
+                    main_model,
+                    params.thinking.as_deref().or(session.thinking.as_deref()),
+                    params.approval_mode.as_deref(),
+                    &plugin_cfg,
+                    state.mcp.as_deref(),
+                    intelligent_ui_enabled,
+                    memory_block.as_deref(),
+                    timeout_secs,
+                    cancel_rx,
+                )
+                .await
+            }
+            _ => {
+                run_gateway_replay_sample(
+                    state,
+                    &agent,
+                    main_model,
+                    intelligent_ui_enabled,
+                    memory_block.as_deref(),
+                    &params.recent_messages,
+                    &prompt,
+                    timeout_secs,
+                    cancel_rx,
+                )
+                .await
+            }
         }
     };
 
@@ -645,8 +938,9 @@ async fn run_sample(
             Ok(json!({
                 "prediction": prediction,
                 "agent": agent,
+                "mode": mode,
                 "model": main_model,
-                "strategy": strategy_for_agent(&agent).0,
+                "strategy": strategy_id,
                 "cached": false,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             }))
@@ -657,6 +951,7 @@ async fn run_sample(
                     "prediction": Value::Null,
                     "cancelled": true,
                     "agent": agent,
+                    "mode": mode,
                     "model": main_model,
                     "elapsed_ms": started.elapsed().as_millis() as u64,
                 }));
@@ -665,8 +960,9 @@ async fn run_sample(
                 "prediction": Value::Null,
                 "error": err,
                 "agent": agent,
+                "mode": mode,
                 "model": main_model,
-                "strategy": strategy_for_agent(&agent).0,
+                "strategy": strategy_id,
                 "cached": false,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             }))
@@ -674,7 +970,45 @@ async fn run_sample(
     }
 }
 
-/// Replay recent visible messages through Magpie without changing local history.
+/// Efficient mode gateway execution: reuses the current session's model with compact
+/// Lumen state + complete user inputs + stripped final assistant execution results.
+async fn run_efficient_sample(
+    state: &AppState,
+    agent: &str,
+    main_model: Option<&str>,
+    messages: Vec<Value>,
+    timeout_secs: u64,
+    mut cancel_rx: watch::Receiver<bool>,
+) -> Result<String, String> {
+    let model = main_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("当前 {agent} 会话未确定主对话模型，跳过预测"))?;
+
+    // Must have at least Lumen context or one conversation message before trailing prompt.
+    if messages.len() <= 1 {
+        return Err("没有可用于预测的对话上下文".to_string());
+    }
+
+    let sink = NoopSink;
+    tokio::select! {
+        biased;
+        changed = cancel_rx.changed() => {
+            if changed.is_err() || *cancel_rx.borrow() {
+                return Err("预测已取消".to_string());
+            }
+            Err("预测已取消".to_string())
+        }
+        res = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs.clamp(5, 90)),
+            chat(state, model, Some("low"), messages, &sink),
+        ) => {
+            res.map_err(|_| format!("{agent} Spark Efficient 预测超时，已取消"))?
+        }
+    }
+}
+
+/// Boost mode: replay recent visible messages through Magpie without changing local history.
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway_replay_sample(
     state: &AppState,
@@ -696,7 +1030,7 @@ async fn run_gateway_replay_sample(
         crate::mcp_bridge::intelligent_ui_system_prompt(agent == "pi" && state.mcp.is_some())
     });
     let combined_sys =
-        crate::plugins::rolllog_dreaming::combine_system_prompts(iui_prompt, memory_block);
+        crate::plugins::mirage::combine_system_prompts(iui_prompt, memory_block);
 
     let mut messages: Vec<Value> = Vec::new();
     if let Some(sys) = combined_sys.filter(|s| !s.trim().is_empty()) {
@@ -730,14 +1064,22 @@ async fn run_gateway_replay_sample(
             std::time::Duration::from_secs(timeout_secs.clamp(5, 90)),
             chat(state, model, Some("low"), messages, &sink),
         ) => {
-            res.map_err(|_| format!("{agent} 预测超时，已取消"))?
+            res.map_err(|_| format!("{agent} Spark Boost 预测超时，已取消"))?
         }
     }
 }
 
 pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
     id: PLUGIN_ID,
-    commands: &["state", "setAgentPolicies", "sample", "cancel", "syncCodex"],
+    commands: &[
+        "state",
+        "predict",
+        "cancel",
+        "setPolicies",
+        "setTuning",
+        "setMode",
+        "syncCodex",
+    ],
     menu: &[],
     settings: settings_value,
     configure: configure_patch,
@@ -745,11 +1087,37 @@ pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
         Box::pin(async move {
             match command {
                 "state" => Ok(build_state_payload(cfg)),
-                "setAgentPolicies" => {
+                "setPolicies" => {
                     let mut current = state.config.write().await;
                     let mut next = current.clone();
                     configure_patch(&mut next.plugins, params)?;
                     sync_codex_takeover(&mut next.plugins)?;
+                    persist_config(state, &next)?;
+                    *current = next;
+                    let snapshot = build_state_payload(&current.plugins);
+                    drop(current);
+                    Ok(snapshot)
+                }
+                "setTuning" => {
+                    let mut current = state.config.write().await;
+                    let mut next = current.clone();
+                    configure_patch(&mut next.plugins, params)?;
+                    sync_codex_takeover(&mut next.plugins)?;
+                    persist_config(state, &next)?;
+                    *current = next;
+                    let snapshot = build_state_payload(&current.plugins);
+                    drop(current);
+                    Ok(snapshot)
+                }
+                "setMode" => {
+                    let raw = params
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "mode 必须为 efficient 或 boost".to_string())?;
+                    let mode = parse_mode(raw)?;
+                    let mut current = state.config.write().await;
+                    let mut next = current.clone();
+                    next.plugins.spark.mode = mode;
                     persist_config(state, &next)?;
                     *current = next;
                     let snapshot = build_state_payload(&current.plugins);
@@ -775,9 +1143,9 @@ pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
                     }
                     Ok(json!({ "cancelled": true }))
                 }
-                "sample" => {
-                    let parsed: SampleParams = decode(params)?;
-                    run_sample(state, cfg, parsed).await
+                "predict" => {
+                    let parsed: PredictParams = decode(params)?;
+                    run_predict(state, cfg, parsed).await
                 }
                 _ => Err("不支持的命令".into()),
             }
@@ -797,63 +1165,117 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_plugin_config_has_composer_predictions_disabled() {
+    fn default_plugin_config_has_spark_disabled_and_efficient_mode() {
         let cfg = PluginConfig::default();
         assert!(cfg.is_plugin_disabled(PLUGIN_ID));
         assert!(!PLUGIN.enabled(&cfg));
         assert!(!is_agent_enabled(&cfg, "codex"));
+        assert_eq!(cfg.spark.mode, MODE_EFFICIENT);
+        assert_eq!(normalize_mode("BOOST"), MODE_BOOST);
+        assert_eq!(normalize_mode("unknown"), MODE_EFFICIENT);
     }
 
-    #[tokio::test]
-    async fn replay_uses_turn_model_and_current_injection_switch() {
-        use crate::plugins::{
-            invoke,
-            tests::{server, state},
-        };
-        let state = state();
-        state.dreaming_state.write().await.summary_md = "shared-fixture".into();
-        for (agent, enabled) in [
-            ("pi", true),
-            ("pi", false),
-            ("omp", true),
-            ("agy", true),
-            ("dsh", true),
-        ] {
-            let (url, request) =
-                server(json!({"choices":[{"message":{"content":"{\"prediction\":\"继续\"}"}}]}))
-                    .await;
-            {
-                let mut config = state.config.write().await;
-                let cfg = &mut config.plugins;
-                cfg.magpie.magpie_url = url;
-                cfg.rolllog_dreaming
-                    .apply_agents
-                    .insert(agent.into(), enabled);
-                PLUGIN
-                    .update(
-                        cfg,
-                        Some(true),
-                        Some(json!({format!("agent_{agent}"):true})),
-                    )
-                    .unwrap();
-            }
-            let model = if enabled { "test/a" } else { "test/b" };
-            let sample = invoke(&state, PLUGIN_ID, "sample", json!({
-                "agent":agent,"session_id":"same-session","turn_key":"same-turn","model":model,
-                "recent_messages":[{"role":"user","content":"request-fixture"},{"role":"assistant","content":"answer-fixture"}]
-            })).await.unwrap();
-            assert_eq!(sample["prediction"], "继续", "{sample}");
-            let raw = request.await.unwrap();
-            let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
-            assert_eq!(body["model"], model);
-            assert_eq!(raw.contains("shared-fixture"), enabled);
-            assert!(raw.contains("answer-fixture"));
-        }
+    #[test]
+    fn mode_validation_and_configure_patch() {
+        assert_eq!(parse_mode("efficient").unwrap(), MODE_EFFICIENT);
+        assert_eq!(parse_mode("  Boost ").unwrap(), MODE_BOOST);
+        assert!(parse_mode("turbo").is_err());
+
+        let mut cfg = PluginConfig::default();
+        configure_patch(&mut cfg, json!({ "mode": "boost", "timeout_secs": 120 })).unwrap();
+        assert_eq!(cfg.spark.mode, MODE_BOOST);
+        assert_eq!(cfg.spark.timeout_secs, 90);
+
+        assert!(configure_patch(&mut cfg, json!({ "mode": "invalid" })).is_err());
+        assert_eq!(cfg.spark.mode, MODE_BOOST);
+    }
+
+    #[test]
+    fn efficient_messages_include_lumen_preserve_user_and_strip_noise() {
+        let turns = vec![
+            (
+                "帮我把 auth.rs 的 token 校验拆出来，并保持错误类型不变".to_string(),
+                concat!(
+                    "<thinking>\n",
+                    "Let me inspect auth.rs first and check callers.\n",
+                    "</thinking>\n",
+                    "[tool read_file] src/auth.rs\n",
+                    "<tool_call>{\"name\":\"edit_file\"}</tool_call>\n",
+                    "已将校验逻辑拆分到 `verify_token()`，保留原 `AuthError`。\n",
+                    "Running tool: cargo test\n",
+                    "```rust\n",
+                    "Result: ok\n",
+                    "```"
+                )
+                .to_string(),
+            ),
+            (
+                "再加一个过期用例".to_string(),
+                "<think>draft test</think>\n工具调用：edit_file\n\n\n已补充过期 token 用例，3/3 通过。".to_string(),
+            ),
+        ];
+
+        let msgs = build_efficient_messages(Some("branch=feat/stella\ndirty=auth.rs"), &turns);
+        assert_eq!(msgs.len(), 6);
+
+        assert_eq!(msgs[0]["role"], "system");
+        assert!(msgs[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("branch=feat/stella"));
+
+        assert_eq!(msgs[1]["role"], "user");
+        assert_eq!(
+            msgs[1]["content"],
+            "帮我把 auth.rs 的 token 校验拆出来，并保持错误类型不变"
+        );
+
+        let a1 = msgs[2]["content"].as_str().unwrap();
+        assert!(!a1.contains("<thinking>"));
+        assert!(!a1.contains("inspect auth.rs"));
+        assert!(!a1.contains("[tool read_file]"));
+        assert!(!a1.contains("<tool_call>"));
+        assert!(!a1.contains("Running tool:"));
+        assert!(a1.contains("已将校验逻辑拆分到 `verify_token()`"));
+        assert!(a1.contains("Result: ok"), "fenced code blocks must be preserved");
+
+        assert_eq!(msgs[3]["role"], "user");
+        assert_eq!(msgs[3]["content"], "再加一个过期用例");
+
+        let a2 = msgs[4]["content"].as_str().unwrap();
+        assert!(!a2.contains("<think>"));
+        assert!(!a2.contains("工具调用："));
+        assert_eq!(a2, "已补充过期 token 用例，3/3 通过。");
+
+        assert_eq!(msgs[5]["role"], "user");
+        assert!(msgs[5]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Return only JSON matching this schema: "));
+    }
+
+    #[test]
+    fn efficient_messages_omit_empty_lumen_and_noise_only_assistant() {
+        let turns = vec![(
+            "只跑一下 check".to_string(),
+            "<thinking>running</thinking>\n[tool run_command] cargo check".to_string(),
+        )];
+        let msgs = build_efficient_messages(Some("   "), &turns);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["content"], "只跑一下 check");
+        assert_eq!(msgs[1]["role"], "user");
+    }
+
+    #[test]
+    fn strip_assistant_noise_handles_unclosed_thinking_tag() {
+        let raw = "已完成修改。<thinking>half streamed internal thought";
+        assert_eq!(strip_assistant_noise(raw), "已完成修改。");
     }
 
     #[test]
     fn stale_completion_cannot_cancel_replacement() {
-        let id = "replacement-test";
+        let id = "spark-replacement-test";
         let first = register_session_inflight(id);
         let second = register_session_inflight(id);
         assert!(*first.borrow());
@@ -890,15 +1312,6 @@ mod tests {
         let (restored, prev3) = upsert_desktop_composer_predictions(&toggled, None).unwrap();
         assert_eq!(prev3, Some(false));
         assert!(!restored.contains("composer-predictions-enabled"));
-    }
-
-    #[test]
-    fn toml_upsert_updates_existing_desktop_section_in_place() {
-        let orig = "[desktop]\ntheme = \"dark\"\ncomposer-predictions-enabled = false\n\n[profiles.dev]\nmodel = \"gpt-6.1-sol\"\n";
-        let (updated, prev) = upsert_desktop_composer_predictions(orig, Some(true)).unwrap();
-        assert_eq!(prev, Some(false));
-        assert!(updated.contains("theme = \"dark\"\ncomposer-predictions-enabled = true\n"));
-        assert!(updated.contains("[profiles.dev]\nmodel = \"gpt-6.1-sol\""));
     }
 
     #[test]

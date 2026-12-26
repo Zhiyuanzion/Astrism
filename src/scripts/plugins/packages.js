@@ -6,7 +6,7 @@ export const reserved = new Set(["herdr", "settings", "plugins", "swarm", "const
 export const PACKAGE_LIMIT = 128 * 1024;
 export const targets = {
   workspace: "工作区",
-  swarm: "Swarm",
+  swarm: "Galaxia",
   newChat: "新对话",
   settings: "设置",
   plugins: "插件管理",
@@ -39,11 +39,13 @@ export const customLogos = {
   magpie: `<path d="M17.4 7.1 20.6 7.8 17.6 9.3" fill="currentColor"/><path d="M15.4 5.5c1.6 0 2.5 1.1 2.4 2.6-.1 2.2-1.7 4.4-4.2 5.6L4.2 19.5c-.4.2-.8-.2-.5-.6l5.4-6.3L6 6.4c-.2-.4.2-.8.6-.6l5.4 2.7c.9-1.8 2-3 3.4-3Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.1 12.6c1.8-.3 3.3-1 4.5-2.1" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/><circle cx="15.5" cy="7.6" r="0.85" fill="currentColor"/>`,
   // aria2: clean dual-chevron high-speed download mark over a pill dock
   aria2: `<path d="M8.5 4.8 12 8.3l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/><path d="M12 4.5v9.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><path d="M7.2 9.8 12 14.6l4.8-4.8" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><rect x="4.5" y="17" width="15" height="3.2" rx="1.6" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.55"/>`,
-  // Intelligent UI: structured bento layout cards with generative spark
-  "intelligent-ui": `<rect x="3.5" y="4" width="8.5" height="7" rx="2" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.65"/><rect x="3.5" y="13.5" width="6.5" height="6.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.65"/><rect x="12.5" y="13.5" width="8" height="6.5" rx="2" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.65"/><path d="M17 3.8l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9Z" fill="currentColor" stroke="currentColor" stroke-width="0.9" stroke-linejoin="round"/>`,
+  // Iris: structured bento layout cards with generative spark
+  iris: `<rect x="3.5" y="4" width="8.5" height="7" rx="2" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.65"/><rect x="3.5" y="13.5" width="6.5" height="6.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.65"/><rect x="12.5" y="13.5" width="8" height="6.5" rx="2" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.65"/><path d="M17 3.8l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9Z" fill="currentColor" stroke="currentColor" stroke-width="0.9" stroke-linejoin="round"/>`,
   // RollLog-Dreaming: crescent moon with neural orbit & dream star
   dreaming: `<path d="M15.8 15.6A6.8 6.8 0 0 1 8.4 6.2a7.2 7.2 0 1 0 9.6 9.4 6.6 6.6 0 0 1-2.2 0Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M16.5 4.2l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z" fill="currentColor"/><circle cx="19.2" cy="11.2" r="1.15" fill="currentColor" opacity="0.75"/><circle cx="13.8" cy="10.2" r="0.9" fill="currentColor" opacity="0.55"/>`,
-  // Swarm: 3-cell interlocking hexagonal honeycomb network with hub node
+  // Galaxia: central Stella 4-point star radiating to orbital sub-agent nodes
+  galaxia: `<circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="3.5 2.5" opacity="0.5"/><path d="M12 6.8l1.2 3.9 3.9 1.3-3.9 1.3-1.2 3.9-1.2-3.9-3.9-1.3 3.9-1.3Z" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><circle cx="12" cy="3.8" r="1.45" fill="currentColor"/><circle cx="19.1" cy="16.1" r="1.45" fill="currentColor" opacity="0.88"/><circle cx="4.9" cy="16.1" r="1.45" fill="currentColor" opacity="0.88"/>`,
+  // Swarm (legacy alias icon)
   swarm: `<polygon points="12,3 16,5.3 16,9.7 12,12 8,9.7 8,5.3" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><polygon points="7.8,10.3 11.8,12.6 11.8,17 7.8,19.3 3.8,17 3.8,12.6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><polygon points="16.2,10.3 20.2,12.6 20.2,17 16.2,19.3 12.2,17 12.2,12.6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><circle cx="12" cy="7.5" r="1.4" fill="currentColor"/><circle cx="7.8" cy="14.8" r="1.15" fill="currentColor" opacity="0.8"/><circle cx="16.2" cy="14.8" r="1.15" fill="currentColor" opacity="0.8"/>`,
   // Composer Predictions: input prompt box with ghost completion spark
   predict: `<rect x="3.5" y="5" width="17" height="14" rx="3" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.65"/><path d="M7.5 10v4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><path d="M10.5 12h4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="2 2.2" opacity="0.72"/><path d="M17.2 7.2l.65 1.75 1.75.65-1.75.65-.65 1.75-.65-1.75-1.75-.65 1.75-.65Z" fill="currentColor"/>`,

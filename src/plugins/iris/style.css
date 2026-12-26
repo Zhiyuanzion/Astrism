@@ -1,0 +1,955 @@
+/* Scoped strictly to #view-iris, .iris-root, and .iris-boost-card. Reuses tokens.css exclusively. */
+
+#view-iris {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  background: var(--surface-panel);
+}
+
+#view-iris.is-hidden {
+  display: none;
+}
+
+/* ==== Iris 3-Tier Widget Styles (Light / Standard / Boost) ==== */
+
+.iris-root {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  --iris-accent: var(--blue);
+  --iris-accent-soft: var(--blue-soft);
+}
+
+.iris-root *,
+.iris-root *::before,
+.iris-root *::after,
+.iris-boost-card *,
+.iris-boost-card *::before,
+.iris-boost-card *::after {
+  box-sizing: border-box;
+}
+
+.iris-root .is-tone-blue {
+  --iris-accent: var(--blue);
+  --iris-accent-soft: var(--blue-soft);
+}
+
+.iris-root .is-tone-success {
+  --iris-accent: var(--success);
+  --iris-accent-soft: var(--success-soft);
+}
+
+.iris-root .is-tone-gold {
+  --iris-accent: var(--gold);
+  --iris-accent-soft: var(--gold-soft);
+}
+
+.iris-root .is-tone-danger {
+  --iris-accent: var(--danger);
+  --iris-accent-soft: var(--danger-soft);
+}
+
+.iris-root .is-tone-violet,
+.iris-boost-card .is-tone-violet {
+  --iris-accent: color-mix(in srgb, #7e5df5 80%, var(--ink));
+  --iris-accent-soft: rgba(126, 93, 245, 0.14);
+}
+
+.iris-root .iris-card {
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--iris-accent);
+  border-radius: var(--radius-md);
+  background: var(--surface-paper);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.iris-root .iris-card.is-pending {
+  border-style: dashed;
+}
+
+.iris-root .iris-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.iris-root .iris-card-titles {
+  min-width: 0;
+}
+
+.iris-root .iris-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.iris-root .iris-card-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.iris-root .iris-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+}
+
+.iris-root .iris-badge-pending {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--gold-soft);
+  color: var(--gold);
+  white-space: nowrap;
+}
+
+.iris-root .iris-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.iris-root .iris-metric {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.iris-root .iris-metric-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.iris-root .iris-metric-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.iris-root .iris-metric-value {
+  font: 700 18px/1.2 var(--font-mono);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.iris-root .iris-metric-delta {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--iris-accent-soft);
+  color: var(--iris-accent);
+}
+
+.iris-root .iris-metric-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* Table (Light + Standard sortable/filterable) */
+.iris-root .iris-table-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-paper);
+}
+
+.iris-root .iris-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line);
+}
+
+.iris-root .iris-table-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.iris-root .iris-table-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.iris-root .iris-table-filter {
+  height: 26px;
+  width: 170px;
+  max-width: 100%;
+  padding: 0 8px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--ink);
+  background: var(--surface-input);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  outline: none;
+}
+
+.iris-root .iris-table-filter:focus {
+  border-color: var(--blue);
+  background: var(--surface-input-focus);
+}
+
+.iris-root .iris-table-count {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.iris-root .iris-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.iris-root .iris-table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.iris-root .iris-table th,
+.iris-root .iris-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.iris-root .iris-table th {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--surface-subtle);
+  white-space: nowrap;
+}
+
+.iris-root .iris-table th.is-sortable {
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.14s var(--ease), background 0.14s var(--ease);
+}
+
+.iris-root .iris-table th.is-sortable:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+
+.iris-root .iris-sort-ind {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.55;
+}
+
+.iris-root .iris-table th[aria-sort="ascending"] .iris-sort-ind,
+.iris-root .iris-table th[aria-sort="descending"] .iris-sort-ind {
+  opacity: 1;
+  color: var(--blue);
+}
+
+.iris-root .iris-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.iris-root .iris-table tbody tr:hover td {
+  background: var(--surface-hover);
+}
+
+/* Standard: Tabs */
+.iris-root .iris-tabs {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-paper);
+  overflow: hidden;
+}
+
+.iris-root .iris-tabs-title {
+  padding: 8px 12px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.iris-root .iris-tablist {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 8px 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.iris-root .iris-tab-btn {
+  position: relative;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  padding: 6px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+
+.iris-root .iris-tab-btn:hover {
+  color: var(--ink);
+}
+
+.iris-root .iris-tab-btn[aria-selected="true"] {
+  color: var(--blue);
+  border-bottom-color: var(--blue);
+  font-weight: 600;
+}
+
+.iris-root .iris-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.iris-root .iris-tab-panel[hidden] {
+  display: none;
+}
+
+.iris-root .iris-tab-static {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--surface-paper);
+}
+
+.iris-root .iris-tab-static-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  margin-bottom: 6px;
+}
+
+/* Standard: Checklist */
+.iris-root .iris-checklist {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-paper);
+  overflow: hidden;
+}
+
+.iris-root .iris-checklist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.iris-root .iris-checklist-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.iris-root .iris-checklist-progress {
+  font: 600 11px var(--font-mono);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+}
+
+.iris-root .iris-checklist-items {
+  display: flex;
+  flex-direction: column;
+}
+
+.iris-root .iris-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  transition: background 0.12s var(--ease);
+}
+
+.iris-root .iris-check-item:last-child {
+  border-bottom: none;
+}
+
+.iris-root .iris-check-item:hover {
+  background: var(--surface-hover);
+}
+
+.iris-root .iris-check-item.is-static {
+  cursor: default;
+}
+
+.iris-root .iris-check-input {
+  margin: 3px 0 0;
+  accent-color: var(--blue);
+  flex-shrink: 0;
+}
+
+.iris-root .iris-check-mark {
+  width: 14px;
+  text-align: center;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.iris-root .iris-check-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.iris-root .iris-check-label {
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.iris-root .iris-check-item.is-checked .iris-check-label {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.iris-root .iris-check-item.is-checked .iris-check-mark {
+  color: var(--success);
+}
+
+.iris-root .iris-check-note {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+/* Collapse */
+.iris-root .iris-collapse {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.iris-root .iris-collapse-summary {
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  cursor: pointer;
+  user-select: none;
+  list-style-position: inside;
+}
+
+.iris-root .iris-collapse-summary:hover {
+  background: var(--surface-hover);
+}
+
+.iris-root .iris-collapse-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-paper);
+}
+
+/* Form & Buttons */
+.iris-root .iris-form {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.iris-root .iris-form-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.iris-root .iris-form-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.iris-root .iris-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+  flex: 1 1 150px;
+}
+
+.iris-root .iris-field-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.iris-root .iris-control {
+  height: var(--control-h);
+  padding: 0 9px;
+  font-size: 12.5px;
+  font-family: inherit;
+  color: var(--ink);
+  background: var(--surface-input);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  outline: none;
+}
+
+.iris-root .iris-control:focus {
+  border-color: var(--blue);
+  background: var(--surface-input-focus);
+}
+
+.iris-root .iris-btn,
+.iris-boost-card .iris-btn {
+  height: var(--control-h);
+  padding: 0 12px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-family: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+
+.iris-root .iris-btn:hover,
+.iris-boost-card .iris-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.iris-root .iris-btn[class*="is-tone-"],
+.iris-boost-card .iris-btn[class*="is-tone-"] {
+  background: var(--iris-accent-soft);
+  border-color: color-mix(in srgb, var(--iris-accent) 35%, transparent);
+  color: var(--iris-accent);
+  font-weight: 600;
+}
+
+.iris-root .iris-btn[class*="is-tone-"]:hover,
+.iris-boost-card .iris-btn[class*="is-tone-"]:hover {
+  background: color-mix(in srgb, var(--iris-accent) 22%, transparent);
+}
+
+/* Progress */
+.iris-root .iris-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.iris-root .iris-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.iris-root .iris-progress-label {
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.iris-root .iris-progress-value {
+  font: 600 12px var(--font-mono);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.iris-root .iris-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.iris-root .iris-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--iris-accent);
+  transition: width 0.2s var(--ease);
+}
+
+/* Charts */
+.iris-root .iris-chart {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.iris-root .iris-chart-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  margin-bottom: 6px;
+}
+
+.iris-root .iris-chart-summary {
+  font-family: var(--font-mono);
+  color: var(--iris-accent);
+}
+
+.iris-root .iris-chart-svg {
+  width: 100%;
+  height: auto;
+  min-height: 92px;
+  max-height: 168px;
+  display: block;
+}
+
+.iris-root .iris-chart-axis {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+
+.iris-root .iris-bar {
+  fill: var(--iris-accent);
+  opacity: 0.88;
+}
+
+.iris-root .iris-bar:hover {
+  opacity: 1;
+}
+
+.iris-root .iris-spark-area {
+  fill: var(--iris-accent-soft);
+}
+
+.iris-root .iris-spark-line {
+  fill: none;
+  stroke: var(--iris-accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.iris-root .iris-spark-dot {
+  fill: var(--surface-paper);
+  stroke: var(--iris-accent);
+  stroke-width: 2;
+}
+
+.iris-root .iris-chart-val {
+  font: 600 10px var(--font-mono);
+  fill: var(--ink-soft);
+}
+
+.iris-root .iris-chart-lbl {
+  font: 500 10px var(--font-sans);
+  fill: var(--ink-muted);
+}
+
+/* Text / Pending / Escaped / Status */
+.iris-root .iris-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+
+.iris-root .iris-text code,
+.iris-root .iris-table code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.iris-root .iris-text a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.iris-root .iris-pending {
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.iris-root .iris-pending-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.iris-root .iris-pending-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gold);
+  animation: iris-pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes iris-pulse {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+.iris-root .iris-pending-raw {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--surface-paper);
+  border: 1px solid var(--line);
+  font: 11px/1.45 var(--font-mono);
+  color: var(--ink-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 90px;
+  overflow: auto;
+}
+
+.iris-root .iris-escaped {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed color-mix(in srgb, var(--danger) 40%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font: 11.5px/1.45 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.iris-root .iris-warnings {
+  font-size: 11.5px;
+  color: var(--gold);
+  background: var(--gold-soft);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.iris-root .iris-status {
+  font-size: 12px;
+  color: var(--success);
+  background: var(--success-soft);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.iris-root .iris-status.is-error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.iris-root .iris-empty {
+  font-size: 12px;
+  color: var(--ink-muted);
+  text-align: center;
+  padding: 12px;
+}
+
+/* ==== Boost Tier Sandboxed Card ==== */
+
+.iris-boost-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-top: 3px solid color-mix(in srgb, #7e5df5 75%, var(--ink));
+  border-radius: var(--radius-md);
+  background: var(--surface-paper);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  --iris-accent: color-mix(in srgb, #7e5df5 80%, var(--ink));
+  --iris-accent-soft: rgba(126, 93, 245, 0.14);
+}
+
+.iris-boost-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.iris-boost-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.iris-boost-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--iris-accent-soft);
+  color: var(--iris-accent);
+  white-space: nowrap;
+}
+
+.iris-boost-badge.is-locked {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.iris-boost-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iris-boost-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.iris-boost-status {
+  font-size: 11px;
+  color: var(--success);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--success-soft);
+}
+
+.iris-boost-status.is-error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.iris-boost-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+  color: var(--ink-soft);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.iris-boost-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.iris-boost-frame-wrap {
+  width: 100%;
+  background: var(--surface-paper);
+}
+
+.iris-boost-frame {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  max-height: 720px;
+  border: 0;
+  background: transparent;
+  transition: height 0.16s var(--ease);
+}
+
+.iris-boost-fallback-note {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.iris-boost-fallback-note code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.iris-boost-switch-btn {
+  height: 28px;
+  font-size: 12px;
+}
+
+/* Subtle Boost enhance trigger in assistant msg-actions */
+.msg-action-btn[data-iris-enhance] {
+  color: color-mix(in srgb, #7e5df5 75%, var(--ink-muted));
+}
+
+.msg-action-btn[data-iris-enhance]:hover {
+  color: color-mix(in srgb, #7e5df5 92%, var(--ink));
+  background: rgba(126, 93, 245, 0.12);
+}

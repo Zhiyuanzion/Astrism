@@ -48,8 +48,8 @@ pub struct AppState {
     pub subagent_ext_path: PathBuf,
     pub nexus_state_path: PathBuf,
     pub nexus_state: RwLock<NexusState>,
-    pub dreaming_state_path: PathBuf,
-    pub dreaming_state: RwLock<crate::plugins::rolllog_dreaming::DreamingState>,
+    pub mirage_state_path: PathBuf,
+    pub mirage_state: RwLock<crate::plugins::mirage::MirageState>,
     pub mcp: Option<std::sync::Arc<crate::mcp_bridge::McpBridge>>,
 }
 
@@ -356,12 +356,45 @@ pub struct SwarmRoom {
     pub updated_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_dispersion_mode() -> String {
+    "confirm".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PendingDispersionTask {
+    pub id: String,
+    pub agent: String,
+    pub role: String,
+    pub task: String,
+    #[serde(default)]
+    pub files_boundary: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PendingDispersion {
+    pub plan: String,
+    #[serde(default)]
+    pub tasks: Vec<PendingDispersionTask>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HiveRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     pub mode: String,
+    #[serde(default = "default_dispersion_mode")]
+    pub dispersion_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_dispersion: Option<PendingDispersion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -387,6 +420,34 @@ pub struct HiveRun {
     pub error: Option<String>,
     pub handoff_chain: Vec<String>,
     pub steps: Vec<HiveStep>,
+}
+
+impl Default for HiveRun {
+    fn default() -> Self {
+        Self {
+            origin: None,
+            mode: String::new(),
+            dispersion_mode: default_dispersion_mode(),
+            pending_dispersion: None,
+            lead_agent: None,
+            active_agent: None,
+            lead_model: None,
+            lead_thinking: None,
+            turn: 0,
+            max_turns: 0,
+            max_concurrency: 0,
+            handoff_count: 0,
+            max_handoffs: 0,
+            paused: false,
+            status: String::new(),
+            source_session: None,
+            source_title: None,
+            summary: None,
+            error: None,
+            handoff_chain: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

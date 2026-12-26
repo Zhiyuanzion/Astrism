@@ -19,10 +19,10 @@ function shortTime(ts) {
 }
 
 /**
- * Derive structured Swarm Overview data (Goal, Workgroup Threads, Relay Edges, Timeline)
+ * Derive structured Galaxia Overview data (Goal, Workgroup Threads, Dispersion/Relay Edges, Timeline)
  * directly from the room roster and message board.
  */
-export function buildSwarmOverviewData(room, chiefName = "中枢") {
+export function buildSwarmOverviewData(room, chiefName = "Stella") {
   const members = Array.isArray(room?.members) ? room.members : [];
   const messages = Array.isArray(room?.messages) ? room.messages : [];
   const dirLabel = normDirName(room?.project_dir);
@@ -148,22 +148,22 @@ export function buildSwarmOverviewData(room, chiefName = "中枢") {
 }
 
 /**
- * Renders the Swarm Topology & Collaboration Graph (Interactive SVG).
+ * Renders the Galaxia Orbital Topology Graph (Interactive SVG, theme-aware).
  */
 export function renderSwarmTopologySvg(
   room,
-  { width = 320, height = 210, selectedAgent = "", chiefName = "中枢" } = {}
+  { width = 320, height = 210, selectedAgent = "", chiefName = "Stella" } = {}
 ) {
   const members = Array.isArray(room?.members) ? room.members : [];
   if (!members.length) {
-    return `<div class="empty-state" style="padding:18px;">暂无成员，拉入成员后将在此生成群聊协作拓扑图。</div>`;
+    return `<div class="empty-state" style="padding:18px;">暂无成员，拉入成员后将在此生成 Galaxia 协作星图。</div>`;
   }
 
   const data = buildSwarmOverviewData(room, chiefName);
   const cx = width / 2;
   const cy = height / 2 + 2;
-  const rx = Math.max(82, width * 0.33);
-  const ry = Math.max(52, height * 0.28);
+  const rx = Math.max(82, width * 0.34);
+  const ry = Math.max(54, height * 0.29);
 
   const memberCoords = new Map();
   const nodes = members.map((m, idx) => {
@@ -179,19 +179,31 @@ export function renderSwarmTopologySvg(
     return item;
   });
 
-  // Hub workspace node
-  const hubR = width >= 460 ? 24 : 19;
+  // Hub Stella center node
+  const hubR = width >= 460 ? 25 : 20;
   const spokeEdges = nodes
     .map((n) => {
       const lit =
         !selectedAgent ||
         selectedAgent === n.id ||
         n.member.status === "working";
+      const isErr = n.thread?.state === "error";
+      const isWorking = n.member.status === "working";
+      const stroke = isErr
+        ? "var(--danger)"
+        : isWorking
+          ? "var(--blue)"
+          : "var(--line-strong)";
+      const mx = (cx + n.x) / 2 + (n.y - cy) * 0.14;
+      const my = (cy + n.y) / 2 - (n.x - cx) * 0.14;
       return `
-        <line
+        <path
           class="swarm-topo-spoke ${lit ? "is-lit" : ""}"
-          x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}"
-          x2="${n.x.toFixed(1)}" y2="${n.y.toFixed(1)}"
+          d="M${cx.toFixed(1)},${cy.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${n.x.toFixed(1)},${n.y.toFixed(1)}"
+          fill="none"
+          stroke="${stroke}"
+          stroke-width="${isWorking ? 2.1 : 1.4}"
+          ${isWorking ? 'stroke-dasharray="6 4"' : ""}
           style="--node-color:${n.theme.color};"
         />
       `;
@@ -260,8 +272,8 @@ export function renderSwarmTopologySvg(
             cx="${n.x.toFixed(1)}"
             cy="${n.y.toFixed(1)}"
             r="${nodeR}"
-            fill="rgba(255,255,255,0.92)"
-            stroke="${isErr ? "#dc2626" : n.theme.color}"
+            fill="var(--surface-paper)"
+            stroke="${isErr ? "var(--danger)" : n.theme.color}"
             stroke-width="${isSel ? 2.4 : 1.7}"
           />
           <text
@@ -270,7 +282,7 @@ export function renderSwarmTopologySvg(
             text-anchor="middle"
             font-size="${width >= 460 ? "10.5" : "9.5"}"
             font-weight="700"
-            fill="${isErr ? "#dc2626" : n.theme.color}"
+            fill="${isErr ? "var(--danger)" : n.theme.color}"
           >${escapeHtml(n.theme.badge)}</text>
           <text
             x="${n.x.toFixed(1)}"
@@ -290,24 +302,25 @@ export function renderSwarmTopologySvg(
     .join("");
 
   return `
-    <svg class="swarm-topo-svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="群聊协作拓扑图">
+    <svg class="swarm-topo-svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="Galaxia 协作星图">
       <defs>
         <radialGradient id="swarm-topo-bg" cx="50%" cy="50%" r="60%">
-          <stop offset="0%" stop-color="rgba(37, 108, 224, 0.10)" />
-          <stop offset="70%" stop-color="rgba(19, 138, 87, 0.05)" />
-          <stop offset="100%" stop-color="rgba(255, 255, 255, 0)" />
+          <stop offset="0%" stop-color="var(--blue-soft)" />
+          <stop offset="70%" stop-color="var(--gold-soft)" stop-opacity="0.35" />
+          <stop offset="100%" stop-color="transparent" />
         </radialGradient>
         <marker id="swarm-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#c99c47" />
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--gold)" />
         </marker>
       </defs>
+      <ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="none" stroke="var(--line-strong)" stroke-dasharray="3 5" opacity="0.55" />
       <ellipse cx="${cx}" cy="${cy}" rx="${width * 0.45}" ry="${height * 0.45}" fill="url(#swarm-topo-bg)" />
       ${spokeEdges}
       ${relayPaths}
       <g class="swarm-topo-hub" data-swarm-topo-hub="1">
-        <circle cx="${cx}" cy="${cy}" r="${hubR}" fill="rgba(255,255,255,0.92)" stroke="#256ce0" stroke-width="1.8" />
-        <text x="${cx}" y="${cy - 1}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#256ce0">共用目录</text>
-        <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="8.5" fill="#475569">${escapeHtml(data.dirLabel.slice(0, 11))}</text>
+        <circle cx="${cx}" cy="${cy}" r="${hubR}" fill="var(--surface-paper)" stroke="var(--blue)" stroke-width="1.8" />
+        <text x="${cx}" y="${cy - 1}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--blue)">Stella</text>
+        <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="8" fill="var(--ink-muted)">${escapeHtml(data.dirLabel.slice(0, 10))}</text>
       </g>
       ${nodeMarkup}
     </svg>

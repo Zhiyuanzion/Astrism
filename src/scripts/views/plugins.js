@@ -86,6 +86,21 @@ function settingsHtml(item) {
             <input id="plugin-setting-${esc(f.key)}" type="checkbox" name="${esc(f.key)}" ${checked ? "checked" : ""} />
           </label>`;
         }
+        if (f.type === "select" && Array.isArray(f.options)) {
+          return `<div class="plugin-field">
+            <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>
+            <select id="plugin-setting-${esc(f.key)}" class="input" name="${esc(f.key)}">
+              ${f.options
+                .map((opt) => {
+                  const val = typeof opt === "object" ? opt.value : opt;
+                  const lbl = typeof opt === "object" ? opt.label ?? opt.value : opt;
+                  return `<option value="${esc(String(val))}"${String(val) === String(value) ? " selected" : ""}>${esc(String(lbl))}</option>`;
+                })
+                .join("")}
+            </select>
+            ${f.hint ? `<small class="plugin-hint">${esc(f.hint)}</small>` : ""}
+          </div>`;
+        }
         if (f.picker === "gateway-model") {
           return `<div class="plugin-field">
             <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>

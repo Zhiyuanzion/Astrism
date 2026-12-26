@@ -274,7 +274,7 @@ mod tests {
             .expect("expected developer_instructions override");
         let val = &enabled[dev_idx + 1];
         assert!(val.ends_with('"'));
-        assert!(val.contains("hub_ui_render"));
+        assert!(val.contains("iris_render"));
         assert!(val.contains("\\n"));
         assert!(!val.contains('\n'));
         assert!(dev_idx < enabled.iter().position(|s| s == "--").unwrap());

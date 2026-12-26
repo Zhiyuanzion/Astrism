@@ -2,10 +2,11 @@
 // only its manifest. Modules, service requests and CSS are loaded on activation.
 import gateway from "./magpie/manifest.js";
 import downloads from "./aria2/manifest.js";
-import intelligentUi from "./intelligent-ui/manifest.js";
-import rolllogDreaming from "./rolllog-dreaming/manifest.js";
-import composerPredictions from "./composer-predictions/manifest.js";
-import swarmHive from "./swarm-hive/manifest.js";
+import iris from "./iris/manifest.js";
+import lumen from "./lumen/manifest.js";
+import mirage from "./mirage/manifest.js";
+import spark from "./spark/manifest.js";
+import galaxia from "./galaxia/manifest.js";
 import agentClaude from "./agent-claude/manifest.js";
 import agentCodex from "./agent-codex/manifest.js";
 import agentPi from "./agent-pi/manifest.js";
@@ -27,24 +28,29 @@ export const bundled = [
     style: new URL("./aria2/style.css", import.meta.url).href,
   },
   {
-    manifest: intelligentUi,
-    load: () => import("./intelligent-ui/index.js"),
-    style: new URL("./intelligent-ui/style.css", import.meta.url).href,
+    manifest: iris,
+    load: () => import("./iris/index.js"),
+    style: new URL("./iris/style.css", import.meta.url).href,
   },
   {
-    manifest: rolllogDreaming,
-    load: () => import("./rolllog-dreaming/index.js"),
-    preview: () => import("./rolllog-dreaming/preview.js"),
-    style: new URL("./rolllog-dreaming/style.css", import.meta.url).href,
+    manifest: lumen,
+    load: () => import("./lumen/index.js"),
+    preview: () => import("./lumen/preview.js"),
   },
   {
-    manifest: composerPredictions,
-    load: () => import("./composer-predictions/index.js"),
-    preview: () => import("./composer-predictions/preview.js"),
+    manifest: mirage,
+    load: () => import("./mirage/index.js"),
+    preview: () => import("./mirage/preview.js"),
+    style: new URL("./mirage/style.css", import.meta.url).href,
   },
   {
-    manifest: swarmHive,
-    load: () => import("./swarm-hive/index.js"),
+    manifest: spark,
+    load: () => import("./spark/index.js"),
+    preview: () => import("./spark/preview.js"),
+  },
+  {
+    manifest: galaxia,
+    load: () => import("./galaxia/index.js"),
   },
   {
     manifest: agentClaude,

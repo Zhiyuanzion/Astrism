@@ -129,7 +129,7 @@ impl Backend {
                 let to_save = payload.clone();
                 let _ = tokio::task::spawn_blocking(move || persist_ui_widget(&config_path, &to_save)).await;
                 app.emit("hub-ui-render", payload)
-                    .map_err(|e| format!("推送 Intelligent UI 渲染事件失败：{e}"))
+                    .map_err(|e| format!("推送 Iris 渲染事件失败：{e}"))
             }
             #[cfg(test)]
             Self::Test { state, ui_events } => {
@@ -137,6 +137,30 @@ impl Backend {
                 ui_events.lock().await.push(payload);
                 Ok(())
             }
+        }
+    }
+
+    async fn emit_event(&self, event: &str, payload: Value) -> Result<(), String> {
+        match self {
+            Self::App(app) => app
+                .emit(event, payload)
+                .map_err(|e| format!("推送事件 {event} 失败：{e}")),
+            #[cfg(test)]
+            Self::Test { ui_events, .. } => {
+                ui_events
+                    .lock()
+                    .await
+                    .push(json!({ "_event": event, "payload": payload }));
+                Ok(())
+            }
+        }
+    }
+
+    fn config_path(&self) -> PathBuf {
+        match self {
+            Self::App(app) => app.state::<AppState>().config_path.clone(),
+            #[cfg(test)]
+            Self::Test { state, .. } => state.config_path.clone(),
         }
     }
 
@@ -337,26 +361,29 @@ impl McpBridge {
 }
 
 pub const TOOL_NAMES: &[&str] = &[
-    "hub_ui_render",
-    "hub_list_agents",
-    "hub_delegate_agent",
-    "hub_handoff_agent",
+    "galaxia_list_agents",
+    "galaxia_disperse",
+    "galaxia_handoff",
+    "lumen_get_state",
+    "mirage_search",
+    "iris_render",
+    "iris_edit_intent",
 ];
 
 pub const INTELLIGENT_UI_PROMPT_NO_MCP: &str = "\
-In Astrism, render KPIs, tables, charts, progress, collapses, or forms directly using allowlisted tags or ```ui-spec JSON (no <script>, <iframe>, on*, style).
+In Astrism (iris plugin), render KPIs, tables, charts, progress, collapses, or forms using allowlisted tags or ```ui-spec JSON (no <script>, <iframe>, on*, style).
 Tags: <ui-card title tone>, <ui-metrics>/<ui-metric label value delta tone/>, <ui-table title columns=\"A,B\">/<ui-row cells=\"a,b\"/>, <ui-chart type=\"bar|sparkline\" data=\"A:10,B:20\"/>, <ui-progress label value max/>, <ui-collapse title>, <ui-form id><ui-input name label/><ui-button action=\"increment|toggle|copy|reset|submit\" target label/></ui-form>.
 Ex: <ui-card title=\"OK\" tone=\"blue\"><ui-metrics><ui-metric label=\"Pass\" value=\"98%\" tone=\"success\"/></ui-metrics><ui-chart type=\"bar\" data=\"Core:94,UI:88\"/></ui-card>";
 
 pub const INTELLIGENT_UI_PROMPT_WITH_MCP: &str = "\
-In Astrism, render KPIs, tables, charts, progress, collapses, or forms via hub_ui_render (spec/markup, session auto-routed) or emit allowlisted tags / ```ui-spec JSON (no <script>, <iframe>, on*, style).
+In Astrism (iris plugin), render UI via iris_render (tier light|standard|boost, widget_id, spec/markup/html) or emit allowlisted tags / ```ui-spec JSON (no <script>, <iframe>, on*, style).
 Tags: <ui-card title tone>, <ui-metrics>/<ui-metric label value delta tone/>, <ui-table title columns=\"A,B\">/<ui-row cells=\"a,b\"/>, <ui-chart type=\"bar|sparkline\" data=\"A:10,B:20\"/>, <ui-progress label value max/>, <ui-collapse title>, <ui-form id><ui-input name label/><ui-button action=\"increment|toggle|copy|reset|submit\" target label/></ui-form>.
 Ex: <ui-card title=\"OK\" tone=\"blue\"><ui-metrics><ui-metric label=\"Pass\" value=\"98%\" tone=\"success\"/></ui-metrics><ui-chart type=\"bar\" data=\"Core:94,UI:88\"/></ui-card>
-MCP: hub_list_agents, hub_delegate_agent, hub_handoff_agent.";
+MCP: galaxia_list_agents, galaxia_disperse, galaxia_handoff, lumen_get_state, mirage_search, iris_edit_intent (report path, lines & reason before editing).";
 
-/// Compact, cross-agent system prompt teaching Astrism's Intelligent UI contract.
-/// When `has_mcp` is true, also documents `hub_ui_render` (auto-routed via
-/// `X-Hub-Session-Id`) and the Swarm collaboration MCP tools.
+/// Compact, cross-agent system prompt teaching Astrism's Iris UI contract.
+/// When `has_mcp` is true, also documents `iris_render`, `iris_edit_intent`,
+/// `lumen_get_state`, `mirage_search`, and the Galaxia collaboration MCP tools.
 pub fn intelligent_ui_system_prompt(has_mcp: bool) -> &'static str {
     if has_mcp {
         INTELLIGENT_UI_PROMPT_WITH_MCP
@@ -853,33 +880,7 @@ enum ToolError {
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
-            "name": "hub_ui_render",
-            "description": "向当前 Astrism 对话流实时渲染原生交互式 Intelligent UI 组件（卡片、指标卡、对比表、折叠块、进度条、原生 SVG 柱状图/折线图、本地状态表单与按钮）。无 iframe、零任意脚本。传入 `spec`（与 ui-spec JSON 结构一致的组件树）或 `markup`（白名单 <ui-*> 声明式标签），至少提供其一，总大小不超过 64 KiB。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "可选组件标题，展示在卡片或降级摘要头部"
-                    },
-                    "spec": {
-                        "type": "object",
-                        "description": "与 intelligent-ui 插件 ui-spec 围栏块一致的 JSON 组件树，支持节点类型 card/metrics/metric/table/collapse/form/input/button/progress/chart"
-                    },
-                    "markup": {
-                        "type": "string",
-                        "description": "白名单声明式标签字符串，支持 <ui-card> <ui-metrics> <ui-metric> <ui-table> <ui-row> <ui-collapse> <ui-form> <ui-input> <ui-button> <ui-progress> <ui-chart>"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选目标会话 ID；缺省自动读取 HTTP 请求头 X-Hub-Session-Id"
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "hub_list_agents",
+            "name": "galaxia_list_agents",
             "description": "列出 Astrism 当前已启用的本地 Agent 插件及其安装状态与能力声明（权限模式、思考等级、流式与审批支持），供主代理按能力选择合适的协作者。",
             "inputSchema": {
                 "type": "object",
@@ -888,15 +889,15 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "hub_delegate_agent",
-            "description": "由主代理并行委派一个或多个自包含子任务给 Astrism 本地 Agent 插件（Manager / Agents-as-Tools）。任务会自动登记到当前会话的 Swarm 实时观测面板（支持暂停/插话/中止），全部完成后返回结构化结果数组。",
+            "name": "galaxia_disperse",
+            "description": "由主代理通过 Dispersion 色散机制并行委派一个或多个自包含子任务给 Astrism 本地 Agent 插件。支持 preview_only=true 仅做校验与预览而不立即执行；正式派发会自动登记到当前会话的 Galaxia 实时观测面板（支持暂停/插话/中止），完成后返回结构化结果数组。",
             "inputSchema": {
                 "type": "object",
                 "required": ["tasks"],
                 "properties": {
                     "goal": {
                         "type": "string",
-                        "description": "可选协作总目标说明，用于在 Swarm 面板展示"
+                        "description": "可选协作总目标说明，用于在 Galaxia 面板展示"
                     },
                     "session_id": {
                         "type": "string",
@@ -905,6 +906,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "cwd": {
                         "type": "string",
                         "description": "可选工作目录绝对路径；缺省继承当前会话项目目录"
+                    },
+                    "preview_only": {
+                        "type": "boolean",
+                        "description": "设为 true 时仅校验并返回色散预览，不执行子代理"
                     },
                     "tasks": {
                         "type": "array",
@@ -919,6 +924,11 @@ pub fn tool_definitions() -> Vec<Value> {
                                 "agent": { "type": "string", "description": "目标 Agent key（如 codex/claude/pi/omp/agy/dsh）" },
                                 "role": { "type": "string", "description": "子代理角色说明（如 代码审查、单元测试）" },
                                 "task": { "type": "string", "description": "完整自包含的可执行任务描述" },
+                                "files_boundary": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "允许该子任务修改的文件路径边界"
+                                },
                                 "thinking": { "type": "string", "description": "可选思考等级覆写（如 low/medium/high/max/xhigh）" },
                                 "permission_mode": { "type": "string", "description": "可选权限模式覆写（须在目标 Agent 支持范围内）" },
                                 "cwd": { "type": "string", "description": "可选单任务工作目录覆写" }
@@ -931,8 +941,8 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "hub_handoff_agent",
-            "description": "将当前任务与交接上下文移交给另一位专长 Agent 插件执行（Handoff）。会自动在 Swarm 实时观测面板追加移交记录与 handoff_chain（支持暂停/中止），并返回目标 Agent 的执行结果。",
+            "name": "galaxia_handoff",
+            "description": "将当前任务与交接上下文移交给另一位专长 Agent 插件执行（Handoff）。会自动在 Galaxia 实时观测面板追加移交记录与 handoff_chain（支持暂停/中止），并返回目标 Agent 的执行结果。",
             "inputSchema": {
                 "type": "object",
                 "required": ["target_agent", "context"],
@@ -973,6 +983,133 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "lumen_get_state",
+            "description": "读取指定项目（缺省继承当前会话项目目录）的 Lumen 状态（项目 Git 现状、用户需求、工作轨迹、架构缓存）及压缩提示词摘要。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": {
+                        "type": "string",
+                        "description": "可选项目目录绝对路径；缺省继承当前会话项目目录"
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "可选会话 ID；缺省自动读取 X-Hub-Session-Id"
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "mirage_search",
+            "description": "在 Mirage 长期记忆中执行本地零依赖混合检索（中英文混合分词 + BM25 + 时间衰减 + 置顶/置信度加权），返回排序后的记忆命中列表。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "检索关键词或自然语言问题"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "可选作用域过滤（如 global / stella / codex / claude）"
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "可选分类过滤"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "返回最大条数（默认 10）"
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "iris_render",
+            "description": "向当前 Astrism 对话流实时渲染 Iris 三档可视化组件（light 轻量原生组件 / standard 持久化交互组件 / boost 受限沙箱 HTML）。至少提供 spec、markup 或 html 之一，总载荷不超过 64 KiB。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tier": {
+                        "type": "string",
+                        "enum": ["light", "standard", "boost"],
+                        "description": "可选渲染档位：light（默认）、standard 或 boost"
+                    },
+                    "widget_id": {
+                        "type": "string",
+                        "description": "可选组件唯一 ID（用于 standard/boost 状态持久化或就地更新）"
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "可选组件标题，展示在卡片或降级摘要头部"
+                    },
+                    "spec": {
+                        "type": "object",
+                        "description": "与 iris 插件 ui-spec 围栏块一致的 JSON 组件树"
+                    },
+                    "markup": {
+                        "type": "string",
+                        "description": "白名单声明式标签字符串，支持 <ui-card> <ui-metrics> <ui-metric> <ui-table> <ui-row> <ui-collapse> <ui-form> <ui-input> <ui-button> <ui-progress> <ui-chart>"
+                    },
+                    "html": {
+                        "type": "string",
+                        "description": "仅用于 tier=\"boost\" 的自包含 HTML 片段（在严格 CSP 无同源沙箱 iframe 中渲染）"
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "可选目标会话 ID；缺省自动读取 HTTP 请求头 X-Hub-Session-Id"
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "iris_edit_intent",
+            "description": "Agent 修改文件前必须调用此工具上报目标文件路径、行号范围与修改原因，驱动右侧 Iris 面板实时打开文件、跳转高亮行并显示修改理由，同时写入 Lumen 工作轨迹并标记架构缓存为 dirty。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "即将修改的目标文件路径（相对项目根目录或绝对路径）"
+                    },
+                    "line_start": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选起始行号（1-based）"
+                    },
+                    "line_end": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选结束行号（1-based）"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "可选修改原因说明，显示在右侧实时跟随浮条"
+                    },
+                    "agent": {
+                        "type": "string",
+                        "description": "可选上报 Agent 名称；缺省继承会话 Agent"
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "可选会话 ID；缺省自动读取 X-Hub-Session-Id"
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "可选项目目录绝对路径；缺省继承会话项目目录"
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -983,10 +1120,13 @@ async fn dispatch_tool(
     header_session_id: Option<&str>,
 ) -> Result<Value, ToolError> {
     match name {
-        "hub_ui_render" => handle_ui_render(backend, args, header_session_id).await,
-        "hub_list_agents" => handle_list_agents(backend).await,
-        "hub_delegate_agent" => handle_delegate_agent(backend, args, header_session_id).await,
-        "hub_handoff_agent" => handle_handoff_agent(backend, args, header_session_id).await,
+        "galaxia_list_agents" => handle_list_agents(backend).await,
+        "galaxia_disperse" => handle_galaxia_disperse(backend, args, header_session_id).await,
+        "galaxia_handoff" => handle_galaxia_handoff(backend, args, header_session_id).await,
+        "lumen_get_state" => handle_lumen_get_state(backend, args, header_session_id).await,
+        "mirage_search" => handle_mirage_search(backend, args).await,
+        "iris_render" => handle_iris_render(backend, args, header_session_id).await,
+        "iris_edit_intent" => handle_iris_edit_intent(backend, args, header_session_id).await,
         other => Err(ToolError::Protocol(
             -32601,
             format!("未知的 MCP 工具：{other}"),
@@ -1002,16 +1142,39 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-async fn handle_ui_render(
+fn opt_str_vec(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn handle_iris_render(
     backend: &Backend,
     args: Value,
     header_session_id: Option<&str>,
 ) -> Result<Value, ToolError> {
     let cfg = backend.read_config().await;
-    if cfg.plugins.is_plugin_disabled("intelligent-ui") {
+    if cfg.plugins.is_plugin_disabled("iris") {
         return Err(ToolError::Execution(
-            "插件 intelligent-ui 已停用，请在插件面板启用后再渲染交互式界面".into(),
+            "插件 iris 已停用，请在插件面板启用后再渲染交互式界面".into(),
         ));
+    }
+
+    let tier = opt_str(&args, "tier")
+        .map(|t| t.to_ascii_lowercase())
+        .unwrap_or_else(|| "light".to_string());
+    if !matches!(tier.as_str(), "light" | "standard" | "boost") {
+        return Err(ToolError::Execution(format!(
+            "iris_render 参数 tier 仅支持 light、standard 或 boost（收到：{tier}）"
+        )));
     }
 
     let title = opt_str(&args, "title");
@@ -1020,15 +1183,16 @@ async fn handle_ui_render(
         Some(v) if v.is_object() || v.is_array() => Some(v.clone()),
         Some(_) => {
             return Err(ToolError::Execution(
-                "hub_ui_render 参数 spec 必须是 JSON 对象或数组".into(),
+                "iris_render 参数 spec 必须是 JSON 对象或数组".into(),
             ));
         }
     };
     let markup = opt_str(&args, "markup");
+    let html = opt_str(&args, "html");
 
-    if spec.is_none() && markup.is_none() {
+    if spec.is_none() && markup.is_none() && html.is_none() {
         return Err(ToolError::Execution(
-            "hub_ui_render 至少需要提供非空的 spec 或 markup 参数".into(),
+            "iris_render 至少需要提供非空的 spec、markup 或 html 参数".into(),
         ));
     }
 
@@ -1037,9 +1201,14 @@ async fn handle_ui_render(
         .map(|v| serde_json::to_vec(v).map(|b| b.len()).unwrap_or(MAX_UI_PAYLOAD_BYTES + 1))
         .unwrap_or(0);
     let markup_bytes = markup.as_deref().map(str::len).unwrap_or(0);
-    if spec_bytes.saturating_add(markup_bytes) > MAX_UI_PAYLOAD_BYTES {
+    let html_bytes = html.as_deref().map(str::len).unwrap_or(0);
+    if spec_bytes
+        .saturating_add(markup_bytes)
+        .saturating_add(html_bytes)
+        > MAX_UI_PAYLOAD_BYTES
+    {
         return Err(ToolError::Execution(format!(
-            "hub_ui_render 载荷过大（上限 {} 字节）",
+            "iris_render 载荷过大（上限 {} 字节）",
             MAX_UI_PAYLOAD_BYTES
         )));
     }
@@ -1048,17 +1217,21 @@ async fn handle_ui_render(
         .or_else(|| header_session_id.map(str::to_string))
         .unwrap_or_default();
     let timestamp_ms = now_ms();
-    let widget_id = format!(
-        "iui-{timestamp_ms}-{}",
-        NEXT_WIDGET_ID.fetch_add(1, Ordering::Relaxed)
-    );
+    let widget_id = opt_str(&args, "widget_id").unwrap_or_else(|| {
+        format!(
+            "iris-{timestamp_ms}-{}",
+            NEXT_WIDGET_ID.fetch_add(1, Ordering::Relaxed)
+        )
+    });
 
     let payload = json!({
         "session_id": session_id,
         "widget_id": widget_id,
+        "tier": tier,
         "title": title,
         "spec": spec,
         "markup": markup,
+        "html": html,
         "timestamp_ms": timestamp_ms,
     });
     backend
@@ -1069,7 +1242,126 @@ async fn handle_ui_render(
     Ok(json!({
         "ok": true,
         "widget_id": widget_id,
+        "tier": tier,
         "session_id": session_id,
+    }))
+}
+
+async fn handle_iris_edit_intent(
+    backend: &Backend,
+    args: Value,
+    header_session_id: Option<&str>,
+) -> Result<Value, ToolError> {
+    let path = opt_str(&args, "path")
+        .ok_or_else(|| ToolError::Execution("iris_edit_intent 缺少 path 参数".into()))?;
+    let line_start = args
+        .get("line_start")
+        .and_then(Value::as_u64)
+        .filter(|n| *n >= 1);
+    let line_end = args
+        .get("line_end")
+        .and_then(Value::as_u64)
+        .filter(|n| *n >= 1);
+    let reason = opt_str(&args, "reason").unwrap_or_default();
+    let session_id = opt_str(&args, "session_id")
+        .or_else(|| header_session_id.map(str::to_string))
+        .unwrap_or_default();
+    let (sess_cwd, sess_agent, _) = backend.resolve_session_meta((!session_id.is_empty()).then_some(session_id.as_str())).await;
+    let agent = opt_str(&args, "agent").or(sess_agent).unwrap_or_else(|| "agent".to_string());
+    let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
+    let at_ms = now_ms();
+
+    let payload = json!({
+        "path": path,
+        "line_start": line_start,
+        "line_end": line_end,
+        "reason": reason,
+        "agent": agent,
+        "session_id": session_id,
+        "at_ms": at_ms,
+    });
+    backend
+        .emit_event("iris-edit-intent", payload.clone())
+        .await
+        .map_err(ToolError::Execution)?;
+
+    if !cwd.trim().is_empty() {
+        let cfg_path = backend.config_path();
+        let line_hint = match (line_start, line_end) {
+            (Some(s), Some(e)) if e >= s => format!("{path}:{s}-{e}"),
+            (Some(s), _) => format!("{path}:{s}"),
+            _ => path.clone(),
+        };
+        let detail = if reason.is_empty() {
+            line_hint
+        } else {
+            format!("{line_hint} — {reason}")
+        };
+        let _ = crate::plugins::lumen::record_trail_event(
+            &cfg_path,
+            &cwd,
+            "edit",
+            &agent,
+            &format!("准备修改 {}", path.rsplit(['/', '\\']).next().unwrap_or(&path)),
+            &detail,
+            vec![path.clone()],
+        );
+        crate::plugins::lumen::mark_arch_dirty(&cfg_path, &cwd);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "event": payload,
+    }))
+}
+
+async fn handle_lumen_get_state(
+    backend: &Backend,
+    args: Value,
+    header_session_id: Option<&str>,
+) -> Result<Value, ToolError> {
+    let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
+    let (sess_cwd, _, _) = backend.resolve_session_meta(session_id.as_deref()).await;
+    let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
+    if cwd.trim().is_empty() {
+        return Err(ToolError::Execution(
+            "lumen_get_state 无法确定项目目录，请显式传入 cwd".into(),
+        ));
+    }
+    let cfg_path = backend.config_path();
+    let state = crate::plugins::lumen::load_project_state(&cfg_path, &cwd);
+    let summary = crate::plugins::lumen::format_prompt_context(&cfg_path, &cwd, 1600);
+    Ok(json!({
+        "ok": true,
+        "cwd": cwd,
+        "state": state,
+        "summary": summary,
+    }))
+}
+
+async fn handle_mirage_search(backend: &Backend, args: Value) -> Result<Value, ToolError> {
+    let query = opt_str(&args, "query")
+        .ok_or_else(|| ToolError::Execution("mirage_search 缺少 query 参数".into()))?;
+    let scope = opt_str(&args, "scope");
+    let category = opt_str(&args, "category");
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n.clamp(1, 50) as usize)
+        .unwrap_or(10);
+    let cfg_path = backend.config_path();
+    let hits = crate::plugins::mirage::search_from_disk(
+        &cfg_path,
+        &query,
+        scope.as_deref(),
+        category.as_deref(),
+        limit,
+    );
+    Ok(json!({
+        "ok": true,
+        "query": query,
+        "count": hits.len(),
+        "hits": hits,
     }))
 }
 
@@ -1096,24 +1388,24 @@ async fn handle_list_agents(backend: &Backend) -> Result<Value, ToolError> {
     Ok(json!({ "agents": agents }))
 }
 
-async fn handle_delegate_agent(
+async fn handle_galaxia_disperse(
     backend: &Backend,
     args: Value,
     header_session_id: Option<&str>,
 ) -> Result<Value, ToolError> {
     let Some(raw_tasks) = args.get("tasks").and_then(Value::as_array) else {
         return Err(ToolError::Execution(
-            "hub_delegate_agent 需要提供 tasks 数组".into(),
+            "galaxia_disperse 需要提供 tasks 数组".into(),
         ));
     };
     if raw_tasks.is_empty() {
         return Err(ToolError::Execution(
-            "hub_delegate_agent 的 tasks 不能为空".into(),
+            "galaxia_disperse 的 tasks 不能为空".into(),
         ));
     }
     if raw_tasks.len() > 12 {
         return Err(ToolError::Execution(
-            "hub_delegate_agent 单次最多支持 12 个并行子任务".into(),
+            "galaxia_disperse 单次最多支持 12 个并行子任务".into(),
         ));
     }
     let mut tasks = Vec::with_capacity(raw_tasks.len());
@@ -1127,16 +1419,48 @@ async fn handle_delegate_agent(
             agent,
             role: opt_str(item, "role").unwrap_or_else(|| "子任务执行".into()),
             task,
+            files_boundary: opt_str_vec(item, "files_boundary"),
             thinking: opt_str(item, "thinking"),
             permission_mode: opt_str(item, "permission_mode"),
             cwd: opt_str(item, "cwd"),
         });
     }
 
+    let preview_only = args
+        .get("preview_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
     let (sess_cwd, sess_agent, sess_title) = backend.resolve_session_meta(session_id.as_deref()).await;
     let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
     let goal = opt_str(&args, "goal");
+
+    if preview_only {
+        let preview_tasks: Vec<Value> = tasks
+            .iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "agent": t.agent,
+                    "role": t.role,
+                    "task": t.task,
+                    "files_boundary": t.files_boundary,
+                    "thinking": t.thinking,
+                    "permission_mode": t.permission_mode,
+                    "cwd": t.cwd,
+                })
+            })
+            .collect();
+        return Ok(json!({
+            "ok": true,
+            "preview_only": true,
+            "goal": goal,
+            "cwd": cwd,
+            "session_id": session_id.unwrap_or_default(),
+            "tasks": preview_tasks,
+        }));
+    }
+
     let req = crate::commands::nexus::hive::McpDelegateRequest {
         goal,
         session_id,
@@ -1160,15 +1484,15 @@ async fn handle_delegate_agent(
     res.map_err(ToolError::Execution)
 }
 
-async fn handle_handoff_agent(
+async fn handle_galaxia_handoff(
     backend: &Backend,
     args: Value,
     header_session_id: Option<&str>,
 ) -> Result<Value, ToolError> {
     let target_agent = opt_str(&args, "target_agent")
-        .ok_or_else(|| ToolError::Execution("hub_handoff_agent 缺少 target_agent".into()))?;
+        .ok_or_else(|| ToolError::Execution("galaxia_handoff 缺少 target_agent".into()))?;
     let context = opt_str(&args, "context")
-        .ok_or_else(|| ToolError::Execution("hub_handoff_agent 缺少 context".into()))?;
+        .ok_or_else(|| ToolError::Execution("galaxia_handoff 缺少 context".into()))?;
     let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
     let (sess_cwd, sess_agent, sess_title) = backend.resolve_session_meta(session_id.as_deref()).await;
     let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
@@ -1229,8 +1553,8 @@ mod tests {
             subagent_ext_path: tmp.join("ext.ts"),
             nexus_state_path: tmp.join("nexus.json"),
             nexus_state: RwLock::new(NexusState::default()),
-            dreaming_state_path: tmp.join("rolllog_dreaming.json"),
-            dreaming_state: Default::default(),
+            mirage_state_path: tmp.join("mirage.json"),
+            mirage_state: Default::default(),
             mcp: None,
         });
         (state, rx)
@@ -1342,7 +1666,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_and_tools_list_expose_all_four_tools() {
+    async fn initialize_and_tools_list_expose_all_seven_tools() {
         let (state, _rx) = test_state(HubConfig::default());
         let (bridge, _ui) = McpBridge::start_for_test(state).await.unwrap();
 
@@ -1376,10 +1700,13 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "hub_ui_render",
-                "hub_list_agents",
-                "hub_delegate_agent",
-                "hub_handoff_agent"
+                "galaxia_list_agents",
+                "galaxia_disperse",
+                "galaxia_handoff",
+                "lumen_get_state",
+                "mirage_search",
+                "iris_render",
+                "iris_edit_intent",
             ]
         );
         for t in tools {
@@ -1388,7 +1715,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_agents_and_ui_render_validate_and_emit() {
+    async fn list_agents_and_iris_render_validate_and_emit() {
         let mut cfg = HubConfig::default();
         cfg.plugins.set_agent_plugin_enabled("dsh", false);
         let (state, _rx) = test_state(cfg);
@@ -1397,7 +1724,7 @@ mod tests {
         let (_, res) = mcp_call(
             &bridge,
             None,
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hub_list_agents","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"galaxia_list_agents","arguments":{}}}),
         )
         .await;
         assert_eq!(res["result"]["isError"], false);
@@ -1409,26 +1736,37 @@ mod tests {
         let (_, empty_res) = mcp_call(
             &bridge,
             Some("chat-123"),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hub_ui_render","arguments":{"title":"空"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"iris_render","arguments":{"title":"空"}}}),
         )
         .await;
         assert_eq!(empty_res["result"]["isError"], true);
+
+        // Invalid tier rejected
+        let (_, tier_res) = mcp_call(
+            &bridge,
+            Some("chat-123"),
+            json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"iris_render","arguments":{"tier":"ultra","markup":"<ui-metric label=\"x\" value=\"1\" />"}}}),
+        )
+        .await;
+        assert_eq!(tier_res["result"]["isError"], true);
 
         // Oversized payload rejected (> 64 KiB)
         let big = "a".repeat(MAX_UI_PAYLOAD_BYTES + 1);
         let (_, big_res) = mcp_call(
             &bridge,
             Some("chat-123"),
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hub_ui_render","arguments":{"markup": big}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"iris_render","arguments":{"markup": big}}}),
         )
         .await;
         assert_eq!(big_res["result"]["isError"], true);
 
-        // Valid spec emits hub-ui-render with header session_id
+        // Valid spec emits hub-ui-render with header session_id and boost html support
         let (_, ok_res) = mcp_call(
             &bridge,
             Some("chat-123"),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hub_ui_render","arguments":{
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"iris_render","arguments":{
+                "tier":"standard",
+                "widget_id":"w-custom-1",
                 "title":"指标面板",
                 "spec":{"type":"metric","label":"测试通过","value":"100%"}
             }}}),
@@ -1436,35 +1774,157 @@ mod tests {
         .await;
         assert_eq!(ok_res["result"]["isError"], false);
         assert_eq!(ok_res["result"]["structuredContent"]["ok"], true);
+        assert_eq!(ok_res["result"]["structuredContent"]["tier"], "standard");
+        assert_eq!(ok_res["result"]["structuredContent"]["widget_id"], "w-custom-1");
         assert_eq!(ok_res["result"]["structuredContent"]["session_id"], "chat-123");
+
+        let (_, boost_res) = mcp_call(
+            &bridge,
+            Some("chat-123"),
+            json!({"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"iris_render","arguments":{
+                "tier":"boost",
+                "title":"沙箱视图",
+                "html":"<div>Hello Iris Boost</div>"
+            }}}),
+        )
+        .await;
+        assert_eq!(boost_res["result"]["isError"], false);
+        assert_eq!(boost_res["result"]["structuredContent"]["tier"], "boost");
+
         let events = ui_events.lock().await;
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
         assert_eq!(events[0]["session_id"], "chat-123");
+        assert_eq!(events[0]["tier"], "standard");
+        assert_eq!(events[0]["widget_id"], "w-custom-1");
         assert_eq!(events[0]["title"], "指标面板");
         assert_eq!(events[0]["spec"]["type"], "metric");
-        assert!(events[0]["widget_id"].as_str().unwrap().starts_with("iui-"));
         assert!(events[0]["timestamp_ms"].as_u64().unwrap() > 0);
+        assert_eq!(events[1]["tier"], "boost");
+        assert_eq!(events[1]["html"], "<div>Hello Iris Boost</div>");
         drop(events);
 
-        // Disabled intelligent-ui returns clear message
-        state.config.write().await.plugins.set_plugin_disabled_for_test("intelligent-ui");
+        // Disabled iris returns clear message
+        state.config.write().await.plugins.set_plugin_disabled_for_test("iris");
         let (_, dis_res) = mcp_call(
             &bridge,
             Some("chat-123"),
-            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"hub_ui_render","arguments":{"markup":"<ui-metric label=\"x\" value=\"1\" />"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"iris_render","arguments":{"markup":"<ui-metric label=\"x\" value=\"1\" />"}}}),
         )
         .await;
         assert_eq!(dis_res["result"]["isError"], true);
         assert!(dis_res["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("intelligent-ui"));
+            .contains("iris"));
     }
 
     #[tokio::test]
-    async fn delegate_and_handoff_record_swarm_steps_and_return_results() {
+    async fn lumen_mirage_and_iris_edit_intent_tools_work() {
+        let (state, _rx) = test_state(HubConfig::default());
+        let project_dir = state
+            .config_path
+            .parent()
+            .unwrap()
+            .join("sample-proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let cwd = project_dir.to_string_lossy().to_string();
+
+        // Seed a Mirage memory on disk
+        let mirage_path = crate::plugins::mirage::resolve_mirage_path(&state.config_path);
+        std::fs::create_dir_all(mirage_path.parent().unwrap()).unwrap();
+        let seeded_mirage = json!({
+            "items": [{
+                "id": "m-1",
+                "content": "Dispersion 默认采用 confirm 预览确认模式",
+                "category": "convention",
+                "scope": "global",
+                "confidence": 95,
+                "pinned": true,
+                "temporal_state": "active",
+                "created_at_ms": 1000,
+                "updated_at_ms": 2000
+            }]
+        });
+        std::fs::write(&mirage_path, serde_json::to_string(&seeded_mirage).unwrap()).unwrap();
+
+        let (bridge, ui_events) = McpBridge::start_for_test(state.clone()).await.unwrap();
+
+        // iris_edit_intent emits event and appends to Lumen trail
+        let (_, edit_res) = mcp_call(
+            &bridge,
+            Some("chat-edit-1"),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"iris_edit_intent","arguments":{
+                "path":"src/main.rs",
+                "line_start":12,
+                "line_end":34,
+                "reason":"调整路由初始化",
+                "agent":"codex",
+                "cwd": cwd
+            }}}),
+        )
+        .await;
+        assert_eq!(edit_res["result"]["isError"], false);
+        assert_eq!(edit_res["result"]["structuredContent"]["ok"], true);
+        let events = ui_events.lock().await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["_event"], "iris-edit-intent");
+        assert_eq!(events[0]["payload"]["path"], "src/main.rs");
+        assert_eq!(events[0]["payload"]["line_start"], 12);
+        assert_eq!(events[0]["payload"]["line_end"], 34);
+        assert_eq!(events[0]["payload"]["reason"], "调整路由初始化");
+        assert_eq!(events[0]["payload"]["agent"], "codex");
+        assert_eq!(events[0]["payload"]["session_id"], "chat-edit-1");
+        drop(events);
+
+        // lumen_get_state returns the recorded trail event
+        let (_, lumen_res) = mcp_call(
+            &bridge,
+            Some("chat-edit-1"),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lumen_get_state","arguments":{"cwd": cwd}}}),
+        )
+        .await;
+        assert_eq!(lumen_res["result"]["isError"], false);
+        let lumen_body = &lumen_res["result"]["structuredContent"];
+        assert_eq!(lumen_body["ok"], true);
+        let trail = lumen_body["state"]["work_trail"].as_array().unwrap();
+        assert!(!trail.is_empty());
+        assert_eq!(trail[0]["kind"], "edit");
+        assert_eq!(trail[0]["actor"], "codex");
+
+        // mirage_search returns ranked hits
+        let (_, mirage_res) = mcp_call(
+            &bridge,
+            Some("chat-edit-1"),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mirage_search","arguments":{"query":"Dispersion 预览确认","limit":5}}}),
+        )
+        .await;
+        assert_eq!(mirage_res["result"]["isError"], false);
+        let mirage_body = &mirage_res["result"]["structuredContent"];
+        assert_eq!(mirage_body["ok"], true);
+        assert!(mirage_body["count"].as_u64().unwrap() >= 1);
+    }
+
+    #[tokio::test]
+    async fn disperse_and_handoff_record_galaxia_steps_and_return_results() {
         let (state, mut rx) = test_state(HubConfig::default());
         let (bridge, _ui) = McpBridge::start_for_test(state.clone()).await.unwrap();
+
+        // preview_only validates without invoking workers
+        let (_, prev_res) = mcp_call(
+            &bridge,
+            Some("chat-swarm-1"),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
+                "goal":"预览测试",
+                "preview_only":true,
+                "tasks":[
+                    {"id":"p1","agent":"codex","role":"实现","task":"编写后端接口","files_boundary":["src/a.rs"]}
+                ]
+            }}}),
+        )
+        .await;
+        assert_eq!(prev_res["result"]["isError"], false);
+        assert_eq!(prev_res["result"]["structuredContent"]["preview_only"], true);
+        assert_eq!(prev_res["result"]["structuredContent"]["tasks"][0]["files_boundary"], json!(["src/a.rs"]));
 
         let responder = tokio::spawn(async move {
             let mut count = 0usize;
@@ -1496,10 +1956,10 @@ mod tests {
         let (_, del_res) = mcp_call(
             &bridge,
             Some("chat-swarm-1"),
-            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"hub_delegate_agent","arguments":{
+            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
                 "goal":"完成特性与检查",
                 "tasks":[
-                    {"id":"t1","agent":"codex","role":"实现","task":"编写后端接口","thinking":"high"}
+                    {"id":"t1","agent":"codex","role":"实现","task":"编写后端接口","files_boundary":["src/a.rs"],"thinking":"high"}
                 ]
             }}}),
         )
@@ -1514,7 +1974,7 @@ mod tests {
         let (_, hand_res) = mcp_call(
             &bridge,
             Some("chat-swarm-1"),
-            json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"hub_handoff_agent","arguments":{
+            json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"galaxia_handoff","arguments":{
                 "target_agent":"claude",
                 "role":"安全审计",
                 "reason":"需要独立审查",
@@ -1582,8 +2042,8 @@ mod tests {
         for (label, prompt) in [("no_mcp", no_mcp), ("with_mcp", with_mcp)] {
             let len = prompt.chars().count();
             assert!(
-                (500..=800).contains(&len),
-                "{label} prompt length {len} outside 500..=800 chars"
+                (500..=900).contains(&len),
+                "{label} prompt length {len} outside 500..=900 chars"
             );
             for required in [
                 "<ui-card",
@@ -1602,10 +2062,14 @@ mod tests {
                 assert!(prompt.contains(required), "{label} missing `{required}`");
             }
         }
-        assert!(!no_mcp.contains("hub_ui_render"));
-        assert!(with_mcp.contains("hub_ui_render"));
-        assert!(with_mcp.contains("hub_delegate_agent"));
-        assert!(with_mcp.contains("hub_handoff_agent"));
+        assert!(!no_mcp.contains("iris_render"));
+        assert!(with_mcp.contains("iris_render"));
+        assert!(with_mcp.contains("iris_edit_intent"));
+        assert!(with_mcp.contains("galaxia_list_agents"));
+        assert!(with_mcp.contains("galaxia_disperse"));
+        assert!(with_mcp.contains("galaxia_handoff"));
+        assert!(with_mcp.contains("lumen_get_state"));
+        assert!(with_mcp.contains("mirage_search"));
     }
 
     #[test]

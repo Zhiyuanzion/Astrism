@@ -1133,20 +1133,28 @@ pub(crate) async fn agent_turn(
     }
     let (custom_cmd, plugin_cfg, intelligent_ui_enabled, memory_block) = {
         let cfg = state.config.read().await;
-        let dreaming = state.dreaming_state.read().await;
+        let dreaming = state.mirage_state.read().await;
+        let memory = crate::plugins::mirage::build_query_aware_prompt(
+            &state.config_path,
+            &cfg.plugins,
+            agent,
+            Some(prompt),
+            cwd,
+        )
+        .or_else(|| crate::plugins::mirage::render_memory_block(&cfg.plugins, &dreaming, agent));
         (
             custom_agent_command(&cfg, agent),
             cfg.plugins.agent_config(agent),
-            !cfg.plugins.is_plugin_disabled("intelligent-ui"),
-            crate::plugins::rolllog_dreaming::render_memory_block(&cfg.plugins, &dreaming, agent),
+            !cfg.plugins.is_plugin_disabled("iris"),
+            memory,
         )
     };
     let native_sys = custom_cmd.is_none()
-        && crate::plugins::rolllog_dreaming::supports_native_system_prompt(agent);
+        && crate::plugins::mirage::supports_native_system_prompt(agent);
     let effective_prompt = if native_sys {
         prompt.trim().to_string()
     } else {
-        crate::plugins::rolllog_dreaming::prepend_prompt_memory(
+        crate::plugins::mirage::prepend_prompt_memory(
             prompt.trim(),
             memory_block.as_deref(),
         )
@@ -1169,7 +1177,7 @@ pub(crate) async fn agent_turn(
     let custom = custom_cmd.is_some();
     let iui_prompt = intelligent_ui_enabled
         .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(false));
-    let combined_sys = crate::plugins::rolllog_dreaming::combine_system_prompts(
+    let combined_sys = crate::plugins::mirage::combine_system_prompts(
         iui_prompt,
         if native_sys { memory_block.as_deref() } else { None },
     );
@@ -1463,10 +1471,13 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
         "find" => "查找",
         "ls" => "列目录",
         "herdr_delegate" => "委派",
-        "hub_delegate_agent" => "委派",
-        "hub_handoff_agent" => "移交",
-        "hub_ui_render" => "渲染界面",
-        "hub_list_agents" => "查看代理",
+        "galaxia_disperse" => "色散委派",
+        "galaxia_handoff" => "移交",
+        "galaxia_list_agents" => "查看代理",
+        "lumen_get_state" => "读取状态",
+        "mirage_search" => "检索记忆",
+        "iris_render" => "渲染界面",
+        "iris_edit_intent" => "改文件意图",
         other => other,
     };
     let target = args["path"]
@@ -1485,6 +1496,123 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
 }
 
 /// Forward herdr_delegate tool activity to the swarm panel (hub-delegate).
+fn extract_arg_str(args: &Value, keys: &[&str]) -> Option<String> {
+    let obj = args.as_object()?;
+    for key in keys {
+        if let Some(val) = obj.get(*key).and_then(Value::as_str) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_arg_u64(args: &Value, keys: &[&str]) -> Option<u64> {
+    let obj = args.as_object()?;
+    for key in keys {
+        if let Some(val) = obj.get(*key) {
+            if let Some(n) = val.as_u64().filter(|n| *n >= 1) {
+                return Some(n);
+            }
+            if let Some(s) = val.as_str() {
+                if let Ok(n) = s.trim().parse::<u64>() {
+                    if n >= 1 {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Fallback channel for Iris Live Edit Follow when an agent invokes a
+/// file-modifying tool directly without calling `iris_edit_intent`.
+fn emit_fallback_edit_intent(
+    app: &AppHandle,
+    config_path: &Path,
+    agent: &str,
+    session_id: &str,
+    cwd: &str,
+    tool_name: &str,
+    args: &Value,
+) {
+    let lower = tool_name.to_ascii_lowercase();
+    if !matches!(
+        lower.as_str(),
+        "edit_file"
+            | "write_file"
+            | "apply_patch"
+            | "edit"
+            | "write"
+            | "str_replace"
+            | "str_replace_editor"
+            | "create_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "write_to_file"
+            | "patch_file"
+            | "insert_text"
+    ) {
+        return;
+    }
+    let Some(path) = extract_arg_str(
+        args,
+        &[
+            "path",
+            "file_path",
+            "filePath",
+            "Path",
+            "TargetFile",
+            "target_file",
+            "file",
+            "filename",
+        ],
+    ) else {
+        return;
+    };
+    let line_start = extract_arg_u64(
+        args,
+        &["line_start", "start_line", "StartLine", "line", "lineStart"],
+    );
+    let line_end = extract_arg_u64(args, &["line_end", "end_line", "EndLine", "lineEnd"]);
+    let basename = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+    let reason = extract_arg_str(
+        args,
+        &[
+            "reason",
+            "description",
+            "Description",
+            "toolSummary",
+            "summary",
+            "instruction",
+            "Instruction",
+        ],
+    )
+    .unwrap_or_else(|| format!("通过 {tool_name} 修改 {basename}"));
+
+    let _ = app.emit(
+        "iris-edit-intent",
+        json!({
+            "path": path,
+            "line_start": line_start,
+            "line_end": line_end,
+            "reason": reason,
+            "agent": agent,
+            "session_id": session_id,
+            "cwd": cwd,
+            "source": "tool_stream",
+            "tool": tool_name,
+            "at_ms": now_ms(),
+        }),
+    );
+    if !cwd.trim().is_empty() {
+        crate::plugins::lumen::mark_arch_dirty(config_path, cwd);
+    }
+}
+
 fn forward_delegate_event(
     app: &AppHandle,
     session_id: &str,
@@ -1800,7 +1928,7 @@ async fn streaming_agy_turn(
     // `[Panel附件:...]` receipt embedded in `prompt` rather than Pi/OMP `@path` args.
     let _ = images;
     let effective_prompt =
-        crate::plugins::rolllog_dreaming::prepend_prompt_memory(prompt, memory_prompt);
+        crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);
@@ -2029,6 +2157,15 @@ async fn streaming_agy_turn(
                                         "args": args,
                                     })),
                                 },
+                            );
+                            emit_fallback_edit_intent(
+                                app,
+                                &state.config_path,
+                                &session.agent,
+                                &sid,
+                                &session.cwd,
+                                &tool_name,
+                                &args,
                             );
                         } else {
                             let prev = active_tools.remove(&step_idx);
@@ -2447,7 +2584,7 @@ async fn streaming_agent_turn(
     let iui_prompt = intelligent_ui_enabled
         .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(has_mcp));
     let combined_sys =
-        crate::plugins::rolllog_dreaming::combine_system_prompts(iui_prompt, memory_prompt);
+        crate::plugins::mirage::combine_system_prompts(iui_prompt, memory_prompt);
     let mut argv = super::agents::turn_argv_for_with_options(
         agent,
         &super::agents::TurnSpec {
@@ -2701,6 +2838,15 @@ async fn streaming_agent_turn(
                         },
                     );
                     forward_delegate_event(app, &sid, &tool_name, &ev["args"], "start", None);
+                    emit_fallback_edit_intent(
+                        app,
+                        &state.config_path,
+                        &session.agent,
+                        &sid,
+                        &session.cwd,
+                        &tool_name,
+                        &ev["args"],
+                    );
                 }
                 Some("tool_execution_update") => {
                     if last_tool_update.elapsed() >= Duration::from_millis(600) {
@@ -2948,18 +3094,28 @@ async fn dispatch_chat_turn(
 ) -> Result<Value, String> {
     let (custom, plugin_cfg, intelligent_ui_enabled, memory_block) = {
         let cfg = state.config.read().await;
-        let dreaming = state.dreaming_state.read().await;
+        let dreaming = state.mirage_state.read().await;
         let custom = custom_agent_command(&cfg, &session.agent).is_some();
         check_agent_dispatch_allowed(&cfg, &session.agent, custom)?;
-        (
-            custom,
-            cfg.plugins.agent_config(&session.agent),
-            !cfg.plugins.is_plugin_disabled("intelligent-ui"),
-            crate::plugins::rolllog_dreaming::render_memory_block(
+        let memory = crate::plugins::mirage::build_query_aware_prompt(
+            &state.config_path,
+            &cfg.plugins,
+            &session.agent,
+            Some(prompt),
+            Some(session.cwd.as_str()),
+        )
+        .or_else(|| {
+            crate::plugins::mirage::render_memory_block(
                 &cfg.plugins,
                 &dreaming,
                 &session.agent,
-            ),
+            )
+        });
+        (
+            custom,
+            cfg.plugins.agent_config(&session.agent),
+            !cfg.plugins.is_plugin_disabled("iris"),
+            memory,
         )
     };
     let adapter = super::agents::adapter_for(&session.agent);
@@ -3769,8 +3925,9 @@ pub(crate) fn agent_turn_session_id_for_room(room_id: &str, agent_type: &str) ->
 
 
 /// The pi extension that bridges every pi session directly into Astrism's
-/// local loopback MCP server (no direct `hc exec` bypass). Exposes all 4 tools:
-/// `hub_ui_render`, `hub_list_agents`, `hub_delegate_agent`, `hub_handoff_agent`.
+/// local loopback MCP server (no direct `hc exec` bypass). Exposes all 7 tools:
+/// `galaxia_list_agents`, `galaxia_disperse`, `galaxia_handoff`,
+/// `lumen_get_state`, `mirage_search`, `iris_render`, `iris_edit_intent`.
 pub const SUBAGENT_EXTENSION_TS: &str = r#"// astrism MCP bridge extension (auto-generated; do not edit by hand)
 import { Type } from "typebox";
 
@@ -3836,47 +3993,33 @@ export default function (pi) {
   }
 
   pi.registerTool({
-    name: "hub_ui_render",
-    label: "Hub UI Render",
-    description:
-      "Render an interactive native Intelligent UI component (card, metrics, table, collapse, progress, SVG bar/sparkline chart, local-state form/buttons) directly into the current Astrism chat stream. Pass either `spec` (ui-spec JSON object) or `markup` (allowlisted <ui-*> tags). Max 64 KiB.",
-    parameters: Type.Object({
-      title: Type.Optional(Type.String({ description: "Optional title shown above the rendered component" })),
-      spec: Type.Optional(Type.Any({ description: "ui-spec JSON AST/component tree matching intelligent-ui plugin" })),
-      markup: Type.Optional(Type.String({ description: "Allowlisted <ui-*> declarative markup string" })),
-      session_id: Type.Optional(Type.String({ description: "Optional target session id (defaults to current session)" })),
-    }),
-    async execute(_toolCallId, params, signal) {
-      return await callHubMcp("hub_ui_render", params, signal);
-    },
-  });
-
-  pi.registerTool({
-    name: "hub_list_agents",
-    label: "Hub List Agents",
+    name: "galaxia_list_agents",
+    label: "Galaxia List Agents",
     description:
       "List currently enabled Astrism local agent plugins with installation status and capability declarations (permissions, thinking levels, streaming/approval support).",
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, signal) {
-      return await callHubMcp("hub_list_agents", {}, signal);
+      return await callHubMcp("galaxia_list_agents", {}, signal);
     },
   });
 
   pi.registerTool({
-    name: "hub_delegate_agent",
-    label: "Hub Delegate Agent",
+    name: "galaxia_disperse",
+    label: "Galaxia Disperse",
     description:
-      "Delegate one or more self-contained subtasks in parallel to enabled Astrism local agent plugins. Automatically tracked in the Swarm live panel with pause/steer/cancel intervention, returning structured JSON results.",
+      "Delegate one or more self-contained subtasks in parallel via Dispersion to enabled Astrism local agent plugins. Supports preview_only=true to validate without executing.",
     parameters: Type.Object({
       goal: Type.Optional(Type.String({ description: "Optional overall collaboration goal" })),
       session_id: Type.Optional(Type.String({ description: "Optional session id (defaults to current session)" })),
       cwd: Type.Optional(Type.String({ description: "Optional absolute working directory" })),
+      preview_only: Type.Optional(Type.Boolean({ description: "When true, return preview without dispatching workers" })),
       tasks: Type.Array(
         Type.Object({
           id: Type.Optional(Type.String({ description: "Optional short task id (e.g. t1)" })),
           agent: Type.String({ description: "Target agent key: codex | claude | pi | omp | agy | dsh" }),
           role: Type.Optional(Type.String({ description: "Role description for the subtask" })),
           task: Type.String({ description: "Complete self-contained task instruction" }),
+          files_boundary: Type.Optional(Type.Array(Type.String(), { description: "Allowed file write boundaries" })),
           thinking: Type.Optional(Type.String({ description: "Optional thinking level override" })),
           permission_mode: Type.Optional(Type.String({ description: "Optional permission mode override" })),
           cwd: Type.Optional(Type.String({ description: "Optional per-task working directory" })),
@@ -3887,18 +4030,18 @@ export default function (pi) {
     async execute(_toolCallId, params, signal, onUpdate) {
       const count = Array.isArray(params?.tasks) ? params.tasks.length : 0;
       onUpdate?.({
-        content: [{ type: "text", text: `已通过 Astrism MCP 发起 ${count} 个并行委派任务…` }],
+        content: [{ type: "text", text: `已通过 Astrism MCP 发起 ${count} 个色散委派任务…` }],
         details: { count },
       });
-      return await callHubMcp("hub_delegate_agent", params, signal);
+      return await callHubMcp("galaxia_disperse", params, signal);
     },
   });
 
   pi.registerTool({
-    name: "hub_handoff_agent",
-    label: "Hub Handoff Agent",
+    name: "galaxia_handoff",
+    label: "Galaxia Handoff",
     description:
-      "Hand off the current task and context to another specialist Astrism agent plugin. Automatically appended to the Swarm live panel handoff chain with pause/cancel controls.",
+      "Hand off the current task and context to another specialist Astrism agent plugin. Automatically appended to the Galaxia live panel handoff chain with pause/cancel controls.",
     parameters: Type.Object({
       target_agent: Type.String({ description: "Target agent key: claude | codex | pi | omp | agy | dsh" }),
       role: Type.Optional(Type.String({ description: "Specialist role for the receiving agent" })),
@@ -3914,7 +4057,72 @@ export default function (pi) {
         content: [{ type: "text", text: `已通过 Astrism MCP 移交给 ${params?.target_agent || "agent"}…` }],
         details: { target_agent: params?.target_agent },
       });
-      return await callHubMcp("hub_handoff_agent", params, signal);
+      return await callHubMcp("galaxia_handoff", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "lumen_get_state",
+    label: "Lumen Get State",
+    description: "Read the active project's Lumen state (git status, requirements, work trail, arch cache) and summary.",
+    parameters: Type.Object({
+      cwd: Type.Optional(Type.String({ description: "Optional absolute project directory" })),
+      session_id: Type.Optional(Type.String({ description: "Optional session id" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("lumen_get_state", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "mirage_search",
+    label: "Mirage Search",
+    description: "Run local hybrid search (BM25 + recency + pin/confidence weighting) across Mirage long-term memory.",
+    parameters: Type.Object({
+      query: Type.String({ description: "Search query text" }),
+      scope: Type.Optional(Type.String({ description: "Optional scope filter" })),
+      category: Type.Optional(Type.String({ description: "Optional category filter" })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Max results (default 10)" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("mirage_search", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "iris_render",
+    label: "Iris Render",
+    description:
+      "Render an Iris visualization widget (tier: light | standard | boost) directly into the current Astrism chat stream. Pass spec, markup, or html. Max 64 KiB.",
+    parameters: Type.Object({
+      tier: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("standard"), Type.Literal("boost")], { description: "Render tier (default light)" })),
+      widget_id: Type.Optional(Type.String({ description: "Optional stable widget id for persistence/updates" })),
+      title: Type.Optional(Type.String({ description: "Optional title shown above the rendered component" })),
+      spec: Type.Optional(Type.Any({ description: "ui-spec JSON AST/component tree matching iris plugin" })),
+      markup: Type.Optional(Type.String({ description: "Allowlisted <ui-*> declarative markup string" })),
+      html: Type.Optional(Type.String({ description: "Self-contained sandbox HTML for tier=\"boost\"" })),
+      session_id: Type.Optional(Type.String({ description: "Optional target session id (defaults to current session)" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("iris_render", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "iris_edit_intent",
+    label: "Iris Edit Intent",
+    description: "Report target file path, line range, and reason before modifying a file so Iris opens and highlights it live.",
+    parameters: Type.Object({
+      path: Type.String({ description: "Target file path" }),
+      line_start: Type.Optional(Type.Integer({ minimum: 1, description: "1-based start line" })),
+      line_end: Type.Optional(Type.Integer({ minimum: 1, description: "1-based end line" })),
+      reason: Type.Optional(Type.String({ description: "Brief explanation of the planned edit" })),
+      agent: Type.Optional(Type.String({ description: "Optional agent name" })),
+      session_id: Type.Optional(Type.String({ description: "Optional session id" })),
+      cwd: Type.Optional(Type.String({ description: "Optional project directory" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("iris_edit_intent", params, signal);
     },
   });
 }

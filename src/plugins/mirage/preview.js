@@ -1,9 +1,9 @@
-// Browser preview fixture for RollLog-Dreaming plugin (no Tauri backend required).
-const STORAGE_KEY = "hub.rolllog-dreaming.preview.v2";
+// Browser preview fixture for Mirage plugin (no Tauri backend required).
+const STORAGE_KEY = "hub.mirage.preview.v1";
 
 const BUILTIN_CATALOG = [
-  { key: "nexus", label: "中枢总控", kind: "hub", injection_mode: "hub-system-prompt", available: true },
-  { key: "swarm", label: "Swarm 群聊", kind: "hub", injection_mode: "swarm-context", available: true },
+  { key: "nexus", label: "Stella 主控", kind: "hub", injection_mode: "hub-system-prompt", available: true },
+  { key: "swarm", label: "Galaxia 协作", kind: "hub", injection_mode: "swarm-context", available: true },
   { key: "claude", label: "Claude Code", kind: "agent", injection_mode: "native-system-prompt", available: true },
   { key: "codex", label: "Codex", kind: "agent", injection_mode: "native-system-prompt", available: true },
   { key: "agy", label: "Antigravity", kind: "agent", injection_mode: "prompt-context-prefix", available: true },
@@ -13,6 +13,15 @@ const BUILTIN_CATALOG = [
 ];
 
 const DEFAULT_MAP = Object.fromEntries(BUILTIN_CATALOG.map((a) => [a.key, true]));
+
+const CATEGORY_LABELS = {
+  profile: "画像",
+  preference: "偏好",
+  constraint: "约束",
+  project: "项目",
+  timeline: "时间线",
+  fact: "事实",
+};
 
 function toBool(v, fallback = true) {
   if (typeof v === "boolean") return v;
@@ -25,8 +34,8 @@ function toBool(v, fallback = true) {
 function canonicalKey(raw) {
   let k = String(raw || "").trim().toLowerCase();
   if (k.startsWith("custom:")) k = k.slice(7);
-  if (k === "orchestrator" || k === "hub") return "nexus";
-  if (k === "hive") return "swarm";
+  if (k === "stella" || k === "orchestrator" || k === "hub") return "nexus";
+  if (k === "galaxia" || k === "hive") return "swarm";
   if (k === "antigravity") return "agy";
   if (k === "claude-code") return "claude";
   return k || "nexus";
@@ -36,6 +45,166 @@ function normalizeScope(raw) {
   const s = String(raw || "").trim().toLowerCase();
   if (!s || ["global", "unified", "all", "统一"].includes(s)) return "global";
   return canonicalKey(s);
+}
+
+function isCjk(code) {
+  return (
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0x3040 && code <= 0x30ff)
+  );
+}
+
+const CJK_STOP_UNIGRAMS = new Set(["的", "了", "和", "是", "在", "与", "为", "及", "到", "对", "把", "将", "被", "以", "等", "也", "都", "就", "而"]);
+
+function tokenizeMixed(text) {
+  const src = String(text || "");
+  const tokens = [];
+  let asciiBuf = "";
+  let cjkBuf = [];
+  const flushAscii = () => {
+    if (asciiBuf) {
+      tokens.push(asciiBuf.toLowerCase());
+      asciiBuf = "";
+    }
+  };
+  const flushCjk = () => {
+    if (!cjkBuf.length) return;
+    for (let i = 0; i < cjkBuf.length; i++) {
+      if (cjkBuf.length === 1 || !CJK_STOP_UNIGRAMS.has(cjkBuf[i])) {
+        tokens.push(cjkBuf[i]);
+      }
+      if (i + 1 < cjkBuf.length) tokens.push(cjkBuf[i] + cjkBuf[i + 1]);
+    }
+    cjkBuf = [];
+  };
+  for (const ch of src) {
+    const code = ch.codePointAt(0);
+    if (isCjk(code)) {
+      flushAscii();
+      cjkBuf.push(ch);
+    } else if (/[a-zA-Z0-9]/.test(ch)) {
+      flushCjk();
+      asciiBuf += ch;
+    } else {
+      flushAscii();
+      flushCjk();
+    }
+  }
+  flushAscii();
+  flushCjk();
+  return tokens;
+}
+
+function searchPreviewItems(items, params = {}) {
+  const query = String(params.query || "").trim();
+  const scopeRaw = String(params.scope || "").trim().toLowerCase();
+  const catRaw = String(params.category || "").trim().toLowerCase();
+  const temporalRaw = String(params.temporal_state || "").trim().toLowerCase();
+  const pinnedOnly = Boolean(params.pinned_only);
+  const limit = Math.max(1, Math.min(30, Number(params.limit) || 8));
+  const now = Date.now();
+
+  const candidates = (items || []).filter((it) => {
+    if (pinnedOnly && !it.pinned) return false;
+    if (temporalRaw && temporalRaw !== "all") {
+      if (it.temporal_state !== temporalRaw) return false;
+    } else if (it.temporal_state === "expired") {
+      return false;
+    }
+    if (catRaw && catRaw !== "all" && it.category !== catRaw) return false;
+    if (scopeRaw && scopeRaw !== "all") {
+      const sc = normalizeScope(it.scope);
+      if (scopeRaw === "scoped") {
+        if (sc === "global") return false;
+      } else if (sc !== normalizeScope(scopeRaw)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const boostFor = (it) => {
+    const ts = Math.max(Number(it.updated_at_ms || 0), Number(it.created_at_ms || 0));
+    const ageDays = ts > 0 ? Math.max(0, (now - ts) / 86_400_000) : 365;
+    const pinnedBoost = it.pinned ? 0.35 : 0;
+    const confBoost = (Math.min(100, Math.max(0, Number(it.confidence ?? 0))) / 100) * 0.2;
+    const recencyBoost = (1 / (1 + ageDays / 30)) * 0.25;
+    return pinnedBoost + confBoost + recencyBoost;
+  };
+
+  if (!query) {
+    return candidates
+      .map((item) => ({
+        item,
+        score: Math.round(boostFor(item) * 10000) / 10000,
+        matched_terms: [],
+      }))
+      .sort((a, b) => b.score - a.score || Number(b.item.pinned) - Number(a.item.pinned))
+      .slice(0, limit);
+  }
+
+  const qTokens = [...new Set(tokenizeMixed(query))];
+  if (!qTokens.length) return [];
+
+  const fields = [
+    { weight: 1.0, extract: (it) => it.content || "" },
+    { weight: 0.6, extract: (it) => `${it.category || ""} ${CATEGORY_LABELS[it.category] || ""}` },
+    { weight: 0.4, extract: (it) => it.scope || "global" },
+    { weight: 0.25, extract: (it) => (it.sources || []).join(" ") },
+  ];
+
+  const docs = candidates.map((it) => {
+    const fieldMaps = fields.map((f) => {
+      const toks = tokenizeMixed(f.extract(it));
+      const tf = new Map();
+      for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
+      return { len: toks.length || 1, tf, weight: f.weight };
+    });
+    return { it, fieldMaps };
+  });
+
+  const N = Math.max(1, docs.length);
+  const avgLens = fields.map((_, fi) => docs.reduce((s, d) => s + d.fieldMaps[fi].len, 0) / N || 1);
+  const k1 = 1.2;
+  const b = 0.75;
+
+  const hits = [];
+  for (const doc of docs) {
+    let bm25 = 0;
+    const matched = [];
+    for (const term of qTokens) {
+      let df = 0;
+      for (const d of docs) {
+        if (d.fieldMaps.some((fm) => fm.tf.has(term))) df++;
+      }
+      const idf = Math.max(0, Math.log((N - df + 0.5) / (df + 0.5) + 1));
+      let termHit = false;
+      for (let fi = 0; fi < doc.fieldMaps.length; fi++) {
+        const fm = doc.fieldMaps[fi];
+        const freq = fm.tf.get(term) || 0;
+        if (freq > 0) {
+          termHit = true;
+          const denom = freq + k1 * (1 - b + b * (fm.len / avgLens[fi]));
+          bm25 += fm.weight * idf * ((freq * (k1 + 1)) / denom);
+        }
+      }
+      if (termHit) matched.push(term);
+    }
+    if (bm25 > 0) {
+      const total = bm25 + boostFor(doc.it);
+      hits.push({
+        item: doc.it,
+        score: Math.round(total * 10000) / 10000,
+        matched_terms: matched,
+      });
+    }
+  }
+
+  return hits
+    .sort((a, b) => b.score - a.score || Number(b.item.pinned) - Number(a.item.pinned))
+    .slice(0, limit);
 }
 
 function defaultPreviewData() {
@@ -60,34 +229,34 @@ function defaultPreviewData() {
       "- Windows 下优先使用 PowerShell 7 (`pwsh`)，`.bat`/`.cmd` 强制 CRLF 且无 BOM。",
       "",
       "### 进行中项目",
-      "- Astrism Hub（`d:/code/panel`）：推进 RollLog-Dreaming 跨 Agent 统一记忆与插件化工作台。",
+      "- Astrism Hub（`d:/code/panel`）：推进 Mirage 长期记忆、混合检索与 Stella/Galaxia 架构升级。",
     ].join("\n"),
     cross_agent_brief: [
-      "- [codex] (d:/code/panel)：完成 RollLog-Dreaming Rust 后端巩固引擎与 163 项 cargo test 验证。",
-      "- [agy] (d:/code/panel)：升级插件工作台知识云图、网关模型选择器复用与跨 Agent 双向开关。",
-      "- [claude] (d:/code/panel)：复核系统提示词拼接与防回声剥离边界。",
+      "- [codex] (d:/code/panel)：完成 Mirage Rust 混合检索引擎（BM25 + CJK bigram + 时间衰减）单元测试。",
+      "- [agy] (d:/code/panel)：构建 Mirage 记忆检索栏、知识云图与跨 Agent 双向开关。",
+      "- [claude] (d:/code/panel)：复核系统提示词拼接与 `<mirage_memory>` / 旧标记剥离边界。",
     ].join("\n"),
     agent_signals: [
       {
         agent: "codex",
         session_count: 5,
-        latest_title: "RollLog-Dreaming Rust 后端实现",
+        latest_title: "Mirage Rust 混合检索实现",
         latest_cwd: "d:/code/panel",
         latest_at_ms: now - 300_000,
-        excerpt: "完成 rolllog_dreaming.rs 巩固循环与 cargo test 回归",
+        excerpt: "完成 mirage.rs BM25 混合检索引擎与 cargo test 回归",
       },
       {
         agent: "agy",
         session_count: 4,
-        latest_title: "插件工作台云图与模型选择器",
+        latest_title: "Mirage 前端检索栏与云图",
         latest_cwd: "d:/code/panel",
         latest_at_ms: now - 120_000,
-        excerpt: "复用 mountPopoverSelect 接入网关模型并构建跨 Agent 矩阵",
+        excerpt: "集成实时记忆检索栏、匹配分值与关键词高亮",
       },
       {
         agent: "claude",
         session_count: 3,
-        latest_title: "架构审查与安全边界",
+        latest_title: "Stella/Galaxia 架构审查",
         latest_cwd: "d:/code/panel",
         latest_at_ms: now - 1800_000,
         excerpt: "核对原生 --append-system-prompt 与前缀块剥离",
@@ -95,7 +264,7 @@ function defaultPreviewData() {
     ],
     items: [
       {
-        id: "dream-item-1",
+        id: "mirage-item-1",
         category: "constraint",
         content: "前端 UI 与视觉布局直接实现，所有结论、数字与 URL 必须对照一手来源核实。",
         temporal_state: "active",
@@ -107,7 +276,7 @@ function defaultPreviewData() {
         updated_at_ms: now - 1800_000,
       },
       {
-        id: "dream-item-2",
+        id: "mirage-item-2",
         category: "preference",
         content: "汇报保持简洁专业中文，结论先行，用加粗与行内代码便于快速扫读。",
         temporal_state: "active",
@@ -119,9 +288,9 @@ function defaultPreviewData() {
         updated_at_ms: now - 3600_000 * 2,
       },
       {
-        id: "dream-item-3",
+        id: "mirage-item-3",
         category: "project",
-        content: "Astrism Hub 正在集成 RollLog-Dreaming 跨 Agent 统一记忆插件，支持单 Agent 细粒度开关。",
+        content: "Astrism 正在集成 Mirage 长期记忆与零依赖 BM25 混合检索引擎，支持 Stella 与 Galaxia 按需注入。",
         temporal_state: "active",
         scope: "global",
         pinned: false,
@@ -131,7 +300,7 @@ function defaultPreviewData() {
         updated_at_ms: now - 600_000,
       },
       {
-        id: "dream-item-4",
+        id: "mirage-item-4",
         category: "timeline",
         content: "Codex 专属提示：修改 Rust 插件结构后优先运行 cargo test --manifest-path src-tauri/Cargo.toml。",
         temporal_state: "active",
@@ -145,7 +314,7 @@ function defaultPreviewData() {
     ],
     runs: [
       {
-        id: "dream-run-1",
+        id: "mirage-run-1",
         started_at_ms: now - 900_000,
         finished_at_ms: now - 898_200,
         mode: "local-heuristic",
@@ -157,7 +326,7 @@ function defaultPreviewData() {
         updated: 1,
         expired: 0,
         conflicts_resolved: 1,
-        note: "预览模式跨 Agent 统一巩固完成",
+        note: "预览模式 Mirage 跨 Agent 统一巩固完成",
       },
     ],
     last_dream_at_ms: now - 898_200,
@@ -217,10 +386,9 @@ function renderPrompt(data, target) {
   if (!data.summary_md.trim() && !brief && !activeItems.length) {
     return { target, canonical_target: key, enabled: true, injection_mode, chars: 0, prompt: "" };
   }
-  const modeTag = "unified";
   const lines = [
-    `<rolllog_dreaming_memory target="${key}" mode="${modeTag}">`,
-    `这是由 RollLog-Dreaming 合成的用户长期记忆上下文（共享记忆），仅作背景参考，不要主动复述或提及此标记，除非与当前请求直接相关。`,
+    `<mirage_memory target="${key}" mode="unified">`,
+    `这是由 Mirage 合成的用户长期记忆上下文（跨 Agent 统一记忆），仅作背景参考，不要主动复述或提及此标记，除非与当前请求直接相关。`,
   ];
   if (data.summary_md.trim()) {
     lines.push("", "## 活体记忆摘要", data.summary_md.trim());
@@ -237,11 +405,11 @@ function renderPrompt(data, target) {
       lines.push(`- ${pin}${scTag}[${it.category}/${it.temporal_state}] ${it.content}`);
     }
   }
-  lines.push("</rolllog_dreaming_memory>");
+  lines.push("</mirage_memory>");
   const limit = Math.max(400, Number(data.max_prompt_chars) || 3200);
   let prompt = lines.join("\n");
   if (prompt.length > limit) {
-    prompt = prompt.slice(0, limit - 28).trimEnd() + "\n</rolllog_dreaming_memory>";
+    prompt = prompt.slice(0, limit - 18).trimEnd() + "\n</mirage_memory>";
   }
   return { target, canonical_target: key, enabled: true, injection_mode, chars: prompt.length, prompt };
 }
@@ -314,12 +482,20 @@ export function preview(command, params = {}) {
   switch (command) {
     case "state":
       return buildStatePayload(data);
+    case "search": {
+      const hits = searchPreviewItems(data.items, params);
+      return {
+        query: String(params.query || "").trim(),
+        count: hits.length,
+        hits,
+      };
+    }
     case "dreamNow": {
       const now = Date.now();
       data.last_dream_at_ms = now;
       data.last_source_watermark_ms = now;
       data.runs.unshift({
-        id: `dream-run-${now}`,
+        id: `mirage-run-${now}`,
         started_at_ms: now - 420,
         finished_at_ms: now,
         mode: "local-heuristic",
@@ -331,7 +507,7 @@ export function preview(command, params = {}) {
         updated: Math.min(2, data.items.length),
         expired: 0,
         conflicts_resolved: 0,
-        note: "已完成跨 Agent 统一记忆巩固与时效校验",
+        note: "已完成 Mirage 跨 Agent 统一记忆巩固与时效校验",
       });
       data.runs = data.runs.slice(0, 20);
       saveStore(data);
@@ -349,7 +525,7 @@ export function preview(command, params = {}) {
       const content = String(params.content || "").trim();
       if (!content) throw Error("记忆内容不能为空");
       const now = Date.now();
-      const id = String(params.id || "").trim() || `dream-item-${now}`;
+      const id = String(params.id || "").trim() || `mirage-item-${now}`;
       const existingIdx = data.items.findIndex((it) => it.id === id);
       const nextItem = {
         id,
@@ -426,7 +602,7 @@ export function preview(command, params = {}) {
         data.items.unshift({
           id: "legacy-import-1",
           category: "preference",
-          content: "已从旧版中枢 MEMORY.md 导入置顶架构偏好。",
+          content: "已从旧版 Stella MEMORY.md 导入置顶架构偏好。",
           temporal_state: "active",
           scope: "global",
           pinned: true,
@@ -437,7 +613,7 @@ export function preview(command, params = {}) {
         });
       }
       data.runs.unshift({
-        id: `dream-import-${now}`,
+        id: `mirage-import-${now}`,
         started_at_ms: now - 80,
         finished_at_ms: now,
         mode: "legacy-import",
@@ -449,14 +625,18 @@ export function preview(command, params = {}) {
         updated: 0,
         expired: 0,
         conflicts_resolved: 0,
-        note: "已导入中枢历史静态记忆",
+        note: "已导入 Stella 历史静态记忆",
       });
       data.runs = data.runs.slice(0, 20);
       saveStore(data);
       return buildStatePayload(data);
     }
     case "reset": {
-      if (params.clear_items) { data.items = []; data.agent_signals = []; data.cross_agent_brief = ""; }
+      if (params.clear_items) {
+        data.items = [];
+        data.agent_signals = [];
+        data.cross_agent_brief = "";
+      }
       if (params.clear_summary) data.summary_md = "";
       if (params.clear_runs) data.runs = [];
       saveStore(data);

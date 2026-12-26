@@ -2,10 +2,11 @@ import { getService, listServices } from "../plugins/services.js";
 import { BUILTIN_AGENT_DEFS, BUILTIN_AGENT_KEYS, agentSwarmType } from "../../plugins/agents/shared.js";
 const gateway=()=>getService("modelGateway");
 const downloads=()=>getService("downloads");
-const dreaming=()=>getService("memoryDreaming");
+const dreaming=()=>getService("mirage");
 const gatewayModels=()=>gateway()?.models || [];
 import { agentServiceKey, isSendKey } from "../chat-display.js";
 import { mountHiveTopology, swarmCalls, swarmResult } from "./hive.js";
+import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
 import { renderMemoryCloudSvg } from "../memory-cloud.js";
 import { mountPopoverSelect } from "../popover-select.js";
@@ -491,7 +492,7 @@ function getAgentSelectOptions(agentSvgFn, agentDisplayNameFn) {
 
 function applyNexusStateSnapshot(next) {
   if (!next) return;
-  store.nexus.chief_name = next.chief_name || "中枢";
+  store.nexus.chief_name = next.chief_name || "Stella";
   store.nexus.chief_avatar = next.chief_avatar || "assets/gijinka/agy.png";
   store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
   store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
@@ -1021,12 +1022,12 @@ export function openProfileModal({ onSaved } = {}) {
   backdrop.innerHTML = `
     <div class="hub-modal" style="width:min(460px, 92vw);">
       <div class="hub-modal-head">
-        <h4>自定义总调度形象与昵称</h4>
+        <h4>自定义 Stella 主 Bot 形象与昵称</h4>
         <button class="icon-mini-btn" type="button" id="prof-close">✕</button>
       </div>
       <div class="inline-field">
-        <label for="prof-name-input">总调度称呼</label>
-        <input class="input" id="prof-name-input" type="text" value="${escapeHtml(store.nexus.chief_name || "中枢")}" placeholder="如：中枢 / 小助手 / Jarivs" />
+        <label for="prof-name-input">主 Bot 称呼</label>
+        <input class="input" id="prof-name-input" type="text" value="${escapeHtml(store.nexus.chief_name || "Stella")}" placeholder="如：Stella / 主 Bot / Assistant" />
       </div>
       <div class="inline-field">
         <label>选择头像</label>
@@ -1083,7 +1084,7 @@ export function openProfileModal({ onSaved } = {}) {
   backdrop.querySelector("#prof-cancel").addEventListener("click", close);
 
   backdrop.querySelector("#prof-save").addEventListener("click", async () => {
-    const nextName = nameInput.value.trim() || "中枢";
+    const nextName = nameInput.value.trim() || "Stella";
     const nextState = await api.nexusUpdateProfile(nextName, selectedAvatar);
     applyNexusStateSnapshot(nextState);
     onSaved?.(nextState);
@@ -1396,13 +1397,24 @@ const sharedUiState = {
   docTip: "",
   schedKindValue: "agent",
   dispatchingMsgId: null,
+  stellaStarmapOpen: false,
 };
 
 export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, onStateChange } = {}) {
-  const chiefName = store.nexus.chief_name || "中枢";
+  ensureGalaxiaStarmapOverlay();
+  const chiefName = store.nexus.chief_name || "Stella";
   const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
   const starters=gateway() ? STARTER_PROMPTS.filter(p=>!p.service || getService(p.service)) : [];
   const curBrainModel = store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
+  const galaxiaRooms = store.nexus.swarm_rooms || [];
+  const hasLiveGalaxia = galaxiaRooms.some((r) => ["planning", "running", "working"].includes(r.hive?.status));
+  const awaitingDispersion = galaxiaRooms.some((r) => r.hive?.pending_dispersion?.status === "awaiting_confirm");
+  const stellaStarIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.4L14.35 9.65L21.6 12L14.35 14.35L12 21.6L9.65 14.35L2.4 12L9.65 9.65L12 2.4Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>`;
+
+  if (paneEl.__stellaStarmapCtrl) {
+    paneEl.__stellaStarmapCtrl.destroy?.();
+    paneEl.__stellaStarmapCtrl = null;
+  }
 
   if (!store.nexus.docs?.docs_dir) {
     api.nexusReadDocs().then((d) => {
@@ -1415,12 +1427,23 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
   paneEl.innerHTML = `
     <div class="orch-shell">
-      <div class="nexus-layout">
+      <div class="stella-minimal-bar" id="stella-minimal-bar">
+        <div class="stella-identity">
+          <span class="stella-emblem">${stellaStarIcon}</span>
+          <strong>${escapeHtml(chiefName)}</strong>
+        </div>
+        <button type="button" class="btn btn-sm stella-starmap-btn" id="stella-open-starmap" title="打开 Stella 3 级总星图">
+          ${hasLiveGalaxia || awaitingDispersion ? `<span class="stella-live-dot${awaitingDispersion ? " is-warn" : ""}"></span>` : `<span aria-hidden="true">✦</span>`}
+          <span>总星图</span>
+        </button>
+      </div>
+      <div class="stella-starmap-host" id="stella-starmap-host" ${sharedUiState.stellaStarmapOpen ? "" : "hidden"}></div>
+      <div class="nexus-layout" id="stella-chat-layout" ${sharedUiState.stellaStarmapOpen ? "hidden" : ""}>
         <section class="nexus-chat-col">
           <div class="nexus-feed" id="chief-feed"></div>
           <div class="nexus-composer-wrap">
             <div class="harness-composer-card">
-              <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标或直接对话..." ${store.nexus.thinking ? "disabled" : ""}></textarea>
+              <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标、读取 Lumen 状态或发起 Galaxia 色散..." ${store.nexus.thinking ? "disabled" : ""}></textarea>
               <div class="harness-composer-foot">
                 <div class="composer-foot-left" style="gap:6px;">
                   <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
@@ -1457,6 +1480,66 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const drawerTabsEl = paneEl.querySelector("#chief-drawer-tabs");
   const drawerBodyEl = paneEl.querySelector("#chief-drawer-body");
   const brainHostEl = paneEl.querySelector("#chief-brain-picker-host");
+  const minimalBarEl = paneEl.querySelector("#stella-minimal-bar");
+  const openStarmapBtn = paneEl.querySelector("#stella-open-starmap");
+  const starmapHostEl = paneEl.querySelector("#stella-starmap-host");
+  const chatLayoutEl = paneEl.querySelector("#stella-chat-layout");
+
+  function closeStellaStarmap() {
+    sharedUiState.stellaStarmapOpen = false;
+    if (paneEl.__stellaStarmapCtrl) {
+      paneEl.__stellaStarmapCtrl.destroy?.();
+      paneEl.__stellaStarmapCtrl = null;
+    }
+    if (starmapHostEl) {
+      starmapHostEl.hidden = true;
+      starmapHostEl.replaceChildren();
+    }
+    if (minimalBarEl) minimalBarEl.hidden = false;
+    if (chatLayoutEl) chatLayoutEl.hidden = false;
+    inputEl?.focus?.();
+  }
+
+  function openStellaStarmap() {
+    if (!starmapHostEl) return;
+    sharedUiState.stellaStarmapOpen = true;
+    if (minimalBarEl) minimalBarEl.hidden = true;
+    if (chatLayoutEl) chatLayoutEl.hidden = true;
+    starmapHostEl.hidden = false;
+    if (paneEl.__stellaStarmapCtrl) {
+      paneEl.__stellaStarmapCtrl.destroy?.();
+      paneEl.__stellaStarmapCtrl = null;
+    }
+    paneEl.__stellaStarmapCtrl = mountGalaxiaStarmap(starmapHostEl, {
+      level: "global",
+      exitLabel: "退出星图",
+      enableEscape: true,
+      avatar: agentSvg,
+      markdown: renderSafeMarkdown,
+      onExit: closeStellaStarmap,
+      onOpenSession: (sid) => {
+        closeStellaStarmap();
+        openHerdrSession?.(sid);
+      },
+      onOpenRoom: (rid) => {
+        closeStellaStarmap();
+        openSwarmRoom?.(rid);
+      },
+      onRoomUpdate: (next) => {
+        if (!next?.id) return;
+        const rooms = store.nexus.swarm_rooms || [];
+        const idx = rooms.findIndex((r) => r.id === next.id);
+        if (idx >= 0) rooms[idx] = { ...rooms[idx], ...next };
+        else rooms.push(next);
+        onStateChange?.();
+      },
+    });
+  }
+
+  openStarmapBtn?.addEventListener("click", openStellaStarmap);
+  if (sharedUiState.stellaStarmapOpen) {
+    openStellaStarmap();
+  }
 
   function syncTopbarDrawerBtn() {
     const btn = document.querySelector("#chief-drawer-open");
@@ -1671,7 +1754,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         <div class="nexus-welcome">
           <img class="chief-welcome-avatar" src="${escapeHtml(chiefAvatar)}" alt="" />
           <h2>你好，我是 ${escapeHtml(chiefName)}</h2>
-          <p>${gateway() ? "只读查询自动核实本地项目、Git 与会话；写操作与任务派发经你确认后执行。" : "启用模型网关插件后即可使用中枢对话。"}</p>
+          <p>${gateway() ? "主 Bot 已接入 Lumen 状态与 Galaxia 集群：只读查询自动核实本地项目，Dispersion 拆解默认预览确认后派发。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
           <div class="nexus-starter-grid">
             ${starters.map(
               (item, idx) => `
@@ -1889,7 +1972,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
   subscribeStore((topic) => {
     if (
-      (topic === "plugin:memoryDreaming" || topic === "plugins") &&
+      (topic === "plugin:mirage" || topic === "plugins") &&
       sharedUiState.chiefDrawerTab === "cloud" &&
       drawerBodyEl.isConnected
     ) {
@@ -2157,7 +2240,7 @@ export function renderSwarmWorkspace(
     return;
   }
 
-  const chiefName = store.nexus.chief_name || "中枢";
+  const chiefName = store.nexus.chief_name || "Stella";
   const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
   const folders = typeof getProjectFolders === "function" ? getProjectFolders() || [] : [];
   const availableToAdd = enabledKnownAgents();
@@ -2229,7 +2312,7 @@ export function renderSwarmWorkspace(
 
         <aside class="nexus-drawer ${sharedUiState.swarmDrawerCollapsed ? "is-collapsed" : ""}" id="swarm-drawer">
           <div class="nexus-drawer-tabs" id="swarm-drawer-tabs" style="grid-template-columns:repeat(3,1fr);">
-            <button class="tab-btn ${sharedUiState.swarmDrawerTab === "overview" ? "is-active" : ""}" data-swarm-tab="overview">Overview</button>
+            <button class="tab-btn ${sharedUiState.swarmDrawerTab === "overview" ? "is-active" : ""}" data-swarm-tab="overview">星图概览</button>
             <button class="tab-btn ${sharedUiState.swarmDrawerTab === "members" ? "is-active" : ""}" data-swarm-tab="members">成员</button>
             <button class="tab-btn ${sharedUiState.swarmDrawerTab === "settings" ? "is-active" : ""}" data-swarm-tab="settings">群聊设定</button>
           </div>

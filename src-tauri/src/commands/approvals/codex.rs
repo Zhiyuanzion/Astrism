@@ -470,7 +470,7 @@ mod permission_tests {
         assert_eq!(args.len(), 2);
         assert_eq!(args[0], "-c");
         assert!(args[1].starts_with("developer_instructions=\""));
-        assert!(args[1].contains("hub_ui_render"));
+        assert!(args[1].contains("iris_render"));
         assert!(args[1].contains("\\n"));
         assert!(!args[1].contains('\n'));
 

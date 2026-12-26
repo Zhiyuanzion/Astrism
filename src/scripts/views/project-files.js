@@ -1,14 +1,286 @@
 import { api } from "../api.js";
 import { renderDiffElement } from "./herdr-changes.js";
+import { mountIrisArch, openArchModal } from "./iris-arch.js";
 
 // Two independent IDE panels:
-// 1. #project-files-dock   — full-height right-hand project file tree
+// 1. #project-files-dock   — full-height right-hand project file tree + Iris architecture graph tab
 // 2. #code-preview-panel   — standalone workspace side pane (same level as #swarm-panel)
-//    with live code editor, line numbers, syntax highlight, per-turn diff highlights & Agent notes.
+//    with live code editor, Iris Live Edit Follow banner, live inline diff & Agent notes.
+const FOLLOW_STORAGE_KEY = "astrism.iris.followMode";
 const granted = new Map();
 const changesByRoot = new Map(); // Map<rootLower, Map<relLower, changeRec>>
+const preEditSnapshots = new Map(); // Map<`${rootLower}::${relLower}`, { text, atMs }>
+const editIntents = new Map(); // Map<`${rootLower}::${relLower}`, intentObj>
+const followTimers = new Map(); // Map<`${rootLower}::${relLower}`, number[]>
+const followButtons = new Set();
 let activeDock = null;
 let activePreview = null;
+let lastKnownRoot = "";
+let intentListenerBooted = false;
+
+function readFollowMode() {
+  try {
+    const raw = localStorage.getItem(FOLLOW_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw !== "false" && raw !== "0";
+  } catch {
+    return true;
+  }
+}
+
+let followMode = readFollowMode();
+
+function syncFollowButtons() {
+  for (const btn of followButtons) {
+    if (!btn.isConnected) {
+      followButtons.delete(btn);
+      continue;
+    }
+    btn.classList.toggle("is-on", followMode);
+    btn.setAttribute("aria-pressed", String(followMode));
+    btn.textContent = "实时跟随";
+    btn.title = followMode
+      ? "Iris 实时跟随已开启：Agent 修改文件时自动跳转并高亮原因（点击关闭）"
+      : "Iris 实时跟随已关闭（点击开启）";
+  }
+}
+
+function setFollowMode(next) {
+  followMode = Boolean(next);
+  try {
+    localStorage.setItem(FOLLOW_STORAGE_KEY, String(followMode));
+  } catch {}
+  syncFollowButtons();
+}
+
+function createFollowToggleButton() {
+  const btn = node("button", "实时跟随", "iris-follow-btn" + (followMode ? " is-on" : ""));
+  btn.type = "button";
+  btn.setAttribute("aria-pressed", String(followMode));
+  btn.onclick = () => setFollowMode(!followMode);
+  followButtons.add(btn);
+  syncFollowButtons();
+  return btn;
+}
+
+function intentKey(rootKey, relPath) {
+  return `${rootKey.toLowerCase()}::${String(relPath || "").toLowerCase()}`;
+}
+
+function formatTimeHmS(ms) {
+  const d = new Date(ms || Date.now());
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function splitIntentPath(rawPath, hintCwd = "") {
+  const cleanRaw = String(rawPath || "").replaceAll("/", "\\").trim();
+  if (!cleanRaw) return { root: "", rel: "" };
+  const candidateRoots = [hintCwd, activePreview?.root, activeDock?.root, lastKnownRoot]
+    .map(localPath)
+    .filter(Boolean);
+
+  const absCandidate = localPath(cleanRaw);
+  if (absCandidate) {
+    const absLower = absCandidate.toLowerCase();
+    for (const root of candidateRoots) {
+      const rLower = root.toLowerCase();
+      if (absLower.startsWith(rLower + "\\")) {
+        return { root, rel: absCandidate.slice(root.length + 1).replaceAll("\\", "/") };
+      }
+    }
+    const idx = absCandidate.lastIndexOf("\\");
+    if (idx > 2) {
+      return { root: absCandidate.slice(0, idx), rel: absCandidate.slice(idx + 1) };
+    }
+    return { root: "", rel: "" };
+  }
+
+  const rel = cleanRaw.replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
+  return { root: candidateRoots[0] || "", rel };
+}
+
+// Fast bounded line-based LCS diff comparing pre-edit snapshot vs current content.
+function computeLineDiff(oldText, newText) {
+  const a = String(oldText ?? "").replace(/\r\n/g, "\n").split("\n");
+  const b = String(newText ?? "").replace(/\r\n/g, "\n").split("\n");
+  if (a.length === b.length && a.every((v, i) => v === b[i])) {
+    return { ops: [], added: 0, removed: 0, identical: true };
+  }
+
+  let prefix = 0;
+  const maxPrefix = Math.min(a.length, b.length);
+  while (prefix < maxPrefix && a[prefix] === b[prefix]) prefix++;
+
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const aMid = a.slice(prefix, a.length - suffix);
+  const bMid = b.slice(prefix, b.length - suffix);
+  const ops = [];
+  for (let i = 0; i < prefix; i++) {
+    ops.push({ type: "eq", text: a[i], oldLine: i + 1, newLine: i + 1 });
+  }
+
+  let added = 0;
+  let removed = 0;
+
+  if (aMid.length * bMid.length <= 160_000) {
+    const m = aMid.length;
+    const n = bMid.length;
+    const dp = new Uint32Array((m + 1) * (n + 1));
+    const stride = n + 1;
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (aMid[i] === bMid[j]) dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1;
+        else {
+          const down = dp[(i + 1) * stride + j];
+          const right = dp[i * stride + (j + 1)];
+          dp[i * stride + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (aMid[i] === bMid[j]) {
+        ops.push({ type: "eq", text: aMid[i], oldLine: prefix + i + 1, newLine: prefix + j + 1 });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
+        ops.push({ type: "del", text: aMid[i], oldLine: prefix + i + 1, newLine: null });
+        removed++;
+        i++;
+      } else {
+        ops.push({ type: "add", text: bMid[j], oldLine: null, newLine: prefix + j + 1 });
+        added++;
+        j++;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: "del", text: aMid[i], oldLine: prefix + i + 1, newLine: null });
+      removed++;
+      i++;
+    }
+    while (j < n) {
+      ops.push({ type: "add", text: bMid[j], oldLine: null, newLine: prefix + j + 1 });
+      added++;
+      j++;
+    }
+  } else {
+    for (let i = 0; i < aMid.length; i++) {
+      ops.push({ type: "del", text: aMid[i], oldLine: prefix + i + 1, newLine: null });
+      removed++;
+    }
+    for (let j = 0; j < bMid.length; j++) {
+      ops.push({ type: "add", text: bMid[j], oldLine: null, newLine: prefix + j + 1 });
+      added++;
+    }
+  }
+
+  for (let i = 0; i < suffix; i++) {
+    const oldIdx = a.length - suffix + i;
+    const newIdx = b.length - suffix + i;
+    ops.push({ type: "eq", text: a[oldIdx], oldLine: oldIdx + 1, newLine: newIdx + 1 });
+  }
+
+  return { ops, added, removed, identical: false };
+}
+
+function scheduleIntentFollowReload(root, rel) {
+  const k = intentKey(root, rel);
+  const prev = followTimers.get(k);
+  if (prev) prev.forEach((t) => clearTimeout(t));
+  const timers = [450, 1400].map((delay) =>
+    setTimeout(() => {
+      if (activePreview && activePreview.key === root.toLowerCase()) {
+        if (activePreview.getCurrentFile().toLowerCase() === rel.toLowerCase()) {
+          void activePreview.openFile(rel, { silent: true, preserveViewMode: true });
+        }
+      }
+    }, delay)
+  );
+  followTimers.set(k, timers);
+}
+
+async function handleIrisEditIntent(payload) {
+  if (!payload || !payload.path) return;
+  const { root, rel } = splitIntentPath(payload.path, payload.cwd || "");
+  if (!root || !rel) return;
+  lastKnownRoot = root;
+  const rKey = root.toLowerCase();
+  const k = intentKey(rKey, rel);
+
+  const lineStart = Number.isFinite(Number(payload.line_start)) && Number(payload.line_start) >= 1
+    ? Math.floor(Number(payload.line_start))
+    : null;
+  const lineEnd = Number.isFinite(Number(payload.line_end)) && Number(payload.line_end) >= 1
+    ? Math.floor(Number(payload.line_end))
+    : lineStart;
+
+  const intent = {
+    rel,
+    lineStart,
+    lineEnd: lineEnd && lineStart && lineEnd >= lineStart ? lineEnd : lineStart,
+    reason: String(payload.reason || "").trim(),
+    agent: String(payload.agent || "agent").trim(),
+    atMs: Number(payload.at_ms) || Date.now(),
+    source: String(payload.source || "mcp"),
+  };
+  editIntents.set(k, intent);
+
+  // Capture pre-edit snapshot once per intent window so we can show live inline diff.
+  if (!preEditSnapshots.has(k)) {
+    const existingText =
+      activePreview &&
+      activePreview.key === rKey &&
+      activePreview.getCurrentFile().toLowerCase() === rel.toLowerCase()
+        ? activePreview.getCurrentText()
+        : null;
+    if (typeof existingText === "string") {
+      preEditSnapshots.set(k, { text: existingText, atMs: Date.now() });
+    } else {
+      try {
+        const token = await ensureToken(root);
+        const snap = await api.projectFilesPreview(token, rel);
+        if (snap?.kind === "text" && typeof snap.text === "string" && !preEditSnapshots.has(k)) {
+          preEditSnapshots.set(k, { text: snap.text, atMs: Date.now() });
+        }
+      } catch {
+        // File might not exist yet (e.g. newly created file).
+        if (!preEditSnapshots.has(k)) preEditSnapshots.set(k, { text: "", atMs: Date.now() });
+      }
+    }
+  }
+
+  if (!followMode) {
+    if (activePreview && activePreview.key === rKey && activePreview.getCurrentFile().toLowerCase() === rel.toLowerCase()) {
+      activePreview.refreshBanner();
+    }
+    return;
+  }
+
+  await openCodePreview(root, rel, { fromIntent: true });
+  if (activeDock && activeDock.key === rKey) {
+    void activeDock.revealInTree(rel);
+  }
+  scheduleIntentFollowReload(root, rel);
+}
+
+function ensureIntentListener() {
+  if (intentListenerBooted) return;
+  intentListenerBooted = true;
+  void api.listen("iris-edit-intent", (event) => {
+    void handleIrisEditIntent(event?.payload || event);
+  }).catch(() => {});
+}
+ensureIntentListener();
 
 function localPath(value) {
   if (typeof value !== "string") return "";
@@ -179,7 +451,57 @@ function resolveChangeHighlights(text, change) {
   return { addedLines, removedBefore };
 }
 
-function renderCodePreview(area, file, relPath, change, viewMode = "code") {
+function renderIrisEditBanner(intent, relPath, liveDiff, viewMode, { onToggleDiff, onJump, onDismiss }) {
+  const banner = node("div", null, "iris-edit-banner");
+  const top = node("div", null, "iris-edit-banner-top");
+  top.append(node("span", intent.agent || "Agent", "iris-agent-badge"));
+  const locText = intent.lineStart
+    ? `${relPath}:L${intent.lineStart}${intent.lineEnd && intent.lineEnd > intent.lineStart ? `-L${intent.lineEnd}` : ""}`
+    : relPath;
+  const locEl = node("code", locText, "iris-edit-loc");
+  locEl.title = locText;
+  top.append(locEl);
+  if (liveDiff && !liveDiff.identical && (liveDiff.added || liveDiff.removed)) {
+    const stat = node("span", `+${liveDiff.added}`, "iris-edit-stat");
+    if (liveDiff.removed) stat.append(node("span", `-${liveDiff.removed}`, "is-del"));
+    top.append(stat);
+  }
+  top.append(node("span", formatTimeHmS(intent.atMs), "iris-edit-time"));
+
+  const actions = node("div", null, "iris-edit-actions");
+  if (liveDiff && !liveDiff.identical && typeof onToggleDiff === "function") {
+    const diffBtn = node(
+      "button",
+      viewMode === "liveDiff" ? "源码" : "实时 Diff",
+      "iris-mini-btn" + (viewMode === "liveDiff" ? " is-active" : "")
+    );
+    diffBtn.type = "button";
+    diffBtn.onclick = onToggleDiff;
+    actions.append(diffBtn);
+  }
+  if (intent.lineStart && typeof onJump === "function") {
+    const jumpBtn = node("button", "定位", "iris-mini-btn");
+    jumpBtn.type = "button";
+    jumpBtn.onclick = onJump;
+    actions.append(jumpBtn);
+  }
+  if (typeof onDismiss === "function") {
+    const dismissBtn = node("button", "×", "iris-mini-btn");
+    dismissBtn.type = "button";
+    dismissBtn.title = "隐藏浮条";
+    dismissBtn.onclick = onDismiss;
+    actions.append(dismissBtn);
+  }
+  top.append(actions);
+  banner.append(top);
+  if (intent.reason) {
+    banner.append(node("div", intent.reason, "iris-edit-reason"));
+  }
+  return banner;
+}
+
+function renderCodePreview(area, file, relPath, change, viewMode = "code", opts = {}) {
+  const { intent = null, snapshotText = null, onToggleLiveDiff = null, onDismissIntent = null } = opts;
   if (file.kind === "image" && /^image\/(png|jpeg|webp)$/.test(file.mime)) {
     const img = node("img");
     img.alt = "项目图片";
@@ -197,6 +519,19 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code") {
   }
 
   const wrap = node("div", null, "pf-editor-wrap");
+  const liveDiff =
+    typeof snapshotText === "string" ? computeLineDiff(snapshotText, file.text) : null;
+
+  let scrollToTarget = null;
+  if (intent) {
+    wrap.append(
+      renderIrisEditBanner(intent, relPath, liveDiff, viewMode, {
+        onToggleDiff: onToggleLiveDiff,
+        onJump: () => scrollToTarget?.(),
+        onDismiss: onDismissIntent,
+      })
+    );
+  }
 
   if (change?.notes?.length) {
     const banner = node("div", null, "pf-agent-note");
@@ -210,7 +545,7 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code") {
     for (const n of change.notes) ul.append(node("li", n));
     banner.append(ul);
     wrap.append(banner);
-  } else if (change) {
+  } else if (change && !intent) {
     const banner = node("div", null, "pf-agent-note is-compact");
     const stat = change.added || change.removed ? ` (+${change.added} / -${change.removed})` : "";
     banner.append(node("span", `本轮 Agent 已${change.kind}此文件${stat}`));
@@ -225,15 +560,51 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code") {
     return;
   }
 
+  const ext = relPath.includes(".") ? relPath.split(".").pop().toLowerCase() : "";
+
+  if (viewMode === "liveDiff" && liveDiff && !liveDiff.identical) {
+    const editor = node("div", null, "pf-code-editor");
+    editor.tabIndex = 0;
+    editor.setAttribute("role", "region");
+    editor.setAttribute("aria-label", relPath + " 实时行内 Diff");
+    let firstDiffRow = null;
+    for (const op of liveDiff.ops) {
+      const cls =
+        op.type === "add"
+          ? "pf-code-line is-added"
+          : op.type === "del"
+            ? "pf-code-line is-removed"
+            : "pf-code-line";
+      const lnText =
+        op.type === "add" ? `+${op.newLine}` : op.type === "del" ? `−${op.oldLine}` : String(op.newLine);
+      const lnCls = op.type === "add" ? "pf-ln is-add" : op.type === "del" ? "pf-ln is-del" : "pf-ln";
+      const row = node("div", null, cls);
+      const codeCell = node("span", null, "pf-lc");
+      appendHighlightedLine(codeCell, op.text, ext);
+      row.append(node("span", lnText, lnCls), codeCell);
+      if (!firstDiffRow && op.type !== "eq") firstDiffRow = row;
+      editor.append(row);
+    }
+    wrap.append(editor);
+    area.replaceChildren(wrap);
+    scrollToTarget = () => firstDiffRow?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (firstDiffRow) requestAnimationFrame(() => scrollToTarget?.());
+    return;
+  }
+
   if (!file.text) {
     wrap.append(node("p", "空文件", "pf-hint"));
     area.replaceChildren(wrap);
     return;
   }
 
-  const ext = relPath.includes(".") ? relPath.split(".").pop().toLowerCase() : "";
   const lines = file.text.replace(/\r\n/g, "\n").split("\n");
   const { addedLines, removedBefore } = resolveChangeHighlights(file.text, change);
+  if (liveDiff && !liveDiff.identical) {
+    for (const op of liveDiff.ops) {
+      if (op.type === "add" && op.newLine) addedLines.add(op.newLine);
+    }
+  }
 
   const editor = node("div", null, "pf-code-editor");
   editor.tabIndex = 0;
@@ -241,6 +612,7 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code") {
   editor.setAttribute("aria-label", relPath || "代码预览");
 
   let firstChangedRow = null;
+  let firstIntentRow = null;
 
   for (let i = 0; i < lines.length; i++) {
     const lineNo = i + 1;
@@ -258,11 +630,19 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code") {
     }
 
     const isAdded = addedLines.has(lineNo);
-    const row = node("div", null, "pf-code-line" + (isAdded ? " is-added" : ""));
+    const isIntentTarget = Boolean(
+      intent?.lineStart && lineNo >= intent.lineStart && lineNo <= (intent.lineEnd || intent.lineStart)
+    );
+    const row = node(
+      "div",
+      null,
+      "pf-code-line" + (isAdded ? " is-added" : "") + (isIntentTarget ? " is-intent-target" : "")
+    );
     const gutter = node("span", String(lineNo), "pf-ln" + (isAdded ? " is-add" : ""));
     const codeCell = node("span", null, "pf-lc");
     appendHighlightedLine(codeCell, lines[i], ext);
     row.append(gutter, codeCell);
+    if (isIntentTarget && !firstIntentRow) firstIntentRow = row;
     if (isAdded && !firstChangedRow) firstChangedRow = row;
     editor.append(row);
   }
@@ -270,10 +650,12 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code") {
   wrap.append(editor);
   area.replaceChildren(wrap);
 
-  if (firstChangedRow) {
-    requestAnimationFrame(() => {
-      firstChangedRow.scrollIntoView({ block: "center" });
-    });
+  scrollToTarget = () => {
+    const target = firstIntentRow || firstChangedRow;
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  if (firstIntentRow || firstChangedRow) {
+    requestAnimationFrame(() => scrollToTarget?.());
   }
 }
 
@@ -325,14 +707,15 @@ export function closeCodePreview() {
   if (activePreview) activePreview.close();
 }
 
-export async function openCodePreview(cwd, relativePath) {
+export async function openCodePreview(cwd, relativePath, opts = {}) {
   const root = localPath(cwd);
   const rel = typeof relativePath === "string" ? relativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "") : "";
   if (!root || !rel) return;
+  lastKnownRoot = root;
   const key = root.toLowerCase();
 
   if (activePreview && activePreview.key === key) {
-    await activePreview.openFile(rel);
+    await activePreview.openFile(rel, opts);
     return;
   }
   if (activePreview) activePreview.close();
@@ -360,6 +743,7 @@ export async function openCodePreview(cwd, relativePath) {
         '<small class="cp-size"></small>' +
       '</div>' +
       '<div class="cp-actions">' +
+        '<button type="button" class="pf-icon-btn" data-arch title="打开项目组件架构图">架构图</button>' +
         '<button type="button" class="pf-icon-btn" data-mode title="切换完整代码 / 仅看差异" hidden>差异</button>' +
         '<button type="button" class="pf-icon-btn" data-copy title="复制相对路径" disabled>复制</button>' +
         '<button type="button" class="pf-icon-btn" data-expand title="放大查看" disabled>放大</button>' +
@@ -375,10 +759,14 @@ export async function openCodePreview(cwd, relativePath) {
   const sizeEl = $(".cp-size");
   const tabsEl = $(".cp-tabs");
   const previewEl = $(".pf-preview");
+  const actionsEl = $(".cp-actions");
+  const archBtn = $("[data-arch]");
   const modeBtn = $("[data-mode]");
   const copyBtn = $("[data-copy]");
   const expandBtn = $("[data-expand]");
   const reloadBtn = $("[data-reload]");
+  const followBtn = createFollowToggleButton();
+  actionsEl.insertBefore(followBtn, archBtn);
 
   let closed = false;
   let currentFile = "";
@@ -389,6 +777,31 @@ export async function openCodePreview(cwd, relativePath) {
 
   function changeMap() {
     return changesByRoot.get(key) || new Map();
+  }
+
+  function renderCurrent() {
+    if (!currentData || !currentFile) return;
+    const ch = changeMap().get(currentFile.toLowerCase()) || null;
+    const ik = intentKey(key, currentFile);
+    const intent = editIntents.get(ik) || null;
+    const snap = preEditSnapshots.get(ik);
+    const snapshotText = snap && typeof snap.text === "string" ? snap.text : null;
+
+    modeBtn.hidden = !(ch?.diffs?.length || (snapshotText !== null && snapshotText !== currentData.text));
+    modeBtn.textContent = viewMode === "code" ? "差异" : "代码";
+
+    renderCodePreview(previewEl, currentData, currentFile, ch, viewMode, {
+      intent,
+      snapshotText,
+      onToggleLiveDiff: () => {
+        viewMode = viewMode === "liveDiff" ? "code" : "liveDiff";
+        renderCurrent();
+      },
+      onDismissIntent: () => {
+        editIntents.delete(ik);
+        renderCurrent();
+      },
+    });
   }
 
   function renderTabs() {
@@ -427,7 +840,7 @@ export async function openCodePreview(cwd, relativePath) {
     tabsEl.replaceChildren(frag);
   }
 
-  async function openFile(relPath, { silent = false } = {}) {
+  async function openFile(relPath, { silent = false, preserveViewMode = false, fromIntent = false } = {}) {
     const clean = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
     if (!clean || closed) return;
     if (!openTabs.some(p => p.toLowerCase() === clean.toLowerCase())) {
@@ -438,7 +851,7 @@ export async function openCodePreview(cwd, relativePath) {
     currentFile = clean;
     if (!silent) {
       currentData = null;
-      viewMode = "code";
+      if (!preserveViewMode) viewMode = "code";
       pathEl.textContent = clean;
       pathEl.title = clean;
       sizeEl.textContent = "";
@@ -460,7 +873,13 @@ export async function openCodePreview(cwd, relativePath) {
       sizeEl.textContent = sizeOf(file.size);
       copyBtn.disabled = false;
       expandBtn.disabled = false;
-      renderCodePreview(previewEl, file, clean, change, viewMode);
+      if (fromIntent && !preserveViewMode) {
+        const snap = preEditSnapshots.get(intentKey(key, clean));
+        if (snap && file.kind === "text" && typeof file.text === "string" && snap.text !== file.text) {
+          viewMode = "liveDiff";
+        }
+      }
+      renderCurrent();
     } catch (err) {
       if (closed || req !== reading) return;
       const msg = String(err?.message || err);
@@ -474,7 +893,7 @@ export async function openCodePreview(cwd, relativePath) {
           sizeEl.textContent = sizeOf(file.size);
           copyBtn.disabled = false;
           expandBtn.disabled = false;
-          renderCodePreview(previewEl, file, clean, change, viewMode);
+          renderCurrent();
           return;
         } catch (err2) {
           hint(previewEl, String(err2?.message || err2));
@@ -489,6 +908,7 @@ export async function openCodePreview(cwd, relativePath) {
     if (closed) return;
     closed = true;
     ++reading;
+    followButtons.delete(followBtn);
     resizer.remove();
     panel.remove();
     if (activePreview?.panel === panel) activePreview = null;
@@ -500,12 +920,12 @@ export async function openCodePreview(cwd, relativePath) {
     renderTabs();
     if (followRel) {
       if (currentFile.toLowerCase() === followRel.toLowerCase()) {
-        void openFile(currentFile, { silent: true });
+        void openFile(currentFile, { silent: true, preserveViewMode: true });
       } else {
         void openFile(followRel);
       }
     } else if (currentFile && changeMap().has(currentFile.toLowerCase())) {
-      void openFile(currentFile, { silent: true });
+      void openFile(currentFile, { silent: true, preserveViewMode: true });
     }
   }
 
@@ -545,12 +965,19 @@ export async function openCodePreview(cwd, relativePath) {
   }
 
   $("[data-close]").onclick = close;
+  archBtn.onclick = () => openArchModal(root, { onOpenFile: (r) => void openCodePreview(root, r) });
   reloadBtn.onclick = () => { if (currentFile) void openFile(currentFile); };
   modeBtn.onclick = () => {
     if (!currentFile || !currentData) return;
-    viewMode = viewMode === "code" ? "diff" : "code";
-    modeBtn.textContent = viewMode === "code" ? "差异" : "代码";
-    renderCodePreview(previewEl, currentData, currentFile, changeMap().get(currentFile.toLowerCase()) || null, viewMode);
+    const ch = changeMap().get(currentFile.toLowerCase()) || null;
+    const snap = preEditSnapshots.get(intentKey(key, currentFile));
+    if (viewMode === "code") {
+      if (snap && snap.text !== currentData.text) viewMode = "liveDiff";
+      else if (ch?.diffs?.length) viewMode = "diff";
+    } else {
+      viewMode = "code";
+    }
+    renderCurrent();
   };
   expandBtn.onclick = () => {
     if (currentFile && currentData) {
@@ -588,8 +1015,18 @@ export async function openCodePreview(cwd, relativePath) {
     document.body.append(panel);
   }
 
-  activePreview = { key, panel, close, openFile, onChangesUpdated };
-  await openFile(rel);
+  activePreview = {
+    key,
+    root,
+    panel,
+    close,
+    openFile,
+    onChangesUpdated,
+    refreshBanner: renderCurrent,
+    getCurrentFile: () => currentFile,
+    getCurrentText: () => (currentData?.kind === "text" && typeof currentData.text === "string" ? currentData.text : null),
+  };
+  await openFile(rel, opts);
 }
 
 // =========================================================================
@@ -646,6 +1083,7 @@ export function updateTurnChanges(cwd, changeList, { autoFollow = false } = {}) 
 export async function openProjectFiles(cwd, relativePath = "") {
   const root = localPath(cwd);
   if (!root) return;
+  lastKnownRoot = root;
   const key = root.toLowerCase();
   const target = typeof relativePath === "string" ? relativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "") : "";
 
@@ -677,7 +1115,12 @@ export async function openProjectFiles(cwd, relativePath = "") {
   panel.innerHTML =
     '<div class="pf-grip" id="pf-dock-grip" role="separator" aria-orientation="vertical" aria-label="调整项目文件栏宽度" tabindex="0"></div>' +
     '<header>' +
-      '<div class="pf-head-title"><strong>项目文件</strong><small class="pf-badge">文件树</small></div>' +
+      '<div class="pf-head-title">' +
+        '<div class="pf-tab-switch" role="tablist" aria-label="项目面板视图">' +
+          '<button type="button" class="pf-tab-btn is-active" data-tab="files" role="tab" aria-selected="true">文件</button>' +
+          '<button type="button" class="pf-tab-btn" data-tab="arch" role="tab" aria-selected="false">架构图</button>' +
+        '</div>' +
+      '</div>' +
       '<div class="pf-head-actions">' +
         '<button type="button" class="pf-icon-btn" data-collapse-all title="全部折叠" aria-label="全部折叠" hidden>' +
           '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 11 12 6 17 11"/><polyline points="7 18 12 13 17 18"/></svg>' +
@@ -702,12 +1145,17 @@ export async function openProjectFiles(cwd, relativePath = "") {
         '<div class="pf-list" role="tree" aria-label="项目目录树"></div>' +
       '</div>' +
       '<small class="pf-count" role="status"></small>' +
-    '</div>';
+    '</div>' +
+    '<div class="pf-arch-host" hidden></div>';
 
   const $ = selector => panel.querySelector(selector);
   const notice = $(".pf-notice");
   const retry = $(".pf-notice button");
   const main = $(".pf-main");
+  const archHost = $(".pf-arch-host");
+  const headActions = $(".pf-head-actions");
+  const tabFilesBtn = $('[data-tab="files"]');
+  const tabArchBtn = $('[data-tab="arch"]');
   const changedStrip = $(".pf-changed-strip");
   const revokeBtn = $("[data-revoke]");
   const reloadBtn = $("[data-reload]");
@@ -716,11 +1164,54 @@ export async function openProjectFiles(cwd, relativePath = "") {
   const input = $("input");
   const countEl = $(".pf-count");
   const grip = $("#pf-dock-grip");
+  const dockFollowBtn = createFollowToggleButton();
+  headActions.insertBefore(dockFollowBtn, collapseAllBtn);
 
   let closed = false;
+  let activeTab = "files";
+  let archCtrl = null;
   let token = granted.get(key);
   let selectedFile = "";
   let rootTruncated = false;
+
+  function setDockTab(tab) {
+    activeTab = tab === "arch" ? "arch" : "files";
+    tabFilesBtn.classList.toggle("is-active", activeTab === "files");
+    tabFilesBtn.setAttribute("aria-selected", String(activeTab === "files"));
+    tabArchBtn.classList.toggle("is-active", activeTab === "arch");
+    tabArchBtn.setAttribute("aria-selected", String(activeTab === "arch"));
+    panel.classList.toggle("is-arch-tab", activeTab === "arch");
+
+    if (activeTab === "arch") {
+      main.hidden = true;
+      notice.hidden = true;
+      archHost.hidden = false;
+      collapseAllBtn.hidden = true;
+      reloadBtn.hidden = true;
+      revokeBtn.hidden = true;
+      if (!archCtrl) {
+        archCtrl = mountIrisArch(archHost, {
+          cwd: root,
+          onOpenFile: (relPath) => void openCodePreview(root, relPath),
+          onToggleExpand: () => openArchModal(root, { onOpenFile: (relPath) => void openCodePreview(root, relPath) }),
+        });
+      }
+    } else {
+      archHost.hidden = true;
+      if (token) {
+        notice.hidden = true;
+        main.hidden = false;
+        collapseAllBtn.hidden = false;
+        reloadBtn.hidden = false;
+        revokeBtn.hidden = false;
+      } else {
+        notice.hidden = false;
+        main.hidden = true;
+      }
+    }
+  }
+  tabFilesBtn.onclick = () => setDockTab("files");
+  tabArchBtn.onclick = () => setDockTab("arch");
 
   const dirCache = new Map();
   const expanded = new Set([""]);
@@ -734,7 +1225,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
 
   function status(message, canRetry) {
     main.hidden = revokeBtn.hidden = reloadBtn.hidden = collapseAllBtn.hidden = true;
-    notice.hidden = false;
+    notice.hidden = activeTab === "arch";
     $(".pf-notice p").textContent = message;
     retry.hidden = !canRetry;
   }
@@ -955,8 +1446,10 @@ export async function openProjectFiles(cwd, relativePath = "") {
   }
 
   async function openTree() {
-    notice.hidden = true;
-    main.hidden = revokeBtn.hidden = reloadBtn.hidden = collapseAllBtn.hidden = false;
+    if (activeTab === "files") {
+      notice.hidden = true;
+      main.hidden = revokeBtn.hidden = reloadBtn.hidden = collapseAllBtn.hidden = false;
+    }
     dirCache.clear();
     expanded.clear();
     expanded.add("");
@@ -1012,6 +1505,11 @@ export async function openProjectFiles(cwd, relativePath = "") {
   function close() {
     if (closed) return;
     closed = true;
+    followButtons.delete(dockFollowBtn);
+    if (archCtrl) {
+      archCtrl.destroy();
+      archCtrl = null;
+    }
     panel.remove();
     if (layout) layout.classList.remove("pf-dock-visible");
     if (activeDock?.panel === panel) activeDock = null;
@@ -1059,7 +1557,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
     document.body.append(panel);
   }
 
-  activeDock = { key, panel, close, revealInTree, highlightFile, onChangesUpdated: renderTree };
+  activeDock = { key, root, panel, close, revealInTree, highlightFile, onChangesUpdated: renderTree };
 
   if (token) await openTree();
   else await confirmRoot();

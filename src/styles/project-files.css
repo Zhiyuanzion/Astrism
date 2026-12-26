@@ -641,3 +641,195 @@
   color: var(--ink-muted);
   font: 11.5px var(--font-mono);
 }
+
+/* ===== Iris Live Edit Follow & Tab Switcher ===== */
+.pf-dock.is-arch-tab {
+  --pf-dock-width: clamp(380px, 38vw, 560px);
+}
+.herdr-layout.pf-dock-visible:has(.pf-dock.is-arch-tab) {
+  grid-template-columns: var(--library-width, clamp(246px, 22vw, 306px)) minmax(0, 1fr) var(--pf-dock-width, clamp(380px, 38vw, 560px));
+}
+.herdr-layout.pf-dock-visible.sidebar-closed:has(.pf-dock.is-arch-tab) {
+  grid-template-columns: minmax(0, 1fr) var(--pf-dock-width, clamp(380px, 38vw, 560px));
+}
+
+.pf-tab-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  gap: 1px;
+}
+.pf-tab-btn {
+  height: 20px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: 600 11px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background 0.12s var(--ease), color 0.12s var(--ease);
+  white-space: nowrap;
+}
+.pf-tab-btn:hover {
+  color: var(--ink);
+}
+.pf-tab-btn.is-active {
+  background: var(--surface-paper);
+  color: var(--blue);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.pf-arch-host {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.iris-follow-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font: 600 10.5px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+.iris-follow-btn::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  opacity: 0.55;
+}
+.iris-follow-btn.is-on {
+  border-color: color-mix(in srgb, var(--success) 48%, var(--line));
+  background: var(--success-soft);
+  color: var(--success);
+}
+.iris-follow-btn.is-on::before {
+  background: var(--success);
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 24%, transparent);
+}
+.iris-follow-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.iris-edit-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--gold) 42%, var(--line));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--gold) 13%, var(--surface-paper)) 0%,
+    color-mix(in srgb, var(--blue) 7%, var(--surface-paper)) 100%
+  );
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  flex: none;
+}
+.iris-edit-banner-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.iris-agent-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--on-ink);
+  font: 700 10.5px/1.4 var(--font-sans);
+  text-transform: capitalize;
+}
+.iris-edit-loc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 11.5px/1.3 var(--font-mono);
+  color: var(--ink);
+}
+.iris-edit-time {
+  flex: none;
+  font: 500 10.5px/1 var(--font-mono);
+  color: var(--ink-muted);
+}
+.iris-edit-stat {
+  flex: none;
+  font: 600 10.5px/1 var(--font-mono);
+  color: var(--success);
+}
+.iris-edit-stat .is-del {
+  color: var(--danger);
+  margin-left: 4px;
+}
+.iris-edit-reason {
+  font: 12px/1.45 var(--font-sans);
+  color: var(--ink-soft);
+  word-break: break-word;
+}
+.iris-edit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+.iris-mini-btn {
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-paper);
+  color: var(--ink-soft);
+  font: 600 10.5px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.iris-mini-btn:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+.iris-mini-btn.is-active {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.pf-code-line.is-intent-target {
+  border-left-color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+  animation: iris-line-flash 1.6s ease-out 1;
+}
+.pf-code-line.is-intent-target .pf-ln {
+  color: var(--gold);
+  opacity: 1;
+  font-weight: 700;
+}
+
+@keyframes iris-line-flash {
+  0% { background: color-mix(in srgb, var(--gold) 30%, transparent); }
+  100% { background: color-mix(in srgb, var(--gold) 14%, transparent); }
+}
