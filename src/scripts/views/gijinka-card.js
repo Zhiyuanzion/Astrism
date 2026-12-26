@@ -94,8 +94,6 @@ export function matchAgentGijinka(agentOrProvider) {
 // Square in source-width units, including transparent space above horns and ears.
 // Only avatar slots use these frames. Cards and saved paths keep the full PNG.
 const headFrames = new Map([
-  // Stella's main portrait on the 2496px-wide character sheet.
-  ["stella",   [920 / 2496, 0, 832 / 2496]],
   ["agy",      [0.50,  0.012, 0.74]],
   ["codex",    [0.50, -0.107, 0.94]],
   ["qwen",     [0.50, -0.045, 0.82]],

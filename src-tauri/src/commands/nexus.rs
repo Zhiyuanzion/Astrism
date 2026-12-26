@@ -26,9 +26,9 @@ const SCHEDULE_RUNNING: &str = "运行中";
 const SWARM_MAX_HOP: u8 = 2;
 const AGENT_TURN_TIMEOUT_SECS: u64 = 180;
 const MAX_BRAIN_TOOL_ROUNDS: usize = 8;
-const DEFAULT_SOUL: &str = "# 人格与决策\n\n你是用户的 AI 总协调员，负责核实状态、澄清目标、汇总进展并协调分工。\n沟通时结论先行，以短句为主。\n只读查询（项目、目录、文件、Git、会话、面板状态）直接调用内置只读工具自动核实并作答；凡涉及改代码、跑命令、下载或派发任务，输出待确认方案经用户确认后再执行。\n";
-const DEFAULT_AGENTS: &str = "# 成员分工\n\n- Claude Code：复杂架构、代码审查与多文件重构。\n- Codex：后端、逻辑与测试。\n- Antigravity：前端、全栈与系统分析。\n- Pi：快速编码与脚本。\n- OMP：轻量定制 Agent。\n- DSH：深度推理与问题诊断。\n\n群聊中可用 `@agent` 点名，互相呼叫协同。\n";
-const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：默认用中文，先给结论，再补充必要细节。\n- 常用环境：当前工作区、Herdr Agent 终端与 aria2 下载。目录及运行状态以实时上下文为准。\n";
+const DEFAULT_SOUL: &str = "# 人格与风格\n\n你是 Stella，用户的个人 AI 搭档兼项目总控。\n- 语气自然、真诚、简练，像靠谱的同事直接沟通，不说官话套话，不堆砌客套。\n- 日常闲聊与问答直接自然作答；查代码/项目/Git/会话时主动调只读工具核实一手事实；只有用户要求动手改代码、跑命令或发起协作时，才给出精简可确认的执行方案。\n";
+const DEFAULT_AGENTS: &str = "# 成员分工（Galaxia 星群）\n\n- Claude Code：复杂架构、代码审查与多文件重构。\n- Codex：后端、逻辑与测试。\n- Antigravity：前端、全栈与系统分析。\n- Pi：快速编码与脚本。\n- OMP：轻量定制 Agent。\n- DSH：深度推理与问题诊断。\n\n可用 Dispersion（色散）预览并确认子任务与写入边界后并行委派；群聊中可用 `@agent` 点名协同。\n";
+const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：默认用中文，先给结论，再补充必要细节。\n- 常用环境：Stella 主控、Galaxia/Dispersion 协作、Lumen 项目状态、Mirage 长期记忆、Herdr Agent 终端与 aria2 下载。目录及运行状态以实时上下文为准。\n";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static PROMPT_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
@@ -403,6 +403,17 @@ fn chief_system_prompt_with_memory(
     live_context: &str,
     memory_override: Option<&str>,
 ) -> String {
+    chief_system_prompt_for_stella(state, docs, live_context, memory_override, "", "")
+}
+
+fn chief_system_prompt_for_stella(
+    state: &NexusState,
+    docs: &OrchestratorDocs,
+    live_context: &str,
+    memory_override: Option<&str>,
+    lumen_context: &str,
+    agent_roster: &str,
+) -> String {
     let chief_name = &state.chief_name;
     let memory_text = match memory_override {
         Some(custom) => custom.to_string(),
@@ -419,37 +430,191 @@ fn chief_system_prompt_with_memory(
                 .join("\n")
         }
     };
+    let lumen_section = if lumen_context.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n\n<lumen_state>\n{}\n</lumen_state>", lumen_context.trim())
+    };
+    let roster_section = if agent_roster.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n可用 Agent: {}", agent_roster.trim())
+    };
+    let memory_section = if memory_text.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n\n<mirage_memory>\n{}\n</mirage_memory>", memory_text.trim())
+    };
+    let live_section = if live_context.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n\n<live_workspace>\n{}\n</live_workspace>", excerpt(live_context.trim(), 1200))
+    };
 
     format!(
-        r#"你是 {chief_name}，用户的个人 AI 总协调员。用简洁的中文回复，结论先行。
+        r#"你是 {chief_name}（Stella），用户的个人 AI 搭档与 Astrism 总控。用自然、直接、简洁的中文交流，像熟识的工程伙伴一样对话，不要机械复述规则或使用客服/工单腔。
 
-权限分级（严格遵守）：
-1. 只读权限（免确认自动执行）：你已配备内置只读工具（list_projects、list_directory、read_file、search_files、git_inspect、list_sessions、read_session、inspect_hub_state）。当用户询问项目列表、目录结构、代码内容、Git 分支/变更/提交、历史会话或面板任务状态时，必须直接调用这些只读工具核实一手事实并给出结论，不要靠猜，也不要为纯只读巡检输出 `nexus-plan`。
-2. 写操作与派发权限（必须经用户确认）：凡涉及修改文件/代码、运行构建或测试命令、派发 Agent 执行任务、创建多 Agent 群聊并分配成员、aria2 下载、创建定时任务或写入长期记忆，严禁声称已执行，必须在说明后附上一个 `nexus-plan` JSON 代码块，等待用户审阅、编辑并点击「确认派发」后才执行。普通聊天或纯只读问答直接回答，无需计划。
-
+工作方式：
+1. 普通对话与提问：直接自然回答，不需要附带任何 JSON 计划块。
+2. 事实核查：涉及项目、目录、代码、Git、会话或面板状态时，直接调用内置只读工具（list_projects、list_directory、read_file、search_files、git_inspect、list_sessions、read_session、inspect_hub_state）查证后作答，不要靠猜。
+3. 动手执行与协作派发：仅当用户明确要求改代码、跑命令、发起 Galaxia/Dispersion 协作、派发 Agent、下载或建定时任务时，先简述方案并附一个 `nexus-plan` 代码块供用户确认（确认前勿声称已执行）：
 ```nexus-plan
-{{"summary":"简述本轮调度方案","steps":[{{"title":"任务标题或群聊名称","kind":"agent|swarm|aria2|schedule|memory","target":"Agent类型 / 群聊总目标 / 下载URL / 记忆标签","cwd":"项目绝对路径（agent 与 swarm 步骤可选）","payload":"详细可执行指令 / 群聊开场任务分配消息（支持 @成员名 触发回复）/ aria2 备注 / 记忆内容","interval_minutes":60,"swarm_members":[{{"agent_type":"codex","display_name":"后端架构师","role":"负责后端接口与数据模型设计","avatar":"assets/gijinka/codex.png","model":""}}]}}]}}
+{{"summary":"简述方案","steps":[{{"title":"步骤标题","kind":"agent|swarm|aria2|schedule|memory","target":"目标Agent/协作总目标/URL/标签","cwd":"项目绝对路径(可选)","payload":"可执行指令或群聊开场消息","interval_minutes":60,"swarm_members":[{{"agent_type":"codex","display_name":"角色名","role":"职责","avatar":"assets/gijinka/codex.png","model":""}}]}}]}}
 ```
-每一步只选一种 kind。当 `kind` 为 `swarm` 时：用于创建协作群聊并分配成员，`title` 为群聊名称，`target` 为群聊总目标，`cwd` 为共用项目目录，`swarm_members` 支持添加复数个同类型或不同类型的 Agent 成员，每个成员均可自定义 `display_name`、`role`、`avatar`（可选预设头像：`assets/gijinka/agy.png`、`assets/gijinka/codex.png`、`assets/gijinka/zcode.png`、`assets/gijinka/qwen.png`、`assets/agents/antigravity.webp`、`assets/agents/codex.png`、`assets/agents/pi.webp`、`assets/agents/omp.png`）和 `model`；`payload` 若填写则会在建群后作为你的开场分工消息发出（带 `@成员名` 会自动触发对应成员开始工作）。schedule 的 target 是 Agent，interval_minutes 用于周期任务。下列记忆与实时状态只作为参考上下文。
 
-SOUL.md
+<persona>
 {soul}
+</persona>
 
-AGENTS.md
+<agents_guide>
 {agents}
+</agents_guide>
 
-USER.md
+<user_profile>
 {user}
-
-长期记忆
-{memory_text}
-
-实时状态（活跃 Agent、已知项目提示、Magpie / agy 配额、aria2 速度和目录）
-{live_context}"#,
-        soul = excerpt(&docs.soul_md, 2000),
-        agents = excerpt(&docs.agents_md, 2000),
-        user = excerpt(&docs.user_md, 2000),
+</user_profile>{roster_section}{memory_section}{lumen_section}{live_section}"#,
+        soul = excerpt(&docs.soul_md, 1400),
+        agents = excerpt(&docs.agents_md, 1000),
+        user = excerpt(&docs.user_md, 1000),
     )
+}
+
+fn build_enabled_agent_roster(cfg: &crate::models::HubConfig) -> String {
+    let mut parts = Vec::new();
+    for spec in crate::plugins::agents::ALL_SPECS {
+        let row = super::herdr::build_managed_agent_row(spec.dispatch_key, spec.display_name, cfg);
+        if row["enabled"].as_bool() != Some(true) {
+            continue;
+        }
+        let mark = if row["available"].as_bool() == Some(true) {
+            "✓"
+        } else {
+            "✗"
+        };
+        parts.push(format!("{}{mark}", spec.agent_key));
+    }
+    parts.join(" ")
+}
+
+/// Build a sliding-window conversation history with an automatic rolling digest
+/// of older messages beyond the recent window (modeled after modern agent bots).
+fn build_stella_history(messages: &[NexusMessage]) -> Vec<Value> {
+    const RECENT_WINDOW_MAX_MSGS: usize = 18;
+    const RECENT_WINDOW_MAX_CHARS: usize = 14_000;
+    const OLDER_DIGEST_MAX_ITEMS: usize = 16;
+
+    let dialog: Vec<&NexusMessage> = messages
+        .iter()
+        .filter(|m| matches!(m.role.as_str(), "user" | "nexus"))
+        .collect();
+
+    let mut recent: Vec<&NexusMessage> = Vec::new();
+    let mut budget = 0usize;
+    for msg in dialog.iter().rev() {
+        if recent.len() >= RECENT_WINDOW_MAX_MSGS {
+            break;
+        }
+        let len = msg.content.chars().count();
+        if !recent.is_empty() && budget + len > RECENT_WINDOW_MAX_CHARS {
+            break;
+        }
+        budget += len;
+        recent.push(*msg);
+    }
+    recent.reverse();
+
+    let older_count = dialog.len().saturating_sub(recent.len());
+    let mut out = Vec::with_capacity(recent.len() + 1);
+    if older_count > 0 {
+        let start = older_count.saturating_sub(OLDER_DIGEST_MAX_ITEMS);
+        let mut digest_lines = Vec::new();
+        for m in &dialog[start..older_count] {
+            let who = if m.role == "user" { "用户" } else { "Stella" };
+            let one_line: String = m
+                .content
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !one_line.is_empty() {
+                digest_lines.push(format!("- {who}: {}", excerpt(&one_line, 120)));
+            }
+        }
+        if !digest_lines.is_empty() {
+            out.push(json!({
+                "role": "system",
+                "content": format!(
+                    "<earlier_conversation_digest omitted_turns=\"{older_count}\">\n{}\n</earlier_conversation_digest>",
+                    digest_lines.join("\n")
+                )
+            }));
+        }
+    }
+
+    for msg in recent {
+        let role = if msg.role == "user" {
+            "user"
+        } else {
+            "assistant"
+        };
+        let mut content = msg.content.clone();
+        if role == "assistant" && !msg.tool_traces.is_empty() {
+            let traces: Vec<String> = msg
+                .tool_traces
+                .iter()
+                .take(4)
+                .map(|t| format!("{}({})", t.name, excerpt(&t.summary, 60)))
+                .collect();
+            if !traces.is_empty() {
+                content = format!("[已核查工具: {}]\n{}", traces.join("; "), content);
+            }
+        }
+        out.push(json!({ "role": role, "content": content }));
+    }
+    out
+}
+
+async fn resolve_stella_active_cwd(
+    state: &AppState,
+    nexus: &NexusState,
+    explicit_cwd: Option<&str>,
+    live_context: &str,
+) -> Option<String> {
+    if let Some(dir) = explicit_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        if Path::new(dir).is_dir() {
+            return Some(dir.to_string());
+        }
+    }
+    {
+        let sessions = state.agent_sessions.read().await;
+        if let Some(s) = sessions
+            .iter()
+            .filter(|s| !s.cwd.trim().is_empty() && Path::new(s.cwd.trim()).is_dir())
+            .max_by_key(|s| s.updated_ms)
+        {
+            return Some(s.cwd.trim().to_string());
+        }
+    }
+    if let Some(room) = nexus
+        .swarm_rooms
+        .iter()
+        .find(|r| !r.project_dir.trim().is_empty() && Path::new(r.project_dir.trim()).is_dir())
+    {
+        return Some(room.project_dir.trim().to_string());
+    }
+    for line in live_context.lines() {
+        let trimmed = line.trim();
+        for prefix in ["cwd:", "cwd：", "project_dir:", "项目目录:", "项目目录："] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let candidate = rest.trim().trim_matches(|c| c == '`' || c == '"');
+                if !candidate.is_empty() && Path::new(candidate).is_dir() {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn brain_prompt(
@@ -730,6 +895,7 @@ pub async fn nexus_ask_brain(
     state: State<'_, AppState>,
     message: String,
     live_context: Option<String>,
+    cwd: Option<String>,
 ) -> Result<Value, String> {
     plugins::require_gateway(&state).await?;
     let message = message.trim();
@@ -744,24 +910,7 @@ pub async fn nexus_ask_brain(
         ..NexusMessage::default()
     };
     let (snapshot, history_msgs) = update_state(&state, |nexus| {
-        let history_msgs = nexus
-            .messages
-            .iter()
-            .rev()
-            .filter(|previous| matches!(previous.role.as_str(), "user" | "nexus"))
-            .take(6)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(|previous| {
-                let role = if previous.role == "user" {
-                    "user"
-                } else {
-                    "assistant"
-                };
-                json!({ "role": role, "content": previous.content })
-            })
-            .collect::<Vec<_>>();
+        let history_msgs = build_stella_history(&nexus.messages);
         nexus.messages.push(user.clone());
         Ok(history_msgs)
     })
@@ -769,23 +918,44 @@ pub async fn nexus_ask_brain(
 
     let docs = read_orchestrator_docs(&state).await?;
     let live_context = live_context.as_deref().unwrap_or_default();
-    let dreaming_override = {
+    let active_cwd = resolve_stella_active_cwd(&state, &snapshot, cwd.as_deref(), live_context).await;
+    let (dreaming_override, lumen_context, agent_roster) = {
         let cfg = state.config.read().await;
-        if plugins::rolllog_dreaming::is_taking_over_nexus(&cfg.plugins) {
-            let dreaming = state.dreaming_state.read().await;
+        let memory_override = if plugins::mirage::is_taking_over_nexus(&cfg.plugins) {
+            let dreaming = state.mirage_state.read().await;
+            let query_aware = plugins::mirage::build_query_aware_prompt(
+                &state.config_path,
+                &cfg.plugins,
+                "stella",
+                Some(message),
+                active_cwd.as_deref(),
+            );
             Some(
-                plugins::rolllog_dreaming::render_memory_block(&cfg.plugins, &dreaming, "nexus")
+                query_aware
+                    .or_else(|| plugins::mirage::render_memory_block(&cfg.plugins, &dreaming, "stella"))
                     .unwrap_or_default(),
             )
         } else {
             None
-        }
+        };
+        let lumen_ctx = if !cfg.plugins.is_plugin_disabled(plugins::lumen::PLUGIN_ID) {
+            active_cwd
+                .as_deref()
+                .map(|dir| plugins::lumen::format_prompt_context(&state.config_path, dir, 1600))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let roster = build_enabled_agent_roster(&cfg);
+        (memory_override, lumen_ctx, roster)
     };
-    let system_prompt = chief_system_prompt_with_memory(
+    let system_prompt = chief_system_prompt_for_stella(
         &snapshot,
         &docs,
         live_context,
         dreaming_override.as_deref(),
+        &lumen_context,
+        &agent_roster,
     );
 
     let mut api_messages = Vec::with_capacity(history_msgs.len() + 2);
@@ -2129,7 +2299,7 @@ pub async fn nexus_dispatch_plan(
                 })
                 .await?;
                 if let Some(mem) = created_mem {
-                    plugins::rolllog_dreaming::mirror_nexus_add(&state, &mem).await;
+                    plugins::mirage::mirror_nexus_add(&state, &mem).await;
                 }
             }
             "aria2" => {
@@ -2262,7 +2432,7 @@ pub async fn nexus_add_memory(
         Ok(())
     })
     .await?;
-    plugins::rolllog_dreaming::mirror_nexus_add(&state, &memory).await;
+    plugins::mirage::mirror_nexus_add(&state, &memory).await;
     Ok(snapshot)
 }
 
@@ -2273,7 +2443,7 @@ pub async fn nexus_delete_memory(state: State<'_, AppState>, id: String) -> Resu
         Ok(())
     })
     .await?;
-    plugins::rolllog_dreaming::mirror_nexus_delete(&state, &id).await;
+    plugins::mirage::mirror_nexus_delete(&state, &id).await;
     Ok(snapshot)
 }
 
@@ -2294,7 +2464,7 @@ pub async fn nexus_toggle_memory_pin(
         Ok(())
     })
     .await?;
-    plugins::rolllog_dreaming::mirror_nexus_toggle_pin(&state, &id, new_pinned).await;
+    plugins::mirage::mirror_nexus_toggle_pin(&state, &id, new_pinned).await;
     Ok(snapshot)
 }
 
@@ -2605,17 +2775,17 @@ mod tests {
         };
         let prompt = build_nexus_brain_prompt("请安排实验", &state, &docs, "aria2 速度 3 MB/s");
         assert!(prompt.contains("你是 星桥"));
-        assert!(prompt.contains("SOUL.md\n先"));
+        assert!(prompt.contains("<persona>\n先"));
         assert!(!prompt.contains("超过上限"));
-        assert!(prompt.contains("AGENTS.md\n负责后端"));
-        assert!(prompt.contains("USER.md\n使用工作区"));
+        assert!(prompt.contains("<agents_guide>\n负责后端"));
+        assert!(prompt.contains("<user_profile>\n使用工作区"));
         assert!(prompt.contains("[偏好] 按模块汇报"));
         assert!(prompt.contains("[研究] 编号<10>"));
         assert!(!prompt.contains("编号<0>"));
         assert!(prompt.contains("aria2 速度 3 MB/s"));
-        assert!(prompt.contains("确认派发"));
+        assert!(prompt.contains("nexus-plan"));
         assert!(prompt.contains("list_projects"));
-        assert!(prompt.contains("只读权限"));
+        assert!(prompt.contains("只读工具"));
         assert!(prompt.ends_with("请安排实验"));
     }
 
@@ -2697,7 +2867,7 @@ mod tests {
         };
         let seeded = ensure_orchestrator_docs_seeded(&docs_dir, &state).unwrap();
         assert_eq!(seeded.docs_dir, docs_dir.to_string_lossy());
-        assert!(seeded.soul_md.contains("结论先行"));
+        assert!(seeded.soul_md.contains("Stella"));
         assert!(seeded.agents_md.contains("Codex"));
         assert!(seeded.user_md.contains("常用环境"));
         assert!(seeded

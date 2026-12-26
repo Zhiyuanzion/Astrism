@@ -142,7 +142,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     const ids = [owner,key,owners.get(row?.folder),row?.folder || "temp-chat"].filter(Boolean);
     expand(ids);
     const node = [...list.querySelectorAll("[data-library-key]")].find(n => n.dataset.libraryKey === key);
-    const item = node?.matches(".chat-line") ? node.querySelector(".conv-row") : node?.querySelector(".folder-toggle");
+    const item = node?.matches(".chat-line") ? node.querySelector(".conv-row") : node?.querySelector(".folder-open-btn,.folder-toggle");
     if (focus) item?.focus({preventScroll:true});
     item?.scrollIntoView({block:"nearest"});
   }
@@ -364,16 +364,17 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   });
   list.addEventListener("keydown",e => {
     if (e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || !["ArrowDown","ArrowUp","Home","End","ArrowRight","ArrowLeft"].includes(e.key)) return;
-    const focused = e.target.closest(".conv-row,.folder-toggle");
+    const focused = e.target.closest(".conv-row,.folder-open-btn,.folder-toggle");
     if (!focused) return;
     e.preventDefault();
-    const nodes = [...list.querySelectorAll(".conv-row,.folder-toggle")].filter(n => n.offsetHeight);
+    const nodes = [...list.querySelectorAll(".conv-row,.folder-open-btn,.folder-toggle")].filter(n => n.offsetHeight);
     const i = nodes.indexOf(focused);
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      const head = focused.matches(".folder-toggle");
+      const head = focused.matches(".folder-open-btn,.folder-toggle");
       const left = e.key === "ArrowLeft";
-      if (head && (focused.getAttribute("aria-expanded") === "true") === left) focused.click();
-      else if (left) focused.parentElement.closest(".folder-items")?.previousElementSibling?.querySelector(".folder-toggle")?.focus();
+      const toggler = head ? (focused.closest(".folder-header")?.querySelector("[data-toggle-folder]") || focused) : focused;
+      if (head && (toggler.getAttribute("aria-expanded") === "true") === left) toggler.click();
+      else if (left) focused.parentElement.closest(".folder-items")?.previousElementSibling?.querySelector(".folder-open-btn,.folder-toggle")?.focus();
       else nodes[i+1]?.focus();
       return;
     }

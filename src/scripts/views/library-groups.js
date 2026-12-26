@@ -18,6 +18,8 @@ const paths = {
   clock:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6l4 2",
   draft:"M4 20h4L21 7l-4-4L4 16zm10-14 4 4",
   members:"M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6 9v6a3 3 0 0 0 3 3h6m0 0a3 3 0 1 0 6 0 3 3 0 0 0-6 0M6 12h9a3 3 0 0 0 3-3m0 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6",
+  lumen:"M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm2.8 5.2-1.8 4.4-4.4 1.8 1.8-4.4Z",
+  starmap:"M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6L4.5 11l5.6-1.9Z",
 };
 
 export function icon(name, size = 16) {
@@ -118,7 +120,7 @@ export function libraryGroups({lib, filter, rows, folders, block, chat, more, ag
       if (!items.length && filter !== "all") continue;
       const same = counts.get(f.name.toLowerCase()) > 1;
       const inSection = lib.owners.has(f.id);
-      const html = block({id:f.id, label:f.name, title:f.path, project:true, icon:icon("folder",14),
+      const html = block({id:f.id, label:f.name, title:f.path, path:f.path, project:true, icon:icon("folder",14),
         parent:same ? f.path.replace(/[\\/]+$/, "").replace(/[\\/][^\\/]+$/, "") : "",
         action:iconButton("", "文件夹操作", "more", 'data-folder-menu aria-haspopup="menu"') +
           `<button type="button" class="icon-mini-btn" data-new-in-folder="${esc(f.id)}" title="在此文件夹新建对话" aria-label="在 ${esc(f.path)} 新建对话">${newIcon}</button>`,

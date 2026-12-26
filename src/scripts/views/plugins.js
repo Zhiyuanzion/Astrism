@@ -86,6 +86,14 @@ function settingsHtml(item) {
             <input id="plugin-setting-${esc(f.key)}" type="checkbox" name="${esc(f.key)}" ${checked ? "checked" : ""} />
           </label>`;
         }
+        if (f.type === "select" && Array.isArray(f.options)) {
+          return `<div class="plugin-field">
+            <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>
+            <input id="plugin-setting-${esc(f.key)}" type="hidden" name="${esc(f.key)}" value="${esc(String(value))}" />
+            <div class="plugin-select-picker-host" data-select-picker-for="${esc(f.key)}"></div>
+            ${f.hint ? `<small class="plugin-hint">${esc(f.hint)}</small>` : ""}
+          </div>`;
+        }
         if (f.picker === "gateway-model") {
           return `<div class="plugin-field">
             <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>
@@ -303,6 +311,31 @@ export function initPluginPanel(container, host) {
       ${active.def.local ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
+    const selectHosts = detail.querySelectorAll("[data-select-picker-for]");
+    if (selectHosts.length) {
+      const fieldsByKey = new Map((active.manifest.fields || []).map((f) => [f.key, f]));
+      for (const hostEl of selectHosts) {
+        const fieldKey = hostEl.dataset.selectPickerFor;
+        const fieldDef = fieldsByKey.get(fieldKey);
+        const hiddenInput = detail.querySelector(`#plugin-setting-${fieldKey}`);
+        if (!hiddenInput || !Array.isArray(fieldDef?.options)) continue;
+        const opts = fieldDef.options.map((opt) =>
+          typeof opt === "object"
+            ? { value: String(opt.value), label: String(opt.label ?? opt.value), sub: opt.sub ? String(opt.sub) : "" }
+            : { value: String(opt), label: String(opt) },
+        );
+        hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
+          value: hiddenInput.value,
+          options: opts,
+          placeholder: fieldDef.placeholder || "请选择",
+          searchable: opts.length > 6,
+          dropDirection: "down",
+          onChange: (val) => {
+            hiddenInput.value = val;
+          },
+        });
+      }
+    }
     const modelHosts = detail.querySelectorAll("[data-model-picker-for]");
     if (modelHosts.length) {
       const mountAll = () => {
@@ -572,6 +605,24 @@ export function initPluginPanel(container, host) {
               input.value = f.default ?? "";
             }
             input.disabled = false;
+            const selectHostEl = b.form.querySelector(`[data-select-picker-for="${f.key}"]`);
+            if (selectHostEl && Array.isArray(f.options)) {
+              const opts = f.options.map((opt) =>
+                typeof opt === "object"
+                  ? { value: String(opt.value), label: String(opt.label ?? opt.value), sub: opt.sub ? String(opt.sub) : "" }
+                  : { value: String(opt), label: String(opt) },
+              );
+              mountPopoverSelect(selectHostEl, {
+                value: input.value,
+                options: opts,
+                placeholder: f.placeholder || "请选择",
+                searchable: opts.length > 6,
+                dropDirection: "down",
+                onChange: (val) => {
+                  input.value = val;
+                },
+              });
+            }
             const hostEl = b.form.querySelector(`[data-model-picker-for="${f.key}"]`);
             if (hostEl) {
               mountPopoverSelect(hostEl, {

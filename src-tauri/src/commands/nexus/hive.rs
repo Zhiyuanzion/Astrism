@@ -6,7 +6,7 @@
 //! `swarm-action` block (`delegate`, `handoff`, or `complete`).
 use super::*;
 use crate::commands::{agents, herdr};
-use crate::models::{HiveRun, HiveStep, HubConfig};
+use crate::models::{HiveRun, HiveStep, HubConfig, PendingDispersion, PendingDispersionTask};
 use crate::plugins::agents as agent_plugins;
 use base64::Engine as _;
 use futures_util::future::join_all;
@@ -26,10 +26,16 @@ const MAX_TOTAL_HISTORY_CHARS: usize = 12000;
 static ACTIVE_RUNS: LazyLock<Mutex<HashMap<String, Arc<RunControl>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+enum DispersionDecision {
+    Confirm(Option<Vec<PendingDispersionTask>>),
+    Reject(String),
+}
+
 struct RunControl {
     cancelled: AtomicBool,
     notify: Notify,
     steers: Mutex<Vec<String>>,
+    dispersion_decision: Mutex<Option<DispersionDecision>>,
 }
 
 impl RunControl {
@@ -38,6 +44,7 @@ impl RunControl {
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
             steers: Mutex::new(Vec::new()),
+            dispersion_decision: Mutex::new(None),
         })
     }
 
@@ -58,6 +65,15 @@ impl RunControl {
     async fn take_steers(&self) -> Vec<String> {
         let mut guard = self.steers.lock().await;
         std::mem::take(&mut *guard)
+    }
+
+    async fn set_dispersion_decision(&self, decision: DispersionDecision) {
+        *self.dispersion_decision.lock().await = Some(decision);
+        self.notify.notify_waiters();
+    }
+
+    async fn take_dispersion_decision(&self) -> Option<DispersionDecision> {
+        self.dispersion_decision.lock().await.take()
     }
 }
 
@@ -109,6 +125,7 @@ pub(crate) struct DelegateTask {
     pub agent: String,
     pub role: String,
     pub task: String,
+    pub files_boundary: Vec<String>,
     pub thinking: Option<String>,
     pub permission_mode: Option<String>,
 }
@@ -344,6 +361,42 @@ fn clean_opt(val: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+fn normalize_dispersion_mode(raw: Option<&str>, strict: bool) -> Result<String, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None if strict => Err("请指定 dispersion_mode（confirm 或 auto）".into()),
+        None => Ok("confirm".into()),
+        Some(v) => match v.to_ascii_lowercase().as_str() {
+            "confirm" => Ok("confirm".into()),
+            "auto" => Ok("auto".into()),
+            other => Err(format!("不支持的 dispersion_mode：{other}（仅支持 confirm 或 auto）")),
+        },
+    }
+}
+
+fn record_galaxia_trail(
+    state: &AppState,
+    cwd: &str,
+    kind: &str,
+    actor: &str,
+    title: &str,
+    detail: &str,
+    files: Vec<String>,
+) {
+    let dir = cwd.trim();
+    if dir.is_empty() {
+        return;
+    }
+    let _ = crate::plugins::lumen::record_trail_event(
+        &state.config_path,
+        dir,
+        kind,
+        actor,
+        title,
+        detail,
+        files,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn make_auto_room(
     id: String,
@@ -357,6 +410,7 @@ fn make_auto_room(
     source_session: Option<String>,
     source_title: Option<String>,
     origin: Option<String>,
+    dispersion_mode: String,
     hints: &[Assignment],
 ) -> Result<SwarmRoom, String> {
     let goal = goal.trim();
@@ -417,6 +471,8 @@ fn make_auto_room(
         hive: Some(HiveRun {
             origin,
             mode: "auto".into(),
+            dispersion_mode,
+            pending_dispersion: None,
             lead_agent: Some(lead_agent.to_string()),
             active_agent: Some(lead_agent.to_string()),
             lead_model,
@@ -675,6 +731,38 @@ fn json_string(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<St
     None
 }
 
+fn json_string_list(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String> {
+    for key in keys {
+        match obj.get(*key) {
+            Some(Value::Array(arr)) => {
+                let items: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+            Some(Value::String(s)) => {
+                let items: Vec<String> = s
+                    .split([',', '，', '\n'])
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
 fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> {
     let obj = value.as_object()?;
     let action = obj.get("action")?.as_str()?.trim().to_ascii_lowercase();
@@ -696,6 +784,8 @@ fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> 
                 let task = json_string(t_obj, &["task", "prompt", "brief", "instruction"])
                     .unwrap_or_else(|| role.clone());
                 let id = json_string(t_obj, &["id"]).unwrap_or_else(|| format!("t{}", idx + 1));
+                let files_boundary =
+                    json_string_list(t_obj, &["files_boundary", "filesBoundary", "files"]);
                 let thinking = json_string(t_obj, &["thinking", "reasoning_effort"]);
                 let permission_mode = json_string(t_obj, &["permission_mode", "permissionMode"]);
                 tasks.push(DelegateTask {
@@ -703,6 +793,7 @@ fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> 
                     agent,
                     role,
                     task,
+                    files_boundary,
                     thinking,
                     permission_mode,
                 });
@@ -914,21 +1005,21 @@ async fn execute_agent_turn(
     }
     let (cfg, memory_block) = {
         let cfg = state.config.read().await.clone();
-        let block = if crate::plugins::rolllog_dreaming::is_enabled_for_target(&cfg.plugins, "swarm")
-            && crate::plugins::rolllog_dreaming::is_enabled_for_target(&cfg.plugins, canonical)
+        let block = if crate::plugins::mirage::is_enabled_for_target(&cfg.plugins, "swarm")
+            && crate::plugins::mirage::is_enabled_for_target(&cfg.plugins, canonical)
         {
-            let dreaming = state.dreaming_state.read().await;
-            crate::plugins::rolllog_dreaming::render_memory_block(&cfg.plugins, &dreaming, canonical)
+            let dreaming = state.mirage_state.read().await;
+            crate::plugins::mirage::render_memory_block(&cfg.plugins, &dreaming, canonical)
         } else {
             None
         };
         (cfg, block)
     };
-    let native_sys = crate::plugins::rolllog_dreaming::supports_native_system_prompt(canonical);
+    let native_sys = crate::plugins::mirage::supports_native_system_prompt(canonical);
     let effective_prompt = if native_sys {
         prompt.to_string()
     } else {
-        crate::plugins::rolllog_dreaming::prepend_prompt_memory(prompt, memory_block.as_deref())
+        crate::plugins::mirage::prepend_prompt_memory(prompt, memory_block.as_deref())
     };
     let argv = build_turn_argv(
         &cfg,
@@ -1300,7 +1391,183 @@ async fn run_auto_loop(
         emit_maybe(app, state).await;
 
         match action {
-            SwarmAction::Delegate { plan, tasks } => {
+            SwarmAction::Delegate { plan, mut tasks } => {
+                let dispersion_mode = {
+                    let nexus = state.nexus_state.read().await;
+                    nexus
+                        .swarm_rooms
+                        .iter()
+                        .find(|r| r.id == room_id)
+                        .and_then(|r| r.hive.as_ref())
+                        .map(|h| h.dispersion_mode.clone())
+                        .unwrap_or_else(|| "confirm".into())
+                };
+                if dispersion_mode == "confirm" {
+                    let pending_tasks: Vec<PendingDispersionTask> = tasks
+                        .iter()
+                        .map(|t| PendingDispersionTask {
+                            id: t.id.clone(),
+                            agent: t.agent.clone(),
+                            role: t.role.clone(),
+                            task: t.task.clone(),
+                            files_boundary: t.files_boundary.clone(),
+                            thinking: t.thinking.clone(),
+                            permission_mode: t.permission_mode.clone(),
+                        })
+                        .collect();
+                    let pending_count = pending_tasks.len();
+                    let pending_files: Vec<String> = pending_tasks
+                        .iter()
+                        .flat_map(|t| t.files_boundary.iter().cloned())
+                        .collect();
+                    edit_state(state, |m| {
+                        let room = swarm_room_mut(m, &room_id)?;
+                        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                        run.pending_dispersion = Some(PendingDispersion {
+                            plan: plan.clone(),
+                            tasks: pending_tasks,
+                            created_at_ms: now_ms(),
+                        });
+                        run.status = "awaiting_confirm".into();
+                        run.paused = true;
+                        room.messages.push(message(
+                            nexus_id(),
+                            "system",
+                            "Dispersion",
+                            &format!(
+                                "已生成色散预览（{pending_count} 个子任务），等待确认或微调后派发。"
+                            ),
+                            None,
+                            vec![],
+                        ));
+                        room.updated_at_ms = now_ms();
+                        Ok(())
+                    })
+                    .await?;
+                    record_galaxia_trail(
+                        state,
+                        &cwd,
+                        "galaxia",
+                        &active_agent,
+                        "Dispersion 等待确认",
+                        &format!("{plan}（{pending_count} 个子任务）"),
+                        pending_files,
+                    );
+                    emit_maybe(app, state).await;
+
+                    let decision = loop {
+                        let notified = ctrl.notify.notified();
+                        if is_run_cancelled(state, &room_id, &ctrl).await {
+                            edit_state(state, |m| {
+                                if let Ok(room) = swarm_room_mut(m, &room_id) {
+                                    if let Some(run) = room.hive.as_mut() {
+                                        run.pending_dispersion = None;
+                                    }
+                                    mark_pending_skipped(room, "用户已中止");
+                                }
+                                Ok(())
+                            })
+                            .await
+                            .ok();
+                            emit_maybe(app, state).await;
+                            return Ok(());
+                        }
+                        if let Some(d) = ctrl.take_dispersion_decision().await {
+                            break d;
+                        }
+                        notified.await;
+                    };
+
+                    match decision {
+                        DispersionDecision::Confirm(override_tasks) => {
+                            if let Some(edited) = override_tasks {
+                                tasks = edited
+                                    .into_iter()
+                                    .map(|t| DelegateTask {
+                                        id: t.id,
+                                        agent: t.agent,
+                                        role: t.role,
+                                        task: t.task,
+                                        files_boundary: t.files_boundary,
+                                        thinking: t.thinking,
+                                        permission_mode: t.permission_mode,
+                                    })
+                                    .collect();
+                            }
+                            edit_state(state, |m| {
+                                let room = swarm_room_mut(m, &room_id)?;
+                                let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                                run.pending_dispersion = None;
+                                run.status = "running".into();
+                                run.paused = false;
+                                room.updated_at_ms = now_ms();
+                                Ok(())
+                            })
+                            .await?;
+                            emit_maybe(app, state).await;
+                        }
+                        DispersionDecision::Reject(reason) => {
+                            let clean_reason = if reason.trim().is_empty() {
+                                "用户拒绝当前色散方案，请重新规划。".to_string()
+                            } else {
+                                reason.trim().to_string()
+                            };
+                            edit_state(state, |m| {
+                                let room = swarm_room_mut(m, &room_id)?;
+                                let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                                run.pending_dispersion = None;
+                                run.status = "running".into();
+                                run.paused = false;
+                                room.messages.push(message(
+                                    nexus_id(),
+                                    "system",
+                                    "Dispersion",
+                                    &format!("已驳回色散预览，正在回传主代理重规划：{clean_reason}"),
+                                    None,
+                                    vec![active_agent.clone()],
+                                ));
+                                room.updated_at_ms = now_ms();
+                                Ok(())
+                            })
+                            .await?;
+                            observations.push(ObservationEntry {
+                                turn,
+                                kind: "dispersion_reject".into(),
+                                agent: "user".into(),
+                                role: "色散审阅".into(),
+                                status: "rejected".into(),
+                                detail: format!("用户驳回了本次色散方案，原因：{clean_reason}。请调整任务拆解、Agent 分配或文件边界后重新规划。"),
+                            });
+                            record_galaxia_trail(
+                                state,
+                                &cwd,
+                                "galaxia",
+                                "user",
+                                "Dispersion 方案已驳回",
+                                &clean_reason,
+                                vec![],
+                            );
+                            emit_maybe(app, state).await;
+                            continue;
+                        }
+                    }
+                }
+
+                let disperse_files: Vec<String> = tasks
+                    .iter()
+                    .flat_map(|t| t.files_boundary.iter().cloned())
+                    .collect();
+                let disperse_count = tasks.len();
+                record_galaxia_trail(
+                    state,
+                    &cwd,
+                    "galaxia",
+                    &active_agent,
+                    "Dispersion 开始派发",
+                    &format!("{plan}（{disperse_count} 个子任务）"),
+                    disperse_files,
+                );
+
                 let mut prepared = Vec::with_capacity(tasks.len());
                 edit_state(state, |m| {
                     let room = swarm_room_mut(m, &room_id)?;
@@ -1425,12 +1692,21 @@ async fn run_auto_loop(
                         .await;
                         emit_maybe(app, state).await;
 
+                        let boundary_note = if task.files_boundary.is_empty() {
+                            task.task.clone()
+                        } else {
+                            format!(
+                                "{}\n\n[写入文件边界] 仅允许修改：{}",
+                                task.task,
+                                task.files_boundary.join(", ")
+                            )
+                        };
                         let worker_prompt = build_worker_prompt(
                             &goal,
                             &cwd,
                             canonical,
                             &task.role,
-                            &task.task,
+                            &boundary_note,
                             handoff_ctx_ref.as_deref(),
                         );
                         let worker_meta = AgentTurnMeta {
@@ -1497,6 +1773,15 @@ async fn run_auto_loop(
                                     Ok(())
                                 })
                                 .await;
+                                record_galaxia_trail(
+                                    state,
+                                    &cwd,
+                                    "galaxia",
+                                    canonical,
+                                    &format!("子任务完成 · {}", task.role),
+                                    &output.chars().take(240).collect::<String>(),
+                                    task.files_boundary.clone(),
+                                );
                                 ObservationEntry {
                                     turn,
                                     kind: "delegate".into(),
@@ -1533,6 +1818,15 @@ async fn run_auto_loop(
                                     Ok(())
                                 })
                                 .await;
+                                record_galaxia_trail(
+                                    state,
+                                    &cwd,
+                                    "galaxia",
+                                    canonical,
+                                    &format!("子任务失败 · {}", task.role),
+                                    &err,
+                                    task.files_boundary.clone(),
+                                );
                                 ObservationEntry {
                                     turn,
                                     kind: "delegate".into(),
@@ -1709,6 +2003,15 @@ async fn run_auto_loop(
                     Ok(())
                 })
                 .await?;
+                record_galaxia_trail(
+                    state,
+                    &cwd,
+                    "galaxia",
+                    &active_agent,
+                    "Galaxia 协作完成",
+                    &summary.chars().take(280).collect::<String>(),
+                    vec![],
+                );
                 emit_maybe(app, state).await;
                 return Ok(());
             }
@@ -1754,6 +2057,15 @@ async fn run_auto_loop(
         Ok(())
     })
     .await?;
+    record_galaxia_trail(
+        state,
+        &cwd,
+        "galaxia",
+        &active_agent,
+        "Galaxia 自动收束",
+        &summary.chars().take(280).collect::<String>(),
+        vec![],
+    );
     emit_maybe(app, state).await;
     Ok(())
 }
@@ -1876,6 +2188,7 @@ async fn apply_intervention(
                 if !finished {
                     run.status = "cancelled".into();
                     run.paused = false;
+                    run.pending_dispersion = None;
                     should_cancel = true;
                     mark_pending_skipped(room, "用户已中止");
                     room.messages.push(message(
@@ -1932,6 +2245,7 @@ pub async fn hive_start(
     project_dir: Option<String>,
     request_id: Option<String>,
     mode: Option<String>,
+    dispersion_mode: Option<String>,
     members: Option<Vec<Assignment>>,
     lead_agent: Option<String>,
     lead_model: Option<String>,
@@ -1944,6 +2258,7 @@ pub async fn hive_start(
     origin: Option<String>,
 ) -> Result<SwarmRoom, String> {
     let _ = mode;
+    let disp_mode = normalize_dispersion_mode(dispersion_mode.as_deref(), false)?;
     let id = resolve_room_id(request_id.as_deref())?;
     let raw_dir = cwd
         .or(project_dir)
@@ -1981,7 +2296,7 @@ pub async fn hive_start(
     let room = make_auto_room(
         id.clone(),
         &goal,
-        raw_dir,
+        raw_dir.clone(),
         lead,
         clean_opt(lead_model.as_deref()),
         clean_opt(lead_thinking.as_deref()),
@@ -1990,6 +2305,7 @@ pub async fn hive_start(
         src_session,
         clean_opt(source_title.as_deref()),
         validated_origin,
+        disp_mode.clone(),
         &member_hints,
     )?;
 
@@ -1999,8 +2315,219 @@ pub async fn hive_start(
         ACTIVE_RUNS.lock().await.remove(&id);
         return Err(err);
     }
+    record_galaxia_trail(
+        &state,
+        &raw_dir,
+        "galaxia",
+        lead,
+        "Galaxia 协作启动",
+        &format!("mode={disp_mode} | {}", goal.trim().chars().take(160).collect::<String>()),
+        vec![],
+    );
     emit_update(&app, &state).await;
     spawn_auto_loop(app, id, ctrl, member_hints);
+    Ok(room)
+}
+
+fn parse_dispersion_override_tasks(
+    existing: &[PendingDispersionTask],
+    raw_tasks: Vec<Value>,
+) -> Result<Vec<PendingDispersionTask>, String> {
+    if raw_tasks.is_empty() {
+        return Err("确认派发的任务列表不能为空".into());
+    }
+    if raw_tasks.len() > MAX_TASKS_PER_TURN {
+        return Err(format!("单次最多支持 {MAX_TASKS_PER_TURN} 个并行子任务"));
+    }
+    let mut out = Vec::with_capacity(raw_tasks.len());
+    for (idx, item) in raw_tasks.iter().enumerate() {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("tasks[{idx}] 必须是 JSON 对象"))?;
+        let raw_id = json_string(obj, &["id"]);
+        let base = raw_id
+            .as_deref()
+            .and_then(|id| existing.iter().find(|e| e.id == id))
+            .or_else(|| existing.get(idx));
+        let id = raw_id
+            .or_else(|| base.map(|b| b.id.clone()))
+            .unwrap_or_else(|| format!("t{}", idx + 1));
+        let agent = json_string(obj, &["agent", "target_agent"])
+            .or_else(|| base.map(|b| b.agent.clone()))
+            .ok_or_else(|| format!("tasks[{idx}] 缺少 agent"))?;
+        let role = json_string(obj, &["role", "title"])
+            .or_else(|| base.map(|b| b.role.clone()))
+            .unwrap_or_else(|| "子任务执行".into());
+        let task = json_string(obj, &["task", "prompt", "brief", "instruction"])
+            .or_else(|| base.map(|b| b.task.clone()))
+            .ok_or_else(|| format!("tasks[{idx}] 缺少 task"))?;
+        let files_boundary = if obj.contains_key("files_boundary") || obj.contains_key("filesBoundary")
+        {
+            json_string_list(obj, &["files_boundary", "filesBoundary"])
+        } else {
+            base.map(|b| b.files_boundary.clone()).unwrap_or_default()
+        };
+        let thinking = if obj.contains_key("thinking") {
+            json_string(obj, &["thinking"])
+        } else {
+            base.and_then(|b| b.thinking.clone())
+        };
+        let permission_mode = if obj.contains_key("permission_mode") {
+            json_string(obj, &["permission_mode"])
+        } else {
+            base.and_then(|b| b.permission_mode.clone())
+        };
+        out.push(PendingDispersionTask {
+            id,
+            agent,
+            role,
+            task,
+            files_boundary,
+            thinking,
+            permission_mode,
+        });
+    }
+    Ok(out)
+}
+
+async fn set_dispersion_mode_inner(
+    state: &AppState,
+    room_id: &str,
+    mode: &str,
+) -> Result<SwarmRoom, String> {
+    let normalized = normalize_dispersion_mode(Some(mode), true)?;
+    let (snapshot, ()) = update_state(state, |m| {
+        let room = swarm_room_mut(m, room_id)?;
+        let run = room.hive.as_mut().ok_or("不是 Galaxia 协作房间")?;
+        run.dispersion_mode = normalized.clone();
+        room.updated_at_ms = now_ms();
+        Ok(())
+    })
+    .await?;
+    snapshot
+        .swarm_rooms
+        .into_iter()
+        .find(|r| r.id == room_id)
+        .ok_or_else(|| "协作房间已删除".into())
+}
+
+async fn confirm_dispersion_inner(
+    state: &AppState,
+    room_id: &str,
+    tasks: Option<Vec<Value>>,
+) -> Result<SwarmRoom, String> {
+    let ctrl = get_control(room_id)
+        .await
+        .ok_or("当前协作已不在运行中，无法继续确认")?;
+    let (snapshot, edited_tasks) = update_state(state, |m| {
+        let room = swarm_room_mut(m, room_id)?;
+        let run = room.hive.as_mut().ok_or("不是 Galaxia 协作房间")?;
+        let pending = run
+            .pending_dispersion
+            .take()
+            .ok_or("当前没有等待确认的色散计划")?;
+        let edited = match tasks {
+            Some(raw) => Some(parse_dispersion_override_tasks(&pending.tasks, raw)?),
+            None => None,
+        };
+        run.status = "running".into();
+        run.paused = false;
+        room.messages.push(message(
+            nexus_id(),
+            "system",
+            "Dispersion",
+            &format!(
+                "已确认派发 {} 个子任务。",
+                edited
+                    .as_ref()
+                    .map(Vec::len)
+                    .unwrap_or(pending.tasks.len())
+            ),
+            None,
+            vec![],
+        ));
+        room.updated_at_ms = now_ms();
+        Ok(edited)
+    })
+    .await?;
+    ctrl.set_dispersion_decision(DispersionDecision::Confirm(edited_tasks))
+        .await;
+    snapshot
+        .swarm_rooms
+        .into_iter()
+        .find(|r| r.id == room_id)
+        .ok_or_else(|| "协作房间已删除".into())
+}
+
+async fn reject_dispersion_inner(
+    state: &AppState,
+    room_id: &str,
+    reason: Option<String>,
+) -> Result<SwarmRoom, String> {
+    let ctrl = get_control(room_id)
+        .await
+        .ok_or("当前协作已不在运行中，无法驳回")?;
+    let clean_reason = reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("用户驳回当前色散计划，请重新规划")
+        .to_string();
+    let (snapshot, ()) = update_state(state, |m| {
+        let room = swarm_room_mut(m, room_id)?;
+        let run = room.hive.as_mut().ok_or("不是 Galaxia 协作房间")?;
+        if run.pending_dispersion.is_none() {
+            return Err("当前没有等待确认的色散计划".into());
+        }
+        run.pending_dispersion = None;
+        run.status = "running".into();
+        run.paused = false;
+        room.updated_at_ms = now_ms();
+        Ok(())
+    })
+    .await?;
+    ctrl.set_dispersion_decision(DispersionDecision::Reject(clean_reason))
+        .await;
+    snapshot
+        .swarm_rooms
+        .into_iter()
+        .find(|r| r.id == room_id)
+        .ok_or_else(|| "协作房间已删除".into())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn galaxia_set_dispersion_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    room_id: String,
+    mode: String,
+) -> Result<SwarmRoom, String> {
+    let room = set_dispersion_mode_inner(&state, &room_id, &mode).await?;
+    emit_update(&app, &state).await;
+    Ok(room)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn galaxia_confirm_dispersion(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    room_id: String,
+    tasks: Option<Vec<Value>>,
+) -> Result<SwarmRoom, String> {
+    let room = confirm_dispersion_inner(&state, &room_id, tasks).await?;
+    emit_update(&app, &state).await;
+    Ok(room)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn galaxia_reject_dispersion(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    room_id: String,
+    reason: Option<String>,
+) -> Result<SwarmRoom, String> {
+    let room = reject_dispersion_inner(&state, &room_id, reason).await?;
+    emit_update(&app, &state).await;
     Ok(room)
 }
 
@@ -2033,6 +2560,7 @@ pub(crate) struct McpDelegateTask {
     pub agent: String,
     pub role: String,
     pub task: String,
+    pub files_boundary: Vec<String>,
     pub thinking: Option<String>,
     pub permission_mode: Option<String>,
     pub cwd: Option<String>,
@@ -2131,6 +2659,7 @@ async fn ensure_mcp_room(
             clean_sid.clone(),
             clean_opt(source_title),
             clean_sid.clone().or_else(|| Some("mcp".into())),
+            "auto".into(),
             &[],
         )?;
         if let Some(run) = room.hive.as_mut() {
@@ -2181,16 +2710,16 @@ async fn finish_mcp_room_if_active(
     emit_maybe(app, state).await;
 }
 
-/// Entry point invoked by `mcp_bridge` when a主代理 calls `hub_delegate_agent`.
+/// Entry point invoked by `mcp_bridge` when a主代理 calls `galaxia_disperse`.
 /// Registers steps into `NexusState`, emits `hub-nexus-updated`, executes workers
-/// concurrently while respecting plugin disablement and Swarm pause/cancel controls.
+/// concurrently while respecting plugin disablement and Galaxia pause/cancel controls.
 pub(crate) async fn delegate_via_mcp(
     state: &AppState,
     app: Option<&AppHandle>,
     req: McpDelegateRequest,
 ) -> Result<Value, String> {
     if req.tasks.is_empty() {
-        return Err("hub_delegate_agent 的 tasks 不能为空".into());
+        return Err("galaxia_disperse 的 tasks 不能为空".into());
     }
     let goal = req
         .goal
@@ -2227,6 +2756,20 @@ pub(crate) async fn delegate_via_mcp(
 
     let plan_step_id = format!("step-{}-t{turn}-mcp-plan", nexus_id());
     let plan_now = now_ms();
+    let mcp_files: Vec<String> = req
+        .tasks
+        .iter()
+        .flat_map(|t| t.files_boundary.iter().cloned())
+        .collect();
+    record_galaxia_trail(
+        state,
+        &req.cwd,
+        "galaxia",
+        &active_agent,
+        "MCP Dispersion 派发",
+        &format!("{goal}（{} 个子任务）", req.tasks.len()),
+        mcp_files,
+    );
     let mut prepared = Vec::with_capacity(req.tasks.len());
     edit_state(state, |m| {
         let room = swarm_room_mut(m, &room_id)?;
@@ -2506,7 +3049,7 @@ pub(crate) async fn delegate_via_mcp(
     }))
 }
 
-/// Entry point invoked by `mcp_bridge` when a主代理 calls `hub_handoff_agent`.
+/// Entry point invoked by `mcp_bridge` when a主代理 calls `galaxia_handoff`.
 /// Validates target plugin, appends a `handoff` step and `handoff_chain` entry
 /// in `NexusState`, emits `hub-nexus-updated`, executes target agent, and returns result.
 pub(crate) async fn handoff_via_mcp(
@@ -2750,8 +3293,8 @@ mod tests {
                 subagent_ext_path: Default::default(),
                 nexus_state_path: tmp.join("nexus.json"),
                 nexus_state: RwLock::new(nexus),
-                dreaming_state_path: tmp.join("rolllog_dreaming.json"),
-                dreaming_state: Default::default(),
+                mirage_state_path: tmp.join("mirage.json"),
+                mirage_state: Default::default(),
                 mcp: None,
             },
             rx,
@@ -2844,6 +3387,7 @@ mod tests {
             Some("sess-1".into()),
             Some("原对话".into()),
             None,
+            "confirm".into(),
             &[],
         )
         .unwrap();
@@ -2868,6 +3412,7 @@ mod tests {
                 assert_eq!(plan, "分工");
                 assert_eq!(tasks.len(), 1);
                 assert_eq!(tasks[0].agent, "claude");
+                assert!(tasks[0].files_boundary.is_empty());
                 assert_eq!(tasks[0].thinking.as_deref(), Some("high"));
                 assert_eq!(tasks[0].permission_mode.as_deref(), Some("readonly"));
             }
@@ -2901,6 +3446,7 @@ mod tests {
             None,
             None,
             None,
+            "auto".into(),
             &[],
         )
         .unwrap();
@@ -2982,6 +3528,7 @@ mod tests {
             None,
             None,
             None,
+            "auto".into(),
             &[],
         )
         .unwrap();
@@ -3058,6 +3605,7 @@ mod tests {
             None,
             None,
             None,
+            "auto".into(),
             &[],
         )
         .unwrap();
@@ -3129,6 +3677,7 @@ mod tests {
             None,
             None,
             None,
+            "auto".into(),
             &[],
         )
         .unwrap();
@@ -3186,6 +3735,7 @@ mod tests {
             None,
             None,
             None,
+            "auto".into(),
             &[],
         )
         .unwrap();
@@ -3279,5 +3829,126 @@ mod tests {
         assert!(!busy(&room));
         assert_eq!(room.hive.as_ref().unwrap().status, "failed");
         assert_eq!(room.hive.as_ref().unwrap().steps[0].status, "interrupted");
+        assert_eq!(room.hive.as_ref().unwrap().dispersion_mode, "confirm");
+    }
+
+    #[tokio::test]
+    async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
+        let cfg = HubConfig::default();
+        let room = make_auto_room(
+            "hive-disp-1".into(),
+            "重构模块",
+            "D:/repo".into(),
+            "codex",
+            None,
+            None,
+            4,
+            2,
+            None,
+            None,
+            None,
+            "confirm".into(),
+            &[],
+        )
+        .unwrap();
+        let (state, mut rx) = make_state(cfg, Some(room));
+        let ctrl = RunControl::new();
+        register_control("hive-disp-1", ctrl.clone()).await;
+
+        let state_ref = &state;
+        let ctrl_ref = ctrl.clone();
+        let driver = async move {
+            // Turn 1: Manager proposes delegate -> pauses in awaiting_confirm
+            let req1 = rx.recv().await.unwrap();
+            respond(
+                req1,
+                "```swarm-action\n{\"action\":\"delegate\",\"plan\":\"初版色散\",\"tasks\":[{\"id\":\"t1\",\"agent\":\"claude\",\"role\":\"分析\",\"task\":\"分析旧结构\",\"files_boundary\":[\"src/a.rs\"]}]}\n```",
+                true,
+            );
+
+            // Wait until awaiting_confirm
+            for _ in 0..100 {
+                let st = state_ref.nexus_state.read().await;
+                let h = st
+                    .swarm_rooms
+                    .iter()
+                    .find(|r| r.id == "hive-disp-1")
+                    .and_then(|r| r.hive.as_ref())
+                    .unwrap();
+                if h.status == "awaiting_confirm" {
+                    assert!(h.paused);
+                    assert_eq!(h.pending_dispersion.as_ref().unwrap().tasks.len(), 1);
+                    break;
+                }
+                drop(st);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Reject first plan -> should re-plan without calling worker
+            reject_dispersion_inner(state_ref, "hive-disp-1", Some("请改派 pi".into()))
+                .await
+                .unwrap();
+
+            // Turn 2: Manager re-plans -> awaiting_confirm again
+            let req2 = rx.recv().await.unwrap();
+            respond(
+                req2,
+                "```swarm-action\n{\"action\":\"delegate\",\"plan\":\"二版色散\",\"tasks\":[{\"id\":\"t2\",\"agent\":\"pi\",\"role\":\"实现\",\"task\":\"原任务\",\"files_boundary\":[\"src/b.rs\"]}]}\n```",
+                true,
+            );
+            for _ in 0..100 {
+                let st = state_ref.nexus_state.read().await;
+                let h = st
+                    .swarm_rooms
+                    .iter()
+                    .find(|r| r.id == "hive-disp-1")
+                    .and_then(|r| r.hive.as_ref())
+                    .unwrap();
+                if h.status == "awaiting_confirm" {
+                    break;
+                }
+                drop(st);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Confirm with user-edited task
+            confirm_dispersion_inner(
+                state_ref,
+                "hive-disp-1",
+                Some(vec![json!({"id":"t2","role":"精简实现","task":"调整后任务"})]),
+            )
+            .await
+            .unwrap();
+
+            // Worker executes
+            let req_w = rx.recv().await.unwrap();
+            respond(req_w, "Pi 完成调整后任务", true);
+
+            // Turn 3: Manager completes
+            let req3 = rx.recv().await.unwrap();
+            respond(
+                req3,
+                "```swarm-action\n{\"action\":\"complete\",\"summary\":\"色散确认流程完成\"}\n```",
+                true,
+            );
+        };
+
+        let (res, _) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                run_auto_loop(&state, "hive-disp-1".into(), ctrl_ref, vec![], None),
+                driver
+            )
+        })
+        .await
+        .unwrap();
+        res.unwrap();
+
+        let saved = read_room_and_cleanup(&state);
+        let run = saved.hive.unwrap();
+        assert_eq!(run.status, "completed");
+        assert!(run.pending_dispersion.is_none());
+        assert_eq!(run.summary.as_deref(), Some("色散确认流程完成"));
+        assert!(run
+            .steps
+            .iter()
+            .any(|s| s.kind == "delegate" && s.status == "done" && s.role.as_deref() == Some("精简实现")));
     }
 }

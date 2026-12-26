@@ -117,6 +117,7 @@ pub(super) struct Claude {
     model: Value,
     last_text: String,
     tools: HashMap<String, String>,
+    streaming_tools: HashMap<u64, (String, String, String)>,
     thinking: String,
     requested_mode: String,
     effective_mode: Option<String>,
@@ -270,6 +271,55 @@ impl Protocol for Claude {
                     t.log("thinking", text, json!({"delta":true}));
                 }
             }
+            "stream_event" if event["event"]["type"] == "content_block_start"
+                && event["event"]["content_block"]["type"] == "tool_use" =>
+            {
+                let idx = event["event"]["index"].as_u64().unwrap_or(0);
+                let blk = &event["event"]["content_block"];
+                let id = blk["id"].as_str().unwrap_or("").to_string();
+                let name = blk["name"].as_str().unwrap_or("tool").to_string();
+                if !id.is_empty() {
+                    self.tools.insert(id.clone(), name.clone());
+                    self.streaming_tools
+                        .insert(idx, (id.clone(), name.clone(), String::new()));
+                    t.log(
+                        "tool",
+                        &name,
+                        json!({
+                            "phase": "start",
+                            "toolName": name,
+                            "toolCallId": id,
+                            "args": blk.get("input").cloned().unwrap_or_else(|| json!({}))
+                        }),
+                    );
+                }
+            }
+            "stream_event" if event["event"]["type"] == "content_block_delta"
+                && event["event"]["delta"]["type"] == "input_json_delta" =>
+            {
+                let idx = event["event"]["index"].as_u64().unwrap_or(0);
+                if let Some(partial) = event["event"]["delta"]["partial_json"].as_str() {
+                    if let Some((_, _, buf)) = self.streaming_tools.get_mut(&idx) {
+                        buf.push_str(partial);
+                    }
+                }
+            }
+            "stream_event" if event["event"]["type"] == "content_block_stop" => {
+                let idx = event["event"]["index"].as_u64().unwrap_or(0);
+                if let Some((id, name, buf)) = self.streaming_tools.remove(&idx) {
+                    let args = serde_json::from_str::<Value>(buf.trim()).unwrap_or_else(|_| json!({}));
+                    t.log(
+                        "tool",
+                        &name,
+                        json!({
+                            "phase": "update",
+                            "toolName": name,
+                            "toolCallId": id,
+                            "args": args
+                        }),
+                    );
+                }
+            }
             "assistant" | "user" => {
                 if typ == "assistant" && event["message"]["model"].is_string() {
                     self.model = event["message"]["model"].clone();
@@ -294,9 +344,13 @@ impl Protocol for Claude {
                         Some("tool_use") if typ == "assistant" => {
                             let id = block["id"].as_str().unwrap_or("");
                             let name = block["name"].as_str().unwrap_or("tool");
+                            let already_started = !id.is_empty() && self.tools.contains_key(id);
                             self.tools.insert(id.into(), name.into());
                             t.log("tool", name, json!({
-                                "phase":"start", "toolName":name, "toolCallId":id, "args":block["input"]
+                                "phase": if already_started { "update" } else { "start" },
+                                "toolName": name,
+                                "toolCallId": id,
+                                "args": block["input"]
                             }));
                         }
                         Some("tool_result") if typ == "user" => {

@@ -707,7 +707,7 @@ pub(super) async fn codex_turn(
         let iui = intelligent_ui_enabled
             .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(mcp.is_some()));
         if let Some(sys_prompt) =
-            crate::plugins::rolllog_dreaming::combine_system_prompts(iui, memory_prompt)
+            crate::plugins::mirage::combine_system_prompts(iui, memory_prompt)
         {
             codex::apply_system_prompt(&mut cmd, Some(&sys_prompt));
         }
@@ -763,7 +763,7 @@ pub(super) async fn claude_turn(
         let iui = intelligent_ui_enabled
             .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(mcp.is_some()));
         if let Some(sys_prompt) =
-            crate::plugins::rolllog_dreaming::combine_system_prompts(iui, memory_prompt)
+            crate::plugins::mirage::combine_system_prompts(iui, memory_prompt)
         {
             claude::apply_system_prompt(&mut cmd, Some(&sys_prompt));
         }
@@ -835,7 +835,7 @@ pub(crate) async fn claude_sample(
     let iui = intelligent_ui_enabled
         .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(mcp.is_some()));
     if let Some(sys_prompt) =
-        crate::plugins::rolllog_dreaming::combine_system_prompts(iui, memory_prompt)
+        crate::plugins::mirage::combine_system_prompts(iui, memory_prompt)
     {
         claude::apply_system_prompt(&mut cmd, Some(&sys_prompt));
     }

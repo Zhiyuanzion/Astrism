@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
 import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./hive.js";
+import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { icon } from "./library-groups.js";
 
 const HEAD_STATUS = {
@@ -219,13 +220,19 @@ export function installSwarmPanel(container, hooks) {
     });
   }
   sidebar.innerHTML = `<header class="swarm-panel-head">
-    <span class="swarm-head-brand">${icon("members", 16)}<strong class="swarm-head-title">Swarm</strong></span>
+    <span class="swarm-head-brand">${icon("members", 16)}<strong class="swarm-head-title">Galaxia 实时协作</strong></span>
     <span class="swarm-head-status" hidden><i class="swarm-head-dot"></i><span></span></span>
     <button type="button" class="library-icon" data-swarm-refresh title="刷新协作" aria-label="刷新协作">↻</button>
-    <button type="button" class="library-icon" data-swarm-close title="关闭 Swarm (Esc)" aria-label="关闭 Swarm">${icon("close")}</button>
+    <button type="button" class="library-icon" data-swarm-close title="关闭 Galaxia (Esc)" aria-label="关闭 Galaxia">${icon("close")}</button>
     </header>
+    <div class="galaxia-mini-bar" id="galaxia-mini-bar">
+      <div class="galaxia-mini-info">
+        <span class="galaxia-mini-count" data-galaxia-count><i></i><span>0 位子代理</span></span>
+        <span class="galaxia-disp-pill" data-galaxia-disp-pill data-state="idle">待命</span>
+      </div>
+    </div>
     <div class="swarm-scope" hidden>
-      <strong></strong><select class="input" aria-label="切换 Swarm 任务"></select>
+      <strong></strong><select class="input" aria-label="切换 Galaxia 任务"></select>
     </div>
     <div class="swarm-panel-content"></div>`;
 
@@ -236,6 +243,9 @@ export function installSwarmPanel(container, hooks) {
   const headTitle = sidebar.querySelector(".swarm-head-title");
   const headStatus = sidebar.querySelector(".swarm-head-status");
   const headStatusText = headStatus.querySelector("span");
+  const miniCountEl = sidebar.querySelector("[data-galaxia-count]");
+  const miniPillEl = sidebar.querySelector("[data-galaxia-disp-pill]");
+  const viewSwitchBtns = Array.from(sidebar.querySelectorAll("[data-swarm-view]"));
   const closeBtn = sidebar.querySelector("[data-swarm-close]");
   const refresh = sidebar.querySelector("[data-swarm-refresh]");
 
@@ -244,15 +254,182 @@ export function installSwarmPanel(container, hooks) {
   let current = null;
   let options = "";
   let previousFocus;
+  let viewMode = "list"; // "list" | "starmap"
+  let starmapCtrl = null;
+  let starmapContext = null;
+  let starmapKey = "";
 
-  function updateHeader(run, scopeTitle) {
+  function disposeStarmap() {
+    if (starmapCtrl) {
+      starmapCtrl.destroy?.();
+      starmapCtrl = null;
+    }
+    starmapKey = "";
+  }
+
+  function closeConflictingRightPanels() {
+    try {
+      window.dispatchEvent(new CustomEvent("lumen:close-panel"));
+    } catch {}
+    const lumenPanel = container.querySelector("#lumen-panel") || document.querySelector("#lumen-panel");
+    if (lumenPanel && !lumenPanel.hidden) {
+      lumenPanel.hidden = true;
+    }
+  }
+
+  function syncViewSwitch() {
+    for (const btn of viewSwitchBtns) {
+      const active = btn.dataset.swarmView === viewMode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    }
+    if (viewMode === "starmap") {
+      scopeRow.hidden = true;
+      source.hidden = true;
+    }
+  }
+
+  function inferSessionStarmapContext(scope, run) {
+    const rawId = run?.id || "";
+    const isRealRoom = rawId && !rawId.startsWith("native:") && !rawId.startsWith("group:");
+    const roomId = isRealRoom ? rawId : rawId.startsWith("group:") ? rawId.slice(6) : "";
+    const ownerStr = String(scope?.owner || "");
+    const sessionId =
+      run?.session_id ||
+      (ownerStr && !ownerStr.startsWith("swarm:") && !ownerStr.startsWith("chief") && ownerStr !== "new_chat"
+        ? ownerStr.replace(/^(chat|session|past|native):/, "")
+        : "");
+    const projectPath = run?.project_dir || scope?.cwd || "";
+    const sessionTitle = run?.goal || run?.title || scope?.title || "";
+    return {
+      level: "session",
+      roomId,
+      sessionId,
+      projectPath,
+      projectName: "",
+      sessionTitle,
+    };
+  }
+
+  function mountDockedStarmap(ctx, { force = false } = {}) {
+    pane.__orchPaintSwarmFeed = null;
+    const level = ctx.level || (ctx.roomId || ctx.sessionId ? "session" : ctx.projectPath ? "project" : "session");
+    const nextKey = JSON.stringify([level, ctx.projectPath || "", ctx.roomId || "", ctx.sessionId || ""]);
+    if (!force && starmapCtrl && starmapKey === nextKey && pane.querySelector(".galaxia-3l-root")) {
+      return;
+    }
+    disposeStarmap();
+    starmapKey = nextKey;
+    starmapCtrl = mountGalaxiaStarmap(pane, {
+      level,
+      projectPath: ctx.projectPath || "",
+      projectName: ctx.projectName || "",
+      sessionId: ctx.sessionId || "",
+      sessionTitle: ctx.sessionTitle || "",
+      roomId: ctx.roomId || "",
+      agentType: ctx.agentType || "",
+      compact: true,
+      exitLabel: "返回列表",
+      enableEscape: false,
+      avatar: ctx.avatar || hooks.avatar,
+      markdown: ctx.markdown || hooks.markdown,
+      getProjectFolders: ctx.getProjectFolders || null,
+      onExit: () => {
+        viewMode = "list";
+        starmapContext = null;
+        disposeStarmap();
+        syncViewSwitch();
+        sync();
+      },
+      onRoomUpdate: (next) => {
+        if (!next) return;
+        ctx.onRoomUpdate?.(next);
+        hooks.update?.(next);
+        if (current?.id === next.id) {
+          const sc = hooks.scope();
+          updateHeader(next, sc.title, sc.runs());
+        }
+      },
+      onOpenSession: ctx.onOpenSession || null,
+      onOpenRoom: (rid) => {
+        if (ctx.onOpenRoom) ctx.onOpenRoom(rid);
+        else hooks.openStarmap?.(rid);
+      },
+      onReadRecord: (node, member) => {
+        if (!member?.key) return;
+        viewMode = "list";
+        disposeStarmap();
+        syncViewSwitch();
+        mountRecord(pane, member, {
+          transcript: hooks.transcript,
+          quote: hooks.scope()?.canQuote
+            ? (text) => {
+                if (hooks.quote(text)) close({ restore: false });
+              }
+            : null,
+        });
+        const backBtn = pane.querySelector("[data-back]");
+        if (backBtn) {
+          backBtn.onclick = () => {
+            viewMode = "starmap";
+            syncViewSwitch();
+            if (starmapContext) mountDockedStarmap(starmapContext, { force: true });
+            else sync();
+          };
+        }
+      },
+    });
+  }
+
+  function updateMiniBar(run, allRuns = []) {
+    if (!miniCountEl || !miniPillEl) return;
+    const members = run?.members || [];
+    const steps = run?.hive?.steps || [];
+    const activeSubagents = run
+      ? members.filter((m) => ["working", "running", "planning"].includes(m.status)).length +
+        steps.filter((s) => ["working", "running", "planning"].includes(s.status)).length
+      : 0;
+    const totalCount = run ? members.length || steps.length : allRuns.reduce((n, r) => n + (r.members?.length || 0), 0);
+    const pendingDisp = run?.hive?.pending_dispersion || run?.pending_dispersion;
+    const awaiting = pendingDisp && pendingDisp.status === "awaiting_confirm";
+    const dispMode = run?.hive?.dispersion_mode || run?.dispersion_mode || "confirm";
+    const st = run ? hiveStatus(run) : "idle";
+    const isBusy = activeSubagents > 0 || st === "running" || st === "planning";
+
+    miniCountEl.classList.toggle("is-busy", isBusy);
+    miniCountEl.querySelector("span").textContent = activeSubagents > 0
+      ? `${activeSubagents} 活跃 / 共 ${Math.max(totalCount, activeSubagents)} 位`
+      : totalCount > 0
+        ? `共 ${totalCount} 位子代理`
+        : "暂无活跃子代理";
+
+    if (awaiting) {
+      miniPillEl.dataset.state = "awaiting_confirm";
+      miniPillEl.textContent = "Dispersion 待确认";
+    } else if (isBusy) {
+      miniPillEl.dataset.state = "running";
+      miniPillEl.textContent = dispMode === "auto" ? "全自动色散中" : "色散执行中";
+    } else if (st === "completed" || st === "done") {
+      miniPillEl.dataset.state = "done";
+      miniPillEl.textContent = "已完成";
+    } else if (st === "failed" || st === "error" || st === "interrupted") {
+      miniPillEl.dataset.state = "failed";
+      miniPillEl.textContent = "需关注";
+    } else {
+      miniPillEl.dataset.state = "idle";
+      miniPillEl.textContent = dispMode === "auto" ? "全自动色散" : "确认后色散";
+    }
+  }
+
+  function updateHeader(run, scopeTitle, allRuns = []) {
+    updateMiniBar(run, allRuns);
     if (!run) {
-      headTitle.textContent = "Swarm";
-      headTitle.title = "Swarm";
+      headTitle.textContent = "Galaxia 实时协作";
+      headTitle.title = "Galaxia 实时协作";
       headStatus.hidden = true;
       return;
     }
-    const title = run.goal || run.title || scopeTitle || "Swarm";
+    const title = run.goal || run.title || scopeTitle || "Galaxia 实时协作";
     headTitle.textContent = title;
     headTitle.title = title;
     if (run.hive?.mode === "native") {
@@ -271,6 +448,10 @@ export function installSwarmPanel(container, hooks) {
 
   function close({ restore = true } = {}) {
     if (sidebar.hidden) return;
+    disposeStarmap();
+    starmapContext = null;
+    viewMode = "list";
+    syncViewSwitch();
     sidebar.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
     pane.replaceChildren();
@@ -288,16 +469,18 @@ export function installSwarmPanel(container, hooks) {
     trigger.classList.toggle("has-active-swarm", hasBusy);
     trigger.dataset.busy = hasBusy ? "1" : "";
     trigger.title = hasBusy
-      ? `Swarm · 协作进行中（${count} 位成员）`
+      ? `Galaxia · 协作进行中（${count} 位成员）`
       : count
-        ? `Swarm · ${count} 位成员`
-        : "Swarm · 查看协作进度与成员";
+        ? `Galaxia · ${count} 位成员`
+        : "Galaxia · 查看实时协作与星图";
     if (sidebar.hidden && !opening) return;
-    if (!opening && scope.owner !== owner) {
+    const ownerChanged = !opening && scope.owner !== owner;
+    if (ownerChanged) {
       if (host.clientWidth < 640) return close({ restore: false });
       current = null;
     }
     owner = scope.owner;
+    if (opening) closeConflictingRightPanels();
     if (opening && sidebar.hidden) previousFocus = document.activeElement;
     sidebar.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
@@ -313,23 +496,51 @@ export function installSwarmPanel(container, hooks) {
               ? "子代理 · " + run.members.length + (runs.some((r) => r.hive.mode === "group") ? " · " + run.title : "")
               : run.hive.mode === "group"
                 ? "群聊成员 · " + run.members.length
-                : (isAutonomousHive(run) ? "自主 · " : "/swarm · ") + run.goal;
+                : (isAutonomousHive(run) ? "色散 · " : "/galaxia · ") + run.goal;
           return new Option(title, run.id);
         })
       );
     }
+    const preferred = id || choices.get(owner);
+    current = runs.find((r) => r.id === preferred) || runs[0];
+
+    if (viewMode === "starmap" && !opening) {
+      syncViewSwitch();
+      if (ownerChanged && (!starmapContext || starmapContext.level === "session")) {
+        starmapContext = inferSessionStarmapContext(scope, current);
+      }
+      if (!starmapContext) starmapContext = inferSessionStarmapContext(scope, current);
+      if (starmapContext.level === "project") {
+        const pLabel = starmapContext.projectName || String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() || "项目";
+        updateMiniBar(current, runs);
+        headTitle.textContent = `项目星图 · ${pLabel}`;
+        headTitle.title = starmapContext.projectPath || pLabel;
+        headStatus.hidden = true;
+      } else {
+        updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
+      }
+      mountDockedStarmap(starmapContext);
+      return;
+    }
+
+    if (opening && viewMode === "starmap") {
+      viewMode = "list";
+      starmapContext = null;
+      disposeStarmap();
+    }
+    syncViewSwitch();
     // Show switcher bar only when multiple sources exist.
     scopeRow.hidden = runs.length < 2;
     source.hidden = runs.length < 2;
-    const preferred = id || choices.get(owner);
-    current = runs.find((r) => r.id === preferred) || runs[0];
-    updateHeader(current, scope.title);
+    updateHeader(current, scope.title, runs);
     if (!current) {
+      disposeStarmap();
       if (!pane.querySelector(".swarm-empty")) {
-        pane.innerHTML = `<div class="swarm-empty">${icon("members", 28)}<strong>暂无协作任务</strong>
+        pane.innerHTML = `<div class="swarm-empty">${icon("members", 28)}<strong>暂无 Galaxia 协作任务</strong>
           <p>主代理在对话中调用协作/委派工具或子代理时，任务流与移交链路会自动显示在这里</p></div>`;
       }
     } else {
+      disposeStarmap();
       choices.set(owner, current.id);
       source.value = current.id;
       const roomId = current.id;
@@ -350,7 +561,7 @@ export function installSwarmPanel(container, hooks) {
         onUpdate(next) {
           if (next) hooks.update(next);
           if (current?.id !== roomId) return null;
-          if (next) updateHeader(next, scope.title);
+          if (next) updateHeader(next, scope.title, runs);
           return next || current;
         },
       });
@@ -359,6 +570,9 @@ export function installSwarmPanel(container, hooks) {
   }
 
   function open(id, tab, { skipFocus = false } = {}) {
+    viewMode = "list";
+    starmapContext = null;
+    disposeStarmap();
     sync({ opening: true, id, tab, skipFocus });
   }
   function toggle() {
@@ -368,12 +582,96 @@ export function installSwarmPanel(container, hooks) {
 
   trigger.onclick = toggle;
   closeBtn.onclick = () => close();
+
+  for (const btn of viewSwitchBtns) {
+    btn.addEventListener("click", () => {
+      const nextMode = btn.dataset.swarmView === "starmap" ? "starmap" : "list";
+      if (nextMode === viewMode && (nextMode === "list" || pane.querySelector(".galaxia-3l-root"))) return;
+      viewMode = nextMode;
+      syncViewSwitch();
+      if (nextMode === "starmap") {
+        const scope = hooks.scope();
+        starmapContext = inferSessionStarmapContext(scope, current);
+        updateHeader(current, scope.title, scope.runs());
+        mountDockedStarmap(starmapContext, { force: true });
+      } else {
+        starmapContext = null;
+        disposeStarmap();
+        sync();
+      }
+    });
+  }
+
+  const onOpenStarmapEvent = (e) => {
+    if (!sidebar.isConnected) {
+      window.removeEventListener("galaxia:open-starmap", onOpenStarmapEvent);
+      return;
+    }
+    const detail = e?.detail || {};
+    closeConflictingRightPanels();
+    if (sidebar.hidden) previousFocus = document.activeElement;
+    const scope = hooks.scope();
+    const runs = scope.runs();
+    const preferred = detail.roomId || choices.get(scope.owner);
+    current = runs.find((r) => r.id === preferred) || runs[0] || current;
+    const inferredLevel =
+      detail.level ||
+      (detail.roomId || detail.sessionId ? "session" : detail.projectPath ? "project" : "session");
+    owner = scope.owner;
+    sidebar.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    viewMode = "starmap";
+    starmapContext = {
+      level: inferredLevel,
+      projectPath: detail.projectPath || "",
+      projectName: detail.projectName || "",
+      sessionId: detail.sessionId || "",
+      sessionTitle: detail.sessionTitle || "",
+      roomId: detail.roomId || "",
+      agentType: detail.agentType || "",
+      avatar: detail.avatar || null,
+      markdown: detail.markdown || null,
+      getProjectFolders: detail.getProjectFolders || null,
+      onRoomUpdate: detail.onRoomUpdate || null,
+      onOpenSession: detail.onOpenSession || null,
+      onOpenRoom: detail.onOpenRoom || null,
+    };
+    syncViewSwitch();
+    if (inferredLevel === "project") {
+      const pLabel =
+        starmapContext.projectName ||
+        String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() ||
+        "项目";
+      updateMiniBar(current, runs);
+      headTitle.textContent = `项目星图 · ${pLabel}`;
+      headTitle.title = starmapContext.projectPath || pLabel;
+      headStatus.hidden = true;
+    } else if (inferredLevel === "global") {
+      updateMiniBar(current, runs);
+      headTitle.textContent = "Stella 总星图";
+      headTitle.title = "Stella 总星图";
+      headStatus.hidden = true;
+    } else {
+      updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
+      const sLabel = starmapContext.sessionTitle || current?.goal || current?.title || scope.title || "对话星图";
+      headTitle.textContent = `对话星图 · ${sLabel}`;
+      headTitle.title = sLabel;
+    }
+    mountDockedStarmap(starmapContext, { force: true });
+    closeBtn.focus({ preventScroll: true });
+  };
+  window.addEventListener("galaxia:open-starmap", onOpenStarmapEvent);
+
   source.onchange = () => sync({ id: source.value });
   refresh.onclick = async () => {
     refresh.disabled = true;
     try {
       await hooks.refresh();
-      sync();
+      if (viewMode === "starmap" && starmapCtrl) {
+        starmapCtrl.refresh();
+      } else {
+        sync();
+      }
     } finally {
       refresh.disabled = false;
     }
@@ -401,6 +699,11 @@ export function installSwarmPanel(container, hooks) {
       if (!sidebar.contains(e.target) && host.clientWidth >= 940) return;
       e.preventDefault();
       e.stopPropagation();
+      const dispOverlay = pane.querySelector(".galaxia-dispersion-overlay");
+      if (dispOverlay) {
+        dispOverlay.querySelector("[data-disp-minimize]")?.click();
+        return;
+      }
       const back = pane.querySelector("[data-back]");
       if (back) back.click();
       else close();

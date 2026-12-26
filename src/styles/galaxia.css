@@ -1,0 +1,2035 @@
+/* Stella 主 Bot + Galaxia 集群 + Dispersion 色散预览 + 中心星图画布
+ * Strictly bound to Astrism design tokens (light & dark themes). */
+
+@keyframes galaxia-beam-flow {
+  from { stroke-dashoffset: 28; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes galaxia-pulse-ring {
+  0%, 100% { opacity: 0.45; transform: scale(1); }
+  50% { opacity: 0.9; transform: scale(1.045); }
+}
+
+@keyframes galaxia-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.86); }
+}
+
+/* =====================================================================
+   1. Stella 主 Bot 状态顶栏 (in orchestrator.js chief workspace)
+   ===================================================================== */
+
+.stella-status-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-paper);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.stella-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-right: 10px;
+  border-right: 1px solid var(--line);
+  color: var(--ink);
+  flex: none;
+}
+
+.stella-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--gold-soft), var(--blue-soft));
+  border: 1px solid var(--line-strong);
+  color: var(--gold);
+  flex: none;
+}
+
+.stella-identity strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.stella-role-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.stella-lumen-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.16s var(--ease), background-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.stella-lumen-chip:hover {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+  color: var(--ink);
+}
+
+.stella-lumen-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--blue);
+  flex: none;
+}
+
+.stella-lumen-dot.is-dirty {
+  background: var(--gold);
+}
+
+.stella-lumen-chip strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.stella-lumen-meta {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stella-agents-strip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1;
+  min-width: 140px;
+}
+
+.stella-agents-label {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-right: 2px;
+}
+
+.stella-agent-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2.5px 8px 2.5px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-canvas);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s var(--ease), color 0.15s var(--ease), background-color 0.15s var(--ease);
+}
+
+.stella-agent-chip:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.stella-agent-chip .agent-avatar-img,
+.stella-agent-chip svg {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  object-fit: cover;
+  display: block;
+}
+
+.stella-galaxia-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.stella-galaxia-btn .stella-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  animation: galaxia-dot-pulse 1.5s ease-in-out infinite;
+}
+
+/* =====================================================================
+   2. 对话内 Galaxia 迷你状态条 (swarm-panel.js)
+   ===================================================================== */
+
+.galaxia-mini-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, var(--blue-soft) 0%, var(--gold-soft) 100%);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.galaxia-mini-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.galaxia-mini-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.galaxia-mini-count i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+}
+
+.galaxia-mini-count.is-busy i {
+  background: var(--blue);
+  animation: galaxia-dot-pulse 1.4s ease-in-out infinite;
+}
+
+.galaxia-disp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.galaxia-disp-pill[data-state="awaiting_confirm"] {
+  color: var(--gold);
+  border-color: rgba(180, 123, 30, 0.35);
+  background: var(--gold-soft);
+}
+
+.galaxia-disp-pill[data-state="running"] {
+  color: var(--blue);
+  border-color: rgba(0, 103, 192, 0.3);
+  background: var(--blue-soft);
+}
+
+.galaxia-disp-pill[data-state="done"] {
+  color: var(--success);
+  border-color: rgba(15, 123, 15, 0.3);
+  background: var(--success-soft);
+}
+
+.galaxia-disp-pill[data-state="failed"] {
+  color: var(--danger);
+  border-color: rgba(196, 43, 28, 0.3);
+  background: var(--danger-soft);
+}
+
+.galaxia-mini-jump {
+  flex: none;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-paper);
+  color: var(--blue);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+
+.galaxia-mini-jump:hover {
+  background: var(--blue-soft);
+  border-color: var(--blue);
+}
+
+.galaxia-view-switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+}
+
+.galaxia-view-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+
+.galaxia-view-btn:hover {
+  color: var(--ink);
+}
+
+.galaxia-view-btn.is-active {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+/* Compact docked StarMap inside #swarm-panel (340px-520px) */
+#swarm-panel .swarm-panel-content > .galaxia-3l-root {
+  height: 100%;
+  min-height: 0;
+  padding: 8px 10px 10px;
+  gap: 6px;
+}
+
+.galaxia-3l-root.is-compact {
+  min-height: 0;
+  gap: 6px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-nav-bar {
+  gap: 5px 8px;
+  padding: 0 0 2px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-nav-left {
+  gap: 5px;
+  width: 100%;
+}
+
+.galaxia-3l-root.is-compact .galaxia-nav-right {
+  width: 100%;
+  margin-left: 0;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-exit-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-nav-divider {
+  height: 14px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-breadcrumb {
+  font-size: 11.5px;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.galaxia-3l-root.is-compact .galaxia-crumb {
+  font-size: 11.5px;
+  padding: 2px 4px;
+  max-width: 120px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-starmap-stats {
+  font-size: 11px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.galaxia-3l-root.is-compact .hive-map-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-canvas-viewport {
+  min-height: 220px;
+  border-radius: var(--radius-md);
+}
+
+.galaxia-3l-root.is-compact .galaxia-center-node {
+  width: 184px;
+  padding: 9px 10px;
+  gap: 6px;
+  border-radius: var(--radius-lg);
+}
+
+.galaxia-3l-root.is-compact .galaxia-center-title strong {
+  font-size: 12px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-center-goal {
+  font-size: 11px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-core-stats strong {
+  font-size: 12.5px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-agent-node {
+  width: 158px;
+  padding: 8px 9px;
+  gap: 5px;
+  border-radius: var(--radius-md);
+}
+
+.galaxia-3l-root.is-compact .galaxia-node-id strong {
+  font-size: 11px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-node-summary {
+  font-size: 10px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-lumen-sat {
+  width: 150px;
+  padding: 7px 9px;
+  gap: 4px;
+  border-radius: var(--radius-md);
+}
+
+.galaxia-3l-root.is-compact .galaxia-lumen-sat-head strong {
+  font-size: 10.5px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-drawer {
+  top: auto;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: auto;
+  max-height: 60%;
+  border-radius: var(--radius-lg);
+  transform: translateY(calc(100% + 16px));
+}
+
+.galaxia-3l-root.is-compact .galaxia-drawer.is-open {
+  transform: translateY(0);
+}
+
+.galaxia-3l-root.is-compact .galaxia-drawer-head {
+  padding: 8px 10px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-drawer-body {
+  padding: 9px 10px;
+  gap: 8px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-drawer-output {
+  max-height: 150px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-drawer-foot {
+  padding: 8px 10px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-dispersion-overlay {
+  padding: 8px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-dispersion-panel {
+  max-height: 100%;
+  border-radius: var(--radius-lg);
+}
+
+.galaxia-3l-root.is-compact .galaxia-disp-head {
+  padding: 10px 12px;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-disp-list {
+  padding: 8px 10px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-disp-foot {
+  padding: 8px 10px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-disp-reject-row {
+  min-width: 0;
+  width: 100%;
+}
+
+.galaxia-3l-root.is-compact .galaxia-orbit-empty {
+  max-width: 240px;
+  font-size: 11px;
+  padding: 7px 10px;
+}
+
+.galaxia-3l-root.is-compact .galaxia-legend {
+  font-size: 10px;
+  gap: 6px 10px;
+}
+
+/* =====================================================================
+   3. Stella 中心星图画布 (hive.js starmap tab)
+   ===================================================================== */
+
+.galaxia-starmap-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 360px;
+  gap: 8px;
+  position: relative;
+}
+
+.galaxia-starmap-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.galaxia-starmap-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.galaxia-starmap-stats strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.galaxia-starmap-stats strong.is-running {
+  color: var(--blue);
+}
+
+.galaxia-starmap-stats strong.is-warn {
+  color: var(--gold);
+}
+
+.galaxia-canvas-viewport {
+  flex: 1;
+  min-height: 340px;
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(0, 103, 192, 0.08) 0%, transparent 52%),
+    radial-gradient(circle at 50% 48%, rgba(180, 123, 30, 0.05) 0%, transparent 70%),
+    radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+  box-shadow: var(--shadow-canvas);
+  cursor: grab;
+  user-select: none;
+}
+
+:root[data-theme="dark"] .galaxia-canvas-viewport {
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(96, 205, 255, 0.09) 0%, transparent 50%),
+    radial-gradient(circle at 50% 48%, rgba(252, 225, 0, 0.04) 0%, transparent 68%),
+    radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .galaxia-canvas-viewport {
+    background-image:
+      radial-gradient(circle at 50% 48%, rgba(96, 205, 255, 0.09) 0%, transparent 50%),
+      radial-gradient(circle at 50% 48%, rgba(252, 225, 0, 0.04) 0%, transparent 68%),
+      radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 24px 24px;
+  }
+}
+
+.galaxia-canvas-viewport.is-panning {
+  cursor: grabbing;
+}
+
+.galaxia-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.galaxia-svg {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.galaxia-orbit-ring {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 6;
+  opacity: 0.65;
+}
+
+.galaxia-orbit-ring.is-outer {
+  stroke-dasharray: 2 7;
+  opacity: 0.4;
+}
+
+.galaxia-beam {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke 0.2s var(--ease), opacity 0.2s var(--ease), stroke-width 0.2s var(--ease);
+}
+
+.galaxia-beam.is-running {
+  stroke: var(--blue);
+  stroke-width: 2.3;
+  stroke-dasharray: 8 6;
+  animation: galaxia-beam-flow 0.9s linear infinite;
+}
+
+.galaxia-beam.is-done {
+  stroke: var(--success);
+  opacity: 0.85;
+}
+
+.galaxia-beam.is-failed {
+  stroke: var(--danger);
+  stroke-width: 2.2;
+  opacity: 0.9;
+}
+
+.galaxia-beam.is-pending,
+.galaxia-beam.is-waiting,
+.galaxia-beam.is-paused {
+  stroke: var(--gold);
+  stroke-dasharray: 5 5;
+  opacity: 0.72;
+}
+
+.galaxia-beam.is-lumen {
+  stroke: var(--blue-light);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 5;
+  opacity: 0.68;
+}
+
+.galaxia-beam.is-selected {
+  stroke-width: 3.1;
+  opacity: 1;
+}
+
+.galaxia-beam.is-dimmed {
+  opacity: 0.2;
+}
+
+.galaxia-nodes-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Center Stella Node */
+.galaxia-center-node {
+  position: absolute;
+  width: 248px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  border-radius: var(--radius-xl);
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-paper);
+  backdrop-filter: var(--blur-overlay);
+  box-shadow: var(--shadow-lift);
+  padding: 13px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+
+.galaxia-center-node.is-busy::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: calc(var(--radius-xl) + 5px);
+  border: 1.5px solid var(--blue);
+  opacity: 0.35;
+  pointer-events: none;
+  animation: galaxia-pulse-ring 2.4s ease-in-out infinite;
+}
+
+.galaxia-center-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.galaxia-center-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.galaxia-center-title strong {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.galaxia-center-title span {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.galaxia-center-goal {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  user-select: text;
+}
+
+.galaxia-center-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.galaxia-center-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.galaxia-center-track > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--blue), var(--success));
+  transition: width 0.3s var(--ease);
+}
+
+.galaxia-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 2.5px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.galaxia-mode-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+
+.galaxia-mode-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.galaxia-mode-btn.is-active {
+  background: var(--surface-paper);
+  color: var(--blue);
+  box-shadow: var(--shadow-card);
+}
+
+.galaxia-mode-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Lumen Satellite Card */
+.galaxia-lumen-sat {
+  position: absolute;
+  width: 192px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  appearance: none;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--line-strong);
+  background: var(--surface-paper);
+  box-shadow: var(--shadow-card);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), transform 0.16s var(--ease);
+}
+
+.galaxia-lumen-sat:hover {
+  border-color: var(--blue);
+  border-style: solid;
+  box-shadow: var(--shadow-hover);
+  transform: translate(-50%, -52%);
+}
+
+.galaxia-lumen-sat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.galaxia-lumen-sat-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--blue);
+}
+
+.galaxia-lumen-sat-head small {
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.galaxia-lumen-branch {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-lumen-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.galaxia-lumen-stats span strong {
+  color: var(--ink-soft);
+}
+
+/* Galaxia Sub-Agent Orbital Node Card */
+.galaxia-agent-node {
+  position: absolute;
+  width: 214px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  appearance: none;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+  box-shadow: var(--shadow-card);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), transform 0.16s var(--ease), opacity 0.16s var(--ease);
+}
+
+.galaxia-agent-node:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-hover);
+  transform: translate(-50%, -52%);
+}
+
+.galaxia-agent-node.is-selected {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px var(--blue-soft), var(--shadow-hover);
+}
+
+.galaxia-agent-node.is-running {
+  border-color: rgba(0, 103, 192, 0.45);
+}
+
+.galaxia-agent-node.is-done {
+  border-color: rgba(15, 123, 15, 0.32);
+}
+
+.galaxia-agent-node.is-failed {
+  border-color: rgba(196, 43, 28, 0.42);
+}
+
+.galaxia-agent-node.is-dimmed {
+  opacity: 0.58;
+}
+
+.galaxia-node-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.galaxia-node-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.galaxia-node-id strong {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-node-role {
+  font-size: 10px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-node-summary {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.galaxia-node-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.galaxia-file-chip {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* =====================================================================
+   4. Right Slide-Over Detail Drawer (inside star-map viewport)
+   ===================================================================== */
+
+.galaxia-drawer {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  width: min(360px, calc(100% - 20px));
+  z-index: 12;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-overlay);
+  backdrop-filter: var(--blur-overlay);
+  box-shadow: var(--shadow-lift);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform: translateX(calc(100% + 16px));
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.22s var(--ease), opacity 0.18s var(--ease);
+}
+
+.galaxia-drawer.is-open {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.galaxia-drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.galaxia-drawer-id {
+  flex: 1;
+  min-width: 0;
+}
+
+.galaxia-drawer-id strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-drawer-id small {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-drawer-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 18px;
+  line-height: 1;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.galaxia-drawer-close:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.galaxia-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  font-size: 12px;
+  user-select: text;
+}
+
+.galaxia-drawer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.galaxia-drawer-section h4 {
+  margin: 0 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.galaxia-drawer-output {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+  padding: 9px 11px;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.galaxia-drawer-error {
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(196, 43, 28, 0.35);
+  background: var(--danger-soft);
+  color: var(--danger);
+  padding: 8px 10px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.galaxia-drawer-foot {
+  flex: none;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-paper);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.galaxia-drawer-foot textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 48px;
+  max-height: 110px;
+  font-size: 12px;
+}
+
+.galaxia-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.galaxia-drawer-actions-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* =====================================================================
+   5. Dispersion 预览确认浮层面板
+   ===================================================================== */
+
+.galaxia-dispersion-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.24);
+  backdrop-filter: blur(6px);
+}
+
+.galaxia-dispersion-panel {
+  width: min(760px, 100%);
+  max-height: min(620px, 100%);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-xl);
+  border: 1.5px solid rgba(180, 123, 30, 0.42);
+  background: var(--surface-paper);
+  box-shadow: var(--shadow-lift);
+  overflow: hidden;
+}
+
+.galaxia-disp-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, var(--gold-soft) 0%, var(--blue-soft) 100%);
+}
+
+.galaxia-disp-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.galaxia-disp-head p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.galaxia-disp-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.galaxia-disp-card {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface-canvas);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.galaxia-disp-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.galaxia-disp-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.galaxia-disp-agent-select {
+  min-width: 140px;
+  max-width: 220px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.galaxia-disp-role-input {
+  flex: 1;
+  min-width: 120px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.galaxia-disp-task {
+  width: 100%;
+  min-height: 50px;
+  resize: vertical;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.galaxia-disp-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.galaxia-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-paper);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-soft);
+}
+
+.galaxia-scope-chip button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  padding: 0 1px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.galaxia-scope-chip button:hover {
+  color: var(--danger);
+}
+
+.galaxia-scope-add {
+  height: 24px;
+  width: 168px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 0 7px;
+}
+
+.galaxia-disp-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.galaxia-disp-reject-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.galaxia-disp-reject-row input {
+  flex: 1;
+  height: 30px;
+  font-size: 12px;
+}
+
+.galaxia-disp-cta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.galaxia-disp-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(180, 123, 30, 0.28);
+  background: var(--gold-soft);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.galaxia-disp-banner strong {
+  color: var(--gold);
+}
+
+/* Legend */
+.galaxia-legend {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  padding: 0 2px;
+}
+
+.galaxia-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.galaxia-legend i {
+  display: inline-block;
+  width: 14px;
+  height: 2.5px;
+  border-radius: 99px;
+}
+
+.galaxia-legend i.is-running { background: var(--blue); }
+.galaxia-legend i.is-done { background: var(--success); }
+.galaxia-legend i.is-failed { background: var(--danger); }
+.galaxia-legend i.is-pending { border-top: 2px dashed var(--gold); height: 0; }
+.galaxia-legend i.is-lumen { border-top: 2px dashed var(--blue-light); height: 0; }
+
+/* =====================================================================
+   6. Stella 极简顶栏 + 3 级星图导航条 + 全局浮层
+   ===================================================================== */
+
+.stella-minimal-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-paper);
+}
+
+.stella-minimal-bar .stella-identity {
+  padding-right: 0;
+  border-right: 0;
+}
+
+.stella-minimal-bar[hidden],
+.stella-starmap-host[hidden],
+#stella-chat-layout[hidden] {
+  display: none !important;
+}
+
+.stella-starmap-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+}
+
+.stella-starmap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--blue);
+  border-color: rgba(0, 103, 192, 0.28);
+  background: var(--blue-soft);
+}
+
+.stella-starmap-btn:hover {
+  border-color: var(--blue);
+  background: var(--surface-paper);
+}
+
+.stella-live-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--blue);
+  animation: galaxia-dot-pulse 1.5s ease-in-out infinite;
+}
+
+.stella-live-dot.is-warn {
+  background: var(--gold);
+}
+
+/* Global Overlay Host */
+.galaxia-starmap-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1080;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  padding: 18px;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(10px);
+}
+
+.galaxia-starmap-overlay-card {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-paper);
+  box-shadow: var(--shadow-lift);
+  overflow: hidden;
+}
+
+/* 3-Level Navigation Chrome */
+.galaxia-3l-root {
+  flex: 1;
+  min-height: 0;
+  outline: none;
+}
+
+.galaxia-nav-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 2px 2px 4px;
+}
+
+.galaxia-nav-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.galaxia-nav-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-left: auto;
+}
+
+.galaxia-exit-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.15s var(--ease), background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.galaxia-exit-btn:hover {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.galaxia-nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line-strong);
+  flex: none;
+}
+
+.galaxia-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.galaxia-crumb {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.25;
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-crumb.is-link {
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-weight: 500;
+  transition: background-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+
+.galaxia-crumb.is-link:hover {
+  background: var(--surface-hover);
+  color: var(--blue);
+}
+
+.galaxia-crumb.is-current {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.galaxia-crumb-sep {
+  color: var(--ink-muted);
+  font-size: 13px;
+  user-select: none;
+}
+
+/* Status Tags & Core / Project / Session Node Details */
+.galaxia-status-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  flex: none;
+}
+
+.galaxia-status-tag.is-running {
+  color: var(--blue);
+  border-color: rgba(0, 103, 192, 0.3);
+  background: var(--blue-soft);
+}
+
+.galaxia-status-tag.is-done {
+  color: var(--success);
+  border-color: rgba(15, 123, 15, 0.28);
+  background: var(--success-soft);
+}
+
+.galaxia-status-tag.is-pending {
+  color: var(--gold);
+  border-color: rgba(180, 123, 30, 0.35);
+  background: var(--gold-soft);
+}
+
+.galaxia-status-tag.is-failed {
+  color: var(--danger);
+  border-color: rgba(196, 43, 28, 0.34);
+  background: var(--danger-soft);
+}
+
+.galaxia-proj-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--blue-soft);
+  border: 1px solid rgba(0, 103, 192, 0.22);
+  color: var(--blue);
+  flex: none;
+}
+
+.galaxia-proj-icon.is-lg {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.galaxia-core-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 6px 4px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  text-align: center;
+}
+
+.galaxia-core-stats strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.galaxia-core-stats span {
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.galaxia-node-metrics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.galaxia-node-metrics strong {
+  color: var(--ink-soft);
+}
+
+.galaxia-node-metrics .is-live {
+  color: var(--blue);
+  font-style: normal;
+  font-weight: 600;
+}
+
+.galaxia-file-chip.is-dirty {
+  color: var(--gold);
+  border-color: rgba(180, 123, 30, 0.35);
+  background: var(--gold-soft);
+}
+
+.galaxia-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.galaxia-drawer-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s var(--ease), background-color 0.14s var(--ease);
+}
+
+.galaxia-drawer-row:hover {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.galaxia-drawer-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.galaxia-drawer-row-text strong {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-drawer-row-text small {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.galaxia-drawer-sub {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+}
+
+.galaxia-req-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.galaxia-orbit-empty {
+  position: absolute;
+  transform: translate(-50%, 0);
+  pointer-events: auto;
+  max-width: 340px;
+  padding: 9px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--line-strong);
+  background: var(--surface-paper);
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.galaxia-plain-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ============================================================
+   Project Hub View (Main StarMap + Right Lumen / Worktree Sidebar)
+   ============================================================ */
+
+.project-hub-layout {
+  flex: 1;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  gap: 0;
+  padding: 10px;
+  box-sizing: border-box;
+  position: relative;
+  overflow: hidden;
+}
+
+.project-hub-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+.project-hub-starmap-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.project-hub-resizer {
+  width: 10px;
+  flex: none;
+  cursor: col-resize;
+  position: relative;
+  touch-action: none;
+  outline: none;
+}
+
+.project-hub-resizer[hidden],
+.project-hub-side[hidden],
+.project-hub-tab-pane[hidden],
+.project-hub-side-reopen[hidden] {
+  display: none !important;
+}
+
+.project-hub-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: transparent;
+  transition: background 0.14s var(--ease), height 0.14s var(--ease);
+}
+
+.project-hub-resizer:hover::after,
+.project-hub-resizer:focus-visible::after,
+.project-hub-resizer.is-dragging::after {
+  background: var(--blue);
+  height: 52px;
+}
+
+.project-hub-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: none;
+  width: var(--project-hub-side-w, clamp(320px, 34%, 440px));
+  min-width: 280px;
+  max-width: calc(100% - 300px);
+  border-radius: 12px;
+  background: var(--surface-canvas, var(--surface-panel));
+  border: 1px solid var(--line-subtle, var(--line));
+  box-shadow: var(--shadow-canvas, none);
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+.project-hub-side-head {
+  position: relative;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-topbar);
+  flex: none;
+}
+
+.project-hub-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.project-hub-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: 600 12px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), box-shadow 0.14s var(--ease);
+}
+
+.project-hub-tab:hover {
+  color: var(--ink);
+}
+
+.project-hub-tab.is-active {
+  background: var(--surface-paper, var(--surface-panel));
+  color: var(--ink);
+  box-shadow: var(--shadow-card, 0 1px 2px rgba(0, 0, 0, 0.08));
+}
+
+.project-hub-tab.is-active svg {
+  color: var(--blue);
+}
+
+.project-hub-tab svg {
+  flex: none;
+}
+
+.project-hub-collapse-btn {
+  flex: none;
+}
+
+.project-hub-side-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.project-hub-tab-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.project-hub-tab-pane.is-worktree {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.project-hub-tab-pane.is-worktree .br-wrap {
+  max-width: none;
+  margin: 0;
+  padding: 12px 12px 20px;
+}
+
+.project-hub-tab-pane.is-worktree .br-wrap header {
+  margin-bottom: 6px;
+}
+
+.project-hub-tab-pane.is-worktree .br-wrap h2 {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.project-hub-tab-pane.is-worktree .br-wrap h3 {
+  margin: 14px 0 8px;
+  font-size: 12.5px;
+}
+
+.project-hub-tab-pane.is-worktree .br-line input {
+  flex: 1 1 140px;
+}
+
+.project-hub-side-reopen {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-paper);
+  color: var(--ink);
+  font: 600 12px/1 var(--font-sans);
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+
+.project-hub-side-reopen:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+@media (max-width: 900px) {
+  .project-hub-layout {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .project-hub-resizer {
+    display: none;
+  }
+
+  .project-hub-side {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: 44%;
+    min-height: 240px;
+  }
+}

@@ -1131,22 +1131,31 @@ pub(crate) async fn agent_turn(
     if prompt.trim().is_empty() {
         return Err("Agent 指令不能为空".to_string());
     }
-    let (custom_cmd, plugin_cfg, intelligent_ui_enabled, memory_block) = {
+    let (custom_cmd, plugin_cfg, iris_prompt, memory_block) = {
         let cfg = state.config.read().await;
-        let dreaming = state.dreaming_state.read().await;
+        let dreaming = state.mirage_state.read().await;
+        let (iris_prompt, memory) = crate::agent_hooks::build_turn_context_hooks(
+            &state.config_path,
+            &cfg.plugins,
+            &dreaming,
+            agent,
+            cwd.unwrap_or(""),
+            prompt,
+            false,
+        );
         (
             custom_agent_command(&cfg, agent),
             cfg.plugins.agent_config(agent),
-            !cfg.plugins.is_plugin_disabled("intelligent-ui"),
-            crate::plugins::rolllog_dreaming::render_memory_block(&cfg.plugins, &dreaming, agent),
+            iris_prompt,
+            memory,
         )
     };
     let native_sys = custom_cmd.is_none()
-        && crate::plugins::rolllog_dreaming::supports_native_system_prompt(agent);
+        && crate::plugins::mirage::supports_native_system_prompt(agent);
     let effective_prompt = if native_sys {
         prompt.trim().to_string()
     } else {
-        crate::plugins::rolllog_dreaming::prepend_prompt_memory(
+        crate::plugins::mirage::prepend_prompt_memory(
             prompt.trim(),
             memory_block.as_deref(),
         )
@@ -1167,10 +1176,8 @@ pub(crate) async fn agent_turn(
         pi_cli_entry()
     };
     let custom = custom_cmd.is_some();
-    let iui_prompt = intelligent_ui_enabled
-        .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(false));
-    let combined_sys = crate::plugins::rolllog_dreaming::combine_system_prompts(
-        iui_prompt,
+    let combined_sys = crate::plugins::mirage::combine_system_prompts(
+        iris_prompt.as_deref(),
         if native_sys { memory_block.as_deref() } else { None },
     );
     let argv = match custom_cmd {
@@ -1469,10 +1476,14 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
         "find" => "查找",
         "ls" => "列目录",
         "herdr_delegate" => "委派",
-        "hub_delegate_agent" => "委派",
-        "hub_handoff_agent" => "移交",
-        "hub_ui_render" => "渲染界面",
-        "hub_list_agents" => "查看代理",
+        "galaxia_disperse" => "色散委派",
+        "galaxia_handoff" => "移交",
+        "galaxia_list_agents" => "查看代理",
+        "lumen_get_state" => "读取状态",
+        "lumen_update_state" => "更新状态",
+        "mirage_search" => "检索记忆",
+        "iris_render" => "渲染界面",
+        "iris_edit_intent" => "改文件意图",
         other => other,
     };
     let target = args["path"]
@@ -1806,7 +1817,7 @@ async fn streaming_agy_turn(
     // `[Panel附件:...]` receipt embedded in `prompt` rather than Pi/OMP `@path` args.
     let _ = images;
     let effective_prompt =
-        crate::plugins::rolllog_dreaming::prepend_prompt_memory(prompt, memory_prompt);
+        crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);
@@ -2019,7 +2030,7 @@ async fn streaming_agy_turn(
                         }
 
                         if !active_tools.contains_key(&step_idx) {
-                            crate::agent_hooks::tool(app, session, &tool_name);
+                            crate::agent_hooks::tool_with_args(app, session, &tool_name, &args);
                         }
                         if !is_done {
                             active_tools.insert(step_idx, (tool_name.clone(), args.clone()));
@@ -2456,7 +2467,7 @@ async fn streaming_agent_turn(
     let iui_prompt = intelligent_ui_enabled
         .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(has_mcp));
     let combined_sys =
-        crate::plugins::rolllog_dreaming::combine_system_prompts(iui_prompt, memory_prompt);
+        crate::plugins::mirage::combine_system_prompts(iui_prompt, memory_prompt);
     let mut argv = super::agents::turn_argv_for_with_options(
         agent,
         &super::agents::TurnSpec {
@@ -2693,7 +2704,7 @@ async fn streaming_agent_turn(
                 Some("tool_execution_start") => {
                     let tool_name = ev["toolName"].as_str().unwrap_or("tool").to_string();
                     let call_id = ev["toolCallId"].as_str().unwrap_or("").to_string();
-                    crate::agent_hooks::tool(app, session, &tool_name);
+                    crate::agent_hooks::tool_with_args(app, session, &tool_name, &ev["args"]);
                     tool_inputs.insert(call_id.clone(), ev["args"].clone());
                     let args_summary = summarize_tool_args(&tool_name, &ev["args"]);
                     let _ = app.emit(
@@ -2971,22 +2982,28 @@ async fn dispatch_chat_inner(
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
 ) -> Result<Value, String> {
-    let (custom, plugin_cfg, intelligent_ui_enabled, memory_block) = {
+    let (custom, plugin_cfg, iris_prompt, memory_block) = {
         let cfg = state.config.read().await;
-        let dreaming = state.dreaming_state.read().await;
+        let dreaming = state.mirage_state.read().await;
         let custom = custom_agent_command(&cfg, &session.agent).is_some();
         check_agent_dispatch_allowed(&cfg, &session.agent, custom)?;
+        let (iris_prompt, memory) = crate::agent_hooks::build_turn_context_hooks(
+            &state.config_path,
+            &cfg.plugins,
+            &dreaming,
+            &session.agent,
+            &session.cwd,
+            prompt,
+            state.mcp.is_some(),
+        );
         (
             custom,
             cfg.plugins.agent_config(&session.agent),
-            !cfg.plugins.is_plugin_disabled("intelligent-ui"),
-            crate::plugins::rolllog_dreaming::render_memory_block(
-                &cfg.plugins,
-                &dreaming,
-                &session.agent,
-            ),
+            iris_prompt,
+            memory,
         )
     };
+    let intelligent_ui_enabled = iris_prompt.is_some();
     let adapter = super::agents::adapter_for(&session.agent);
     let key = if custom { "custom" } else { adapter.key() };
     let input = super::attachments::prepare(app, key, prompt, attachments).await?;
@@ -3794,8 +3811,9 @@ pub(crate) fn agent_turn_session_id_for_room(room_id: &str, agent_type: &str) ->
 
 
 /// The pi extension that bridges every pi session directly into Astrism's
-/// local loopback MCP server (no direct `hc exec` bypass). Exposes all 4 tools:
-/// `hub_ui_render`, `hub_list_agents`, `hub_delegate_agent`, `hub_handoff_agent`.
+/// local loopback MCP server (no direct `hc exec` bypass). Exposes all 8 tools:
+/// `galaxia_list_agents`, `galaxia_disperse`, `galaxia_handoff`,
+/// `lumen_get_state`, `lumen_update_state`, `mirage_search`, `iris_render`, `iris_edit_intent`.
 pub const SUBAGENT_EXTENSION_TS: &str = r#"// astrism MCP bridge extension (auto-generated; do not edit by hand)
 import { Type } from "typebox";
 
@@ -3861,47 +3879,33 @@ export default function (pi) {
   }
 
   pi.registerTool({
-    name: "hub_ui_render",
-    label: "Hub UI Render",
-    description:
-      "Render an interactive native Intelligent UI component (card, metrics, table, collapse, progress, SVG bar/sparkline chart, local-state form/buttons) directly into the current Astrism chat stream. Pass either `spec` (ui-spec JSON object) or `markup` (allowlisted <ui-*> tags). Max 64 KiB.",
-    parameters: Type.Object({
-      title: Type.Optional(Type.String({ description: "Optional title shown above the rendered component" })),
-      spec: Type.Optional(Type.Any({ description: "ui-spec JSON AST/component tree matching intelligent-ui plugin" })),
-      markup: Type.Optional(Type.String({ description: "Allowlisted <ui-*> declarative markup string" })),
-      session_id: Type.Optional(Type.String({ description: "Optional target session id (defaults to current session)" })),
-    }),
-    async execute(_toolCallId, params, signal) {
-      return await callHubMcp("hub_ui_render", params, signal);
-    },
-  });
-
-  pi.registerTool({
-    name: "hub_list_agents",
-    label: "Hub List Agents",
+    name: "galaxia_list_agents",
+    label: "Galaxia List Agents",
     description:
       "List currently enabled Astrism local agent plugins with installation status and capability declarations (permissions, thinking levels, streaming/approval support).",
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, signal) {
-      return await callHubMcp("hub_list_agents", {}, signal);
+      return await callHubMcp("galaxia_list_agents", {}, signal);
     },
   });
 
   pi.registerTool({
-    name: "hub_delegate_agent",
-    label: "Hub Delegate Agent",
+    name: "galaxia_disperse",
+    label: "Galaxia Disperse",
     description:
-      "Delegate one or more self-contained subtasks in parallel to enabled Astrism local agent plugins. Automatically tracked in the Swarm live panel with pause/steer/cancel intervention, returning structured JSON results.",
+      "Delegate one or more self-contained subtasks in parallel via Dispersion to enabled Astrism local agent plugins. Supports preview_only=true to validate without executing.",
     parameters: Type.Object({
       goal: Type.Optional(Type.String({ description: "Optional overall collaboration goal" })),
       session_id: Type.Optional(Type.String({ description: "Optional session id (defaults to current session)" })),
       cwd: Type.Optional(Type.String({ description: "Optional absolute working directory" })),
+      preview_only: Type.Optional(Type.Boolean({ description: "When true, return preview without dispatching workers" })),
       tasks: Type.Array(
         Type.Object({
           id: Type.Optional(Type.String({ description: "Optional short task id (e.g. t1)" })),
           agent: Type.String({ description: "Target agent key: codex | claude | pi | omp | agy | dsh" }),
           role: Type.Optional(Type.String({ description: "Role description for the subtask" })),
           task: Type.String({ description: "Complete self-contained task instruction" }),
+          files_boundary: Type.Optional(Type.Array(Type.String(), { description: "Allowed file write boundaries" })),
           thinking: Type.Optional(Type.String({ description: "Optional thinking level override" })),
           permission_mode: Type.Optional(Type.String({ description: "Optional permission mode override" })),
           cwd: Type.Optional(Type.String({ description: "Optional per-task working directory" })),
@@ -3912,18 +3916,18 @@ export default function (pi) {
     async execute(_toolCallId, params, signal, onUpdate) {
       const count = Array.isArray(params?.tasks) ? params.tasks.length : 0;
       onUpdate?.({
-        content: [{ type: "text", text: `已通过 Astrism MCP 发起 ${count} 个并行委派任务…` }],
+        content: [{ type: "text", text: `已通过 Astrism MCP 发起 ${count} 个色散委派任务…` }],
         details: { count },
       });
-      return await callHubMcp("hub_delegate_agent", params, signal);
+      return await callHubMcp("galaxia_disperse", params, signal);
     },
   });
 
   pi.registerTool({
-    name: "hub_handoff_agent",
-    label: "Hub Handoff Agent",
+    name: "galaxia_handoff",
+    label: "Galaxia Handoff",
     description:
-      "Hand off the current task and context to another specialist Astrism agent plugin. Automatically appended to the Swarm live panel handoff chain with pause/cancel controls.",
+      "Hand off the current task and context to another specialist Astrism agent plugin. Automatically appended to the Galaxia live panel handoff chain with pause/cancel controls.",
     parameters: Type.Object({
       target_agent: Type.String({ description: "Target agent key: claude | codex | pi | omp | agy | dsh" }),
       role: Type.Optional(Type.String({ description: "Specialist role for the receiving agent" })),
@@ -3939,7 +3943,108 @@ export default function (pi) {
         content: [{ type: "text", text: `已通过 Astrism MCP 移交给 ${params?.target_agent || "agent"}…` }],
         details: { target_agent: params?.target_agent },
       });
-      return await callHubMcp("hub_handoff_agent", params, signal);
+      return await callHubMcp("galaxia_handoff", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "lumen_get_state",
+    label: "Lumen Get State",
+    description: "Read the active project's Lumen state (git status, requirements, work trail, arch cache) and summary.",
+    parameters: Type.Object({
+      cwd: Type.Optional(Type.String({ description: "Optional absolute project directory" })),
+      session_id: Type.Optional(Type.String({ description: "Optional session id" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("lumen_get_state", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "lumen_update_state",
+    label: "Lumen Update State",
+    description: "Update project-level or session-level Lumen state (summary, goal, requirements, trail_entry, files).",
+    parameters: Type.Object({
+      scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("session")], { description: "Target layer (default project)" })),
+      cwd: Type.Optional(Type.String({ description: "Optional absolute project directory" })),
+      session_id: Type.Optional(Type.String({ description: "Optional session id" })),
+      summary: Type.Optional(Type.String({ description: "Project or session summary" })),
+      goal: Type.Optional(Type.String({ description: "Session goal (scope=session only)" })),
+      requirements: Type.Optional(
+        Type.Array(
+          Type.Object({
+            id: Type.Optional(Type.String()),
+            title: Type.Optional(Type.String()),
+            detail: Type.Optional(Type.String()),
+            status: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("done"), Type.Literal("paused")])),
+          })
+        )
+      ),
+      trail_entry: Type.Optional(
+        Type.Object({
+          title: Type.Optional(Type.String()),
+          detail: Type.Optional(Type.String()),
+          files: Type.Optional(Type.Array(Type.String())),
+          kind: Type.Optional(Type.Union([Type.Literal("git"), Type.Literal("edit"), Type.Literal("chat"), Type.Literal("galaxia"), Type.Literal("manual")])),
+          actor: Type.Optional(Type.String()),
+        })
+      ),
+      files: Type.Optional(Type.Array(Type.String({ description: "Related file paths (scope=session only)" }))),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("lumen_update_state", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "mirage_search",
+    label: "Mirage Search",
+    description: "Run local hybrid search (BM25 + recency + pin/confidence weighting) across Mirage long-term memory.",
+    parameters: Type.Object({
+      query: Type.String({ description: "Search query text" }),
+      scope: Type.Optional(Type.String({ description: "Optional scope filter" })),
+      category: Type.Optional(Type.String({ description: "Optional category filter" })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Max results (default 10)" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("mirage_search", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "iris_render",
+    label: "Iris Render",
+    description:
+      "Render an Iris visualization widget (tier: light | standard | boost) directly into the current Astrism chat stream. Pass spec, markup, or html. Max 64 KiB.",
+    parameters: Type.Object({
+      tier: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("standard"), Type.Literal("boost")], { description: "Render tier (default light)" })),
+      widget_id: Type.Optional(Type.String({ description: "Optional stable widget id for persistence/updates" })),
+      title: Type.Optional(Type.String({ description: "Optional title shown above the rendered component" })),
+      spec: Type.Optional(Type.Any({ description: "ui-spec JSON AST/component tree matching iris plugin" })),
+      markup: Type.Optional(Type.String({ description: "Allowlisted <ui-*> declarative markup string" })),
+      html: Type.Optional(Type.String({ description: "Self-contained sandbox HTML for tier=\"boost\"" })),
+      session_id: Type.Optional(Type.String({ description: "Optional target session id (defaults to current session)" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("iris_render", params, signal);
+    },
+  });
+
+  pi.registerTool({
+    name: "iris_edit_intent",
+    label: "Iris Edit Intent",
+    description: "Report target file path, line range, and reason before modifying a file so Iris opens and highlights it live.",
+    parameters: Type.Object({
+      path: Type.String({ description: "Target file path" }),
+      line_start: Type.Optional(Type.Integer({ minimum: 1, description: "1-based start line" })),
+      line_end: Type.Optional(Type.Integer({ minimum: 1, description: "1-based end line" })),
+      reason: Type.Optional(Type.String({ description: "Brief explanation of the planned edit" })),
+      agent: Type.Optional(Type.String({ description: "Optional agent name" })),
+      session_id: Type.Optional(Type.String({ description: "Optional session id" })),
+      cwd: Type.Optional(Type.String({ description: "Optional project directory" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      return await callHubMcp("iris_edit_intent", params, signal);
     },
   });
 }

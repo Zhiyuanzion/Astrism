@@ -9,12 +9,12 @@ pub struct BuiltinSkill {
     pub content: &'static str,
 }
 
-pub const ASTRISM_SWARM_MCP_SKILL: BuiltinSkill = BuiltinSkill {
-    id: "astrism-swarm-mcp",
-    content: include_str!("../builtin_skills/astrism-swarm-mcp/SKILL.md"),
+pub const ASTRISM_GALAXIA_MCP_SKILL: BuiltinSkill = BuiltinSkill {
+    id: "astrism-galaxia-mcp",
+    content: include_str!("../builtin_skills/astrism-galaxia-mcp/SKILL.md"),
 };
 
-pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[ASTRISM_SWARM_MCP_SKILL];
+pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[ASTRISM_GALAXIA_MCP_SKILL];
 
 /// Register all bundled built-in skills into Magpie's resource library and
 /// trigger `magpie library sync` when newly registered or updated.
@@ -57,9 +57,9 @@ mod tests {
     }
 
     #[test]
-    fn swarm_mcp_skill_documents_all_bridge_tools() {
-        let content = ASTRISM_SWARM_MCP_SKILL.content;
-        assert!(content.starts_with("---\nname: astrism-swarm-mcp\n"));
+    fn galaxia_mcp_skill_documents_all_bridge_tools() {
+        let content = ASTRISM_GALAXIA_MCP_SKILL.content;
+        assert!(content.starts_with("---\nname: astrism-galaxia-mcp\n"));
         assert!(content.contains("description:"));
         for tool_name in crate::mcp_bridge::TOOL_NAMES {
             assert!(
@@ -88,8 +88,8 @@ mod tests {
         let changed = crate::plugins::magpie::library::register_builtin_skill_in_dir(
             &root,
             &plugins_cfg,
-            ASTRISM_SWARM_MCP_SKILL.id,
-            ASTRISM_SWARM_MCP_SKILL.content,
+            ASTRISM_GALAXIA_MCP_SKILL.id,
+            ASTRISM_GALAXIA_MCP_SKILL.content,
         )
         .unwrap();
         assert!(changed);
@@ -97,18 +97,18 @@ mod tests {
         let skill_file = root
             .join("library")
             .join("skills")
-            .join("astrism-swarm-mcp")
+            .join("astrism-galaxia-mcp")
             .join("SKILL.md");
         assert_eq!(
             std::fs::read_to_string(&skill_file).unwrap(),
-            ASTRISM_SWARM_MCP_SKILL.content
+            ASTRISM_GALAXIA_MCP_SKILL.content
         );
 
         let raw: Value = serde_json::from_str(&std::fs::read_to_string(&lib_path).unwrap()).unwrap();
         let (_, _, skills, _, _) =
             crate::plugins::magpie::library::parse_library_json_value(&raw, Some(&root));
         assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0].name, "astrism-swarm-mcp");
+        assert_eq!(skills[0].name, "astrism-galaxia-mcp");
         assert_eq!(skills[0].source, "astrism-builtin");
         assert!(skills[0].own);
         assert!(!skills[0].description.is_empty());
@@ -119,8 +119,8 @@ mod tests {
         let changed_again = crate::plugins::magpie::library::register_builtin_skill_in_dir(
             &root,
             &plugins_cfg,
-            ASTRISM_SWARM_MCP_SKILL.id,
-            ASTRISM_SWARM_MCP_SKILL.content,
+            ASTRISM_GALAXIA_MCP_SKILL.id,
+            ASTRISM_GALAXIA_MCP_SKILL.content,
         )
         .unwrap();
         assert!(!changed_again);
@@ -133,8 +133,8 @@ mod tests {
         let _ = crate::plugins::magpie::library::register_builtin_skill_in_dir(
             &root,
             &plugins_cfg,
-            ASTRISM_SWARM_MCP_SKILL.id,
-            ASTRISM_SWARM_MCP_SKILL.content,
+            ASTRISM_GALAXIA_MCP_SKILL.id,
+            ASTRISM_GALAXIA_MCP_SKILL.content,
         )
         .unwrap();
         let after: Value =

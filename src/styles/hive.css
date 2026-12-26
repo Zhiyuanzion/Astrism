@@ -1053,12 +1053,14 @@ dialog.hive-modal {
 .harness-workspace { display: flex; min-height: 0; min-width: 0; overflow: hidden; position: relative; container: swarm-workspace / inline-size; }
 .harness-workspace > .harness-main { flex: 1; }
 #swarm-open,
+#chief-starmap-open,
 #chief-drawer-open { gap: 5px; flex: none; color: var(--ink-soft); }
 #swarm-open[aria-expanded=true],
 #swarm-open.has-active-swarm,
+#chief-starmap-open[aria-expanded=true],
 #chief-drawer-open[aria-expanded=true] { color: var(--blue); background: var(--blue-soft); border-color: var(--blue); }
 #swarm-open small { padding: 1px 5px; font-size: 11px; border-radius: 6px; color: var(--blue); background: var(--blue-soft); }
-#chief-drawer-open[hidden], #swarm-open[hidden], #swarm-open small:empty, #swarm-panel[hidden], #swarm-panel [hidden] { display: none !important; }
+#chief-starmap-open[hidden], #chief-drawer-open[hidden], #swarm-open[hidden], #swarm-open small:empty, #swarm-panel[hidden], #swarm-panel [hidden] { display: none !important; }
 
 /* Inline /swarm chat card */
 .swarm-call {

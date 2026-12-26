@@ -6,9 +6,9 @@ const events = { SessionStart:"创建会话", TurnStart:"开始一轮", ToolCall
 const time = ms => new Date(ms).toLocaleTimeString("zh-CN", {hour12:false});
 const error = e => String(e?.message || e);
 
-export function initAgentWorkspace(root, openProject) {
+export function initAgentWorkspace(root, openProject, onBack) {
   root.innerHTML=`<div class="br-wrap">
-    <header><h2></h2><button class="btn btn-sm" data-refresh>刷新</button></header>
+    <header><div style="display:flex;align-items:center;gap:8px">${onBack ? '<button class="btn btn-sm" data-back>← 返回</button>' : ""}<h2></h2></div><button class="btn btn-sm" data-refresh>刷新</button></header>
     <div role="status" class="br-message"></div>
     <div data-pane="trees" hidden>
       <h3>仓库目录</h3><div class="br-line"><input class="input" aria-label="仓库目录" data-root placeholder="选择项目或已有工作树"><button class="btn btn-sm" data-pick>浏览</button><button class="btn btn-sm" data-list>读取</button></div>
@@ -134,6 +134,7 @@ export function initAgentWorkspace(root, openProject) {
     if(!b)return;
     const d=b.dataset;
     try{
+      if("back" in d){onBack?.();return}
       if("refresh" in d || "list" in d){say();await refresh()}
       else if("pick" in d || "dest" in d){
         const path=await api.pickFolder(repo.value||null);

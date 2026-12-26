@@ -29,7 +29,10 @@ use commands::{
     },
     approvals::{herdr_approval_resolve, herdr_approvals_pending},
     hub_copy_text, hub_load_config, hub_save_config,
-    nexus::hive::{hive_start, hive_message},
+    nexus::hive::{
+        galaxia_confirm_dispersion, galaxia_reject_dispersion, galaxia_set_dispersion_mode,
+        hive_message, hive_start,
+    },
     nexus::{
         nexus_add_memory, nexus_ask_brain, nexus_cancel_plan, nexus_clear_chat,
         nexus_delete_memory, nexus_delete_schedule, nexus_dispatch_plan, nexus_load_state, nexus_read_docs,
@@ -52,9 +55,27 @@ use tauri::{
 };
 use tokio::sync::RwLock;
 
+fn migrate_legacy_plugin_ids(cfg: &mut HubConfig) {
+    const RENAMES: &[(&str, &str)] = &[
+        ("rolllog-dreaming", "mirage"),
+        ("composer-predictions", "spark"),
+        ("intelligent-ui", "iris"),
+        ("swarm-hive", "galaxia"),
+    ];
+    for (old_id, new_id) in RENAMES {
+        if cfg.plugins.enabled_plugins.remove(*old_id) {
+            cfg.plugins.enabled_plugins.insert((*new_id).to_string());
+        }
+        if cfg.plugins.disabled_plugins.remove(*old_id) {
+            cfg.plugins.disabled_plugins.insert((*new_id).to_string());
+        }
+    }
+}
+
 fn load_persisted_config(path: &PathBuf) -> HubConfig {
     if let Ok(content) = std::fs::read_to_string(path) {
-        if let Ok(cfg) = serde_json::from_str::<HubConfig>(&content) {
+        if let Ok(mut cfg) = serde_json::from_str::<HubConfig>(&content) {
+            migrate_legacy_plugin_ids(&mut cfg);
             return cfg;
         }
     }
@@ -68,12 +89,12 @@ static CURRENT_VIBRANCY_MODE: AtomicU8 = AtomicU8::new(0);
 // High bit set when initialized: (mode << 1) | dark
 static APPLIED_VIBRANCY_STATE: AtomicU8 = AtomicU8::new(0);
 static CURRENT_DARK_MODE: AtomicBool = AtomicBool::new(false);
-// Matches the embedded default bundle icon (dark) until the frontend reports
+// Matches the embedded default bundle icon (light) until the frontend reports
 // the effective icon preference on boot or change.
-static CURRENT_ICON_DARK: AtomicBool = AtomicBool::new(true);
+static CURRENT_ICON_DARK: AtomicBool = AtomicBool::new(false);
 
-const APP_ICON_DARK_PNG: &[u8] = include_bytes!("../icons/128x128.png");
-const APP_ICON_LIGHT_PNG: &[u8] = include_bytes!("../icons/icon-light-128.png");
+const APP_ICON_DARK_PNG: &[u8] = include_bytes!("../icons/icon.png");
+const APP_ICON_LIGHT_PNG: &[u8] = include_bytes!("../icons/icon-light.png");
 
 fn apply_app_icon(app: &AppHandle, dark: bool) {
     let bytes = if dark {
@@ -285,7 +306,7 @@ pub fn run() {
             let config_path = config_dir.join("config.json");
             let window_state_path = config_dir.join("window-state.json");
             let nexus_state_path = config_dir.join("nexus_state.json");
-            let dreaming_state_path = config_dir.join("rolllog_dreaming.json");
+            let mirage_state_path = plugins::mirage::resolve_mirage_path(&config_path);
             let agent_sessions_path = config_dir.join("agent_sessions.json");
             let herdr_dir = config_dir.join("herdr");
             let subagent_ext_path = herdr_dir.join("herdr-subagent.ts");
@@ -293,8 +314,8 @@ pub fn run() {
             let _ = commands::herdr::ensure_subagent_extension(&subagent_ext_path);
             let initial_cfg = load_persisted_config(&config_path);
             let initial_nexus = commands::nexus::load_persisted_nexus_state(&nexus_state_path);
-            let initial_dreaming = plugins::rolllog_dreaming::load_persisted_state(
-                &dreaming_state_path,
+            let initial_mirage = plugins::mirage::load_persisted_state(
+                &mirage_state_path,
                 &initial_nexus.memories,
             );
             let saved_win = window_state::load(&window_state_path);
@@ -327,8 +348,8 @@ pub fn run() {
                 subagent_ext_path: subagent_ext_path.clone(),
                 nexus_state_path,
                 nexus_state: RwLock::new(initial_nexus),
-                dreaming_state_path,
-                dreaming_state: RwLock::new(initial_dreaming),
+                mirage_state_path,
+                mirage_state: RwLock::new(initial_mirage),
                 mcp,
             });
 
@@ -480,6 +501,7 @@ pub fn run() {
             commands::project_files::project_files_list,
             commands::project_files::project_files_preview,
             commands::project_files::project_files_revoke,
+            commands::project_arch::iris_scan_project_arch,
             hub_set_theme,
             plugin_list,
             plugin_configure,
@@ -546,6 +568,9 @@ pub fn run() {
             nexus_write_doc,
             hive_start,
             hive_message,
+            galaxia_set_dispersion_mode,
+            galaxia_confirm_dispersion,
+            galaxia_reject_dispersion,
             swarm_create_room,
             swarm_delete_room,
             swarm_add_member,

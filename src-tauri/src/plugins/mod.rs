@@ -2,9 +2,10 @@
 //! webview. The same capability check also covers tray actions and Nexus jobs.
 pub mod agents;
 mod aria2;
-pub mod composer_predictions;
+pub mod lumen;
 pub(crate) mod magpie;
-pub mod rolllog_dreaming;
+pub mod mirage;
+pub mod spark;
 #[cfg(all(test, target_os = "windows"))]
 mod webview_test;
 
@@ -16,17 +17,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem},
-    AppHandle, Manager, State, Wry,
+    AppHandle, Emitter, Manager, State, Wry,
 };
 use tokio::sync::watch;
 
 const API_VERSION: u32 = 1;
-const DEFAULT_DISABLED_PLUGINS: &[&str] = &[composer_predictions::PLUGIN_ID];
+const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID];
 const PLUGINS: &[Plugin] = &[
     magpie::PLUGIN,
     aria2::PLUGIN,
-    rolllog_dreaming::PLUGIN,
-    composer_predictions::PLUGIN,
+    lumen::PLUGIN,
+    mirage::PLUGIN,
+    spark::PLUGIN,
     agents::claude::PLUGIN,
     agents::codex::PLUGIN,
     agents::pi::PLUGIN,
@@ -51,12 +53,15 @@ pub struct PluginConfig {
     #[serde(default)]
     pub agents: agents::AgentsConfig,
     #[serde(default)]
-    pub rolllog_dreaming: rolllog_dreaming::Config,
+    pub lumen: lumen::Config,
+    #[serde(default, alias = "rolllog_dreaming")]
+    pub mirage: mirage::Config,
+    #[serde(default, alias = "composer_predictions")]
+    pub spark: spark::Config,
     #[serde(default)]
-    pub composer_predictions: composer_predictions::Config,
+    pub(crate) enabled_plugins: BTreeSet<String>,
     #[serde(default)]
-    enabled_plugins: BTreeSet<String>,
-    disabled_plugins: BTreeSet<String>,
+    pub(crate) disabled_plugins: BTreeSet<String>,
 }
 
 impl PluginConfig {
@@ -208,8 +213,8 @@ pub async fn plugin_configure(
     let mut current = state.config.write().await;
     let mut next = current.clone();
     plugin.update(&mut next.plugins, enabled, settings)?;
-    if plugin.id == composer_predictions::PLUGIN_ID {
-        composer_predictions::sync_codex_takeover(&mut next.plugins)?;
+    if plugin.id == spark::PLUGIN_ID {
+        spark::sync_codex_takeover(&mut next.plugins)?;
     }
     if let Some(is_enabled) = enabled {
         if let Some(spec) = agents::ALL_SPECS.iter().find(|s| s.plugin_id == plugin.id) {
@@ -246,12 +251,19 @@ async fn invoke(state: &AppState, id: &str, command: &str, params: Value) -> Res
 
 #[tauri::command]
 pub async fn plugin_invoke(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     command: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
-    invoke(&state, &id, &command, params.unwrap_or_else(|| json!({}))).await
+    let result = invoke(&state, &id, &command, params.unwrap_or_else(|| json!({}))).await?;
+    if id == lumen::PLUGIN_ID
+        && matches!(command.as_str(), "synthesizeProject" | "synthesizeSession")
+    {
+        let _ = app.emit(lumen::EVENT_UPDATED, &result);
+    }
+    Ok(result)
 }
 
 pub(crate) async fn require_gateway(state: &AppState) -> Result<(), String> {
@@ -543,8 +555,8 @@ mod tests {
             mcp: None,
             nexus_state_path: Default::default(),
             nexus_state: Default::default(),
-            dreaming_state_path: Default::default(),
-            dreaming_state: Default::default(),
+            mirage_state_path: Default::default(),
+            mirage_state: Default::default(),
         }
     }
 

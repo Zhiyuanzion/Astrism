@@ -31,6 +31,8 @@ import { sessionSources } from "./library-search.js";
 import { icon, libraryGroups, renderChat } from "./library-groups.js";
 import { changeCards, changeRelativePath, extractTurnChanges, getChangeRecordForCard, installChangeReviewHandlers, prepareChangeButtons } from "./herdr-changes.js";
 import { installSwarmPanel, nativeRun, groupRun } from "./swarm-panel.js";
+import { closeLumenPopover, openSessionLumenPopover } from "./lumen-popovers.js";
+import { renderProjectHub } from "./project-hub.js";
 import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, swarmCalls, swarmResult } from "./hive.js";
 import {
   escapeHtml,
@@ -598,11 +600,11 @@ function assistantContent(raw, streaming = false) {
   return {text:body.trimEnd(), entries};
 }
 
-function assistantHtml(raw, streaming = false) {
+function assistantHtml(raw, streaming = false, sessionId = "") {
   const {text, entries} = assistantContent(raw, streaming);
-  const iui = getService("intelligentUi");
-  const html = iui?.isChatEnabled?.() && iui.hasMarkup?.(text)
-    ? iui.renderMarkdown(text, { streaming, renderMarkdown: renderSafeMarkdown })
+  const iris = getService("iris");
+  const html = iris?.isChatEnabled?.() && iris.hasMarkup?.(text)
+    ? iris.renderMarkdown(text, { streaming, renderMarkdown: renderSafeMarkdown, sessionId })
     : renderSafeMarkdown(text);
   if (!entries?.length) return html;
   const state = chatDisplay.citations === "expanded" ? " open" : chatDisplay.citations === "hidden" ? " hidden" : "";
@@ -611,13 +613,23 @@ function assistantHtml(raw, streaming = false) {
   }</ul></details>`;
 }
 
-function hydrateIntelligentUi(container) {
-  const iui = getService("intelligentUi");
-  if (!iui?.isChatEnabled?.() || !container?.querySelector?.(".iui-root")) return;
+function canOfferIrisEnhance(text, parts = []) {
+  const iris = getService("iris");
+  if (!iris?.isChatEnabled?.() || iris.getTier?.() !== "boost") return false;
+  if (Array.isArray(parts) && parts.some((p) => p?.kind === "ui_widget" && p.tier === "boost")) return false;
+  const clean = String(text || "");
+  if (/<ui-boost\b|```iris-boost\b/i.test(clean)) return false;
+  return clean.trim().length >= 220;
+}
+
+function hydrateIris(container, options = {}) {
+  const iris = getService("iris");
+  if (!container?.querySelector?.(".iris-root, .iris-boost-shell, .iris-boost-fallback")) return;
+  if (!iris) return;
   try {
-    iui.hydrate(container);
+    iris.hydrate(container, options);
   } catch (error) {
-    console.warn("intelligent-ui hydrate failed:", error);
+    console.warn("iris hydrate failed:", error);
   }
 }
 
@@ -627,7 +639,7 @@ function turnText(turn) {
     .map((b) => b.text).filter(Boolean).join(user ? "\n" : "\n\n");
 }
 
-const USER_PROTOCOL_TAG_RE = /<(command-message|command-name|skill-format|command-args|system-reminder|local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/gi;
+const USER_PROTOCOL_TAG_RE = /<(command-message|command-name|skill-format|command-args|system-reminder|task-notification|local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/gi;
 const USER_FENCE_RE = /(^ {0,3}(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?\n {0,3}(?:`{3,}|~{3,})[ \t]*(?:\n|$))/gm;
 
 function parseUserProtocolBlocks(rawText) {
@@ -683,6 +695,24 @@ function parseUserProtocolBlocks(rawText) {
     }
     if (tag === "system-reminder") {
       if (inner) contextBlocks.push({ kind: tag, label: "系统上下文", content: inner });
+      return "";
+    }
+    if (tag === "task-notification") {
+      if (inner) {
+        const status = inner.match(/<status>([\s\S]*?)<\/status>/i)?.[1]?.trim() || "";
+        const summary = inner.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1]?.trim() || "";
+        const note = inner.match(/<note>([\s\S]*?)<\/note>/i)?.[1]?.trim() || "";
+        const taskId = inner.match(/<task-id>([\s\S]*?)<\/task-id>/i)?.[1]?.trim() || "";
+        const headParts = ["后台任务通知", status, summary].filter(Boolean);
+        const label = headParts.join(" · ").slice(0, 90);
+        const pretty = [
+          taskId ? `任务 ID: ${taskId}` : "",
+          status ? `状态: ${status}` : "",
+          summary ? `摘要: ${summary}` : "",
+          note ? `\n${note}` : "",
+        ].filter(Boolean).join("\n") || inner;
+        contextBlocks.push({ kind: tag, label, content: pretty });
+      }
       return "";
     }
     if (tag === "local-command-stdout") {
@@ -897,7 +927,7 @@ function renderTurnHtml(turn, bodies, editable, options = {}) {
   for (const b of blocks) {
     if (b.block_type === "text" && b.text) {
       flushTimeline();
-      inner.push(`<div class="md-body">${assistantHtml(b.text)}</div>`);
+      inner.push(`<div class="md-body">${assistantHtml(b.text, false, options?.sessionId || "")}</div>`);
       continue;
     }
     if (b.block_type === "thinking" && b.text) {
@@ -943,7 +973,8 @@ function renderTurnHtml(turn, bodies, editable, options = {}) {
   inner.push(changeCards(completed));
   const timestamp = turn.timestamp ? formatTime(Date.parse(turn.timestamp) || Date.now()) : "";
   if (blocks.some((b) => b.block_type === "text" && b.text)) {
-    inner.push(msgActionsHtml({ meta: timestamp }));
+    const joined = blocks.filter((b) => b.block_type === "text" && b.text).map((b) => b.text).join("\n\n");
+    inner.push(msgActionsHtml({ meta: timestamp, enhance: canOfferIrisEnhance(joined) }));
   }
   return `<div class="turn-assistant" data-role="assistant">${inner.join("")}</div>`;
 }
@@ -1014,25 +1045,45 @@ function toolPlan(name, args) {
   return steps ? todoHtml(steps) : "";
 }
 
-function renderUiWidgetPart(part, streaming = false) {
-  const iui = getService("intelligentUi");
+function renderUiWidgetPart(part, streaming = false, sessionId = "") {
+  const iris = getService("iris");
   const content = String(part?.content || "");
+  const htmlPayload = typeof part?.html === "string" ? part.html : "";
+  const isBoost = part?.tier === "boost" || (Boolean(htmlPayload) && !part?.markup && !part?.spec);
   const title = String(part?.title || "").trim();
-  const widgetId = escapeHtml(part?.id || "");
-  if (iui?.isChatEnabled?.() && iui.hasMarkup?.(content)) {
-    const rendered = iui.renderMarkdown(content, { streaming, renderMarkdown: renderSafeMarkdown });
-    return `<div class="md-body iui-mcp-widget" data-widget-id="${widgetId}">${rendered}</div>`;
+  const widgetId = String(part?.id || "");
+  const escWidgetId = escapeHtml(widgetId);
+  if (iris?.isChatEnabled?.()) {
+    if (isBoost && htmlPayload) {
+      const rendered = iris.renderBoostHtml(htmlPayload, {
+        title,
+        widgetId,
+        sessionId,
+        tier: iris.getTier?.() || "standard",
+      });
+      return `<div class="md-body iris-mcp-widget" data-widget-id="${escWidgetId}">${rendered}</div>`;
+    }
+    if (iris.hasMarkup?.(content)) {
+      const rendered = iris.renderMarkdown(content, {
+        streaming,
+        renderMarkdown: renderSafeMarkdown,
+        tier: iris.getTier?.() || "standard",
+        widgetId,
+        sessionId,
+      });
+      return `<div class="md-body iris-mcp-widget" data-widget-id="${escWidgetId}">${rendered}</div>`;
+    }
   }
-  const reason = iui
-    ? "Intelligent UI 对话渲染已关闭，当前以可读摘要/代码显示。"
-    : "Intelligent UI 插件已停用，当前以可读摘要/代码显示。";
+  const reason = iris
+    ? "Iris 对话渲染已关闭，当前以可读摘要/代码显示。"
+    : "Iris 插件已停用，当前以可读摘要/代码显示。";
   const summary = title ? `<p><strong>${escapeHtml(title)}</strong></p>` : "";
-  return `<div class="md-body iui-mcp-widget is-fallback" data-widget-id="${widgetId}"><p class="account-note" role="status">${escapeHtml(reason)}</p>${summary}${renderSafeMarkdown(content)}</div>`;
+  return `<div class="md-body iris-mcp-widget is-fallback" data-widget-id="${escWidgetId}"><p class="account-note" role="status">${escapeHtml(reason)}</p>${summary}${renderSafeMarkdown(content)}</div>`;
 }
 
-function partHtml(part, tools, bodies, streaming = false) {
-  if (part.kind === "text") return `<div class="md-body">${assistantHtml(part.text, streaming)}</div>`;
-  if (part.kind === "ui_widget") return renderUiWidgetPart(part, streaming);
+function partHtml(part, tools, bodies, streaming = false, sessionId = "") {
+  if (part.kind === "text") return `<div class="md-body">${assistantHtml(part.text, streaming, sessionId)}</div>`;
+  if (part.kind === "ui_widget") return renderUiWidgetPart(part, streaming, sessionId);
   if (part.kind === "steer") return `<div class="turn-user"><div class="turn-user-body">${escapeHtml(part.text)}</div></div>`;
   if (part.kind === "plan") return todoHtml(part.steps);
   const node = part.kind === "tool" ? renderToolStep(tools[part.index], bodies) : tlThinkingNodeHtml(part.text, bodies);
@@ -1082,6 +1133,7 @@ const messageIcons = {
   edit: '<path d="m15 5 4 4M4 20l4.6-1 11.3-11.3a2.8 2.8 0 0 0-4-4L4.8 15Z"/>',
   done: '<path d="m5 12 4 4L19 6"/>',
   failed: '<path d="m6 6 12 12M18 6 6 18"/>',
+  iris: '<path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6Z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z"/>',
 };
 
 function messageIcon(icon) {
@@ -1092,10 +1144,10 @@ function messageButton(action, label, icon, extra = "") {
   return `<button type="button" class="msg-action-btn ${extra}" data-${action} title="${label}" aria-label="${label}">${messageIcon(icon)}</button>`;
 }
 
-function msgActionsHtml({ edit = false, meta = "" } = {}) {
+function msgActionsHtml({ edit = false, meta = "", enhance = false } = {}) {
   return `<div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}${
     edit ? messageButton("msg-edit", "编辑消息", "edit") : ""
-  }${meta ? `<span class="msg-meta">${escapeHtml(meta)}</span>` : ""}</div>`;
+  }${enhance ? messageButton("iris-enhance", "用 Iris 增强可视化", "iris") : ""}${meta ? `<span class="msg-meta">${escapeHtml(meta)}</span>` : ""}</div>`;
 }
 
 function renderChatEntryHtml(entry, index, bodies, editable, options = {}) {
@@ -1118,13 +1170,15 @@ function renderChatEntryHtml(entry, index, bodies, editable, options = {}) {
       ...(meta?.tools || []).map((_, index) => ({kind:"tool", index})),
       {kind:"text", text:entry.content || ""},
     ];
-    const html = parts.map(part => partHtml(part, meta?.tools, bodies)).join("");
-    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(meta?.tools)}${msgActionsHtml({ meta: info })}</div>`;
+    const sid = options?.sessionId || "";
+    const html = parts.map(part => partHtml(part, meta?.tools, bodies, false, sid)).join("");
+    const textForEnhance = parts.filter((p) => p?.kind === "text" && p.text).map((p) => p.text).join("\n\n") || entry.content || "";
+    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(meta?.tools)}${msgActionsHtml({ meta: info, enhance: canOfferIrisEnhance(textForEnhance, parts) })}</div>`;
   }
   if (kind === "error" && entry.retryPrompt) {
     const cancelled = entry.content.startsWith("本轮已停止");
     const toolCards = changeCards(entry.finishedTools?.filter(Boolean));
-    const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies)).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";
+    const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies, false, options?.sessionId || "")).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";
     return `<div class="msg-error${partial || toolCards ? " herdr-has-partial" : ""}${cancelled ? " herdr-cancelled" : ""}" role="${cancelled ? "status" : "alert"}">
       <span>${escapeHtml(entry.content)}</span><button type="button" data-msg-retry>${cancelled ? "重新发送" : "重试"}</button>
       ${partial}${toolCards}
@@ -1730,10 +1784,10 @@ export function initHerdrView(container, hooks = {}) {
           </div>
           <div class="hub-chief-meta">
             <div class="hub-chief-name-row">
-              <strong id="hub-chief-name">中枢</strong>
+              <strong id="hub-chief-name">Stella</strong>
               <span class="hub-chief-badge" id="hub-chief-status">就绪</span>
             </div>
-            <div class="hub-chief-sub" id="hub-chief-sub">总调度 · 记忆与群协作</div>
+            <div class="hub-chief-sub" id="hub-chief-sub">主 Bot · 记忆与 Galaxia</div>
           </div>
           <button class="icon-mini-btn hub-chief-edit-btn" id="hub-chief-edit-btn" type="button" title="修改名称与头像">✎</button>
         </div>
@@ -1759,12 +1813,6 @@ export function initHerdrView(container, hooks = {}) {
           ).join("")}
         </nav>
 
-        <div class="agent-workspace-actions">
-          <button type="button" data-workspace="trees" title="Git 工作树">
-            <svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m0-1c0-5 12 0 12-7"/></svg>工作树</button>
-          <button type="button" data-workspace="hooks" title="Agent Hooks">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M12 6v10a5 5 0 0 0 10 0v-3l-3 3M4 9h4m-6 4h6m-4 4h4"/></svg>Hooks</button>
-        </div>
         <div class="folder-section-head">
           <span>文件夹</span>
           <div class="folder-head-actions">
@@ -1789,10 +1837,18 @@ export function initHerdrView(container, hooks = {}) {
           </div>
           <span class="status-badge herdr-inline-status" id="herdr-status-badge"><span class="status-dot"></span>等待连接</span>
           <button class="btn btn-sm" id="herdr-refresh-btn" hidden aria-hidden="true">刷新</button>
-          <button type="button" class="btn btn-sm" id="swarm-open" aria-controls="swarm-panel" aria-expanded="false">
-            ${icon("members",15)} <span>Swarm</span><small></small>
+          <button type="button" class="btn btn-sm lumen-topbar-capsule" id="lumen-session-btn" data-session-lumen hidden title="会话级 Lumen 状态" aria-haspopup="dialog" aria-expanded="false">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
+            <span>Lumen</span>
           </button>
-          <button type="button" class="btn btn-sm" id="chief-drawer-open" hidden aria-expanded="false" title="展开/收起中枢面板">
+          <button type="button" class="btn btn-sm" id="swarm-open" aria-controls="swarm-panel" aria-expanded="false">
+            ${icon("members",15)} <span>Galaxia</span><small></small>
+          </button>
+          <button type="button" class="btn btn-sm" id="chief-starmap-open" hidden aria-expanded="false" title="打开 Stella 总星图">
+            <span aria-hidden="true">✦</span>
+            <span>总星图</span>
+          </button>
+          <button type="button" class="btn btn-sm" id="chief-drawer-open" hidden aria-expanded="false" title="展开/收起 Stella 面板">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
             <span>面板</span>
           </button>
@@ -1832,8 +1888,8 @@ export function initHerdrView(container, hooks = {}) {
           </div>
         </div>
       </div>
-      <div class="swarm-resizer" id="swarm-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Swarm 宽度" tabindex="0"></div>
-      <aside id="swarm-panel" hidden aria-label="Swarm"></aside>
+      <div class="swarm-resizer" id="swarm-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
+      <aside id="swarm-panel" hidden aria-label="Galaxia 实时协作"></aside>
       </div>
     </div>
   `;
@@ -1861,6 +1917,10 @@ export function initHerdrView(container, hooks = {}) {
   const activeTitleEl = container.querySelector("#herdr-active-title");
   const activeAgentEl = container.querySelector("#herdr-active-agent");
   const wsTagEl = container.querySelector("#herdr-ws-tag");
+  const chiefStarmapOpenBtn = container.querySelector("#chief-starmap-open");
+  chiefStarmapOpenBtn?.addEventListener("click", () => {
+    subpanelPaneEl.__toggleChiefStarmap?.();
+  });
   const chiefDrawerOpenBtn = container.querySelector("#chief-drawer-open");
   chiefDrawerOpenBtn?.addEventListener("click", () => {
     subpanelPaneEl.__toggleChiefDrawer?.();
@@ -2055,7 +2115,7 @@ export function initHerdrView(container, hooks = {}) {
 
   function renderComposerPrediction(sid = composerSid) {
     if (!predictionGhostEl) return;
-    const predSvc = getService("composerPredictions");
+    const predSvc = getService("spark");
     const session = sid ? sessionFor(sid) : null;
     const text = sid ? predictionsBySession.get(sid) : "";
     const canShow =
@@ -2081,7 +2141,7 @@ export function initHerdrView(container, hooks = {}) {
     predictionReqSeq.set(sid, (predictionReqSeq.get(sid) || 0) + 1);
     if (sid === composerSid) renderComposerPrediction(sid);
     if (cancelBackend) {
-      void getService("composerPredictions")?.cancel?.(sid);
+      void getService("spark")?.cancel?.(sid);
     }
   }
 
@@ -2100,7 +2160,7 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   async function requestComposerPrediction(sid, session, meta) {
-    const predSvc = getService("composerPredictions");
+    const predSvc = getService("spark");
     if (!predSvc || !session || !predSvc.isAgentEnabled(session.agent)) return;
     if (queues.has(sid) || controls.active(sid) || drafts.get(sid) || (sid === composerSid && promptInput.value)) return;
     const seq = (predictionReqSeq.get(sid) || 0) + 1;
@@ -2123,9 +2183,9 @@ export function initHerdrView(container, hooks = {}) {
         approval_mode: permissionFor(session.agent),
         recent_messages: recent,
       });
-      if (predictionReqSeq.get(sid) !== seq || getService("composerPredictions") !== predSvc || !predSvc.isAgentEnabled(session.agent)) return;
+      if (predictionReqSeq.get(sid) !== seq || getService("spark") !== predSvc || !predSvc.isAgentEnabled(session.agent)) return;
       if (res?.error) {
-        console.warn("[composer-predictions]", session.agent, res.error);
+        console.warn("[spark]", session.agent, res.error);
       }
       const text = typeof res?.prediction === "string" ? res.prediction.trim() : "";
       if (text && !controls.active(sid) && (!promptInput.value || sid !== composerSid)) {
@@ -2135,7 +2195,7 @@ export function initHerdrView(container, hooks = {}) {
       }
       if (sid === composerSid) renderComposerPrediction(sid);
     } catch (err) {
-      console.warn("[composer-predictions]", session.agent, err);
+      console.warn("[spark]", session.agent, err);
       if (predictionReqSeq.get(sid) === seq) {
         predictionsBySession.delete(sid);
         if (sid === composerSid) renderComposerPrediction(sid);
@@ -2147,8 +2207,8 @@ export function initHerdrView(container, hooks = {}) {
     acceptComposerPrediction();
   });
   subscribeStore((topic) => {
-    if (topic === "plugins" || topic === "plugin:composerPredictions") {
-      if (!getService("composerPredictions")) predictionsBySession.clear();
+    if (topic === "plugins" || topic === "plugin:spark") {
+      if (!getService("spark")) predictionsBySession.clear();
       renderComposerPrediction(composerSid);
     }
   });
@@ -2201,6 +2261,13 @@ export function initHerdrView(container, hooks = {}) {
   const collapsedFolders = loadCollapsedFolders();
   let agentsCatalog = [];
   let activeSubView = "chat";
+  let projectHubCtrl = null;
+  function disposeProjectHub() {
+    if (projectHubCtrl) {
+      projectHubCtrl.destroy();
+      projectHubCtrl = null;
+    }
+  }
   let projectFolders = [];
   let syncFolderPicker = null;
   let syncModelPicker = null;
@@ -2701,27 +2768,43 @@ export function initHerdrView(container, hooks = {}) {
   }
   renderQuotaDock();
 
-  const isSwarmPluginActive = () => Boolean(getService("swarm"));
-  const canShowSwarmTopbar = () => Boolean(getService("swarm")?.showTopbarButton?.());
-  const canUseSwarmSlash = () => Boolean(getService("swarm")?.enableSlashCommand?.());
+  const isSwarmPluginActive = () => Boolean(getService("galaxia"));
+  const canShowSwarmTopbar = () => Boolean(getService("galaxia")?.showTopbarButton?.());
+  const canUseSwarmSlash = () => Boolean(getService("galaxia")?.enableSlashCommand?.());
+  function syncLumenTopbarUi() {
+    const lumenBtn = container.querySelector("#lumen-session-btn");
+    if (!lumenBtn) return;
+    const isChat = activeSubView === "chat";
+    const hasSid = Boolean(store.herdr.selectedSessionId);
+    lumenBtn.hidden = !isChat || !hasSid || !Boolean(getService("lumen"));
+  }
   function syncSwarmPluginUi() {
     const isOrch = activeSubView === "chief" || activeSubView.startsWith("swarm:");
+    const isProjectHub = activeSubView.startsWith("project:");
     const swarmOpenBtn = container.querySelector("#swarm-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || !canShowSwarmTopbar();
-    if (isOrch || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || isProjectHub || !canShowSwarmTopbar();
+    syncLumenTopbarUi();
+    if (isOrch || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
     else swarm?.sync();
   }
 
   let serviceSet="";
-  let iuiChatState = Boolean(getService("intelligentUi")?.isChatEnabled?.());
+  const currentIrisSig = () => {
+    const iris = getService("iris");
+    return iris ? `${Boolean(iris.isChatEnabled?.())}|${iris.getTier?.() || "standard"}` : "off";
+  };
+  let irisStateSig = currentIrisSig();
   subscribeStore((topic) => {
-    if (topic === "plugins" || topic === "plugin:swarm") {
+    if (topic === "plugins" || topic === "plugin:galaxia") {
       syncSwarmPluginUi();
     }
-    if (topic === "plugins" || topic === "plugin:intelligentUi") {
-      const nextIui = Boolean(getService("intelligentUi")?.isChatEnabled?.());
-      if (nextIui !== iuiChatState) {
-        iuiChatState = nextIui;
+    if (topic === "plugins" || topic === "plugin:lumen") {
+      syncLumenTopbarUi();
+    }
+    if (topic === "plugins" || topic === "plugin:iris") {
+      const nextSig = currentIrisSig();
+      if (nextSig !== irisStateSig) {
+        irisStateSig = nextSig;
         if (activeSubView === "chat") {
           feed = null;
           renderConversation();
@@ -2865,15 +2948,16 @@ export function initHerdrView(container, hooks = {}) {
 
   const agentPane = document.createElement("div");
   agentPane.className = "agent-workspace";
-  const workspaceTools = initAgentWorkspace(agentPane, openProject);
+  const workspaceTools = initAgentWorkspace(agentPane, openProject, () => switchSubView("chat"));
   const workspaceButtons = container.querySelectorAll("[data-workspace]");
   for (const button of workspaceButtons) {
     button.onclick = () => switchSubView(button.dataset.workspace);
   }
   let workspaceProject;
-  function switchSubView(viewName) {
-    if (["trees", "hooks"].includes(viewName) && !["trees", "hooks"].includes(activeSubView)) {
-      workspaceProject = selectedLocalProject();
+  function switchSubView(viewName, explicitProject = "") {
+    if (["trees", "hooks"].includes(viewName)) {
+      if (explicitProject) workspaceProject = explicitProject;
+      else if (!["trees", "hooks"].includes(activeSubView)) workspaceProject = selectedLocalProject();
     }
     workspaceTools.hide();
     for (const button of workspaceButtons) {
@@ -2886,21 +2970,33 @@ export function initHerdrView(container, hooks = {}) {
       selectedNewChatFolderId = TEMP_CHAT_FOLDER_ID;
     }
     const effectiveView = viewName === "temp_chat" ? "new_chat" : viewName;
+    disposeProjectHub();
     activeSubView = effectiveView;
     library.topState();
     const isChat = effectiveView === "chat";
     const isChief = effectiveView === "chief";
+    const isProjectHub = effectiveView.startsWith("project:");
     const isOrch = isChief || effectiveView.startsWith("swarm:");
     chatPaneEl.classList.toggle("is-hidden", !isChat);
     composerWrapEl.classList.toggle("is-hidden", !isChat);
     subpanelPaneEl.classList.toggle("is-hidden", isChat);
-    subpanelPaneEl.classList.toggle("is-orch-mode", isOrch);
+    subpanelPaneEl.classList.toggle("is-orch-mode", isOrch || isProjectHub);
     chiefCardEl?.classList.toggle("is-active", isChief);
+    if (!isProjectHub) {
+      for (const el of sessionListEl.querySelectorAll(".folder-header.is-selected")) {
+        el.classList.remove("is-selected");
+        el.querySelector("[data-open-project]")?.removeAttribute("aria-current");
+      }
+    }
     const swarmOpenBtn = container.querySelector("#swarm-open");
+    const chiefStarmapBtn = container.querySelector("#chief-starmap-open");
     const chiefDrawerBtn = container.querySelector("#chief-drawer-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || !canShowSwarmTopbar();
+    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || isProjectHub || !canShowSwarmTopbar();
+    if (chiefStarmapBtn) chiefStarmapBtn.hidden = !isChief;
     if (chiefDrawerBtn) chiefDrawerBtn.hidden = !isChief;
-    if (isOrch || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    syncLumenTopbarUi();
+    if (isOrch || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if (isProjectHub) closeLumenPopover({ restoreFocus: false });
 
     if (!isChat) {
       controls.hide();
@@ -2914,7 +3010,7 @@ export function initHerdrView(container, hooks = {}) {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
           btn.classList.remove("is-active");
         }
-        activeTitleEl.textContent = store.nexus.chief_name || "中枢";
+        activeTitleEl.textContent = store.nexus.chief_name || "Stella";
       } else if (effectiveView.startsWith("swarm:")) {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
           btn.classList.remove("is-active");
@@ -2922,6 +3018,13 @@ export function initHerdrView(container, hooks = {}) {
         const rid = effectiveView.slice(6);
         const rm = (store.nexus.swarm_rooms || []).find((r) => r.id === rid);
         activeTitleEl.textContent = rm?.title || "群聊";
+      } else if (isProjectHub) {
+        for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
+          btn.classList.remove("is-active");
+        }
+        const pid = effectiveView.slice(8);
+        const folder = projectFolders.find((f) => f.id === pid);
+        activeTitleEl.textContent = folder?.name || "项目工作区";
       } else {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
           btn.classList.toggle("is-active", btn.dataset.subview === effectiveView);
@@ -2930,7 +3033,7 @@ export function initHerdrView(container, hooks = {}) {
         activeTitleEl.textContent = ({trees:"Git 工作树",hooks:"Agent Hooks"})[effectiveView] || navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
-      if (!isOrch && isSwarmPluginActive()) swarm?.sync();
+      if (!isOrch && !isProjectHub && isSwarmPluginActive()) swarm?.sync();
     } else {
       for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
         btn.classList.toggle("is-active", btn.dataset.subview === "chat");
@@ -2973,12 +3076,13 @@ export function initHerdrView(container, hooks = {}) {
     `;
   }
 
-  function buildUiRenderBlock({ title, spec, markup }) {
+  function buildUiRenderBlock({ title, spec, markup, html }) {
     const parts = [];
     const cleanTitle = String(title || "").trim();
     const hasMarkupStr = typeof markup === "string" && markup.trim().length > 0;
     const hasSpec = spec != null && (typeof spec === "object" || (typeof spec === "string" && spec.trim().length > 0));
-    if (!hasMarkupStr && !hasSpec) return "";
+    const hasHtml = typeof html === "string" && html.trim().length > 0;
+    if (!hasMarkupStr && !hasSpec && !hasHtml) return "";
     if (hasMarkupStr) {
       const body = markup.trim();
       if (cleanTitle && !/\btitle\s*=/.test(body)) {
@@ -2993,7 +3097,60 @@ export function initHerdrView(container, hooks = {}) {
       const heading = cleanTitle && !hasMarkupStr ? `**${cleanTitle}**\n\n` : "";
       parts.push(`${heading}\`\`\`ui-spec\n${safeJson}\n\`\`\``);
     }
+    if (hasHtml && !hasMarkupStr && !hasSpec) {
+      const safeHtml = html.trim().replace(/```/g, "`\u200b``");
+      const heading = cleanTitle ? `**${cleanTitle}**\n\n` : "";
+      parts.push(`${heading}\`\`\`iris-boost\n${safeHtml}\n\`\`\``);
+    }
     return parts.join("\n\n");
+  }
+
+  function dispatchIrisPrompt(sid, prompt) {
+    const targetSid = sid || composerSid || store.herdr.selectedSessionId;
+    if (!targetSid || !prompt) return;
+    const canSendNow = Boolean(sessionFor(targetSid)) && !controls.active(targetSid);
+    if (canSendNow) {
+      void sendChatMessage(targetSid, prompt);
+    } else if (promptInput && !promptInput.disabled) {
+      promptInput.value = prompt;
+      drafts.set(composerSid || targetSid, prompt);
+      promptInput.focus();
+      controls.setNotice(composerSid || targetSid, "当前会话忙或只读，已将 Iris 交互内容填入输入框");
+    }
+  }
+
+  function makeIrisHydrateOptions(sid) {
+    return {
+      sessionId: sid || "",
+      onSwitchTier: async (nextTier) => {
+        const iris = getService("iris");
+        if (!iris?.setTier) return;
+        await iris.setTier(nextTier);
+        feed = null;
+        renderConversation();
+      },
+      onAction: (info, snapshot) => {
+        if (!info) return;
+        if (info.source === "boost") {
+          const payloadStr = info.payload != null ? JSON.stringify(info.payload) : "";
+          const clipped = payloadStr.length > 800 ? payloadStr.slice(0, 800) + "…" : payloadStr;
+          const msg = `[Iris Boost · ${info.widgetId || "widget"}] 动作 ${info.action}${clipped ? `：${clipped}` : ""}`;
+          dispatchIrisPrompt(info.sessionId || sid, msg);
+          return;
+        }
+        if (info.dispatch) {
+          if (info.action === "submit") {
+            const vals = JSON.stringify(info.values || snapshot || {});
+            const msg = `[Iris 表单 · ${info.target || "form"}] ${vals}`;
+            dispatchIrisPrompt(info.sessionId || sid, msg);
+          } else {
+            const detail = info.value ? `：${info.value}` : "";
+            const msg = `[Iris 交互 · ${info.label || info.target || info.action}]${detail}`;
+            dispatchIrisPrompt(info.sessionId || sid, msg);
+          }
+        }
+      },
+    };
   }
 
   function resolveUiRenderSessionId(rawSid) {
@@ -3045,7 +3202,7 @@ export function initHerdrView(container, hooks = {}) {
 
   function applyNexusSnapshot(next) {
     if (!next) return;
-    store.nexus.chief_name = next.chief_name || "中枢";
+    store.nexus.chief_name = next.chief_name || "Stella";
     store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
     store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
     store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
@@ -3074,7 +3231,7 @@ export function initHerdrView(container, hooks = {}) {
 
   function renderOrchestratorSidebar() {
     if (!chiefCardEl || !swarmListEl) return;
-    const chiefName = store.nexus.chief_name || "中枢";
+    const chiefName = store.nexus.chief_name || "Stella";
     const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
     if (chiefAvatarEl && chiefAvatarEl.getAttribute("src") !== chiefAvatar) {
       chiefAvatarEl.setAttribute("src", chiefAvatar);
@@ -3125,17 +3282,26 @@ export function initHerdrView(container, hooks = {}) {
 
   const toggleFoldersBtn = container.querySelector("#btn-toggle-folders");
 
-  function folderBlock({ id, label, icon, title = label, parent = "", action = "", rows, project=false, section=false }) {
+  function folderBlock({ id, label, icon, title = label, path = "", parent = "", action = "", rows, project=false, section=false }) {
     const collapsed = collapsedFolders.has(id);
+    const selected = project && activeSubView === `project:${id}`;
     return `<div class="folder-group${collapsed ? " is-collapsed" : ""}${section ? " library-section" : ""}" data-fid="${escapeHtml(id)}" ${project ? `data-library-key="${escapeHtml(id)}" draggable="true"` : ""}>
-      <div class="folder-header">
-        <button type="button" class="folder-toggle" data-toggle-folder="${escapeHtml(id)}"
+      <div class="folder-header${selected ? " is-selected" : ""}">
+        ${project ? `<button type="button" class="folder-chevron-btn" data-toggle-folder="${escapeHtml(id)}"
+                aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开" : "收起"} ${escapeHtml(label)}" title="${collapsed ? "展开对话列表" : "收起对话列表"}">
+          <svg class="folder-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
+        </button>
+        <button type="button" class="folder-open-btn" data-open-project="${escapeHtml(id)}" data-project-path="${escapeHtml(path || title)}" data-project-name="${escapeHtml(label)}" ${selected ? 'aria-current="true"' : ""} title="${escapeHtml(title)}">
+          ${icon}
+          <span class="folder-name">${escapeHtml(label)}</span>
+          ${parent ? `<span class="folder-parent">${escapeHtml(parent)}</span>` : ""}
+        </button>` : `<button type="button" class="folder-toggle" data-toggle-folder="${escapeHtml(id)}"
                 aria-expanded="${!collapsed}" title="${escapeHtml(title)}">
           <svg class="folder-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
           ${icon}
           <span class="folder-name">${escapeHtml(label)}</span>
           ${parent ? `<span class="folder-parent">${escapeHtml(parent)}</span>` : ""}
-        </button>
+        </button>`}
         ${action}
       </div>
       <div class="folder-items">${rows}</div>
@@ -3334,7 +3500,7 @@ export function initHerdrView(container, hooks = {}) {
     }));
 
     const focused = sessionListEl.contains(document.activeElement) ? document.activeElement : null;
-    const attr = ["data-sid","data-term","data-past","data-toggle-folder","data-expand-group","data-new-in-folder"].find(a => focused?.hasAttribute(a));
+    const attr = ["data-sid","data-term","data-past","data-open-project","data-toggle-folder","data-expand-group","data-new-in-folder"].find(a => focused?.hasAttribute(a));
     const top = sessionListEl.scrollTop;
     sessionListEl.innerHTML = folderBlocks.join("") || `<div class="library-empty-state">${icon(lib.prefs.view === "activity" ? "activity" : "find",24)}<span>${lib.prefs.view === "activity" ? "暂时没有新动态" : "没有匹配的对话"}</span></div>`;
     if (attr) [...sessionListEl.querySelectorAll("["+attr+"]")].find(n => n.getAttribute(attr) === focused.getAttribute(attr))?.focus({preventScroll:true});
@@ -3498,9 +3664,11 @@ export function initHerdrView(container, hooks = {}) {
         kind: "ui_widget",
         id: wid,
         title: String(w.title || "").trim(),
+        tier: String(w.tier || (w.html ? "boost" : "light")).toLowerCase(),
         content,
         spec: w.spec ?? null,
         markup: typeof w.markup === "string" ? w.markup : "",
+        html: typeof w.html === "string" ? w.html : "",
         timestamp_ms: ts,
         rev: 0,
       };
@@ -3570,8 +3738,8 @@ export function initHerdrView(container, hooks = {}) {
         : prevRow?.entry?.kind === "prompt" ? prevRow.entry.content : "";
       const afterSkillCommand = Boolean(prevText && isSkillCommandText(prevText));
       const html = row.call ? swarmResult(row.call, renderSafeMarkdown)
-        : row.turn ? renderTurnHtml(row.turn, bodies, terminalHasTranscript === null, { afterSkillCommand })
-        : row.entry ? renderChatEntryHtml(row.entry, row.index, bodies, terminalHasTranscript === null, { afterSkillCommand })
+        : row.turn ? renderTurnHtml(row.turn, bodies, terminalHasTranscript === null, { afterSkillCommand, sessionId: sid })
+        : row.entry ? renderChatEntryHtml(row.entry, row.index, bodies, terminalHasTranscript === null, { afterSkillCommand, sessionId: sid })
         : `<div class="account-note herdr-earlier">${escapeHtml(row.note)}${row.earlier ? '<button type="button" class="btn btn-sm" data-load-earlier>加载更早消息</button>' : ""}</div>`;
       if (html) parts.push(html);
       else row.empty = true;
@@ -3606,7 +3774,7 @@ export function initHerdrView(container, hooks = {}) {
     }
     const liveStreamPlan = latestPlanFromEntry(activeStreams.get(sid)?.entry);
     paintPinnedPlan(liveStreamPlan || latestPlanFromRows(rows), sid);
-    hydrateIntelligentUi(fragment);
+    hydrateIris(fragment, makeIrisHydrateOptions(sid));
     // When a stream finishes, keep any details the reader is inspecting open.
     const previous = old[start];
     if (previous?.entry?._pending && rows[start]?.entry?.raw?.agent_meta) {
@@ -3733,6 +3901,7 @@ export function initHerdrView(container, hooks = {}) {
       connection: sid === subscribedSessionId ? store.herdr.wsStatus : termSession?.is_live ? "error" : "idle",
       selection: displaySession ? composerSelection(displaySession) : null});
     updateSwitchTerminalBtn({ sid, chatSession, pastEntry, termSession });
+    syncLumenTopbarUi();
     paintQueue();
     if (!sid || (!chatSession && !termSession && !pastEntry)) {
       activeTitleEl.textContent = "未选择会话";
@@ -4049,6 +4218,35 @@ export function initHerdrView(container, hooks = {}) {
 
   async function renderSubpanel(viewName) {
     resetNewChatView();
+    if (viewName.startsWith("project:")) {
+      disposeProjectHub();
+      const pid = viewName.slice(8);
+      const folder = projectFolders.find((f) => f.id === pid);
+      if (!folder) {
+        switchSubView("new_chat");
+        return;
+      }
+      activeTitleEl.textContent = folder.name;
+      subpanelPaneEl.scrollTop = 0;
+      projectHubCtrl = renderProjectHub(subpanelPaneEl, {
+        projectPath: folder.path,
+        projectName: folder.name,
+        openSession: (sid) => {
+          if (sid) selectSession(sid);
+        },
+        openRoom: (rid) => {
+          if (rid) openSwarmRoom(rid);
+        },
+        openProject,
+        avatar: (t) => agentSvg(t, customAgentIconByType),
+        markdown: renderSafeMarkdown,
+        onExit: () => {
+          switchSubView(store.herdr.selectedSessionId ? "chat" : "new_chat");
+          renderSidebar();
+        },
+      });
+      return;
+    }
     if (viewName === "trees" || viewName === "hooks") {
       subpanelPaneEl.replaceChildren(agentPane);
       subpanelPaneEl.scrollTop = 0;
@@ -4066,7 +4264,7 @@ export function initHerdrView(container, hooks = {}) {
         onStateChange: () => {
           renderOrchestratorSidebar();
           if (activeSubView === "chief") {
-            activeTitleEl.textContent = store.nexus.chief_name || "中枢";
+            activeTitleEl.textContent = store.nexus.chief_name || "Stella";
             renderSubpanel("chief");
           }
         },
@@ -4380,7 +4578,8 @@ export function initHerdrView(container, hooks = {}) {
           const folderIdAtSubmit = selectedNewChatFolderId;
           const isTemp = selectedNewChatFolderId === TEMP_CHAT_FOLDER_ID;
           const folder = isTemp ? null : projectFolders.find((f) => f.id === selectedNewChatFolderId);
-          if (!isAgentCatalogLoaded(agent)) await loadAgentCatalog(agent);
+          // Do not block new-chat submission on slow CLI catalog probing; warm it in background.
+          if (!isAgentCatalogLoaded(agent)) void loadAgentCatalog(agent);
           const { model, thinking } = deckSelection(agent);
           const targetDir = await resolveTargetWorkingDir(isTemp, folder);
           const session = await api.herdrAgentCreate(agent, targetDir || null, Array.from(text.split(/\r?\n/)[0] || files[0]?.name || "").slice(0,60).join("") || null, model, thinking);
@@ -4396,14 +4595,23 @@ export function initHerdrView(container, hooks = {}) {
           }
           msgEl.textContent = "";
           registerChat(session);
+          // Seed empty detail cache immediately so switching to the new chat renders synchronously without waiting for disk/transcript round-trips.
+          if (!detailsBySessionId.has(session.id)) {
+            detailsBySessionId.set(session.id, {
+              ...session,
+              messages: [],
+              loaded: true,
+            });
+          }
           renderSidebar();
+          // Start streaming immediately before awaiting secondary UI refreshes.
+          const sendPromise = sendChatMessage(session.id, text, null, { checked: checkRun, files, approvalMode });
           // A slow create must not steal focus back from another conversation.
           if (unchanged && activeSubView === "new_chat" && form.isConnected &&
               selectedNewChatFolderId === folderIdAtSubmit && selectedNewChatAgent === agent) {
-            await selectSession(session.id);
+            void selectSession(session.id);
           }
-          // Creation is complete. A different conversation needn't wait for this reply.
-          void sendChatMessage(session.id, text, null, { checked: checkRun, files, approvalMode });
+          void sendPromise;
         } catch (err) {
           const currentMsg = subpanelPaneEl.querySelector("#new-chat-msg");
           if (currentMsg) {
@@ -4999,8 +5207,17 @@ export function initHerdrView(container, hooks = {}) {
   sessionListEl.addEventListener("click", (e) => {
     const menu = e.target.closest("[data-chat-menu],[data-folder-menu],[data-section-menu]");
     if (menu) {
-      const target = menu.parentElement.querySelector(".conv-row,.folder-toggle");
+      const target = menu.parentElement.querySelector(".conv-row,.folder-open-btn,.folder-toggle");
       openSidebarContextMenu(e,target);
+      return;
+    }
+    const openProjBtn = e.target.closest("[data-open-project]");
+    if (openProjBtn) {
+      const pid = openProjBtn.dataset.openProject || "";
+      if (pid) {
+        switchSubView(`project:${pid}`);
+        renderSidebar();
+      }
       return;
     }
     const expand = e.target.closest("[data-expand-group]");
@@ -5208,13 +5425,13 @@ export function initHerdrView(container, hooks = {}) {
       return;
     }
 
-    const folderHead = targetEl.closest("[data-toggle-folder]");
+    const folderHead = targetEl.closest("[data-open-project],[data-toggle-folder]");
     if (folderHead) {
-      if (library.sectionMenu(folderHead.dataset.toggleFolder,folderHead,event)) {
+      const fidRaw = folderHead.dataset.openProject || folderHead.dataset.toggleFolder;
+      if (library.sectionMenu(fidRaw,folderHead,event)) {
         event.preventDefault();
         return;
       }
-      const fidRaw = folderHead.dataset.toggleFolder;
       if (fidRaw === "temp-chat") return;
       const folder = projectFolders.find((f) => f.id === fidRaw);
       if (!folder) return;
@@ -5264,7 +5481,9 @@ export function initHerdrView(container, hooks = {}) {
               expandedGroups.delete(folder.id);
               persistFolders();
               if (selectedNewChatFolderId === folder.id) selectedNewChatFolderId = TEMP_CHAT_FOLDER_ID;
-              if (rows.some(row => row.sid === store.herdr.selectedSessionId)) {
+              if (activeSubView === `project:${folder.id}`) {
+                switchSubView("new_chat");
+              } else if (rows.some(row => row.sid === store.herdr.selectedSessionId)) {
                 store.herdr.selectedSessionId = null;
                 if (activeSubView === "chat") switchSubView("new_chat");
               }
@@ -5404,7 +5623,8 @@ export function initHerdrView(container, hooks = {}) {
     }
     const dir = cwd || selectedLocalProject();
     if (dir && !terminal) list.push(["files", "浏览当前文件夹", () => openProjectFiles(dir), false, "panel"]);
-    if (!terminal) list.push(["swarm", "调用多个 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"]);
+    if (!terminal) list.push(["galaxia", "发起 Galaxia / Dispersion 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"]);
+    if (!terminal) list.push(["swarm", "（兼容）同 /galaxia 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"]);
     if (!fresh) {
       list.push(
         ["new", "在当前文件夹新建对话", openCurrentFolderChat, false, "panel"],
@@ -5687,7 +5907,7 @@ export function initHerdrView(container, hooks = {}) {
       push(item);
     }
 
-    // 2. Enabled Astrism non-agent plugins (e.g. intelligent-ui, magpie, aria2)
+    // 2. Enabled Astrism non-agent plugins (e.g. iris, magpie, aria2)
     for (const p of BUNDLED_PLUGINS || []) {
       const m = p?.manifest;
       if (!m || m.id.startsWith("agent-")) continue;
@@ -5944,7 +6164,7 @@ export function initHerdrView(container, hooks = {}) {
       const old = view.nodes[i];
       if (old?.value === value) return;
       const bodies = [];
-      const html = partHtml(part, entry.tools, bodies, true);
+      const html = partHtml(part, entry.tools, bodies, true, sid);
       const fragment = timelineFragment(html || "<div></div>", bodies);
       const node = fragment.firstElementChild;
       if (old) {
@@ -5961,7 +6181,7 @@ export function initHerdrView(container, hooks = {}) {
         }
         old.node.replaceWith(node);
       } else view.parts.append(node);
-      hydrateIntelligentUi(node);
+      hydrateIris(node, makeIrisHydrateOptions(sid));
       const command = part.kind === "tool" && node.querySelector(".tl-command");
       if (command) groupCommand(command, groups);
       view.nodes[i] = {value, node};
@@ -6352,7 +6572,7 @@ export function initHerdrView(container, hooks = {}) {
       onSaved: () => {
         renderOrchestratorSidebar();
         if (activeSubView === "chief") {
-          activeTitleEl.textContent = store.nexus.chief_name || "中枢";
+          activeTitleEl.textContent = store.nexus.chief_name || "Stella";
           renderSubpanel("chief");
         }
         notifyStore("nexus");
@@ -6472,7 +6692,7 @@ export function initHerdrView(container, hooks = {}) {
   }
   function launchHive(initial, input, origin) {
     if (!isSwarmPluginActive() || !canUseSwarmSlash()) {
-      notifyHiveLaunch(origin, input, "Swarm 插件已停用或未启用 /swarm 命令，请在插件面板中开启。");
+      notifyHiveLaunch(origin, input, "Galaxia 插件已停用或未启用 /galaxia 命令，请在插件面板中开启。");
       return;
     }
     const original = input?.value;
@@ -6486,7 +6706,7 @@ export function initHerdrView(container, hooks = {}) {
     const directory = defaultHiveDir(origin);
     const leadAgent = defaultLeadAgent(origin);
     if (!cleanGoal) {
-      notifyHiveLaunch(origin, input, "请输入 /swarm <目标> 以发起协作。");
+      notifyHiveLaunch(origin, input, "请输入 /galaxia <目标> 以发起协作。");
       return;
     }
     if (!directory) {
@@ -6693,9 +6913,11 @@ export function initHerdrView(container, hooks = {}) {
       kind: "ui_widget",
       id: String(payload.widget_id || `ui-${Date.now()}`),
       title: String(payload.title || "").trim(),
+      tier: String(payload.tier || (payload.html ? "boost" : "light")).toLowerCase(),
       content,
       spec: payload.spec ?? null,
       markup: typeof payload.markup === "string" ? payload.markup : "",
+      html: typeof payload.html === "string" ? payload.html : "",
       timestamp_ms: Number(payload.timestamp_ms) || Date.now(),
       rev: 0,
     };
@@ -6965,6 +7187,13 @@ export function initHerdrView(container, hooks = {}) {
       const files = editingFiles.get(root) || [];
       if (!text && !files.length) return;
       await sendChatMessage(feed.sid, text, row.entry, { files, onAccepted: () => cancelEditUserMessage(root) });
+    } else if (e.target.closest("[data-iris-enhance]")) {
+      const raw = row.turn ? turnText(row.turn) : row.entry?.content;
+      const clean = String(assistantContent(raw).text || "").trim();
+      if (!clean) return;
+      const excerpt = clean.length > 2400 ? clean.slice(0, 2400) + "\n…" : clean;
+      const enhancePrompt = `请使用 \`iris_render(tier="boost", title="...", html="...")\`（若无 MCP 工具则输出 \`\`\`iris-boost 代码块），将下面这条回复转化为简洁、可交互、自适应深浅色主题的 Iris Boost HTML 可视化卡片：\n\n${excerpt}`;
+      dispatchIrisPrompt(feed?.sid, enhancePrompt);
     } else if (e.target.closest("[data-msg-retry]")) {
       const prompt = row.entry.retryPrompt;
       await sendChatMessage(feed.sid, prompt.content, prompt);
@@ -7004,7 +7233,7 @@ export function initHerdrView(container, hooks = {}) {
     const total=[...sources.keys()].reduce((n,k)=>n+memberCounts.get(k),room?.members?.length || 0)
       +calls.reduce((n,r)=>n+(r.members?.length || 0),0);
     return {
-      owner:origin || activeSubView,title,total,origin,canQuote:!!session || !!room && !room.hive,
+      owner:origin || activeSubView,title,total,origin,cwd:session?.cwd || term?.project || "",canQuote:!!session || !!room && !room.hive,
       runs:()=>[
         ...(room ? [room.hive ? room : groupRun(room)] : []),
         ...Array.from(sources.values(),source=>nativeRun(source,memberGroups.get(source.key),
@@ -7024,11 +7253,17 @@ export function initHerdrView(container, hooks = {}) {
         return renderTurnHtml(turn,bodies,false,{afterSkillCommand:isSkillCommandText(prev)});
       }).join("");
       const fragment=timelineFragment(html,bodies);
-      hydrateIntelligentUi(fragment);
+      hydrateIris(fragment, makeIrisHydrateOptions(swarmScope()?.key || ""));
       fragment.querySelectorAll(".msg-actions").forEach(el=>el.remove());
       return fragment;
     },
     quote:quoteReference,
+    openStarmap(roomId) {
+      const targetId = roomId || (store.nexus.swarm_rooms || []).find((r) => r.hive)?.id || (store.nexus.swarm_rooms || [])[0]?.id;
+      swarm?.close({ restore: false });
+      if (targetId) openSwarmRoom(targetId);
+      else openChief();
+    },
     copyCode:btn=>copyMessage(btn,btn.closest(".md-code-block")?.querySelector("pre code")?.textContent),
     refresh:()=>{historyLoadedAt=0;return refresh();},
     update(room) {
@@ -7037,6 +7272,17 @@ export function initHerdrView(container, hooks = {}) {
       else if (activeSubView.startsWith("swarm:")) subpanelPaneEl.__orchPaintSwarmFeed?.();
     },
   });
+
+  container.querySelector("#lumen-session-btn")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    const sid = store.herdr.selectedSessionId || "";
+    if (!sid || activeSubView !== "chat") return;
+    const termSession = store.herdr.sessions.find((s) => s.id === sid);
+    const cwd = projectForChanges(sid) || termSession?.project || "";
+    const sessionTitle = activeTitleEl?.textContent || sid;
+    void openSessionLumenPopover(btn, sid, cwd, sessionTitle);
+  });
+
   syncSwarmPluginUi();
 
   function openProject(path) {
