@@ -197,6 +197,12 @@ async fn herdr_native_pipe_handshake_and_status() {
         *client.heartbeat.lock().await = Some(super::HerdClient::start_rpc(io));
         let reply = client.request("", "server.status", json!({}), Duration::from_secs(2)).await.unwrap();
         assert_eq!(reply["live"], 2);
+        // A live connection for the previous path must never service the new selection.
+        let missing = std::env::temp_dir().join(format!("missing-hc-{}", super::now_ms()));
+        let err = client.request(missing.to_str().unwrap(), "server.status", json!({}),
+            Duration::from_secs(2)).await.unwrap_err();
+        assert!(!err.is_empty());
+        assert!(client.heartbeat.lock().await.is_none());
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(responder, request);

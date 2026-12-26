@@ -89,6 +89,7 @@ impl Default for HerdClient {
 
 #[derive(Clone)]
 struct RpcConn {
+    configured: String,
     pending: PendingMap,
     tx: mpsc::UnboundedSender<String>,
     alive: Arc<AtomicBool>,
@@ -597,6 +598,7 @@ impl HerdClient {
         let HerdrIo { reader, mut writer, child } = io;
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let conn = RpcConn {
+            configured: String::new(),
             tx,
             alive: Arc::new(AtomicBool::new(true)),
             pending: Arc::new(StdMutex::new(HashMap::new())),
@@ -672,9 +674,13 @@ impl HerdClient {
         } else {
             let slot = if method == "server.status" { &self.heartbeat } else { &self.rpc };
             let mut guard = slot.lock().await;
-            if !guard.as_ref().is_some_and(|c| c.alive.load(Ordering::Acquire)) {
+            if !guard.as_ref().is_some_and(|c| {
+                c.configured == configured.trim() && c.alive.load(Ordering::Acquire)
+            }) {
                 *guard = None;
-                *guard = Some(Self::start_rpc(connect_herdr(configured).await?));
+                let mut conn = Self::start_rpc(connect_herdr(configured).await?);
+                conn.configured = configured.trim().to_owned();
+                *guard = Some(conn);
             }
             guard.as_ref().expect("connected above").clone()
         };
@@ -689,6 +695,18 @@ impl HerdClient {
         }
         let watch_target = Arc::clone(&self.watch_target);
         *guard = Some(tokio::spawn(events_loop(app, watch_target)));
+    }
+
+    pub async fn connection_changed(&self, app: AppHandle) {
+        self.stop_watch().await;
+        self.heartbeat.lock().await.take();
+        self.rpc.lock().await.take();
+        let mut events = self.events_task.lock().await;
+        if let Some(previous) = events.take() {
+            previous.abort();
+            let target = Arc::clone(&self.watch_target);
+            *events = Some(tokio::spawn(events_loop(app, target)));
+        }
     }
 
     pub async fn stop_watch(&self) {
