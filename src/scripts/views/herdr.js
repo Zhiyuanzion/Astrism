@@ -2811,6 +2811,7 @@ export function initHerdrView(container, hooks = {}) {
         openHerdrSession: (sid) => selectSession(sid),
         openSwarmRoom: (rid) => switchSubView(`swarm:${rid}`),
         openPlugins: hooks.openPlugins,
+        getProjectFolders: () => projectFolders,
         onStateChange: () => {
           renderOrchestratorSidebar();
           if (activeSubView === "chief") {

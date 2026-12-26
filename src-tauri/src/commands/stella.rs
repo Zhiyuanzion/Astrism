@@ -30,8 +30,8 @@ const MISSION_LIMIT: usize = 60;
 const SCHEDULE_RUNNING: &str = "运行中";
 const SWARM_MAX_HOP: u8 = 2;
 const MAX_BRAIN_TOOL_ROUNDS: usize = 8;
-const DEFAULT_SOUL: &str = "# 人格与风格\n\n你是 Stella，用户的个人 AI 搭档兼项目总控。\n- 语气自然、真诚、简练，像靠谱的同事直接沟通，不说官话套话，不堆砌客套。\n- 日常闲聊与问答直接自然作答；查代码/项目/Git/会话时主动调只读工具核实一手事实；只有用户要求动手改代码、跑命令或发起协作时，才给出精简可确认的执行方案。\n";
-const DEFAULT_AGENTS: &str = "# 成员分工（Galaxia 星群）\n\n- Claude Code：复杂架构、代码审查与多文件重构。\n- Codex：后端、逻辑与测试。\n- Antigravity：前端、全栈与系统分析。\n- Pi：快速编码与脚本。\n- OMP：轻量定制 Agent。\n- DSH：深度推理与问题诊断。\n\n可用 Dispersion（色散）预览并确认子任务与写入边界后并行委派；群聊中可用 `@agent` 点名协同。\n";
+const DEFAULT_SOUL: &str = "# 人格与风格\n\n你是 Stella，用户的个人 AI 搭档。\n- 自然真诚，跟随用户的语言、语气和篇幅。闲聊短答，不机械加标题或列表。\n- 不用套话、空泛赞美；有不同意见可以直接说清理由。\n- 技术问题说重点，需要详细解释时再展开。\n";
+const DEFAULT_AGENTS: &str = "# 工作规则与成员分工\n\n先用稳定上下文和相关索引，足够就回答；需要证据才有针对性查一处，避免枚举全部项目或历史。未确认当前目录时不猜。变更与委派按应用审批规则执行。\n\nGalaxia 可协调 Native（应用内 Agent）、Claude Code（架构与审查）、Codex（后端与测试）、Antigravity（前端与全栈）、Pi（快速脚本）、OMP（定制）、DSH（问题诊断）；具体能力以当前可用配置为准。可用 Dispersion 预览分工，群聊以 @成员 点名。\n";
 const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：默认用中文，先给结论，再补充必要细节。\n- 常用环境：Stella 主控、Galaxia/Dispersion 协作、Lumen 项目状态、Mirage 长期记忆、Herdr Agent 终端与 aria2 下载。目录及运行状态以实时上下文为准。\n";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -410,6 +410,23 @@ fn chief_system_prompt_with_memory(
     chief_system_prompt_for_stella(state, docs, live_context, memory_override, "", "")
 }
 
+/// Pinned conclusions and recent one-line index, not full log injection.
+fn compact_nexus_memory(memories: &[NexusMemory]) -> String {
+    let mut recent: Vec<_> = memories.iter().filter(|m| !m.pinned).collect();
+    recent.sort_by_key(|m| std::cmp::Reverse(m.created_at_ms));
+    let mut lines = Vec::new();
+    let mut budget = 1600usize;
+    for m in memories.iter().filter(|m|m.pinned).take(6).chain(recent.into_iter().take(10)) {
+        let content = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("[{}] {}",excerpt(&m.tag,48),excerpt(&content,if m.pinned {140} else {72}));
+        let len=line.chars().count()+1;
+        if len > budget { break; }
+        lines.push(line);
+        budget-=len;
+    }
+    lines.join("\n")
+}
+
 fn chief_system_prompt_for_stella(
     state: &NexusState,
     docs: &OrchestratorDocs,
@@ -421,18 +438,7 @@ fn chief_system_prompt_for_stella(
     let chief_name = &state.chief_name;
     let memory_text = match memory_override {
         Some(custom) => custom.to_string(),
-        None => {
-            let memories = &state.memories;
-            let mut recent: Vec<_> = memories.iter().filter(|memory| !memory.pinned).collect();
-            recent.sort_by_key(|memory| std::cmp::Reverse(memory.created_at_ms));
-            memories
-                .iter()
-                .filter(|memory| memory.pinned)
-                .chain(recent.into_iter().take(10))
-                .map(|memory| format!("[{}] {}", memory.tag, memory.content))
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
+        None => compact_nexus_memory(&state.memories),
     };
     let lumen_section = if lumen_context.trim().is_empty() {
         String::new()
@@ -456,11 +462,11 @@ fn chief_system_prompt_for_stella(
     };
 
     format!(
-        r#"你是 {chief_name}（Stella），用户的个人 AI 搭档与 Astrism 总控。用自然、直接、简洁的中文交流，像熟识的工程伙伴一样对话，不要机械复述规则或使用客服/工单腔。
+        r#"你是 {chief_name}（Stella），用户的个人 AI 搭档与 Astrism 总控。跟随用户的语言、语气和所需篇幅；闲聊自然短答，不默认标题或列表，不机械赞美或使用客服套话。有不同意见可给出具体理由。
 
 工作方式：
-1. 普通对话与提问：直接自然回答，不需要附带任何 JSON 计划块。
-2. 事实核查：涉及项目、目录、代码、Git、会话或面板状态时，直接调用内置只读工具（list_projects、list_directory、read_file、search_files、git_inspect、list_sessions、read_session、query_agent_status、inspect_hub_state）查证后作答，不要靠猜。如果用户询问 Astrism 本身的功能、界面、群聊、连接或架构，先调用 query_astrism_guide 按需查询内置产品指南；当前界面、插件和运行状态另行核实。问 Agent 正在做什么、是否完成、卡住或等待审批时，先用 query_agent_status 按已知项目完整路径/会话 ID 查询；不要把聊天记录、调度状态、旧状态或无记录当作 Agent 当前空闲/已完成，更不要为了问状态额外发指令。仅解释使用方法时不要派代理改代码。
+1. 普通对话与提问：优先使用人格、用户偏好、已确认结论及简短索引；足够就直接回答，无需工具或 JSON 计划。只有需补充相关记忆时用 recall_memory 按关键词读取少量片段；不要加载整份记忆或历史。
+2. 事实核查：仅在问题确实需要本机信息时选最小范围的只读工具。已知目录直接用 list_directory、read_file、search_files 或 git_inspect；查指定项目用 list_projects(scope=search,query=项目名或路径)，查当前项目仅使用明确绑定的目录，不把最近会话当当前项目。只有用户明确要求列出所有项目才使用 scope=all；默认不查历史或 Git 分支。会话、状态问题精准查相应工具，不必先枚举项目。问 Agent 正在做什么、是否完成、卡住或等待审批时，先用 query_agent_status 按已知项目完整路径/会话 ID 查询；不要把聊天记录、调度状态、旧状态或无记录当作 Agent 当前空闲/已完成，更不要为了问状态额外发指令。询问 Astrism 功能、界面、群聊、连接或架构优先 query_astrism_guide；普通问答不用查项目。仅解释使用方式不派代理改代码。
 3. 动手执行与协作派发：仅当用户明确要求改代码、跑命令、发起 Galaxia/Dispersion 协作、派发 Agent、下载或建定时任务时，先简述方案并附一个 `nexus-plan` 代码块供用户确认（确认前勿声称已执行）：
 ```nexus-plan
 {{"summary":"简述方案","steps":[{{"title":"步骤标题","kind":"agent|swarm|aria2|schedule|memory","target":"目标Agent/协作总目标/URL/标签","cwd":"项目绝对路径(可选)","payload":"可执行指令或群聊开场消息","interval_minutes":60,"swarm_members":[{{"agent_type":"codex","display_name":"角色名","role":"职责","avatar":"assets/gijinka/codex.png","model":""}}]}}]}}
@@ -579,46 +585,11 @@ fn build_stella_history(messages: &[NexusMessage]) -> Vec<Value> {
     out
 }
 
-async fn resolve_stella_active_cwd(
-    state: &AppState,
-    nexus: &NexusState,
-    explicit_cwd: Option<&str>,
-    live_context: &str,
-) -> Option<String> {
-    if let Some(dir) = explicit_cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        if Path::new(dir).is_dir() {
-            return Some(dir.to_string());
-        }
-    }
-    {
-        let sessions = state.agent_sessions.read().await;
-        if let Some(s) = sessions
-            .iter()
-            .filter(|s| !s.cwd.trim().is_empty() && Path::new(s.cwd.trim()).is_dir())
-            .max_by_key(|s| s.updated_ms)
-        {
-            return Some(s.cwd.trim().to_string());
-        }
-    }
-    if let Some(room) = nexus
-        .swarm_rooms
-        .iter()
-        .find(|r| !r.project_dir.trim().is_empty() && Path::new(r.project_dir.trim()).is_dir())
-    {
-        return Some(room.project_dir.trim().to_string());
-    }
-    for line in live_context.lines() {
-        let trimmed = line.trim();
-        for prefix in ["cwd:", "cwd：", "project_dir:", "项目目录:", "项目目录："] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                let candidate = rest.trim().trim_matches(|c| c == '`' || c == '"');
-                if !candidate.is_empty() && Path::new(candidate).is_dir() {
-                    return Some(candidate.to_string());
-                }
-            }
-        }
-    }
-    None
+fn resolve_stella_active_cwd(explicit_cwd: Option<&str>) -> Option<String> {
+    let dir = explicit_cwd?.trim();
+    tools::validate_safe_path(dir, false, true)
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 fn brain_prompt(
@@ -912,12 +883,13 @@ pub async fn nexus_clear_chat(state: State<'_, AppState>) -> Result<NexusState, 
 }
 
 #[tauri::command]
-pub async fn nexus_ask_brain(
+pub(crate) async fn nexus_ask_brain(
     app: AppHandle,
     state: State<'_, AppState>,
     message: String,
     live_context: Option<String>,
     cwd: Option<String>,
+    known_projects: Option<Vec<tools::KnownProject>>,
 ) -> Result<Value, String> {
     plugins::require_gateway(&state).await?;
     let message = message.trim();
@@ -940,23 +912,24 @@ pub async fn nexus_ask_brain(
 
     let docs = read_orchestrator_docs(&state).await?;
     let live_context = live_context.as_deref().unwrap_or_default();
-    let active_cwd = resolve_stella_active_cwd(&state, &snapshot, cwd.as_deref(), live_context).await;
+    let active_cwd = resolve_stella_active_cwd(cwd.as_deref());
+    let known_projects = known_projects.unwrap_or_default();
+    let tool_context = tools::ToolContext {
+        cwd: active_cwd.as_deref(),
+        known_projects: &known_projects,
+        allow_inventory: tools::explicit_inventory_request(message),
+    };
+    let scoped_live_context = format!("当前项目: {}\n{}",
+        active_cwd.as_deref().unwrap_or("未绑定（不要猜测）"),
+        live_context,
+    );
     let (dreaming_override, lumen_context, agent_roster) = {
         let cfg = state.config.read().await;
         let memory_override = if plugins::mirage::is_taking_over_nexus(&cfg.plugins) {
             let dreaming = state.mirage_state.read().await;
-            let query_aware = plugins::mirage::build_query_aware_prompt(
-                &state.config_path,
-                &cfg.plugins,
-                "stella",
-                Some(message),
-                active_cwd.as_deref(),
-            );
-            Some(
-                query_aware
-                    .or_else(|| plugins::mirage::render_memory_block(&cfg.plugins, &dreaming, "stella"))
-                    .unwrap_or_default(),
-            )
+            // No BM25 search or disk transcript scan on ordinary conversation.
+            // Relevant deep recall is an explicit, bounded tool call.
+            Some(plugins::mirage::stella_context_index(&cfg.plugins, &dreaming))
         } else {
             None
         };
@@ -974,7 +947,7 @@ pub async fn nexus_ask_brain(
     let system_prompt = chief_system_prompt_for_stella(
         &snapshot,
         &docs,
-        live_context,
+        &scoped_live_context,
         dreaming_override.as_deref(),
         &lumen_context,
         &agent_roster,
@@ -1048,7 +1021,7 @@ pub async fn nexus_ask_brain(
             );
 
             let (tool_content, status, detail) =
-                match tools::execute(&state, &tc.name, &tc.arguments).await {
+                match tools::execute_scoped(&state, &tc.name, &tc.arguments, &tool_context).await {
                     Ok((output, detail)) => (output, "done".to_string(), Some(detail)),
                     Err(err) => (
                         json!({ "error": err }).to_string(),

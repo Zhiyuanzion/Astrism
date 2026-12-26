@@ -15,7 +15,7 @@ export { normalizeAgentKey, buildLiveContextSnapshot } from "./stella-shared.js"
 export { openProfileModal, openNewSwarmModal } from "./stella-dialogs.js";
 export { renderSwarmWorkspace } from "./stella-room.js";
 
-export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, onStateChange } = {}) {
+export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, getProjectFolders, onStateChange } = {}) {
   ensureGalaxiaStarmapOverlay();
   const chiefName = store.nexus.chief_name || "Stella";
   const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
@@ -623,7 +623,10 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     sendBtn.disabled = true;
     inputEl.disabled = true;
     try {
-      const res = await api.nexusAskBrain(clean, buildLiveContextSnapshot());
+      const res = await api.nexusAskBrain(clean, buildLiveContextSnapshot(), {
+        // Local-only metadata for an explicit project lookup; not prompt context.
+        knownProjects: (getProjectFolders?.() || []).filter(f => f.path).map(f => ({path:f.path,name:f.name || ""})),
+      });
       store.nexus.thinking = false;
       store.nexus.streamingText = "";
       store.nexus.streamingTools = [];

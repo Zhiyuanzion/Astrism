@@ -1155,8 +1155,8 @@ export const api = {
   nexusSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null) =>
     invokeCmd("nexus_set_brain", { brainModel, brainReasoningEffort, brainAgent, brainTerminalId }),
   nexusClearChat: () => invokeCmd("nexus_clear_chat"),
-  nexusAskBrain: (message, liveContext = null) =>
-    invokeCmd("nexus_ask_brain", { message, liveContext }),
+  nexusAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [] } = {}) =>
+    invokeCmd("nexus_ask_brain", { message, liveContext, cwd, knownProjects }),
   nexusDispatchPlan: (messageId, plan) =>
     invokeCmd("nexus_dispatch_plan", { messageId, plan }),
   nexusCancelPlan: (messageId) =>

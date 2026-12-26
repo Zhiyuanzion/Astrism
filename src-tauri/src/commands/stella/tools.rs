@@ -5,6 +5,9 @@
 //! dispatches remain gated behind explicit user approval (`nexus-plan`).
 
 mod guide;
+mod discovery;
+pub(crate) use discovery::{explicit_inventory_request, KnownProject, ToolContext};
+use discovery::{normalize_path_key, Discovery};
 mod status;
 
 use crate::commands::transcripts;
@@ -132,17 +135,33 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "type":"function",
+            "function":{
+                "name":"recall_memory",
+                "description":"在 Stella 可见的长期记忆中按关键词查找相关片段（最多三条）；仅在稳定上下文或索引不足时用，不读项目文件或 Agent 历史。",
+                "parameters":{
+                    "type":"object",
+                    "properties":{
+                        "query":{"type":"string","description":"明确关键词或简短问题"},
+                        "limit":{"type":"integer","description":"最多三条，默认三条"}
+                    },
+                    "required":["query"],
+                    "additionalProperties":false
+                }
+            }
+        }),
+        json!({
             "type": "function",
             "function": {
                 "name": "list_projects",
-                "description": "只读列出本机已知项目目录（汇总面板会话、各 Agent 历史记录与蜂巢工作区），包含路径、会话数、最近使用的 Agent、最后活跃时间与 Git 分支。",
+                "description": "按需查找本机项目。默认 current 仅明确绑定的当前项目；search 按名称或路径匹配面板项目，all 仅用户明确要求全部项目时可用。默认不遍历历史或执行 Git，其他问题不要调用。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "include_git_branch": {
-                            "type": "boolean",
-                            "description": "是否顺便读取每个 Git 项目的当前分支，默认 true。"
-                        }
+                        "scope": {"type":"string","enum":["current","search","all"],"description":"默认 current；search 需 query，all 需用户明确提出全量清单"},
+                        "query": {"type":"string","description":"search 的项目文件夹名称或路径关键词"},
+                        "include_history": {"type":"boolean","description":"仅明确需要旧会话项目时开启；search/current 仅检索已索引的相关历史，all 可发现更多历史项目。默认 false"},
+                        "include_git_branch": {"type":"boolean","description":"仅明确需要分支信息时开启，最多检查五个返回项目，默认 false"}
                     }
                 }
             }
@@ -222,12 +241,13 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "list_sessions",
-                "description": "只读查看各 Agent 的近期会话列表（含标题、项目目录、分支、模型、最后消息与记录路径）。",
+                "description": "只读查看近期面板会话，按 Agent 或具体项目筛选；默认不扫描历史。需要历史时可选已有索引中的相关会话。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "agent": { "type": "string", "description": "可选，按 Agent 过滤（claude/codex/antigravity/pi/omp/dsh）。" },
-                        "project": { "type": "string", "description": "可选，按项目路径关键词过滤。" },
+                        "project": { "type": "string", "description": "可选，按项目路径关键词过滤；已绑定当前项目时默认仅该目录。" },
+                        "include_history": {"type":"boolean","description":"是否包含匹配的已有历史索引，默认 false；不会遍历全部本地 transcript"},
                         "limit": { "type": "integer", "description": "返回数量（1-50），默认 20。" }
                     }
                 }
@@ -272,14 +292,14 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "inspect_hub_state",
-                "description": "只读查看当前面板中枢的任务派发记录（含步骤结果与报错）、定时任务、蜂巢群聊与长期记忆。",
+                "description": "只读查看面板任务、定时、蜂巢等状态，默认返回计数摘要，不列出所有项目或记忆；需要详情时指定分区。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "section": {
                             "type": "string",
-                            "enum": ["all", "missions", "schedules", "swarms", "memories"],
-                            "description": "要查看的分区，默认 all。"
+                            "enum": ["summary", "all", "missions", "schedules", "swarms", "memories"],
+                            "description": "要查看的分区，默认 summary；all 仅明确请求综合详情时使用。"
                         }
                     }
                 }
@@ -300,7 +320,16 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
             };
             ("查阅 Astrism 指南".into(), truncate_chars(detail, 48))
         }
-        "list_projects" => ("列出项目".to_string(), "扫描已知工作区与会话项目".to_string()),
+        "recall_memory" => ("查阅相关记忆".into(),truncate_chars(str_arg("query"),48)),
+        "list_projects" => {
+            let summary = match str_arg("scope") {
+                "all" => "明确请求的项目清单".to_string(),
+                "search" => format!("查找 {}", truncate_chars(str_arg("query"), 60)),
+                _ if !str_arg("query").is_empty() => format!("查找 {}", truncate_chars(str_arg("query"), 60)),
+                _ => "仅当前绑定项目".into(),
+            };
+            ("查找项目".into(), summary)
+        }
         "list_directory" => {
             let p = str_arg("path");
             ("浏览目录".to_string(), compact_path_label(p))
@@ -376,7 +405,8 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
                 "schedules" => "定时任务",
                 "swarms" => "蜂巢群聊",
                 "memories" => "长期记忆",
-                _ => "任务 / 定时 / 蜂巢 / 记忆",
+                "all" => "任务 / 定时 / 蜂巢 / 记忆",
+                _ => "面板状态摘要",
             };
             ("查看面板状态".to_string(), label.to_string())
         }
@@ -384,10 +414,20 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
     }
 }
 
+
 pub async fn execute(
     state: &AppState,
     name: &str,
     args_json: &str,
+) -> Result<(String, String), String> {
+    execute_scoped(state, name, args_json, &ToolContext::default()).await
+}
+
+pub(crate) async fn execute_scoped(
+    state: &AppState,
+    name: &str,
+    args_json: &str,
+    context: &ToolContext<'_>,
 ) -> Result<(String, String), String> {
     let args: Value = if args_json.trim().is_empty() {
         json!({})
@@ -397,12 +437,13 @@ pub async fn execute(
 
     match name {
         "query_astrism_guide" => guide::query(&args),
-        "list_projects" => exec_list_projects(state, &args).await,
+        "recall_memory" => exec_recall_memory(state,&args).await,
+        "list_projects" => exec_list_projects(state, &args, context).await,
         "list_directory" => exec_list_directory(&args).await,
         "read_file" => exec_read_file(&args).await,
         "search_files" => exec_search_files(&args).await,
         "git_inspect" => exec_git_inspect(&args).await,
-        "list_sessions" => exec_list_sessions(state, &args).await,
+        "list_sessions" => exec_list_sessions(state, &args, context).await,
         "query_agent_status" => status::query(state, &args).await,
         "read_session" => exec_read_session(&args).await,
         "inspect_hub_state" => exec_inspect_hub_state(state, &args).await,
@@ -636,21 +677,6 @@ fn compact_path_label(raw: &str) -> String {
     }
 }
 
-fn normalize_path_key(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches(['\\', '/']);
-    #[cfg(target_os = "windows")]
-    {
-        let stripped = trimmed
-            .strip_prefix(r"\\?\")
-            .unwrap_or(trimmed)
-            .replace('/', "\\");
-        stripped.to_ascii_lowercase()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        trimmed.to_string()
-    }
-}
 
 fn display_clean_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
@@ -797,142 +823,111 @@ struct ProjectAgg {
     branch: Option<String>,
 }
 
-async fn exec_list_projects(state: &AppState, args: &Value) -> Result<(String, String), String> {
-    let include_git = args
-        .get("include_git_branch")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
 
-    let panel_sessions = state.agent_sessions.read().await.clone();
-    let swarm_dirs: Vec<(String, String)> = {
-        let nexus = state.nexus_state.read().await;
-        nexus
-            .swarm_rooms
-            .iter()
-            .filter_map(|r| {
-                let dir = r.project_dir.trim();
-                (!dir.is_empty()).then(|| (dir.to_string(), r.title.clone()))
-            })
-            .collect()
+async fn exec_recall_memory(state:&AppState,args:&Value) -> Result<(String,String),String> {
+    let query=args["query"].as_str().map(str::trim).filter(|q|!q.is_empty())
+        .ok_or("记忆查询需要具体关键词")?;
+    if query.chars().count()>256 { return Err("记忆查询过长".into()); }
+    let limit=args["limit"].as_u64().unwrap_or(3).clamp(1,3) as usize;
+    let use_mirage = {
+        let cfg=state.config.read().await;
+        let takeover=crate::plugins::mirage::is_taking_over_nexus(&cfg.plugins);
+        if takeover && !crate::plugins::mirage::is_enabled_for_target(&cfg.plugins,"stella") {
+            return Err("Mirage 对 Stella 的记忆已禁用".into());
+        }
+        takeover
     };
+    let snippets:Vec<Value>=if use_mirage {
+        let mirage=state.mirage_state.read().await;
+        crate::plugins::mirage::stella_recall(&mirage,query,limit).into_iter().map(|hit|json!({
+            "category":hit.item.category,"content":truncate_chars(&crate::plugins::mirage::strip_injected_memory_blocks(&hit.item.content),360),
+            "pinned":hit.item.pinned
+        })).collect()
+    } else {
+        let nexus=state.nexus_state.read().await;
+        let q=query.to_lowercase();
+        let mut matches:Vec<_>=nexus.memories.iter().filter(|m|m.tag.to_lowercase().contains(&q)||m.content.to_lowercase().contains(&q)).collect();
+        matches.sort_by(|a,b|b.pinned.cmp(&a.pinned).then_with(||b.created_at_ms.cmp(&a.created_at_ms)));
+        matches.into_iter().take(limit).map(|m|json!({"tag":m.tag,"content":truncate_chars(&m.content,360),"pinned":m.pinned})).collect()
+    };
+    let count=snippets.len();
+    Ok((json!({"source":if use_mirage {"Mirage"} else {"Stella"},"query":query,"matches":snippets}).to_string(),format!("匹配记忆 {count} 条")))
+}
 
-    let history = tokio::task::spawn_blocking(|| transcripts::list_history_sessions(None, 250))
-        .await
-        .map_err(|err| format!("扫描历史会话失败: {err}"))?;
+async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContext<'_>) -> Result<(String,String),String> {
+    // Parse and reject an unscoped request before touching any project state.
+    let discovery = Discovery::parse(args, context)?;
+    let panel_sessions = state.agent_sessions.read().await.clone();
+    let swarm_dirs: Vec<(String,String)> = state.nexus_state.read().await.swarm_rooms.iter()
+        .map(|r| (r.project_dir.clone(),r.title.clone())).collect();
+    let history = if discovery.scan_history() {
+        tokio::task::spawn_blocking(|| transcripts::list_history_sessions(None, 250))
+            .await.map_err(|err| format!("扫描历史会话失败: {err}"))?
+    } else if discovery.include_history {
+        // Targeted requests use only the already indexed, matching metadata;
+        // never walk every agent's transcript tree to locate one project.
+        transcripts::cached_history_sessions(|h| discovery.matches(&h.cwd), 100)
+    } else { Vec::new() };
 
     let mut map: BTreeMap<String, ProjectAgg> = BTreeMap::new();
-    let mut record = |raw_path: &str,
-                      source: &str,
-                      agent: Option<&str>,
-                      updated_ms: u64,
-                      branch: Option<&str>,
-                      count_session: bool| {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let Ok(canon) = validate_safe_path(trimmed, false, true) else {
-            return;
-        };
-        let clean = display_clean_path(&canon);
+    let mut record = |raw: &str, alias: &str, source: &str, agent: Option<&str>, updated_ms: u64, branch: Option<&str>, count: bool| {
+        let raw = raw.trim();
+        // Match before any filesystem access. Unrelated candidate paths are
+        // neither canonicalized nor returned to the model.
+        if raw.is_empty() || !discovery.matches(raw) && !discovery.matches_label(alias) { return; }
+        let clean = raw.to_string();
         let key = normalize_path_key(&clean);
-        let entry = map.entry(key).or_insert_with(|| ProjectAgg {
-            path: clean,
-            ..ProjectAgg::default()
-        });
+        let entry = map.entry(key).or_insert_with(|| ProjectAgg { path:clean,..ProjectAgg::default() });
         entry.sources.insert(source.to_string());
-        if let Some(a) = agent.filter(|s| !s.trim().is_empty()) {
-            entry.agents.insert(a.to_string());
-        }
-        if count_session {
-            entry.session_count += 1;
-        }
-        if updated_ms > entry.last_active_ms {
-            entry.last_active_ms = updated_ms;
-        }
-        if entry.branch.is_none() {
-            if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
-                entry.branch = Some(b.to_string());
-            }
+        if let Some(agent) = agent.filter(|s| !s.trim().is_empty()) { entry.agents.insert(agent.to_string()); }
+        if count { entry.session_count += 1; }
+        entry.last_active_ms = entry.last_active_ms.max(updated_ms);
+        if discovery.include_git && entry.branch.is_none() {
+            entry.branch = branch.map(str::trim).filter(|b| !b.is_empty()).map(str::to_owned);
         }
     };
+    if let Some(cwd) = context.cwd { record(cwd,"","current",None,0,None,false); }
+    for s in &panel_sessions { record(&s.cwd,"","panel_session",Some(&s.agent),s.updated_ms,None,true); }
+    for (dir,title) in &swarm_dirs { record(dir,title,"swarm",None,0,None,false); }
+    for project in context.known_projects.iter().take(2000) { record(&project.path,&project.name,"panel_folder",None,0,None,false); }
+    for h in &history { record(&h.cwd,"","history",Some(&h.agent),h.updated_at,h.branch.as_deref(),true); }
 
-    for s in &panel_sessions {
-        record(&s.cwd, "panel_session", Some(&s.agent), s.updated_ms, None, true);
-    }
-    for h in &history {
-        record(
-            &h.cwd,
-            "history",
-            Some(&h.agent),
-            h.updated_at,
-            h.branch.as_deref(),
-            true,
-        );
-    }
-    for (dir, _) in &swarm_dirs {
-        record(dir, "swarm", None, 0, None, false);
-    }
-
-    let mut items: Vec<ProjectAgg> = map.into_values().collect();
-    items.sort_by(|a, b| {
-        b.last_active_ms
-            .cmp(&a.last_active_ms)
-            .then_with(|| b.session_count.cmp(&a.session_count))
-            .then_with(|| a.path.cmp(&b.path))
-    });
-
-    if include_git {
-        for item in items.iter_mut().take(25) {
-            let dir = PathBuf::from(&item.path);
-            if dir.join(".git").exists() {
-                if let Ok(branch) =
-                    run_git_readonly(&dir, &["rev-parse", "--abbrev-ref", "HEAD"], 2).await
-                {
-                    if !branch.is_empty() {
-                        item.branch = Some(branch);
-                    }
+    let mut items: Vec<_> = map.into_values().collect();
+    items.sort_by(|a,b| b.last_active_ms.cmp(&a.last_active_ms)
+        .then_with(||b.session_count.cmp(&a.session_count)).then_with(||a.path.cmp(&b.path)));
+    let total = items.len();
+    let initially_truncated = total > discovery.limit();
+    // Validate only bounded, matching results. Git probing is a separate,
+    // explicit opt-in and never fans out past five candidates.
+    let mut payload = Vec::new();
+    let mut git_probes = 0;
+    for mut item in items.into_iter().take(discovery.limit()) {
+        let Ok(dir) = validate_safe_path(&item.path,false,true) else { continue; };
+        let clean = display_clean_path(&dir);
+        let mut is_git = None;
+        if discovery.include_git && git_probes < 5 {
+            git_probes += 1;
+            let present = dir.join(".git").exists();
+            is_git = Some(present);
+            if present {
+                if let Ok(branch) = run_git_readonly(&dir,&["rev-parse","--abbrev-ref","HEAD"],2).await {
+                    if !branch.is_empty() { item.branch = Some(branch); }
                 }
             }
         }
+        payload.push(json!({
+            "path":clean,"is_git":is_git,"git_branch":item.branch,
+            "session_count":item.session_count,"agents":item.agents,
+            "sources":item.sources,"last_active_ms":item.last_active_ms
+        }));
     }
-
-    let total = items.len();
-    let initially_truncated = total > 50;
-    let payload: Vec<Value> = items
-        .into_iter()
-        .take(50)
-        .map(|item| {
-            let is_git = Path::new(&item.path).join(".git").exists();
-            json!({
-                "path": item.path,
-                "is_git": is_git,
-                "git_branch": item.branch,
-                "session_count": item.session_count,
-                "agents": item.agents.into_iter().collect::<Vec<_>>(),
-                "sources": item.sources.into_iter().collect::<Vec<_>>(),
-                "last_active_ms": item.last_active_ms,
-            })
-        })
-        .collect();
-
     let mut base = serde_json::Map::new();
-    base.insert("total_projects".to_string(), json!(total));
-    let (out, returned, truncated) = serialize_bounded_json_list(
-        base,
-        "projects",
-        Some("returned_projects"),
-        &payload,
-        initially_truncated,
-        false,
-        MAX_TOOL_OUTPUT_CHARS,
-    );
-    let summary = if truncated {
-        format!("发现 {total} 个项目（返回 {returned} 个，已截断）")
-    } else {
-        format!("发现 {total} 个项目")
-    };
-    Ok((out, summary))
+    base.insert("scope".into(),json!(discovery.name()));
+    base.insert("matched_metadata".into(),json!(total));
+    base.insert("history".into(),json!(if discovery.scan_history() {"explicit_history_scan"} else if discovery.include_history {"matching_cached_metadata"} else {"not_requested"}));
+    base.insert("git_branch_requested".into(),json!(discovery.include_git));
+    let (out, returned, truncated) = serialize_bounded_json_list(base,"projects",Some("returned_projects"),&payload,initially_truncated,false,MAX_TOOL_OUTPUT_CHARS);
+    Ok((out,format!("匹配项目 {returned} 个{}",if truncated {"（已截断）"} else {""})))
 }
 
 async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
@@ -1438,7 +1433,7 @@ async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
     ))
 }
 
-async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, String), String> {
+async fn exec_list_sessions(state: &AppState, args: &Value, context: &ToolContext<'_>) -> Result<(String, String), String> {
     let agent_filter = args
         .get("agent")
         .and_then(Value::as_str)
@@ -1456,25 +1451,27 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
         .unwrap_or(20)
         .clamp(1, 50) as usize;
 
+    let current = context.cwd.map(normalize_path_key);
+    let matches_project = |raw: &str| {
+        if let Some(pf) = project_filter.as_deref() {
+            raw.replace('\\', "/").to_ascii_lowercase().contains(pf)
+        } else if let Some(cwd) = current.as_ref() {
+            normalize_path_key(raw) == *cwd
+        } else { true }
+    };
     let panel_sessions = state.agent_sessions.read().await.clone();
-    let af_clone = agent_filter.clone();
-    let history = tokio::task::spawn_blocking(move || {
-        transcripts::list_history_sessions(af_clone.as_deref(), 200)
-    })
-    .await
-    .map_err(|err| format!("读取会话列表失败: {err}"))?;
+    let include_history = args["include_history"].as_bool().unwrap_or(false);
+    let history = if include_history {
+        transcripts::cached_history_sessions(|h| matches_project(&h.cwd) &&
+            agent_filter.as_deref().is_none_or(|a| h.agent.eq_ignore_ascii_case(a)),200)
+    } else { Vec::new() };
 
     let mut rows: Vec<Value> = Vec::new();
     let mut seen_ids = BTreeSet::new();
     let mut has_more = false;
 
     for h in history {
-        if let Some(pf) = project_filter.as_deref() {
-            let cwd_norm = h.cwd.replace('\\', "/").to_ascii_lowercase();
-            if !cwd_norm.contains(pf) {
-                continue;
-            }
-        }
+        if !matches_project(&h.cwd) { continue; }
         if rows.len() >= limit {
             has_more = true;
             break;
@@ -1500,12 +1497,7 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
                     continue;
                 }
             }
-            if let Some(pf) = project_filter.as_deref() {
-                let cwd_norm = s.cwd.replace('\\', "/").to_ascii_lowercase();
-                if !cwd_norm.contains(pf) {
-                    continue;
-                }
-            }
+            if !matches_project(&s.cwd) { continue; }
             let sid = s.agent_session_id.clone().unwrap_or_else(|| s.id.clone());
             if seen_ids.contains(&sid) {
                 continue;
@@ -1527,8 +1519,10 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
         }
     }
 
+    let mut base = serde_json::Map::new();
+    base.insert("history".into(),json!(if include_history {"matching_cached_metadata"} else {"not_requested"}));
     let (out, count, truncated) = serialize_bounded_json_list(
-        serde_json::Map::new(),
+        base,
         "sessions",
         Some("count"),
         &rows,
@@ -1570,10 +1564,9 @@ async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
             PathBuf::from(p)
         } else {
             let sid = session_id.as_deref().unwrap_or("");
-            let found = transcripts::list_history_sessions(None, 250)
-                .into_iter()
-                .find(|h| h.session_id == sid || h.id == sid)
-                .ok_or_else(|| format!("未找到 session_id 对应的会话记录: {sid}"))?;
+            let found = transcripts::cached_history_sessions(|h| h.session_id == sid || h.id == sid, 1)
+                .into_iter().next()
+                .ok_or_else(|| format!("已有索引未找到会话 {sid}；请提供已知 transcript 路径或先从会话列表加载。"))?;
             PathBuf::from(found.path)
         };
 
@@ -1641,10 +1634,14 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
     let section = args
         .get("section")
         .and_then(Value::as_str)
-        .unwrap_or("all")
+        .unwrap_or("summary")
         .trim();
 
     let nexus = state.nexus_state.read().await.clone();
+    if section == "summary" {
+        return Ok((json!({"missions":nexus.missions.len(),"schedules":nexus.schedules.len(),
+            "swarm_rooms":nexus.swarm_rooms.len(),"memories":nexus.memories.len()}).to_string(),"面板状态摘要".into()));
+    }
     let mut obj = serde_json::Map::new();
     let mut initially_truncated = false;
 
@@ -1817,6 +1814,51 @@ mod tests {
         ] {
             assert!(!is_sensitive_filename(allowed), "should allow {allowed}");
         }
+    }
+
+    #[tokio::test]
+    async fn discovery_dispatcher_returns_only_matching_metadata_without_history_or_git() {
+        use crate::models::{AppState, HubConfig, NexusState};
+        use crate::commands::herdr::{AgentChatSession, HerdClient};
+        use tokio::sync::RwLock;
+        let dir=make_temp_dir("scoped-discovery");
+        let target=dir.join("Astrism");
+        let other=dir.join("Unrelated");
+        fs::create_dir_all(target.join(".git")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let target=target.to_string_lossy().into_owned();
+        let other=other.to_string_lossy().into_owned();
+        let state=AppState {
+            http:reqwest::Client::new(),config:RwLock::new(HubConfig::default()),
+            config_path:dir.join("config.json"),plugin_events:Default::default(),
+            window_state_path:dir.join("window.json"),last_maximized:Default::default(),
+            herdr:HerdClient::default(),agent_sessions_path:dir.join("sessions.json"),
+            agent_sessions:RwLock::new(vec![AgentChatSession{cwd:other.clone(),agent:"codex".into(),..Default::default()}]),
+            subagent_ext_path:dir.join("ext.ts"),nexus_state_path:dir.join("nexus.json"),
+            nexus_state:RwLock::new(NexusState::default()),mirage_state_path:dir.join("mirage.json"),
+            mirage_state:Default::default(),mcp:None,
+        };
+        let known=vec![KnownProject{path:target.clone(),name:"星群工程".into()}];
+        let context=ToolContext{known_projects:&known,..Default::default()};
+        assert!(execute_scoped(&state,"list_projects","{}",&context).await.is_err());
+        let (raw,_)=execute_scoped(&state,"list_projects",r#"{"scope":"search","query":"星群工程"}"#,&context).await.unwrap();
+        let result:Value=serde_json::from_str(&raw).unwrap();
+        assert_eq!(result["returned_projects"],1);
+        assert_eq!(result["history"],"not_requested");
+        assert_eq!(result["git_branch_requested"],false);
+        assert!(result["projects"][0]["is_git"].is_null());
+        assert!(result["projects"][0]["path"].as_str().unwrap().contains("Astrism"));
+        assert!(!raw.contains("Unrelated"));
+        let all=ToolContext{allow_inventory:true,known_projects:&known,..Default::default()};
+        let (raw,_)=execute_scoped(&state,"list_projects",r#"{"scope":"all"}"#,&all).await.unwrap();
+        let result:Value=serde_json::from_str(&raw).unwrap();
+        assert_eq!(result["returned_projects"],2);
+        assert_eq!(result["history"],"not_requested");
+        assert!(result["projects"].as_array().unwrap().iter().all(|p| p["is_git"].is_null()));
+        let current=ToolContext{cwd:Some(&target),known_projects:&known,..Default::default()};
+        let (raw,_)=execute_scoped(&state,"list_projects","{}",&current).await.unwrap();
+        assert!(!raw.contains("Unrelated"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2115,6 +2157,7 @@ mod tests {
             names,
             vec![
                 "query_astrism_guide",
+                "recall_memory",
                 "list_projects",
                 "list_directory",
                 "read_file",

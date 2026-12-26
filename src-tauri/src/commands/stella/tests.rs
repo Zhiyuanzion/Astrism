@@ -113,6 +113,11 @@ fn builds_prompt_with_memories_and_live_context() {
     assert!(prompt.contains("list_projects"));
     assert!(prompt.contains("只读工具"));
     assert!(prompt.contains("query_astrism_guide"));
+    assert!(prompt.contains("recall_memory"));
+    assert!(prompt.contains("足够就直接回答"));
+    assert!(prompt.contains("不默认标题或列表"));
+    assert!(prompt.contains("不同意见"));
+    assert!(prompt.contains("不把最近会话当当前项目"));
     assert!(!prompt.contains("项目绑定与统筹群聊入口"));
     assert!(prompt.ends_with("请安排实验"));
 }
@@ -180,6 +185,30 @@ fn parses_swarm_mentions_and_all() {
         ["desktop-codex", "custom:omp"]
     );
     assert!(parse_swarm_mentions("@unknown @Oh My Piano", &members).is_empty());
+}
+
+#[test]
+fn unbound_stella_never_infers_a_current_project() {
+    assert!(resolve_stella_active_cwd(None).is_none());
+    assert!(resolve_stella_active_cwd(Some("")).is_none());
+    assert!(resolve_stella_active_cwd(Some("not-an-absolute-path")).is_none());
+    let dir=std::env::temp_dir().join(format!("stella-cwd-{}",nexus_id()));
+    fs::create_dir_all(&dir).unwrap();
+    let actual=resolve_stella_active_cwd(dir.to_str()).unwrap();
+    assert_eq!(PathBuf::from(actual),fs::canonicalize(&dir).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn fallback_memory_is_a_bounded_index_not_full_log() {
+    let memories=vec![
+        new_memory("偏好".into(),"用户喜欢短答".into(),true),
+        new_memory("旧项目".into(),format!("{}隐藏尾部","背景".repeat(300)),false),
+    ];
+    let index=compact_nexus_memory(&memories);
+    assert!(index.contains("用户喜欢短答") && index.contains("旧项目"));
+    assert!(!index.contains("隐藏尾部"));
+    assert!(index.chars().count()<220);
 }
 
 #[test]

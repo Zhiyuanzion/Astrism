@@ -987,6 +987,39 @@ fn prompt_items<'a>(
     })
 }
 
+/// A small stable memory brief and one-line index for Stella. Use in-memory
+/// state, without BM25, cross-agent transcript loading, or full item content.
+pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> String {
+    if !is_enabled_for_target(cfg,"stella") { return String::new(); }
+    let mut budget = cfg.mirage.max_prompt_chars.min(1600);
+    let mut lines = Vec::new();
+    let summary = strip_injected_memory_blocks(&state.summary_md).split_whitespace().collect::<Vec<_>>().join(" ");
+    if !summary.is_empty() && budget > 20 {
+        let line = format!("稳定记忆摘要：{}",truncate_chars(&summary,budget.saturating_sub(10).min(650)));
+        budget = budget.saturating_sub(line.chars().count()+1);
+        lines.push(line);
+    }
+    let mut items: Vec<_> = prompt_items(state,"stella").collect();
+    items.sort_by(|a,b|b.pinned.cmp(&a.pinned).then_with(||b.updated_at_ms.cmp(&a.updated_at_ms)));
+    for item in items.into_iter().take(10) {
+        let content = strip_injected_memory_blocks(&item.content).split_whitespace().collect::<Vec<_>>().join(" ");
+        if content.is_empty() { continue; }
+        let line = format!("[{}{}] {}",if item.pinned {"置顶 · "} else {""},category_label(&item.category),
+            truncate_chars(&content,if item.pinned {120} else {60}));
+        let n = line.chars().count()+1;
+        if n > budget { break; }
+        budget-=n;
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+/// Query only active memory visible to Stella (global and Stella scope).
+pub(crate) fn stella_recall(state:&MirageState,query:&str,limit:usize) -> Vec<MirageSearchHit> {
+    if query.trim().is_empty() { return Vec::new(); }
+    search_memories(prompt_items(state,"stella"),query,limit.clamp(1,3))
+}
+
 /// Render relevant and pinned memories for a target from its persisted Mirage state.
 pub fn build_query_aware_prompt(
     config_path: &Path,
@@ -4206,6 +4239,30 @@ mod tests {
         assert!(imported.takeover_migrated);
         assert!(imported.items[0].id.starts_with("mirage-"));
         assert_eq!(load_persisted_state(&path, &[]), imported);
+    }
+
+    #[test]
+    fn stella_memory_brief_and_explicit_recall_are_bounded_and_scoped() {
+        let cfg=PluginConfig::default();
+        let state=MirageState {
+            summary_md:"简短稳定结论".into(),
+            cross_agent_brief:"不要自动注入的跨代理历史".into(),
+            items:vec![
+                MirageMemoryItem{pinned:true,..memory("pin","短答偏好")},
+                MirageMemoryItem{scope:"stella".into(),..memory("long",&format!("Astrism {}详细尾部","背景".repeat(80)))},
+                MirageMemoryItem{scope:"codex".into(),..memory("private","Astrism 私有工作")},
+                MirageMemoryItem{temporal_state:"expired".into(),..memory("old","Astrism 过期数据")},
+            ],..Default::default()
+        };
+        let index=stella_context_index(&cfg,&state);
+        assert!(index.contains("简短稳定结论") && index.contains("短答偏好"));
+        assert!(!index.contains("详细尾部") && !index.contains("私有工作") && !index.contains("跨代理历史"));
+        assert!(index.chars().count()<=1600);
+        assert!(stella_recall(&state,"",3).is_empty());
+        let hits=stella_recall(&state,"Astrism",99);
+        assert_eq!(hits.len(),1);
+        assert_eq!(hits[0].item.id,"long");
+        assert!(hits[0].item.content.contains("详细尾部"));
     }
 
     #[test]

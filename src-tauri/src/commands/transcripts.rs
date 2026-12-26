@@ -1706,6 +1706,22 @@ fn codex_thread_names(index: &str) -> HashMap<String, String> {
     names
 }
 
+/// Use existing transcript metadata only; no directory traversal, transcript
+/// reads, or refresh. Scope the predicate before cloning. Callers must label
+/// this as a cache, not an exhaustive or live inventory.
+pub(super) fn cached_history_sessions(
+    matches: impl Fn(&HistorySession) -> bool,
+    limit: usize,
+) -> Vec<HistorySession> {
+    let Ok(cache) = META_CACHE.lock() else { return Vec::new(); };
+    let mut rows: Vec<_> = cache.values()
+        .map(|(_, entry)| entry)
+        .filter(|entry| !is_internal_session_cwd(&entry.cwd) && matches(entry))
+        .collect();
+    rows.sort_by(|a,b| b.updated_at.cmp(&a.updated_at));
+    rows.into_iter().take(limit).cloned().collect()
+}
+
 /// List past conversations from every installed agent's session store.
 pub fn list_history_sessions(agent_filter: Option<&str>, limit: usize) -> Vec<HistorySession> {
     list_managed_history(agent_filter, limit, |_| {})

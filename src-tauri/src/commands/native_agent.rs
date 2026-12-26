@@ -104,6 +104,7 @@ const SYSTEM: &str = "你是 Astrism Native，一个独立的原生 Agent，不�
 
 fn local_defs() -> Vec<Value> {
     let mut defs = base_tools::definitions();
+    defs.retain(|d| d["function"]["name"] != "recall_memory"); // Stella-specific recall; Native uses Mirage plugin tools.
     defs.extend([
         json!({"type":"function","function":{"name":"write_file","description":"创建或完整写入当前项目的一个 UTF-8 文本文件；仅在用户逐次确认后执行。不能写出工作区、访问凭据或修改 .git。",
             "parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}}}),
@@ -192,6 +193,15 @@ async fn command(cwd: &str, args: &Value) -> Result<Value, String> {
 }
 
 async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut args: Value) -> Result<String,String> {
+    // Native is bound to its current worktree; Stella performs explicitly
+    // requested cross-project discovery in the global workspace.
+    if name == "list_projects" {
+        args["scope"] = json!("current");
+        if let Some(obj)=args.as_object_mut() { obj.remove("query"); }
+    }
+    if name == "list_sessions" {
+        if let Some(obj)=args.as_object_mut() { obj.remove("project"); }
+    }
     if matches!(name, "list_directory" | "read_file" | "search_files" | "git_inspect") {
         let raw = args["path"].as_str().unwrap_or(&session.cwd);
         let path = target_path(&session.cwd, raw)?;
@@ -202,8 +212,8 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
         let path = if let Some(p) = args["path"].as_str() { PathBuf::from(p) }
             else {
                 let sid = args["session_id"].as_str().ok_or("需要会话编号")?;
-                let found = super::transcripts::list_history_sessions(None, 250).into_iter()
-                    .find(|h| h.session_id == sid || h.id == sid).ok_or("找不到会话")?;
+                let found = super::transcripts::cached_history_sessions(|h| h.session_id == sid || h.id == sid,1)
+                    .into_iter().next().ok_or("已有索引中找不到会话；请提供已知路径")?;
                 PathBuf::from(found.path)
             };
         let target = super::transcripts::session_target(&path).ok_or("无法确认会话所属项目")?;
@@ -212,7 +222,7 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
         if want != got { return Err("只能读取当前项目的其它 Agent 会话".into()); }
         args["path"] = json!(path.to_string_lossy());
     }
-    base_tools::execute(state, name, &args.to_string()).await.map(|(out, _)| out)
+    base_tools::execute_scoped(state, name, &args.to_string(), &base_tools::ToolContext { cwd:Some(&session.cwd), ..Default::default() }).await.map(|(out, _)| out)
 }
 
 fn emit(app: &AppHandle, sid: &str, kind: &str, content: &str, raw: Value) {

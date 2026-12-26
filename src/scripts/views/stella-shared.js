@@ -351,22 +351,11 @@ export function normalizeAgentKey(raw) {
 }
 
 export function buildLiveContextSnapshot() {
-  const liveTerms = store.herdr.sessions
-    .filter((s) => s.is_live)
-    .map((s) => `${s.agent} (term=${s.id}, status=${s.status}, model=${s.model || "default"}${s.project ? `, project=${s.project}` : ""})`);
-
-  const projects = new Set();
-  for (const s of store.herdr.sessions || []) {
-    if (s?.project) projects.add(String(s.project).trim());
-  }
-  for (const s of store.herdr.agentSessions || []) {
-    if (s?.cwd) projects.add(String(s.cwd).trim());
-  }
-  const projectList = [...projects].filter(Boolean).slice(0, 12);
-
+  // Stella is global; neither the most recent conversation nor a terminal
+  // defines an active project. Only aggregate service state is needed here.
+  const liveCount = (store.herdr.sessions || []).filter(s => s.is_live).length;
   return [
-    `Herdr: ${store.herdr.online ? "在线" : "离线"}; 活跃终端: ${liveTerms.length ? liveTerms.join("; ") : "暂无(按需自动启动)"}`,
-    `已知项目提示: ${projectList.length ? projectList.join(" | ") : "可调用 list_projects 工具发现本机项目"}`,
+    `Herdr: ${store.herdr.online ? "在线" : "离线"}; 活跃终端: ${liveCount}`,
     gateway() ? "模型额度: "+gateway().summary() : "模型网关插件未启用",
     downloads() ? "下载服务: "+downloads().summary() : "下载服务未启用，请勿生成下载计划",
   ].join("\n");
