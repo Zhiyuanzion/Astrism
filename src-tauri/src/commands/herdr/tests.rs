@@ -843,3 +843,78 @@ async fn rpc_contract_subscription_deadline() {
     noise.abort();
     assert!(matches!(result, Ok(Err(_))), "notifications must not renew the deadline");
 }
+
+// In-process fixtures; no service, real account, network, or provider is needed.
+#[tokio::test]
+async fn rpc_audit_timeout_exact_and_bounded_with_noise() {
+    use std::time::{Duration, Instant};
+    use tokio::io::AsyncWriteExt;
+    let (io, mut server) = subscription_pair();
+    let noise = tokio::spawn(async move {
+        let line = super::json_line(&json!({"jsonrpc":"2.0","method":"synthetic-notice"}));
+        while server.write_all(line.as_bytes()).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    });
+    let budget = Duration::from_millis(250);
+    let start = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(2), super::subscribe_events(io, budget)).await;
+    let elapsed = start.elapsed();
+    noise.abort();
+    match result {
+        Ok(Err(message)) => assert_eq!(message, "herdr events.subscribe 超时"),
+        Ok(Ok(_)) => panic!("an unrelated message must never acknowledge subscription"),
+        Err(_) => panic!("outer watchdog expired; the subscription deadline did not bound the operation"),
+    }
+    assert!(elapsed >= budget.saturating_sub(Duration::from_millis(15)), "returned too soon: {elapsed:?}");
+    assert!(elapsed <= budget + Duration::from_secs(1), "deadline exceeded beyond scheduling tolerance: {elapsed:?}");
+}
+
+#[tokio::test]
+async fn rpc_audit_subscription_write_backpressure_is_bounded() {
+    use std::time::{Duration, Instant};
+    // One-byte buffer cannot accommodate the request. The server intentionally
+    // retains its endpoint without reading, so write_all remains pending.
+    let (io, server) = tokio::io::duplex(1);
+    let (reader, writer) = tokio::io::split(io);
+    let io = super::HerdrIo { reader: tokio::io::BufReader::new(Box::new(reader)), writer: Box::new(writer), child: None };
+    let budget = Duration::from_millis(250);
+    let start = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(2), super::subscribe_events(io, budget)).await;
+    let elapsed = start.elapsed();
+    drop(server);
+    match result {
+        Ok(Err(message)) => assert_eq!(message, "herdr events.subscribe 超时"),
+        Ok(Ok(_)) => panic!("blocked writer cannot have obtained an acknowledgement"),
+        Err(_) => panic!("outer watchdog expired; write was not covered by the deadline"),
+    }
+    assert!(elapsed >= budget.saturating_sub(Duration::from_millis(15)), "returned too soon: {elapsed:?}");
+    assert!(elapsed <= budget + Duration::from_secs(1), "deadline exceeded beyond scheduling tolerance: {elapsed:?}");
+}
+
+#[tokio::test]
+async fn rpc_audit_correlated_error_hint_and_null_replies() {
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let client = super::HerdClient::default();
+    // Same real pending-call dispatch/decoder used by ordinary RPC; peer only sends synthetic values.
+    for (reply, expected) in [
+        (json!({"jsonrpc":"2.0","error":{"code":-1,"message":"fixture denied","data":{"hint":"fixture hint"}}}), Err("fixture denied (fixture hint)".to_string())),
+        (json!({"jsonrpc":"2.0","error":{"code":-1,"message":"fixture no hint"}}), Err("fixture no hint".to_string())),
+        (json!({"jsonrpc":"2.0","result":null}), Ok(serde_json::Value::Null)),
+        (json!({"jsonrpc":"2.0"}), Err("herdr RPC 响应格式无效".to_string())),
+    ] {
+        let (conn, server) = rpc_pair();
+        let respond = async {
+            let mut stream = BufReader::new(server);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let mut correlated = reply;
+            correlated["id"] = call["id"].clone();
+            stream.write_all(super::json_line(&correlated).as_bytes()).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(client.call(&conn, "synthetic.test", json!({}), Duration::from_secs(2)), respond);
+        assert_eq!(result, expected);
+    }
+}
