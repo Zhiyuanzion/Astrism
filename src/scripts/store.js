@@ -1,3 +1,4 @@
+export const DEFAULT_CHIEF_AVATAR = "assets/gijinka/stella.jpg";
 const LS_CONFIG_KEY = "astrism_config_v1";
 
 export const DEFAULT_CONFIG = {
@@ -33,7 +34,7 @@ export const store = {
   },
   nexus: {
     chief_name: "中枢",
-    chief_avatar: "assets/gijinka/agy.png",
+    chief_avatar: DEFAULT_CHIEF_AVATAR,
     brain_model: "agy-cli/gemini-4-hydrogen",
     brain_reasoning_effort: null,
     brain_agent: "antigravity",

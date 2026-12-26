@@ -36,6 +36,7 @@ import {
   escapeHtml,
   formatTime,
   notifyStore,
+  DEFAULT_CHIEF_AVATAR,
   store,
   subscribeStore,
 } from "../store.js";
@@ -1724,7 +1725,7 @@ export function initHerdrView(container, hooks = {}) {
       <aside class="harness-sidebar">
         <div class="hub-chief-entry" id="hub-chief-card" title="点击进入总调度对话">
           <div class="hub-chief-avatar-wrap" id="hub-chief-avatar-wrap">
-            <img id="hub-chief-avatar" src="assets/gijinka/agy.png" alt="" />
+            <img id="hub-chief-avatar" src="${DEFAULT_CHIEF_AVATAR}" alt="" />
             <span class="hub-chief-pulse"></span>
           </div>
           <div class="hub-chief-meta">
@@ -3045,7 +3046,7 @@ export function initHerdrView(container, hooks = {}) {
   function applyNexusSnapshot(next) {
     if (!next) return;
     store.nexus.chief_name = next.chief_name || "中枢";
-    store.nexus.chief_avatar = next.chief_avatar || "assets/gijinka/agy.png";
+    store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
     store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
     store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
     store.nexus.brain_agent = next.brain_agent || "antigravity";
@@ -3074,7 +3075,7 @@ export function initHerdrView(container, hooks = {}) {
   function renderOrchestratorSidebar() {
     if (!chiefCardEl || !swarmListEl) return;
     const chiefName = store.nexus.chief_name || "中枢";
-    const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
+    const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
     if (chiefAvatarEl && chiefAvatarEl.getAttribute("src") !== chiefAvatar) {
       chiefAvatarEl.setAttribute("src", chiefAvatar);
     }

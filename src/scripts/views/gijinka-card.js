@@ -94,6 +94,8 @@ export function matchAgentGijinka(agentOrProvider) {
 // Square in source-width units, including transparent space above horns and ears.
 // Only avatar slots use these frames. Cards and saved paths keep the full PNG.
 const headFrames = new Map([
+  // Stella's main portrait on the 2496px-wide character sheet.
+  ["stella",   [920 / 2496, 0, 832 / 2496]],
   ["agy",      [0.50,  0.012, 0.74]],
   ["codex",    [0.50, -0.107, 0.94]],
   ["qwen",     [0.50, -0.045, 0.82]],
@@ -170,7 +172,7 @@ export function installHeadPortraits() {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
     const src = img.getAttribute("src");
-    const key = /^assets\/gijinka\/([a-z]+)\.png$/.exec(src)?.[1];
+    const key = /^assets\/gijinka\/([a-z]+)\.(?:png|jpg)$/.exec(src)?.[1];
     if (!headFrames.has(key) || portraits.has(key)) return;
     const open = portraitLevels(img, key, "open");
     if (!open) return;
@@ -180,6 +182,8 @@ export function installHeadPortraits() {
     portraits.add(key);
     const rule = style.sheet.cssRules[0];
     showFrame(rule, "open");
+    rule.style.setProperty("--portrait-ready", "visible");
+    if (!src.endsWith(".png")) return;
     installBlink(img.src, key, rule)
       .catch(err => console.warn("Avatar animation unavailable", key, err));
   }, true);

@@ -237,6 +237,8 @@ impl Default for NexusSchedule {
 pub struct NexusState {
     pub chief_name: String,
     pub chief_avatar: String,
+    #[serde(default)]
+    pub stella_avatar_migrated: bool,
     pub brain_model: String,
     pub brain_reasoning_effort: Option<String>,
     pub brain_agent: String,
@@ -252,7 +254,8 @@ impl Default for NexusState {
     fn default() -> Self {
         Self {
             chief_name: "中枢".to_string(),
-            chief_avatar: "assets/gijinka/agy.png".to_string(),
+            chief_avatar: "assets/gijinka/stella.jpg".to_string(),
+            stella_avatar_migrated: true,
             brain_model: "agy-cli/gemini-4-hydrogen".to_string(),
             brain_reasoning_effort: None,
             brain_agent: "antigravity".to_string(),

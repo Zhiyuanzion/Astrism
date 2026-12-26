@@ -7669,6 +7669,11 @@ select.access-native-select[hidden] {
   box-shadow: 0 0 8px rgba(239, 68, 68, 0.32);
 }
 
+/* Hide the full character sheet until its portrait has been framed. */
+img[src="assets/gijinka/stella.jpg"] {
+  visibility: var(--portrait-ready, hidden);
+  content: var(--portrait, normal);
+}
 /* Portraits use the original artwork. Frame the head separately from full-body cards. */
 :is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
 .chief-welcome-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img[src^="data:image"]) {

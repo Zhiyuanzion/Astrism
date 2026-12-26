@@ -1,4 +1,4 @@
-import { readLocalConfig, writeLocalConfig } from "./store.js";
+import { DEFAULT_CHIEF_AVATAR, readLocalConfig, writeLocalConfig } from "./store.js";
 
 const tauriGlobal = () => window.__TAURI__;
 export const isTauriEnv = () => Boolean(tauriGlobal()?.core?.invoke);
@@ -165,7 +165,7 @@ const mockState = {
   },
   nexus: {
     chief_name: "中枢",
-    chief_avatar: "assets/gijinka/agy.png",
+    chief_avatar: DEFAULT_CHIEF_AVATAR,
     brain_model: "agy-cli/gemini-4-hydrogen",
     brain_reasoning_effort: null,
     brain_agent: "antigravity",
