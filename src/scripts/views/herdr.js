@@ -1,61 +1,94 @@
+import { flyStellaAvatar } from "./stella-avatar.js";
+import { createStreamRenderer } from "./herdr-stream.js";
+import { installComposerSuggestions } from "./herdr-suggestions.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
-import { bundled as BUNDLED_PLUGINS } from "../../plugins/registry.js";
 import {
-  BUILTIN_AGENT_KEYS,
-  agentAvatarUrl,
-  agentCatalogPreloadKeys,
-  agentDispatchKey,
-  agentMatchesMagpieProvider,
-  agentShortName,
+  BUILTIN_AGENT_KEYS, agentCatalogPreloadKeys, agentMatchesMagpieProvider,
   agentSupportsSteer,
 } from "../../plugins/agents/shared.js";
 import {
-  chatDisplay,
-  isSendKey,
-  paintAccess as renderAccess,
-  getAgentCapabilities,
-  agentPermissionFor,
-  agentServiceKey,
+  chatDisplay, isSendKey, paintAccess as renderAccess, getAgentCapabilities,
+  agentPermissionFor, agentServiceKey,
 } from "../chat-display.js";
-
-const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
 import { api } from "../api.js";
-import { extractDisplayMath, renderInlineMath } from "../latex-math.js";
 import { openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
-import { createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, stageFiles, NEW_FILES } from "./attachments.js";
+import {
+  createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, stageFiles,
+  NEW_FILES,
+} from "./attachments.js";
 import { installHerdrControls } from "./herdr-controls.js";
 import { createLibrary, folderId } from "./chat-library.js";
 import { installLibrary } from "./library-actions.js";
 import { sessionSources } from "./library-search.js";
 import { icon, libraryGroups, renderChat } from "./library-groups.js";
-import { changeCards, changeRelativePath, extractTurnChanges, getChangeRecordForCard, installChangeReviewHandlers, prepareChangeButtons } from "./herdr-changes.js";
-import { installSwarmPanel, nativeRun, groupRun } from "./swarm-panel.js";
+import {
+  changeRelativePath, extractTurnChanges, getChangeRecordForCard,
+  installChangeReviewHandlers, prepareChangeButtons,
+} from "./herdr-changes.js";
+import { installSwarmPanel, nativeRun, groupRun } from "./galaxia-panel.js";
 import { closeLumenPopover, openSessionLumenPopover } from "./lumen-popovers.js";
 import { renderProjectHub } from "./project-hub.js";
-import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, swarmCalls, swarmResult } from "./hive.js";
-import {
-  escapeHtml,
-  formatTime,
-  notifyStore,
-  DEFAULT_CHIEF_AVATAR,
-  store,
-  subscribeStore,
-} from "../store.js";
-import {
-  createContextMenuController,
-  showAlertDialog,
-  showConfirmDialog,
-} from "../ui-utils.js";
+import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, swarmCalls, swarmResult } from "./galaxia.js";
+import { escapeHtml, notifyStore, DEFAULT_CHIEF_AVATAR, store, subscribeStore } from "../store.js";
+import { createContextMenuController, showAlertDialog, showConfirmDialog } from "../ui-utils.js";
 import { matchAgentGijinka } from "./gijinka-card.js";
 import { mountApprovals } from "./approvals.js";
 import { mountPopoverSelect } from "../popover-select.js";
+import { openNewSwarmModal, openProfileModal, renderChiefWorkspace, renderSwarmWorkspace } from "./stella.js";
+import { agentDisplayName, agentSvg, isShellSession } from "./herdr-agents.js";
 import {
-  openNewSwarmModal,
-  openProfileModal,
-  renderChiefWorkspace,
-  renderSwarmWorkspace,
-} from "./orchestrator.js";
+  renderSafeMarkdown, timelineFragment, showTimelineBody, assistantContent, hydrateIris,
+  turnText, isSkillCommandText, renderTurnHtml, TODO_ICON_DONE, TODO_ICON_ACTIVE,
+  TODO_ICON_PENDING, TODO_ICON_FAILED, normalizeTodoRows, extractPlanSteps, finishParts,
+  messageIcon, renderChatEntryHtml,
+} from "./herdr-messages.js";
+import {
+  AGENT_CATALOG_CACHE, THINKING_LABELS, shortModelName, formatSessionStamp, catalogKey,
+  catalogFor, isAgentCatalogLoaded, catalogModelOptions, agentDefaultModel,
+  loadAgentCatalog, ensureAgentCatalog, catalogThinkingFor, modelChoice,
+  mountModelThinkingPopover,
+} from "./herdr-models.js";
+export { agentDisplayName, agentSvg, isShellSession } from "./herdr-agents.js";
+export { renderSafeMarkdown, renderUserMessageHtml } from "./herdr-messages.js";
+
+const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 const TEMP_CHAT_FOLDER_ID = "__temp__";
 
@@ -65,44 +98,6 @@ const NAV_ITEMS = [
   { id: "new_chat", label: "新建对话", icon: NEW_CHAT_ICON },
   { id: "temp_chat", label: "临时聊天", icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>` },
 ];
-
-export function agentDisplayName(agentType, catalog = []) {
-  return agentShortName(agentType, catalog);
-}
-
-export function agentSvg(agentType, customIconMap = null) {
-  const customUrl = customIconMap?.get(agentType);
-  const avatar = agentAvatarUrl(agentType);
-  if (avatar) {
-    const label = agentShortName(agentType);
-    return `<img class="agent-avatar-img" src="${avatar}" alt="${escapeHtml(label)}" />`;
-  }
-  if (customUrl) {
-    return `<img class="agent-custom-icon" src="${escapeHtml(customUrl)}" alt="" />`;
-  }
-  const key = String(agentType || "").toLowerCase();
-  return `<svg width="16" height="16" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#475569"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="10" font-family="monospace">${escapeHtml((key[0] || "A").toUpperCase())}</text></svg>`;
-}
-
-const SHELL_AGENT_KEYS = new Set([
-  "pwsh",
-  "powershell",
-  "cmd",
-  "cmd.exe",
-  "bash",
-  "bash.exe",
-  "zsh",
-  "sh",
-  "fish",
-  "nu",
-  "nushell",
-  "shell",
-]);
-
-/// True for plain shell panes (no agent); the sidebar hides them.
-export function isShellSession(session) {
-  return SHELL_AGENT_KEYS.has(String(session?.agent || "").trim().toLowerCase());
-}
 
 function appendLog(sessionId, entry) {
   let list = store.herdr.logsBySession.get(sessionId);
@@ -134,1068 +129,6 @@ function appendLog(sessionId, entry) {
   if (list.length > 400) {
     list.splice(0, list.length - 400);
   }
-}
-
-function normalizeLocalLinkPath(rawTarget) {
-  const raw = String(rawTarget || "").trim();
-  if (!raw || /^(?:javascript|vbscript|data|blob|mailto):/i.test(raw)) return "";
-  let clean = raw;
-  if (/^file:\/\/\//i.test(clean)) {
-    clean = clean.replace(/^file:\/\/\//i, "");
-    try { clean = decodeURIComponent(clean); } catch { /* keep raw */ }
-  } else if (/^file:\/\//i.test(clean)) {
-    clean = clean.replace(/^file:\/\//i, "");
-    try { clean = decodeURIComponent(clean); } catch { /* keep raw */ }
-  }
-  const hashIdx = clean.indexOf("#");
-  if (hashIdx > 0) clean = clean.slice(0, hashIdx);
-  if (/^[a-zA-Z]:[\\/]/.test(clean) || /^\.{1,2}[\\/]/.test(clean) || /^[^:\s\\/](?:[^\s]*)[\\/][^\s]+$/.test(clean)) {
-    return clean;
-  }
-  return "";
-}
-
-function renderInlineMarkdown(escapedLine) {
-  const protectedSpans = [];
-  const pushSpan = (html) => {
-    const idx = protectedSpans.length;
-    protectedSpans.push(html);
-    return `\u0001SPAN_${idx}\u0001`;
-  };
-  let s = escapedLine.replace(/`([^`\n]+)`/g, (_, code) => pushSpan(`<code>${code}</code>`));
-  s = renderInlineMath(s, pushSpan);
-
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-  });
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, target) => {
-    if (/^https?:\/\//i.test(target)) return full;
-    const localPath = normalizeLocalLinkPath(target);
-    if (!localPath) return full;
-    return `<button type="button" class="md-local-link" data-local-path="${localPath}" title="${localPath}">${label}</button>`;
-  });
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  s = s.replace(/(^|[^\w*])\*([^*\n]+)\*([^\w*]|$)/g, "$1<em>$2</em>$3");
-
-  return s.replace(/\u0001SPAN_(\d+)\u0001/g, (_, idx) => protectedSpans[Number(idx)] || "");
-}
-
-export function renderSafeMarkdown(raw) {
-  const normalized = String(raw ?? "").replace(/\r\n/g, "\n");
-  const { text: withoutDisplayMath, blocks: mathBlocks } = extractDisplayMath(normalized);
-  const safe = escapeHtml(withoutDisplayMath);
-  const codeBlocks = [];
-  const withPlaceholders = safe.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(
-      `<div class="md-code-block">${messageButton("copy-code", "复制代码", "copy", "md-code-copy")}<pre><code>${code.replace(/\n$/, "")}</code></pre></div>`
-    );
-    return `\n\u0000BLOCK_${idx}\u0000\n`;
-  });
-
-  const lines = withPlaceholders.split("\n");
-  const out = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      i++;
-      continue;
-    }
-
-    const blockMatch = trimmed.match(/^\u0000BLOCK_(\d+)\u0000$/);
-    if (blockMatch) {
-      out.push(codeBlocks[Number(blockMatch[1])] || "");
-      i++;
-      continue;
-    }
-
-    const mathBlockMatch = trimmed.match(/^\u0000MATHBLK_(\d+)\u0000$/);
-    if (mathBlockMatch) {
-      out.push(mathBlocks[Number(mathBlockMatch[1])] || "");
-      i++;
-      continue;
-    }
-
-    if (/^([-*_]){3,}$/.test(trimmed)) {
-      out.push("<hr/>");
-      i++;
-      continue;
-    }
-
-    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      out.push(`<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`);
-      i++;
-      continue;
-    }
-
-    if (trimmed.startsWith("&gt;")) {
-      const quoteLines = [];
-      while (i < lines.length && lines[i].trim().startsWith("&gt;")) {
-        quoteLines.push(renderInlineMarkdown(lines[i].trim().replace(/^&gt;\s?/, "")));
-        i++;
-      }
-      out.push(`<blockquote>${quoteLines.join("<br/>")}</blockquote>`);
-      continue;
-    }
-
-    if (trimmed.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-      const splitRow = (row) =>
-        row
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((c) => c.trim());
-      const headers = splitRow(trimmed);
-      i += 2;
-      const rows = [];
-      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-        rows.push(splitRow(lines[i]));
-        i++;
-      }
-      out.push(
-        `<table><thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead><tbody>${rows
-          .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join("")}</tr>`)
-          .join("")}</tbody></table>`
-      );
-      continue;
-    }
-
-    if (/^[-*+]\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*[-*+]\s+/, ""))}</li>`);
-        i++;
-      }
-      out.push(`<ul>${items.join("")}</ul>`);
-      continue;
-    }
-
-    if (/^\d+\.\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
-        i++;
-      }
-      out.push(`<ol>${items.join("")}</ol>`);
-      continue;
-    }
-
-    const paraLines = [];
-    while (i < lines.length) {
-      const t = lines[i].trim();
-      if (
-        !t ||
-        /^\u0000(?:BLOCK|MATHBLK)_\d+\u0000$/.test(t) ||
-        /^#{1,4}\s+/.test(t) ||
-        t.startsWith("&gt;") ||
-        /^[-*+]\s+/.test(t) ||
-        /^\d+\.\s+/.test(t) ||
-        /^([-*_]){3,}$/.test(t)
-      ) {
-        break;
-      }
-      paraLines.push(renderInlineMarkdown(t));
-      i++;
-    }
-    if (paraLines.length) {
-      out.push(`<p>${paraLines.join("<br/>")}</p>`);
-    }
-  }
-
-  return out.join("");
-}
-
-const TIMELINE_ICONS = {
-  think: '<path d="M9 17c0-3-4-4-4-9a7 7 0 0 1 14 0c0 5-4 6-4 9zM10 21h4M12 17v-6l-2-2m2 2 2-2"/>',
-  terminal: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/>',
-  read: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 12h8m-8 4h6"/>',
-  search: '<circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/>',
-  edit: '<path d="m4 16 12-12a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',
-  tool: '<path d="m8 6-6 6 6 6m8-12 6 6-6 6"/>',
-};
-
-function toolIconKey(name) {
-  const key = String(name).toLowerCase();
-  if (key === "read") return "read";
-  if (/find|grep|glob|search/.test(key)) return "search";
-  if (/write|edit|patch/.test(key)) return "edit";
-  if (/bash|shell|exec|command|pwsh|^cmd$/.test(key)) return "terminal";
-  return "tool";
-}
-
-function timelineSummary(icon, label, preview, status = "") {
-  return `<summary class="tl-node-summary">
-    <svg class="tl-node-icon" aria-hidden="true" viewBox="0 0 24 24">${TIMELINE_ICONS[icon]}</svg>
-    <span class="tl-node-label">${escapeHtml(label)}</span>
-    <span class="tl-preview">${escapeHtml(preview)}</span>
-    ${status}
-    <svg class="tl-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg>
-  </summary>`;
-}
-
-// Keep collapsed bodies out of the DOM, particularly multi-page command logs.
-const deferredBodies = new WeakMap();
-
-function timelineFragment(html, bodies) {
-  const fragment = document.createRange().createContextualFragment(html);
-  fragment.querySelectorAll(".tl-node").forEach((node, i) => {
-    deferredBodies.set(node, bodies[i]);
-    if (node.open) showTimelineBody(node);
-  });
-  const groups = new Set();
-  for (const command of fragment.querySelectorAll(".tl-command")) groupCommand(command, groups);
-  groups.forEach(updateCommandSummary);
-  const toolGroups = new Set();
-  groupToolSteps(fragment, toolGroups);
-  toolGroups.forEach(updateToolGroupSummary);
-  return fragment;
-}
-
-const TOOL_GROUP_MIN = 3;
-
-function toolGroupContainer(tool) {
-  const timeline = tool.parentElement;
-  return timeline?.matches(".tl-timeline") && timeline.childElementCount === 1 ? timeline : tool;
-}
-
-function makeToolGroup(firstRow, firstTool) {
-  const group = document.createElement("details");
-  group.className = "tl-tool-group";
-  group.innerHTML = `<summary class="tl-node-summary">
-    <svg class="tl-node-icon" aria-hidden="true" viewBox="0 0 24 24">${TIMELINE_ICONS.tool}</svg>
-    <span class="tl-group-count"></span>
-    <svg class="tl-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg>
-  </summary><div class="tl-command-list"></div>`;
-  group.open = chatDisplay.commands === "expanded" || firstTool.open;
-  firstRow.before(group);
-  return group;
-}
-
-function groupToolSteps(root, dirty) {
-  const candidates = [...root.querySelectorAll(".tl-tool-node:not(.tl-command)")];
-  const visited = new Set();
-  for (const tool of candidates) {
-    if (visited.has(tool) || tool.closest(".tl-tool-group, .tl-command-group")) continue;
-    const row = toolGroupContainer(tool);
-    const parent = row.parentElement;
-    if (!parent) continue;
-    // Collect contiguous non-command tool siblings at this level.
-    const run = [];
-    let cursor = row;
-    while (cursor) {
-      const node = cursor.matches?.(".tl-tool-node:not(.tl-command)")
-        ? cursor
-        : cursor.matches?.(".tl-timeline") && cursor.childElementCount === 1
-          ? cursor.querySelector(":scope > .tl-tool-node:not(.tl-command)")
-          : null;
-      if (!node || visited.has(node)) break;
-      run.push({ row: cursor, node });
-      cursor = cursor.nextElementSibling;
-    }
-    if (run.length >= TOOL_GROUP_MIN) {
-      const group = makeToolGroup(run[0].row, run[0].node);
-      for (const item of run) {
-        visited.add(item.node);
-        if (item.node.open) group.open = true;
-        group.lastElementChild.append(item.row);
-      }
-      dirty.add(group);
-    } else {
-      for (const item of run) visited.add(item.node);
-    }
-  }
-}
-
-function updateToolGroupSummary(group) {
-  const list = group.lastElementChild;
-  const tools = [...list.querySelectorAll(".tl-tool-node")];
-  const total = tools.length;
-  const running = tools.filter(t => t.classList.contains("is-running")).length;
-  const failed = tools.filter(t => t.classList.contains("is-err")).length;
-  const counts = new Map();
-  for (const t of tools) {
-    const label = t.querySelector(".tl-node-label")?.textContent?.trim() || "工具";
-    counts.set(label, (counts.get(label) || 0) + 1);
-  }
-  const breakdown = [...counts.entries()].slice(0, 3).map(([k, v]) => `${k} ${v}`).join(" · ");
-  const head = running ? `${total} 步工具操作 · ${running} 步运行中` : `执行了 ${total} 步工具操作`;
-  const extra = [breakdown, failed ? `${failed} 步失败` : ""].filter(Boolean).join(" · ");
-  group.querySelector(".tl-group-count").textContent = extra ? `${head}（${extra}）` : head;
-  group.classList.toggle("has-error", failed > 0);
-  group.classList.toggle("has-running", running > 0);
-}
-
-// History shares a timeline between tools. Live tools each keep their own
-// wrapper so an output delta can replace just that row without closing the group.
-function groupCommand(command, dirty) {
-  const group = command.closest(".tl-command-group");
-  if (group) {
-    dirty.add(group);
-    return;
-  }
-  const timeline = command.parentElement;
-  const row = timeline?.matches(".tl-timeline") && timeline.childElementCount === 1 ? timeline : command;
-  const prev = row.previousElementSibling;
-  if (!prev) return;
-  let target = prev;
-  if (!prev.matches(".tl-command-group")) {
-    const first = prev.matches(".tl-command") ? prev : prev.querySelector(":scope > .tl-command:only-child");
-    if (!first) return;
-    target = document.createElement("details");
-    target.className = "tl-command-group";
-    target.innerHTML = `<summary class="tl-node-summary">
-      <svg class="tl-node-icon" aria-hidden="true" viewBox="0 0 24 24">${TIMELINE_ICONS.terminal}</svg>
-      <span class="tl-group-count"></span>
-      <svg class="tl-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg>
-    </summary><div class="tl-command-list"></div>`;
-    target.open = first.open || command.open;
-    prev.before(target);
-    target.lastElementChild.append(prev);
-  }
-  target.lastElementChild.append(row);
-  dirty.add(target);
-}
-
-function updateCommandSummary(group) {
-  const list = group.lastElementChild;
-  const total = list.childElementCount;
-  const running = list.querySelectorAll(".tl-command.is-running").length;
-  const failed = list.querySelectorAll(".tl-command.is-err").length;
-  const label = running ? `${total} 条命令 · ${running} 条运行中` : `运行了 ${total} 条命令`;
-  group.querySelector(".tl-group-count").textContent = label + (failed ? ` · ${failed} 条失败` : "");
-  group.classList.toggle("has-error", failed > 0);
-  group.classList.toggle("has-running", running > 0);
-}
-
-function showTimelineBody(node) {
-  const render = deferredBodies.get(node);
-  if (!render) return;
-  node.insertAdjacentHTML("beforeend", render());
-  deferredBodies.delete(node);
-}
-
-function toolLabelByName(name) {
-  const raw = String(name || "tool");
-  return TOOL_NAME_LABELS[raw.toLowerCase()] || raw;
-}
-
-function toolSummaryLine(name, rawInput) {
-  if (rawInput == null || rawInput === "") return "";
-  const args = typeof rawInput === "string" ? safeParseJson(rawInput) : rawInput;
-  if (args && typeof args === "object") {
-    if (String(name || "").toLowerCase() === "herdr_delegate") {
-      const agent = args.agent ? `${args.agent} · ` : "";
-      return `${agent}${String(args.task || "").slice(0, 80)}`;
-    }
-    if (String(name).toLowerCase() === "apply_patch" && Array.isArray(args.files) && args.files.length) {
-      const paths = args.files.map(f => f?.path).filter(p => typeof p === "string" && p.trim());
-      if (paths.length) return paths[0].slice(0, 90) + (paths.length > 1 ? " 等 " + paths.length + " 个文件" : "");
-    }
-    const target = args.command || args.cmd || args.path || args.file_path || args.query || args.pattern || args.url || args.task || args.description;
-    if (target) {
-      const text = Array.isArray(target) ? target.join(" ") : String(target);
-      return text.slice(0, 240).replace(/\s+/g, " ").trim();
-    }
-  }
-  return String(typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput)).slice(0, 96).split("\n")[0];
-}
-
-function thinkingPreview(text) {
-  return text.trimStart().slice(0, 96).split("\n")[0].replace(/[*#`]/g, "").slice(0, 72);
-}
-
-function thinkingBody(text) {
-  return `<div class="tl-node-body md-body">${renderSafeMarkdown(text)}</div>`;
-}
-
-function tlThinkingNodeHtml(text, bodies) {
-  if (!text?.trim()) return "";
-  bodies.push(() => thinkingBody(text));
-  return `<details class="tl-node tl-think-node">${timelineSummary("think", "思考", thinkingPreview(text))}</details>`;
-}
-
-const TOOL_LOG_COLLAPSE_LINES = 18;
-const TOOL_LOG_COLLAPSE_CHARS = 1600;
-const TOOL_LOG_PREVIEW_LINES = 8;
-const TOOL_LOG_PREVIEW_CHARS = 800;
-
-function formatLogSize(len) {
-  return len < 1024 ? `${len} 字符` : `${(len / 1024).toFixed(1)} KB`;
-}
-
-function renderToolField(key, value) {
-  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  const lines = text.split("\n");
-  if (lines.length <= TOOL_LOG_COLLAPSE_LINES && text.length <= TOOL_LOG_COLLAPSE_CHARS) {
-    return `<div class="tl-field"><div class="tl-field-k">${key}</div><pre class="tl-pre">${escapeHtml(text)}</pre></div>`;
-  }
-  const previewLines = lines.slice(0, TOOL_LOG_PREVIEW_LINES).join("\n");
-  const preview = previewLines.length > TOOL_LOG_PREVIEW_CHARS
-    ? previewLines.slice(0, TOOL_LOG_PREVIEW_CHARS) + "…"
-    : previewLines;
-  const hiddenLines = Math.max(0, lines.length - TOOL_LOG_PREVIEW_LINES);
-  const sizeLabel = formatLogSize(text.length);
-  const stats = `${lines.length} 行 · ${sizeLabel}`;
-  const remain = hiddenLines ? `其余 ${hiddenLines} 行 / 共 ${sizeLabel}` : `共 ${sizeLabel}`;
-  return `<div class="tl-field tl-field-long">
-    <div class="tl-field-k"><span>${key}</span><span class="tl-field-stats">${stats}</span></div>
-    <pre class="tl-pre tl-pre-preview">${escapeHtml(preview)}</pre>
-    <details class="tl-log-collapse">
-      <summary><span class="tl-log-when-closed">展开完整${key}（${remain}）</span><span class="tl-log-when-open">收起完整${key}</span></summary>
-      <pre class="tl-pre">${escapeHtml(text)}</pre>
-    </details>
-  </div>`;
-}
-
-function toolBody(input, output) {
-  const fields = [];
-  for (const [key, value] of [["输入", input], ["输出", output]]) {
-    if (value == null || value === "") continue;
-    fields.push(renderToolField(key, value));
-  }
-  return fields.length ? `<div class="tl-node-body">${fields.join("")}</div>` : "";
-}
-
-function tlToolNodeHtml({ name, inputRaw, output, isError = false, running = false, metaText = "" }, bodies) {
-  const icon = toolIconKey(name);
-  const status = isError ? "失败" : running ? "运行中" : metaText;
-  const tag = status ? `<span class="tag">${escapeHtml(status)}</span>` : "";
-  bodies.push(() => toolBody(inputRaw, output));
-  return `<details class="tl-node tl-tool-node${icon === "terminal" ? " tl-command" : ""}${isError ? " is-err" : running ? " is-running" : ""}"${chatDisplay.commands === "expanded" ? " open" : ""}>
-    ${timelineSummary(icon, icon === "terminal" ? (running ? "运行中" : isError ? "失败" : "已运行") : toolLabelByName(name), toolSummaryLine(name, inputRaw), icon === "terminal" && (running || isError) ? "" : tag)}
-  </details>`;
-}
-
-// Only interpret protocol metadata at the end of an assistant message.
-// Code examples, user text and tool output are never parsed as citations.
-function assistantContent(raw, streaming = false) {
-  const text = String(raw ?? "");
-  const marker = "<oai-mem-citation>";
-  const start = text.lastIndexOf(marker);
-  if (start < 0) {
-    if (streaming) {
-      const last = text.slice(text.lastIndexOf("\n") + 1);
-      if (last && marker.startsWith(last)) return {text:text.slice(0,-last.length)};
-    }
-    return {text};
-  }
-  if (start && text[start-1] !== "\n") return {text};
-  const body = text.slice(0,start);
-  if ((body.match(/^ {0,3}(?:```|~~~)/gm)?.length || 0) % 2) return {text};
-  const tail = text.slice(start);
-  const match = /^<oai-mem-citation>\s*<citation_entries>([\s\S]*?)<\/citation_entries>\s*(?:<rollout_ids>[\s\S]*?<\/rollout_ids>\s*)?<\/oai-mem-citation>\s*$/.exec(tail);
-  if (!match) return {text:streaming && !tail.includes("</oai-mem-citation>") ? body.trimEnd() : text};
-  const entries = match[1].split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
-    const row = /^(.+?:\d+(?:-\d+)?)\|note=\[(.*)\]$/.exec(line);
-    return row ? {source:row[1], note:row[2]} : {source:line, note:""};
-  });
-  return {text:body.trimEnd(), entries};
-}
-
-function assistantHtml(raw, streaming = false, sessionId = "") {
-  const {text, entries} = assistantContent(raw, streaming);
-  const iris = getService("iris");
-  const html = iris?.isChatEnabled?.() && iris.hasMarkup?.(text)
-    ? iris.renderMarkdown(text, { streaming, renderMarkdown: renderSafeMarkdown, sessionId })
-    : renderSafeMarkdown(text);
-  if (!entries?.length) return html;
-  const state = chatDisplay.citations === "expanded" ? " open" : chatDisplay.citations === "hidden" ? " hidden" : "";
-  return html + `<details class="mem-sources"${state}><summary>记忆引用 · ${entries.length}</summary><ul>${
-    entries.map(({source,note}) => `<li><code>${escapeHtml(source)}</code> ${escapeHtml(note)}</li>`).join("")
-  }</ul></details>`;
-}
-
-function canOfferIrisEnhance(text, parts = []) {
-  const iris = getService("iris");
-  if (!iris?.isChatEnabled?.() || iris.getTier?.() !== "boost") return false;
-  if (Array.isArray(parts) && parts.some((p) => p?.kind === "ui_widget" && p.tier === "boost")) return false;
-  const clean = String(text || "");
-  if (/<ui-boost\b|```iris-boost\b/i.test(clean)) return false;
-  return clean.trim().length >= 220;
-}
-
-function hydrateIris(container, options = {}) {
-  const iris = getService("iris");
-  if (!container?.querySelector?.(".iris-root, .iris-boost-shell, .iris-boost-fallback")) return;
-  if (!iris) return;
-  try {
-    iris.hydrate(container, options);
-  } catch (error) {
-    console.warn("iris hydrate failed:", error);
-  }
-}
-
-function turnText(turn) {
-  const user = turn.role === "user" || turn.role === "compaction";
-  return (turn.blocks || []).filter((b) => user || b.block_type === "text")
-    .map((b) => b.text).filter(Boolean).join(user ? "\n" : "\n\n");
-}
-
-const USER_PROTOCOL_TAG_RE = /<(command-message|command-name|skill-format|command-args|system-reminder|task-notification|local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/gi;
-const USER_FENCE_RE = /(^ {0,3}(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?\n {0,3}(?:`{3,}|~{3,})[ \t]*(?:\n|$))/gm;
-
-function parseUserProtocolBlocks(rawText) {
-  const normalized = String(rawText ?? "").replace(/\r\n/g, "\n");
-  if (!normalized) {
-    return {
-      raw: "",
-      body: "",
-      hasCommand: false,
-      commandName: "",
-      commandMessage: "",
-      commandArgs: "",
-      skillFormat: false,
-      contextBlocks: [],
-    };
-  }
-  const fences = [];
-  const shielded = normalized.replace(USER_FENCE_RE, (match) => {
-    const idx = fences.length;
-    fences.push(match);
-    return `\u0000FENCE_${idx}\u0000`;
-  });
-
-  let hasCommand = false;
-  let commandName = "";
-  let commandMessage = "";
-  let commandArgs = "";
-  let skillFormat = false;
-  const contextBlocks = [];
-
-  const stripped = shielded.replace(USER_PROTOCOL_TAG_RE, (full, rawTag, rawInner) => {
-    const tag = String(rawTag).toLowerCase();
-    const inner = String(rawInner ?? "").trim();
-    if (tag === "command-name") {
-      hasCommand = true;
-      if (inner) commandName = inner;
-      return "";
-    }
-    if (tag === "command-message") {
-      hasCommand = true;
-      if (inner) commandMessage = inner;
-      return "";
-    }
-    if (tag === "skill-format") {
-      hasCommand = true;
-      if (/^true$/i.test(inner)) skillFormat = true;
-      return "";
-    }
-    if (tag === "command-args") {
-      hasCommand = true;
-      if (inner) commandArgs = inner;
-      return "";
-    }
-    if (tag === "system-reminder") {
-      if (inner) contextBlocks.push({ kind: tag, label: "系统上下文", content: inner });
-      return "";
-    }
-    if (tag === "task-notification") {
-      if (inner) {
-        const status = inner.match(/<status>([\s\S]*?)<\/status>/i)?.[1]?.trim() || "";
-        const summary = inner.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1]?.trim() || "";
-        const note = inner.match(/<note>([\s\S]*?)<\/note>/i)?.[1]?.trim() || "";
-        const taskId = inner.match(/<task-id>([\s\S]*?)<\/task-id>/i)?.[1]?.trim() || "";
-        const headParts = ["后台任务通知", status, summary].filter(Boolean);
-        const label = headParts.join(" · ").slice(0, 90);
-        const pretty = [
-          taskId ? `任务 ID: ${taskId}` : "",
-          status ? `状态: ${status}` : "",
-          summary ? `摘要: ${summary}` : "",
-          note ? `\n${note}` : "",
-        ].filter(Boolean).join("\n") || inner;
-        contextBlocks.push({ kind: tag, label, content: pretty });
-      }
-      return "";
-    }
-    if (tag === "local-command-stdout") {
-      if (inner) contextBlocks.push({ kind: tag, label: "命令输出", content: inner });
-      return "";
-    }
-    if (tag === "local-command-stderr") {
-      if (inner) contextBlocks.push({ kind: tag, label: "命令错误输出", content: inner });
-      return "";
-    }
-    return full;
-  });
-
-  const restored = stripped.replace(/\u0000FENCE_(\d+)\u0000/g, (_, idx) => fences[Number(idx)] || "");
-  return {
-    raw: normalized.trim(),
-    body: restored.trim(),
-    hasCommand,
-    commandName,
-    commandMessage,
-    commandArgs,
-    skillFormat,
-    contextBlocks,
-  };
-}
-
-function isSkillCommandText(rawText) {
-  const parsed = parseUserProtocolBlocks(rawText);
-  return Boolean(parsed.skillFormat && parsed.hasCommand && !parsed.body);
-}
-
-function stripFrontmatter(text) {
-  const match = /^---\n([\s\S]*?)\n---\s*/.exec(text);
-  return match ? { frontmatter: match[1], content: text.slice(match[0].length) } : { frontmatter: "", content: text };
-}
-
-function isSkillReferenceDoc(text, afterSkillCommand = false) {
-  const trimmed = String(text ?? "").trim();
-  if (!trimmed) return false;
-  const { frontmatter, content } = stripFrontmatter(trimmed);
-  const body = content.trim();
-  if (afterSkillCommand) {
-    if (frontmatter && /^(name|description)\s*:/m.test(frontmatter)) return true;
-    if (/^#{1,3}\s+/m.test(body)) return true;
-    return trimmed.length >= 200;
-  }
-  if (trimmed.length < 400) return false;
-  const startsWithH1 = /^#\s+\S/.test(body) || (Boolean(frontmatter) && /^(name|description)\s*:/m.test(frontmatter));
-  if (!startsWithH1) return false;
-  const signals = [
-    /^#{2,4}\s+\S/m.test(body),
-    (body.match(/^[-*+]\s+\S/gm)?.length || 0) + (body.match(/^\d+\.\s+\S/gm)?.length || 0) >= 2,
-    /\*\*[^*\n]+\*\*/.test(body),
-    /```[\s\S]*?```/.test(body),
-    /^\|.*\|$/m.test(body),
-  ].filter(Boolean).length;
-  return signals >= 2;
-}
-
-function extractSkillDocTitle(text) {
-  const trimmed = String(text ?? "").trim();
-  const { frontmatter, content } = stripFrontmatter(trimmed);
-  const h1 = /^#\s+(.+)$/m.exec(content);
-  if (h1?.[1]) {
-    const clean = h1[1].replace(/[*`]/g, "").trim();
-    return clean.length > 48 ? clean.slice(0, 48).trimEnd() + "…" : clean;
-  }
-  const fmName = /^name:\s*["']?([^"'\n]+)["']?/m.exec(frontmatter);
-  if (fmName?.[1]) {
-    const clean = fmName[1].trim();
-    return clean.length > 48 ? clean.slice(0, 48).trimEnd() + "…" : clean;
-  }
-  const firstLine = content.split("\n").map((l) => l.trim()).find(Boolean) || "参考文档";
-  const clean = firstLine.replace(/^[#>*`\s-]+/, "").replace(/[*`]/g, "").trim() || "参考文档";
-  return clean.length > 48 ? clean.slice(0, 48).trimEnd() + "…" : clean;
-}
-
-function renderCommandChipHtml(parsed, srcAttrs = "") {
-  const baseName = parsed.commandName || parsed.commandMessage || "command";
-  let iconChar = "⌘";
-  let label = "";
-  if (parsed.skillFormat) {
-    iconChar = "⚡";
-    label = `技能 · ${baseName.replace(/^\//, "")}`;
-  } else {
-    const cmd = parsed.commandName
-      ? (parsed.commandName.startsWith("/") ? parsed.commandName : `/${parsed.commandName}`)
-      : parsed.commandMessage;
-    label = cmd;
-  }
-  if (parsed.commandArgs) {
-    const shortArgs = parsed.commandArgs.replace(/\s+/g, " ").trim();
-    if (shortArgs) {
-      label += ` · ${shortArgs.length > 36 ? shortArgs.slice(0, 36).trimEnd() + "…" : shortArgs}`;
-    }
-  }
-  return `<details class="turn-command-chip"${srcAttrs}><summary class="turn-command-chip-summary"><span class="turn-command-chip-icon" aria-hidden="true">${iconChar}</span><span class="turn-command-chip-label">${escapeHtml(label)}</span><svg class="turn-command-chip-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary><pre class="turn-command-raw">${escapeHtml(parsed.raw)}</pre></details>`;
-}
-
-function renderContextFoldHtml(block) {
-  const content = String(block?.content ?? "").trim();
-  if (!content) return "";
-  const isMarkdown = block.kind === "system-reminder" && (/^#{1,4}\s|\*\*[^*\n]+\*\*|^[-*+]\s/m.test(content));
-  const inner = isMarkdown
-    ? `<div class="md-body">${renderSafeMarkdown(content)}</div>`
-    : `<pre class="turn-command-raw">${escapeHtml(content)}</pre>`;
-  return `<details class="turn-skill-fold turn-context-fold"><summary class="turn-skill-fold-summary"><span class="turn-skill-fold-title">${escapeHtml(block.label)}</span><svg class="turn-command-chip-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary>${inner}</details>`;
-}
-
-function renderSkillFoldHtml(text, srcAttrs = "") {
-  const title = extractSkillDocTitle(text);
-  return `<details class="turn-skill-fold"${srcAttrs}><summary class="turn-skill-fold-summary"><span class="turn-skill-fold-title">📄 技能参考 · ${escapeHtml(title)}（点击展开）</span><svg class="turn-command-chip-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary><div class="md-body">${renderSafeMarkdown(text)}</div></details>`;
-}
-
-function isCompactSummaryText(text) {
-  const s = String(text ?? "").trimStart();
-  if (!s) return false;
-  return (
-    /^This session is being continued from a previous conversation/i.test(s) ||
-    /^(?:The|This) conversation is being continued/i.test(s) ||
-    /Summary:\s*\n\s*1\.\s*Primary Request/i.test(s) ||
-    /The conversation history before this point was compacted into the following summary:/i.test(s) ||
-    /^Another language model started to solve this problem/i.test(s) ||
-    /^A summary of the previous conversation/i.test(s) ||
-    /<(?:compaction_summary|conversation_summary)>[\s\S]*<\/(?:compaction_summary|conversation_summary)>/i.test(s)
-  );
-}
-
-function stripCompactionTags(text) {
-  return String(text ?? "")
-    .replace(/<\/?(?:compaction_summary|conversation_summary)>/gi, "")
-    .trim();
-}
-
-function renderCompactFoldHtml(text, srcAttrs = "") {
-  const clean = stripCompactionTags(text);
-  return `<details class="turn-skill-fold turn-compact-fold"${srcAttrs}><summary class="turn-skill-fold-summary"><span class="turn-skill-fold-title">📦 上下文压缩摘要（点击展开）</span><svg class="turn-command-chip-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary><div class="md-body">${renderSafeMarkdown(clean)}</div></details>`;
-}
-
-export function renderUserMessageHtml(rawText, { editable = false, srcIdx = null, afterSkillCommand = false } = {}) {
-  const text = String(rawText ?? "");
-  if (!text) return "";
-  const srcAttrs = srcIdx !== null && srcIdx !== undefined ? ` data-src="log" data-idx="${srcIdx}"` : "";
-  if (isCompactSummaryText(text)) {
-    return renderCompactFoldHtml(text, srcAttrs);
-  }
-  const parsed = parseUserProtocolBlocks(text);
-  const hasProtocol = parsed.hasCommand || parsed.contextBlocks.length > 0;
-  const isCompact = Boolean(parsed.body) && isCompactSummaryText(parsed.body);
-  const isSkillDoc = !isCompact && Boolean(parsed.body) && isSkillReferenceDoc(parsed.body, afterSkillCommand);
-
-  if (!hasProtocol && !isCompact && !isSkillDoc) {
-    return `<div class="turn-user" data-role="user"${srcAttrs}><div class="turn-user-body">${escapeHtml(text)}</div>${msgActionsHtml({ edit: editable })}</div>`;
-  }
-
-  const contextHtml = parsed.contextBlocks.map(renderContextFoldHtml).filter(Boolean).join("");
-  const chipHtml = parsed.hasCommand ? renderCommandChipHtml(parsed, !parsed.body && !contextHtml ? srcAttrs : "") : "";
-
-  if (!parsed.body) {
-    if (chipHtml && !contextHtml) return chipHtml;
-    if (!chipHtml && parsed.contextBlocks.length === 1) {
-      return srcAttrs
-        ? contextHtml.replace(/^<details class="turn-skill-fold turn-context-fold"/, `<details class="turn-skill-fold turn-context-fold"${srcAttrs}`)
-        : contextHtml;
-    }
-    return `<div class="turn-context-stack"${srcAttrs}>${chipHtml}${contextHtml}</div>`;
-  }
-
-  if (isCompact) {
-    if (!chipHtml && !contextHtml) return renderCompactFoldHtml(parsed.body, srcAttrs);
-    return `<div class="turn-context-stack"${srcAttrs}>${chipHtml}${contextHtml}${renderCompactFoldHtml(parsed.body)}</div>`;
-  }
-
-  if (isSkillDoc) {
-    if (!chipHtml && !contextHtml) return renderSkillFoldHtml(parsed.body, srcAttrs);
-    return `<div class="turn-context-stack"${srcAttrs}>${chipHtml}${contextHtml}${renderSkillFoldHtml(parsed.body)}</div>`;
-  }
-
-  return `<div class="turn-user" data-role="user"${srcAttrs}>${chipHtml}${contextHtml}<div class="turn-user-body">${escapeHtml(parsed.body)}</div>${msgActionsHtml({ edit: editable })}</div>`;
-}
-
-function renderTurnHtml(turn, bodies, editable, options = {}) {
-  const blocks = Array.isArray(turn.blocks) ? turn.blocks : [];
-  if (turn.role === "compaction") {
-    return renderCompactFoldHtml(turnText(turn));
-  }
-  if (turn.role === "user") {
-    const userText = parseUserAttachments(turnText(turn)).text;
-    return renderUserMessageHtml(userText, {
-      editable,
-      afterSkillCommand: Boolean(options?.afterSkillCommand),
-    });
-  }
-
-  const pairedToolIds = new Set();
-  const resultByToolId = new Map();
-  for (const b of blocks) {
-    if (b.block_type === "tool_use" && b.tool_use_id) pairedToolIds.add(b.tool_use_id);
-    if (b.block_type === "tool_result" && b.tool_use_id) resultByToolId.set(b.tool_use_id, b);
-  }
-
-  const inner = [];
-  const completed = [];
-  let timelineNodes = [];
-  const flushTimeline = () => {
-    if (timelineNodes.length) {
-      inner.push(`<div class="tl-timeline">${timelineNodes.join("")}</div>`);
-      timelineNodes = [];
-    }
-  };
-
-  for (const b of blocks) {
-    if (b.block_type === "text" && b.text) {
-      flushTimeline();
-      inner.push(`<div class="md-body">${assistantHtml(b.text, false, options?.sessionId || "")}</div>`);
-      continue;
-    }
-    if (b.block_type === "thinking" && b.text) {
-      timelineNodes.push(tlThinkingNodeHtml(b.text, bodies));
-      continue;
-    }
-    if (b.block_type === "tool_use") {
-      const plan = toolPlan(b.tool_name, b.input_preview);
-      if (plan && !b.is_error && !resultByToolId.get(b.tool_use_id)?.is_error) {
-        flushTimeline();
-        inner.push(plan);
-        continue;
-      }
-      const paired = b.tool_use_id ? resultByToolId.get(b.tool_use_id) : null;
-      if (paired && !b.is_error && paired.is_error === false) {
-        completed.push({name: b.tool_name, input: b.input_preview, is_error: false});
-      }
-      timelineNodes.push(
-        tlToolNodeHtml({
-          name: b.tool_name || "tool",
-          inputRaw: b.input_preview || "",
-          output: paired?.output_preview || "",
-          isError: Boolean(b.is_error || paired?.is_error),
-        }, bodies)
-      );
-      continue;
-    }
-    if (b.block_type === "tool_result") {
-      if (b.tool_use_id && pairedToolIds.has(b.tool_use_id)) continue;
-      timelineNodes.push(
-        tlToolNodeHtml({
-          name: b.tool_name || "tool",
-          inputRaw: "",
-          output: b.output_preview || b.text || "",
-          isError: Boolean(b.is_error),
-        }, bodies)
-      );
-    }
-  }
-  flushTimeline();
-
-  if (!inner.length) return "";
-  inner.push(changeCards(completed));
-  const timestamp = turn.timestamp ? formatTime(Date.parse(turn.timestamp) || Date.now()) : "";
-  if (blocks.some((b) => b.block_type === "text" && b.text)) {
-    const joined = blocks.filter((b) => b.block_type === "text" && b.text).map((b) => b.text).join("\n\n");
-    inner.push(msgActionsHtml({ meta: timestamp, enhance: canOfferIrisEnhance(joined) }));
-  }
-  return `<div class="turn-assistant" data-role="assistant">${inner.join("")}</div>`;
-}
-
-const TOOL_NAME_LABELS = {
-  read: "读取",
-  apply_patch: "修改文件",
-  write: "写入",
-  edit: "编辑",
-  bash: "命令",
-  shell: "命令",
-  exec_command: "命令",
-  shell_command: "命令",
-  find: "查找",
-  herdr_delegate: "委派",
-};
-
-function safeParseJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-const TODO_ICON_DONE = '<svg class="tp-icon is-done" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M6.8 10.2l2.2 2.2 4.4-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const TODO_ICON_ACTIVE = '<span class="tp-icon is-doing tp-spinner" aria-hidden="true"></span>';
-const TODO_ICON_PENDING = '<svg class="tp-icon is-pending" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.4" opacity="0.55"/></svg>';
-const TODO_ICON_FAILED = '<svg class="tp-icon is-failed" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M7.3 7.3l5.4 5.4M12.7 7.3l-5.4 5.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
-
-function normalizeTodoRows(steps) {
-  if (!Array.isArray(steps)) return [];
-  return steps.map(s => ({
-    title: typeof s === "string" ? s : s?.step || s?.content || s?.title || s?.text || s?.task || s?.subject || s?.description,
-    done: /^(completed|done|finished|skipped)$/i.test(s?.status) || s?.completed === true,
-    active: /^(in_progress|inProgress|running|active)$/i.test(s?.status),
-    failed: /^(failed|error|cancelled|canceled)$/i.test(s?.status),
-  })).filter(r => typeof r.title === "string" && r.title.trim());
-}
-
-function todoHtml(steps) {
-  const rows = normalizeTodoRows(steps);
-  if (!rows.length) return "";
-  return `<section class="turn-plan" aria-label="任务步骤">
-    <ul>${rows.map(r => {
-      const cls = r.failed ? "failed" : r.done ? "done" : r.active ? "doing" : "pending";
-      const label = r.failed ? "失败" : r.done ? "已完成" : r.active ? "进行中" : "待处理";
-      const icon = r.failed ? TODO_ICON_FAILED : r.done ? TODO_ICON_DONE : r.active ? TODO_ICON_ACTIVE : TODO_ICON_PENDING;
-      return `<li class="${cls}" title="${escapeHtml(r.title)}"><span class="tp-status" aria-label="${label}">${icon}</span><span class="tp-title">${escapeHtml(r.title)}</span></li>`;
-    }).join("")}</ul></section>`;
-}
-
-function extractPlanSteps(name, args) {
-  if (!/^(update_plan|update_steps|todo_?write|todo_?list|write_todos|set_todos)$/i.test(String(name || ""))) return null;
-  if (typeof args === "string") {
-    try { args = JSON.parse(args); } catch { return null; }
-  }
-  if (Array.isArray(args?.phases)) return args.phases.flatMap(phase => phase?.tasks || []);
-  let steps = args?.steps || args?.plan || args?.todos || args?.tasks || args?.items || (Array.isArray(args) ? args : null);
-  if (typeof steps === "string") {
-    try { steps = JSON.parse(steps); } catch { return null; }
-  }
-  return Array.isArray(steps) && steps.length ? steps : null;
-}
-
-function toolPlan(name, args) {
-  const steps = extractPlanSteps(name, args);
-  return steps ? todoHtml(steps) : "";
-}
-
-function renderUiWidgetPart(part, streaming = false, sessionId = "") {
-  const iris = getService("iris");
-  const content = String(part?.content || "");
-  const htmlPayload = typeof part?.html === "string" ? part.html : "";
-  const isBoost = part?.tier === "boost" || (Boolean(htmlPayload) && !part?.markup && !part?.spec);
-  const title = String(part?.title || "").trim();
-  const widgetId = String(part?.id || "");
-  const escWidgetId = escapeHtml(widgetId);
-  if (iris?.isChatEnabled?.()) {
-    if (isBoost && htmlPayload) {
-      const rendered = iris.renderBoostHtml(htmlPayload, {
-        title,
-        widgetId,
-        sessionId,
-        tier: iris.getTier?.() || "standard",
-      });
-      return `<div class="md-body iris-mcp-widget" data-widget-id="${escWidgetId}">${rendered}</div>`;
-    }
-    if (iris.hasMarkup?.(content)) {
-      const rendered = iris.renderMarkdown(content, {
-        streaming,
-        renderMarkdown: renderSafeMarkdown,
-        tier: iris.getTier?.() || "standard",
-        widgetId,
-        sessionId,
-      });
-      return `<div class="md-body iris-mcp-widget" data-widget-id="${escWidgetId}">${rendered}</div>`;
-    }
-  }
-  const reason = iris
-    ? "Iris 对话渲染已关闭，当前以可读摘要/代码显示。"
-    : "Iris 插件已停用，当前以可读摘要/代码显示。";
-  const summary = title ? `<p><strong>${escapeHtml(title)}</strong></p>` : "";
-  return `<div class="md-body iris-mcp-widget is-fallback" data-widget-id="${escWidgetId}"><p class="account-note" role="status">${escapeHtml(reason)}</p>${summary}${renderSafeMarkdown(content)}</div>`;
-}
-
-function partHtml(part, tools, bodies, streaming = false, sessionId = "") {
-  if (part.kind === "text") return `<div class="md-body">${assistantHtml(part.text, streaming, sessionId)}</div>`;
-  if (part.kind === "ui_widget") return renderUiWidgetPart(part, streaming, sessionId);
-  if (part.kind === "steer") return `<div class="turn-user"><div class="turn-user-body">${escapeHtml(part.text)}</div></div>`;
-  if (part.kind === "plan") return todoHtml(part.steps);
-  const node = part.kind === "tool" ? renderToolStep(tools[part.index], bodies) : tlThinkingNodeHtml(part.text, bodies);
-  return `<div class="tl-timeline">${node}</div>`;
-}
-
-function finishParts(entry, reply, meta) {
-  const parts = entry.parts;
-  if (!entry.tools.length) meta.tools.forEach((_, index) => parts.push({kind:"tool", index}));
-  if (meta.thinking_text && !entry.thinking) parts.unshift({kind:"thinking", text:meta.thinking_text});
-  const last = parts.findLast(p => p.kind === "text");
-  if (!last) parts.push({kind:"text", text:reply});
-  else if (reply.trim() !== last.text.trim() && reply.trim() !== entry.content.trim()) {
-    if (reply.startsWith(entry.content)) last.text += reply.slice(entry.content.length);
-    else if (reply.startsWith(last.text) || !last.complete && last === parts.at(-1)) last.text = reply;
-    else parts.push({kind:"text", text:reply});
-  }
-  return parts;
-}
-
-function renderToolStep(t, bodies) {
-  const plan = !t.is_error && toolPlan(t.toolName ?? t.name, t.args ?? t.input);
-  if (plan) return plan;
-  const duration = Number(t.durationMs ?? t.duration_ms);
-  const running = typeof t.phase === "string" && t.phase !== "end";
-  return tlToolNodeHtml({
-    name: t.toolName ?? t.name ?? "tool",
-    inputRaw: t.args ?? t.input,
-    output: t.text ?? t.output,
-    isError: Boolean(t.is_error),
-    running,
-    metaText: duration > 0 ? `${(duration / 1000).toFixed(1)}s` : "",
-  }, bodies);
-}
-
-function renderStreamShell() {
-  return `<div class="turn-assistant" data-stream="1">
-    <div data-stream-parts></div>
-    <div class="herdr-stream-changes"></div>
-    <div class="account-note" data-stream-body role="status">正在等待回复…</div>
-    <div class="stream-speed" data-stream-speed></div>
-  </div>`;
-}
-
-const messageIcons = {
-  copy: '<rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5V4.5A1.5 1.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A1.5 1.5 0 0 0 4.5 15H5"/>',
-  edit: '<path d="m15 5 4 4M4 20l4.6-1 11.3-11.3a2.8 2.8 0 0 0-4-4L4.8 15Z"/>',
-  done: '<path d="m5 12 4 4L19 6"/>',
-  failed: '<path d="m6 6 12 12M18 6 6 18"/>',
-  iris: '<path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6Z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z"/>',
-};
-
-function messageIcon(icon) {
-  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${messageIcons[icon]}</svg>`;
-}
-
-function messageButton(action, label, icon, extra = "") {
-  return `<button type="button" class="msg-action-btn ${extra}" data-${action} title="${label}" aria-label="${label}">${messageIcon(icon)}</button>`;
-}
-
-function msgActionsHtml({ edit = false, meta = "", enhance = false } = {}) {
-  return `<div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}${
-    edit ? messageButton("msg-edit", "编辑消息", "edit") : ""
-  }${enhance ? messageButton("iris-enhance", "用 Iris 增强可视化", "iris") : ""}${meta ? `<span class="msg-meta">${escapeHtml(meta)}</span>` : ""}</div>`;
-}
-
-function renderChatEntryHtml(entry, index, bodies, editable, options = {}) {
-  const kind = String(entry.kind || "event").toLowerCase();
-  if (entry._pending) return renderStreamShell();
-  if (kind === "prompt") {
-    return renderUserMessageHtml(entry.content, {
-      editable,
-      srcIdx: index,
-      afterSkillCommand: Boolean(options?.afterSkillCommand),
-    });
-  }
-  if (kind === "assistant" || kind === "message") {
-    const meta = entry.raw?.agent_meta || null;
-    const info = [meta?.model, meta?.thinking, meta?.cost > 0 && formatCostUsd(meta.cost),
-      meta?.tokens > 0 && (meta.tokens + " tok"), meta?.tps > 0 && (Number(meta.tps).toFixed(1) + " tok/s")]
-      .filter(Boolean).join(" · ");
-    const parts = meta?.parts || [
-      ...(meta?.thinking_text ? [{kind:"thinking",text:meta.thinking_text}] : []),
-      ...(meta?.tools || []).map((_, index) => ({kind:"tool", index})),
-      {kind:"text", text:entry.content || ""},
-    ];
-    const sid = options?.sessionId || "";
-    const html = parts.map(part => partHtml(part, meta?.tools, bodies, false, sid)).join("");
-    const textForEnhance = parts.filter((p) => p?.kind === "text" && p.text).map((p) => p.text).join("\n\n") || entry.content || "";
-    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(meta?.tools)}${msgActionsHtml({ meta: info, enhance: canOfferIrisEnhance(textForEnhance, parts) })}</div>`;
-  }
-  if (kind === "error" && entry.retryPrompt) {
-    const cancelled = entry.content.startsWith("本轮已停止");
-    const toolCards = changeCards(entry.finishedTools?.filter(Boolean));
-    const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies, false, options?.sessionId || "")).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";
-    return `<div class="msg-error${partial || toolCards ? " herdr-has-partial" : ""}${cancelled ? " herdr-cancelled" : ""}" role="${cancelled ? "status" : "alert"}">
-      <span>${escapeHtml(entry.content)}</span><button type="button" data-msg-retry>${cancelled ? "重新发送" : "重试"}</button>
-      ${partial}${toolCards}
-    </div>`;
-  }
-  const iconCls = kind === "error" ? "is-err" : kind === "connected" ? "is-think" : "is-tool";
-  return `
-    <details class="step-details" ${kind === "error" ? "open" : ""}>
-      <summary class="step-summary">
-        <span class="step-summary-left">
-          <span class="step-icon ${iconCls}">${kind === "error" ? "!" : "·"}</span>
-          <span class="step-label">${escapeHtml(entry.content)}</span>
-        </span>
-        <span class="tag">${escapeHtml(entry.kind)}</span>
-      </summary>
-    </details>
-  `;
 }
 
 const RECENT_DIRS_KEY = "astrism.recent-dirs";
@@ -1246,503 +179,6 @@ function rememberDir(path) {
 
 // pi model catalog (herdrAgentCatalog), cached per agent for the view lifetime.
 // Cleared by refresh() so 刷新 refetches.
-const AGENT_CATALOG_CACHE = new Map();
-const THINKING_LABELS = { off: "无", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
-
-function shortModelName(id) {
-  const s = String(id || "").trim();
-  return s.split("/").filter(Boolean).pop() || s;
-}
-
-function formatSessionStamp(ms) {
-  const n = Number(ms);
-  if (!n || !Number.isFinite(n)) return "";
-  const d = new Date(n);
-  const p = (x) => String(x).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-function formatCostUsd(cost) {
-  const n = Number(cost);
-  return Number.isFinite(n) && n > 0 ? `$${n.toFixed(4)}` : "$0";
-}
-
-function catalogKey(agent) {
-  return agentDispatchKey(agent);
-}
-
-function catalogFor(agent) {
-  return AGENT_CATALOG_CACHE.get(catalogKey(agent)) || null;
-}
-
-function isAgentCatalogLoaded(agent) {
-  const cached = catalogFor(agent);
-  return Boolean(cached) && cached.source !== "pending";
-}
-
-function catalogModelOptions(agent) {
-  const cached = catalogFor(agent);
-  const models = Array.isArray(cached?.models) ? cached.models : [];
-  const out = models.map((m) => ({
-    value: String(m.id),
-    label: m.label || shortModelName(m.id),
-    sub: m.sub || "",
-  }));
-  const configured = cached?.configuredModel;
-  if (configured && !out.some((o) => o.value === configured)) {
-    out.unshift({ value: configured, label: shortModelName(configured), sub: "配置默认" });
-  }
-  return out;
-}
-
-function agentDefaultModel(agent) {
-  const cached = catalogFor(agent);
-  if (!cached || cached.source === "pending") return { model: null, thinking: null };
-  const configured = cached.configuredModel || null;
-  if (!configured) return { model: null, thinking: null };
-  return modelChoice(agent, configured, cached.configuredThinking);
-}
-
-async function loadAgentCatalog(agent) {
-  const key = catalogKey(agent);
-  const cached = AGENT_CATALOG_CACHE.get(key);
-  if (cached && (cached.source === "pending" || (cached.source !== "error" && Array.isArray(cached.models) && cached.models.length > 0))) {
-    return cached.request ?? cached;
-  }
-  // Both pickers must await the real request. Resolving a pending placeholder
-  // immediately would keep remounting the picker and starve the IPC response.
-  const pending = { models: [], thinkingEmbedded: false, source: "pending" };
-  AGENT_CATALOG_CACHE.set(key, pending);
-  pending.request = fetchAgentCatalog(key).then((catalog) => {
-    if (AGENT_CATALOG_CACHE.get(key) === pending) {
-      if (catalog.source === "error" || !Array.isArray(catalog.models) || catalog.models.length === 0) {
-        AGENT_CATALOG_CACHE.delete(key);
-      } else {
-        AGENT_CATALOG_CACHE.set(key, catalog);
-      }
-    }
-    return catalog;
-  });
-  return pending.request;
-}
-
-async function fetchAgentCatalog(key) {
-  let data = { models: [], thinkingEmbedded: false, source: "none" };
-  try {
-    data = (await api.herdrAgentCatalog(key)) || data;
-  } catch {
-    data = { models: [], source: "error" };
-  }
-  return {
-    models: Array.isArray(data.models) ? data.models.filter((m) => m?.id) : [],
-    thinkingEmbedded: Boolean(data.thinking_embedded),
-    configuredLabel: data.configured_label || "",
-    warning: data.warning || "",
-    configuredModel: data.configured_model || null,
-    configuredThinking: data.configured_thinking || null,
-    source: data.source === "pending" ? "none" : data.source || "none",
-  };
-}
-
-function ensureAgentCatalog(agent) {
-  return loadAgentCatalog(agent);
-}
-
-/// Thinking config for a model: embedded in the id (agy) → null levels;
-/// Only advertise levels supported by the chosen model, falling back to the
-/// agent plugin's declared levels when catalog metadata lacks per-model values.
-function catalogThinkingFor(agent, modelId) {
-  const cached = catalogFor(agent);
-  const cap = getAgentCapabilities(agent);
-  if (cached?.thinkingEmbedded || cap?.thinkingEmbedded) return { embedded: true, levels: [] };
-  if (cached?.models?.length) {
-    const model = cached.models.find((m) => m.id === modelId);
-    if (model && Array.isArray(model.thinking)) {
-      const levels = [...new Set(model.thinking.filter(Boolean).map(String))];
-      return { embedded: false, levels };
-    }
-  }
-  if (Array.isArray(cap?.thinkingLevels) && cap.thinkingLevels.length) {
-    return { embedded: false, levels: [...new Set(cap.thinkingLevels.filter(Boolean).map(String))] };
-  }
-  return { embedded: false, levels: [] };
-}
-
-function modelChoice(agent, model, thinking) {
-  const cap = getAgentCapabilities(agent);
-  if (!model) {
-    const defaults = agentDefaultModel(agent);
-    if (!defaults.model && thinking) {
-      const { embedded, levels } = catalogThinkingFor(agent, "");
-      if (!embedded && levels.includes(thinking)) return { model: null, thinking };
-    }
-    return defaults;
-  }
-  const cached = catalogFor(agent);
-  // Old transcripts may store only the model part of provider/model.
-  const models = cached?.models || [];
-  let entry = models.find((m) => m.id === model);
-  if (!entry && catalogKey(agent) === "antigravity") {
-    const matches = models.filter((m) => m.label?.toLowerCase() === model.toLowerCase());
-    if (matches.length === 1) model = matches[0].id;
-  }
-  if (!entry && ["pi", "omp"].includes(catalogKey(agent))) {
-    const matches = models.filter((m) => m.id.endsWith("/" + model));
-    if (matches.length === 1) {
-      entry = matches[0];
-      model = entry.id;
-    }
-  }
-  if (cached?.thinkingEmbedded || cap?.thinkingEmbedded) return { model, thinking: null };
-  if (!entry) return { model, thinking: thinking || null };
-  const levels = Array.isArray(entry.thinking) ? entry.thinking : (cap?.thinkingLevels || []);
-  const selected = [thinking, entry.default_thinking].find((v) => v && levels.includes(v));
-  return { model, thinking: selected || null };
-}
-
-const EMBEDDED_EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
-const EMBEDDED_EFFORT_DISPLAY = {
-  off: "Off",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "XHigh",
-  max: "Max",
-  ultra: "Ultra",
-};
-
-function parseEmbeddedEffortOption(option) {
-  const rawLabel = String(option?.label || option?.value || "").trim();
-  const parenMatch = rawLabel.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
-  if (parenMatch) {
-    const baseLabel = parenMatch[1].trim() || rawLabel;
-    const rawVariant = parenMatch[2].trim();
-    const effortKey = rawVariant.toLowerCase();
-    const isEffort = Object.prototype.hasOwnProperty.call(EMBEDDED_EFFORT_DISPLAY, effortKey);
-    return {
-      baseLabel,
-      effortKey,
-      effortLabel: isEffort ? EMBEDDED_EFFORT_DISPLAY[effortKey] : rawVariant,
-      flyoutTitle: isEffort ? "Thinking effort" : "Variant",
-      isEffort,
-    };
-  }
-  const idMatch = String(option?.value || "").match(/^(.*?)-(off|minimal|low|medium|high|xhigh|max|ultra)$/i);
-  if (idMatch) {
-    const effortKey = idMatch[2].toLowerCase();
-    return {
-      baseLabel: rawLabel,
-      effortKey,
-      effortLabel: EMBEDDED_EFFORT_DISPLAY[effortKey] || idMatch[2],
-      flyoutTitle: "Thinking effort",
-      isEffort: true,
-    };
-  }
-  return null;
-}
-
-function groupEmbeddedModelOptions(options) {
-  const groups = [];
-  const byBase = new Map();
-  for (const opt of options) {
-    const parsed = parseEmbeddedEffortOption(opt);
-    if (!parsed) {
-      groups.push({ grouped: false, option: opt });
-      continue;
-    }
-    const key = parsed.baseLabel.toLowerCase();
-    let grp = byBase.get(key);
-    if (!grp) {
-      grp = {
-        grouped: true,
-        baseLabel: parsed.baseLabel,
-        sub: opt.sub || "",
-        flyoutTitle: parsed.flyoutTitle,
-        isEffort: parsed.isEffort,
-        variants: [],
-      };
-      byBase.set(key, grp);
-      groups.push(grp);
-    }
-    grp.variants.push({ ...opt, effortKey: parsed.effortKey, effortLabel: parsed.effortLabel });
-  }
-  return groups.map((g) => {
-    if (!g.grouped) return g;
-    if (g.variants.length <= 1) return { grouped: false, option: g.variants[0] };
-    if (g.isEffort) {
-      g.variants.sort((a, b) => {
-        const ia = EMBEDDED_EFFORT_ORDER.indexOf(a.effortKey);
-        const ib = EMBEDDED_EFFORT_ORDER.indexOf(b.effortKey);
-        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-      });
-    }
-    return g;
-  });
-}
-
-function mountModelThinkingPopover(hostEl, { agent, options, currentModel, currentThinking, onChange }) {
-  if (!hostEl) return;
-  const cached = catalogFor(agent);
-  const cap = getAgentCapabilities(agent);
-  const isEmbedded = Boolean(cached?.thinkingEmbedded || cap?.thinkingEmbedded);
-  hostEl.innerHTML = `
-    <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
-      <span class="model-picker-label"></span><span class="mtp-level"></span>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-    </button>
-    <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
-      <div class="mtp-search">
-        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-        <input type="search" placeholder="搜索模型或服务商" aria-label="搜索模型或服务商" autocomplete="off">
-        <span data-mtp-count></span>
-      </div>
-      <div class="model-popover-list" data-mtp-models></div>
-      <div data-mtp-think-section></div>
-      <div class="mtp-flyout is-hidden" data-mtp-flyout role="menu" aria-label="Thinking effort"></div>
-    </div>`;
-  const trigger = hostEl.querySelector("[data-mtp-trigger]");
-  trigger.disabled = !cached || cached.source === "pending";
-  const menu = hostEl.querySelector("[data-mtp-menu]");
-  const search = menu.querySelector("input");
-  const list = menu.querySelector("[data-mtp-models]");
-  const levelsHost = menu.querySelector("[data-mtp-think-section]");
-  const flyout = menu.querySelector("[data-mtp-flyout]");
-  let groupedEntries = [];
-  let flyoutCloseTimer = null;
-
-  const hideFlyout = () => {
-    clearTimeout(flyoutCloseTimer);
-    flyout.classList.add("is-hidden");
-    flyout.innerHTML = "";
-    list.querySelectorAll(".model-option-btn.is-flyout-open").forEach((el) => el.classList.remove("is-flyout-open"));
-  };
-
-  const openFlyoutFor = (groupIdx, rowEl) => {
-    clearTimeout(flyoutCloseTimer);
-    const entry = groupedEntries[groupIdx];
-    if (!entry?.grouped) return hideFlyout();
-    list.querySelectorAll(".model-option-btn.is-flyout-open").forEach((el) => el.classList.remove("is-flyout-open"));
-    rowEl.classList.add("is-flyout-open");
-    flyout.innerHTML = `
-      <div class="mtp-flyout-head">${escapeHtml(entry.flyoutTitle || "Thinking effort")}</div>
-      <div class="mtp-flyout-list">${entry.variants
-        .map((v) => {
-          const active = v.value === currentModel;
-          return `<button type="button" class="mtp-flyout-opt${active ? " is-active" : ""}" role="menuitemradio" aria-checked="${active}" data-mtp-model-val="${escapeHtml(v.value)}" title="${escapeHtml(v.value)}">
-            <span>${escapeHtml(v.effortLabel)}</span>
-            ${active ? messageIcon("done") : ""}
-          </button>`;
-        })
-        .join("")}</div>`;
-    flyout.classList.remove("is-hidden");
-    // Position vertically aligned with the hovered row, flipping left if right space is tight.
-    const menuRect = menu.getBoundingClientRect();
-    const rowRect = rowEl.getBoundingClientRect();
-    const flyW = flyout.offsetWidth || 164;
-    const flipLeft = menuRect.right + flyW + 14 > window.innerWidth;
-    flyout.classList.toggle("is-left", flipLeft);
-    const rawTop = rowRect.top - menuRect.top - 6;
-    const maxTop = Math.max(6, menu.clientHeight - flyout.offsetHeight - 6);
-    flyout.style.top = `${Math.max(6, Math.min(rawTop, maxTop))}px`;
-  };
-
-  const paintSelection = () => {
-    const selected = options.find((o) => o.value === currentModel);
-    const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
-    const { levels } = catalogThinkingFor(agent, currentModel);
-    const nativeDefault = cached?.models.find((m) => m.id === currentModel)?.default_thinking;
-    trigger.title = currentModel || "使用 Agent 默认模型";
-    if (parsedSelected) {
-      trigger.querySelector(".model-picker-label").textContent = parsedSelected.baseLabel;
-      trigger.querySelector(".mtp-level").textContent = parsedSelected.effortLabel;
-    } else {
-      trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || cached?.configuredLabel ||
-        (trigger.disabled ? "读取模型中…" : cached?.source === "error" ? "模型读取失败" : "默认模型");
-      trigger.querySelector(".mtp-level").textContent = levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
-    }
-    levelsHost.hidden = !levels.length;
-    levelsHost.innerHTML = levels.length ? `<span>思考强度</span><div class="mtp-levels">${
-      (levels.includes(nativeDefault) ? levels : ["", ...levels]).map((value) => `<button type="button" data-mtp-think-val="${escapeHtml(value)}"
-        aria-pressed="${value === (currentThinking || "")}" title="${escapeHtml(value || "跟随模型")}">${
-          escapeHtml(THINKING_LABELS[value] || value || "默认")}</button>`).join("")
-    }</div>` : "";
-  };
-  const paintModels = () => {
-    hideFlyout();
-    const query = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const matches = options.filter((o) => {
-      const haystack = `${o.label} ${o.value} ${o.sub}`.toLowerCase();
-      return query.every((token) => haystack.includes(token));
-    });
-    const message = !options.length && cached?.warning ? cached.warning : cached?.source === "error" ? "读取模型失败，请刷新重试" :
-      !options.length ? "使用 Agent 默认模型" : "没有找到匹配的模型";
-
-    if (isEmbedded && matches.length) {
-      groupedEntries = groupEmbeddedModelOptions(matches);
-      menu.querySelector("[data-mtp-count]").textContent = String(groupedEntries.length);
-      list.innerHTML = groupedEntries
-        .map((entry, idx) => {
-          if (!entry.grouped) {
-            const o = entry.option;
-            const active = o.value === currentModel;
-            const label = shortModelName(o.label);
-            return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}"
-              title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
-              <span class="mtp-name">${escapeHtml(label)}<small>${escapeHtml(o.sub)}</small></span>
-              ${o.value === cached?.configuredModel ? '<span class="mtp-default">默认</span>' : ""}
-              ${active ? messageIcon("done") : ""}
-            </button>`;
-          }
-          const activeVariant = entry.variants.find((v) => v.value === currentModel);
-          const defaultVariant =
-            activeVariant ||
-            entry.variants.find((v) => v.value === cached?.configuredModel) ||
-            entry.variants.find((v) => v.effortKey === "medium") ||
-            entry.variants[0];
-          const active = Boolean(activeVariant);
-          return `<button type="button" class="model-option-btn is-group ${active ? "is-active" : ""}" aria-pressed="${active}" aria-haspopup="menu"
-            title="${escapeHtml(defaultVariant.value)}" data-mtp-group-idx="${idx}" data-mtp-model-val="${escapeHtml(defaultVariant.value)}">
-            <span class="mtp-group-main">
-              <span class="mtp-group-title">${escapeHtml(entry.baseLabel)}</span>
-              <span class="mtp-group-effort">${escapeHtml(defaultVariant.effortLabel)}</span>
-            </span>
-            ${active ? messageIcon("done") : ""}
-            <span class="mtp-group-chevron" aria-hidden="true">›</span>
-          </button>`;
-        })
-        .join("");
-    } else {
-      groupedEntries = [];
-      menu.querySelector("[data-mtp-count]").textContent = String(matches.length);
-      list.innerHTML = matches.map((o) => {
-        const active = o.value === currentModel;
-        const label = shortModelName(o.label);
-        const path = o.value.endsWith("/" + label) ? o.value.slice(0, -label.length - 1) : "";
-        const context = o.sub.split(" · ").slice(1).join(" · ");
-        const sub = path ? [path, context].filter(Boolean).join(" · ") : o.sub;
-        return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}"
-            title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
-            <span class="mtp-name">${escapeHtml(label)}<small>${escapeHtml(sub)}</small></span>
-            ${o.value === cached?.configuredModel ? '<span class="mtp-default">默认</span>' : ""}
-            ${active ? messageIcon("done") : ""}
-          </button>`;
-      }).join("") || `<div class="account-note">${escapeHtml(message)}</div>`;
-    }
-    if (options.length && cached?.warning) list.insertAdjacentHTML("afterbegin", `<div class="account-note">${escapeHtml(cached.warning)}</div>`);
-    list.scrollTop = 0;
-  };
-  const close = () => {
-    hideFlyout();
-    menu.classList.add("is-hidden");
-    trigger.setAttribute("aria-expanded", "false");
-  };
-  paintSelection();
-  trigger.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (!menu.classList.contains("is-hidden")) return close();
-    for (const p of document.querySelectorAll(".model-popover, .telemetry-popover")) p.classList.add("is-hidden");
-    menu.classList.remove("is-hidden");
-    trigger.setAttribute("aria-expanded", "true");
-    search.value = "";
-    paintModels();
-    search.focus({ preventScroll: true });
-    const active = list.querySelector(".is-active");
-    if (active) list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
-  });
-  search.addEventListener("input", paintModels);
-  list.addEventListener("mouseover", (e) => {
-    const groupBtn = e.target.closest("[data-mtp-group-idx]");
-    if (groupBtn) {
-      openFlyoutFor(Number(groupBtn.dataset.mtpGroupIdx), groupBtn);
-    } else if (e.target.closest(".model-option-btn")) {
-      hideFlyout();
-    }
-  });
-  list.addEventListener("mouseleave", () => {
-    flyoutCloseTimer = setTimeout(() => {
-      if (!flyout.matches(":hover")) hideFlyout();
-    }, 140);
-  });
-  flyout.addEventListener("mouseenter", () => clearTimeout(flyoutCloseTimer));
-  flyout.addEventListener("mouseleave", () => {
-    flyoutCloseTimer = setTimeout(() => {
-      if (!list.matches(":hover")) hideFlyout();
-    }, 140);
-  });
-  menu.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-      trigger.focus();
-    } else if (e.key === "ArrowRight") {
-      const groupBtn = e.target.closest?.("[data-mtp-group-idx]");
-      if (groupBtn) {
-        e.preventDefault();
-        openFlyoutFor(Number(groupBtn.dataset.mtpGroupIdx), groupBtn);
-        flyout.querySelector("button")?.focus();
-      }
-    } else if (e.key === "ArrowLeft" && e.target.closest?.("[data-mtp-flyout]")) {
-      e.preventDefault();
-      const openBtn = list.querySelector(".model-option-btn.is-flyout-open");
-      hideFlyout();
-      openBtn?.focus();
-    } else if (e.key === "Enter" && e.target === search) {
-      e.preventDefault();
-      (search.value.trim() ? list.querySelector("button") : list.querySelector(".is-active"))?.click();
-    } else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
-      e.preventDefault();
-      const next = e.key === "ArrowDown";
-      if (e.target === search) (next ? list.firstElementChild : list.lastElementChild)?.focus();
-      else (next ? e.target.nextElementSibling : e.target.previousElementSibling)?.focus();
-    }
-  });
-  menu.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const flyoutOpt = e.target.closest("[data-mtp-flyout] [data-mtp-model-val]");
-    if (flyoutOpt) {
-      currentModel = flyoutOpt.dataset.mtpModelVal;
-      currentThinking = null;
-      paintSelection();
-      close();
-      trigger.focus({ preventScroll: true });
-      onChange(currentModel, currentThinking);
-      return;
-    }
-    const groupBtn = e.target.closest("[data-mtp-group-idx]");
-    if (groupBtn) {
-      const idx = Number(groupBtn.dataset.mtpGroupIdx);
-      const entry = groupedEntries[idx];
-      const alreadyActive = entry?.variants?.some((v) => v.value === currentModel);
-      if (alreadyActive || !flyout.classList.contains("is-hidden")) {
-        openFlyoutFor(idx, groupBtn);
-        return;
-      }
-      currentModel = groupBtn.dataset.mtpModelVal;
-      currentThinking = null;
-      paintSelection();
-      close();
-      trigger.focus({ preventScroll: true });
-      onChange(currentModel, currentThinking);
-      return;
-    }
-    const modelBtn = e.target.closest("[data-mtp-model-val]");
-    const thinkBtn = e.target.closest("[data-mtp-think-val]");
-    if (!modelBtn && !thinkBtn) return;
-    if (modelBtn && modelBtn.dataset.mtpModelVal !== currentModel) {
-      currentModel = modelBtn.dataset.mtpModelVal;
-      const defaults = agentDefaultModel(agent);
-      currentThinking = currentModel === defaults.model ? defaults.thinking : modelChoice(agent, currentModel, null).thinking;
-    }
-    if (thinkBtn) currentThinking = thinkBtn.dataset.mtpThinkVal || null;
-    paintSelection();
-    close();
-    trigger.focus({ preventScroll: true });
-    onChange(currentModel, currentThinking);
-  });
-}
-
 function getUniqueLiveAgents(sessions) {
   const map = new Map();
   for (const s of sessions) {
@@ -1778,10 +214,10 @@ export function initHerdrView(container, hooks = {}) {
     <div class="herdr-layout">
       <aside class="harness-sidebar">
         <div class="hub-chief-entry" id="hub-chief-card" title="点击进入总调度对话">
-          <div class="hub-chief-avatar-wrap" id="hub-chief-avatar-wrap">
+          <button type="button" class="hub-chief-avatar-wrap" id="hub-chief-avatar-wrap" aria-label="打开中枢对话">
             <img id="hub-chief-avatar" src="${DEFAULT_CHIEF_AVATAR}" alt="" />
             <span class="hub-chief-pulse"></span>
-          </div>
+          </button>
           <div class="hub-chief-meta">
             <div class="hub-chief-name-row">
               <strong id="hub-chief-name">Stella</strong>
@@ -1904,7 +340,6 @@ export function initHerdrView(container, hooks = {}) {
   const offlineMsg = container.querySelector("#herdr-offline-msg");
   const navListEl = container.querySelector("#harness-nav-list");
   const chiefCardEl = container.querySelector("#hub-chief-card");
-  const chiefAvatarWrapEl = container.querySelector("#hub-chief-avatar-wrap");
   const chiefAvatarEl = container.querySelector("#hub-chief-avatar");
   const chiefNameEl = container.querySelector("#hub-chief-name");
   const chiefStatusEl = container.querySelector("#hub-chief-status");
@@ -2955,6 +1390,8 @@ export function initHerdrView(container, hooks = {}) {
   }
   let workspaceProject;
   function switchSubView(viewName, explicitProject = "") {
+    const returning = activeSubView === "chief" && viewName !== "chief"
+      ? activeTitleEl.querySelector(".chief-title-avatar")?.getBoundingClientRect() : null;
     if (["trees", "hooks"].includes(viewName)) {
       if (explicitProject) workspaceProject = explicitProject;
       else if (!["trees", "hooks"].includes(activeSubView)) workspaceProject = selectedLocalProject();
@@ -2981,7 +1418,20 @@ export function initHerdrView(container, hooks = {}) {
     composerWrapEl.classList.toggle("is-hidden", !isChat);
     subpanelPaneEl.classList.toggle("is-hidden", isChat);
     subpanelPaneEl.classList.toggle("is-orch-mode", isOrch || isProjectHub);
-    chiefCardEl?.classList.toggle("is-active", isChief);
+    const animateSidebar = (activeSubView === "chief") !== (viewName === "chief")
+      && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const siblings = animateSidebar
+      ? [...chiefCardEl.parentElement.children].filter(el => el !== chiefCardEl && el.offsetHeight)
+      : [];
+    const tops = siblings.map(el => el.getBoundingClientRect().top);
+    chiefCardEl.classList.toggle("is-active", isChief);
+    if (animateSidebar) {
+      siblings.forEach((el, i) => {
+        const delta = tops[i] - el.getBoundingClientRect().top;
+        if (delta) el.animate([{translate: `0 ${delta}px`}, {translate: "0 0"}],
+          {duration: 360, easing: "cubic-bezier(.2,.75,.25,1)"});
+      });
+    }
     if (!isProjectHub) {
       for (const el of sessionListEl.querySelectorAll(".folder-header.is-selected")) {
         el.classList.remove("is-selected");
@@ -3010,7 +1460,7 @@ export function initHerdrView(container, hooks = {}) {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
           btn.classList.remove("is-active");
         }
-        activeTitleEl.textContent = store.nexus.chief_name || "Stella";
+        showChiefTitle();
       } else if (effectiveView.startsWith("swarm:")) {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
           btn.classList.remove("is-active");
@@ -3039,6 +1489,10 @@ export function initHerdrView(container, hooks = {}) {
         btn.classList.toggle("is-active", btn.dataset.subview === "chat");
       }
       renderConversation();
+    }
+    if (returning) {
+      subpanelPaneEl.__chiefResize?.disconnect();
+      flyStellaAvatar(returning, chiefAvatarEl);
     }
   }
 
@@ -3236,6 +1690,7 @@ export function initHerdrView(container, hooks = {}) {
     if (chiefAvatarEl && chiefAvatarEl.getAttribute("src") !== chiefAvatar) {
       chiefAvatarEl.setAttribute("src", chiefAvatar);
     }
+    if (activeSubView === "chief") showChiefTitle();
     if (chiefNameEl) chiefNameEl.textContent = chiefName;
     if (chiefStatusEl) {
       chiefStatusEl.textContent = store.nexus.thinking ? "思考中" : "就绪";
@@ -3285,8 +1740,8 @@ export function initHerdrView(container, hooks = {}) {
   function folderBlock({ id, label, icon, title = label, path = "", parent = "", action = "", rows, project=false, section=false }) {
     const collapsed = collapsedFolders.has(id);
     const selected = project && activeSubView === `project:${id}`;
-    return `<div class="folder-group${collapsed ? " is-collapsed" : ""}${section ? " library-section" : ""}" data-fid="${escapeHtml(id)}" ${project ? `data-library-key="${escapeHtml(id)}" draggable="true"` : ""}>
-      <div class="folder-header${selected ? " is-selected" : ""}">
+    return `<div class="folder-group${collapsed ? " is-collapsed" : ""}${section ? " library-section" : ""}" data-fid="${escapeHtml(id)}" ${project ? `data-library-key="${escapeHtml(id)}"` : ""}>
+      <div class="folder-header${selected ? " is-selected" : ""}"${project ? ' draggable="true"' : ""}>
         ${project ? `<button type="button" class="folder-chevron-btn" data-toggle-folder="${escapeHtml(id)}"
                 aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开" : "收起"} ${escapeHtml(label)}" title="${collapsed ? "展开对话列表" : "收起对话列表"}">
           <svg class="folder-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
@@ -4264,7 +2719,7 @@ export function initHerdrView(container, hooks = {}) {
         onStateChange: () => {
           renderOrchestratorSidebar();
           if (activeSubView === "chief") {
-            activeTitleEl.textContent = store.nexus.chief_name || "Stella";
+            showChiefTitle();
             renderSubpanel("chief");
           }
         },
@@ -4296,7 +2751,7 @@ export function initHerdrView(container, hooks = {}) {
         isAgentCatalogLoaded: (agentType) => isAgentCatalogLoaded(agentType),
         onRoomDeleted: (rid) => {
           if (activeSubView === `swarm:${rid}`) {
-            activeSubView = "chief";
+            switchSubView("chief");
           }
         },
         onStateChange: () => {
@@ -5311,8 +3766,7 @@ export function initHerdrView(container, hooks = {}) {
       p.classList.add("is-hidden");
       p.parentElement?.querySelector("[data-mtp-trigger]")?.setAttribute("aria-expanded", "false");
     }
-    if (!slashMenuEl.contains(e.target) && e.target !== slashInput) closeSlashMenu();
-    if (!mentionMenuEl.contains(e.target) && e.target !== mentionInput) closeMentionMenu();
+    dismissOutside(e.target);
   });
 
   async function renameConversation({sid,key},next) {
@@ -5503,560 +3957,17 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
-  const slashMenuEl = container.querySelector("#herdr-slash-menu");
-  const mentionMenuEl = container.querySelector("#herdr-mention-menu");
-  let slashInput, slashItems = [], slashActive = 0, slashRenderedSig = "", slashDismissed = false;
-  let mentionInput, mentionItems = [], mentionActive = 0, mentionToken = null, mentionRenderedSig = "", mentionDismissed = false;
-  const agentSlashCache = new Map();
-  const agentSlashPending = new Set();
-  const agentMentionCache = new Map();
-  const agentMentionPending = new Set();
-  const hubPluginEnabledCache = { at: 0, ids: null };
-
-  const SLASH_SOURCE_LABELS = {
-    panel: "面板",
-    skill: "技能",
-    command: "命令",
-    builtin: "内置",
-  };
-
-  const MENTION_KIND_META = {
-    plugin: { group: "插件", label: "插件", order: 0 },
-    mcp: { group: "MCP 服务", label: "MCP", order: 1 },
-    extension: { group: "扩展", label: "扩展", order: 2 },
-    skill: { group: "技能", label: "技能", order: 3 },
-    agent: { group: "代理", label: "代理", order: 4 },
-    file: { group: "项目文件", label: "文件", order: 5 },
-  };
-
-  function closeSlashMenu(dismiss = false) {
-    slashItems = [];
-    slashRenderedSig = "";
-    if (dismiss) slashDismissed = true;
-    slashMenuEl.classList.add("is-hidden");
-  }
-
-  function closeMentionMenu(dismiss = false) {
-    mentionItems = [];
-    mentionToken = null;
-    mentionRenderedSig = "";
-    if (dismiss) mentionDismissed = true;
-    mentionMenuEl.classList.add("is-hidden");
-  }
-
-  function composerAgentContext(input) {
-    const fresh = input !== promptInput;
-    const sid = composerSid;
-    if (fresh) {
-      return {
-        fresh: true,
-        sid: null,
-        terminal: null,
-        agent: selectedNewChatAgent || "",
-        cwd: selectedLocalProject() || "",
-      };
-    }
-    const terminal = store.herdr.sessions.find((s) => s.id === sid && s.is_live) || null;
-    const sess = sessionFor(sid);
-    return {
-      fresh: false,
-      sid,
-      terminal,
-      agent: terminal?.agent || sess?.agent || "",
-      cwd: terminal?.project || sess?.cwd || selectedLocalProject() || "",
-    };
-  }
-
-  function ensureAgentSlashCommands(agent, cwd, input, sid) {
-    const key = catalogKey(agent) || String(agent || "").trim().toLowerCase();
-    if (!key) return [];
-    const cacheKey = `${key}\0${cwd || ""}`;
-    if (agentSlashCache.has(cacheKey)) return agentSlashCache.get(cacheKey);
-    if (!agentSlashPending.has(cacheKey)) {
-      agentSlashPending.add(cacheKey);
-      api.herdrAgentSlashCommands(key, cwd || null)
-        .then((rows) => {
-          const clean = (Array.isArray(rows) ? rows : [])
-            .filter((row) => row && row.cmd && !row.panel)
-            .map((row) => ({
-              cmd: String(row.cmd).replace(/^\/+/, "").trim(),
-              desc: String(row.desc || "").trim(),
-              source: row.source === "skill" || row.source === "command" || row.source === "builtin" ? row.source : "builtin",
-              usage: row.usage || "",
-            }))
-            .filter((row) => row.cmd);
-          agentSlashCache.set(cacheKey, clean);
-          if (slashInput === input && !slashDismissed && (input !== promptInput || composerSid === sid) && /^\/[\w-]*$/.test(input.value)) {
-            maybeShowSlashMenu(input);
-          }
-        })
-        .catch(() => {
-          agentSlashCache.set(cacheKey, []);
-        })
-        .finally(() => {
-          agentSlashPending.delete(cacheKey);
-        });
-    }
-    return [];
-  }
-
-  function slashCommands(input) {
-    const ctx = composerAgentContext(input);
-    const { fresh, sid, terminal, agent, cwd } = ctx;
-    const list = [
-      ["help", "显示可用命令", () => fillSlash(input, "/"), false, "panel"],
-      ["search", "搜索会话 · Ctrl+Shift+F", () => controls.openSearch(), false, "panel"],
-      ["shortcuts", "键盘快捷键 · Ctrl+/", library.help, false, "panel"],
-      ["archived", "查看已归档的对话", library.showArchive, false, "panel"],
-    ];
-    if (!terminal) {
-      const picker = input.closest(".harness-composer-card")?.querySelector(".model-picker-wrap");
-      const choose = (thinking) => {
-        const trigger = picker?.querySelector("[data-mtp-trigger]");
-        if (trigger?.getAttribute("aria-expanded") !== "true") trigger?.click();
-        if (thinking) picker?.querySelector("[data-mtp-think-val].is-active, [data-mtp-think-val]")?.focus();
-      };
-      list.push(
-        ["model", "选择模型", () => choose(false), false, "panel"],
-        ["thinking", "选择思考强度", () => choose(true), false, "panel"],
-      );
-    }
-    const dir = cwd || selectedLocalProject();
-    if (dir && !terminal) list.push(["files", "浏览当前文件夹", () => openProjectFiles(dir), false, "panel"]);
-    if (!terminal) list.push(["galaxia", "发起 Galaxia / Dispersion 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"]);
-    if (!terminal) list.push(["swarm", "（兼容）同 /galaxia 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"]);
-    if (!fresh) {
-      list.push(
-        ["new", "在当前文件夹新建对话", openCurrentFolderChat, false, "panel"],
-        ["find", "查找对话内容 · Ctrl+F", controls.openFind, false, "panel"],
-        ["status", "查看会话信息", controls.openInfo, false, "panel"],
-      );
-      if (!terminal && sessionFor(sid)) {
-        list.push(
-          ["pin", "置顶或取消置顶", library.pin, false, "panel"],
-          ["rename", "重命名对话", library.rename, false, "panel"],
-          ["archive", "归档当前对话", library.archive, false, "panel"],
-        );
-      }
-      if (controls.run(sid) || activeStreams.get(sid)?.staging || terminal) {
-        list.push(["stop", "停止当前轮次", controls.stop, false, "panel"]);
-      }
-      if (canSteer(sid)) list.push(["steer", "直接插话 · Alt+Enter", () => fillSlash(input, "/steer "), false, "panel"]);
-      if (controls.active(sid) || queues.has(sid)) list.push(["queue", "加入消息队列", () => fillSlash(input, "/queue "), false, "panel"]);
-    }
-
-    const seen = new Set(list.map((row) => row[0].toLowerCase()));
-    const remoteRows = ensureAgentSlashCommands(agent, cwd, input, sid);
-    for (const row of remoteRows) {
-      const lower = row.cmd.toLowerCase();
-      if (seen.has(lower)) continue;
-      seen.add(lower);
-      list.push([row.cmd, row.desc || row.usage || "Agent 命令", null, true, row.source || "builtin"]);
-    }
-    return list;
-  }
-
-  function fillSlash(input, value) {
-    input.value = value;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.focus();
-  }
-
-  function sendRawSlashCommand(input, rawCmd) {
-    closeSlashMenu();
-    closeMentionMenu();
-    const cmdText = rawCmd.startsWith("/") ? rawCmd : `/${rawCmd}`;
-    if (input === promptInput) {
-      promptInput.value = cmdText;
-      setDraft(composerSid, cmdText);
-      controls.paint();
-      handleSendPrompt(true);
-    } else {
-      const form = input.closest("form");
-      input.value = cmdText;
-      newChatDraft = cmdText;
-      if (form) {
-        form.dataset.bypassSlash = "1";
-        form.requestSubmit();
-      }
-    }
-  }
-
-  function renderSlashMenu() {
-    if (!slashItems.length) return closeSlashMenu();
-    const card = slashInput?.closest(".harness-composer-card");
-    if (card && slashMenuEl.parentElement !== card) card.append(slashMenuEl);
-    const sig = JSON.stringify([slashActive, slashItems.map((it) => [it[0], it[1], it[4]])]);
-    if (sig !== slashRenderedSig) {
-      slashRenderedSig = sig;
-      slashMenuEl.innerHTML = slashItems
-        .map(([cmd, desc, , agentCmd, source], i) => {
-          const srcKey = source || (agentCmd ? "builtin" : "panel");
-          const badge = SLASH_SOURCE_LABELS[srcKey] || "命令";
-          return `<button type="button" class="slash-item ${i === slashActive ? "is-active" : ""}" role="option" aria-selected="${i === slashActive}" data-slash-idx="${i}">
-            <span class="slash-cmd">/${escapeHtml(cmd)}</span>
-            <span class="slash-badge slash-badge--${escapeHtml(srcKey)}">${escapeHtml(badge)}</span>
-            <span class="slash-desc">${escapeHtml(desc)}</span>
-          </button>`;
-        })
-        .join("");
-    }
-    slashMenuEl.classList.remove("is-hidden");
-    slashMenuEl.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
-  }
-
-  function maybeShowSlashMenu(input) {
-    slashInput = input;
-    slashDismissed = false;
-    if (!/^\/[\w-]*$/.test(input.value)) return closeSlashMenu();
-    closeMentionMenu();
-    const query = input.value.slice(1).toLowerCase();
-    const all = slashCommands(input);
-    slashItems = all.filter(([cmd, desc]) => cmd.toLowerCase().includes(query) || String(desc || "").toLowerCase().includes(query));
-    slashItems.sort((a, b) => {
-      const as = a[0].toLowerCase().startsWith(query) ? 0 : 1;
-      const bs = b[0].toLowerCase().startsWith(query) ? 0 : 1;
-      return as - bs;
-    });
-    if (slashActive >= slashItems.length) slashActive = 0;
-    renderSlashMenu();
-  }
-
-  function executeSlash(input, picked, { tabComplete = false } = {}) {
-    if (!picked && input.value.trim() === "/") {
-      maybeShowSlashMenu(input);
-      return true;
-    }
-    const match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(input.value.trim());
-    if (!match && !picked) return false;
-    if (picked && slashInput !== input) return true;
-    const command = picked || slashCommands(input).find(([cmd]) => cmd.toLowerCase() === match[1].toLowerCase());
-    const args = picked ? "" : match?.[2]?.trim();
-
-    if (tabComplete && picked) {
-      closeSlashMenu();
-      fillSlash(input, `/${picked[0]} `);
-      return true;
-    }
-
-    // Non-panel Agent command (e.g. /compact, /review, /workflow-authoring):
-    // send directly through the normal pipeline.
-    if (command?.[3]) {
-      if (picked) {
-        sendRawSlashCommand(input, `/${command[0]}`);
-        return true;
-      }
-      closeSlashMenu();
-      return false;
-    }
-    if (command?.[0] === "swarm") {
-      closeSlashMenu();
-      command[2](args || "");
-      return true;
-    }
-    if (!command) {
-      closeSlashMenu();
-      return false;
-    }
-    closeSlashMenu();
-    if (args && command[0] === "steer") {
-      steer(null, args);
-      return true;
-    }
-    if (args && command[0] === "queue") {
-      fillSlash(input, args);
-      handleSendPrompt(true);
-      return true;
-    }
-    if (args) {
-      if (input === promptInput) controls.setNotice(composerSid, "此命令不接受参数");
-      else {
-        const msgEl = subpanelPaneEl.querySelector("#new-chat-msg");
-        if (msgEl) msgEl.textContent = "此命令不接受参数";
-      }
-      return true;
-    }
-    fillSlash(input, "");
-    command[2]();
-    return true;
-  }
-
-  function slashKey(input, e) {
-    if (slashInput !== input || !slashItems.length || e.shiftKey) return false;
-    if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) return false;
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.key === "Escape") closeSlashMenu(true);
-    else if (e.key === "Enter") executeSlash(input, slashItems[slashActive]);
-    else if (e.key === "Tab") executeSlash(input, slashItems[slashActive], { tabComplete: true });
-    else {
-      slashActive = (slashActive + (e.key === "ArrowDown" ? 1 : -1) + slashItems.length) % slashItems.length;
-      renderSlashMenu();
-    }
-    return true;
-  }
-
-  // ===== @ Mention Menu (Real Agent plugins / MCP / extensions / skills + Hub plugins + agents + cached files) =====
-  function ensureHubPluginsList() {
-    if (hubPluginEnabledCache.ids && Date.now() - hubPluginEnabledCache.at < 30000) return;
-    hubPluginEnabledCache.at = Date.now();
-    api.pluginList?.()
-      .then((rows) => {
-        if (!Array.isArray(rows)) return;
-        hubPluginEnabledCache.ids = new Set(rows.filter((r) => r && r.enabled !== false).map((r) => r.id));
-        if (mentionInput && !mentionMenuEl.classList.contains("is-hidden")) maybeShowMentionMenu(mentionInput);
-      })
-      .catch(() => {});
-  }
-
-  function ensureAgentMentions(agent, cwd, input, sid) {
-    const key = catalogKey(agent) || String(agent || "").trim().toLowerCase();
-    if (!key) return [];
-    const cacheKey = `${key}\0${cwd || ""}`;
-    if (agentMentionCache.has(cacheKey)) return agentMentionCache.get(cacheKey);
-    if (!agentMentionPending.has(cacheKey)) {
-      agentMentionPending.add(cacheKey);
-      api.herdrAgentMentions?.(key, cwd || null)
-        .then((res) => {
-          const rawItems = Array.isArray(res?.items) ? res.items : Array.isArray(res) ? res : [];
-          const clean = rawItems
-            .filter((it) => it && it.id)
-            .map((it) => ({
-              id: String(it.id).trim(),
-              label: String(it.label || it.id).trim(),
-              kind: MENTION_KIND_META[it.kind] ? it.kind : "plugin",
-              desc: String(it.desc || "").trim(),
-              source: String(it.source || "").trim(),
-            }))
-            .filter((it) => it.id);
-          agentMentionCache.set(cacheKey, clean);
-          if (mentionInput === input && !mentionDismissed && (input !== promptInput || composerSid === sid) && detectMentionToken(input)) {
-            maybeShowMentionMenu(input);
-          }
-        })
-        .catch(() => {
-          agentMentionCache.set(cacheKey, []);
-        })
-        .finally(() => {
-          agentMentionPending.delete(cacheKey);
-        });
-    }
-    return [];
-  }
-
-  function cachedProjectFileMentions(cwd) {
-    const files = new Set();
-    const sid = composerSid;
-    const addPath = (raw) => {
-      if (typeof raw !== "string" || !raw.trim()) return;
-      const rel = cwd ? changeRelativePath(cwd, raw) : raw.replace(/\\/g, "/");
-      if (rel && rel.length <= 160 && !rel.includes("..")) files.add(rel);
-    };
-    if (sid) {
-      const logs = store.herdr.logsBySession.get(sid) || [];
-      for (const entry of logs) {
-        if (Array.isArray(entry.tools)) {
-          for (const t of entry.tools) {
-            const args = t?.args || t?.input;
-            if (args?.path) addPath(args.path);
-            if (args?.file_path) addPath(args.file_path);
-            if (Array.isArray(args?.files)) for (const f of args.files) if (f?.path) addPath(f.path);
-          }
-        }
-        if (Array.isArray(entry.files)) for (const f of entry.files) if (f?.name) addPath(f.name);
-      }
-      const detail = (sid.startsWith("past:") ? detailsBySessionId : chatHistoryDetailBySessionId).get(sid);
-      for (const turn of detail?.turns || []) {
-        for (const b of turn.blocks || []) {
-          if (b.block_type === "tool_use" && b.input_preview) {
-            try {
-              const obj = JSON.parse(b.input_preview);
-              if (obj?.path) addPath(obj.path);
-              if (obj?.file_path) addPath(obj.file_path);
-              if (obj?.Path) addPath(obj.Path);
-            } catch {
-              // Ignore non-JSON previews.
-            }
-          }
-        }
-      }
-    }
-    return [...files].slice(0, 30).map((rel) => ({
-      id: rel,
-      label: rel,
-      kind: "file",
-      desc: "项目文件",
-      source: "workspace",
-    }));
-  }
-
-  function mentionCandidates(input) {
-    const ctx = composerAgentContext(input);
-    ensureHubPluginsList();
-    const out = [];
-    const seen = new Set();
-    const push = (item) => {
-      const k = `${item.kind}:${item.id.toLowerCase()}`;
-      if (seen.has(k)) return;
-      seen.add(k);
-      out.push(item);
-    };
-
-    // 1. Real Agent plugins / MCP / extensions / skills first
-    for (const item of ensureAgentMentions(ctx.agent, ctx.cwd, input, ctx.sid)) {
-      push(item);
-    }
-
-    // 2. Enabled Astrism non-agent plugins (e.g. iris, magpie, aria2)
-    for (const p of BUNDLED_PLUGINS || []) {
-      const m = p?.manifest;
-      if (!m || m.id.startsWith("agent-")) continue;
-      if (hubPluginEnabledCache.ids && !hubPluginEnabledCache.ids.has(m.id)) continue;
-      push({
-        id: m.id,
-        label: m.name || m.id,
-        kind: "plugin",
-        desc: m.description || "Hub 插件",
-        source: "panel",
-      });
-    }
-
-    // 3. Enabled Agents
-    const enabledAgents = (agentsCatalog || []).filter((a) => a.enabled !== false);
-    if (enabledAgents.length) {
-      for (const a of enabledAgents) {
-        const raw = String(a.agent_type || "").trim();
-        const shortId = agentServiceKey(raw);
-        if (!shortId) continue;
-        push({
-          id: shortId,
-          label: agentDisplayName(raw, agentsCatalog),
-          kind: "agent",
-          desc: a.configured_model || "已启用代理",
-          source: "agent",
-        });
-      }
-    } else {
-      for (const key of BUILTIN_AGENT_KEYS) {
-        push({ id: key, label: agentDisplayName(key, agentsCatalog), kind: "agent", desc: "内置代理", source: "agent" });
-      }
-    }
-
-    // 4. Cached project files
-    for (const f of cachedProjectFileMentions(ctx.cwd)) {
-      push(f);
-    }
-
-    return out;
-  }
-
-  function detectMentionToken(input) {
-    const pos = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
-    const before = input.value.slice(0, pos);
-    const m = /(^|\s)@([^\s@]*)$/.exec(before);
-    if (!m) return null;
-    const start = before.length - m[2].length - 1;
-    return { start, end: pos, query: m[2] };
-  }
-
-  function renderMentionMenu() {
-    if (!mentionItems.length || !mentionToken) return closeMentionMenu();
-    const card = mentionInput?.closest(".harness-composer-card");
-    if (card && mentionMenuEl.parentElement !== card) card.append(mentionMenuEl);
-    const sig = JSON.stringify([mentionActive, mentionItems.map((it) => [it.kind, it.id, it.label, it.desc])]);
-    if (sig !== mentionRenderedSig) {
-      mentionRenderedSig = sig;
-      let lastKind = "";
-      const parts = [];
-      mentionItems.forEach((item, i) => {
-        const meta = MENTION_KIND_META[item.kind] || MENTION_KIND_META.plugin;
-        if (item.kind !== lastKind) {
-          lastKind = item.kind;
-          parts.push(`<div class="mention-group-label">${escapeHtml(meta.group)}</div>`);
-        }
-        parts.push(
-          `<button type="button" class="slash-item mention-item ${i === mentionActive ? "is-active" : ""}" role="option" aria-selected="${i === mentionActive}" data-mention-idx="${i}">
-            <span class="slash-cmd">@${escapeHtml(item.id)}</span>
-            <span class="slash-badge mention-badge--${escapeHtml(item.kind)}">${escapeHtml(meta.label)}</span>
-            <span class="slash-desc">${escapeHtml(item.desc || item.source || item.label)}</span>
-          </button>`,
-        );
-      });
-      mentionMenuEl.innerHTML = parts.join("");
-    }
-    mentionMenuEl.classList.remove("is-hidden");
-    mentionMenuEl.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
-  }
-
-  function maybeShowMentionMenu(input) {
-    mentionInput = input;
-    mentionDismissed = false;
-    const token = detectMentionToken(input);
-    if (!token) return closeMentionMenu();
-    closeSlashMenu();
-    mentionToken = token;
-    const q = token.query.toLowerCase();
-    mentionItems = mentionCandidates(input)
-      .filter((it) => !q || it.id.toLowerCase().includes(q) || it.label.toLowerCase().includes(q) || it.desc.toLowerCase().includes(q))
-      .sort((a, b) => {
-        const ao = (MENTION_KIND_META[a.kind]?.order ?? 9) - (MENTION_KIND_META[b.kind]?.order ?? 9);
-        if (ao !== 0) return ao;
-        const ap = q ? (a.id.toLowerCase().startsWith(q) ? 0 : 1) - (b.id.toLowerCase().startsWith(q) ? 0 : 1) : 0;
-        return ap;
-      });
-    if (mentionActive >= mentionItems.length) mentionActive = 0;
-    renderMentionMenu();
-  }
-
-  function applyMention(input, item) {
-    if (!input || !item) return;
-    const token = mentionToken || detectMentionToken(input);
-    if (!token) return closeMentionMenu();
-    const insertion = `@${item.id} `;
-    const before = input.value.slice(0, token.start);
-    const after = input.value.slice(token.end);
-    input.value = before + insertion + after;
-    const caret = before.length + insertion.length;
-    closeMentionMenu();
-    input.focus();
-    try {
-      input.setSelectionRange(caret, caret);
-    } catch {
-      // Ignore if element cannot set selection.
-    }
-    if (input === promptInput) {
-      setDraft(composerSid, input.value);
-      controls.paint();
-    } else {
-      newChatDraft = input.value;
-    }
-  }
-
-  function mentionKey(input, e) {
-    if (mentionInput !== input || !mentionItems.length || e.shiftKey) return false;
-    if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) return false;
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.key === "Escape") closeMentionMenu(true);
-    else if (e.key === "Enter" || e.key === "Tab") applyMention(input, mentionItems[mentionActive]);
-    else {
-      mentionActive = (mentionActive + (e.key === "ArrowDown" ? 1 : -1) + mentionItems.length) % mentionItems.length;
-      renderMentionMenu();
-    }
-    return true;
-  }
-
-  slashMenuEl.addEventListener("mousedown", (e) => e.preventDefault());
-  slashMenuEl.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const item = e.target.closest("[data-slash-idx]");
-    if (item) executeSlash(slashInput, slashItems[Number(item.dataset.slashIdx)]);
-  });
-  mentionMenuEl.addEventListener("mousedown", (e) => e.preventDefault());
-  mentionMenuEl.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const item = e.target.closest("[data-mention-idx]");
-    if (item) applyMention(mentionInput, mentionItems[Number(item.dataset.mentionIdx)]);
+  const { closeSlashMenu, closeMentionMenu, fillSlash, maybeShowSlashMenu, executeSlash, slashKey, maybeShowMentionMenu, mentionKey, dismissOutside, refreshSuggestions } = installComposerSuggestions({
+    container, subpanelPaneEl, promptInput, selectedLocalProject,
+    detailsBySessionId, chatHistoryDetailBySessionId, activeStreams, queues,
+    controls, setDraft, library, sessionFor, canSteer, steer, handleSendPrompt,
+    openCurrentFolderChat, launchHive,
+    state: {
+      get agentsCatalog() { return agentsCatalog; },
+      get selectedNewChatAgent() { return selectedNewChatAgent; },
+      get composerSid() { return composerSid; },
+      set newChatDraft(value) { newChatDraft = value; },
+    },
   });
   promptInput.addEventListener("input", () => {
     if (promptInput.value) clearComposerPrediction(composerSid, true);
@@ -6099,136 +4010,14 @@ export function initHerdrView(container, hooks = {}) {
 
   sendBtn.addEventListener("click", () => sendBtn.dataset.action === "stop" ? controls.stop() : handleSendPrompt());
 
-  // Live streaming turns: chat session id → pending entry being filled by
-  // backend delta/progress events.
-  function upsertStreamTool(entry, payload) {
-    if (!Array.isArray(entry.tools)) entry.tools = [];
-    const raw = payload.raw || {};
-    const planSteps = !raw.isError && extractPlanSteps(raw.toolName, raw.args);
-    if (planSteps) {
-      const existingPlan = entry.parts.find((p) => p.kind === "plan");
-      if (existingPlan) existingPlan.steps = planSteps;
-      else entry.parts.push({ kind: "plan", steps: planSteps });
-      return;
-    }
-    const id = String(raw.toolCallId || "");
-    const phase = raw.phase === "end" ? "end" : raw.phase === "update" ? "update" : "start";
-    const index = id ? entry.tools.findIndex((t) => t.toolCallId === id) : -1;
-    let tool = index < 0 ? null : { ...entry.tools[index] };
-    if (!tool) {
-      tool = {
-        toolCallId: id,
-        toolName: String(raw.toolName || "tool"),
-        args: raw.args ?? null,
-        phase: "start",
-        text: "",
-      };
-      entry.parts.push({kind:"tool", index:entry.tools.length});
-      entry.tools.push(tool);
-    } else {
-      entry.tools[index] = tool;
-    }
-    tool.phase = phase;
-    if (raw.args != null) tool.args = raw.args;
-    if (Array.isArray(raw.files)) tool.files = raw.files;
-    if (raw.toolName) tool.toolName = String(raw.toolName);
-    if (phase !== "start") tool.text = String(payload.content ?? raw.text ?? tool.text);
-    if (raw.durationMs != null) tool.durationMs = Number(raw.durationMs) || 0;
-    if (raw.isError != null) tool.is_error = Boolean(raw.isError);
-    if (typeof raw.diff === "string" && raw.diff) tool.diff = raw.diff;
-  }
-
-  function paintStream(stream, bubble) {
-    const { entry } = stream;
-    if (stream.view?.bubble !== bubble) {
-      stream.view = {
-        bubble,
-        parts: bubble.querySelector("[data-stream-parts]"),
-        body: bubble.querySelector("[data-stream-body]"),
-        speed: bubble.querySelector("[data-stream-speed]"),
-        nodes: [],
-      };
-    }
-    const view = stream.view;
-    view.body.hidden = !!entry.parts.length;
-    let changesUpdated = false;
-    const groups = new Set();
-    entry.parts.forEach((part, i) => {
-      const value = part.kind === "tool"
-        ? entry.tools[part.index]
-        : part.kind === "ui_widget"
-          ? `${part.content}|${part.rev || 0}`
-          : part.kind === "plan"
-            ? JSON.stringify(normalizeTodoRows(part.steps))
-            : part.text ?? part.steps;
-      const old = view.nodes[i];
-      if (old?.value === value) return;
-      const bodies = [];
-      const html = partHtml(part, entry.tools, bodies, true, sid);
-      const fragment = timelineFragment(html || "<div></div>", bodies);
-      const node = fragment.firstElementChild;
-      if (old) {
-        const details = node.querySelector("details");
-        const previous = old.node.querySelector("details");
-        if (details && previous) {
-          details.open = previous.open;
-          if (details.open) {
-            showTimelineBody(details);
-            const prevLog = previous.querySelector(".tl-log-collapse");
-            const nextLog = details.querySelector(".tl-log-collapse");
-            if (prevLog && nextLog) nextLog.open = prevLog.open;
-          }
-        }
-        old.node.replaceWith(node);
-      } else view.parts.append(node);
-      hydrateIris(node, makeIrisHydrateOptions(sid));
-      const command = part.kind === "tool" && node.querySelector(".tl-command");
-      if (command) groupCommand(command, groups);
-      view.nodes[i] = {value, node};
-      if (part.kind === "tool" && value.phase === "end") changesUpdated = true;
-    });
-    groups.forEach(updateCommandSummary);
-    const toolGroups = new Set();
-    groupToolSteps(view.parts, toolGroups);
-    view.parts.querySelectorAll(".tl-tool-group").forEach(g => toolGroups.add(g));
-    toolGroups.forEach(updateToolGroupSummary);
-    if (changesUpdated) {
-      const changes = bubble.querySelector(".herdr-stream-changes");
-      const cwd = projectForChanges(feed?.sid);
-      changes.innerHTML = changeCards(entry.tools);
-      prepareChangeButtons(changes, cwd);
-      if (cwd) updateTurnChanges(cwd, extractTurnChanges(entry.tools, cwd, entry.content || ""), { autoFollow: true });
-    }
-    const livePlan = latestPlanFromEntry(entry);
-    if (livePlan) paintPinnedPlan(livePlan, feed?.sid || store.herdr.selectedSessionId);
-    if (view.speed.textContent !== entry.speed) view.speed.textContent = entry.speed;
-  }
-
-  // Accumulate deltas immediately, but perform at most one DOM/layout pass per frame.
-  let logFrame = null;
-  function streamRender(sid) {
-    if (sid !== store.herdr.selectedSessionId || activeSubView !== "chat" || document.hidden ||
-        !store.windowVisible || store.activeView !== "herdr" || logFrame !== null) return;
-    logFrame = requestAnimationFrame(() => {
-      logFrame = null;
-      if (activeSubView !== "chat" || store.activeView !== "herdr" || !store.windowVisible) return;
-      const current = store.herdr.selectedSessionId;
-      if (!current || feed?.sid !== current) {
-        renderConversation();
-        return;
-      }
-      const stream = activeStreams.get(current);
-      if (!stream) {
-        if (!current.startsWith("chat-")) renderConversation();
-        return;
-      }
-      const bubble = feed.rows.find((row) => row.entry === stream.entry)?.el;
-      if (!bubble) return;
-      const follow = nearBottom();
-      paintStream(stream, bubble);
-      if (follow) chatPaneEl.scrollTop = chatPaneEl.scrollHeight;
-    });
-  }
+  const { upsertStreamTool, streamRender } = createStreamRenderer({
+    chatPaneEl, latestPlanFromEntry, paintPinnedPlan, activeStreams,
+    projectForChanges, makeIrisHydrateOptions, nearBottom, renderConversation,
+    state: {
+      get activeSubView() { return activeSubView; },
+      get feed() { return feed; },
+    },
+  });
 
   api.listen("herdr-session-bound", ({payload}) => {
     if (bindNativeSession(payload?.session_id,payload?.agent_session_id)) {
@@ -6378,10 +4167,7 @@ export function initHerdrView(container, hooks = {}) {
         loadAgentCatalog(agentType).catch(() => {});
       }
     }
-    agentSlashCache.clear();
-    agentMentionCache.clear();
-    if (slashInput && !slashInput.isConnected) closeSlashMenu();
-    if (mentionInput && !mentionInput.isConnected) closeMentionMenu();
+    refreshSuggestions();
     // History scan runs aside so a slow directory walk never stalls the poll.
     if (Date.now() - historyLoadedAt > 15000) {
       historyLoadedAt = Date.now();
@@ -6544,16 +4330,41 @@ export function initHerdrView(container, hooks = {}) {
   });
   retryBtn.addEventListener("click", refresh);
 
-  function openChief() {
-    if (chiefAvatarWrapEl) {
-      chiefAvatarWrapEl.classList.remove("is-zooming");
-      void chiefAvatarWrapEl.offsetWidth;
-      chiefAvatarWrapEl.classList.add("is-zooming");
-      setTimeout(() => chiefAvatarWrapEl.classList.remove("is-zooming"), 320);
+  function showChiefTitle() {
+    const name = store.nexus.chief_name || "Stella";
+    const src = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
+    let button = activeTitleEl.querySelector(".chief-title-button");
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "chief-title-button";
+      button.addEventListener("click", () => chiefEditBtn?.click());
+      const img = new Image();
+      img.className = "chief-title-avatar";
+      button.append(img);
+      activeTitleEl.replaceChildren(button);
     }
-    switchSubView("chief");
-    renderSidebar();
+    button.dataset.name = name === "中枢" ? "Stella" : name;
+    button.title = button.dataset.name + " · 修改名称与头像";
+    const img = button.firstElementChild;
+    img.alt = button.dataset.name;
+    if (img.getAttribute("src") !== src) img.src = src;
   }
+
+  function openChief(source = chiefAvatarEl) {
+    const from = source?.getBoundingClientRect();
+    if (activeSubView !== "chief") {
+      switchSubView("chief");
+      renderSidebar();
+    }
+    if (subpanelPaneEl.querySelector("#stella-starmap-host:not([hidden])")) {
+      subpanelPaneEl.__toggleChiefStarmap?.();
+    }
+    flyStellaAvatar(from, activeTitleEl.querySelector(".chief-title-avatar"));
+    subpanelPaneEl.querySelector("#chief-input")?.focus({preventScroll: true});
+  }
+
+  container.addEventListener("stella-open-chat", e => openChief(e.target));
 
   function openSwarmRoom(roomId) {
     if (!roomId) return;
@@ -6572,7 +4383,7 @@ export function initHerdrView(container, hooks = {}) {
       onSaved: () => {
         renderOrchestratorSidebar();
         if (activeSubView === "chief") {
-          activeTitleEl.textContent = store.nexus.chief_name || "Stella";
+          showChiefTitle();
           renderSubpanel("chief");
         }
         notifyStore("nexus");
@@ -7232,8 +5043,9 @@ export function initHerdrView(container, hooks = {}) {
     const calls=origin ? swarmCalls(store.nexus.swarm_rooms,origin) : [];
     const total=[...sources.keys()].reduce((n,k)=>n+memberCounts.get(k),room?.members?.length || 0)
       +calls.reduce((n,r)=>n+(r.members?.length || 0),0);
+    const agent = session?.agent || term?.agent || "";
     return {
-      owner:origin || activeSubView,title,total,origin,cwd:session?.cwd || term?.project || "",canQuote:!!session || !!room && !room.hive,
+      owner:origin || activeSubView,title,total,origin,agent,cwd:session?.cwd || term?.project || "",canQuote:!!session || !!room && !room.hive,
       runs:()=>[
         ...(room ? [room.hive ? room : groupRun(room)] : []),
         ...Array.from(sources.values(),source=>nativeRun(source,memberGroups.get(source.key),

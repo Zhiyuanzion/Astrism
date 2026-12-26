@@ -13,7 +13,7 @@ pub mod win_frame;
 pub mod window_state;
 
 use commands::{
-    attachments::{herdr_stage_attachment, herdr_read_attachment, herdr_save_attachment, herdr_put_attachment},
+    attachments::{herdr_stage_attachment, herdr_read_attachment, herdr_read_local_image, herdr_save_attachment, herdr_put_attachment},
     herdr::{
         herdr_agent_catalog, herdr_agent_create, herdr_agent_delete, herdr_agent_list,
         herdr_list_agents, herdr_set_agent_enabled, herdr_add_custom_agent, herdr_remove_custom_agent,
@@ -29,11 +29,11 @@ use commands::{
     },
     approvals::{herdr_approval_resolve, herdr_approvals_pending},
     hub_copy_text, hub_load_config, hub_save_config,
-    nexus::hive::{
+    stella::galaxia::{
         galaxia_confirm_dispersion, galaxia_reject_dispersion, galaxia_set_dispersion_mode,
         hive_message, hive_start,
     },
-    nexus::{
+    stella::{
         nexus_add_memory, nexus_ask_brain, nexus_cancel_plan, nexus_clear_chat,
         nexus_delete_memory, nexus_delete_schedule, nexus_dispatch_plan, nexus_load_state, nexus_read_docs,
         nexus_run_schedule_now, nexus_set_brain, nexus_toggle_memory_pin, nexus_toggle_schedule,
@@ -313,7 +313,7 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&herdr_dir);
             let _ = commands::herdr::ensure_subagent_extension(&subagent_ext_path);
             let initial_cfg = load_persisted_config(&config_path);
-            let initial_nexus = commands::nexus::load_persisted_nexus_state(&nexus_state_path);
+            let initial_nexus = commands::stella::load_persisted_nexus_state(&nexus_state_path);
             let initial_mirage = plugins::mirage::load_persisted_state(
                 &mirage_state_path,
                 &initial_nexus.memories,
@@ -410,7 +410,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 builtin_skills::sync_builtin_skills(&builtin_plugins_cfg).await;
             });
-            commands::nexus::spawn_nexus_scheduler_loop(app.handle().clone());
+            commands::stella::spawn_nexus_scheduler_loop(app.handle().clone());
             tauri::async_runtime::spawn(commands::herdr::activity_notify_loop(
                 app.handle().clone(),
             ));
@@ -517,6 +517,7 @@ pub fn run() {
             herdr_agent_send,
             herdr_stage_attachment,
             herdr_read_attachment,
+            herdr_read_local_image,
             herdr_save_attachment,
             herdr_put_attachment,
             herdr_agent_catalog,

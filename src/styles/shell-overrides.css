@@ -1,0 +1,531 @@
+/* ==========================================================================
+   WinUI 3 / Fluent Design Overhaul Layer
+   True Mica outer shell, borderless navigation chrome, elevated rounded canvas
+   ========================================================================== */
+
+/* 1. Hide legacy drafting grid & corner marks */
+.drafting-bg,
+.reg-marks {
+  display: none !important;
+}
+
+/* 2. Truly translucent Mica outer shell (no heavy backdrop-filter to avoid WebView2 flicker) */
+.app-shell {
+  border: none;
+  box-shadow: none;
+  background: var(--surface-shell);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 3. Borderless 40px top bar with ultra-light micro status chips */
+.topbar {
+  height: 40px;
+  background: transparent;
+  border-bottom: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding-left: 14px;
+}
+
+.brand-mark {
+  border-right: none;
+  padding-right: 10px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  opacity: 0.92;
+}
+
+.metric-chip,
+#metric-agents,
+#plugin-metrics .metric-chip {
+  height: 22px;
+  padding: 0 8px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  gap: 5px;
+}
+
+.metric-chip:hover,
+#metric-agents:hover,
+#plugin-metrics .metric-chip:hover {
+  background: var(--surface-hover);
+  border: none;
+  box-shadow: none;
+  color: var(--ink);
+}
+
+.metric-chip strong {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+/* 4. Borderless 48px Left Rail with WinUI 3 3px vertical blue indicator */
+.rail {
+  width: var(--rail-width);
+  background: transparent;
+  border-right: none;
+  padding: 6px 5px 10px;
+}
+
+.rail-btn {
+  height: 38px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-muted);
+  box-shadow: none;
+}
+
+.rail-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.rail-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.rail-btn.is-active {
+  background: var(--surface-selected);
+  color: var(--blue);
+  border: none;
+  box-shadow: none;
+}
+
+.rail-btn.is-active::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--blue);
+}
+
+.rail-btn.is-active::after {
+  display: none;
+}
+
+/* 5. Remove hard cross borders & float right workspace as WinUI 3 rounded canvas */
+.workspace {
+  background: transparent;
+}
+
+.herdr-layout {
+  grid-template-columns: var(--library-width, clamp(246px, 22vw, 306px)) minmax(0, 1fr);
+  gap: 0;
+  background: transparent;
+}
+
+.harness-sidebar {
+  background: transparent;
+  border-right: none;
+  padding: 2px 6px 8px;
+}
+
+.harness-workspace {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+  padding: 0 8px 8px 0;
+}
+
+.harness-feed,
+.nexus-feed,
+.subpanel-scroll,
+.view-scroll,
+.harness-sidebar {
+  overflow-x: hidden !important;
+  overscroll-behavior-x: none;
+}
+
+.harness-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border-radius: 12px;
+  background: var(--surface-canvas);
+  border: 1px solid var(--line-subtle);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
+}
+
+.view-panel:not(#view-herdr) .view-scroll {
+  margin: 0 8px 8px 0;
+  border-radius: 12px;
+  background: var(--surface-canvas);
+  border: 1px solid var(--line-subtle);
+  box-shadow: var(--shadow-canvas);
+}
+
+.view-panel[data-view="magpie"] .view-scroll,
+#view-magpie .view-scroll {
+  background: var(--surface-quota-canvas);
+}
+
+/* 6. Streamline sidebar: 3 clean layers instead of 6 stacked boxes */
+.harness-sidebar .harness-nav-list {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 8px;
+  border-bottom: none;
+}
+
+.harness-sidebar .harness-nav-item:first-child {
+  flex: 1 1 auto;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--surface-paper);
+  border: 1px solid var(--line-subtle);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  justify-content: center;
+}
+
+:root[data-theme="dark"] .harness-sidebar .harness-nav-item:first-child {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: none;
+}
+
+.harness-sidebar .harness-nav-item:first-child:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.harness-sidebar .harness-nav-item:not(:first-child) {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink-muted);
+  justify-content: center;
+  overflow: hidden;
+}
+
+.harness-sidebar .harness-nav-item:not(:first-child) > span {
+  display: none;
+}
+
+.harness-sidebar .harness-nav-item:not(:first-child):hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.harness-sidebar .harness-nav-item.is-active {
+  background: var(--blue-soft) !important;
+  color: var(--blue) !important;
+  border-color: color-mix(in srgb, var(--blue) 22%, transparent) !important;
+}
+
+/* Centered large avatar-only Chief entry (hit target matches the 64px circle) */
+.harness-sidebar .hub-chief-entry {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  min-height: 64px;
+  margin: 8px auto 10px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  flex: none;
+}
+
+.harness-sidebar .hub-chief-entry:hover,
+.harness-sidebar .hub-chief-entry.is-active {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.harness-sidebar .hub-chief-avatar-wrap {
+  width: 64px;
+  height: 64px;
+  border-radius: 999px;
+  border: 2px solid var(--line-strong);
+  box-shadow: none;
+  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+
+.harness-sidebar .hub-chief-entry:hover .hub-chief-avatar-wrap {
+  transform: scale(1.03);
+  border-color: var(--ink-muted);
+}
+
+.harness-sidebar .hub-chief-entry.is-active {
+  display: none;
+}
+
+.harness-sidebar .hub-chief-pulse {
+  width: 11px;
+  height: 11px;
+  right: 2px;
+  bottom: 2px;
+  border-width: 2px;
+}
+
+.harness-sidebar .hub-chief-meta,
+.harness-sidebar .hub-chief-sub,
+.harness-sidebar .hub-chief-badge {
+  display: none;
+}
+
+.harness-sidebar .hub-chief-edit-btn {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--surface-paper);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+}
+
+/* Collapsible Swarm section: single light header when empty */
+.harness-sidebar .swarm-sidebar-sec {
+  padding: 2px 2px 4px;
+  border-bottom: none;
+  max-height: clamp(32px, 16vh, 140px);
+}
+
+.harness-sidebar .swarm-sidebar-sec.is-empty {
+  padding-bottom: 0;
+}
+
+.harness-sidebar .swarm-sidebar-sec.is-empty .swarm-sidebar-list {
+  display: none;
+}
+
+.harness-sidebar .swarm-sidebar-head {
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+/* Recent conversations: generous breathing room + WinUI 3 selection bar */
+.harness-sidebar .folder-section-head {
+  border-top: none;
+  padding: 8px 8px 4px;
+  min-height: 28px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.harness-sidebar .session-list {
+  padding: 2px 2px 8px;
+}
+
+.harness-sidebar .conv-row {
+  position: relative;
+  padding: 8px 10px;
+  margin: 2px 0;
+  border-radius: 8px;
+  transition: background 0.14s var(--ease);
+}
+
+.harness-sidebar .conv-row.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--blue);
+}
+
+.harness-sidebar .conv-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.harness-sidebar .conv-age {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* 7. Clean 44px inner topbar inside elevated canvas */
+.harness-topbar {
+  height: 44px;
+  padding: 0 16px;
+  background: transparent;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.herdr-inline-status {
+  margin-left: auto;
+  margin-right: 6px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: transparent;
+  border: none;
+  color: var(--ink-muted);
+}
+
+#herdr-refresh-btn[hidden] {
+  display: none !important;
+}
+
+.harness-topbar .btn-sm {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+}
+
+.harness-topbar .btn-sm:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+/* 8. Active chat bottom composer matches elevated canvas style */
+.harness-composer-wrap {
+  padding: 10px 18px 14px;
+  background: transparent;
+  border-top: none;
+}
+
+.harness-composer-card {
+  border-radius: 16px;
+  background: var(--surface-paper);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-composer);
+  padding: 12px 14px 10px;
+}
+
+.harness-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--blue) 55%, transparent);
+  box-shadow: 0 0 0 2px var(--blue-soft), var(--shadow-composer);
+}
+
+.send-circle-btn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: var(--blue);
+  color: #ffffff;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--blue) 28%, transparent);
+}
+
+/* 9. Multi-stop gradient quota / progress bars */
+.progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.progress-fill {
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981 0%, #3b82f6 52%, #6366f1 100%);
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.28);
+}
+
+.progress-fill.is-warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 60%, #fde047 100%);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.30);
+}
+
+.progress-fill.is-danger {
+  background: linear-gradient(90deg, #ef4444 0%, #f43f5e 60%, #fb7185 100%);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.32);
+}
+
+/* Stella default avatar is already a centered 512x512 head portrait. */
+img[src="assets/gijinka/stella.png"] {
+  object-fit: cover;
+  object-position: 50% 38%;
+}
+
+/* Mirage takeover banner in Stella memory drawer */
+.mrg-orch-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle, var(--surface-panel));
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.mrg-orch-notice-text {
+  min-width: 0;
+  line-height: 1.4;
+}
+.mrg-orch-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Portraits use the original artwork. Frame the head separately from full-body cards. */
+:is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
+.chief-title-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img[src^="data:image"]) {
+  object-position: 50% 0;
+  image-rendering: auto;
+}
+:is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
+.chief-title-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img)[src*="assets/gijinka/"] {
+  object-fit: cover;
+  content: var(--portrait, normal);
+  padding: 0;
+}
+:is(.chief-avatar-opt img, .chief-title-avatar, #hub-chief-avatar)[src*="assets/gijinka/"] {
+  content: var(--large-portrait, normal);
+}
+.chief-avatar-grid .chief-avatar-opt { height: 80px; }
+.chief-avatar-opt img[src*="assets/gijinka/"] { width: 72px; height: 72px; max-width: 100%; object-fit: contain; }
+.swarm-mini-ava img.swarm-avatar-img { width: 100%; height: 100%; }
+
+.hub-modal:has(.chief-avatar-grid) {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+}
+.hub-modal:has(.chief-avatar-grid) > * { flex-shrink: 0; }
+@media (max-width: 430px) {
+  .chief-avatar-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

@@ -2,7 +2,7 @@
 // Native records are projections. They never enter the persisted room list.
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
-import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./hive.js";
+import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./galaxia.js";
 import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { icon } from "./library-groups.js";
 
@@ -301,6 +301,14 @@ export function installSwarmPanel(container, hooks) {
         : "");
     const projectPath = run?.project_dir || scope?.cwd || "";
     const sessionTitle = run?.goal || run?.title || scope?.title || "";
+    const nativePrefix = rawId.startsWith("native:") ? rawId.slice(7).split(":")[0] : "";
+    const agentType =
+      run?.hive?.lead_agent ||
+      run?.hive?.active_agent ||
+      scope?.agent ||
+      nativePrefix ||
+      run?.members?.[0]?.agent_type ||
+      "";
     return {
       level: "session",
       roomId,
@@ -308,6 +316,7 @@ export function installSwarmPanel(container, hooks) {
       projectPath,
       projectName: "",
       sessionTitle,
+      agentType,
     };
   }
 
@@ -702,6 +711,11 @@ export function installSwarmPanel(container, hooks) {
       const dispOverlay = pane.querySelector(".galaxia-dispersion-overlay");
       if (dispOverlay) {
         dispOverlay.querySelector("[data-disp-minimize]")?.click();
+        return;
+      }
+      const closeDetails = pane.querySelector(".galaxia-drawer.is-open [data-drawer-close]");
+      if (closeDetails) {
+        closeDetails.click();
         return;
       }
       const back = pane.querySelector("[data-back]");

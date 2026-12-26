@@ -312,10 +312,20 @@ impl Default for SwarmMember {
     }
 }
 
+fn default_swarm_message_kind() -> String {
+    "message".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SwarmMessage {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u32>,
+    #[serde(default = "default_swarm_message_kind")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
     pub sender_type: String,
     pub sender_name: String,
     pub agent_type: Option<String>,
@@ -331,6 +341,9 @@ impl Default for SwarmMessage {
     fn default() -> Self {
         Self {
             id: String::new(),
+            seq: None,
+            kind: default_swarm_message_kind(),
+            refs: Vec::new(),
             sender_type: "system".to_string(),
             sender_name: String::new(),
             agent_type: None,
@@ -340,6 +353,12 @@ impl Default for SwarmMessage {
             proactive: false,
             timestamp_ms: 0,
         }
+    }
+}
+
+impl SwarmMessage {
+    pub fn ref_label(&self) -> Option<String> {
+        self.seq.map(|n| format!("#{n}"))
     }
 }
 

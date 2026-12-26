@@ -876,7 +876,28 @@ async fn handle_connection(
                         .unwrap_or_else(|| json!({}));
                     let mut call = ToolCall::new(&metrics, tool_name);
                     if let Some(app) = backend.app_handle() {
-                        crate::agent_hooks::bridge_tool(app, header_session_id.as_deref().unwrap_or(""), tool_name);
+                        if let Err(err) = crate::agent_hooks::bridge_tool_checked(
+                            app,
+                            header_session_id.as_deref().unwrap_or(""),
+                            tool_name,
+                        )
+                        .await
+                        {
+                            call.ok = false;
+                            drop(call);
+                            return write_json(
+                                &mut stream,
+                                "200 OK",
+                                &rpc_ok(
+                                    rpc_id,
+                                    json!({
+                                        "content": [{ "type": "text", "text": err }],
+                                        "isError": true,
+                                    }),
+                                ),
+                            )
+                            .await;
+                        }
                     }
                     let response = match dispatch_tool(
                         &backend,
@@ -1626,7 +1647,7 @@ async fn handle_galaxia_disperse(
             .ok_or_else(|| ToolError::Execution(format!("tasks[{idx}] 缺少 agent")))?;
         let task = opt_str(item, "task")
             .ok_or_else(|| ToolError::Execution(format!("tasks[{idx}] 缺少 task")))?;
-        tasks.push(crate::commands::nexus::hive::McpDelegateTask {
+        tasks.push(crate::commands::stella::galaxia::McpDelegateTask {
             id: opt_str(item, "id").unwrap_or_else(|| format!("t{}", idx + 1)),
             agent,
             role: opt_str(item, "role").unwrap_or_else(|| "子任务执行".into()),
@@ -1673,7 +1694,7 @@ async fn handle_galaxia_disperse(
         }));
     }
 
-    let req = crate::commands::nexus::hive::McpDelegateRequest {
+    let req = crate::commands::stella::galaxia::McpDelegateRequest {
         goal,
         session_id,
         source_title: sess_title,
@@ -1686,11 +1707,11 @@ async fn handle_galaxia_disperse(
     let res = match backend {
         Backend::App(app_handle) => {
             let state = app_handle.state::<AppState>();
-            crate::commands::nexus::hive::delegate_via_mcp(&state, app, req).await
+            crate::commands::stella::galaxia::delegate_via_mcp(&state, app, req).await
         }
         #[cfg(test)]
         Backend::Test { state, .. } => {
-            crate::commands::nexus::hive::delegate_via_mcp(state, app, req).await
+            crate::commands::stella::galaxia::delegate_via_mcp(state, app, req).await
         }
     };
     res.map_err(ToolError::Execution)
@@ -1708,7 +1729,7 @@ async fn handle_galaxia_handoff(
     let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
     let (sess_cwd, sess_agent, sess_title) = backend.resolve_session_meta(session_id.as_deref()).await;
     let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
-    let req = crate::commands::nexus::hive::McpHandoffRequest {
+    let req = crate::commands::stella::galaxia::McpHandoffRequest {
         target_agent,
         role: opt_str(&args, "role").unwrap_or_else(|| "接管协作".into()),
         reason: opt_str(&args, "reason").unwrap_or_else(|| "主代理发起移交".into()),
@@ -1725,11 +1746,11 @@ async fn handle_galaxia_handoff(
     let res = match backend {
         Backend::App(app_handle) => {
             let state = app_handle.state::<AppState>();
-            crate::commands::nexus::hive::handoff_via_mcp(&state, app, req).await
+            crate::commands::stella::galaxia::handoff_via_mcp(&state, app, req).await
         }
         #[cfg(test)]
         Backend::Test { state, .. } => {
-            crate::commands::nexus::hive::handoff_via_mcp(state, app, req).await
+            crate::commands::stella::galaxia::handoff_via_mcp(state, app, req).await
         }
     };
     res.map_err(ToolError::Execution)

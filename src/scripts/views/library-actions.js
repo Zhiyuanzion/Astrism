@@ -332,11 +332,15 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     return {node:item, key, after:e.clientY > rect.top + rect.height/2};
   }
   list.addEventListener("dragstart",e => {
-    const node = e.target.closest("[data-library-key]");
+    const header = e.target.closest(".folder-header[draggable='true']");
+    const node = header ? header.closest("[data-library-key]") : e.target.closest("[data-library-key]:not(.folder-group)");
     if (!node || prefs.view !== "folders") {e.preventDefault();return;}
     dragKey = node.dataset.libraryKey;
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData("application/x-panel-item",dragKey);
+    if (header && typeof e.dataTransfer.setDragImage === "function") {
+      e.dataTransfer.setDragImage(header, 16, Math.round(header.offsetHeight / 2));
+    }
     list.classList.add("library-dragging");
   });
   list.addEventListener("dragover",e => {

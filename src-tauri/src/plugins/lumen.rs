@@ -28,6 +28,7 @@ const DEFAULT_MAX_PROMPT_CHARS: usize = 2000;
 const MAX_DIRTY_FILES: usize = 60;
 const MAX_RECENT_COMMITS: usize = 5;
 const MAX_TRAIL_FILES: usize = 24;
+const MAX_REQUIREMENT_TOMBSTONES: usize = 200;
 const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
 const GIT_TIMEOUT_MS: u64 = 4_000;
 const BACKGROUND_POLL_SECS: u64 = 30;
@@ -138,12 +139,22 @@ pub struct WorkTrailEvent {
     pub at_ms: u64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RequirementTombstone {
+    pub id: String,
+    pub title_key: String,
+    pub deleted_at_ms: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LumenState {
     pub cwd: String,
     pub project_status: ProjectStatus,
     pub user_requirements: Vec<UserRequirement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirement_tombstones: Vec<RequirementTombstone>,
     pub work_trail: Vec<WorkTrailEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch_cache: Option<Value>,
@@ -158,6 +169,8 @@ pub struct SessionLumenState {
     pub goal: String,
     pub summary: String,
     pub requirements: Vec<UserRequirement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirement_tombstones: Vec<RequirementTombstone>,
     pub trail: Vec<WorkTrailEvent>,
     pub files: Vec<String>,
     pub updated_at_ms: u64,
@@ -1128,51 +1141,204 @@ fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, String> 
     Ok(parsed)
 }
 
+fn normalize_title_key(title: &str) -> String {
+    title.trim().to_ascii_lowercase()
+}
+
+fn tombstone_matches(t: &RequirementTombstone, id: &str, title_key: &str) -> bool {
+    (!id.is_empty() && !t.id.is_empty() && t.id == id)
+        || (!title_key.is_empty() && !t.title_key.is_empty() && t.title_key == title_key)
+}
+
+fn is_requirement_tombstoned(
+    tombstones: &[RequirementTombstone],
+    id: &str,
+    title: &str,
+    existing_updated_at_ms: Option<u64>,
+) -> bool {
+    let id = id.trim();
+    let title_key = normalize_title_key(title);
+    tombstones.iter().any(|t| {
+        if !tombstone_matches(t, id, &title_key) {
+            return false;
+        }
+        // A strictly newer live write supersedes an older tombstone.
+        !matches!(existing_updated_at_ms, Some(ts) if ts > t.deleted_at_ms)
+    })
+}
+
+fn record_requirement_tombstone(
+    tombstones: &mut Vec<RequirementTombstone>,
+    id: &str,
+    title: &str,
+    deleted_at_ms: u64,
+) {
+    let id = id.trim();
+    let title_key = normalize_title_key(title);
+    if id.is_empty() && title_key.is_empty() {
+        return;
+    }
+    tombstones.retain(|t| !tombstone_matches(t, id, &title_key));
+    tombstones.push(RequirementTombstone {
+        id: id.to_string(),
+        title_key,
+        deleted_at_ms,
+    });
+    tombstones.sort_by(|a, b| b.deleted_at_ms.cmp(&a.deleted_at_ms));
+    tombstones.truncate(MAX_REQUIREMENT_TOMBSTONES);
+}
+
+fn next_live_write_ms(
+    tombstones: &[RequirementTombstone],
+    id: &str,
+    title: &str,
+    now: u64,
+) -> u64 {
+    let id = id.trim();
+    let title_key = normalize_title_key(title);
+    let max_matching_deleted = tombstones
+        .iter()
+        .filter(|t| tombstone_matches(t, id, &title_key))
+        .map(|t| t.deleted_at_ms)
+        .max();
+    match max_matching_deleted {
+        Some(deleted_at) if deleted_at == now => deleted_at.saturating_add(1),
+        _ => now,
+    }
+}
+
+fn clear_superseded_tombstones(
+    tombstones: &mut Vec<RequirementTombstone>,
+    id: &str,
+    title: &str,
+    updated_at_ms: u64,
+) {
+    let id = id.trim();
+    let title_key = normalize_title_key(title);
+    tombstones.retain(|t| !(tombstone_matches(t, id, &title_key) && updated_at_ms > t.deleted_at_ms));
+}
+
 fn merge_requirements(
     existing: &mut Vec<UserRequirement>,
+    tombstones: &[RequirementTombstone],
     incoming: Vec<SynthesizedRequirement>,
     id_prefix: &str,
     force: bool,
+    snapshot_started_at_ms: u64,
     now: u64,
 ) {
     if force {
         let old = std::mem::take(existing);
+        let mut seen_keys = std::collections::HashSet::new();
+        let mut matched_indices = std::collections::HashSet::new();
         let mut next = Vec::with_capacity(incoming.len());
+
         for item in incoming {
-            let key = item.title.to_ascii_lowercase();
-            let id = old
+            let trimmed_title = item.title.trim();
+            if trimmed_title.is_empty() {
+                continue;
+            }
+            let key = normalize_title_key(trimmed_title);
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            let matched = old
                 .iter()
-                .find(|r| r.title.trim().to_ascii_lowercase() == key)
-                .map(|r| r.id.clone())
-                .unwrap_or_else(|| next_id(id_prefix));
-            next.push(UserRequirement {
-                id,
-                title: item.title,
-                detail: item.detail,
-                status: normalize_requirement_status(&item.status),
-                updated_at_ms: now,
-            });
+                .enumerate()
+                .find(|(_, r)| normalize_title_key(&r.title) == key);
+
+            if let Some((idx, existing_req)) = matched {
+                matched_indices.insert(idx);
+                if is_requirement_tombstoned(
+                    tombstones,
+                    &existing_req.id,
+                    &existing_req.title,
+                    Some(existing_req.updated_at_ms),
+                ) {
+                    continue;
+                }
+                if existing_req.updated_at_ms > snapshot_started_at_ms {
+                    next.push(existing_req.clone());
+                } else {
+                    next.push(UserRequirement {
+                        id: existing_req.id.clone(),
+                        title: trimmed_title.to_string(),
+                        detail: item.detail.trim().to_string(),
+                        status: normalize_requirement_status(&item.status),
+                        updated_at_ms: now,
+                    });
+                }
+            } else {
+                if is_requirement_tombstoned(tombstones, "", trimmed_title, None) {
+                    continue;
+                }
+                next.push(UserRequirement {
+                    id: next_id(id_prefix),
+                    title: trimmed_title.to_string(),
+                    detail: item.detail.trim().to_string(),
+                    status: normalize_requirement_status(&item.status),
+                    updated_at_ms: now,
+                });
+            }
         }
-        *existing = next;
+
+        // Preserve any concurrent live writes added after snapshot_started_at_ms
+        // that were omitted from the stale synthesis snapshot.
+        let mut preserved_live = Vec::new();
+        for (idx, existing_req) in old.into_iter().enumerate() {
+            if matched_indices.contains(&idx) {
+                continue;
+            }
+            if is_requirement_tombstoned(
+                tombstones,
+                &existing_req.id,
+                &existing_req.title,
+                Some(existing_req.updated_at_ms),
+            ) {
+                continue;
+            }
+            if existing_req.updated_at_ms > snapshot_started_at_ms {
+                preserved_live.push(existing_req);
+            }
+        }
+        preserved_live.append(&mut next);
+        *existing = preserved_live;
         return;
     }
 
+    existing.retain(|r| {
+        !is_requirement_tombstoned(tombstones, &r.id, &r.title, Some(r.updated_at_ms))
+    });
+
     let mut to_prepend = Vec::new();
+    let mut queued_keys = std::collections::HashSet::new();
     for item in incoming {
-        let key = item.title.to_ascii_lowercase();
+        let trimmed_title = item.title.trim();
+        if trimmed_title.is_empty() {
+            continue;
+        }
+        let key = normalize_title_key(trimmed_title);
         if let Some(found) = existing
             .iter_mut()
-            .find(|r| r.title.trim().to_ascii_lowercase() == key)
+            .find(|r| normalize_title_key(&r.title) == key)
         {
+            if found.updated_at_ms > snapshot_started_at_ms {
+                continue;
+            }
             if found.detail.trim().is_empty() && !item.detail.trim().is_empty() {
                 found.detail = item.detail.trim().to_string();
                 found.updated_at_ms = now;
             }
         } else {
+            if is_requirement_tombstoned(tombstones, "", trimmed_title, None)
+                || !queued_keys.insert(key)
+            {
+                continue;
+            }
             to_prepend.push(UserRequirement {
                 id: next_id(id_prefix),
-                title: item.title,
-                detail: item.detail,
+                title: trimmed_title.to_string(),
+                detail: item.detail.trim().to_string(),
                 status: normalize_requirement_status(&item.status),
                 updated_at_ms: now,
             });
@@ -1186,10 +1352,11 @@ fn merge_requirements(
 
 fn upsert_agent_requirement(
     list: &mut Vec<UserRequirement>,
+    tombstones: &mut Vec<RequirementTombstone>,
     item: &Value,
     id_prefix: &str,
     now: u64,
-) -> bool {
+) -> Option<u64> {
     let title = item
         .get("title")
         .and_then(Value::as_str)
@@ -1201,7 +1368,7 @@ fn upsert_agent_requirement(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if title.is_empty() && id.is_none() {
-        return false;
+        return None;
     }
     let detail_opt = item
         .get("detail")
@@ -1212,7 +1379,7 @@ fn upsert_agent_requirement(
         .and_then(Value::as_str)
         .map(normalize_requirement_status);
 
-    let title_key = title.to_ascii_lowercase();
+    let title_key = normalize_title_key(title);
     let matched_idx = id
         .and_then(|target_id| list.iter().position(|r| r.id == target_id))
         .or_else(|| {
@@ -1220,7 +1387,7 @@ fn upsert_agent_requirement(
                 None
             } else {
                 list.iter()
-                    .position(|r| r.title.trim().to_ascii_lowercase() == title_key)
+                    .position(|r| normalize_title_key(&r.title) == title_key)
             }
         });
 
@@ -1235,22 +1402,27 @@ fn upsert_agent_requirement(
         if let Some(status) = status_opt {
             existing.status = status;
         }
-        existing.updated_at_ms = now;
-        true
+        let write_ts = next_live_write_ms(tombstones, &existing.id, &existing.title, now);
+        existing.updated_at_ms = write_ts;
+        clear_superseded_tombstones(tombstones, &existing.id, &existing.title, write_ts);
+        Some(write_ts)
     } else if !title.is_empty() {
+        let new_id = id.map(str::to_string).unwrap_or_else(|| next_id(id_prefix));
+        let write_ts = next_live_write_ms(tombstones, &new_id, title, now);
+        clear_superseded_tombstones(tombstones, &new_id, title, write_ts);
         list.insert(
             0,
             UserRequirement {
-                id: id.map(str::to_string).unwrap_or_else(|| next_id(id_prefix)),
+                id: new_id,
                 title: title.to_string(),
                 detail: detail_opt.unwrap_or_default(),
                 status: status_opt.unwrap_or_else(default_requirement_status),
-                updated_at_ms: now,
+                updated_at_ms: write_ts,
             },
         );
-        true
+        Some(write_ts)
     } else {
-        false
+        None
     }
 }
 
@@ -1336,7 +1508,14 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             }
             if let Some(reqs) = args.get("requirements").and_then(Value::as_array) {
                 for item in reqs {
-                    if upsert_agent_requirement(&mut state.user_requirements, item, "req", now) {
+                    if let Some(write_ts) = upsert_agent_requirement(
+                        &mut state.user_requirements,
+                        &mut state.requirement_tombstones,
+                        item,
+                        "req",
+                        now,
+                    ) {
+                        state.updated_at_ms = state.updated_at_ms.max(write_ts);
                         changed = true;
                     }
                 }
@@ -1350,7 +1529,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
                 }
             }
             if changed {
-                state.updated_at_ms = now;
+                state.updated_at_ms = state.updated_at_ms.max(now);
                 save_project_state_unlocked(config_path, &state)?;
             }
             Ok(json!({
@@ -1392,7 +1571,14 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             }
             if let Some(reqs) = args.get("requirements").and_then(Value::as_array) {
                 for item in reqs {
-                    if upsert_agent_requirement(&mut data.requirements, item, "sreq", now) {
+                    if let Some(write_ts) = upsert_agent_requirement(
+                        &mut data.requirements,
+                        &mut data.requirement_tombstones,
+                        item,
+                        "sreq",
+                        now,
+                    ) {
+                        data.updated_at_ms = data.updated_at_ms.max(write_ts);
                         changed = true;
                     }
                 }
@@ -1423,7 +1609,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
                 }
             }
             if changed {
-                data.updated_at_ms = now;
+                data.updated_at_ms = data.updated_at_ms.max(now);
                 save_session_state_unlocked(config_path, &data)?;
             }
             Ok(json!({
@@ -1833,33 +2019,58 @@ fn invoke<'a>(
                 let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
-                if let Some(existing) = target_id
+                let write_ts = if let Some(existing) = target_id
                     .as_deref()
                     .and_then(|id| data.user_requirements.iter_mut().find(|r| r.id == id))
                 {
-                    existing.title = title;
+                    existing.title = title.clone();
                     if let Some(detail) = args.detail {
                         existing.detail = detail.trim().to_string();
                     }
                     if let Some(status) = args.status.as_deref() {
                         existing.status = normalize_requirement_status(status);
                     }
-                    existing.updated_at_ms = now;
+                    let ts = next_live_write_ms(
+                        &data.requirement_tombstones,
+                        &existing.id,
+                        &existing.title,
+                        now,
+                    );
+                    existing.updated_at_ms = ts;
+                    let existing_id = existing.id.clone();
+                    let existing_title = existing.title.clone();
+                    clear_superseded_tombstones(
+                        &mut data.requirement_tombstones,
+                        &existing_id,
+                        &existing_title,
+                        ts,
+                    );
+                    ts
                 } else {
+                    let new_id = target_id.unwrap_or_else(|| next_id("req"));
+                    let ts =
+                        next_live_write_ms(&data.requirement_tombstones, &new_id, &title, now);
+                    clear_superseded_tombstones(
+                        &mut data.requirement_tombstones,
+                        &new_id,
+                        &title,
+                        ts,
+                    );
                     data.user_requirements.insert(
                         0,
                         UserRequirement {
-                            id: target_id.unwrap_or_else(|| next_id("req")),
+                            id: new_id,
                             title,
                             detail: args.detail.unwrap_or_default().trim().to_string(),
                             status: normalize_requirement_status(
                                 args.status.as_deref().unwrap_or("active"),
                             ),
-                            updated_at_ms: now,
+                            updated_at_ms: ts,
                         },
                     );
-                }
-                data.updated_at_ms = now;
+                    ts
+                };
+                data.updated_at_ms = data.updated_at_ms.max(write_ts);
                 refresh_auto_summary(&mut data);
                 save_project_state_unlocked(&state.config_path, &data)?;
                 Ok(state_payload(cfg, &data))
@@ -1878,8 +2089,20 @@ fn invoke<'a>(
                 let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
+                let removed = data.user_requirements.iter().find(|r| r.id == id).cloned();
+                let deleted_at = removed
+                    .as_ref()
+                    .map(|r| now.max(r.updated_at_ms))
+                    .unwrap_or(now);
+                let removed_title = removed.as_ref().map(|r| r.title.as_str()).unwrap_or("");
+                record_requirement_tombstone(
+                    &mut data.requirement_tombstones,
+                    id,
+                    removed_title,
+                    deleted_at,
+                );
                 data.user_requirements.retain(|r| r.id != id);
-                data.updated_at_ms = now;
+                data.updated_at_ms = data.updated_at_ms.max(deleted_at);
                 refresh_auto_summary(&mut data);
                 save_project_state_unlocked(&state.config_path, &data)?;
                 Ok(state_payload(cfg, &data))
@@ -1964,6 +2187,9 @@ fn invoke<'a>(
                 if cwd.is_empty() {
                     return Err("请先选择或填写项目路径".to_string());
                 }
+                // Record snapshot start BEFORE git refresh and async LLM synthesis so any
+                // concurrent live writes remain protected during merge.
+                let snapshot_started_at_ms = now_ms();
                 let config_path = state.config_path.clone();
                 let cwd_clone = cwd.clone();
                 let current =
@@ -2055,7 +2281,15 @@ fn invoke<'a>(
                     data.project_status.updated_at_ms = now;
                 }
                 if !parsed.requirements.is_empty() || force {
-                    merge_requirements(&mut data.user_requirements, parsed.requirements, "req", force, now);
+                    merge_requirements(
+                        &mut data.user_requirements,
+                        &data.requirement_tombstones,
+                        parsed.requirements,
+                        "req",
+                        force,
+                        snapshot_started_at_ms,
+                        now,
+                    );
                 }
                 data.updated_at_ms = now;
                 save_project_state_unlocked(&state.config_path, &data)?;
@@ -2110,33 +2344,58 @@ fn invoke<'a>(
                 if !cwd.is_empty() {
                     data.cwd = cwd.to_string();
                 }
-                if let Some(existing) = target_id
+                let write_ts = if let Some(existing) = target_id
                     .as_deref()
                     .and_then(|id| data.requirements.iter_mut().find(|r| r.id == id))
                 {
-                    existing.title = title;
+                    existing.title = title.clone();
                     if let Some(detail) = args.detail {
                         existing.detail = detail.trim().to_string();
                     }
                     if let Some(status) = args.status.as_deref() {
                         existing.status = normalize_requirement_status(status);
                     }
-                    existing.updated_at_ms = now;
+                    let ts = next_live_write_ms(
+                        &data.requirement_tombstones,
+                        &existing.id,
+                        &existing.title,
+                        now,
+                    );
+                    existing.updated_at_ms = ts;
+                    let existing_id = existing.id.clone();
+                    let existing_title = existing.title.clone();
+                    clear_superseded_tombstones(
+                        &mut data.requirement_tombstones,
+                        &existing_id,
+                        &existing_title,
+                        ts,
+                    );
+                    ts
                 } else {
+                    let new_id = target_id.unwrap_or_else(|| next_id("sreq"));
+                    let ts =
+                        next_live_write_ms(&data.requirement_tombstones, &new_id, &title, now);
+                    clear_superseded_tombstones(
+                        &mut data.requirement_tombstones,
+                        &new_id,
+                        &title,
+                        ts,
+                    );
                     data.requirements.insert(
                         0,
                         UserRequirement {
-                            id: target_id.unwrap_or_else(|| next_id("sreq")),
+                            id: new_id,
                             title,
                             detail: args.detail.unwrap_or_default().trim().to_string(),
                             status: normalize_requirement_status(
                                 args.status.as_deref().unwrap_or("active"),
                             ),
-                            updated_at_ms: now,
+                            updated_at_ms: ts,
                         },
                     );
-                }
-                data.updated_at_ms = now;
+                    ts
+                };
+                data.updated_at_ms = data.updated_at_ms.max(write_ts);
                 save_session_state_unlocked(&state.config_path, &data)?;
                 Ok(session_state_payload(&data))
             }
@@ -2155,8 +2414,20 @@ fn invoke<'a>(
                 if !cwd.is_empty() {
                     data.cwd = cwd.to_string();
                 }
+                let removed = data.requirements.iter().find(|r| r.id == id).cloned();
+                let deleted_at = removed
+                    .as_ref()
+                    .map(|r| now.max(r.updated_at_ms))
+                    .unwrap_or(now);
+                let removed_title = removed.as_ref().map(|r| r.title.as_str()).unwrap_or("");
+                record_requirement_tombstone(
+                    &mut data.requirement_tombstones,
+                    id,
+                    removed_title,
+                    deleted_at,
+                );
                 data.requirements.retain(|r| r.id != id);
-                data.updated_at_ms = now;
+                data.updated_at_ms = data.updated_at_ms.max(deleted_at);
                 save_session_state_unlocked(&state.config_path, &data)?;
                 Ok(session_state_payload(&data))
             }
@@ -2224,6 +2495,8 @@ fn invoke<'a>(
                 let args: SynthesizeSessionParams = decode(params)?;
                 let session_id = require_session_id(&args.session_id)?;
                 let force = args.force.unwrap_or(false);
+                // Record snapshot start BEFORE reading state and calling async LLM synthesis.
+                let snapshot_started_at_ms = now_ms();
                 let session_meta = {
                     let sessions = state.agent_sessions.read().await;
                     sessions.iter().find(|s| s.id == session_id).cloned()
@@ -2331,7 +2604,15 @@ fn invoke<'a>(
                     data.summary = parsed.summary;
                 }
                 if !parsed.requirements.is_empty() || force {
-                    merge_requirements(&mut data.requirements, parsed.requirements, "sreq", force, now);
+                    merge_requirements(
+                        &mut data.requirements,
+                        &data.requirement_tombstones,
+                        parsed.requirements,
+                        "sreq",
+                        force,
+                        snapshot_started_at_ms,
+                        now,
+                    );
                 }
                 data.updated_at_ms = now;
                 save_session_state_unlocked(&state.config_path, &data)?;
@@ -2758,6 +3039,7 @@ mod tests {
         }];
         merge_requirements(
             &mut reqs,
+            &[],
             vec![
                 SynthesizedRequirement {
                     title: "api 改造".into(),
@@ -2773,6 +3055,7 @@ mod tests {
             "req",
             false,
             2,
+            2,
         );
         assert_eq!(reqs.len(), 2);
         let existing = reqs.iter().find(|r| r.id == "r1").unwrap();
@@ -2782,6 +3065,7 @@ mod tests {
         // Force merge replaces list while reusing matching ID
         merge_requirements(
             &mut reqs,
+            &[],
             vec![SynthesizedRequirement {
                 title: "API 改造".into(),
                 detail: "覆盖描述".into(),
@@ -2790,11 +3074,256 @@ mod tests {
             "req",
             true,
             3,
+            3,
         );
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].id, "r1");
         assert_eq!(reqs[0].detail, "覆盖描述");
         assert_eq!(reqs[0].status, "done");
+    }
+
+    #[test]
+    fn force_merge_preserves_concurrent_live_writes_and_respects_tombstones() {
+        // Initial state before synthesis starts at t=200.
+        let mut reqs = vec![
+            UserRequirement {
+                id: "r-stale-drop".into(),
+                title: "Old Stale".into(),
+                detail: "older than snapshot".into(),
+                status: "active".into(),
+                updated_at_ms: 100,
+            },
+            UserRequirement {
+                id: "r-stale-eq".into(),
+                title: "Boundary Stale".into(),
+                detail: "equal to snapshot start".into(),
+                status: "active".into(),
+                updated_at_ms: 200,
+            },
+            UserRequirement {
+                id: "r-live-edit".into(),
+                title: "Live Edited".into(),
+                detail: "user updated during synthesis".into(),
+                status: "done".into(),
+                updated_at_ms: 250,
+            },
+            UserRequirement {
+                id: "r-live-add".into(),
+                title: "Live Added".into(),
+                detail: "added via lumen_update_state while in flight".into(),
+                status: "active".into(),
+                updated_at_ms: 260,
+            },
+        ];
+
+        let mut tombstones = Vec::new();
+        record_requirement_tombstone(&mut tombstones, "r-deleted", "Deleted Req", 240);
+
+        let snapshot_started_at_ms = 200;
+        let now = 300;
+        let stale_snapshot = vec![
+            // Older synthesis view of r-live-edit must NOT overwrite live write.
+            SynthesizedRequirement {
+                title: "live edited".into(),
+                detail: "stale snapshot detail".into(),
+                status: "paused".into(),
+            },
+            // Tombstoned requirement must NOT be resurrected.
+            SynthesizedRequirement {
+                title: "Deleted Req".into(),
+                detail: "should stay deleted".into(),
+                status: "active".into(),
+            },
+            // Brand new requirement from synthesis should be inserted.
+            SynthesizedRequirement {
+                title: "Fresh Synthesized".into(),
+                detail: "new item".into(),
+                status: "active".into(),
+            },
+        ];
+
+        merge_requirements(
+            &mut reqs,
+            &tombstones,
+            stale_snapshot,
+            "req",
+            true,
+            snapshot_started_at_ms,
+            now,
+        );
+
+        // 1. Live add omitted from snapshot is preserved.
+        let live_add = reqs.iter().find(|r| r.id == "r-live-add").unwrap();
+        assert_eq!(live_add.title, "Live Added");
+        assert_eq!(live_add.updated_at_ms, 260);
+
+        // 2. Live edit with updated_at_ms > snapshot_started_at_ms is not overwritten.
+        let live_edit = reqs.iter().find(|r| r.id == "r-live-edit").unwrap();
+        assert_eq!(live_edit.title, "Live Edited");
+        assert_eq!(live_edit.detail, "user updated during synthesis");
+        assert_eq!(live_edit.status, "done");
+        assert_eq!(live_edit.updated_at_ms, 250);
+
+        // 3. Tombstoned requirement is NOT resurrected.
+        assert!(reqs
+            .iter()
+            .all(|r| normalize_title_key(&r.title) != "deleted req"));
+
+        // 4. Stale requirements with updated_at_ms <= snapshot_started_at_ms omitted from snapshot are removed.
+        assert!(reqs.iter().all(|r| r.id != "r-stale-drop"));
+        assert!(reqs.iter().all(|r| r.id != "r-stale-eq"));
+
+        // New synthesized requirement is present.
+        assert!(reqs.iter().any(|r| r.title == "Fresh Synthesized"));
+
+        // Non-force merge also refuses to resurrect tombstoned requirements or overwrite newer live edits.
+        merge_requirements(
+            &mut reqs,
+            &tombstones,
+            vec![
+                SynthesizedRequirement {
+                    title: "Deleted Req".into(),
+                    detail: "incremental attempt".into(),
+                    status: "active".into(),
+                },
+                SynthesizedRequirement {
+                    title: "Live Edited".into(),
+                    detail: "should not touch".into(),
+                    status: "active".into(),
+                },
+            ],
+            "req",
+            false,
+            200,
+            310,
+        );
+        assert!(reqs
+            .iter()
+            .all(|r| normalize_title_key(&r.title) != "deleted req"));
+        assert_eq!(
+            reqs.iter().find(|r| r.id == "r-live-edit").unwrap().detail,
+            "user updated during synthesis"
+        );
+
+        // 5. Re-adding a previously tombstoned requirement via live write clears the tombstone.
+        let readded_ts = upsert_agent_requirement(
+            &mut reqs,
+            &mut tombstones,
+            &json!({
+                "title": "Deleted Req",
+                "detail": "explicitly re-added",
+                "status": "active"
+            }),
+            "req",
+            320,
+        )
+        .unwrap();
+        assert_eq!(readded_ts, 320);
+        assert!(tombstones.is_empty());
+        let readded = reqs
+            .iter()
+            .find(|r| normalize_title_key(&r.title) == "deleted req")
+            .unwrap();
+        assert_eq!(readded.detail, "explicitly re-added");
+        assert_eq!(readded.updated_at_ms, 320);
+
+        // Subsequent synthesis no longer blocks the re-added requirement.
+        merge_requirements(
+            &mut reqs,
+            &tombstones,
+            vec![SynthesizedRequirement {
+                title: "Deleted Req".into(),
+                detail: "updated after re-add".into(),
+                status: "done".into(),
+            }],
+            "req",
+            true,
+            400,
+            410,
+        );
+        let after = reqs
+            .iter()
+            .find(|r| normalize_title_key(&r.title) == "deleted req")
+            .unwrap();
+        assert_eq!(after.detail, "updated after re-add");
+        assert_eq!(after.status, "done");
+    }
+
+    #[test]
+    fn tombstones_are_backward_compatible_and_persist_for_project_and_session() {
+        let root = temp_dir("tombstone-compat");
+        let config_path = root.join("config.json");
+        let cwd = root.join("proj").to_string_lossy().into_owned();
+
+        // Legacy JSON without requirement_tombstones deserializes cleanly.
+        let legacy_proj: LumenState = serde_json::from_value(json!({
+            "cwd": cwd,
+            "user_requirements": [
+                { "id": "r1", "title": "Keep", "detail": "", "status": "active", "updated_at_ms": 10 }
+            ]
+        }))
+        .unwrap();
+        assert!(legacy_proj.requirement_tombstones.is_empty());
+
+        let legacy_sess: SessionLumenState = serde_json::from_value(json!({
+            "session_id": "s1",
+            "cwd": cwd,
+            "requirements": [
+                { "id": "sr1", "title": "Session Keep", "detail": "", "status": "active", "updated_at_ms": 10 }
+            ]
+        }))
+        .unwrap();
+        assert!(legacy_sess.requirement_tombstones.is_empty());
+
+        // Project tombstone persists and blocks resurrection; re-add via apply_agent_update clears it.
+        let mut proj = legacy_proj;
+        record_requirement_tombstone(&mut proj.requirement_tombstones, "r1", "Keep", 50);
+        proj.user_requirements.clear();
+        save_project_state(&config_path, &proj).unwrap();
+
+        let reloaded = load_project_state(&config_path, &cwd);
+        assert_eq!(reloaded.requirement_tombstones.len(), 1);
+        assert_eq!(reloaded.requirement_tombstones[0].title_key, "keep");
+
+        // Same-millisecond re-add advances timestamp past deleted_at_ms so tombstone is cleared.
+        let mut same_ms_list = Vec::new();
+        let mut same_ms_tombstones = vec![RequirementTombstone {
+            id: "r1".into(),
+            title_key: "keep".into(),
+            deleted_at_ms: 50,
+        }];
+        let ts = upsert_agent_requirement(
+            &mut same_ms_list,
+            &mut same_ms_tombstones,
+            &json!({ "title": "Keep", "status": "active" }),
+            "req",
+            50,
+        )
+        .unwrap();
+        assert_eq!(ts, 51);
+        assert!(same_ms_tombstones.is_empty());
+
+        // Session tombstone persists and clears on live re-add via apply_agent_update.
+        let mut sess = legacy_sess;
+        record_requirement_tombstone(&mut sess.requirement_tombstones, "sr1", "Session Keep", 60);
+        sess.requirements.clear();
+        save_session_state(&config_path, &sess).unwrap();
+
+        apply_agent_update(
+            &config_path,
+            &json!({
+                "scope": "session",
+                "session_id": "s1",
+                "cwd": cwd,
+                "requirements": [{ "title": "Session Keep", "detail": "back", "status": "active" }]
+            }),
+        )
+        .unwrap();
+        let sess_after = load_session_state(&config_path, "s1", &cwd);
+        assert!(sess_after.requirement_tombstones.is_empty());
+        assert_eq!(sess_after.requirements.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

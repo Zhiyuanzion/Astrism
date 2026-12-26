@@ -3,14 +3,15 @@
 //! local Agent RollLog transcripts to synthesize a living user profile & structured
 //! memory items, taking over Nexus memory and injecting per-agent memory slices.
 
-use crate::commands::nexus::write_memory_md_raw;
+use crate::commands::stella::write_memory_md_raw;
 use crate::commands::{persist_config, transcripts, write_atomic};
 use crate::models::{now_ms, AppState, NexusMemory};
 use crate::plugins::{chat, decode, DeltaSink, Plugin, PluginConfig};
+use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +26,9 @@ const MAX_RUNS: usize = 20;
 const STALE_PLANNED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_SEARCH_LIMIT: usize = 8;
 const MAX_SEARCH_LIMIT: usize = 30;
+const SUBSET_DISCLAIMER: &str =
+    "注：以上仅为自动召回子集，如需更多历史请调用 mirage_search。";
+const SLEEP_CONSOLIDATION_JACCARD_THRESHOLD: f64 = 0.55;
 const LEGACY_STATE_FILES: &[&str] = &[
     "rolllog_dreaming.json",
     "rolllog-dreaming.json",
@@ -141,8 +145,92 @@ pub struct MirageMemoryItem {
     pub sources: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy_id: Option<String>,
+    /// Source message/event timestamp anchor (distinct from saved-at created_at_ms/updated_at_ms).
+    #[serde(default, alias = "sentAt", skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
+    /// Source message/event time zone (e.g. "+08:00" or IANA name).
+    #[serde(default, alias = "timeZone", skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// Provenance: when archived by sleep consolidation, ID of the surviving target item.
+    #[serde(default, alias = "mergedInto", skip_serializing_if = "Option::is_none")]
+    pub merged_into: Option<String>,
+    /// Provenance: on a surviving consolidated item, IDs of source items absorbed into it.
+    #[serde(default, alias = "mergedFrom", skip_serializing_if = "Vec::is_empty")]
+    pub merged_from: Vec<String>,
+    /// Provenance: earliest source event time anchor across target and absorbed items.
+    #[serde(
+        default,
+        alias = "earliestSentAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub earliest_sent_at: Option<String>,
+    /// Provenance: latest source event time anchor across target and absorbed items.
+    #[serde(
+        default,
+        alias = "latestSentAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub latest_sent_at: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+impl MirageMemoryItem {
+    pub fn is_merged(&self) -> bool {
+        self.merged_into
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub fn is_active_unmerged(&self) -> bool {
+        self.temporal_state != "expired" && !self.is_merged()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConsolidationCluster {
+    pub target_id: String,
+    pub target_content: String,
+    pub target_pinned: bool,
+    pub category: String,
+    pub scope: String,
+    pub merged_source_ids: Vec<String>,
+    pub merged_source_contents: Vec<String>,
+    pub proposed_content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest_sent_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_sent_at: Option<String>,
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConsolidationPlan {
+    pub dry_run: bool,
+    pub generated_at_ms: u64,
+    pub total_active_before: usize,
+    pub total_active_after: usize,
+    pub total_merged_sources: usize,
+    pub clusters: Vec<ConsolidationCluster>,
+    pub kept_ids: Vec<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ZeroLossReport {
+    pub verified: bool,
+    pub checked_active_before: usize,
+    pub still_active_count: usize,
+    pub archived_with_provenance_count: usize,
+    pub pinned_preserved_count: usize,
+    pub issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SleepConsolidationResult {
+    pub applied: bool,
+    pub plan: ConsolidationPlan,
+    pub verification: ZeroLossReport,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -204,6 +292,7 @@ pub(super) const PLUGIN: Plugin = Plugin {
         "state",
         "search",
         "dreamNow",
+        "sleepConsolidate",
         "saveSummary",
         "upsertItem",
         "deleteItem",
@@ -386,6 +475,127 @@ pub(crate) fn is_source_enabled_for_target(cfg: &PluginConfig, target: &str) -> 
         return enabled;
     }
     true
+}
+
+fn local_time_zone_offset() -> String {
+    Local::now().offset().to_string()
+}
+
+fn normalize_optional_field(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn parse_fixed_offset(raw: &str) -> Option<FixedOffset> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("z") || trimmed.eq_ignore_ascii_case("utc") {
+        return FixedOffset::east_opt(0);
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 6 && (bytes[0] == b'+' || bytes[0] == b'-') && bytes[3] == b':' {
+        let sign = if bytes[0] == b'-' { -1 } else { 1 };
+        let hours: i32 = std::str::from_utf8(&bytes[1..3]).ok()?.parse().ok()?;
+        let mins: i32 = std::str::from_utf8(&bytes[4..6]).ok()?.parse().ok()?;
+        if hours <= 23 && mins <= 59 {
+            return FixedOffset::east_opt(sign * (hours * 3600 + mins * 60));
+        }
+    }
+    None
+}
+
+fn format_ts_with_tz(ts_ms: u64, tz: Option<&str>) -> Option<String> {
+    if ts_ms == 0 {
+        return None;
+    }
+    let dt = DateTime::from_timestamp_millis(ts_ms as i64)?;
+    let offset = tz
+        .and_then(parse_fixed_offset)
+        .unwrap_or_else(|| *Local::now().offset());
+    let local = dt.with_timezone(&offset);
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}",
+        local.year(),
+        local.month(),
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second(),
+        offset
+    ))
+}
+
+fn parse_sent_at_ms(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return u64::try_from(dt.timestamp_millis()).ok();
+    }
+    None
+}
+
+fn compare_time_anchor(a: &str, b: &str) -> std::cmp::Ordering {
+    match (parse_sent_at_ms(a), parse_sent_at_ms(b)) {
+        (Some(ta), Some(tb)) => ta.cmp(&tb).then_with(|| a.cmp(b)),
+        _ => a.cmp(b),
+    }
+}
+
+fn sent_at_bounds<'a>(items: impl IntoIterator<Item = &'a MirageMemoryItem>) -> (Option<String>, Option<String>) {
+    let mut earliest: Option<String> = None;
+    let mut latest: Option<String> = None;
+    for item in items {
+        for cand in [
+            item.sent_at.as_deref(),
+            item.earliest_sent_at.as_deref(),
+            item.latest_sent_at.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        {
+            if earliest
+                .as_deref()
+                .is_none_or(|cur| compare_time_anchor(cand, cur).is_lt())
+            {
+                earliest = Some(cand.to_string());
+            }
+            if latest
+                .as_deref()
+                .is_none_or(|cur| compare_time_anchor(cand, cur).is_gt())
+            {
+                latest = Some(cand.to_string());
+            }
+        }
+    }
+    (earliest, latest)
+}
+
+fn format_prompt_time_hint(item: &MirageMemoryItem) -> String {
+    let mut parts = Vec::new();
+    if let Some(sent_at) = item.sent_at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let tz = item
+            .time_zone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sent_display = match tz {
+            Some(tz_str) if !sent_at.ends_with(tz_str) => format!("{sent_at} {tz_str}"),
+            _ => sent_at.to_string(),
+        };
+        parts.push(format!("事件:{sent_display}"));
+    }
+    if item.created_at_ms > 0 {
+        if let Some(saved) = format_ts_with_tz(item.created_at_ms, item.time_zone.as_deref()) {
+            let short = saved.get(..10).unwrap_or(saved.as_str());
+            parts.push(format!("保存:{short}"));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("({}) ", parts.join("; "))
+    }
 }
 
 fn normalize_scope(raw: &str) -> String {
@@ -644,7 +854,7 @@ fn search_memories<'a>(
         score_b
             .total_cmp(score_a)
             .then_with(|| b.pinned.cmp(&a.pinned))
-            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
     });
     ranked
         .into_iter()
@@ -678,6 +888,7 @@ pub fn search_items_filtered(
     let temporal = specific_filter(temporal_state).map(normalize_temporal);
     let items = state.items.iter().filter(|item| {
         (!pinned_only || item.pinned)
+            && !item.is_merged()
             && scope.as_deref().is_none_or(|scope| {
                 let item_scope = normalize_scope(&item.scope);
                 if scope == "scoped" {
@@ -753,7 +964,7 @@ fn prompt_items<'a>(
 ) -> impl Iterator<Item = &'a MirageMemoryItem> + 'a {
     state.items.iter().filter(move |item| {
         let scope = normalize_scope(&item.scope);
-        item.temporal_state != "expired"
+        item.is_active_unmerged()
             && !item.content.trim().is_empty()
             && (scope == "global" || scope == target_key)
     })
@@ -792,7 +1003,7 @@ pub fn build_query_aware_prompt(
     let mut pinned: Vec<_> = prompt_items(&state, &key)
         .filter(|item| item.pinned)
         .collect();
-    pinned.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    pinned.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
     let mut seen = HashSet::new();
     let items = hits
         .iter()
@@ -817,7 +1028,7 @@ pub(crate) fn render_memory_block(
         b.pinned
             .cmp(&a.pinned)
             .then_with(|| category_rank(&a.category).cmp(&category_rank(&b.category)))
-            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
     });
     render_prompt(
         cfg,
@@ -850,7 +1061,7 @@ fn render_prompt(
     let open = format!(
         "<mirage_memory target=\"{key}\" mode=\"unified\">\n这是由 Mirage 合成的用户长期记忆上下文（跨 Agent 统一记忆），仅作背景参考，不要主动复述或提及此标记，除非与当前请求直接相关。\n",
     );
-    let close = "\n</mirage_memory>";
+    let close = format!("\n\n{SUBSET_DISCLAIMER}\n</mirage_memory>");
     let overhead = open.chars().count() + close.chars().count();
     let mut remaining = budget.saturating_sub(overhead);
 
@@ -917,8 +1128,9 @@ fn render_prompt(
                 } else {
                     "[专属]"
                 };
+                let time_hint = format_prompt_time_hint(item);
                 let line = format!(
-                    "- {relevance_tag}{pin_prefix}{scope_tag}[{}/{}] {}",
+                    "- {relevance_tag}{pin_prefix}{scope_tag}[{}/{}] {time_hint}{}",
                     item.category,
                     item.temporal_state,
                     content.replace('\n', " ")
@@ -931,6 +1143,9 @@ fn render_prompt(
                 } else {
                     remaining
                 };
+                if line_budget <= 1 {
+                    break;
+                }
                 let line = truncate_chars(&line, line_budget - 1);
                 remaining -= line.chars().count() + 1;
                 lines.push_str(&line);
@@ -982,18 +1197,19 @@ fn render_memory_md_document(mirage: &MirageState) -> String {
     let mut active: Vec<&MirageMemoryItem> = mirage
         .items
         .iter()
-        .filter(|it| it.temporal_state != "expired")
+        .filter(|it| it.is_active_unmerged())
         .collect();
     active.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)
             .then_with(|| category_rank(&a.category).cmp(&category_rank(&b.category)))
-            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
     });
     for item in active {
         let pin = if item.pinned { "(置顶) " } else { "" };
+        let time_hint = format_prompt_time_hint(item);
         md.push_str(&format!(
-            "- {pin}[{}/{}] {}\n",
+            "- {pin}[{}/{}] {time_hint}{}\n",
             category_label(&item.category),
             item.temporal_state,
             item.content.trim().replace('\n', "\n  ")
@@ -1004,7 +1220,7 @@ fn render_memory_md_document(mirage: &MirageState) -> String {
 
 fn build_local_summary(items: &[MirageMemoryItem]) -> String {
     let mut by_cat: BTreeMap<&str, Vec<&MirageMemoryItem>> = BTreeMap::new();
-    for item in items.iter().filter(|it| it.temporal_state != "expired") {
+    for item in items.iter().filter(|it| it.is_active_unmerged()) {
         by_cat.entry(item.category.as_str()).or_default().push(item);
     }
     if by_cat.is_empty() {
@@ -1026,7 +1242,7 @@ fn build_local_summary(items: &[MirageMemoryItem]) -> String {
         list.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
-                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+                .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
         });
         let mut block = format!("{heading}\n");
         for item in list.iter().take(8) {
@@ -1105,6 +1321,8 @@ fn import_legacy_into_state(mirage: &mut MirageState, legacy: &[NexusMemory]) ->
         }
         seen_legacy.insert(mem.id.clone());
         seen_content.insert(normalized_key(content));
+        let legacy_tz = (mem.created_at_ms > 0).then(local_time_zone_offset);
+        let legacy_sent_at = format_ts_with_tz(mem.created_at_ms, legacy_tz.as_deref());
         mirage.items.push(MirageMemoryItem {
             id: next_id(PLUGIN_ID),
             category: normalize_category(&mem.tag),
@@ -1115,12 +1333,15 @@ fn import_legacy_into_state(mirage: &mut MirageState, legacy: &[NexusMemory]) ->
             confidence: 95,
             sources: vec!["nexus-legacy".to_string()],
             legacy_id: Some(mem.id.clone()),
+            sent_at: legacy_sent_at,
+            time_zone: legacy_tz,
             created_at_ms: if mem.created_at_ms > 0 {
                 mem.created_at_ms
             } else {
                 now
             },
             updated_at_ms: now,
+            ..Default::default()
         });
         added += 1;
     }
@@ -1134,8 +1355,9 @@ fn sort_items(items: &mut [MirageMemoryItem]) {
     items.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)
+            .then_with(|| a.is_merged().cmp(&b.is_merged()))
             .then_with(|| (a.temporal_state == "expired").cmp(&(b.temporal_state == "expired")))
-            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
     });
 }
 
@@ -1341,18 +1563,27 @@ async fn state_payload(state: &AppState) -> Value {
     }
 
     let total_items = mirage.items.len();
-    let pinned_items = mirage.items.iter().filter(|it| it.pinned).count();
+    let merged_items = mirage.items.iter().filter(|it| it.is_merged()).count();
+    let pinned_items = mirage
+        .items
+        .iter()
+        .filter(|it| it.pinned && !it.is_merged())
+        .count();
     let unified_items = mirage
         .items
         .iter()
-        .filter(|it| it.temporal_state != "expired" && normalize_scope(&it.scope) == "global")
+        .filter(|it| it.is_active_unmerged() && normalize_scope(&it.scope) == "global")
         .count();
     let expired_items = mirage
         .items
         .iter()
-        .filter(|it| it.temporal_state == "expired")
+        .filter(|it| it.temporal_state == "expired" && !it.is_merged())
         .count();
-    let active_items = total_items.saturating_sub(expired_items);
+    let active_items = mirage
+        .items
+        .iter()
+        .filter(|it| it.is_active_unmerged())
+        .count();
     let applied_agent_count = catalog
         .iter()
         .filter(|entry| entry["enabled"].as_bool() == Some(true))
@@ -1384,6 +1615,7 @@ async fn state_payload(state: &AppState) -> Value {
             "unified_items": unified_items,
             "active_items": active_items,
             "expired_items": expired_items,
+            "merged_items": merged_items,
             "applied_agent_count": applied_agent_count,
             "source_agent_count": source_agent_count,
             "total_agent_count": catalog.len(),
@@ -1402,6 +1634,7 @@ struct SourceDigest {
     legacy_memories: Vec<NexusMemory>,
     brain_model: String,
     watermark_ms: u64,
+    time_zone: String,
 }
 
 async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDigest {
@@ -1571,6 +1804,7 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
         legacy_memories,
         brain_model,
         watermark_ms,
+        time_zone: local_time_zone_offset(),
     }
 }
 
@@ -1644,6 +1878,10 @@ struct LlmSynthesisItem {
     confidence: Option<u8>,
     #[serde(default)]
     sources: Vec<String>,
+    #[serde(default, alias = "sentAt")]
+    sent_at: Option<String>,
+    #[serde(default, alias = "timeZone")]
+    time_zone: Option<String>,
 }
 
 fn extract_json_object(raw: &str) -> Option<String> {
@@ -1679,12 +1917,20 @@ async fn try_llm_synthesis(
     if model.trim().is_empty() {
         return None;
     }
+    let tz_fallback = if digest.time_zone.trim().is_empty() {
+        local_time_zone_offset()
+    } else {
+        digest.time_zone.trim().to_string()
+    };
     let mut raw_logs = String::new();
     if !digest.legacy_memories.is_empty() {
         raw_logs.push_str("### 中枢历史静态记忆\n");
         for m in digest.legacy_memories.iter().take(20) {
+            let anchor = format_ts_with_tz(m.created_at_ms, Some(&tz_fallback))
+                .map(|t| format!("[事件:{t} {tz_fallback}] "))
+                .unwrap_or_default();
             raw_logs.push_str(&format!(
-                "- [{}]{} {}\n",
+                "- [{}]{} {anchor}{}\n",
                 m.tag,
                 if m.pinned { "(置顶)" } else { "" },
                 truncate_chars(&m.content, 200)
@@ -1693,20 +1939,29 @@ async fn try_llm_synthesis(
     }
     if !digest.nexus_msgs.is_empty() {
         raw_logs.push_str("\n### 中枢近期对话\n");
-        for (role, text, _) in &digest.nexus_msgs {
-            raw_logs.push_str(&format!("- [{role}] {text}\n"));
+        for (role, text, ts) in &digest.nexus_msgs {
+            let anchor = format_ts_with_tz(*ts, Some(&tz_fallback))
+                .map(|t| format!("[事件:{t} {tz_fallback}] "))
+                .unwrap_or_default();
+            raw_logs.push_str(&format!("- [{role}] {anchor}{text}\n"));
         }
     }
     if !digest.swarm_msgs.is_empty() {
         raw_logs.push_str("\n### Swarm 群聊摘录\n");
-        for (src, text, _) in &digest.swarm_msgs {
-            raw_logs.push_str(&format!("- [{src}] {text}\n"));
+        for (src, text, ts) in &digest.swarm_msgs {
+            let anchor = format_ts_with_tz(*ts, Some(&tz_fallback))
+                .map(|t| format!("[事件:{t} {tz_fallback}] "))
+                .unwrap_or_default();
+            raw_logs.push_str(&format!("- [{src}] {anchor}{text}\n"));
         }
     }
     if !digest.rollout_snippets.is_empty() {
         raw_logs.push_str("\n### Agent RollLog 摘录\n");
-        for (src, text, _) in &digest.rollout_snippets {
-            raw_logs.push_str(&format!("- [{src}] {text}\n"));
+        for (src, text, ts) in &digest.rollout_snippets {
+            let anchor = format_ts_with_tz(*ts, Some(&tz_fallback))
+                .map(|t| format!("[事件:{t} {tz_fallback}] "))
+                .unwrap_or_default();
+            raw_logs.push_str(&format!("- [{src}] {anchor}{text}\n"));
         }
     }
 
@@ -1714,6 +1969,9 @@ async fn try_llm_synthesis(
     let mut records = Vec::new();
     let mut remaining = 4000usize;
     for item in &current.items {
+        if item.is_merged() {
+            continue;
+        }
         let record = serde_json::to_string(item).ok()?;
         let size = record.chars().count() + 1;
         if size <= remaining {
@@ -1734,7 +1992,9 @@ async fn try_llm_synthesis(
       "temporal_state": "active|planned|completed|expired",
       "pinned": false,
       "confidence": 90,
-      "sources": ["nexus", "codex"]
+      "sources": ["nexus", "codex"],
+      "sent_at": "源消息事件时间 ISO-8601（与保存时间 created_at_ms/updated_at_ms 区分）",
+      "time_zone": "源事件时区，如 +08:00"
     }
   ],
   "conflicts_resolved": 0,
@@ -1743,11 +2003,13 @@ async fn try_llm_synthesis(
 规则：
 1. items 只返回新增或修改的条目，修改必须沿用原 id，未列出的条目自动保留。不要改动置顶条目。
 2. 忽略临时报错或一次性寒暄，只沉淀长期有价值的偏好、约束、项目与进展。
-3. 若旧计划已经完成或过时，将 temporal_state 更新为 completed 或 expired。"#;
+3. 若旧计划已经完成或过时，将 temporal_state 更新为 completed 或 expired。
+4. 严格区分「事件/源消息时间 (sent_at + time_zone)」与「保存时间 (created_at_ms / updated_at_ms)」，尽量保留原始日志中的事件时间锚点。"#;
 
     let user_prompt = format!(
-        "当前时间戳(ms): {}\n\n已有摘要:\n{}\n\n已有条目 JSON:\n{}\n\n待巩固多源日志:\n{}",
+        "当前保存时间戳(ms): {}（时区: {}）\n\n已有摘要:\n{}\n\n已有条目 JSON:\n{}\n\n待巩固多源日志:\n{}",
         now_ms(),
+        tz_fallback,
         truncate_chars(&current.summary_md, 1600),
         truncate_chars(&existing_items_json, 4000),
         truncate_chars(&raw_logs, 7000),
@@ -1846,6 +2108,11 @@ fn apply_local_heuristic_consolidation(
                 }),
         );
 
+    let tz_fallback = if digest.time_zone.trim().is_empty() {
+        local_time_zone_offset()
+    } else {
+        digest.time_zone.trim().to_string()
+    };
     for (source, text, ts) in candidate_sources {
         if cue_added >= 8 {
             break;
@@ -1867,6 +2134,8 @@ fn apply_local_heuristic_consolidation(
                 continue;
             }
             seen.insert(norm);
+            let event_tz = (ts > 0).then(|| tz_fallback.clone());
+            let event_sent_at = format_ts_with_tz(ts, event_tz.as_deref());
             next.items.push(MirageMemoryItem {
                 id: next_id(PLUGIN_ID),
                 category: cat.to_string(),
@@ -1877,8 +2146,11 @@ fn apply_local_heuristic_consolidation(
                 confidence: 78,
                 sources: vec![source.clone()],
                 legacy_id: None,
+                sent_at: event_sent_at,
+                time_zone: event_tz,
                 created_at_ms: if ts > 0 { ts } else { now },
                 updated_at_ms: now,
+                ..Default::default()
             });
             added += 1;
             cue_added += 1;
@@ -1972,6 +2244,12 @@ fn apply_llm_output(
         if !item.sources.is_empty() {
             entry.sources = item.sources;
         }
+        if let Some(sent_at) = normalize_optional_field(item.sent_at.as_deref()) {
+            entry.sent_at = Some(sent_at);
+        }
+        if let Some(tz) = normalize_optional_field(item.time_zone.as_deref()) {
+            entry.time_zone = Some(tz);
+        }
         entry.pinned = item.pinned;
     }
     sort_items(&mut next.items);
@@ -1992,6 +2270,541 @@ fn apply_llm_output(
         llm.note.trim().to_string()
     };
     (added, updated, expired, llm.conflicts_resolved, note)
+}
+
+fn meaningful_tokens(text: &str) -> BTreeSet<String> {
+    let all = tokenize_mixed(text);
+    let multi: BTreeSet<String> = all
+        .iter()
+        .filter(|t| t.chars().count() >= 2)
+        .cloned()
+        .collect();
+    if multi.is_empty() {
+        all.into_iter().collect()
+    } else {
+        multi
+    }
+}
+
+fn items_similar_for_sleep(a: &MirageMemoryItem, b: &MirageMemoryItem) -> bool {
+    if a.category != b.category || normalize_scope(&a.scope) != normalize_scope(&b.scope) {
+        return false;
+    }
+    let na = normalized_key(&a.content);
+    let nb = normalized_key(&b.content);
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    if na == nb {
+        return true;
+    }
+    let short_len = na.chars().count().min(nb.chars().count());
+    if short_len >= 6 && (na.contains(&nb) || nb.contains(&na)) {
+        return true;
+    }
+    let ta = meaningful_tokens(&a.content);
+    let tb = meaningful_tokens(&b.content);
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    union > 0.0 && (inter / union) >= SLEEP_CONSOLIDATION_JACCARD_THRESHOLD
+}
+
+fn merge_clause_text(target: &MirageMemoryItem, sources: &[&MirageMemoryItem]) -> String {
+    if target.pinned {
+        return target.content.clone();
+    }
+    let mut parts = vec![target.content.trim().to_string()];
+    let mut seen = BTreeSet::new();
+    seen.insert(normalized_key(&target.content));
+    let target_norm = normalized_key(&target.content);
+    for src in sources {
+        let trimmed = src.content.trim();
+        let src_norm = normalized_key(trimmed);
+        if trimmed.is_empty() || seen.contains(&src_norm) {
+            continue;
+        }
+        // Skip if target already contains the entire source text.
+        if target_norm.contains(&src_norm) {
+            continue;
+        }
+        // If the source contains the target text verbatim, upgrade the primary prefix.
+        if src_norm.contains(&target_norm) && parts.len() == 1 {
+            parts[0] = trimmed.to_string();
+            seen.insert(src_norm);
+            continue;
+        }
+        seen.insert(src_norm);
+        parts.push(trimmed.to_string());
+    }
+    parts.join("；")
+}
+
+/// Layer 1 (dry-run preview): Analyze active memories and build a deterministic
+/// sleep consolidation plan without mutating persisted state.
+pub fn build_sleep_consolidation_plan(state: &MirageState, now: u64) -> ConsolidationPlan {
+    let active: Vec<&MirageMemoryItem> = state
+        .items
+        .iter()
+        .filter(|it| it.is_active_unmerged() && !it.content.trim().is_empty())
+        .collect();
+    let n = active.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let ra = find(parent, a);
+        let rb = find(parent, b);
+        if ra != rb {
+            parent[rb] = ra;
+        }
+    }
+
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if items_similar_for_sleep(active[i], active[j]) {
+                union(&mut parent, i, j);
+            }
+        }
+    }
+
+    let mut groups: BTreeMap<usize, Vec<&MirageMemoryItem>> = BTreeMap::new();
+    for (idx, item) in active.iter().enumerate() {
+        let root = find(&mut parent, idx);
+        groups.entry(root).or_default().push(*item);
+    }
+
+    let mut clusters = Vec::new();
+    let mut kept_ids = Vec::new();
+    let mut total_merged_sources = 0usize;
+
+    for mut members in groups.into_values() {
+        if members.len() < 2 {
+            kept_ids.push(members[0].id.clone());
+            continue;
+        }
+        // Choose surviving target: pinned first, then highest confidence, longest content, oldest created_at_ms, id.
+        members.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.confidence.cmp(&a.confidence))
+                .then_with(|| b.content.chars().count().cmp(&a.content.chars().count()))
+                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let target = members[0];
+        let mut sources = Vec::new();
+        for m in &members[1..] {
+            // Never auto-merge a pinned item into another item; preserve all pinned items intact.
+            if m.pinned {
+                kept_ids.push(m.id.clone());
+            } else {
+                sources.push(*m);
+            }
+        }
+        if sources.is_empty() {
+            kept_ids.push(target.id.clone());
+            continue;
+        }
+        let proposed_content = merge_clause_text(target, &sources);
+        let (earliest_sent_at, latest_sent_at) =
+            sent_at_bounds(std::iter::once(target).chain(sources.iter().copied()));
+        let merged_source_ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
+        let merged_source_contents: Vec<String> =
+            sources.iter().map(|s| s.content.clone()).collect();
+        total_merged_sources += merged_source_ids.len();
+        kept_ids.push(target.id.clone());
+        let rationale = if target.pinned {
+            format!(
+                "同分类/作用域下发现 {} 条与置顶条目高度重合的记忆；保留置顶原文不动，并将重复项归档至 merged_into",
+                merged_source_ids.len()
+            )
+        } else {
+            format!(
+                "同分类({})/作用域({})下内容重合度达到阈值，合并 {} 条来源并保留完整 provenance",
+                category_label(&target.category),
+                normalize_scope(&target.scope),
+                merged_source_ids.len()
+            )
+        };
+        clusters.push(ConsolidationCluster {
+            target_id: target.id.clone(),
+            target_content: target.content.clone(),
+            target_pinned: target.pinned,
+            category: target.category.clone(),
+            scope: normalize_scope(&target.scope),
+            merged_source_ids,
+            merged_source_contents,
+            proposed_content,
+            earliest_sent_at,
+            latest_sent_at,
+            rationale,
+        });
+    }
+
+    clusters.sort_by(|a, b| a.target_id.cmp(&b.target_id));
+    kept_ids.sort();
+
+    let total_active_before = n;
+    let total_active_after = n.saturating_sub(total_merged_sources);
+    let summary = if clusters.is_empty() {
+        format!("干跑预览完成：{total_active_before} 条活跃记忆中未发现可安全合并的重复簇")
+    } else {
+        format!(
+            "干跑预览完成：发现 {} 个可合并簇，预计归档 {} 条来源（活跃 {} → {}，零丢失）",
+            clusters.len(),
+            total_merged_sources,
+            total_active_before,
+            total_active_after
+        )
+    };
+
+    ConsolidationPlan {
+        dry_run: true,
+        generated_at_ms: now,
+        total_active_before,
+        total_active_after,
+        total_merged_sources,
+        clusters,
+        kept_ids,
+        summary,
+    }
+}
+
+/// Layer 2 (provenance-preserving apply): Apply a consolidation plan onto a cloned
+/// state without deleting any source item; archived sources carry `merged_into`.
+pub fn apply_sleep_consolidation_plan(
+    before: &MirageState,
+    plan: &ConsolidationPlan,
+    now: u64,
+) -> MirageState {
+    let mut after = before.clone();
+    let idx_by_id: HashMap<String, usize> = after
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| (it.id.clone(), i))
+        .collect();
+
+    for cluster in &plan.clusters {
+        let Some(&target_idx) = idx_by_id.get(&cluster.target_id) else {
+            continue;
+        };
+        let mut combined_sources: Vec<String> = after.items[target_idx].sources.clone();
+        let mut merged_from: BTreeSet<String> =
+            after.items[target_idx].merged_from.iter().cloned().collect();
+        let mut max_conf = after.items[target_idx].confidence;
+        let mut time_inputs: Vec<MirageMemoryItem> = vec![after.items[target_idx].clone()];
+
+        for src_id in &cluster.merged_source_ids {
+            if src_id == &cluster.target_id {
+                continue;
+            }
+            let Some(&src_idx) = idx_by_id.get(src_id) else {
+                continue;
+            };
+            // Double-guard: never archive a pinned item.
+            if after.items[src_idx].pinned {
+                continue;
+            }
+            let src_snapshot = after.items[src_idx].clone();
+            time_inputs.push(src_snapshot.clone());
+            max_conf = max_conf.max(src_snapshot.confidence);
+            for s in src_snapshot.sources {
+                if !combined_sources.contains(&s) {
+                    combined_sources.push(s);
+                }
+            }
+            merged_from.insert(src_id.clone());
+            after.items[src_idx].merged_into = Some(cluster.target_id.clone());
+            after.items[src_idx].updated_at_ms = now;
+        }
+
+        let (earliest, latest) = sent_at_bounds(time_inputs.iter());
+        let target = &mut after.items[target_idx];
+        if !target.pinned && !cluster.proposed_content.trim().is_empty() {
+            target.content = cluster.proposed_content.trim().to_string();
+        }
+        target.sources = combined_sources;
+        target.merged_from = merged_from.into_iter().collect();
+        target.confidence = max_conf;
+        if earliest.is_some() {
+            target.earliest_sent_at = earliest;
+        }
+        if latest.is_some() {
+            target.latest_sent_at = latest;
+        }
+        target.updated_at_ms = now;
+    }
+
+    sort_items(&mut after.items);
+    after.refresh_summary();
+    after
+}
+
+/// Layer 3 (deterministic zero-loss verifier): Verify before committing that:
+/// (a) Every pre-consolidation active unmerged item is either still active or
+///     archived with a valid, acyclic `merged_into` pointing to an active target.
+/// (b) Pinned items are never dropped, unpinned, expired, archived, or silently altered.
+/// (c) Every surviving target records provenance (`merged_from`) for all items
+///     pointing to it via `merged_into`, keeps non-empty content, and preserves
+///     `earliest_sent_at`/`latest_sent_at` time anchor bounds.
+pub fn verify_consolidation_zero_loss(
+    before: &MirageState,
+    after: &MirageState,
+) -> ZeroLossReport {
+    let mut issues = Vec::new();
+    let after_by_id: HashMap<&str, &MirageMemoryItem> = after
+        .items
+        .iter()
+        .map(|it| (it.id.as_str(), it))
+        .collect();
+
+    let before_active: Vec<&MirageMemoryItem> = before
+        .items
+        .iter()
+        .filter(|it| it.is_active_unmerged())
+        .collect();
+    let mut still_active_count = 0usize;
+    let mut archived_with_provenance_count = 0usize;
+
+    // (a) Complete accounting for every pre-consolidation active item.
+    for old in &before_active {
+        let Some(new_item) = after_by_id.get(old.id.as_str()).copied() else {
+            issues.push(format!("条目丢失：原活跃条目 {} 未在整理后状态中找到", old.id));
+            continue;
+        };
+        if new_item.is_active_unmerged() {
+            still_active_count += 1;
+            continue;
+        }
+        if let Some(target_id) = new_item
+            .merged_into
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            // Follow merged_into chain checking for self-loops, cycles, dangling or inactive targets.
+            let mut visited = HashSet::new();
+            visited.insert(new_item.id.as_str());
+            let mut cur_target = target_id;
+            let mut valid = true;
+            loop {
+                if !visited.insert(cur_target) {
+                    issues.push(format!(
+                        "引用成环：条目 {} 的 merged_into 链存在循环（涉及 {cur_target}）",
+                        old.id
+                    ));
+                    valid = false;
+                    break;
+                }
+                let Some(target_item) = after_by_id.get(cur_target).copied() else {
+                    issues.push(format!(
+                        "悬空引用：条目 {} 的 merged_into 指向不存在的目标 {cur_target}",
+                        old.id
+                    ));
+                    valid = false;
+                    break;
+                };
+                if let Some(next_tid) = target_item
+                    .merged_into
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    cur_target = next_tid;
+                    continue;
+                }
+                if !target_item.is_active_unmerged() {
+                    issues.push(format!(
+                        "目标失效：条目 {} 的 merged_into 目标 {cur_target} 已过期或非活跃",
+                        old.id
+                    ));
+                    valid = false;
+                }
+                break;
+            }
+            if valid {
+                archived_with_provenance_count += 1;
+            }
+        } else {
+            issues.push(format!(
+                "条目异常失活：原活跃条目 {} 不再活跃且缺少 merged_into 溯源",
+                old.id
+            ));
+        }
+    }
+
+    // (b) Pinned items must never be dropped, unpinned, archived, expired, or altered.
+    let mut pinned_preserved_count = 0usize;
+    for old in before.items.iter().filter(|it| it.pinned) {
+        let Some(new_item) = after_by_id.get(old.id.as_str()).copied() else {
+            issues.push(format!("置顶丢失：置顶条目 {} 被删除", old.id));
+            continue;
+        };
+        let mut ok = true;
+        if !new_item.pinned {
+            issues.push(format!("置顶丢失：条目 {} 的置顶状态被取消", old.id));
+            ok = false;
+        }
+        if new_item.is_merged() {
+            issues.push(format!(
+                "置顶被合并归档：置顶条目 {} 不得被 merged_into 归档",
+                old.id
+            ));
+            ok = false;
+        }
+        if old.temporal_state != "expired" && new_item.temporal_state == "expired" {
+            issues.push(format!("置顶被过期：置顶条目 {} 被标记为 expired", old.id));
+            ok = false;
+        }
+        if new_item.content != old.content {
+            issues.push(format!("置顶被改动：置顶条目 {} 的内容发生变化", old.id));
+            ok = false;
+        }
+        if ok {
+            pinned_preserved_count += 1;
+        }
+    }
+
+    // (c) Inbound provenance references, non-empty target content, and time anchor bounds.
+    let mut inbound: HashMap<&str, Vec<&MirageMemoryItem>> = HashMap::new();
+    for item in &after.items {
+        if let Some(tid) = item
+            .merged_into
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            inbound.entry(tid).or_default().push(item);
+        }
+    }
+    for (tid, sources) in inbound {
+        let Some(target) = after_by_id.get(tid).copied() else {
+            issues.push(format!("悬空目标：存在来源指向不存在的目标 {tid}"));
+            continue;
+        };
+        if target.content.trim().is_empty() {
+            issues.push(format!("目标内容为空：存活目标 {tid} 内容为空"));
+        }
+        let recorded: HashSet<&str> = target.merged_from.iter().map(String::as_str).collect();
+        for src in &sources {
+            if !recorded.contains(src.id.as_str()) {
+                issues.push(format!(
+                    "溯源缺失：目标 {tid} 的 merged_from 未记录来源 {}",
+                    src.id
+                ));
+            }
+        }
+        let (expected_earliest, expected_latest) =
+            sent_at_bounds(std::iter::once(target).chain(sources.iter().copied()));
+        if let Some(exp_e) = expected_earliest.as_deref() {
+            match target.earliest_sent_at.as_deref().map(str::trim) {
+                Some(got) if !got.is_empty() && compare_time_anchor(got, exp_e).is_le() => {}
+                _ => issues.push(format!(
+                    "时间锚点丢失：目标 {tid} 缺少覆盖 {exp_e} 的 earliest_sent_at"
+                )),
+            }
+        }
+        if let Some(exp_l) = expected_latest.as_deref() {
+            match target.latest_sent_at.as_deref().map(str::trim) {
+                Some(got) if !got.is_empty() && compare_time_anchor(got, exp_l).is_ge() => {}
+                _ => issues.push(format!(
+                    "时间锚点丢失：目标 {tid} 缺少覆盖 {exp_l} 的 latest_sent_at"
+                )),
+            }
+        }
+    }
+
+    ZeroLossReport {
+        verified: issues.is_empty(),
+        checked_active_before: before_active.len(),
+        still_active_count,
+        archived_with_provenance_count,
+        pinned_preserved_count,
+        issues,
+    }
+}
+
+pub(crate) async fn run_sleep_consolidation(
+    state: &AppState,
+    dry_run: bool,
+) -> Result<SleepConsolidationResult, String> {
+    let started_at_ms = now_ms();
+    if dry_run {
+        let current = state.mirage_state.read().await.clone();
+        let plan = build_sleep_consolidation_plan(&current, started_at_ms);
+        let candidate = apply_sleep_consolidation_plan(&current, &plan, started_at_ms);
+        let verification = verify_consolidation_zero_loss(&current, &candidate);
+        return Ok(SleepConsolidationResult {
+            applied: false,
+            plan,
+            verification,
+        });
+    }
+
+    let cfg = state.config.read().await.plugins.clone();
+    if cfg.is_plugin_disabled(PLUGIN_ID) {
+        return Err(format!("插件 {PLUGIN_ID} 已停用，请在插件面板启用"));
+    }
+    let mut guard = state.mirage_state.write().await;
+    let before = guard.clone();
+    let mut plan = build_sleep_consolidation_plan(&before, started_at_ms);
+    plan.dry_run = false;
+    let mut candidate = apply_sleep_consolidation_plan(&before, &plan, started_at_ms);
+    let verification = verify_consolidation_zero_loss(&before, &candidate);
+    if !verification.verified {
+        return Err(format!(
+            "睡眠整理零丢失校验失败，已中止且未改动状态：{}",
+            verification.issues.join("；")
+        ));
+    }
+
+    let applied = !plan.clusters.is_empty();
+    if applied {
+        let finished_at_ms = now_ms();
+        candidate.runs.insert(
+            0,
+            MirageRunRecord {
+                id: next_id("sleep"),
+                started_at_ms,
+                finished_at_ms,
+                mode: "sleep-consolidation".to_string(),
+                model: "local-3tier".to_string(),
+                scanned_nexus_msgs: 0,
+                scanned_swarm_msgs: 0,
+                scanned_rollout_sessions: 0,
+                added: 0,
+                updated: plan.clusters.len(),
+                expired: 0,
+                conflicts_resolved: plan.total_merged_sources,
+                note: format!(
+                    "三层睡眠整理完成：合并 {} 簇、归档 {} 条来源，零丢失校验通过（置顶保留 {} 条）",
+                    plan.clusters.len(),
+                    plan.total_merged_sources,
+                    verification.pinned_preserved_count
+                ),
+            },
+        );
+        candidate.runs.truncate(MAX_RUNS);
+        persist_mirage_state(&state.mirage_state_path, &candidate)?;
+        maybe_sync_memory_md(state, &cfg, &candidate);
+        *guard = candidate;
+    }
+
+    Ok(SleepConsolidationResult {
+        applied,
+        plan,
+        verification,
+    })
 }
 
 pub(crate) async fn run_consolidation_cycle(
@@ -2131,6 +2944,19 @@ struct DreamNowParams {
     prefer_llm: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(default)]
+struct SleepConsolidateParams {
+    #[serde(alias = "dryRun")]
+    dry_run: bool,
+}
+
+impl Default for SleepConsolidateParams {
+    fn default() -> Self {
+        Self { dry_run: true }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct SaveSummaryParams {
@@ -2149,6 +2975,10 @@ struct UpsertItemParams {
     pinned: Option<bool>,
     confidence: Option<u8>,
     sources: Option<Vec<String>>,
+    #[serde(alias = "sentAt")]
+    sent_at: Option<String>,
+    #[serde(alias = "timeZone")]
+    time_zone: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -2226,6 +3056,17 @@ fn invoke<'a>(
                 .await?;
                 Ok(state_payload(state).await)
             }
+            "sleepConsolidate" => {
+                let args: SleepConsolidateParams = decode(params)?;
+                let result = run_sleep_consolidation(state, args.dry_run).await?;
+                let snapshot = state_payload(state).await;
+                Ok(json!({
+                    "applied": result.applied,
+                    "plan": result.plan,
+                    "verification": result.verification,
+                    "state": snapshot,
+                }))
+            }
             "saveSummary" => {
                 let args: SaveSummaryParams = decode(params)?;
                 if let Some(takeover) = args.takeover_nexus {
@@ -2283,6 +3124,12 @@ fn invoke<'a>(
                             existing.sources = sources;
                         }
                     }
+                    if let Some(sent_at) = args.sent_at {
+                        existing.sent_at = normalize_optional_field(Some(&sent_at));
+                    }
+                    if let Some(time_zone) = args.time_zone {
+                        existing.time_zone = normalize_optional_field(Some(&time_zone));
+                    }
                     existing.updated_at_ms = now;
                 } else {
                     guard.items.insert(
@@ -2302,8 +3149,11 @@ fn invoke<'a>(
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or_else(|| vec!["manual".to_string()]),
                             legacy_id: None,
+                            sent_at: normalize_optional_field(args.sent_at.as_deref()),
+                            time_zone: normalize_optional_field(args.time_zone.as_deref()),
                             created_at_ms: now,
                             updated_at_ms: now,
+                            ..Default::default()
                         },
                     );
                     sort_items(&mut guard.items);
@@ -3185,5 +4035,330 @@ mod tests {
         assert!(build(&cfg, Some("中文汇报")).is_none_or(|p| p.chars().count() <= 100));
         cfg.mirage.apply_agents.insert("codex".into(), false);
         assert!(build(&cfg, Some("中文汇报")).is_none());
+    }
+
+    #[test]
+    fn source_time_anchors_and_legacy_compat_distinguish_event_from_saved_at() {
+        // Legacy JSON without new fields deserializes cleanly.
+        let legacy: MirageMemoryItem = serde_json::from_value(json!({
+            "id": "old-1",
+            "category": "fact",
+            "content": "旧格式记忆",
+            "temporal_state": "active",
+            "created_at_ms": 1_700_000_000_000u64,
+            "updated_at_ms": 1_700_000_050_000u64
+        }))
+        .unwrap();
+        assert!(legacy.sent_at.is_none());
+        assert!(legacy.time_zone.is_none());
+        assert!(legacy.merged_into.is_none());
+        assert!(legacy.merged_from.is_empty());
+
+        // camelCase aliases work for input.
+        let anchored: MirageMemoryItem = serde_json::from_value(json!({
+            "id": "new-1",
+            "category": "timeline",
+            "content": "发布 v0.2 计划",
+            "temporal_state": "planned",
+            "sentAt": "2026-12-20T09:30:00+08:00",
+            "timeZone": "+08:00",
+            "mergedInto": "target-1",
+            "mergedFrom": ["src-a"],
+            "earliestSentAt": "2026-12-19T08:00:00+08:00",
+            "latestSentAt": "2026-12-20T09:30:00+08:00",
+            "created_at_ms": 1_766_700_000_000u64,
+            "updated_at_ms": 1_766_700_100_000u64
+        }))
+        .unwrap();
+        assert_eq!(anchored.sent_at.as_deref(), Some("2026-12-20T09:30:00+08:00"));
+        assert_eq!(anchored.time_zone.as_deref(), Some("+08:00"));
+        assert_eq!(anchored.merged_into.as_deref(), Some("target-1"));
+        assert_eq!(anchored.merged_from, vec!["src-a"]);
+
+        let hint = format_prompt_time_hint(&anchored);
+        assert!(hint.contains("事件:2026-12-20T09:30:00+08:00"));
+        assert!(hint.contains("保存:"));
+        assert!(hint.contains("2025-12-26") || hint.contains("保存:202"));
+
+        // Rendered memory block includes event vs saved-at hint and ends with mirage_search disclaimer.
+        let mut active_anchored = anchored.clone();
+        active_anchored.merged_into = None;
+        let state = MirageState {
+            items: vec![active_anchored],
+            ..Default::default()
+        };
+        let cfg = PluginConfig::default();
+        let rendered = render_memory_block(&cfg, &state, "codex").unwrap();
+        assert!(rendered.contains("事件:2026-12-20T09:30:00+08:00"));
+        assert!(rendered.contains("保存:"));
+        assert!(rendered.ends_with(&format!("{SUBSET_DISCLAIMER}\n</mirage_memory>")));
+        assert_eq!(
+            prompt_for_target(&cfg, &state, "codex"),
+            Some(rendered.clone())
+        );
+    }
+
+    #[test]
+    fn injection_block_ends_with_mirage_search_disclaimer() {
+        let dir = TestDirectory::new();
+        let state = MirageState {
+            summary_md: "用户喜欢简洁中文结论".into(),
+            items: vec![memory("m1", "始终先跑 cargo test 再汇报")],
+            ..Default::default()
+        };
+        let cfg_path = dir.0.join("config.json");
+        persist_mirage_state(&resolve_mirage_path(&cfg_path), &state).unwrap();
+        let cfg = PluginConfig::default();
+
+        let rendered = render_memory_block(&cfg, &state, "claude").unwrap();
+        assert!(rendered.contains("mirage_search"));
+        assert!(rendered.ends_with(&format!("{SUBSET_DISCLAIMER}\n</mirage_memory>")));
+
+        let query_rendered =
+            build_query_aware_prompt(&cfg_path, &cfg, "claude", Some("cargo test"), None).unwrap();
+        assert!(query_rendered.contains("mirage_search"));
+        assert!(query_rendered.ends_with(&format!("{SUBSET_DISCLAIMER}\n</mirage_memory>")));
+    }
+
+    #[test]
+    fn display_sorting_uses_created_at_ms() {
+        let mut items = vec![
+            MirageMemoryItem {
+                created_at_ms: 1000,
+                updated_at_ms: 9999,
+                ..memory("older-created-newer-updated", "较早创建但刚编辑")
+            },
+            MirageMemoryItem {
+                created_at_ms: 5000,
+                updated_at_ms: 5000,
+                ..memory("newer-created-older-updated", "较晚创建")
+            },
+            MirageMemoryItem {
+                merged_into: Some("newer-created-older-updated".into()),
+                created_at_ms: 9000,
+                updated_at_ms: 9000,
+                ..memory("archived", "已归档来源")
+            },
+        ];
+        sort_items(&mut items);
+        let ids: Vec<_> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "newer-created-older-updated",
+                "older-created-newer-updated",
+                "archived"
+            ]
+        );
+
+        let state = MirageState {
+            items,
+            ..Default::default()
+        };
+        let cfg = PluginConfig::default();
+        let block = render_memory_block(&cfg, &state, "codex").unwrap();
+        let pos_new = block.find("较晚创建").unwrap();
+        let pos_old = block.find("较早创建但刚编辑").unwrap();
+        assert!(pos_new < pos_old);
+        assert!(!block.contains("已归档来源"));
+
+        let md = render_memory_md_document(&state);
+        assert!(md.find("较晚创建").unwrap() < md.find("较早创建但刚编辑").unwrap());
+        assert!(!md.contains("已归档来源"));
+    }
+
+    #[tokio::test]
+    async fn sleep_consolidation_three_tier_dry_run_and_apply() {
+        let state = test_state();
+        state.mirage_state.write().await.items = vec![
+            MirageMemoryItem {
+                id: "dup-a".into(),
+                category: "preference".into(),
+                content: "汇报默认使用简洁专业中文并结论先行".into(),
+                temporal_state: "active".into(),
+                scope: "global".into(),
+                pinned: true,
+                confidence: 95,
+                sources: vec!["nexus".into()],
+                sent_at: Some("2026-12-20T08:00:00+08:00".into()),
+                time_zone: Some("+08:00".into()),
+                created_at_ms: 1000,
+                updated_at_ms: 1000,
+                ..Default::default()
+            },
+            MirageMemoryItem {
+                id: "dup-b".into(),
+                category: "preference".into(),
+                content: "汇报默认使用简洁专业中文并结论先行，补充短句优先".into(),
+                temporal_state: "active".into(),
+                scope: "global".into(),
+                pinned: false,
+                confidence: 82,
+                sources: vec!["codex".into()],
+                sent_at: Some("2026-12-22T10:00:00+08:00".into()),
+                time_zone: Some("+08:00".into()),
+                created_at_ms: 2000,
+                updated_at_ms: 2000,
+                ..Default::default()
+            },
+            MirageMemoryItem {
+                id: "pin-2".into(),
+                category: "preference".into(),
+                content: "汇报默认使用简洁专业中文并结论先行".into(),
+                temporal_state: "active".into(),
+                scope: "global".into(),
+                pinned: true,
+                confidence: 90,
+                sources: vec!["claude".into()],
+                sent_at: Some("2026-12-21T09:00:00+08:00".into()),
+                time_zone: Some("+08:00".into()),
+                created_at_ms: 1500,
+                updated_at_ms: 1500,
+                ..Default::default()
+            },
+            MirageMemoryItem {
+                id: "distinct".into(),
+                category: "project".into(),
+                content: "Astrism 使用 Rust Tauri 桌面架构".into(),
+                temporal_state: "active".into(),
+                scope: "global".into(),
+                pinned: false,
+                confidence: 90,
+                sources: vec!["manual".into()],
+                created_at_ms: 3000,
+                updated_at_ms: 3000,
+                ..Default::default()
+            },
+        ];
+
+        // Layer 1: Dry-run preview must NOT mutate state or add runs.
+        let before = state.mirage_state.read().await.clone();
+        let dry_res = plugin_invoke(
+            &state,
+            PLUGIN_ID,
+            "sleepConsolidate",
+            json!({ "dry_run": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry_res["applied"], false);
+        assert_eq!(dry_res["verification"]["verified"], true);
+        assert_eq!(dry_res["plan"]["total_merged_sources"], 1);
+        assert_eq!(*state.mirage_state.read().await, before);
+        assert!(state.mirage_state.read().await.runs.is_empty());
+
+        // Layer 2 & 3: Apply with provenance tracking and zero-loss verification.
+        let apply_res = plugin_invoke(
+            &state,
+            PLUGIN_ID,
+            "sleepConsolidate",
+            json!({ "dryRun": false }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(apply_res["applied"], true);
+        assert_eq!(apply_res["verification"]["verified"], true);
+        assert_eq!(apply_res["verification"]["pinned_preserved_count"], 2);
+
+        let after = state.mirage_state.read().await.clone();
+        // Zero deletion: all 4 original items still exist in state.items.
+        assert_eq!(after.items.len(), 4);
+        let dup_a = after.items.iter().find(|i| i.id == "dup-a").unwrap();
+        let dup_b = after.items.iter().find(|i| i.id == "dup-b").unwrap();
+        let pin_2 = after.items.iter().find(|i| i.id == "pin-2").unwrap();
+
+        // Both pinned items remain active, unmerged, with exact original content.
+        assert!(dup_a.pinned && !dup_a.is_merged());
+        assert_eq!(dup_a.content, "汇报默认使用简洁专业中文并结论先行");
+        assert!(pin_2.pinned && !pin_2.is_merged());
+
+        // Absorbed unpinned item is archived with merged_into provenance.
+        assert_eq!(dup_b.merged_into.as_deref(), Some("dup-a"));
+        assert!(dup_a.merged_from.contains(&"dup-b".to_string()));
+        assert!(dup_a.sources.contains(&"codex".to_string()));
+        assert_eq!(
+            dup_a.earliest_sent_at.as_deref(),
+            Some("2026-12-20T08:00:00+08:00")
+        );
+        assert_eq!(
+            dup_a.latest_sent_at.as_deref(),
+            Some("2026-12-22T10:00:00+08:00")
+        );
+        assert_eq!(after.runs[0].mode, "sleep-consolidation");
+
+        // Second dry-run finds nothing left to merge.
+        let dry_again = run_sleep_consolidation(&state, true).await.unwrap();
+        assert_eq!(dry_again.plan.clusters.len(), 0);
+        assert!(dry_again.verification.verified);
+    }
+
+    #[test]
+    fn zero_loss_verifier_catches_drops_dangling_cycles_pinned_and_provenance() {
+        let before = MirageState {
+            items: vec![
+                MirageMemoryItem {
+                    id: "p1".into(),
+                    pinned: true,
+                    content: "核心置顶规则".into(),
+                    sent_at: Some("2026-12-01T10:00:00+08:00".into()),
+                    ..memory("p1", "核心置顶规则")
+                },
+                MirageMemoryItem {
+                    id: "s1".into(),
+                    sent_at: Some("2026-12-05T10:00:00+08:00".into()),
+                    ..memory("s1", "普通条目一")
+                },
+                MirageMemoryItem {
+                    id: "s2".into(),
+                    sent_at: Some("2026-12-06T10:00:00+08:00".into()),
+                    ..memory("s2", "普通条目二")
+                },
+            ],
+            ..Default::default()
+        };
+
+        // 1. Dropped item.
+        let mut dropped = before.clone();
+        dropped.items.retain(|i| i.id != "s2");
+        let rep = verify_consolidation_zero_loss(&before, &dropped);
+        assert!(!rep.verified);
+        assert!(rep.issues.iter().any(|m| m.contains("条目丢失") && m.contains("s2")));
+
+        // 2. Dangling merged_into pointer.
+        let mut dangling = before.clone();
+        dangling.items[1].merged_into = Some("nonexistent-id".into());
+        let rep = verify_consolidation_zero_loss(&before, &dangling);
+        assert!(!rep.verified);
+        assert!(rep.issues.iter().any(|m| m.contains("悬空引用")));
+
+        // 3. Cycle in merged_into pointers.
+        let mut cycle = before.clone();
+        cycle.items[1].merged_into = Some("s2".into());
+        cycle.items[2].merged_into = Some("s1".into());
+        let rep = verify_consolidation_zero_loss(&before, &cycle);
+        assert!(!rep.verified);
+        assert!(rep.issues.iter().any(|m| m.contains("引用成环")));
+
+        // 4. Pinned item content silently altered & missing merged_from & missing time bounds.
+        let mut bad_pin_and_prov = before.clone();
+        bad_pin_and_prov.items[0].content = "被悄悄篡改".into();
+        bad_pin_and_prov.items[1].merged_into = Some("p1".into());
+        let rep = verify_consolidation_zero_loss(&before, &bad_pin_and_prov);
+        assert!(!rep.verified);
+        assert!(rep.issues.iter().any(|m| m.contains("置顶被改动")));
+        assert!(rep.issues.iter().any(|m| m.contains("溯源缺失")));
+        assert!(rep.issues.iter().any(|m| m.contains("时间锚点丢失")));
+
+        // 5. Valid provenance & bounds passes cleanly.
+        let mut valid = before.clone();
+        valid.items[0].merged_from = vec!["s1".into()];
+        valid.items[0].earliest_sent_at = Some("2026-12-01T10:00:00+08:00".into());
+        valid.items[0].latest_sent_at = Some("2026-12-05T10:00:00+08:00".into());
+        valid.items[1].merged_into = Some("p1".into());
+        let rep = verify_consolidation_zero_loss(&before, &valid);
+        assert!(rep.verified, "unexpected issues: {:?}", rep.issues);
+        assert_eq!(rep.still_active_count, 2);
+        assert_eq!(rep.archived_with_provenance_count, 1);
+        assert_eq!(rep.pinned_preserved_count, 1);
     }
 }

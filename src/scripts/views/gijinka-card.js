@@ -1,3 +1,4 @@
+import { stellaBlinkFrame } from "./stella-avatar.js";
 export const GIJINKA_ROSTER = [
   {
     key: "codex",
@@ -94,6 +95,7 @@ export function matchAgentGijinka(agentOrProvider) {
 // Square in source-width units, including transparent space above horns and ears.
 // Only avatar slots use these frames. Cards and saved paths keep the full PNG.
 const headFrames = new Map([
+  ["stella",   [0.50,  0, 1]],
   ["agy",      [0.50,  0.012, 0.74]],
   ["codex",    [0.50, -0.107, 0.94]],
   ["qwen",     [0.50, -0.045, 0.82]],
@@ -107,6 +109,11 @@ const headFrames = new Map([
 // display levels once per character and let the browser choose for the screen.
 const portraits = new Set();
 function portraitLevels(img, key, frame) {
+  if (key === "stella") {
+    // Stella is already a square headshot. Keep the source resolution at large sizes.
+    const url = frame === "open" ? "normal" : 'url("' + img.toDataURL("image/png") + '")';
+    return "--small-" + frame + ":" + url + ";--large-" + frame + ":var(--small-" + frame + ");";
+  }
   const [cx, top, width] = headFrames.get(key);
   const levels = [];
   for (const size of [64, 144, 288, 432]) {
@@ -181,6 +188,21 @@ export function installHeadPortraits() {
     const rule = style.sheet.cssRules[0];
     showFrame(rule, "open");
     rule.style.setProperty("--portrait-ready", "visible");
+    if (key === "stella") {
+      const closed = stellaBlinkFrame(img);
+      if (!closed) return;
+      rule.style.cssText += portraitLevels(closed, key, "closed");
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+      const blink = () => {
+        if (!document.hidden && !reduced.matches) {
+          showFrame(rule, "closed");
+          setTimeout(() => showFrame(rule, "open"), 145);
+        }
+        setTimeout(blink, 2800 + Math.random() * 2400);
+      };
+      setTimeout(blink, 1800);
+      return;
+    }
     if (!src.endsWith(".png")) return;
     installBlink(img.src, key, rule)
       .catch(err => console.warn("Avatar animation unavailable", key, err));

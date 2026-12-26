@@ -17,6 +17,8 @@ export function activate(ctx) {
   const showTopbarButton = () => toBool(ctx.settings.get().showTopbarButton, true);
   const enableSlashCommand = () => toBool(ctx.settings.get().enableSlashCommand, true);
   const defaultDispersionMode = () => toDispersionMode(ctx.settings.get().defaultDispersionMode);
+  const setDefaultDispersionMode = (mode) =>
+    ctx.settings.update({ defaultDispersionMode: toDispersionMode(mode) });
 
   const updateStatus = () => {
     const parts = [];
@@ -31,6 +33,7 @@ export function activate(ctx) {
     showTopbarButton,
     enableSlashCommand,
     defaultDispersionMode,
+    setDefaultDispersionMode,
     open: () => ctx.workspace.open("swarm"),
   });
 
@@ -43,7 +46,7 @@ export function activate(ctx) {
   });
   ctx.commands.register("toggle-dispersion", "切换默认 Dispersion 色散模式", async () => {
     const next = defaultDispersionMode() === "auto" ? "confirm" : "auto";
-    await ctx.settings.update({ defaultDispersionMode: next });
+    await setDefaultDispersionMode(next);
   });
   ctx.commands.register("settings", "配置 Galaxia 集群插件", () => ctx.settings.open());
 

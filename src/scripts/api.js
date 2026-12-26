@@ -269,7 +269,7 @@ async function invokeCmd(cmd, args = {}) {
   if (isTauriEnv()) {
     return tauriGlobal().core.invoke(cmd, args);
   }
-  if (["herdr_stage_attachment", "herdr_read_attachment", "herdr_save_attachment", "herdr_put_attachment"].includes(cmd) ||
+  if (["herdr_stage_attachment", "herdr_read_attachment", "herdr_read_local_image", "herdr_save_attachment", "herdr_put_attachment"].includes(cmd) ||
       (["herdr_agent_send", "herdr_continue_agent_session"].includes(cmd) && args.attachments?.length)) {
     throw new Error("浏览器预览不能上传或读取本机附件，请使用 Panel 桌面客户端。");
   }
@@ -1105,6 +1105,7 @@ export const api = {
   herdrAgentRename: (id, title) => invokeCmd("herdr_agent_rename", { id, title }),
   stageAttachment: (name, data) => invokeCmd("herdr_stage_attachment", { name, data }),
   readAttachment: (id) => invokeCmd("herdr_read_attachment", { id }),
+  readLocalImage: (path) => invokeCmd("herdr_read_local_image", { path }),
   saveAttachment: (id) => invokeCmd("herdr_save_attachment", { id }),
   putAttachment: (terminal, id) => invokeCmd("herdr_put_attachment", { terminal, id }),
   herdrAgentSend: (sessionId, prompt, model = null, thinking = null, attachments = null, approvalMode = null) =>
@@ -1191,11 +1192,11 @@ export const api = {
   hiveMessage: (roomId, content = "", action = "note") =>
     invokeCmd("hive_message", { room_id: roomId, content: String(content ?? ""), action: action || "note" }),
   galaxiaSetDispersionMode: (roomId, mode) =>
-    invokeCmd("galaxia_set_dispersion_mode", { roomId, mode }),
+    invokeCmd("galaxia_set_dispersion_mode", { room_id: roomId, mode }),
   galaxiaConfirmDispersion: (roomId, tasks) =>
-    invokeCmd("galaxia_confirm_dispersion", { roomId, tasks }),
+    invokeCmd("galaxia_confirm_dispersion", { room_id: roomId, tasks }),
   galaxiaRejectDispersion: (roomId, reason = "") =>
-    invokeCmd("galaxia_reject_dispersion", { roomId, reason }),
+    invokeCmd("galaxia_reject_dispersion", { room_id: roomId, reason }),
   swarmCreateRoom: (title, members = [], memberModels = null, projectDir = null, memberSpecs = null, goal = null) =>
     invokeCmd("swarm_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
   swarmDeleteRoom: (roomId) =>

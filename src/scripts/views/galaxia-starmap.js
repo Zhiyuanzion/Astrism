@@ -2,9 +2,11 @@
 // Level 1: global  (Stella core + all managed projects)
 // Level 2: project (Selected project + all conversations/sessions)
 // Level 3: session (Main agent + sub-agents / Galaxia Dispersion tasks)
+import { renderOrbit } from "./galaxia-orbit.js";
+import { icon } from "./library-groups.js";
 import { api } from "../api.js";
 import { getService, listServices } from "../plugins/services.js";
-import { escapeHtml as esc, store, subscribeStore } from "../store.js";
+import { DEFAULT_CHIEF_AVATAR, escapeHtml as esc, store, subscribeStore } from "../store.js";
 import {
   BUILTIN_AGENT_DEFS,
   agentShortName,
@@ -18,18 +20,17 @@ const DONE_STATES = new Set(["done", "completed", "recorded", "skipped"]);
 const ACTIVE_STATES = new Set(["planning", "working", "running", "busy"]);
 const FAIL_STATES = new Set(["failed", "error", "interrupted", "cancelled"]);
 const CACHE_TTL_MS = 15_000;
-const GLOBAL_DISP_MODE_KEY = "astrism.galaxia.defaultDispersionMode";
 
 const STATUS_LABELS = {
-  recorded: "静默",
-  idle: "静默",
-  waiting: "静默",
-  planning: "干活中",
-  running: "干活中",
-  working: "干活中",
-  busy: "干活中",
+  recorded: "已记录",
+  idle: "空闲",
+  waiting: "等待中",
+  planning: "运行中",
+  running: "运行中",
+  working: "运行中",
+  busy: "运行中",
   attention: "待处理",
-  paused: "静默",
+  paused: "已暂停",
   completed: "已完成",
   done: "已完成",
   cancelled: "已取消",
@@ -137,12 +138,6 @@ function baseName(path) {
   return parts[parts.length - 1] || String(path || "默认工作区");
 }
 
-function parentHint(path) {
-  const clean = String(path || "").replace(/[\\/]+$/, "");
-  const m = clean.match(/^(.*)[\\/][^\\/]+$/);
-  return m ? m[1] : "";
-}
-
 function cleanPreview(text, max = 140) {
   const s = String(text || "")
     .replace(/```[\s\S]*?```/g, " [代码] ")
@@ -188,27 +183,7 @@ function readLibraryFolderNames() {
 }
 
 function getGlobalDispersionMode() {
-  const svcMode = getService("galaxia")?.defaultDispersionMode?.();
-  if (svcMode === "auto" || svcMode === "confirm") return svcMode;
-  try {
-    const saved = localStorage.getItem(GLOBAL_DISP_MODE_KEY);
-    if (saved === "auto" || saved === "confirm") return saved;
-  } catch {}
-  return "confirm";
-}
-
-function setGlobalDispersionMode(mode) {
-  const next = mode === "auto" ? "auto" : "confirm";
-  try {
-    localStorage.setItem(GLOBAL_DISP_MODE_KEY, next);
-  } catch {}
-  const svc = getService("galaxia");
-  if (typeof svc?.setDefaultDispersionMode === "function") {
-    try {
-      svc.setDefaultDispersionMode(next);
-    } catch {}
-  }
-  return next;
+  return getService("galaxia")?.defaultDispersionMode?.() || "confirm";
 }
 
 function getRoomDispersionMode(room) {
@@ -521,8 +496,7 @@ function buildLevel3Nodes({ room, sessionRecord }) {
       return nodes;
     }
 
-    const meaningful = steps.filter((s) => s.kind !== "plan" || steps.length === 1);
-    meaningful.forEach((s, idx) => {
+    steps.forEach((s, idx) => {
       const rawText = stepText(room, s);
       const task = String(s.task || s.description || s.prompt || s.instruction || s.title || s.reason || "");
       const started = Number(s.started_at_ms || s.created_at_ms || 0);
@@ -531,6 +505,8 @@ function buildLevel3Nodes({ room, sessionRecord }) {
       const agentKey = s.to_agent || s.target_agent || s.agent || room.hive?.active_agent || "antigravity";
       nodes.push({
         id: s.id || `step-node-${idx}`,
+        phase: ["plan","proposal"].includes(s.kind) ? "plan" : "execute",
+        turn: s.turn,
         agentType: agentKey,
         name: s.to_agent && s.from_agent
           ? `${roomAgentName(room, s.from_agent)} → ${roomAgentName(room, s.to_agent)}`
@@ -633,78 +609,6 @@ function tryOpenRoomFallback(roomId) {
   return false;
 }
 
-function computeOrbitLayout(count, { baseRx = 260, baseRy = 165, maxRx = 340, maxRy = 215, startAngle = -Math.PI * 0.62, compact = false } = {}) {
-  const n = Math.max(0, count);
-  if (n === 0) {
-    const width = compact ? 420 : 920;
-    const height = compact ? 360 : 560;
-    return {
-      width,
-      height,
-      cx: width / 2,
-      cy: height / 2,
-      rx: baseRx,
-      ry: baseRy,
-      outerRx: baseRx + (compact ? 36 : 64),
-      outerRy: baseRy + (compact ? 28 : 40),
-      twoRings: false,
-      coords: [],
-    };
-  }
-  const twoRings = n > 8;
-  const rx = twoRings
-    ? Math.min(maxRx - (compact ? 20 : 40), baseRx + 10)
-    : n <= 2
-      ? Math.max(compact ? 120 : 180, baseRx - (compact ? 10 : 15))
-      : Math.min(maxRx, baseRx + n * (compact ? 8 : 10));
-  const ry = twoRings
-    ? Math.min(maxRy - (compact ? 14 : 20), baseRy + 10)
-    : n <= 2
-      ? Math.max(compact ? 112 : 130, baseRy - (compact ? 8 : 10))
-      : Math.min(maxRy, baseRy + n * (compact ? 5 : 6));
-  const outerRx = rx + (compact ? 98 : 145);
-  const outerRy = ry + (compact ? 86 : 105);
-  const width = compact
-    ? Math.max(460, Math.round((twoRings ? outerRx : rx) * 2 + 190))
-    : Math.max(960, Math.round((twoRings ? outerRx : rx) * 2 + 280));
-  const height = compact
-    ? Math.max(400, Math.round((twoRings ? outerRy : ry) * 2 + 165))
-    : Math.max(600, Math.round((twoRings ? outerRy : ry) * 2 + 220));
-  const cx = width / 2;
-  const cy = height / 2;
-
-  const coords = [];
-  if (!twoRings) {
-    for (let i = 0; i < n; i++) {
-      const angle = n === 1 ? Math.PI / 2 : startAngle + (i / n) * Math.PI * 2;
-      coords.push({ x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry, ring: 0 });
-    }
-  } else {
-    const innerCount = Math.min(6, Math.ceil(n * 0.42));
-    const outerCount = n - innerCount;
-    for (let i = 0; i < innerCount; i++) {
-      const angle = startAngle + (i / innerCount) * Math.PI * 2;
-      coords.push({ x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry, ring: 0 });
-    }
-    for (let j = 0; j < outerCount; j++) {
-      const angle = startAngle + 0.28 + (j / outerCount) * Math.PI * 2;
-      coords.push({ x: cx + Math.cos(angle) * outerRx, y: cy + Math.sin(angle) * outerRy, ring: 1 });
-    }
-  }
-  return {
-    width,
-    height,
-    cx,
-    cy,
-    rx,
-    ry,
-    outerRx: twoRings ? outerRx : Math.max(rx + (compact ? 40 : 64), compact ? 190 : 345),
-    outerRy: twoRings ? outerRy : Math.max(ry + (compact ? 30 : 40), compact ? 150 : 210),
-    twoRings,
-    coords,
-  };
-}
-
 function renderSafeMdFallback(mdFn, text) {
   if (typeof mdFn === "function") return mdFn(text);
   return `<div class="galaxia-plain-text">${esc(text)}</div>`;
@@ -746,12 +650,15 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     sessionTitle: opts.sessionTitle || "",
     roomId: opts.roomId || "",
     agentType: opts.agentType || "",
+    page: 0,
+    query: "",
     selectedId: null,
     view: null,
     viewKey: "",
     drawerSteerText: "",
     acting: false,
     modeBusy: false,
+    modeError: "",
     error: "",
     dispOpen: true,
     dispKey: "",
@@ -980,90 +887,42 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     </div>`;
   }
 
+  let currentModel;
+  let pendingSelection;
+  function cancelSelection() {
+    clearTimeout(pendingSelection);
+    pendingSelection = null;
+  }
+  function modeSwitch(mode, global) {
+    const attr = global ? "data-global-disp-mode" : "data-disp-mode";
+    return `<div class="theme-segmented" role="group" aria-label="色散模式">
+      ${[["confirm","确认后色散"],["auto","自动色散"]].map(([key,label]) =>
+        `<button class="theme-seg-btn${mode === key ? " is-active" : ""}" ${attr}="${key}" aria-pressed="${mode === key}" ${state.modeBusy ? "disabled" : ""}>${label}</button>`).join("")}
+    </div>${state.modeError ? `<span class="galaxia-drawer-error" role="alert">${esc(state.modeError)}</span>` : ""}`;
+  }
+
+  function lumenLink(path, lumen) {
+    return path ? `<button class="orbit-action" data-open-lumen="${esc(path)}" title="${esc(lumen?.summary || path)}">
+      ${icon("lumen")} Lumen${lumen?.dirty ? " · " + lumen.dirty + " 变更" : ""}</button>` : "";
+  }
+
   function renderGlobalLevel(projects) {
     const totalSessions = projects.reduce((n, p) => n + p.totalSessions, 0);
     const activeSessions = projects.reduce((n, p) => n + p.activeSessions, 0);
     const runningGalaxia = projects.reduce((n, p) => n + p.runningGalaxia, 0);
-    const awaitingDisp = projects.reduce((n, p) => n + p.awaitingDisp, 0);
     const dispMode = getGlobalDispersionMode();
-    const layout = computeOrbitLayout(
-      projects.length,
-      isCompact
-        ? { baseRx: 146, baseRy: 142, maxRx: 205, maxRy: 200, compact: true }
-        : { baseRx: 280, baseRy: 180, maxRx: 370, maxRy: 235 }
-    );
-    const { width, height, cx, cy, rx, ry, outerRx, outerRy, coords } = layout;
-
     const selectedProj = state.selectedId ? projects.find((p) => p.id === state.selectedId) : null;
     if (state.selectedId && !selectedProj) state.selectedId = null;
 
-    const beamsSvg = projects
-      .map((p, i) => {
-        const { x, y } = coords[i];
-        const dx = x - cx;
-        const dy = y - cy;
-        const mx = cx + dx * 0.5 + dy * 0.12;
-        const my = cy + dy * 0.5 - dx * 0.12;
-        const stCls =
-          p.awaitingDisp > 0
-            ? "is-pending"
-            : p.runningGalaxia > 0 || p.activeSessions > 0
-              ? "is-running"
-              : p.totalSessions > 0
-                ? "is-done"
-                : "is-lumen";
-        const cls = ["galaxia-beam", stCls, selectedProj?.id === p.id ? "is-selected" : "", selectedProj && selectedProj.id !== p.id ? "is-dimmed" : ""].filter(Boolean).join(" ");
-        return `<path class="${cls}" d="M${cx.toFixed(1)},${cy.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" />`;
-      })
-      .join("");
-
-    const projectNodesHtml = projects
-      .map((p, i) => {
-        const { x, y } = coords[i];
-        const lumen = lumenSummaryOf(ensureLumenProject(p.path, rerenderSafe));
-        const isSel = selectedProj?.id === p.id;
-        const tone = p.awaitingDisp > 0 ? "pending" : p.runningGalaxia > 0 || p.activeSessions > 0 ? "running" : p.totalSessions > 0 ? "done" : "idle";
-        const cls = ["galaxia-agent-node", "galaxia-project-node", `is-${tone}`, isSel ? "is-selected" : "", selectedProj && !isSel ? "is-dimmed" : ""].filter(Boolean).join(" ");
-        return `<button type="button" class="${cls}" data-node-id="${esc(p.id)}" data-node-kind="project" data-project-path="${esc(p.path)}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px" title="单击查看详情 · 双击进入项目星图">
-          <div class="galaxia-node-head">
-            <span class="galaxia-proj-icon">${glyphFolder(14)}</span>
-            <div class="galaxia-node-id">
-              <strong>${esc(p.name)}</strong>
-              <span class="galaxia-node-role" title="${esc(p.path)}">${esc(lumen ? lumen.branch : parentHint(p.path) || p.path)}</span>
-            </div>
-            ${p.awaitingDisp > 0 ? statusBadge("pending") : p.runningGalaxia > 0 ? statusBadge("running") : ""}
-          </div>
-          <div class="galaxia-node-metrics">
-            <span>会话 <strong>${p.totalSessions}</strong>${p.activeSessions > 0 ? ` <em class="is-live">(${p.activeSessions} 活跃)</em>` : ""}</span>
-            ${p.runningGalaxia > 0 ? `<span class="is-live">Galaxia ${p.runningGalaxia}</span>` : p.totalRooms > 0 ? `<span>协作 ${p.totalRooms}</span>` : ""}
-          </div>
-          <div class="galaxia-node-files">
-            ${lumen ? `<span class="galaxia-file-chip${lumen.dirty > 0 ? " is-dirty" : ""}">${lumen.dirty} 变更</span><span class="galaxia-file-chip">${lumen.reqs} 需求</span>` : `<span class="galaxia-file-chip">点击查看 Lumen</span>`}
-          </div>
-        </button>`;
-      })
-      .join("");
-
-    const centerHtml = `<div class="galaxia-center-node galaxia-stella-core${runningGalaxia > 0 || activeSessions > 0 ? " is-busy" : ""}" style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px">
-      <div class="galaxia-center-head">
-        <span class="stella-emblem">${stellaStarSvg(17)}</span>
-        <div class="galaxia-center-title">
-          <strong>${esc(store.nexus?.chief_name || "Stella")}</strong>
-          <span>总星图主控核心</span>
-        </div>
-        ${awaitingDisp > 0 ? statusBadge("pending") : runningGalaxia > 0 ? statusBadge("running") : statusBadge("idle")}
-      </div>
-      <div class="galaxia-core-stats">
-        <div><strong>${projects.length}</strong><span>项目</span></div>
-        <div><strong>${activeSessions}</strong><span>活跃会话</span></div>
-        <div><strong>${runningGalaxia}</strong><span>色散中</span></div>
-      </div>
-      <div class="galaxia-mode-switch" role="group" aria-label="默认 Dispersion 色散模式">
-        <button type="button" class="galaxia-mode-btn${dispMode === "confirm" ? " is-active" : ""}" data-global-disp-mode="confirm">确认后色散</button>
-        <button type="button" class="galaxia-mode-btn${dispMode === "auto" ? " is-active" : ""}" data-global-disp-mode="auto">全自动色散</button>
-      </div>
-    </div>`;
-
+    const entries = projects.map(p => {
+      const active = p.activeSessions + p.runningGalaxia;
+      const pending = p.awaitingDisp + p.attentionSessions;
+      return {
+        id: p.id, kind: "project", title: p.name, path: p.path,
+        tone: pending ? "pending" : active ? "running" : "idle",
+        detail: pending ? pending + " 待处理" : active ? active + " 活跃" : p.totalSessions + " 个对话",
+      };
+    });
     let drawerHtml = "";
     if (selectedProj) {
       const lumen = lumenSummaryOf(ensureLumenProject(selectedProj.path, rerenderSafe));
@@ -1132,22 +991,20 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         </footer>`;
     }
 
-    const emptyHint = !projects.length
-      ? `<div class="galaxia-orbit-empty" style="left:${cx.toFixed(1)}px;top:${(cy + 148).toFixed(1)}px">暂未检测到托管项目，添加文件夹或发起对话后将自动呈现。</div>`
-      : "";
-
     return {
-      layout,
+      entries, empty: "添加项目文件夹后，在这里查看对话与协作。",
+      core: {
+        title: store.nexus?.chief_name || "Stella", detail: projects.length + " 个项目",
+        html: `<button class="orbit-stella" type="button" title="打开中枢对话" aria-label="打开中枢对话">
+          <img src="${esc(store.nexus?.chief_avatar || DEFAULT_CHIEF_AVATAR)}" alt="">
+        </button>`,
+      },
+      actions: modeSwitch(dispMode, true),
       statsHtml: `<strong>${projects.length}</strong><span>项目</span><span class="hive-map-sep">·</span><strong>${totalSessions}</strong><span>会话</span><span class="hive-map-sep">·</span><strong class="${activeSessions || runningGalaxia ? "is-running" : ""}">${activeSessions + runningGalaxia}</strong><span>活跃</span>`,
-      svgInner: `<ellipse class="galaxia-orbit-ring" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" />
-        <ellipse class="galaxia-orbit-ring is-outer" cx="${cx}" cy="${cy}" rx="${outerRx}" ry="${outerRy}" />
-        ${beamsSvg}`,
-      nodesInner: `${centerHtml}${projectNodesHtml}${emptyHint}`,
       drawerOpen: Boolean(selectedProj),
       drawerHtml,
       overlayHtml: "",
       bannerHtml: "",
-      legendHtml: `<span><i class="is-running"></i>活跃 / 色散中</span><span><i class="is-done"></i>已有会话</span><span><i class="is-pending"></i>Dispersion 待确认</span><span>双击项目节点直接钻取</span>`,
     };
   }
 
@@ -1179,82 +1036,9 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       })),
     ];
 
-    const layout = computeOrbitLayout(
-      items.length,
-      isCompact
-        ? { baseRx: 144, baseRy: 138, maxRx: 200, maxRy: 195, compact: true }
-        : { baseRx: 270, baseRy: 175, maxRx: 365, maxRy: 230 }
-    );
-    const { width, height, cx, cy, rx, ry, outerRx, outerRy, coords } = layout;
     const lumen = lumenSummaryOf(ensureLumenProject(proj.path, rerenderSafe));
-    const lumenX = isCompact
-      ? cx + Math.min(148, width * 0.31)
-      : cx + Math.min(340, outerRx - 10);
-    const lumenY = isCompact
-      ? Math.max(54, cy - Math.min(148, height * 0.34))
-      : cy - Math.min(198, outerRy - 18);
-
     const selectedItem = state.selectedId ? items.find((x) => x.id === state.selectedId) : null;
     if (state.selectedId && !selectedItem) state.selectedId = null;
-
-    const beamsSvg = items
-      .map((item, i) => {
-        const { x, y } = coords[i];
-        const dx = x - cx;
-        const dy = y - cy;
-        const mx = cx + dx * 0.5 + dy * 0.12;
-        const my = cy + dy * 0.5 - dx * 0.12;
-        const tone = statusTone(item.status);
-        const stCls = tone === "running" ? "is-running" : tone === "done" ? "is-done" : tone === "failed" ? "is-failed" : tone === "attention" || tone === "pending" || tone === "paused" ? "is-pending" : "is-lumen";
-        const cls = ["galaxia-beam", stCls, selectedItem?.id === item.id ? "is-selected" : "", selectedItem && selectedItem.id !== item.id ? "is-dimmed" : ""].filter(Boolean).join(" ");
-        return `<path class="${cls}" d="M${cx.toFixed(1)},${cy.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" />`;
-      })
-      .join("");
-
-    const lumenBeam = `<path class="galaxia-beam is-lumen" d="M${cx.toFixed(1)},${cy.toFixed(1)} Q${(cx + 150).toFixed(1)},${(cy - 140).toFixed(1)} ${lumenX.toFixed(1)},${lumenY.toFixed(1)}" />`;
-    const lumenSatHtml = `<button type="button" class="galaxia-lumen-sat" data-open-lumen style="left:${lumenX.toFixed(1)}px;top:${lumenY.toFixed(1)}px" title="打开 Lumen 项目状态">
-      <div class="galaxia-lumen-sat-head"><strong>◈ Lumen 项目态</strong><small>${lumen ? "已同步" : "打开"}</small></div>
-      <div class="galaxia-lumen-branch">${esc(lumen ? lumen.branch : proj.name)}</div>
-      <div class="galaxia-lumen-stats"><span>变更 <strong>${lumen ? lumen.dirty : "--"}</strong></span><span>需求 <strong>${lumen ? lumen.reqs : "--"}</strong></span></div>
-    </button>`;
-
-    const nodesHtml = items
-      .map((item, i) => {
-        const { x, y } = coords[i];
-        const sessLumen = item.kind === "session" ? sessionLumenSummaryOf(ensureLumenSession(item.sid, rerenderSafe)) : null;
-        const tone = statusTone(item.status);
-        const isSel = selectedItem?.id === item.id;
-        const cls = ["galaxia-agent-node", `is-${tone}`, isSel ? "is-selected" : "", selectedItem && !isSel ? "is-dimmed" : ""].filter(Boolean).join(" ");
-        return `<button type="button" class="${cls}" data-node-id="${esc(item.id)}" data-node-kind="${esc(item.kind)}" ${item.kind === "room" ? `data-room-id="${esc(item.roomId)}"` : `data-sid="${esc(item.sid)}" data-session-title="${esc(item.title)}" data-agent-type="${esc(item.agent)}"`} style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px" title="单击查看详情 · 双击进入对话星图">
-          <div class="galaxia-node-head">
-            ${item.kind === "room" ? `<span class="stella-emblem" style="width:24px;height:24px;">${stellaStarSvg(13)}</span>` : badgeAvatar(opts.avatar, item.agent, agentShortName(item.agent))}
-            <div class="galaxia-node-id">
-              <strong>${esc(item.title)}</strong>
-              <span class="galaxia-node-role">${esc(item.kind === "room" ? `Galaxia · ${item.model}` : [agentShortName(item.agent), item.model].filter(Boolean).join(" · "))}</span>
-            </div>
-            ${statusBadge(item.status)}
-          </div>
-          ${sessLumen?.goal || sessLumen?.summary ? `<p class="galaxia-node-summary">${esc(cleanPreview(sessLumen.goal || sessLumen.summary, 76))}</p>` : ""}
-        </button>`;
-      })
-      .join("");
-
-    const centerHtml = `<div class="galaxia-center-node${proj.runningGalaxia || proj.activeSessions ? " is-busy" : ""}" style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px">
-      <div class="galaxia-center-head">
-        <span class="galaxia-proj-icon is-lg">${glyphFolder(16)}</span>
-        <div class="galaxia-center-title">
-          <strong title="${esc(proj.path)}">${esc(proj.name)}</strong>
-          <span>${esc(lumen ? lumen.branch : "项目星图")}</span>
-        </div>
-        ${lumen && lumen.dirty > 0 ? `<span class="galaxia-status-tag is-pending">${lumen.dirty} 变更</span>` : statusBadge(proj.activeSessions > 0 ? "running" : "idle")}
-      </div>
-      <p class="galaxia-center-goal" title="${esc(proj.path)}">${esc(lumen?.summary || proj.path)}</p>
-      <div class="galaxia-core-stats">
-        <div><strong>${proj.totalSessions}</strong><span>对话</span></div>
-        <div><strong>${proj.activeSessions}</strong><span>活跃</span></div>
-        <div><strong>${proj.totalRooms}</strong><span>Galaxia</span></div>
-      </div>
-    </div>`;
 
     let drawerHtml = "";
     if (selectedItem) {
@@ -1290,22 +1074,19 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         </footer>`;
     }
 
-    const emptyHint = !items.length
-      ? `<div class="galaxia-orbit-empty" style="left:${cx.toFixed(1)}px;top:${(cy + 148).toFixed(1)}px">该项目暂无对话或 Galaxia 任务。</div>`
-      : "";
-
     return {
-      layout,
+      entries: items.map(item => ({
+        ...item, tone: statusTone(item.status),
+        detail: [item.kind === "room" ? "协作" : agentShortName(item.agent), STATUS_LABELS[item.status] || item.status].join(" · "),
+      })),
+      empty: "项目中还没有对话或协作任务。",
+      core: { title: proj.name, detail: lumen?.branch && lumen.branch !== "未检出分支" ? lumen.branch : "项目", html: icon("folder", 32), hint: lumen?.summary || proj.path },
+      actions: lumenLink(proj.path, lumen),
       statsHtml: `<strong>${proj.totalSessions}</strong><span>会话</span><span class="hive-map-sep">·</span><strong class="${proj.activeSessions ? "is-running" : ""}">${proj.activeSessions}</strong><span>活跃</span>${proj.attentionSessions ? `<span class="hive-map-sep">·</span><strong class="is-warn">${proj.attentionSessions}</strong><span>待处理</span>` : ""}`,
-      svgInner: `<ellipse class="galaxia-orbit-ring" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" />
-        <ellipse class="galaxia-orbit-ring is-outer" cx="${cx}" cy="${cy}" rx="${outerRx}" ry="${outerRy}" />
-        ${lumenBeam}${beamsSvg}`,
-      nodesInner: `${centerHtml}${lumenSatHtml}${nodesHtml}${emptyHint}`,
       drawerOpen: Boolean(selectedItem),
       drawerHtml,
       overlayHtml: "",
       bannerHtml: "",
-      legendHtml: `<span><i class="is-running"></i>执行中</span><span><i class="is-pending"></i>待处理 / 待确认</span><span><i class="is-done"></i>已完成</span><span><i class="is-lumen"></i>Lumen 项目状态</span><span>双击节点进入对话星图</span>`,
     };
   }
 
@@ -1314,118 +1095,44 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     const nodes = buildLevel3Nodes({ room, sessionRecord: sessionRec });
     const projected = !room || room.hive?.mode === "native" || room.hive?.mode === "group";
     const st = room ? roomStatus(room) : sessionRec?.status || "idle";
-    const isBusy = ACTIVE_STATES.has(String(st).toLowerCase()) || nodes.some((n) => n.tone === "running");
-    const doneCount = nodes.filter((n) => n.tone === "done").length;
+    const executions = nodes.filter(n => n.phase !== "plan");
+    const doneCount = executions.filter(n => n.tone === "done").length;
     const failCount = nodes.filter((n) => n.tone === "failed").length;
-    const pct = nodes.length ? Math.round((doneCount / nodes.length) * 100) : 0;
     const dispMode = room ? getRoomDispersionMode(room) : getGlobalDispersionMode();
     const pd = room ? getPendingDispersion(room) : null;
     const awaiting = Boolean(pd && pd.status === "awaiting_confirm");
 
-    const layout = computeOrbitLayout(
-      nodes.length,
-      isCompact
-        ? { baseRx: 140, baseRy: 132, maxRx: 196, maxRy: 188, compact: true }
-        : { baseRx: 255, baseRy: 162, maxRx: 335, maxRy: 210 }
-    );
-    const { width, height, cx, cy, rx, ry, outerRx, outerRy, coords } = layout;
     const lumen = lumenSummaryOf(ensureLumenProject(proj?.path || room?.project_dir || state.projectPath, rerenderSafe));
     const sessLumen = sessionLumenSummaryOf(ensureLumenSession(state.sessionId || room?.session_id, rerenderSafe));
-    const lumenX = isCompact
-      ? cx + Math.min(146, width * 0.31)
-      : cx + Math.min(335, outerRx - 10);
-    const lumenY = isCompact
-      ? Math.max(52, cy - Math.min(144, height * 0.34))
-      : cy - Math.min(188, outerRy - 18);
 
-    const selectedNode = state.selectedId ? nodes.find((n) => n.id === state.selectedId) : null;
-    if (state.selectedId && !selectedNode) state.selectedId = null;
 
-    const beamsSvg = nodes
-      .map((node, i) => {
-        const { x, y } = coords[i];
-        const dx = x - cx;
-        const dy = y - cy;
-        const mx = cx + dx * 0.5 + dy * 0.14;
-        const my = cy + dy * 0.5 - dx * 0.14;
-        const stCls =
-          node.tone === "running"
-            ? "is-running"
-            : node.tone === "done"
-              ? "is-done"
-              : node.tone === "failed"
-                ? "is-failed"
-                : "is-pending";
-        const cls = ["galaxia-beam", stCls, selectedNode?.id === node.id ? "is-selected" : "", selectedNode && selectedNode.id !== node.id ? "is-dimmed" : ""].filter(Boolean).join(" ");
-        return `<path class="${cls}" d="M${cx.toFixed(1)},${cy.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" />`;
-      })
-      .join("");
-
-    const showLumenSat = !isCompact;
-    const lumenBeam = showLumenSat
-      ? `<path class="galaxia-beam is-lumen" d="M${cx.toFixed(1)},${cy.toFixed(1)} Q${(cx + 150).toFixed(1)},${(cy - 140).toFixed(1)} ${lumenX.toFixed(1)},${lumenY.toFixed(1)}" />`
-      : "";
-    const lumenSatHtml = showLumenSat
-      ? `<button type="button" class="galaxia-lumen-sat" data-open-lumen style="left:${lumenX.toFixed(1)}px;top:${lumenY.toFixed(1)}px" title="打开 Lumen 状态系统">
-      <div class="galaxia-lumen-sat-head"><strong>◈ Lumen 卫星态</strong><small>${lumen ? "已同步" : "打开"}</small></div>
-      <div class="galaxia-lumen-branch">${esc(lumen ? lumen.branch : proj?.name || "默认工作区")}</div>
-      <div class="galaxia-lumen-stats"><span>变更 <strong>${lumen ? lumen.dirty : "--"}</strong></span><span>需求 <strong>${lumen ? lumen.reqs : "--"}</strong></span></div>
-    </button>`
-      : "";
-
-    const agentNodesHtml = nodes
-      .map((node, i) => {
-        const { x, y } = coords[i];
-        const isSel = selectedNode?.id === node.id;
-        const cls = ["galaxia-agent-node", `is-${node.tone}`, isSel ? "is-selected" : "", selectedNode && !isSel ? "is-dimmed" : ""].filter(Boolean).join(" ");
-        const filesHtml = node.files.length
-          ? `<div class="galaxia-node-files">${node.files.slice(0, 2).map((f) => `<span class="galaxia-file-chip">${esc(baseName(f))}</span>`).join("")}${node.files.length > 2 ? `<span class="galaxia-file-chip">+${node.files.length - 2}</span>` : ""}</div>`
-          : "";
-        return `<button type="button" class="${cls}" data-node-id="${esc(node.id)}" data-node-kind="subagent" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px">
-          <div class="galaxia-node-head">
-            ${badgeAvatar(opts.avatar, node.agentType, node.name)}
-            <div class="galaxia-node-id">
-              <strong>${esc(node.name)}</strong>
-              <span class="galaxia-node-role">${esc(node.role)}</span>
-            </div>
-            ${statusBadge(node.status)}
-          </div>
-          <p class="galaxia-node-summary">${esc(node.summary || "待命中")}</p>
-          ${filesHtml}
-        </button>`;
-      })
-      .join("");
-
-    const leadAgent = room?.hive?.active_agent || room?.hive?.lead_agent || sessionRec?.agent || state.agentType || "";
-    const centerName = room ? (leadAgent ? agentShortName(leadAgent) : "Stella") : agentShortName(leadAgent) || "主代理";
+    const planStep = (room?.hive?.steps || []).find((s) => ["plan", "proposal"].includes(s.kind));
+    const leadMember = (room?.members || []).find((m) =>
+      /主代理|规划|lead|chief|coord/i.test(String(m.role || ""))
+    );
+    const leadAgent =
+      room?.hive?.lead_agent ||
+      planStep?.from_agent ||
+      planStep?.agent ||
+      planStep?.to_agent ||
+      room?.hive?.active_agent ||
+      sessionRec?.agent ||
+      state.agentType ||
+      leadMember?.agent_type ||
+      (room?.hive?.mode === "native" ? room?.members?.[0]?.agent_type : "") ||
+      room?.members?.[0]?.agent_type ||
+      "";
+    const centerName = leadAgent ? agentShortName(leadAgent) : "主代理";
     const centerGoal = room?.goal || room?.title || sessLumen?.goal || state.sessionTitle || sessionRec?.title || "围绕当前对话色散拆解与并行协作";
 
-    const centerHtml = `<div class="galaxia-center-node${isBusy ? " is-busy" : ""}" style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px">
-      <div class="galaxia-center-head">
-        ${leadAgent && !room ? badgeAvatar(opts.avatar, leadAgent, centerName) : `<span class="stella-emblem">${stellaStarSvg(16)}</span>`}
-        <div class="galaxia-center-title">
-          <strong>${esc(centerName)}</strong>
-          <span>${room ? "Galaxia 领航代理" : "主代理 · 对话星图"}</span>
-        </div>
-        ${statusBadge(awaiting ? "pending" : st)}
-      </div>
-      <p class="galaxia-center-goal">${esc(centerGoal)}</p>
-      <div class="galaxia-center-progress">
-        <span class="galaxia-center-track"><i style="width:${pct}%"></i></span>
-        <span>${doneCount}/${nodes.length}</span>
-      </div>
-      ${
-        room && !projected
-          ? `<div class="galaxia-mode-switch" role="group" aria-label="Dispersion 色散模式">
-              <button type="button" class="galaxia-mode-btn${dispMode === "confirm" ? " is-active" : ""}" data-disp-mode="confirm" ${state.modeBusy ? "disabled" : ""}>确认后色散</button>
-              <button type="button" class="galaxia-mode-btn${dispMode === "auto" ? " is-active" : ""}" data-disp-mode="auto" ${state.modeBusy ? "disabled" : ""}>全自动色散</button>
-            </div>`
-          : state.sessionId
-            ? `<button type="button" class="btn btn-sm" style="width:100%;" data-open-chat="${esc(state.sessionId)}">打开对话</button>`
-            : ""
-      }
-    </div>`;
-
+    const prism = !projected || awaiting || nodes.length > 0;
+    // Native sessions expose the lead and its children, but no separate plan records.
+    const displayNodes = !prism || nodes.some(n => n.phase === "plan") ? nodes : [{
+      id: "galaxia:lead", phase: "plan", agentType: leadAgent, name: centerName,
+      role: "主代理", task: centerGoal, status: st, tone: statusTone(st), files: [],
+    }, ...nodes];
+    const selectedNode = displayNodes.find(n => n.id === state.selectedId);
+    if (!selectedNode) state.selectedId = null;
     let drawerHtml = "";
     if (selectedNode) {
       const dis = state.acting ? "disabled" : "";
@@ -1487,25 +1194,27 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         ? `<div class="galaxia-disp-banner"><span><strong>Dispersion 待确认：</strong>Stella 拆解了 ${(pd.tasks || []).length} 个子任务，等待你审核后派发。</span><button type="button" class="btn btn-sm btn-primary" data-disp-reopen>打开预览确认</button></div>`
         : "";
 
-    const emptyHint = !nodes.length
-      ? `<div class="galaxia-orbit-empty" style="left:${cx.toFixed(1)}px;top:${(cy + 148).toFixed(1)}px">当前对话暂无子代理或 Galaxia 色散任务。可在 Stella 或对话中输入 <code>/galaxia</code> 发起协作。</div>`
-      : "";
-
     const workingCount = nodes.filter((n) => ACTIVE_STATES.has(String(n.status || "").toLowerCase())).length;
-    const silentCount = Math.max(0, nodes.length - workingCount);
 
     return {
-      layout,
-      statsHtml: `<strong>${nodes.length}</strong><span>子代理</span><span class="hive-map-sep">·</span><strong class="${workingCount > 0 ? "is-running" : ""}">${workingCount}</strong><span>干活中</span><span class="hive-map-sep">·</span><strong>${silentCount}</strong><span>静默</span>${failCount > 0 ? `<span class="hive-map-sep">·</span><strong class="is-warn">${failCount}</strong><span>失败</span>` : ""}`,
-      svgInner: `<ellipse class="galaxia-orbit-ring" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" />
-        <ellipse class="galaxia-orbit-ring is-outer" cx="${cx}" cy="${cy}" rx="${outerRx}" ry="${outerRy}" />
-        ${lumenBeam}${beamsSvg}`,
-      nodesInner: `${centerHtml}${lumenSatHtml}${agentNodesHtml}${emptyHint}`,
+      prism,
+      entries: displayNodes.map(n => ({
+        phase: n.phase || "execute",
+        id: n.id, title: n.name, kind: "subagent", agent: n.agentType, role: n.task || n.role,
+        tone: n.tone, detail: n.id === "galaxia:lead" ? "主代理" :
+          [n.turn ? "第 " + n.turn + " 轮" : "", STATUS_LABELS[n.status] || n.status].filter(Boolean).join(" · "),
+      })),
+      core: { title: prism ? "色散" : centerName, agent: leadAgent, html: leadAgent ? "" : stellaStarSvg(34),
+        detail: executions.length ? doneCount + " / " + executions.length + " 完成" : prism ? "等待执行" : "主代理", hint: centerGoal },
+      empty: "暂无子代理，输入 /galaxia 发起协作。",
+      actions: (room && !projected ? modeSwitch(dispMode, false) : state.sessionId
+        ? `<button class="orbit-action" data-open-chat="${esc(state.sessionId)}">${icon("chat")}打开对话</button>` : "")
+        + lumenLink(proj?.path || room?.project_dir || state.projectPath, lumen),
+      statsHtml: `<strong>${nodes.length}</strong><span>${projected ? "子代理" : "步骤"}</span><span class="hive-map-sep">·</span><strong class="${workingCount > 0 ? "is-running" : ""}">${workingCount}</strong><span>运行中</span>${failCount > 0 ? `<span class="hive-map-sep">·</span><strong class="is-warn">${failCount}</strong><span>失败</span>` : ""}`,
       drawerOpen: Boolean(selectedNode),
       drawerHtml,
       overlayHtml: room ? renderDispersionOverlay(room) : "",
       bannerHtml,
-      legendHtml: `<span><i class="is-running"></i>干活中</span><span><i class="is-done"></i>静默 / 已完成</span><span><i class="is-pending"></i>待确认</span><span><i class="is-failed"></i>失败 / 中断</span>`,
     };
   }
 
@@ -1518,11 +1227,14 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     if (readout) readout.textContent = `${Math.round(v.scale * 100)}%`;
   }
 
+  function orbitViewKey(viewport) {
+    return `${state.level}|${state.projectPath}|${state.roomId || state.sessionId}|${viewport.clientWidth}x${viewport.clientHeight}`;
+  }
+
   function computeFit(viewport, mw, mh) {
     const vw = viewport?.clientWidth || (isCompact ? 380 : 860);
     const vh = viewport?.clientHeight || (isCompact ? 420 : 520);
-    const pad = isCompact ? 16 : 28;
-    const scale = Math.max(isCompact ? 0.42 : 0.45, Math.min(isCompact ? 1.02 : 1.12, Math.min((vw - pad) / mw, (vh - pad) / mh)));
+    const scale = Math.min(1, vw / mw, vh / mh);
     return { scale, tx: (vw - mw * scale) / 2, ty: (vh - mh * scale) / 2 };
   }
 
@@ -1547,8 +1259,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
           ? renderProjectLevel(proj)
           : renderSessionLevel(proj, room, sessionRec);
 
-    const { width, height } = model.layout;
-    const viewKey = `${state.level}|${state.projectPath}|${state.roomId || state.sessionId}`;
+    currentModel = model;
+
 
     root.innerHTML = `
       ${model.bannerHtml}
@@ -1562,35 +1274,41 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         </div>
         <div class="galaxia-nav-right">
           <div class="galaxia-starmap-stats">${model.statsHtml}</div>
-          <div class="hive-map-controls" role="group" aria-label="星图缩放控制">
-            <button type="button" class="hive-map-btn" data-star-zoom="out" aria-label="缩小" title="缩小">−</button>
-            <button type="button" class="hive-map-btn is-readout" data-star-zoom="reset" aria-label="重置为 100%">100%</button>
-            <button type="button" class="hive-map-btn" data-star-zoom="in" aria-label="放大" title="放大">+</button>
-            <button type="button" class="hive-map-btn" data-star-zoom="fit" aria-label="适应画布">适应画布</button>
-          </div>
         </div>
       </header>
-      <div class="galaxia-canvas-viewport" data-mw="${width}" data-mh="${height}" aria-label="Stella & Galaxia 3 级星图画布">
-        <div class="galaxia-stage" style="width:${width}px;height:${height}px">
-          <svg class="galaxia-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="星图轨道连线">
-            ${model.svgInner}
-          </svg>
-          <div class="galaxia-nodes-layer">${model.nodesInner}</div>
-        </div>
+      <div class="orbit-tools">
+        <label class="orbit-search">${icon("find",15)}
+          <input type="search" placeholder="搜索${state.level === "global" ? "项目" : state.level === "project" ? "对话" : "子代理"}" aria-label="搜索星图节点" value="${esc(state.query)}">
+        </label>
+        <div class="orbit-pages" aria-live="polite"></div>
+        <div class="orbit-actions">${model.actions}</div>
+      </div>
+      <div class="galaxia-canvas-viewport" aria-label="星图画布">
+        <div class="galaxia-stage"></div>
         <aside class="galaxia-drawer${model.drawerOpen ? " is-open" : ""}" aria-label="详情抽屉">${model.drawerHtml}</aside>
         ${model.overlayHtml}
       </div>
-      <footer class="galaxia-legend" aria-label="星图图例">${model.legendHtml}</footer>
+      <footer class="orbit-footer">
+        <span>${state.level === "session" ? "选择节点查看任务详情" : "单击查看详情 · 双击进入下一层"}</span>
+        <div class="orbit-zoom" role="group" aria-label="星图缩放">
+          <button data-star-zoom="out" aria-label="缩小">−</button>
+          <button data-star-zoom="reset" title="重置为 100%">100%</button>
+          <button data-star-zoom="in" aria-label="放大">${icon("plus",14)}</button>
+          <button data-star-zoom="fit" aria-label="适应画布" title="适应画布">${icon("expand",15)}</button>
+        </div>
+      </footer>
     `;
 
     const viewport = root.querySelector(".galaxia-canvas-viewport");
     if (viewport) {
+      const {width,height} = renderOrbit(viewport, model, state, opts.avatar);
+      const viewKey = orbitViewKey(viewport);
       if (!state.view || state.viewKey !== viewKey) {
         state.viewKey = viewKey;
         state.view = computeFit(viewport, width, height);
       }
       applyTransform();
-      wireViewportGestures(viewport, width, height);
+      wireViewportGestures(viewport);
       if (resizeObserver) {
         resizeObserver.disconnect();
         resizeObserver.observe(viewport);
@@ -1600,13 +1318,14 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
   function rerenderSafe() {
     if (destroyed || !root.isConnected) return;
+    if (pendingSelection) return;
     // Preserve active input focus inside dispersion/drawer forms
     const active = document.activeElement;
     if (active && root.contains(active) && (active.matches("input, textarea, select"))) return;
     render();
   }
 
-  function wireViewportGestures(viewport, mw, mh) {
+  function wireViewportGestures(viewport) {
     const clampScale = (s) => Math.max(0.4, Math.min(2.2, s));
     const zoomAround = (factor, clientX, clientY) => {
       if (!state.view) return;
@@ -1637,9 +1356,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         e.button !== 0 ||
         e.target.closest(".galaxia-drawer") ||
         e.target.closest(".galaxia-dispersion-overlay") ||
-        e.target.closest(".galaxia-agent-node") ||
-        e.target.closest(".galaxia-center-node") ||
-        e.target.closest(".galaxia-lumen-sat")
+        e.target.closest(".orbit-node") ||
+        e.target.closest(".orbit-core")
       ) {
         return;
       }
@@ -1702,6 +1420,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
   }
 
   function setLevel(patch = {}) {
+    cancelSelection();
     if (patch.level) state.level = patch.level;
     if (patch.projectPath !== undefined) state.projectPath = patch.projectPath;
     if (patch.projectName !== undefined) state.projectName = patch.projectName;
@@ -1709,14 +1428,24 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     if (patch.sessionTitle !== undefined) state.sessionTitle = patch.sessionTitle;
     if (patch.roomId !== undefined) state.roomId = patch.roomId;
     if (patch.agentType !== undefined) state.agentType = patch.agentType;
+    state.page = 0;
+    state.query = "";
     state.selectedId = null;
     state.view = null;
     state.error = "";
+    state.modeError = "";
     render();
   }
 
   root.addEventListener("input", (e) => {
     const el = e.target;
+    if (el.matches(".orbit-search input")) {
+      clearDetails();
+      state.query = el.value;
+      state.page = 0;
+      updateOrbit();
+      return;
+    }
     if (el.matches("[data-starmap-steer-input]")) {
       state.drawerSteerText = el.value;
       return;
@@ -1781,7 +1510,21 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
   root.addEventListener("click", async (e) => {
     if (suppressClick) return;
     const t = e.target;
+    cancelSelection();
 
+    const stella = t.closest(".orbit-stella");
+    if (stella) {
+      stella.dispatchEvent(new CustomEvent("stella-open-chat", {bubbles: true}));
+      return;
+    }
+    const step = t.closest("[data-orbit-step]");
+    if (step) {
+      clearDetails();
+      state.page += Number(step.dataset.orbitStep);
+      updateOrbit();
+      return;
+    }
+    if (t.closest(".orbit-search")) return;
     if (t.closest("[data-starmap-exit]")) {
       handleExit();
       return;
@@ -1834,33 +1577,39 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     }
 
     if (t.closest("[data-open-lumen]")) {
-      getService("lumen")?.open?.();
+      const anchor = t.closest("[data-open-lumen]");
+      const path = anchor.dataset.openLumen || currentModel.entries.find(n => n.id === state.selectedId)?.path;
+      if (path && opts.onOpenLumen && folderId(path) === folderId(opts.projectPath)) {
+        opts.onOpenLumen();
+      } else if (path) {
+        const { openProjectLumenPopover } = await import("./lumen-popovers.js");
+        await openProjectLumenPopover(anchor, path, baseName(path));
+      }
       return;
     }
 
     const globalModeBtn = t.closest("[data-global-disp-mode]");
-    if (globalModeBtn) {
-      setGlobalDispersionMode(globalModeBtn.dataset.globalDispMode);
-      render();
-      return;
-    }
-
     const roomModeBtn = t.closest("[data-disp-mode]");
-    if (roomModeBtn && !state.modeBusy) {
-      const room = findRoom();
-      if (!room) return;
-      const mode = roomModeBtn.dataset.dispMode;
+    if (globalModeBtn || roomModeBtn) {
+      if (state.modeBusy) return;
+      const room = roomModeBtn ? findRoom() : null;
+      if (roomModeBtn && !room) return;
       state.modeBusy = true;
+      state.modeError = "";
       render();
       try {
-        const next = await api.galaxiaSetDispersionMode(room.id, mode);
-        if (next?.hive || next?.id) opts.onRoomUpdate?.(next);
-        else if (room.hive) {
-          room.hive.dispersion_mode = mode;
-          opts.onRoomUpdate?.(room);
+        if (globalModeBtn) {
+          const svc = getService("galaxia");
+          if (!svc?.setDefaultDispersionMode) throw new Error("请先启用 Galaxia 插件");
+          await svc.setDefaultDispersionMode(globalModeBtn.dataset.globalDispMode);
+        } else {
+          const mode = roomModeBtn.dataset.dispMode;
+          const next = await api.galaxiaSetDispersionMode(room.id, mode);
+          if (room.hive) room.hive.dispersion_mode = next?.hive?.dispersion_mode || mode;
+          opts.onRoomUpdate?.(next?.id ? next : room);
         }
       } catch (err) {
-        state.error = String(err?.message || err);
+        state.modeError = String(err?.message || err);
       } finally {
         state.modeBusy = false;
         render();
@@ -2006,8 +1755,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     }
 
     if (t.closest("[data-drawer-close]")) {
-      state.selectedId = null;
-      render();
+      closeDetails();
       return;
     }
 
@@ -2026,16 +1774,22 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
     const node = t.closest("[data-node-id]");
     if (node) {
-      state.selectedId = node.dataset.nodeId;
-      render();
+      const select = () => {
+        pendingSelection = null;
+        if (destroyed || !root.isConnected) return;
+        state.selectedId = node.dataset.nodeId;
+        render();
+        root.querySelector("[data-drawer-close]")?.focus({preventScroll:true});
+      };
+      // Keep the original target mounted through the second pointer click.
+      if (e.detail && node.dataset.nodeKind !== "subagent") {
+        pendingSelection = setTimeout(select, 250);
+      } else select();
       return;
     }
 
-    if (t.closest(".galaxia-drawer") || t.closest(".galaxia-dispersion-overlay") || t.closest(".galaxia-center-node")) return;
-    if (state.selectedId) {
-      state.selectedId = null;
-      render();
-    }
+    if (t.closest(".galaxia-drawer") || t.closest(".galaxia-dispersion-overlay") || t.closest(".orbit-core")) return;
+    if (state.selectedId) closeDetails();
   });
 
   function onKeydown(e) {
@@ -2056,10 +1810,43 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     }
     e.preventDefault();
     e.stopPropagation();
-    handleExit();
+    if (pendingSelection) {
+      cancelSelection();
+    } else if (state.selectedId) {
+      closeDetails();
+    } else if (state.query) {
+      state.query = "";
+      state.page = 0;
+      render();
+    } else handleExit();
+  }
+
+  function clearDetails() {
+    if (!state.selectedId) return;
+    state.selectedId = null;
+    const drawer = root.querySelector(".galaxia-drawer");
+    drawer.classList.remove("is-open");
+    drawer.replaceChildren();
+  }
+
+  function closeDetails() {
+    const id = state.selectedId;
+    state.selectedId = null;
+    render();
+    Array.from(root.querySelectorAll("[data-node-id]")).find(n => n.dataset.nodeId === id)?.focus({preventScroll:true});
   }
 
   document.addEventListener("keydown", onKeydown, true);
+
+  function updateOrbit() {
+    const vp = root.querySelector(".galaxia-canvas-viewport");
+    if (!vp || !currentModel) return;
+    cancelSelection();
+    const {width,height} = renderOrbit(vp, currentModel, state, opts.avatar);
+    state.viewKey = orbitViewKey(vp);
+    state.view = computeFit(vp, width, height);
+    applyTransform();
+  }
 
   if (typeof ResizeObserver === "function") {
     resizeObserver = new ResizeObserver(() => {
@@ -2076,8 +1863,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
           return;
         }
       }
-      if (!state.view) return;
-      applyTransform();
+      if (w && vp.clientHeight && (Number(vp.dataset.vw) !== w ||
+          Number(vp.dataset.vh) !== vp.clientHeight)) updateOrbit();
     });
   }
 
@@ -2093,6 +1880,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
   function destroy() {
     if (destroyed) return;
+    cancelSelection();
     destroyed = true;
     document.removeEventListener("keydown", onKeydown, true);
     resizeObserver?.disconnect();

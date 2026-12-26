@@ -1,0 +1,742 @@
+import { getService } from "../plugins/services.js";
+import {
+  gateway, downloads, dreaming, gatewayModels, KIND_LABELS, STEP_STATUS_MAP,
+  STARTER_PROMPTS, renderMemberAvatarHtml, normalizeAgentKey, buildLiveContextSnapshot,
+  getGatewayModelOptions, getGatewayModelDisplay, formatReasoningShort,
+  getGatewayReasoningOptions, getAgentSelectOptions, applyNexusStateSnapshot,
+  sharedUiState,
+} from "./stella-shared.js";
+import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-starmap.js";
+import { api } from "../api.js";
+import { mountPopoverSelect } from "../popover-select.js";
+import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store, subscribeStore } from "../store.js";
+import { renderDrawerBodyHtml, wireDrawerInteractions } from "./stella-drawer.js";
+export { normalizeAgentKey, buildLiveContextSnapshot } from "./stella-shared.js";
+export { openProfileModal, openNewSwarmModal } from "./stella-dialogs.js";
+export { renderSwarmWorkspace } from "./stella-room.js";
+
+export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, onStateChange } = {}) {
+  ensureGalaxiaStarmapOverlay();
+  const chiefName = store.nexus.chief_name || "Stella";
+  const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
+  const starters=gateway() ? STARTER_PROMPTS.filter(p=>!p.service || getService(p.service)) : [];
+  const curBrainModel = store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
+  const galaxiaRooms = store.nexus.swarm_rooms || [];
+  const hasLiveGalaxia = galaxiaRooms.some((r) => ["planning", "running", "working"].includes(r.hive?.status));
+  const awaitingDispersion = galaxiaRooms.some((r) => r.hive?.pending_dispersion?.status === "awaiting_confirm");
+  const stellaStarIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.4L14.35 9.65L21.6 12L14.35 14.35L12 21.6L9.65 14.35L2.4 12L9.65 9.65L12 2.4Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>`;
+
+  if (paneEl.__stellaStarmapCtrl) {
+    paneEl.__stellaStarmapCtrl.destroy?.();
+    paneEl.__stellaStarmapCtrl = null;
+  }
+
+  if (!store.nexus.docs?.docs_dir) {
+    api.nexusReadDocs().then((d) => {
+      if (d) {
+        store.nexus.docs = d;
+        if (sharedUiState.chiefDrawerTab === "docs") paintDrawerBody();
+      }
+    }).catch(() => {});
+  }
+
+  paneEl.innerHTML = `
+    <div class="orch-shell">
+      <div class="stella-starmap-host" id="stella-starmap-host" ${sharedUiState.stellaStarmapOpen ? "" : "hidden"}></div>
+      <div class="nexus-layout" id="stella-chat-layout" ${sharedUiState.stellaStarmapOpen ? "hidden" : ""}>
+        <section class="nexus-chat-col">
+          <div class="nexus-feed" id="chief-feed"></div>
+          <div class="nexus-composer-wrap">
+            <div class="harness-composer-card">
+              <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标、读取 Lumen 状态或发起 Galaxia 色散..." ${store.nexus.thinking ? "disabled" : ""}></textarea>
+              <div class="harness-composer-foot">
+                <div class="composer-foot-left" style="gap:6px;">
+                  <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
+                  <span class="nexus-perm-pill" title="只读工具（项目/目录/文件/Git/会话/状态）免确认自动执行；写操作、命令执行、下载与派发须经你确认">只读自动 · 变更审批</span>
+                </div>
+                <button class="send-circle-btn" id="chief-send-btn" title="发送 (Enter)" ${store.nexus.thinking ? "disabled" : ""}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <line x1="22" y1="2" x2="11" y2="13" />
+                    <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <aside class="nexus-drawer ${sharedUiState.drawerCollapsed ? "is-collapsed" : ""}" id="chief-drawer">
+          <div class="nexus-drawer-tabs" id="chief-drawer-tabs" style="grid-template-columns:repeat(4,1fr);">
+            <button class="tab-btn ${sharedUiState.chiefDrawerTab === "cloud" ? "is-active" : ""}" data-tab="cloud">云图</button>
+            <button class="tab-btn ${sharedUiState.chiefDrawerTab === "docs" ? "is-active" : ""}" data-tab="docs">档案 MD</button>
+            <button class="tab-btn ${sharedUiState.chiefDrawerTab === "missions" ? "is-active" : ""}" data-tab="missions">任务</button>
+            <button class="tab-btn ${sharedUiState.chiefDrawerTab === "schedules" ? "is-active" : ""}" data-tab="schedules">定时</button>
+          </div>
+          <div class="nexus-drawer-body" id="chief-drawer-body"></div>
+        </aside>
+      </div>
+    </div>
+  `;
+
+  const feedEl = paneEl.querySelector("#chief-feed");
+  const inputEl = paneEl.querySelector("#chief-input");
+  const sendBtn = paneEl.querySelector("#chief-send-btn");
+  const drawerEl = paneEl.querySelector("#chief-drawer");
+  const drawerTabsEl = paneEl.querySelector("#chief-drawer-tabs");
+  const drawerBodyEl = paneEl.querySelector("#chief-drawer-body");
+  const brainHostEl = paneEl.querySelector("#chief-brain-picker-host");
+  const starmapHostEl = paneEl.querySelector("#stella-starmap-host");
+  const chatLayoutEl = paneEl.querySelector("#stella-chat-layout");
+
+  const chatColumn = chatLayoutEl.querySelector(".nexus-chat-col");
+  const title = document.getElementById("herdr-active-title");
+  function centerPortrait() {
+    if (!title || !chatColumn.offsetWidth) return;
+    const bar = title.closest(".harness-topbar").getBoundingClientRect();
+    const col = chatColumn.getBoundingClientRect();
+    const center = col.left + col.width / 2 - bar.left;
+    title.style.setProperty("--chief-center", center + "px");
+  }
+  paneEl.__chiefResize?.disconnect();
+  paneEl.__chiefResize = new ResizeObserver(centerPortrait);
+  paneEl.__chiefResize.observe(chatColumn);
+  centerPortrait();
+
+  function syncTopbarStarmapBtn() {
+    const btn = document.querySelector("#chief-starmap-open");
+    if (!btn) return;
+    btn.setAttribute("aria-expanded", sharedUiState.stellaStarmapOpen ? "true" : "false");
+  }
+
+  function closeStellaStarmap() {
+    sharedUiState.stellaStarmapOpen = false;
+    if (paneEl.__stellaStarmapCtrl) {
+      paneEl.__stellaStarmapCtrl.destroy?.();
+      paneEl.__stellaStarmapCtrl = null;
+    }
+    if (starmapHostEl) {
+      starmapHostEl.hidden = true;
+      starmapHostEl.replaceChildren();
+    }
+    if (chatLayoutEl) chatLayoutEl.hidden = false;
+    centerPortrait();
+    syncTopbarStarmapBtn();
+    inputEl?.focus?.();
+  }
+
+  function openStellaStarmap() {
+    if (!starmapHostEl) return;
+    sharedUiState.stellaStarmapOpen = true;
+    if (chatLayoutEl) chatLayoutEl.hidden = true;
+    starmapHostEl.hidden = false;
+    syncTopbarStarmapBtn();
+    if (paneEl.__stellaStarmapCtrl) {
+      paneEl.__stellaStarmapCtrl.destroy?.();
+      paneEl.__stellaStarmapCtrl = null;
+    }
+    paneEl.__stellaStarmapCtrl = mountGalaxiaStarmap(starmapHostEl, {
+      level: "global",
+      exitLabel: "退出星图",
+      enableEscape: true,
+      avatar: agentSvg,
+      markdown: renderSafeMarkdown,
+      onExit: closeStellaStarmap,
+      onOpenSession: (sid) => {
+        closeStellaStarmap();
+        openHerdrSession?.(sid);
+      },
+      onOpenRoom: (rid) => {
+        closeStellaStarmap();
+        openSwarmRoom?.(rid);
+      },
+      onRoomUpdate: (next) => {
+        if (!next?.id) return;
+        const rooms = store.nexus.swarm_rooms || [];
+        const idx = rooms.findIndex((r) => r.id === next.id);
+        if (idx >= 0) rooms[idx] = { ...rooms[idx], ...next };
+        else rooms.push(next);
+        onStateChange?.();
+      },
+    });
+  }
+
+  syncTopbarStarmapBtn();
+  paneEl.__toggleChiefStarmap = () => {
+    if (sharedUiState.stellaStarmapOpen) closeStellaStarmap();
+    else openStellaStarmap();
+  };
+  if (sharedUiState.stellaStarmapOpen) {
+    openStellaStarmap();
+  }
+
+  function syncTopbarDrawerBtn() {
+    const btn = document.querySelector("#chief-drawer-open");
+    if (!btn) return;
+    btn.setAttribute("aria-expanded", sharedUiState.drawerCollapsed ? "false" : "true");
+  }
+  syncTopbarDrawerBtn();
+  paneEl.__toggleChiefDrawer = () => {
+    sharedUiState.drawerCollapsed = !sharedUiState.drawerCollapsed;
+    drawerEl.classList.toggle("is-collapsed", sharedUiState.drawerCollapsed);
+    syncTopbarDrawerBtn();
+  };
+
+  function mountChiefModelPicker() {
+    if (!brainHostEl) return;
+    const options = getGatewayModelOptions();
+    let currentModel = store.nexus.brain_model || curBrainModel;
+    let currentEffort = String(store.nexus.brain_reasoning_effort || "").trim();
+
+    brainHostEl.innerHTML = `
+      <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
+        <span class="model-picker-label"></span><span class="mtp-level"></span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
+        <div class="mtp-search">
+          <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" placeholder="搜索模型或服务商" aria-label="搜索模型或服务商" autocomplete="off">
+          <span data-mtp-count></span>
+        </div>
+        <div class="model-popover-list" data-mtp-models></div>
+        <div data-mtp-think-section></div>
+      </div>`;
+
+    const trigger = brainHostEl.querySelector("[data-mtp-trigger]");
+    const menu = brainHostEl.querySelector("[data-mtp-menu]");
+    const search = menu.querySelector("input");
+    const list = menu.querySelector("[data-mtp-models]");
+    const levelsHost = menu.querySelector("[data-mtp-think-section]");
+
+    const paintSelection = () => {
+      const selected = options.find((o) => o.value === currentModel);
+      const effortOpts = getGatewayReasoningOptions(currentModel);
+      trigger.title = currentModel || "选择模型";
+      trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || "选择模型";
+      trigger.querySelector(".mtp-level").textContent = effortOpts.length > 1
+        ? (currentEffort ? formatReasoningShort(currentEffort) : "默认")
+        : "";
+      levelsHost.hidden = effortOpts.length <= 1;
+      levelsHost.innerHTML = effortOpts.length > 1
+        ? `<span>思考强度</span><div class="mtp-levels">${effortOpts
+            .map((opt) => {
+              const pressed = (opt.value || "") === (currentEffort || "");
+              const shortText = opt.value ? formatReasoningShort(opt.value) : "默认";
+              return `<button type="button" data-mtp-think-val="${escapeHtml(opt.value)}" aria-pressed="${pressed}" title="${escapeHtml(opt.label)}">${escapeHtml(shortText)}</button>`;
+            })
+            .join("")}</div>`
+        : "";
+    };
+
+    const paintModels = () => {
+      const tokens = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const matches = options.filter((o) => {
+        const hay = `${o.label} ${o.value} ${o.sub || ""}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      });
+      menu.querySelector("[data-mtp-count]").textContent = String(matches.length);
+      list.innerHTML =
+        matches
+          .map((o) => {
+            const active = o.value === currentModel;
+            return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}" title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
+              <span class="mtp-name">${escapeHtml(o.label)}<small>${escapeHtml(o.sub || "")}</small></span>
+              ${active ? "✓" : ""}
+            </button>`;
+          })
+          .join("") || `<div class="account-note">没有找到匹配的模型</div>`;
+      list.scrollTop = 0;
+    };
+
+    const close = () => {
+      menu.classList.add("is-hidden");
+      trigger.setAttribute("aria-expanded", "false");
+    };
+
+    paintSelection();
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!menu.classList.contains("is-hidden")) return close();
+      for (const p of document.querySelectorAll(".model-popover, .telemetry-popover")) p.classList.add("is-hidden");
+      menu.classList.remove("is-hidden");
+      trigger.setAttribute("aria-expanded", "true");
+      search.value = "";
+      paintModels();
+      search.focus({ preventScroll: true });
+    });
+
+    search.addEventListener("input", paintModels);
+    menu.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        trigger.focus();
+      }
+    });
+    menu.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const modelBtn = e.target.closest("[data-mtp-model-val]");
+      const thinkBtn = e.target.closest("[data-mtp-think-val]");
+      if (!modelBtn && !thinkBtn) return;
+      if (modelBtn) {
+        currentModel = modelBtn.dataset.mtpModelVal;
+        paintSelection();
+        close();
+        applyNexusStateSnapshot(await api.nexusSetBrain(currentModel));
+        onStateChange?.();
+        return;
+      }
+      if (thinkBtn) {
+        currentEffort = thinkBtn.dataset.mtpThinkVal || "";
+        paintSelection();
+        close();
+        applyNexusStateSnapshot(await api.nexusSetBrain(null, currentEffort));
+        onStateChange?.();
+      }
+    });
+  }
+  if (gateway()) {
+    mountChiefModelPicker();
+  } else {
+    inputEl.disabled = sendBtn.disabled = true;
+    inputEl.placeholder = "请先在插件面板启用模型网关";
+  }
+
+  if (gateway() && !gatewayModels().length) {
+    gateway().loadModels()
+      .then((list) => {
+        if (Array.isArray(list) && list.length) {
+          if (document.contains(brainHostEl)) {
+            const isMenuOpen = Boolean(
+              brainHostEl.querySelector(".model-popover:not(.is-hidden)")
+            );
+            if (!isMenuOpen) mountChiefModelPicker();
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  function paintDrawerBody() {
+    for (const b of drawerTabsEl.querySelectorAll("[data-tab]")) {
+      b.classList.toggle("is-active", b.dataset.tab === sharedUiState.chiefDrawerTab);
+    }
+    drawerBodyEl.innerHTML = renderDrawerBodyHtml(sharedUiState.chiefDrawerTab, sharedUiState);
+    wireDrawerInteractions(drawerBodyEl, sharedUiState, paintDrawerBody, { openHerdrSession });
+  }
+
+  function buildToolTracesHtml(traces, { live = false } = {}) {
+    if (!Array.isArray(traces) || !traces.length) return "";
+    const rowsHtml = traces
+      .map((t) => {
+        const status = t.status || "done";
+        const dotCls =
+          status === "running" ? "is-running" : status === "error" ? "is-err" : "is-done";
+        const label = t.label || t.name || "只读工具";
+        const summary = t.summary || "";
+        const detail = t.detail || "";
+        return `
+          <div class="nexus-tool-row ${dotCls}">
+            <span class="nexus-tool-dot ${dotCls}"></span>
+            <span class="nexus-tool-label">${escapeHtml(label)}</span>
+            ${summary ? `<span class="nexus-tool-summary">${escapeHtml(summary)}</span>` : ""}
+            ${detail ? `<span class="nexus-tool-detail">${escapeHtml(detail)}</span>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+
+    if (live) {
+      return `
+        <div class="nexus-tool-live">
+          <div class="nexus-tool-live-head">
+            <span class="nexus-tool-ro-badge">只读自动</span>
+            <span>正在核实本地信息（${traces.length} 项）</span>
+          </div>
+          <div class="nexus-tool-list">${rowsHtml}</div>
+        </div>
+      `;
+    }
+
+    const errCount = traces.filter((t) => t.status === "error").length;
+    const summaryText = errCount
+      ? `已自动执行 ${traces.length} 项只读核实（${errCount} 项受限或失败）`
+      : `已自动执行 ${traces.length} 项只读核实`;
+    return `
+      <details class="nexus-tool-trace">
+        <summary class="nexus-tool-trace-sum">
+          <span class="nexus-tool-ro-badge">只读自动</span>
+          <span>${escapeHtml(summaryText)}</span>
+        </summary>
+        <div class="nexus-tool-list">${rowsHtml}</div>
+      </details>
+    `;
+  }
+
+  function paintFeed() {
+    const msgs = store.nexus.messages || [];
+    feedEl.classList.toggle("has-history", Boolean(msgs.length || store.nexus.thinking));
+    if (!msgs.length && !store.nexus.thinking) {
+      feedEl.innerHTML = `
+        <div class="nexus-welcome">
+          <p>${gateway() ? "主 Bot 已接入 Lumen 状态与 Galaxia 集群：只读查询自动核实本地项目，Dispersion 拆解默认预览确认后派发。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
+          <div class="nexus-starter-grid">
+            ${starters.map(
+              (item, idx) => `
+              <button class="nexus-starter-card" type="button" data-starter-idx="${idx}" title="${escapeHtml(item.prompt)}">
+                <strong>${escapeHtml(item.title)}</strong>
+                <span>${escapeHtml(item.prompt)}</span>
+              </button>
+            `
+            ).join("")}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const bodyHtml = msgs
+      .map((msg) => {
+        if (msg.role === "user") {
+          return `
+            <div class="nexus-msg-row is-user">
+              <div class="nexus-msg-col is-user">
+                <div class="nexus-msg-meta is-user">
+                  <span class="nexus-msg-name">你</span>
+                  ${msg.timestamp_ms ? `<span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>` : ""}
+                </div>
+                <div class="nexus-msg-user">${escapeHtml(msg.content)}</div>
+              </div>
+            </div>`;
+        }
+        const plan = msg.plan;
+        const planHtml = plan ? buildPlanCardHtml(msg, plan) : "";
+        const tracesHtml = buildToolTracesHtml(msg.tool_traces, { live: false });
+        const modelLabel = getGatewayModelDisplay(msg.model || store.nexus.brain_model || curBrainModel);
+        return `
+          <div class="nexus-msg-row is-bot">
+            <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+            <div class="nexus-msg-col is-bot">
+              <div class="nexus-msg-meta">
+                <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
+                <span class="nexus-msg-model">${escapeHtml(modelLabel)}</span>
+                ${store.nexus.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.nexus.brain_reasoning_effort))}</span>` : ""}
+                <span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
+              </div>
+              <div class="nexus-msg-bot">
+                ${tracesHtml}
+                <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
+                ${planHtml}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const liveToolsHtml = buildToolTracesHtml(store.nexus.streamingTools, { live: true });
+    const streamHtml = store.nexus.thinking
+      ? `
+        <div class="nexus-msg-row is-bot">
+          <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+          <div class="nexus-msg-col is-bot">
+            <div class="nexus-msg-meta">
+              <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
+              <span class="nexus-msg-model">${escapeHtml(getGatewayModelDisplay(store.nexus.brain_model || curBrainModel))}</span>
+              <span class="nexus-bot-time">${store.nexus.streamingTools?.length ? "只读核实中..." : "思考中..."}</span>
+            </div>
+            <div class="nexus-msg-bot is-streaming">
+              ${liveToolsHtml}
+              <div class="md-body">${
+                store.nexus.streamingText
+                  ? renderSafeMarkdown
+                    ? renderSafeMarkdown(store.nexus.streamingText)
+                    : escapeHtml(store.nexus.streamingText)
+                  : store.nexus.streamingTools?.length
+                  ? `<p style="color:var(--ink-muted);">正在汇总只读检查结果...</p>`
+                  : `<p style="color:var(--ink-muted);">正在思考...</p>`
+              }</div>
+            </div>
+          </div>
+        </div>
+      `
+      : "";
+
+    feedEl.innerHTML = bodyHtml + streamHtml;
+
+    for (const host of feedEl.querySelectorAll("[data-step-agent-host]")) {
+      const msgId = host.dataset.msgId;
+      const stepIdx = Number(host.dataset.stepIdx);
+      const isDraft = host.dataset.draft === "1";
+      const msg = store.nexus.messages.find((m) => m.id === msgId);
+      const step = msg?.plan?.steps?.[stepIdx];
+      if (!step) continue;
+      mountPopoverSelect(host, {
+        value: normalizeAgentKey(step.target),
+        compact: true,
+        disabled: !isDraft,
+        options: getAgentSelectOptions(agentSvg, agentDisplayName),
+        onChange: (val) => {
+          step.target = val;
+        },
+      });
+    }
+
+    feedEl.scrollTop = feedEl.scrollHeight;
+  }
+  paneEl.__orchPaintFeed = paintFeed;
+
+  function buildPlanCardHtml(msg, plan) {
+    const isDraft = plan.status === "draft";
+    const isCancelled = plan.status === "cancelled";
+    const isDispatched = plan.status === "dispatched";
+    const statusText = isCancelled ? "已取消" : isDispatched ? "已派发执行" : "待确认方案";
+    const statusCls = isCancelled ? "" : isDispatched ? "is-done" : "is-live";
+    const stepsHtml = (plan.steps || [])
+      .map((st, idx) => {
+        const badge = STEP_STATUS_MAP[st.status] || STEP_STATUS_MAP.pending;
+        const targetControl =
+          st.kind === "agent"
+            ? `<div data-step-agent-host data-msg-id="${escapeHtml(msg.id)}" data-step-idx="${idx}" data-draft="${isDraft ? "1" : "0"}"></div>`
+            : `<input class="nexus-step-input" data-step-field="target" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "群聊总目标" : ""}" value="${escapeHtml(st.target || "")}" ${isDraft ? "" : "disabled"} />`;
+        const jumpBtn =
+          st.kind === "agent" && st.ref_id
+            ? `<button class="btn btn-sm" type="button" data-orch-jump-session="${escapeHtml(st.ref_id)}">前往会话</button>`
+            : st.kind === "swarm" && st.ref_id
+            ? `<button class="btn btn-sm btn-primary" type="button" data-orch-jump-swarm="${escapeHtml(st.ref_id)}">进入群聊</button>`
+            : st.kind === "aria2" && st.status === "done"
+            ? `<button class="btn btn-sm" type="button" data-orch-jump-aria2>查看下载</button>`
+            : "";
+        const swarmMembersHtml =
+          st.kind === "swarm" && Array.isArray(st.swarm_members) && st.swarm_members.length
+            ? `<div class="nexus-plan-swarm-members">${st.swarm_members
+                .map(
+                  (m, mi) => `
+                <div class="nexus-plan-member-pill">
+                  ${renderMemberAvatarHtml(m, agentSvg, "is-xs")}
+                  <div class="nexus-plan-member-info">
+                    ${
+                      isDraft
+                        ? `<div class="nexus-plan-member-edit">
+                            <input class="input input-sm" type="text" data-swarm-plan-name="${idx}:${mi}" value="${escapeHtml(m.display_name || m.agent_type)}" placeholder="成员名称" />
+                            <span class="tag">${escapeHtml(m.agent_type)}</span>
+                            <input class="input input-sm" type="text" data-swarm-plan-role="${idx}:${mi}" value="${escapeHtml(m.role || "")}" placeholder="职责分工" />
+                          </div>`
+                        : `<strong>${escapeHtml(m.display_name || m.agent_type)}</strong> <span class="tag">${escapeHtml(m.agent_type)}</span>${m.role ? `<span class="account-note">· ${escapeHtml(m.role)}</span>` : ""}`
+                    }
+                  </div>
+                </div>
+              `
+                )
+                .join("")}</div>`
+            : "";
+
+        return `
+          <div class="nexus-plan-step ${!st.enabled ? "is-disabled" : ""}">
+            <div class="nexus-step-top">
+              <label class="nexus-step-check">
+                <input type="checkbox" data-step-field="enabled" data-step-idx="${idx}" ${st.enabled ? "checked" : ""} ${isDraft ? "" : "disabled"} />
+                <span class="nexus-step-title">${escapeHtml(st.title || `步骤 ${idx + 1}`)}</span>
+              </label>
+              <div class="nexus-step-badges">
+                <span class="tag">${escapeHtml(KIND_LABELS[st.kind] || st.kind)}</span>
+                ${targetControl}
+                <span class="nexus-pill-state ${badge.cls}">${escapeHtml(badge.text)}</span>
+                ${jumpBtn}
+              </div>
+            </div>
+            ${
+              (st.kind === "agent" || st.kind === "swarm") && (isDraft || st.cwd)
+                ? isDraft
+                  ? `<input class="nexus-step-cwd" data-step-field="cwd" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "共用项目目录（可选，留空用默认目录）" : "工作目录（可选，留空用默认目录）"}" value="${escapeHtml(st.cwd || "")}" />`
+                  : `<div class="nexus-step-cwd-readonly">目录: ${escapeHtml(st.cwd || "")}</div>`
+                : ""
+            }
+            ${swarmMembersHtml}
+            ${
+              isDraft
+                ? `<textarea class="nexus-step-payload" data-step-field="payload" data-step-idx="${idx}" rows="2" placeholder="${st.kind === "swarm" ? "可选：建群后由中枢发出的开场分工消息（可 @成员名）" : ""}">${escapeHtml(st.payload || "")}</textarea>`
+                : st.payload
+                ? `<div class="nexus-step-readonly">${escapeHtml(st.payload)}</div>`
+                : ""
+            }
+            ${st.error ? `<div class="nexus-step-err">${escapeHtml(st.error)}</div>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="nexus-plan-card ${isCancelled ? "is-cancelled" : ""}" data-plan-msg-id="${escapeHtml(msg.id)}">
+        <div class="nexus-plan-head">
+          <div class="nexus-plan-title"><span class="gold-diamond"></span><span>${escapeHtml(plan.summary || "执行调度方案")}</span></div>
+          <span class="nexus-pill-state ${statusCls}">${statusText}</span>
+        </div>
+        <div class="nexus-plan-steps">${stepsHtml}</div>
+        ${
+          isDraft
+            ? `
+            <div class="nexus-plan-foot">
+              <span class="account-note">可改派成员、勾选步骤或修改指令</span>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-sm" type="button" data-cancel-plan="${escapeHtml(msg.id)}" ${sharedUiState.dispatchingMsgId === msg.id ? "disabled" : ""}>取消</button>
+                <button class="btn btn-sm btn-primary" type="button" data-dispatch-plan="${escapeHtml(msg.id)}" ${sharedUiState.dispatchingMsgId === msg.id ? "disabled" : ""}>${
+                sharedUiState.dispatchingMsgId === msg.id ? "派发中..." : "确认派发执行"
+              }</button>
+              </div>
+            </div>
+          `
+            : ""
+        }
+      </div>
+    `;
+  }
+
+  paintFeed();
+  paintDrawerBody();
+
+  subscribeStore((topic) => {
+    if (
+      (topic === "plugin:mirage" || topic === "plugins") &&
+      sharedUiState.chiefDrawerTab === "cloud" &&
+      drawerBodyEl.isConnected
+    ) {
+      paintDrawerBody();
+    }
+  });
+
+  async function askChief(text) {
+    if (!gateway()) return openPlugins?.();
+    const clean = String(text || "").trim();
+    if (!clean || store.nexus.thinking) return;
+    store.nexus.thinking = true;
+    store.nexus.streamingText = "";
+    store.nexus.streamingTools = [];
+    store.nexus.messages = [
+      ...store.nexus.messages,
+      { id: `u-${Date.now()}`, role: "user", content: clean, plan: null, timestamp_ms: Date.now() },
+    ];
+    inputEl.value = "";
+    paintFeed();
+    sendBtn.disabled = true;
+    inputEl.disabled = true;
+    try {
+      const res = await api.nexusAskBrain(clean, buildLiveContextSnapshot());
+      store.nexus.thinking = false;
+      store.nexus.streamingText = "";
+      store.nexus.streamingTools = [];
+      if (res?.state) applyNexusStateSnapshot(res.state);
+      else applyNexusStateSnapshot(await api.nexusLoadState());
+    } catch (err) {
+      store.nexus.thinking = false;
+      store.nexus.streamingText = "";
+      store.nexus.streamingTools = [];
+      store.nexus.messages.push({
+        id: `err-${Date.now()}`,
+        role: "nexus",
+        content: `调用失败: ${String(err?.message || err)}`,
+        timestamp_ms: Date.now(),
+      });
+    } finally {
+      onStateChange?.();
+    }
+  }
+
+  drawerTabsEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tab]");
+    if (!btn) return;
+    sharedUiState.chiefDrawerTab = btn.dataset.tab;
+    paintDrawerBody();
+    if (sharedUiState.chiefDrawerTab === "cloud" && dreaming()?.isTakingOverNexus?.()) {
+      void dreaming()?.refresh?.().catch(() => {});
+    }
+  });
+
+  sendBtn.addEventListener("click", () => askChief(inputEl.value));
+  inputEl.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      askChief(inputEl.value);
+    }
+  });
+
+  feedEl.addEventListener("click", async (e) => {
+    const starter = e.target.closest("[data-starter-idx]");
+    if (starter) {
+      const item = starters[Number(starter.dataset.starterIdx)];
+      if (item) askChief(item.prompt);
+      return;
+    }
+    const dispatchBtn = e.target.closest("[data-dispatch-plan]");
+    if (dispatchBtn) {
+      const msgId = dispatchBtn.dataset.dispatchPlan;
+      const msg = store.nexus.messages.find((m) => m.id === msgId);
+      const cardEl = dispatchBtn.closest("[data-plan-msg-id]");
+      if (!msg?.plan || !cardEl) return;
+      const editedPlan = structuredClone(msg.plan);
+      editedPlan.steps = (editedPlan.steps || []).map((st, idx) => {
+        const chk = cardEl.querySelector(`[data-step-field="enabled"][data-step-idx="${idx}"]`);
+        const tgt = cardEl.querySelector(`[data-step-field="target"][data-step-idx="${idx}"]`);
+        const pay = cardEl.querySelector(`[data-step-field="payload"][data-step-idx="${idx}"]`);
+        const cwd = cardEl.querySelector(`[data-step-field="cwd"][data-step-idx="${idx}"]`);
+        const cwdVal = cwd ? cwd.value.trim() : (st.cwd || "");
+        const swarmMembers = Array.isArray(st.swarm_members)
+          ? st.swarm_members.map((m, mi) => {
+              const nameEl = cardEl.querySelector(`[data-swarm-plan-name="${idx}:${mi}"]`);
+              const roleEl = cardEl.querySelector(`[data-swarm-plan-role="${idx}:${mi}"]`);
+              return {
+                ...m,
+                display_name: nameEl ? (nameEl.value.trim() || null) : (m.display_name || null),
+                role: roleEl ? (roleEl.value.trim() || null) : (m.role || null),
+              };
+            })
+          : [];
+        return {
+          ...st,
+          enabled: chk ? chk.checked : st.enabled,
+          target: tgt ? tgt.value.trim() : st.target,
+          payload: pay ? pay.value.trim() : st.payload,
+          cwd: cwdVal || null,
+          swarm_members: swarmMembers,
+        };
+      });
+      if (!downloads() && editedPlan.steps.some(s=>s.enabled && s.kind==="aria2")) {
+        dispatchBtn.textContent="请启用下载插件或取消勾选下载步骤";
+        return;
+      }
+      sharedUiState.dispatchingMsgId = msgId;
+      paintFeed();
+      try {
+        const nextState = await api.nexusDispatchPlan(msgId, editedPlan);
+        applyNexusStateSnapshot(nextState);
+        if (editedPlan.steps.some((s) => s.enabled && s.kind === "aria2")) downloads()?.refresh();
+      } finally {
+        sharedUiState.dispatchingMsgId = null;
+        onStateChange?.();
+      }
+      return;
+    }
+    const cancelBtn = e.target.closest("[data-cancel-plan]");
+    if (cancelBtn) {
+      applyNexusStateSnapshot(await api.nexusCancelPlan(cancelBtn.dataset.cancelPlan));
+      onStateChange?.();
+      return;
+    }
+    const jumpSess = e.target.closest("[data-orch-jump-session]");
+    if (jumpSess) {
+      openHerdrSession?.(jumpSess.dataset.orchJumpSession);
+      return;
+    }
+    const jumpSwarm = e.target.closest("[data-orch-jump-swarm]");
+    if (jumpSwarm) {
+      openSwarmRoom?.(jumpSwarm.dataset.orchJumpSwarm);
+      return;
+    }
+    if (e.target.closest("[data-orch-jump-aria2]")) {
+      if (downloads()) downloads().open(); else openPlugins?.();
+    }
+  });
+}

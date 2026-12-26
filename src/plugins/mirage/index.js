@@ -12,6 +12,10 @@ export async function activate(ctx) {
     ctx.open();
     await view.runDreamNow({ force: true, prefer_llm: true });
   });
+  ctx.commands.register("sleep", "预览三层睡眠整理（干跑 + 溯源 + 零丢失校验）", async () => {
+    ctx.open();
+    await view.openSleepPreview();
+  });
   ctx.commands.register("search", "在 Mirage 记忆中进行混合检索", () => {
     ctx.open();
     view.focusSearch();
@@ -60,6 +64,15 @@ export async function activate(ctx) {
     state: () => structuredClone(state.data),
     getSnapshot: () => structuredClone(state.data),
     dreamNow: (opts) => view.runDreamNow(opts),
+    async sleepConsolidate(opts = {}) {
+      const res = await ctx.call("sleepConsolidate", {
+        dry_run: opts.dry_run !== undefined ? Boolean(opts.dry_run) : true,
+      });
+      if (res?.applied && res?.state) {
+        view.applySnapshot(res.state);
+      }
+      return res;
+    },
     isTakingOverNexus: () => Boolean(state.data.takeover_nexus),
     isUnifiedMemory: () => true,
     async search(query, opts = {}) {

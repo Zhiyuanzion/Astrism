@@ -129,6 +129,7 @@ struct Turn<'a> {
     /// Mirror of every `log` call so offline tests can assert on them.
     logs: Vec<(&'static str, String, Value)>,
     declined: bool,
+    blocked_reason: Option<String>,
     started: Instant,
 }
 
@@ -142,7 +143,10 @@ impl<'a> Turn<'a> {
     fn log(&mut self, kind: &'static str, content: &str, raw: Value) {
         if kind == "tool" && raw["phase"] == "start" {
             if let (Some(app), Some(name)) = (self.app, raw["toolName"].as_str()) {
-                crate::agent_hooks::tool(app, self.session, name);
+                if let Err(err) = crate::agent_hooks::tool_checked(app, self.session, name) {
+                    self.blocked_reason = Some(err);
+                    return;
+                }
             }
         }
         self.logs.push((kind, content.to_owned(), raw.clone()));
@@ -313,6 +317,7 @@ async fn drive<F: std::future::Future<Output = Result<(), String>>>(
         outbox: Vec::new(),
         logs: Vec::new(),
         declined: false,
+        blocked_reason: None,
         started: Instant::now(),
     };
     let mut lines = BufReader::new(reader).lines();
@@ -343,6 +348,9 @@ async fn drive<F: std::future::Future<Output = Result<(), String>>>(
                     continue;
                 }
                 let result = protocol.receive(&mut turn, &packet)?;
+                if let Some(reason) = turn.blocked_reason.take() {
+                    return Err(reason);
+                }
                 // Codex writes its rollout on turn/start. Publish the real ID
                 // before flushing that request, even if this turn later stops.
                 if !protocol.native_id().is_empty() {

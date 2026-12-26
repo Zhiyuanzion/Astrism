@@ -2,7 +2,7 @@ pub mod agents;
 pub mod approvals;
 pub mod attachments;
 pub mod herdr;
-pub mod nexus;
+pub mod stella;
 pub mod project_arch;
 pub mod project_files;
 pub mod run_control;

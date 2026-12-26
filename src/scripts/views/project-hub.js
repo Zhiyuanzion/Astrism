@@ -218,6 +218,10 @@ export function renderProjectHub(
     onExit: () => {
       if (!destroyed) onExit?.();
     },
+    onOpenLumen: () => {
+      setTab("lumen");
+      setCollapsed(false);
+    },
     onOpenSession: openSession,
     onOpenRoom: openRoom,
   });

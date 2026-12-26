@@ -28,10 +28,13 @@ export default {
     },
     {
       key: "defaultDispersionMode",
-      label: "默认 Dispersion 色散模式 (confirm / auto)",
-      type: "text",
+      label: "默认色散模式",
+      type: "select",
       default: "confirm",
-      placeholder: "confirm（确认后色散）或 auto（全自动色散）",
+      options: [
+        { value: "confirm", label: "确认后色散" },
+        { value: "auto", label: "自动色散" },
+      ],
     },
   ],
 };

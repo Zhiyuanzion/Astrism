@@ -1,0 +1,140 @@
+import { prismLight, prismPage, prismRay } from "./galaxia-prism.js";
+import { escapeHtml as esc } from "../store.js";
+import { icon } from "./library-groups.js";
+import { agentSvg } from "./herdr-agents.js";
+
+const TAU = Math.PI * 2;
+const labels = {
+  running: "运行中", done: "已完成", failed: "失败", idle: "空闲",
+  attention: "待处理", pending: "待确认", paused: "已暂停",
+};
+
+// Fit actual label boxes instead of shrinking the entire drawing as counts rise.
+export function orbitLayout(width, height, total) {
+  const compact = width < 540 || height < 400;
+  const label = Math.min(compact ? 104 : 126, Math.floor(width * .29));
+  const cx = width / 2, cy = height / 2 - 18;
+  const rx = Math.min(cx - label / 2 - 8, width * .37, height * .76);
+  const ry = Math.min(cy - 35, height * .37, Math.max(172, width * .52));
+  const box = compact ? 82 : 91;
+  const core = compact ? 102 : 122;
+  function place(n) {
+    for (const offset of [0, .5, .25]) {
+      const coords = [];
+      for (let i = 0; i < n; i++) {
+        const angle = (i + offset) * TAU / n - Math.PI / 2;
+        const x = Math.round(cx + Math.cos(angle) * rx);
+        const y = Math.round(cy + Math.sin(angle) * ry);
+        if (Math.abs(x-cx) < (label+core)/2 + 3 && Math.abs(y-cy) < (compact ? 104 : 126)) break;
+        if (coords.some(p => Math.abs(p.x-x) < label+3 && Math.abs(p.y-y) < box)) break;
+        coords.push({x,y});
+      }
+      if (coords.length === n) return coords;
+    }
+    return null;
+  }
+  let size = Math.min(total, 16);
+  let coords;
+  while (size && !(coords = place(size))) size--;
+  return { cx, cy, rx, ry, compact, label, size: size || 1, coords: coords || [] };
+}
+
+// A smaller, evenly spaced ring may collide even if a larger one fits.
+// In that case reuse evenly distributed slots from the validated full ring.
+export function orbitPage(width, height, count, requestedPage) {
+  const full = orbitLayout(width, height, count);
+  const pages = Math.max(1, Math.ceil(count / full.size));
+  const page = Math.min(pages - 1, Math.max(0, requestedPage));
+  const pageSize = Math.ceil(count / pages);
+  const first = page * pageSize;
+  const n = Math.min(pageSize, count - first);
+  const layout = n === full.size ? full : orbitLayout(width, height, n);
+  if (layout.coords.length < n) {
+    layout.coords = Array.from({length: n}, (_, i) => full.coords[Math.floor(i * full.size / n)]);
+  }
+  return {layout, first, page, pages, count: n};
+}
+
+function sky(width, height, {cx,cy,rx,ry,compact}) {
+  // Stable points prevent visible flicker during streaming updates.
+  let seed = 17;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  let stars = "", ticks = "";
+  for (let i = 0; i < Math.min(400, width*height/1750); i++) {
+    const x = Math.round(random()*width), y = Math.round(random()*height);
+    stars += i%19 ? `<circle cx="${x}" cy="${y}" r="${i%6 ? .7 : 1.2}" opacity="${(.14+random()*.45).toFixed(2)}"/>`
+      : `<path d="M${x} ${y-4}l.9 3.1 3.1.9-3.1.9-.9 3.1-.9-3.1-3.1-.9 3.1-.9z"/>`;
+  }
+  const r = compact ? 43 : 55;
+  for (let i=0;i<60;i++) ticks += `<path transform="rotate(${i*6})" d="M0 -${r}v-${i%5 ? 2 : 6}"/>`;
+  return `<g class="orbit-stars">${stars}</g>
+    <g class="orbit-grid" transform="translate(${cx} ${cy})">
+      <ellipse rx="${rx}" ry="${ry}"/>
+      <ellipse rx="${rx+16}" ry="${ry+14}" stroke-dasharray="1 6"/>
+      <ellipse rx="${rx*.67}" ry="${ry*.67}" stroke-dasharray="3 7"/>
+      <circle r="${r-4}"/><g class="orbit-ticks">${ticks}</g>
+    </g>`;
+}
+
+function nodeAttrs(n) {
+  if (n.kind === "project") return `data-project-path="${esc(n.path)}"`;
+  if (n.kind === "room") return `data-room-id="${esc(n.roomId)}"`;
+  if (n.kind === "session") return `data-sid="${esc(n.sid)}" data-session-title="${esc(n.title)}" data-agent-type="${esc(n.agent)}"`;
+  return "";
+}
+
+export function renderOrbit(viewport, model, state, avatar) {
+  const { entries, core, empty } = model;
+  const query = state.query.trim().toLowerCase();
+  const matches = query ? entries.filter(n => [n.title,n.agent,n.path,n.detail,n.role].join(" ").toLowerCase().includes(query)) : entries;
+  const width = Math.max(304, viewport.clientWidth);
+  const height = Math.max(340, viewport.clientHeight);
+  const slice = model.prism ? prismPage(width,height,matches,state.page)
+    : orbitPage(width,height,matches.length,state.page);
+  const {layout,page,pages} = slice;
+  state.page = page;
+  const visible = slice.visible ?? matches.slice(slice.first,slice.first+slice.count);
+  const {cx,cy,coords,label,compact} = layout;
+  const image = agent => (typeof avatar === "function" && avatar(agent)) || agentSvg(agent);
+  const links = [], nodes = [];
+  visible.forEach((n,i) => {
+    const {x,y} = coords[i];
+    const dx = x-cx, dy = y-cy;
+    const tone = n.tone || "idle";
+    const selected = state.selectedId === n.id;
+    const classes = `orbit-${tone}${selected ? " is-picked" : ""}`;
+    const path = `M${cx} ${cy} Q${cx+dx*.5+dy*.13} ${cy+dy*.5-dx*.13} ${x} ${y}`;
+    if (model.prism) {
+      links.push(prismRay(layout, coords[i], n.phase === "plan", classes));
+    } else links.push(`<path class="orbit-link ${classes}" d="${path}"/>`);
+    const detail = n.detail || labels[tone] || labels.idle;
+    const glyph = n.kind === "project" ? icon("folder",22) : n.kind === "room" ? icon("members",21) : image(n.agent);
+    nodes.push(`<button type="button" class="orbit-node ${classes}" data-node-id="${esc(n.id)}" data-node-kind="${n.kind}" data-phase="${n.phase || ""}" ${nodeAttrs(n)}
+      style="left:${x}px;top:${y}px" aria-pressed="${selected}" title="${esc([n.title,n.role,detail,n.path].filter(Boolean).join(" · "))}">
+      <span class="orbit-disc">${glyph}<i></i></span>
+      <span class="orbit-caption"><strong>${esc(n.title)}</strong><small>${esc(detail)}</small></span>
+    </button>`);
+  });
+  const stage = viewport.querySelector(".galaxia-stage");
+  Object.assign(viewport.dataset, {
+    mw: width, mh: height, vw: viewport.clientWidth, vh: viewport.clientHeight,
+  });
+  stage.style.cssText = `width:${width}px;height:${height}px;--orbit-label:${label}px;`;
+  stage.classList.toggle("orbit-small", compact);
+  viewport.classList.toggle("is-dispersing", Boolean(model.prism));
+  stage.innerHTML = `<svg class="galaxia-svg" width="${width}" height="${height}" aria-hidden="true">
+    ${sky(width,height,layout)}${links.join("")}${model.prism ? prismLight(layout) : ""}</svg>
+    <div class="galaxia-nodes-layer">
+      <div class="orbit-core" style="left:${cx}px;top:${cy}px" title="${esc(core.hint || core.title)}">
+        <div class="orbit-sun">${model.prism ? "" : core.html || image(core.agent)}</div>
+        <strong>${esc(core.title)}</strong><small>${esc(core.detail)}</small>
+      </div>${nodes.join("")}
+      ${visible.length ? "" : `<div class="orbit-empty" style="top:${cy+96}px">${esc(query ? "没有匹配的节点" : empty)}</div>`}
+    </div>`;
+  const pager = viewport.parentElement.querySelector(".orbit-pages");
+  pager.innerHTML = pages === 1 ? "" : `
+    <button data-orbit-step="-1" aria-label="上一页" ${state.page ? "" : "disabled"}>${icon("back",14)}</button>
+    <span>${state.page+1} / ${pages}</span>
+    <button data-orbit-step="1" aria-label="下一页" ${state.page+1<pages ? "" : "disabled"}>${icon("forward",14)}</button>`;
+  return {width,height};
+}

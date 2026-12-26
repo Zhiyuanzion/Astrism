@@ -1453,10 +1453,10 @@ mod tests {
             "Cargo.toml",
             "package.json",
             "README.md",
-            "nexus.rs",
+            "stella.rs",
             "token_parser.rs",
             "auth_middleware.ts",
-            "orchestrator.js",
+            "stella.js",
         ] {
             assert!(!is_sensitive_filename(allowed), "should allow {allowed}");
         }

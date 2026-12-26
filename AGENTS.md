@@ -6,13 +6,20 @@
 
 | 模块名 | 职责定位 | 后端位置 | 前端位置 |
 | :--- | :--- | :--- | :--- |
-| **Stella** | 主 Bot / 总控协调者（读 Agent 列表、读 Lumen、发起 Galaxia/Dispersion） | `src-tauri/src/commands/nexus.rs` | `src/scripts/views/orchestrator.js` |
-| **Galaxia** | 多 Agent 集群协作与三级星图可视化 | `src-tauri/src/commands/nexus/hive.rs` | `src/plugins/galaxia/`, `src/scripts/views/galaxia-starmap.js`, `hive.js` |
-| **Dispersion** | 色散任务拆解与委派（支持 `confirm` 预览确认与 `auto` 自动模式） | `src-tauri/src/commands/nexus/hive.rs` | `src/scripts/views/galaxia-starmap.js` |
+| **Stella** | 主 Bot / 总控协调者（读 Agent 列表、读 Lumen、发起 Galaxia/Dispersion） | `src-tauri/src/commands/stella.rs` | `src/scripts/views/stella.js` |
+| **Galaxia** | 多 Agent 集群协作与三级星图可视化 | `src-tauri/src/commands/stella/galaxia.rs` | `src/plugins/galaxia/`, `src/scripts/views/galaxia-starmap.js`, `galaxia.js` |
+| **Dispersion** | 色散任务拆解与委派（支持 `confirm` 预览确认与 `auto` 自动模式） | `src-tauri/src/commands/stella/galaxia/dispersion.rs` | `src/scripts/views/galaxia-dispersion.js`、`src/scripts/views/galaxia-starmap.js` |
 | **Lumen** | 双层状态系统（项目级 + 会话级：项目现状、用户需求、工作轨迹、架构缓存） | `src-tauri/src/plugins/lumen.rs` | `src/plugins/lumen/`, `src/scripts/views/lumen-popovers.js` |
 | **Mirage** | 长期记忆与零依赖中英文混合 BM25 检索 | `src-tauri/src/plugins/mirage.rs` | `src/plugins/mirage/` |
 | **Spark** | 输入预测（全局 `Efficient` 基于 Lumen + 精简结果 / `Boost` 完整上下文） | `src-tauri/src/plugins/spark.rs` | `src/plugins/spark/` |
 | **Iris** | 三档可视化（`Light`/`Standard`/`Boost` 沙箱）+ 实时编辑跟随 + 项目组件架构图 | `src-tauri/src/commands/project_arch.rs`, `mcp_bridge.rs` | `src/plugins/iris/`, `project-files.js`, `iris-arch.js` |
+
+### 模块入口与子文件
+
+- Herdr 的 `herdr.js` 负责装配会话视图。`herdr-messages.js`、`herdr-stream.js`、`herdr-suggestions.js`、`herdr-models.js` 分别负责消息渲染、流式更新、斜杠命令与提及、模型选择。后端子模块位于 `commands/herdr/`。
+- Stella 的 `stella.js` 保留主工作区及原有导出，抽屉、弹窗和协作房间分别位于 `stella-drawer.js`、`stella-dialogs.js` 和 `stella-room.js`。后端房间和任务调度位于 `commands/stella/rooms.rs` 与 `missions.rs`。
+- Galaxia 的 `galaxia.js` 负责视图交互，看板和拓扑位于 `galaxia-boards.js` 与 `galaxia-topology.js`。后端规划、执行、色散和 MCP 委派位于 `commands/stella/galaxia/`。
+- `src/styles/main.css` 按层叠顺序引入各模块样式，修改样式时请定位到对应子文件。
 
 ## 2. 插件化与公共服务复用规范
 
@@ -20,7 +27,7 @@
 2. **克制独立侧栏页面**：辅助型或配置型插件（如 `spark`、`lumen`、`iris`、`galaxia`）**不声明 `"view"` 权限**，统一收敛在「插件」页设置抽屉与上下文嵌入式入口，避免侧栏膨胀。
 3. **强制复用模型列表与公共服务**：
    - 任何需要选择模型的插件字段，一律声明 `picker: "gateway-model"`，并在自定义窗口中复用 `getService("modelGateway")?.models` 与 `createPopoverSelect`，严禁手写裸输入框或私自维护模型枚举。
-   - 多 Agent 协作一律复用 **Galaxia**（`galaxia-starmap.js`、`hive.rs` 与 `galaxia_*` MCP 工具），禁止另起炉灶重复造轮子。
+   - 多 Agent 协作一律复用 **Galaxia**（`galaxia-starmap.js`、`galaxia.rs` 与 `galaxia_*` MCP 工具），禁止另起炉灶重复造轮子。
 
 ## 3. 右侧停靠侧栏与空间布局规范
 
@@ -58,11 +65,11 @@
 | **下拉选择器** | `mountPopoverSelect(hostEl, { value, options, searchable, dropDirection, onChange })` | `src/scripts/popover-select.js` | **禁止**使用裸原生 `<select>`（插件设置页 `type: "select"` 与 `picker: "gateway-model"` 均已自动挂载 `mountPopoverSelect`） |
 | **确认 / 提示弹窗** | `showConfirmDialog(...)`、`showAlertDialog(...)` | `src/scripts/ui-utils.js` | **禁止**调用 `window.confirm` / `window.alert` / `window.prompt` |
 | **右键 / 浮层菜单** | `createContextMenuController()` | `src/scripts/ui-utils.js` | 统一复用焦点与定位管理，不手写裸绝对定位菜单 |
-| **分段切换器** | `.theme-segmented` + `.theme-seg-btn` | `src/styles/main.css` | 二选一 / 三选一档位切换优先复用 |
+| **分段切换器** | `.theme-segmented` + `.theme-seg-btn` | `src/styles/composer-settings.css` | 二选一 / 三选一档位切换优先复用 |
 | **平滑折叠与搜索高亮** | `attachSmoothHeight()`、`renderHighlightedMatch()`、`formatShortDateTime()`、`formatRelativeCountdown()` | `src/scripts/ui-utils.js` | 时间、高亮与折叠过渡统一复用 |
 | **模型目录选择器** | `picker: "gateway-model"` / `getService("modelGateway")?.models` + `mountPopoverSelect` | `src/scripts/views/plugins.js`、`src/plugins/magpie/` | 严禁手写模型输入框或私自硬编码模型列表 |
 | **矢量图标库** | `glyph(name, size)`、`icon(name, size)`、`iconButton(...)` | `src/scripts/plugins/packages.js`、`src/scripts/views/library-groups.js` | 新增插件图标统一登记在 `customLogos`，保证明暗双主题与 `currentColor` 一致 |
-| **右侧停靠侧栏** | `#swarm-panel` / `.swarm-resizer`、`#lumen-panel`、`mountProjectLumenInto()` | `src/styles/hive.css`、`src/scripts/views/lumen-popovers.js` | 所有右侧抽屉复用统一圆角 12px、44px 顶栏、拖拽调宽与互斥关闭规范 |
+| **右侧停靠侧栏** | `#swarm-panel` / `.swarm-resizer`、`#lumen-panel`、`mountProjectLumenInto()` | `src/styles/galaxia-panel.css`、`src/scripts/views/lumen-popovers.js` | 所有右侧抽屉复用统一圆角 12px、44px 顶栏、拖拽调宽与互斥关闭规范 |
 | **三级星图与项目主页** | `mountGalaxiaStarmap()`、`renderProjectHub()` | `src/scripts/views/galaxia-starmap.js`、`src/scripts/views/project-hub.js` | 统一复用星图引擎，不在其他页面另写拓扑图 |
 | **头像与拟人立绘** | `matchAgentGijinka()`、`installHeadPortraits()`、`DEFAULT_CHIEF_AVATAR` | `src/scripts/views/gijinka-card.js`、`src/scripts/store.js` | 头像与拟人卡统一走登记表 |
 | **对话渲染与公式** | `initChatDisplay()`、`latex-math.js`、`src/plugins/iris/` | `src/scripts/chat-display.js`、`src/scripts/latex-math.js` | Markdown、代码块、LaTeX 与 Iris 组件渲染统一复用 |

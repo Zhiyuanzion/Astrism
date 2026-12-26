@@ -1,0 +1,264 @@
+/* Three-level Galaxia canvas */
+.galaxia-3l-root.galaxia-starmap-wrap {
+  --orbit-paper: color-mix(in srgb, var(--surface-input) 94%, var(--blue-light));
+  --orbit-hairline: color-mix(in srgb, var(--blue) 17%, transparent);
+  container: orbit / inline-size;
+  gap: 0;
+  min-width: 0;
+  isolation: isolate;
+  background: var(--surface-canvas);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.galaxia-3l-root .galaxia-nav-bar {
+  padding: 10px 14px;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-paper);
+}
+.galaxia-3l-root .galaxia-nav-left { flex: 1; flex-wrap: nowrap; min-width: 120px; }
+.galaxia-3l-root .galaxia-breadcrumb { flex-wrap: nowrap; overflow: hidden; }
+.galaxia-3l-root .galaxia-crumb { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.galaxia-3l-root .galaxia-crumb.is-link { flex: none; }
+.galaxia-3l-root .galaxia-exit-btn { flex: none; background: transparent; border-color: transparent; padding: 0 5px; }
+.galaxia-3l-root .galaxia-exit-btn:hover { background: var(--surface-hover); }
+.orbit-tools, .orbit-footer, .orbit-actions, .orbit-pages, .orbit-zoom, .orbit-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.orbit-tools, .orbit-footer {
+  flex: none;
+  justify-content: space-between;
+  padding: 8px 14px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.orbit-tools { flex-wrap: wrap; background: var(--orbit-paper); }
+.orbit-footer { border-top: 1px solid var(--line); }
+.orbit-search, .orbit-action, .orbit-zoom, .orbit-pages:not(:empty) {
+  border: 1px solid var(--line);
+  background: var(--surface-paper);
+  border-radius: 9px;
+  height: 30px;
+}
+.orbit-search { padding: 0 9px; width: clamp(100px, 22cqw, 208px); }
+.orbit-search:focus-within { border-color: var(--blue); }
+.orbit-search input {
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+}
+.orbit-search input::placeholder { color: var(--ink-muted); }
+.orbit-pages:empty { display: none; }
+.orbit-actions { margin-left: auto; }
+.orbit-actions .theme-segmented { padding: 2px; display: flex; width: auto; gap: 2px; }
+.orbit-actions .theme-seg-btn { font-size: 12px; padding: 0 10px; height: 24px; white-space: nowrap; }
+.orbit-actions .theme-seg-btn[aria-pressed=true] { color: var(--blue); background: var(--surface-input); box-shadow: 0 1px 4px var(--line); }
+.orbit-pages button, .orbit-zoom button, .orbit-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  cursor: pointer;
+  gap: 4px;
+  color: var(--ink-soft);
+  padding: 0 8px;
+}
+.orbit-pages button, .orbit-zoom button { background: transparent; border: none; border-radius: 7px; height: 26px; min-width: 26px; padding: 0 5px; }
+.orbit-zoom button:first-child { font-size: 18px; }
+.orbit-zoom, .orbit-pages { gap: 2px; padding: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.orbit-zoom button:hover, .orbit-pages button:enabled:hover, .orbit-action:hover { background: var(--surface-selected); color: var(--blue); }
+.orbit-pages button:disabled { opacity: .4; cursor: default; }
+:root .galaxia-3l-root.galaxia-starmap-wrap .galaxia-canvas-viewport {
+  min-height: 0;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  background:
+    radial-gradient(ellipse at 50% 46%, color-mix(in srgb, var(--blue-light) 18%, transparent), transparent 50%),
+    radial-gradient(ellipse at 84% 88%, var(--blue-soft), transparent 55%),
+    radial-gradient(ellipse at 10% 14%, color-mix(in srgb, var(--gold-light) 9%, transparent), transparent 42%),
+    var(--orbit-paper);
+}
+.orbit-stars { fill: var(--blue); opacity: .58; }
+.orbit-grid { fill: none; stroke: var(--orbit-hairline); stroke-width: 1; }
+.orbit-ticks { stroke: var(--blue); opacity: .55; }
+.orbit-running { --signal: var(--blue); }
+.orbit-attention, .orbit-pending, .orbit-paused { --signal: var(--gold); }
+.orbit-failed { --signal: var(--danger); }
+.orbit-done { --signal: var(--success); }
+.orbit-idle { --signal: var(--ink-muted); }
+.orbit-link {
+  fill: none;
+  stroke: var(--signal);
+  opacity: .38;
+  stroke-width: 1.35;
+}
+.orbit-link.orbit-idle { stroke: var(--blue); opacity: .23; }
+.orbit-link.orbit-running, .orbit-link.is-picked {
+  stroke-width: 1.8;
+  opacity: .85;
+  stroke-dasharray: 7 5;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-link.orbit-running { animation: orbit-stream 2s linear infinite; }
+  .orbit-disc { transition: transform .16s ease, box-shadow .16s ease; }
+}
+@keyframes orbit-stream { to { stroke-dashoffset: -36; } }
+.orbit-core, .orbit-node {
+  --disc: 44px;
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  transform: translate(-50%, calc(var(--disc) / -2));
+  width: var(--orbit-label);
+  border: none;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+  text-align: center;
+  line-height: 1.35;
+  gap: 5px;
+}
+.orbit-node { cursor: pointer; border-radius: 12px; }
+.orbit-core { --disc: 78px; width: 122px; cursor: default; gap: 0; }
+.orbit-sun, .orbit-disc {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: var(--disc);
+  height: var(--disc);
+  border-radius: 50%;
+  background: var(--surface-input);
+  color: var(--blue);
+  border: 1px solid var(--orbit-hairline);
+  box-shadow: 0 0 0 4px var(--orbit-paper), 0 4px 14px var(--orbit-hairline);
+}
+.orbit-sun {
+  overflow: hidden;
+  background: var(--surface-input);
+  box-shadow: 0 0 0 4px var(--orbit-paper), 0 0 0 5px var(--blue-light), 0 0 32px var(--orbit-hairline);
+}
+.orbit-sun img, .orbit-disc img, .orbit-disc svg, .orbit-sun svg { width: 58%; height: 58%; object-fit: contain; border-radius: 24%; }
+.orbit-sun img:not([class]) { width: 100%; height: 100%; object-fit: cover; }
+.orbit-node[data-node-kind=project] svg { fill: var(--blue-soft); stroke-width: 1.6; }
+.orbit-disc i {
+  position: absolute;
+  bottom: -1px;
+  right: -1px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--surface-input);
+  background: var(--signal);
+}
+.orbit-running .orbit-disc, .orbit-node:is(:hover,:focus-visible,.is-picked) .orbit-disc {
+  border-color: var(--signal);
+  box-shadow: 0 0 0 4px color-mix(in srgb,var(--signal) 15%,var(--orbit-paper)), 0 0 24px var(--orbit-hairline);
+}
+.orbit-node:is(:hover,:focus-visible,.is-picked) .orbit-disc { transform: scale(1.1); }
+.orbit-caption, .orbit-core strong, .orbit-core small {
+  max-width: 100%;
+  border-radius: 8px;
+  background: var(--orbit-paper);
+  padding: 1px 5px;
+}
+.orbit-caption strong, .orbit-caption small, .orbit-core strong, .orbit-core small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+}
+.orbit-core strong { margin-top: 14px; font-size: 16px; }
+.orbit-caption small, .orbit-core small { font-size: 11.5px; font-weight: 450; color: var(--ink-soft); }
+.orbit-caption small { margin-top: 1px; }
+.orbit-node:is(:hover,:focus-visible,.is-picked) strong, .orbit-running small { color: var(--blue); }
+.orbit-failed small { color: var(--danger); }
+.orbit-small .orbit-node { --disc: 36px; }
+.orbit-small .orbit-core { --disc: 60px; width: 102px; }
+.orbit-small .orbit-core strong { margin-top: 12px; font-size: 14px; }
+.orbit-small .orbit-caption strong { font-size: 12px; }
+.orbit-empty { position: absolute; left: 50%; transform: translateX(-50%); color: var(--ink-soft); font-size: 13px; width: 85%; text-align: center; }
+@container orbit (max-width: 560px) {
+  .galaxia-3l-root.is-compact .galaxia-nav-bar { padding: 7px 8px; gap: 4px; }
+  .galaxia-3l-root.is-compact .galaxia-nav-left { flex: 1 1 100%; }
+  .galaxia-3l-root.is-compact .galaxia-nav-right { margin: 0; padding-left: 6px; }
+  .orbit-tools, .orbit-footer { padding: 6px 9px; font-size: 11px; gap: 4px; }
+  .orbit-actions .theme-seg-btn { padding: 0 6px; font-size: 11px; }
+  .orbit-pages button { min-width: 19px; padding: 0 2px; }
+  .orbit-footer > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .orbit-action { padding: 0 5px; }
+}
+
+/* Dispersion light mode: match Stella starmap light canvas with sunlit white-gold beam */
+:root .galaxia-3l-root.galaxia-starmap-wrap .galaxia-canvas-viewport.is-dispersing {
+  --prism-beam: #ffffda;
+  --prism-spark: #ffffff;
+  --prism-edge: rgba(255, 255, 255, 0.88);
+}
+.is-dispersing .orbit-sun { visibility: hidden; }
+.dispersion-glass { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--prism-beam, #ffffda) 65%, transparent)) drop-shadow(0 2px 6px color-mix(in srgb, var(--spectrum-blue) 22%, transparent)); }
+.dispersion-ray.is-incident { filter: drop-shadow(0 0 4px rgba(212, 190, 120, 0.45)) drop-shadow(0 0 8px rgba(255, 255, 218, 0.75)); }
+.dispersion-ray { fill: none; stroke: currentColor; }
+.dispersion-ray .ray-spark { stroke: var(--prism-spark, var(--dream-light)); stroke-width: 2.6; stroke-linecap: round; stroke-dasharray: 3 97; }
+@media (prefers-reduced-motion: no-preference) {
+  .dispersion-ray .ray-spark { animation: dispersion-travel 2.8s linear infinite; }
+}
+@keyframes dispersion-travel { to { stroke-dashoffset: -100; } }
+
+/* Dispersion dark mode: preserve night sky & white light beam */
+:root[data-theme="dark"] .galaxia-3l-root.galaxia-starmap-wrap .galaxia-canvas-viewport.is-dispersing {
+  --orbit-paper: var(--dream-night);
+  --prism-beam: var(--dream-light);
+  --prism-spark: var(--dream-light);
+  --prism-edge: var(--dream-light);
+  background: radial-gradient(ellipse at 50% 46%, var(--dream-horizon), var(--dream-night) 68%);
+}
+:root[data-theme="dark"] .dispersion-ray.is-incident { filter: none; }
+:root[data-theme="dark"] .is-dispersing :is(.orbit-caption,.orbit-core strong,.orbit-core small,.orbit-empty) {
+  color: var(--dream-light);
+  background: color-mix(in srgb,var(--dream-night) 84%,transparent);
+}
+:root[data-theme="dark"] .is-dispersing .orbit-caption small { color: var(--dream-mist); }
+:root[data-theme="dark"] .is-dispersing .orbit-stars { fill: var(--dream-mist); }
+:root[data-theme="dark"] .is-dispersing .orbit-grid { stroke: var(--dream-mist); opacity: .24; }
+:root[data-theme="dark"] .is-dispersing .orbit-ticks { stroke: var(--dream-mist); }
+:root[data-theme="dark"] .is-dispersing .orbit-disc { background: var(--dream-light); }
+:root[data-theme="dark"] .is-dispersing .orbit-node.is-picked .orbit-disc { box-shadow: 0 0 0 4px var(--spectrum-cyan); }
+:root[data-theme="dark"] .dispersion-glass { filter: drop-shadow(0 0 6px var(--spectrum-blue)); }
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .galaxia-3l-root.galaxia-starmap-wrap .galaxia-canvas-viewport.is-dispersing {
+    --orbit-paper: var(--dream-night);
+    --prism-beam: var(--dream-light);
+    --prism-spark: var(--dream-light);
+    --prism-edge: var(--dream-light);
+    background: radial-gradient(ellipse at 50% 46%, var(--dream-horizon), var(--dream-night) 68%);
+  }
+  :root[data-theme="auto"] .dispersion-ray.is-incident { filter: none; }
+  :root[data-theme="auto"] .is-dispersing :is(.orbit-caption,.orbit-core strong,.orbit-core small,.orbit-empty) {
+    color: var(--dream-light);
+    background: color-mix(in srgb,var(--dream-night) 84%,transparent);
+  }
+  :root[data-theme="auto"] .is-dispersing .orbit-caption small { color: var(--dream-mist); }
+  :root[data-theme="auto"] .is-dispersing .orbit-stars { fill: var(--dream-mist); }
+  :root[data-theme="auto"] .is-dispersing .orbit-grid { stroke: var(--dream-mist); opacity: .24; }
+  :root[data-theme="auto"] .is-dispersing .orbit-ticks { stroke: var(--dream-mist); }
+  :root[data-theme="auto"] .is-dispersing .orbit-disc { background: var(--dream-light); }
+  :root[data-theme="auto"] .is-dispersing .orbit-node.is-picked .orbit-disc { box-shadow: 0 0 0 4px var(--spectrum-cyan); }
+  :root[data-theme="auto"] .dispersion-glass { filter: drop-shadow(0 0 6px var(--spectrum-blue)); }
+}
+
+.is-dispersing .orbit-grid ellipse { display: none; }
+.is-dispersing .orbit-caption small { max-width: calc(var(--orbit-label) - 10px); }

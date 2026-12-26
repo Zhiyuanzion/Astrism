@@ -123,11 +123,80 @@ export async function stageFiles(files, agent, terminal = false, cancelled = () 
   return ids;
 }
 
+function guessImageMime(name) {
+  switch (ext(name)) {
+    case "png": return "image/png";
+    case "jpg":
+    case "jpeg": return "image/jpeg";
+    case "gif": return "image/gif";
+    case "webp": return "image/webp";
+    default: return "";
+  }
+}
+
+function normalizeLocalPathKey(path) {
+  return String(path || "").trim().replaceAll("\\", "/").toLowerCase();
+}
+
+function baseFileName(path) {
+  const norm = String(path || "").trim().replaceAll("\\", "/");
+  return norm.split("/").filter(Boolean).pop() || "image.png";
+}
+
+function parseCodexExternalAttachments(text) {
+  if (!text.includes("<image ") && !text.startsWith("# Files mentioned by the user:")) {
+    return { text, files: [] };
+  }
+  const files = [];
+  const seen = new Set();
+  const pushImage = (rawPath, explicitName = "") => {
+    if (files.length >= MAX_FILES) return;
+    const path = String(rawPath || "").trim();
+    if (!path) return;
+    const name = String(explicitName || "").trim() || baseFileName(path);
+    const mime = guessImageMime(name) || guessImageMime(path);
+    if (!mime) return;
+    const key = normalizeLocalPathKey(path);
+    if (seen.has(key)) return;
+    seen.add(key);
+    files.push({ id: "", name, mime, size: 0, path, external: true, imported: true });
+  };
+
+  let body = text;
+  if (body.startsWith("# Files mentioned by the user:")) {
+    const reqMatch = /\r?\n## My request:\r?\n/.exec(body);
+    if (reqMatch) {
+      const header = body.slice(0, reqMatch.index);
+      body = body.slice(reqMatch.index + reqMatch[0].length);
+      const sectionRe = /^## ([^\r\n:]+):\r?\n([^\r\n]+)(?:\r?\n([^\r\n]+))?/gm;
+      let m;
+      while ((m = sectionRe.exec(header)) !== null) {
+        const fname = m[1].trim();
+        const fpath = m[2].trim();
+        const flag = (m[3] || "").trim();
+        if (/^Image attachment:\s*true$/i.test(flag) || guessImageMime(fname) || guessImageMime(fpath)) {
+          pushImage(fpath, fname);
+        }
+      }
+    }
+  }
+
+  const imageTagRe = /(?:^|\r?\n)<image\s+name=\[Image #\d+\]\s+path="([^"]+)">\r?\n?<\/image>(?=\r?\n|$)/g;
+  let stripped = body.replace(imageTagRe, (_, rawPath) => {
+    pushImage(rawPath);
+    return "";
+  });
+  stripped = stripped.trim();
+
+  if (!files.length) return { text, files: [] };
+  return { text: stripped || "请查看附件。", files };
+}
+
 // Only the user side of a transcript can have a Panel receipt. Never use a
 // transcript-supplied filesystem path or data URL; ask Rust to verify the ID.
 export function parseUserAttachments(raw) {
   const text = String(raw || "");
-  if (!text.includes("[Panel附件:")) return { text, files: [] };
+  if (!text.includes("[Panel附件:")) return parseCodexExternalAttachments(text);
   const lines = text.trimEnd().split(/\r?\n/);
   // Codex adds separate text items around each image. Only match wrappers
   // belonging to verified receipts below. Never open the path from the text.
@@ -163,6 +232,15 @@ export function parseUserAttachments(raw) {
 async function resolvePreview(item) {
   if (item.file) return { ...item, data: await readBase64(item.file) };
   if (item.data) return item;
+  if (item.external && item.path) {
+    const result = await api.readLocalImage(item.path);
+    if (!result || !result.data || !RASTER.has(result.mime)) {
+      throw new Error("无法读取本地图片缩略图。");
+    }
+    item.size = result.size || item.size;
+    item.mime = result.mime || item.mime;
+    return result;
+  }
   if (!ID.test(item.id)) throw new Error("缺少文件内容。");
   const result = await api.readAttachment(item.id);
   if (!result || result.id !== item.id || result.name !== item.name || result.size !== item.size) {
@@ -190,7 +268,7 @@ export async function showAttachmentPreview(item) {
   head.append(label, close);
   const body = node("div", "panel-file-body", "正在读取…");
   const foot = node("footer");
-  const status = node("span", "", sizeLabel(item.size));
+  const status = node("span", "", item.size ? sizeLabel(item.size) : "本地图片");
   status.setAttribute("role", "status");
   foot.append(status);
   dialog.append(head, body, foot);
@@ -199,8 +277,9 @@ export async function showAttachmentPreview(item) {
   dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
   dialog.showModal();
   try {
-    const { name, mime, data, path } = await resolvePreview(item);
+    const { name, mime, data, path, size } = await resolvePreview(item);
     if (!dialog.open) return;
+    if (size) status.textContent = sizeLabel(size);
     body.replaceChildren();
     if (RASTER.has(mime)) {
       const image = node("img");
@@ -283,7 +362,7 @@ function fileCard(item, remove) {
   preview.dataset.attachmentPreview = "";
   const icon = node("span", "panel-file-icon", image ? "图片" : (ext(item.name).slice(0, 5).toUpperCase() || "文件"));
   if (image) loadThumbnail(icon, item);
-  preview.title = item.name + " · " + sizeLabel(item.size);
+  preview.title = item.size ? (item.name + " · " + sizeLabel(item.size)) : (item.path || item.name);
   const text = node("b", "panel-file-label", item.name);
   preview.append(icon, text);
   preview.onclick = () => showAttachmentPreview(item);

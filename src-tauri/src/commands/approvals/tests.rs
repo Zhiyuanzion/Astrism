@@ -424,6 +424,7 @@ fn claude_thinking_streams_and_does_not_duplicate() {
         outbox: Vec::new(),
         logs: Vec::new(),
         declined: false,
+        blocked_reason: None,
         started: Instant::now(),
     };
     claude
@@ -453,6 +454,7 @@ fn claude_thinking_streams_and_does_not_duplicate() {
         outbox: Vec::new(),
         logs: Vec::new(),
         declined: false,
+        blocked_reason: None,
         started: Instant::now(),
     };
     claude.receive(&mut turn, &json!({"type":"system","subtype":"init","session_id":"thread-a"})).unwrap();
@@ -606,6 +608,7 @@ fn claude_init_warns_when_cli_falls_back_to_plan_mode() {
         outbox: Vec::new(),
         logs: Vec::new(),
         declined: false,
+        blocked_reason: None,
         started: Instant::now(),
     };
     let mut claude = claude::Claude::default().with_requested_mode("bypassPermissions");

@@ -227,6 +227,55 @@ pub async fn herdr_stage_attachment(
         .map_err(|e| e.to_string())?
 }
 
+fn read_local_image_sync(raw_path: &str) -> Result<Attachment, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("缺少图片路径".into());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("仅支持读取绝对路径的本地图片".into());
+    }
+    let meta = safe_metadata(&path, false)?;
+    if meta.len() == 0 || meta.len() > MAX_BYTES as u64 {
+        return Err("图片为空或超过 8 MiB 上限".into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    fs::File::open(&path)
+        .map_err(|_| "图片不存在或已被清理".to_string())?
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("读取图片失败：{e}"))?;
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return Err("图片为空或超过 8 MiB 上限".into());
+    }
+    let mime = file_mime(&bytes);
+    if !mime.starts_with("image/") {
+        return Err("仅允许读取 PNG、JPEG、WebP 或 GIF 图片文件".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("image")
+        .to_string();
+    Ok(Attachment {
+        id: String::new(),
+        name,
+        mime,
+        size: bytes.len(),
+        path,
+        data: Some(STANDARD.encode(&bytes)),
+    })
+}
+
+#[tauri::command]
+pub async fn herdr_read_local_image(path: String) -> Result<Attachment, String> {
+    tokio::task::spawn_blocking(move || read_local_image_sync(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn herdr_read_attachment(app: AppHandle, id: String) -> Result<Attachment, String> {
     let dir = root(&app)?;
@@ -530,5 +579,21 @@ mod tests {
             assert_eq!(argv[1], format!("@{}", image.path.display()));
             assert_eq!(argv.last().unwrap(), "msg");
         }
+    }
+
+    #[test]
+    fn read_local_image_accepts_png_and_rejects_non_image() {
+        let dir = Fixture::new();
+        let png_path = dir.0.join("codex-clipboard-test.png");
+        fs::write(&png_path, STANDARD.decode(PNG).unwrap()).unwrap();
+        let loaded = read_local_image_sync(png_path.to_str().unwrap()).unwrap();
+        assert_eq!(loaded.mime, "image/png");
+        assert_eq!(loaded.name, "codex-clipboard-test.png");
+        assert_eq!(loaded.data.as_deref(), Some(PNG));
+
+        let txt_path = dir.0.join("secret.txt");
+        fs::write(&txt_path, b"not an image").unwrap();
+        assert!(read_local_image_sync(txt_path.to_str().unwrap()).is_err());
+        assert!(read_local_image_sync("relative.png").is_err());
     }
 }

@@ -1,3 +1,4 @@
+import { mountDreamScene } from "./dream-scene.js";
 import { renderMemoryCloudSvg } from "../../scripts/memory-cloud.js";
 import { mountPopoverSelect } from "../../scripts/popover-select.js";
 import { escapeHtml, store } from "../../scripts/store.js";
@@ -34,6 +35,7 @@ const MODE_LABELS = {
   "llm-synthesis": "LLM 异步合成",
   "local-heuristic": "本地启发归纳",
   "legacy-import": "旧记忆导入",
+  "sleep-consolidation": "三层睡眠整理",
 };
 
 const INTERVAL_PRESETS = [
@@ -65,6 +67,44 @@ function formatClock(ms) {
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
+  });
+}
+
+function formatSentAtLabel(item) {
+  const sent = String(item?.sent_at || "").trim();
+  if (!sent) return "";
+  const tz = String(item?.time_zone || "").trim();
+  if (tz && !sent.endsWith(tz)) return `${sent} ${tz}`;
+  return sent;
+}
+
+function formatTimeMetaHtml(item) {
+  const eventStr = formatSentAtLabel(item);
+  const savedMs = Number(item?.created_at_ms || 0);
+  const parts = [];
+  if (eventStr) {
+    parts.push(
+      `<span class="mrg-time-tag is-event" title="源消息事件时间">事件 ${escapeHtml(eventStr)}</span>`,
+    );
+  }
+  if (savedMs > 0) {
+    parts.push(
+      `<span class="mrg-time-tag is-saved" title="保存时间：${escapeHtml(formatClock(savedMs))}">保存 ${escapeHtml(formatAge(savedMs))}</span>`,
+    );
+  }
+  return parts.length ? `<span class="mrg-time-meta">${parts.join("")}</span>` : "";
+}
+
+function sortItemsByCreatedAt(items) {
+  return [...items].sort((a, b) => {
+    const pinDiff = Number(Boolean(b?.pinned)) - Number(Boolean(a?.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    const mergedDiff = Number(Boolean(a?.merged_into)) - Number(Boolean(b?.merged_into));
+    if (mergedDiff !== 0) return mergedDiff;
+    const expDiff =
+      Number(a?.temporal_state === "expired") - Number(b?.temporal_state === "expired");
+    if (expDiff !== 0) return expDiff;
+    return Number(b?.created_at_ms || 0) - Number(a?.created_at_ms || 0);
   });
 }
 
@@ -128,6 +168,9 @@ export function createState() {
     categoryFilter: "all",
     scopeFilter: "all", // "all" | "global" | "scoped"
     showExpired: false,
+    showMerged: false,
+    sleepPreview: null,
+    sleeping: false,
     selectedItemId: "",
     statusText: "",
     statusError: false,
@@ -196,11 +239,14 @@ export function initMirageView(ctx, state) {
       </div>
       <div class="mrg-header-actions">
         <button class="btn btn-sm btn-primary" type="button" data-mrg-action="dream">立即巩固</button>
+        <button class="btn btn-sm" type="button" data-mrg-action="sleep-preview">睡眠整理</button>
         <button class="btn btn-sm" type="button" data-mrg-action="copy-unified">复制统一记忆</button>
         <button class="btn btn-sm" type="button" data-mrg-action="import-legacy">导入旧记忆</button>
         <button class="btn btn-sm" type="button" data-mrg-action="preview-nexus">预览注入</button>
       </div>
     </div>
+    <div class="mrg-scroll">
+    <section class="mrg-dream" aria-label="Stella 的梦境与记忆来源"></section>
     <div class="mrg-search-shell" data-mrg-search-shell>
       <div class="mrg-search-row">
         <span class="mrg-search-icon" aria-hidden="true">⌕</span>
@@ -228,8 +274,10 @@ export function initMirageView(ctx, state) {
       <div class="mrg-status-msg" data-mrg-status role="status"></div>
     </div>
     <div class="mrg-body" data-mrg-body></div>
+    </div>
   `;
 
+  const updateDreamScene = mountDreamScene(ctx, root.querySelector(".mrg-dream"));
   const takeoverBadgeEl = root.querySelector("[data-mrg-takeover-badge]");
   const unifiedBadgeEl = root.querySelector("[data-mrg-unified-badge]");
   const dreamBtn = root.querySelector('[data-mrg-action="dream"]');
@@ -354,7 +402,7 @@ export function initMirageView(ctx, state) {
                       .slice(0, 6)
                       .map((t) => `<span class="mrg-term-pill">${escapeHtml(t)}</span>`)
                       .join("")}</div>`
-                  : `<span class="mrg-panel-sub">${escapeHtml(formatAge(it.updated_at_ms || it.created_at_ms))}</span>`
+                  : formatTimeMetaHtml(it)
               }
             </div>
           </article>
@@ -524,6 +572,49 @@ export function initMirageView(ctx, state) {
     }
   }
 
+  async function openSleepPreview() {
+    if (state.sleeping) return;
+    state.sleeping = true;
+    updateDreamScene(state.data, true);
+    setStatus("正在执行三层睡眠整理干跑预览（Layer 1 聚类 + Layer 3 零丢失预检）…");
+    try {
+      const res = await ctx.call("sleepConsolidate", { dry_run: true });
+      state.sleepPreview = res;
+      state.tab = "memory";
+      setStatus(res?.plan?.summary || "已生成睡眠整理干跑预览");
+      renderBody();
+    } catch (err) {
+      setStatus(`睡眠整理预览失败：${errMsg(err)}`, true);
+    } finally {
+      state.sleeping = false;
+      updateDreamScene(state.data, state.dreaming);
+    }
+  }
+
+  async function applySleepConsolidation() {
+    if (state.sleeping) return;
+    state.sleeping = true;
+    updateDreamScene(state.data, true);
+    setStatus("正在执行三层睡眠整理并运行零丢失校验…");
+    try {
+      const res = await ctx.call("sleepConsolidate", { dry_run: false });
+      state.sleepPreview = res;
+      if (res?.state) applySnapshot(res.state);
+      const count = res?.plan?.total_merged_sources || 0;
+      setStatus(
+        res?.applied
+          ? `睡眠整理完成：归档 ${count} 条重复来源并保留完整溯源，零丢失校验通过`
+          : "当前无需要合并的重复记忆簇，零丢失校验通过",
+      );
+      renderBody();
+    } catch (err) {
+      setStatus(`睡眠整理已中止：${errMsg(err)}`, true);
+    } finally {
+      state.sleeping = false;
+      updateDreamScene(state.data, state.dreaming);
+    }
+  }
+
   async function openPreview(target) {
     state.previewTarget = target || "nexus";
     setStatus(`正在生成 ${state.previewTarget} 的注入预览…`);
@@ -643,6 +734,7 @@ export function initMirageView(ctx, state) {
   }
 
   function renderHeaderAndKpis() {
+    updateDreamScene(state.data, state.dreaming || state.sleeping);
     const d = state.data;
     const stats = d.stats || {};
     const totalTargets = stats.total_agent_count || d.agents_catalog.length;
@@ -806,19 +898,89 @@ export function initMirageView(ctx, state) {
     `;
   }
 
+  function renderSleepPreviewPanel() {
+    const sp = state.sleepPreview;
+    if (!sp?.plan) return "";
+    const plan = sp.plan;
+    const ver = sp.verification || {};
+    const clusters = Array.isArray(plan.clusters) ? plan.clusters : [];
+    const issues = Array.isArray(ver.issues) ? ver.issues : [];
+    const canApply = !sp.applied && clusters.length > 0 && ver.verified !== false;
+    return `
+      <div class="mrg-preview-box mrg-sleep-panel" data-mrg-sleep-panel>
+        <div class="mrg-panel-head">
+          <div>
+            <span class="mrg-panel-title">三层睡眠整理${sp.applied ? "（已应用）" : "（干跑预览）"}</span>
+            <span class="mrg-pill ${ver.verified ? "is-live" : "is-warn"}" style="margin-left:6px;">
+              ${ver.verified ? "零丢失校验通过" : `校验发现 ${issues.length} 个问题`}
+            </span>
+            <span class="mrg-pill is-muted" style="margin-left:4px;">
+              活跃 ${plan.total_active_before || 0} → ${plan.total_active_after || 0} · 保留置顶 ${ver.pinned_preserved_count || 0}
+            </span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            ${
+              canApply
+                ? `<button class="btn btn-sm btn-primary" type="button" data-mrg-sleep-apply ${state.sleeping ? "disabled" : ""}>确认执行整理</button>`
+                : ""
+            }
+            <button class="btn btn-sm" type="button" data-mrg-sleep-close>关闭</button>
+          </div>
+        </div>
+        <div class="mrg-panel-sub">${escapeHtml(plan.summary || "")}</div>
+        ${
+          issues.length
+            ? `<div class="mrg-search-empty is-err">${issues.map((m) => escapeHtml(m)).join("；")}</div>`
+            : ""
+        }
+        ${
+          clusters.length
+            ? `<div class="mrg-sleep-clusters">
+                ${clusters
+                  .map(
+                    (c) => `
+                  <div class="mrg-sleep-cluster">
+                    <div class="mrg-sleep-head">
+                      <div class="mrg-item-badges">
+                        <span class="mrg-pill is-violet">${escapeHtml(CATEGORY_LABELS[c.category] || c.category)}</span>
+                        <span class="mrg-pill is-blue">${escapeHtml(c.scope === "global" ? "统一" : c.scope)}</span>
+                        ${c.target_pinned ? `<span class="mrg-pill is-live">置顶保留原文</span>` : ""}
+                      </div>
+                      <span class="mrg-panel-sub">归档 ${c.merged_source_ids?.length || 0} 条 → ${escapeHtml(c.target_id)}</span>
+                    </div>
+                    <div class="mrg-item-content">${escapeHtml(c.proposed_content || c.target_content || "")}</div>
+                    ${
+                      c.earliest_sent_at || c.latest_sent_at
+                        ? `<div class="mrg-sleep-bounds">事件时间跨度：${escapeHtml(c.earliest_sent_at || "--")} ~ ${escapeHtml(c.latest_sent_at || "--")}</div>`
+                        : ""
+                    }
+                    <div class="mrg-panel-sub">${escapeHtml(c.rationale || "")}</div>
+                  </div>`,
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="mrg-search-empty">未发现需要合并归档的重复记忆簇，现有记忆库保持干净。</div>`
+        }
+      </div>
+    `;
+  }
+
   function renderMemoryTab() {
     const d = state.data;
     const items = d.items || [];
-    const filtered = items.filter((it) => {
-      if (!state.showExpired && it.temporal_state === "expired") return false;
-      if (state.categoryFilter !== "all" && it.category !== state.categoryFilter) return false;
-      const scope = it.scope || "global";
-      if (state.scopeFilter === "global" && scope !== "global") return false;
-      if (state.scopeFilter === "scoped" && scope === "global") return false;
-      return true;
-    });
+    const filtered = sortItemsByCreatedAt(
+      items.filter((it) => {
+        if (!state.showMerged && it.merged_into) return false;
+        if (!state.showExpired && it.temporal_state === "expired") return false;
+        if (state.categoryFilter !== "all" && it.category !== state.categoryFilter) return false;
+        const scope = it.scope || "global";
+        if (state.scopeFilter === "global" && scope !== "global") return false;
+        if (state.scopeFilter === "scoped" && scope === "global") return false;
+        return true;
+      }),
+    );
     const cloudInputs = items
-      .filter((it) => state.showExpired || it.temporal_state !== "expired")
+      .filter((it) => !it.merged_into && (state.showExpired || it.temporal_state !== "expired"))
       .map((it) => ({
         id: it.id,
         tag: CATEGORY_LABELS[it.category] || it.category || "事实",
@@ -838,6 +1000,7 @@ export function initMirageView(ctx, state) {
     ];
 
     return `
+      ${renderSleepPreviewPanel()}
       ${renderPreviewPanel()}
       <div class="mrg-split">
         <div class="mrg-col mrg-col-left">
@@ -928,12 +1091,18 @@ export function initMirageView(ctx, state) {
             <div class="mrg-panel-head">
               <div>
                 <div class="mrg-panel-title">结构化记忆条目（${filtered.length}）</div>
-                <div class="mrg-panel-sub">置顶条目受保护不被裁剪；「跨 Agent 统一」条目将共享给全部已开启 Agent</div>
+                <div class="mrg-panel-sub">置顶条目受保护不被裁剪；按创建时间（created_at）倒序排列，区分事件时间与保存时间</div>
               </div>
-              <label class="toggle-check" style="font-size:11.5px;">
-                <input type="checkbox" data-mrg-show-expired ${state.showExpired ? "checked" : ""} />
-                <span>显示已过期</span>
-              </label>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <label class="toggle-check" style="font-size:11.5px;">
+                  <input type="checkbox" data-mrg-show-merged ${state.showMerged ? "checked" : ""} />
+                  <span>显示已归档合并</span>
+                </label>
+                <label class="toggle-check" style="font-size:11.5px;">
+                  <input type="checkbox" data-mrg-show-expired ${state.showExpired ? "checked" : ""} />
+                  <span>显示已过期</span>
+                </label>
+              </div>
             </div>
 
             <div class="mrg-chip-bar">
@@ -995,18 +1164,30 @@ export function initMirageView(ctx, state) {
                         const catLabel = CATEGORY_LABELS[it.category] || it.category || "事实";
                         const scope = it.scope || "global";
                         const isGlobal = scope === "global";
+                        const mergedFrom = Array.isArray(it.merged_from) ? it.merged_from : [];
+                        const isMerged = Boolean(it.merged_into);
                         return `
-                          <article class="mrg-item-card ${it.pinned ? "is-pinned" : ""} ${it.temporal_state === "expired" ? "is-expired" : ""}" data-mrg-item="${escapeHtml(it.id)}">
+                          <article class="mrg-item-card ${it.pinned ? "is-pinned" : ""} ${it.temporal_state === "expired" ? "is-expired" : ""} ${isMerged ? "is-merged" : ""}" data-mrg-item="${escapeHtml(it.id)}">
                             <div class="mrg-item-head">
                               <div class="mrg-item-badges">
                                 <span class="mrg-pill ${isGlobal ? "is-blue" : "is-warn"}">${isGlobal ? "跨 Agent 统一" : `专属: ${escapeHtml(scope)}`}</span>
                                 <span class="mrg-pill is-violet">${escapeHtml(catLabel)}</span>
                                 <span class="mrg-pill ${temp.cls}">${escapeHtml(temp.text)}</span>
                                 ${it.pinned ? `<span class="mrg-pill is-live">置顶</span>` : ""}
+                                ${isMerged ? `<span class="mrg-pill is-muted" title="已归档并入目标 ${escapeHtml(it.merged_into)}">已合并归档</span>` : ""}
+                                ${mergedFrom.length ? `<span class="mrg-pill is-blue" title="吸收来源：${escapeHtml(mergedFrom.join(", "))}">合并来源 ${mergedFrom.length}</span>` : ""}
                               </div>
-                              <span class="mrg-panel-sub">${escapeHtml(formatAge(it.updated_at_ms || it.created_at_ms))}</span>
+                              ${formatTimeMetaHtml(it)}
                             </div>
                             <div class="mrg-item-content">${escapeHtml(it.content)}</div>
+                            ${
+                              isMerged || it.earliest_sent_at || it.latest_sent_at
+                                ? `<div class="mrg-provenance-row">
+                                    ${isMerged ? `<span>mergedInto：<code>${escapeHtml(it.merged_into)}</code></span>` : ""}
+                                    ${it.earliest_sent_at || it.latest_sent_at ? `<span>事件时间跨度：${escapeHtml(it.earliest_sent_at || "--")} ~ ${escapeHtml(it.latest_sent_at || "--")}</span>` : ""}
+                                  </div>`
+                                : ""
+                            }
                             <div class="mrg-item-foot">
                               <div class="mrg-sources">
                                 <span>来源：</span>
@@ -1236,6 +1417,7 @@ export function initMirageView(ctx, state) {
     if (actionBtn) {
       const act = actionBtn.dataset.mrgAction;
       if (act === "dream") return void runDreamNow({ force: true, prefer_llm: true });
+      if (act === "sleep-preview") return void openSleepPreview();
       if (act === "settings") return void ctx.settings.open();
       if (act === "preview-nexus") return void openPreview(state.previewTarget || "nexus");
       if (act === "copy-unified") {
@@ -1436,6 +1618,17 @@ export function initMirageView(ctx, state) {
       return;
     }
 
+    if (e.target.closest("[data-mrg-sleep-apply]")) {
+      await applySleepConsolidation();
+      return;
+    }
+
+    if (e.target.closest("[data-mrg-sleep-close]")) {
+      state.sleepPreview = null;
+      renderBody();
+      return;
+    }
+
     if (e.target.closest("[data-mrg-close-preview]")) {
       state.previewData = null;
       state.previewTarget = "";
@@ -1516,6 +1709,11 @@ export function initMirageView(ctx, state) {
       await updateTuning({ max_prompt_chars: val });
       return;
     }
+    if (e.target.matches("[data-mrg-show-merged]")) {
+      state.showMerged = Boolean(e.target.checked);
+      renderBody();
+      return;
+    }
     if (e.target.matches("[data-mrg-show-expired]")) {
       state.showExpired = Boolean(e.target.checked);
       renderBody();
@@ -1552,6 +1750,7 @@ export function initMirageView(ctx, state) {
   return {
     refresh,
     runDreamNow,
+    openSleepPreview,
     refreshModelPicker: renderTuningBar,
     focusSearch() {
       searchInputEl?.focus();

@@ -296,3 +296,18 @@
   --control-h: 30px;
   --control-h-sm: 25px;
 }
+
+/* Chromatic light and the Mirage night sky */
+:root {
+  --spectrum-rose: #ff628c;
+  --spectrum-amber: #ffa353;
+  --spectrum-yellow: #ffe57a;
+  --spectrum-mint: #42ddb5;
+  --spectrum-cyan: #55d6ff;
+  --spectrum-blue: #648bff;
+  --spectrum-violet: #b792ff;
+  --dream-night: #171b43;
+  --dream-horizon: #514687;
+  --dream-mist: #c9ccff;
+  --dream-light: #fff7ef;
+}

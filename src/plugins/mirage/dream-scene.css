@@ -1,0 +1,64 @@
+.mrg-dream {
+  height: 278px;
+  margin: 12px 18px 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  position: relative;
+  color: var(--dream-light);
+  background: radial-gradient(ellipse at 50% 100%, var(--dream-horizon), transparent 74%),
+              linear-gradient(116deg, var(--dream-night), color-mix(in srgb,var(--dream-night) 72%,var(--spectrum-blue)),var(--dream-night));
+}
+.dream-sky { position: absolute; inset: 0; }
+.dream-cloud, .dream-stella { position: absolute; left: 50%; translate: -50% 0; }
+.dream-cloud {
+  width: 154px;
+  top: var(--dream-y);
+  filter: drop-shadow(0 0 12px color-mix(in srgb,var(--dream-mist) 55%,transparent));
+}
+.dream-stella { bottom: -3px; width: 142px; height: 157px; }
+.dream-stella img {
+  position: absolute;
+  left: 3%; bottom: 0;
+  width: 86%;
+  border-radius: 40%;
+  content: var(--large-closed, normal);
+  transform: rotate(-6deg);
+}
+.dream-stella svg { position: absolute; inset: 0; width: 100%; }
+.dream-agent {
+  position: absolute;
+  transform: translate(-50%,-20px);
+  width: 84px;
+  white-space: nowrap;
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  line-height: 1.25;
+  font-size: 12px;
+}
+.dream-agent span {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 3px;
+  border-radius: 50%;
+  background: var(--dream-light);
+  box-shadow: 0 0 0 3px var(--dream-night), 0 0 0 4px var(--signal), 0 0 16px var(--signal);
+}
+.dream-agent :is(img,svg) { width: 27px; height: 27px; object-fit: contain; border-radius: 8px; }
+.dream-agent strong { max-width: 86px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dream-agent small { font-size: 11px; color: var(--dream-mist); }
+.dream-agent.is-quiet { opacity: .68; }
+.dream-agent.is-quiet span { box-shadow: 0 0 0 3px var(--line-strong),0 0 0 4px var(--dream-mist); }
+.dream-packet { stroke-width: 4; stroke-dasharray: 1 99; stroke-linecap: round; filter: drop-shadow(0 0 4px currentColor); }
+@media (prefers-reduced-motion: no-preference) {
+  .dream-packet { animation: dream-send 3.6s linear infinite; }
+  .mrg-dream.is-dreaming .dream-packet { animation-duration: 1.5s; }
+  .dream-cloud { animation: dream-float 5s ease-in-out infinite; }
+  .dream-stella { animation: dream-breathe 4s ease-in-out infinite; transform-origin: center bottom; }
+}
+@keyframes dream-send { to { stroke-dashoffset: -100; } }
+@keyframes dream-float { 50% { transform: translateY(5px) rotate(2deg); } }
+@keyframes dream-breathe { 50% { transform: scale(1.015) translateY(2px); } }

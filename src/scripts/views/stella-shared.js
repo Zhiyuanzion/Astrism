@@ -1,0 +1,541 @@
+import { getService, listServices } from "../plugins/services.js";
+import { BUILTIN_AGENT_DEFS, BUILTIN_AGENT_KEYS, agentSwarmType } from "../../plugins/agents/shared.js";
+import { agentServiceKey } from "../chat-display.js";
+import { api } from "../api.js";
+import { DEFAULT_CHIEF_AVATAR, escapeHtml, notifyStore, store } from "../store.js";
+
+export const gateway=()=>getService("modelGateway");
+export const downloads=()=>getService("downloads");
+export const dreaming=()=>getService("mirage");
+export const gatewayModels=()=>gateway()?.models || [];
+
+
+
+
+
+
+
+
+
+const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
+
+const FALLBACK_AGENT_LABELS = Object.fromEntries(
+  BUILTIN_AGENT_DEFS.map((d) => [d.swarmAgentType || d.key, d.name || d.shortName || d.key]),
+);
+
+/**
+ * Dynamically read Swarm-eligible agents from active Agent plugins (`agent:*` services)
+ * merged with Herdr's enabled agent catalog (for custom non-builtin agents).
+ */
+export function getPluginSwarmAgents() {
+  const rows = Array.isArray(store.herdr.agents) ? store.herdr.agents : [];
+  const rowByNorm = new Map();
+  for (const r of rows) {
+    const rawType = r?.agent_type || r?.agentType;
+    if (!rawType) continue;
+    rowByNorm.set(normalizeAgentKey(rawType), r);
+  }
+
+  const pluginServices = listServices("agent:");
+  const pluginHostActive = pluginServices.length > 0;
+  const byId = new Map();
+
+  // 1. Primary source: active Agent plugins registered in the plugin host.
+  for (const svc of pluginServices) {
+    const desc = svc.value || {};
+    const rawKey = String(desc.key || svc.name.slice("agent:".length)).trim();
+    if (!rawKey) continue;
+    const id = normalizeAgentKey(rawKey);
+    const row = rowByNorm.get(id);
+    if (row && row.enabled === false) continue;
+    if (!byId.has(id)) {
+      byId.set(id, {
+        id,
+        label: desc.name || row?.display_name || row?.name || FALLBACK_AGENT_LABELS[id] || rawKey,
+        available: row ? row.available !== false : true,
+        pluginId: desc.pluginId || svc.ownerId || "",
+      });
+    }
+  }
+
+  // 2. Also include custom/non-builtin enabled agents from Herdr catalog
+  //    (skip built-in agents whose plugin is disabled when plugin host is active).
+  for (const [id, row] of rowByNorm.entries()) {
+    if (byId.has(id)) continue;
+    if (row.enabled === false) continue;
+    const svcKey = agentServiceKey(id);
+    if (pluginHostActive && BUILTIN_AGENT_PLUGIN_SET.has(svcKey) && !getService("agent:" + svcKey)) {
+      continue;
+    }
+    byId.set(id, {
+      id,
+      label: row.display_name || row.name || FALLBACK_AGENT_LABELS[id] || id,
+      available: row.available !== false,
+      pluginId: "",
+    });
+  }
+
+  // 3. Fallback only if neither plugins nor catalog have loaded yet.
+  if (!byId.size && !pluginHostActive && !rows.length) {
+    for (const [id, label] of Object.entries(FALLBACK_AGENT_LABELS)) {
+      byId.set(id, { id, label, available: true, pluginId: "" });
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+export function enabledKnownAgents() {
+  return getPluginSwarmAgents();
+}
+
+export const PRESET_AVATARS = [
+  { id: DEFAULT_CHIEF_AVATAR, label: "Stella" },
+  { id: "assets/gijinka/agy.png", label: "Gemini 娘" },
+  { id: "assets/gijinka/codex.png", label: "GPT 白龙娘" },
+  { id: "assets/gijinka/zcode.png", label: "GLM 娘" },
+  { id: "assets/gijinka/qwen.png", label: "Qwen 娘" },
+  { id: "assets/gijinka/deepseek.png", label: "DeepSeek 娘" },
+  { id: "assets/gijinka/kimi.png", label: "Kimi 娘" },
+  { id: "assets/gijinka/minimax.png", label: "MiniMax 娘" },
+  { id: "assets/agents/antigravity.webp", label: "Antigravity 徽章" },
+  { id: "assets/agents/codex.png", label: "Codex 徽章" },
+  { id: "assets/agents/pi.webp", label: "Pi 徽章" },
+  { id: "assets/agents/omp.png", label: "OMP 徽章" },
+];
+
+export const KIND_LABELS = {
+  agent: "Agent 执行",
+  swarm: "创建群聊",
+  aria2: "aria2 下载",
+  schedule: "定时巡检",
+  memory: "长期记忆",
+};
+
+export const STEP_STATUS_MAP = {
+  pending: { text: "待确认", cls: "" },
+  dispatched: { text: "已派发", cls: "is-live" },
+  done: { text: "已完成", cls: "is-done" },
+  failed: { text: "失败", cls: "is-err" },
+  skipped: { text: "已跳过", cls: "" },
+};
+
+export const STARTER_PROMPTS = [
+  {
+    title: "巡检项目进度",
+    prompt: "盘点我当前各项目的目录、Git 分支与近期提交，汇总一份项目进度表。",
+  },
+  {
+    title: "组建协作群聊",
+    prompt: "帮我创建一个多 Agent 协作群聊，按架构设计、编码实现、测试评审分配复数个成员并设定各自职责与头像。",
+  },
+  {
+    title: "统筹代码任务",
+    prompt: "先检查当前项目的目录与 Git 变更，再帮我拆解下一步开发计划：核心逻辑派给 Codex，前端或校验交给 Antigravity。",
+  },
+  {
+    title: "下载并归档偏好",service:"downloads",
+    prompt: "我想用 aria2 下载指定资源并记录我的保存目录偏好到长期记忆，请先出调度方案让我确认。",
+  },
+  {
+    title: "设置定时巡检",
+    prompt: "帮我建一个每 60 分钟运行一次的定时巡检计划，检查活跃会话和任务状态。",
+  },
+];
+
+export function memberKeyOf(member) {
+  return String(member?.id || member?.agent_type || "").trim();
+}
+
+export function renderMemberAvatarHtml(member, agentSvg, extraClass = "") {
+  const avatar = String(member?.avatar || "").trim();
+  if (avatar) {
+    return `<img class="swarm-avatar-img ${extraClass}" src="${escapeHtml(avatar)}" alt="${escapeHtml(member?.display_name || "")}" />`;
+  }
+  return agentSvg ? agentSvg(member?.agent_type || "") : "";
+}
+
+function resizeAvatarFile(file, maxSize = 1024) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!rawUrl) return resolve("");
+      const img = new Image();
+      img.onload = () => {
+        try {
+          if (Math.max(img.width, img.height) <= maxSize) return resolve(rawUrl);
+          const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round((img.width || maxSize) * scale));
+          const h = Math.max(1, Math.round((img.height || maxSize) * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/webp", 0.98));
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    };
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(file);
+  });
+}
+
+export function openAvatarPickerModal({ currentAvatar = "", agentType = "", agentSvg = null, onSelect } = {}) {
+  const existing = document.getElementById("hub-swarm-avatar-modal");
+  if (existing) existing.remove();
+  let selected = String(currentAvatar || "").trim();
+  const backdrop = document.createElement("div");
+  backdrop.id = "hub-swarm-avatar-modal";
+  backdrop.className = "hub-modal-backdrop";
+  backdrop.style.zIndex = "1300";
+  backdrop.innerHTML = `
+    <div class="hub-modal" style="width:min(440px, 92vw);">
+      <div class="hub-modal-head">
+        <h4>选择成员头像</h4>
+        <button class="icon-mini-btn" type="button" id="sav-close">✕</button>
+      </div>
+      <div class="chief-avatar-grid" id="sav-grid">
+        <button type="button" class="chief-avatar-opt ${!selected ? "is-active" : ""}" data-avatar-path="" title="使用默认 Agent 图标">
+          <span class="swarm-avatar-default-opt">${agentSvg ? agentSvg(agentType) : "默认"}</span>
+        </button>
+        ${PRESET_AVATARS.map(
+          (a) => `
+          <button type="button" class="chief-avatar-opt ${selected === a.id ? "is-active" : ""}" data-avatar-path="${escapeHtml(a.id)}" title="${escapeHtml(a.label)}">
+            <img src="${escapeHtml(a.id)}" alt="${escapeHtml(a.label)}" />
+          </button>
+        `
+        ).join("")}
+        <label class="chief-avatar-opt is-upload" title="从本地上传图片作为头像">
+          <span>+ 本地</span>
+          <input type="file" id="sav-upload" accept="image/*" style="display:none;" />
+        </label>
+      </div>
+      <div class="hub-modal-foot">
+        <button class="btn btn-sm" type="button" id="sav-cancel">取消</button>
+        <button class="btn btn-sm btn-primary" type="button" id="sav-confirm">确定</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+  const grid = backdrop.querySelector("#sav-grid");
+  grid.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-avatar-path]");
+    if (!btn) return;
+    selected = btn.dataset.avatarPath || "";
+    for (const el of grid.querySelectorAll(".chief-avatar-opt")) {
+      el.classList.toggle("is-active", el === btn);
+    }
+  });
+  backdrop.querySelector("#sav-upload").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await resizeAvatarFile(file);
+    if (dataUrl) {
+      selected = dataUrl;
+      onSelect?.(selected);
+      backdrop.remove();
+    }
+  });
+  const close = () => backdrop.remove();
+  backdrop.querySelector("#sav-close").addEventListener("click", close);
+  backdrop.querySelector("#sav-cancel").addEventListener("click", close);
+  backdrop.querySelector("#sav-confirm").addEventListener("click", () => {
+    onSelect?.(selected);
+    close();
+  });
+}
+
+export function openMemberEditModal({ roomId, member, agentSvg = null, onSaved } = {}) {
+  const existing = document.getElementById("hub-swarm-member-edit-modal");
+  if (existing) existing.remove();
+  const memId = memberKeyOf(member);
+  let selectedAvatar = String(member?.avatar || "").trim();
+  const backdrop = document.createElement("div");
+  backdrop.id = "hub-swarm-member-edit-modal";
+  backdrop.className = "hub-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="hub-modal" style="width:min(460px, 92vw);">
+      <div class="hub-modal-head">
+        <h4>编辑群成员档案</h4>
+        <button class="icon-mini-btn" type="button" id="sme-close">✕</button>
+      </div>
+      <div class="inline-field">
+        <label for="sme-name">成员名称</label>
+        <input class="input" id="sme-name" type="text" value="${escapeHtml(member?.display_name || "")}" placeholder="例如：后端架构师 / 测试专家" />
+      </div>
+      <div class="inline-field">
+        <label for="sme-role">成员职责</label>
+        <textarea class="input" id="sme-role" rows="2" placeholder="描述该成员在群聊中负责的分工与专长...">${escapeHtml(member?.role || "")}</textarea>
+      </div>
+      <div class="inline-field">
+        <label>成员头像</label>
+        <div class="chief-avatar-grid" id="sme-avatar-grid">
+          <button type="button" class="chief-avatar-opt ${!selectedAvatar ? "is-active" : ""}" data-avatar-path="" title="默认 Agent 图标">
+            <span class="swarm-avatar-default-opt">${agentSvg ? agentSvg(member?.agent_type) : "默认"}</span>
+          </button>
+          ${PRESET_AVATARS.map(
+            (a) => `
+            <button type="button" class="chief-avatar-opt ${selectedAvatar === a.id ? "is-active" : ""}" data-avatar-path="${escapeHtml(a.id)}" title="${escapeHtml(a.label)}">
+              <img src="${escapeHtml(a.id)}" alt="${escapeHtml(a.label)}" />
+            </button>
+          `
+          ).join("")}
+          <label class="chief-avatar-opt is-upload" title="从本地上传图片">
+            <span>+ 本地</span>
+            <input type="file" id="sme-avatar-upload" accept="image/*" style="display:none;" />
+          </label>
+        </div>
+      </div>
+      <div class="hub-modal-foot">
+        <button class="btn btn-sm" type="button" id="sme-cancel">取消</button>
+        <button class="btn btn-sm btn-primary" type="button" id="sme-save">保存修改</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+  const grid = backdrop.querySelector("#sme-avatar-grid");
+  grid.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-avatar-path]");
+    if (!btn) return;
+    selectedAvatar = btn.dataset.avatarPath || "";
+    for (const el of grid.querySelectorAll(".chief-avatar-opt")) {
+      el.classList.toggle("is-active", el === btn);
+    }
+  });
+  backdrop.querySelector("#sme-avatar-upload").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await resizeAvatarFile(file);
+    if (dataUrl) {
+      selectedAvatar = dataUrl;
+      for (const el of grid.querySelectorAll(".chief-avatar-opt")) el.classList.remove("is-active");
+    }
+  });
+  const close = () => backdrop.remove();
+  backdrop.querySelector("#sme-close").addEventListener("click", close);
+  backdrop.querySelector("#sme-cancel").addEventListener("click", close);
+  backdrop.querySelector("#sme-save").addEventListener("click", async () => {
+    const displayName = backdrop.querySelector("#sme-name").value.trim();
+    const role = backdrop.querySelector("#sme-role").value.trim();
+    const nextState = await api.swarmUpdateMember(roomId, memId, {
+      displayName: displayName || member?.display_name || "",
+      role: role || member?.role || "群聊协作",
+      avatar: selectedAvatar,
+    });
+    applyNexusStateSnapshot(nextState);
+    onSaved?.(nextState);
+    close();
+  });
+}
+
+export function formatAge(ms) {
+  if (!ms) return "--";
+  const diff = Math.max(0, Math.floor((Date.now() - Number(ms)) / 60000));
+  if (diff < 1) return "刚刚";
+  if (diff < 60) return `${diff}m`;
+  const h = Math.floor(diff / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}
+
+export function normalizeAgentKey(raw) {
+  return agentSwarmType(raw, "antigravity");
+}
+
+export function buildLiveContextSnapshot() {
+  const liveTerms = store.herdr.sessions
+    .filter((s) => s.is_live)
+    .map((s) => `${s.agent} (term=${s.id}, status=${s.status}, model=${s.model || "default"}${s.project ? `, project=${s.project}` : ""})`);
+
+  const projects = new Set();
+  for (const s of store.herdr.sessions || []) {
+    if (s?.project) projects.add(String(s.project).trim());
+  }
+  for (const s of store.herdr.agentSessions || []) {
+    if (s?.cwd) projects.add(String(s.cwd).trim());
+  }
+  const projectList = [...projects].filter(Boolean).slice(0, 12);
+
+  return [
+    `Herdr: ${store.herdr.online ? "在线" : "离线"}; 活跃终端: ${liveTerms.length ? liveTerms.join("; ") : "暂无(按需自动启动)"}`,
+    `已知项目提示: ${projectList.length ? projectList.join(" | ") : "可调用 list_projects 工具发现本机项目"}`,
+    gateway() ? "模型额度: "+gateway().summary() : "模型网关插件未启用",
+    downloads() ? "下载服务: "+downloads().summary() : "下载服务未启用，请勿生成下载计划",
+  ].join("\n");
+}
+
+export function getGatewayModelOptions() {
+  const raw = gatewayModels();
+  const opts = raw.map((m) => ({
+    value: m.id,
+    label: m.display_name || m.id,
+    sub: m.owned_by || "",
+  }));
+  const cur = String(store.nexus.brain_model || "").trim();
+  if (cur && !opts.some((o) => o.value === cur)) {
+    opts.unshift({ value: cur, label: cur, sub: "当前" });
+  }
+  if (!opts.length) {
+    opts.push({
+      value: "agy-cli/gemini-4-hydrogen",
+      label: "Gemini 4 Hydrogen",
+      sub: "默认",
+    });
+  }
+  return opts;
+}
+
+export function getGatewayModelDisplay(modelId) {
+  const id = String(modelId || "").trim();
+  if (!id) return "未选模型";
+  const found = gatewayModels().find((m) => m.id === id);
+  return found?.display_name || id;
+}
+
+const REASONING_LABELS = {
+  none: "无推理 (None)",
+  minimal: "极简 (Minimal)",
+  low: "低 (Low)",
+  medium: "中 (Medium)",
+  high: "高 (High)",
+  xhigh: "极高 (XHigh)",
+  max: "最大 (Max)",
+};
+
+export function formatReasoningLabel(level) {
+  const k = String(level || "").trim().toLowerCase();
+  return REASONING_LABELS[k] || String(level || "");
+}
+
+export function formatReasoningShort(level) {
+  const k = String(level || "").trim().toLowerCase();
+  const map = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" };
+  return map[k] || String(level || "");
+}
+
+export function getGatewayReasoningOptions(modelId) {
+  const opts = [{ value: "", label: "默认推理", sub: "跟随模型" }];
+  const found = gatewayModels().find((m) => m.id === modelId);
+  const levels =
+    Array.isArray(found?.reasoning_levels) && found.reasoning_levels.length
+      ? found.reasoning_levels
+      : found?.reasoning === false
+      ? []
+      : ["low", "medium", "high", "xhigh"];
+  for (const lvl of levels) {
+    const val = String(lvl || "").trim();
+    if (!val || opts.some((o) => o.value === val)) continue;
+    opts.push({
+      value: val,
+      label: formatReasoningLabel(val),
+      sub: found?.reasoning_levels?.length ? gateway()?.name || "模型网关" : "通用",
+    });
+  }
+  const cur = String(store.nexus.brain_reasoning_effort || "").trim();
+  if (cur && !opts.some((o) => o.value === cur)) {
+    opts.push({ value: cur, label: formatReasoningLabel(cur), sub: "当前" });
+  }
+  return opts;
+}
+
+export function getSwarmMemberReasoningOptions(agentType, getAgentReasoningOptions) {
+  const opts = [{ value: "", label: "默认推理", sub: "跟随 Agent" }];
+  const seen = new Set([""]);
+  const agentLevels =
+    typeof getAgentReasoningOptions === "function"
+      ? getAgentReasoningOptions(agentType) || []
+      : [];
+  for (const item of agentLevels) {
+    const val = typeof item === "string" ? item : item?.value;
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    opts.push({
+      value: String(val),
+      label: typeof item === "object" && item?.label ? String(item.label) : formatReasoningLabel(val),
+      sub: typeof item === "object" && item?.sub ? String(item.sub) : "Agent",
+    });
+  }
+  return opts;
+}
+
+/// Only the agent's own CLI catalog is offered here — never the shared Magpie
+/// gateway list (each agent accepts only the ids it printed itself).
+export function getSwarmMemberModelOptions(agentType, getAgentModelOptions) {
+  const out = [{ value: "", label: "默认模型", sub: "跟随 Agent" }];
+  const seen = new Set([""]);
+  const agentOpts = typeof getAgentModelOptions === "function" ? getAgentModelOptions(agentType) || [] : [];
+  for (const o of agentOpts) {
+    if (!o?.value || seen.has(o.value)) continue;
+    seen.add(o.value);
+    out.push({
+      value: String(o.value),
+      label: String(o.label || o.value),
+      sub: String(o.sub || "Agent"),
+    });
+  }
+  return out;
+}
+
+export function getAgentSelectOptions(agentSvgFn, agentDisplayNameFn) {
+  return enabledKnownAgents().map((a) => {
+    const isLive = store.herdr.sessions.some(
+      (s) => s.is_live && normalizeAgentKey(s.agent) === a.id
+    );
+    return {
+      value: a.id,
+      label: agentDisplayNameFn ? agentDisplayNameFn(a.id) : a.label,
+      sub: isLive ? "在线" : "",
+      iconHtml: agentSvgFn ? agentSvgFn(a.id) : "",
+    };
+  });
+}
+
+export function applyNexusStateSnapshot(next) {
+  if (!next) return;
+  store.nexus.chief_name = next.chief_name || "Stella";
+  store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
+  store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
+  store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
+  store.nexus.brain_agent = next.brain_agent || "antigravity";
+  store.nexus.brain_terminal_id = next.brain_terminal_id || null;
+  store.nexus.messages = Array.isArray(next.messages) ? next.messages : [];
+  store.nexus.missions = Array.isArray(next.missions) ? next.missions : [];
+  store.nexus.memories = Array.isArray(next.memories) ? next.memories : [];
+  store.nexus.schedules = Array.isArray(next.schedules) ? next.schedules : [];
+  store.nexus.swarm_rooms = Array.isArray(next.swarm_rooms) ? next.swarm_rooms : [];
+  for (const r of store.nexus.swarm_rooms) {
+    const map = store.nexus.swarmStreaming?.[r.id];
+    if (!map) continue;
+    for (const key of Object.keys(map)) {
+      const stillWorking = (r.members || []).some(
+        (m) => m.agent_type === key && m.status === "working"
+      );
+      if (!stillWorking) delete map[key];
+    }
+  }
+  notifyStore("nexus");
+}
+
+export const sharedUiState = {
+  chiefDrawerTab: "cloud",
+  swarmDrawerTab: "overview",
+  swarmViewMode: "board",
+  swarmTopoSelectedAgent: "",
+  drawerCollapsed: false,
+  swarmDrawerCollapsed: false,
+  cloudTag: "",
+  cloudMemId: "",
+  activeDoc: "SOUL.md",
+  docTip: "",
+  schedKindValue: "agent",
+  dispatchingMsgId: null,
+  stellaStarmapOpen: false,
+};

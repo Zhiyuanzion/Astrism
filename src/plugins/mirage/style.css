@@ -1,3 +1,5 @@
+@import url("./dream-scene.css");
+
 #view-mirage {
   position: relative;
 }
@@ -160,7 +162,7 @@
   gap: 8px;
   max-height: 320px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   padding-right: 4px;
 }
 
@@ -468,10 +470,13 @@
 }
 
 /* Main Body */
-.mrg-body {
+.mrg-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+
+.mrg-body {
   padding: 14px 18px 24px;
   display: flex;
   flex-direction: column;
@@ -701,7 +706,7 @@
   gap: 8px;
   max-height: 480px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   padding-right: 4px;
 }
 
@@ -1062,4 +1067,92 @@
 .plugin-model-picker-host .popover-select-trigger {
   width: 100%;
   justify-content: space-between;
+}
+
+/* Source event time vs saved-at metadata & provenance */
+.mrg-time-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.mrg-time-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.mrg-time-tag.is-event {
+  border-color: var(--blue-soft);
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.mrg-provenance-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.mrg-provenance-row code {
+  color: var(--ink-soft);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0 4px;
+}
+
+.mrg-item-card.is-merged {
+  opacity: 0.78;
+  border-style: dashed;
+}
+
+/* Three-tier sleep consolidation preview panel */
+.mrg-sleep-panel {
+  border-color: var(--blue);
+  background: var(--surface-paper);
+}
+
+.mrg-sleep-clusters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.mrg-sleep-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-canvas);
+}
+
+.mrg-sleep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mrg-sleep-bounds {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--blue);
 }

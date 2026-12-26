@@ -1,151 +1,848 @@
-//! Opt-in, local Agent lifecycle notifications. No prompt, tool arguments or credentials.
+//! Opt-in, local Agent lifecycle hooks. No prompt, tool arguments or credentials.
 use crate::{commands::herdr::AgentChatSession, models::now_ms};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
+    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::mpsc;
+use tokio::{io::AsyncReadExt, sync::mpsc};
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+const MAX_STDOUT_BYTES: usize = 16 * 1024;
+const MAX_CONFIG_HASH_BYTES: usize = 256 * 1024;
+const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+const MAIN_SOURCE_NAME: &str = "agent-hooks.json";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Rule {
-    enabled: bool,
-    program: String,
+    pub enabled: bool,
+    pub program: String,
     #[serde(default)]
-    args: Vec<String>,
+    pub args: Vec<String>,
+    /// Optional regex matcher tested against the event target.
+    /// Empty or `None` matches all occurrences of the event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
 }
-type Rules = BTreeMap<String, Rule>;
-const EVENTS: [&str; 5] = [
+
+/// Per-event list of hook rules.
+/// Accepts both legacy single-object JSON and array JSON via `deserialize_rules_bytes`.
+pub type Rules = BTreeMap<String, Vec<Rule>>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookDecision {
+    pub blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl HookDecision {
+    pub fn allow() -> Self {
+        Self {
+            blocked: false,
+            reason: None,
+        }
+    }
+
+    pub fn block(reason: impl Into<String>) -> Self {
+        let trimmed = reason.into().trim().to_string();
+        Self {
+            blocked: true,
+            reason: (!trimmed.is_empty()).then_some(trimmed),
+        }
+    }
+
+    pub fn into_result(self, event: &str, target: &str) -> Result<(), String> {
+        if !self.blocked {
+            return Ok(());
+        }
+        let detail = self
+            .reason
+            .unwrap_or_else(|| "被自定义 Hook 阻止".to_string());
+        if target.is_empty() {
+            Err(format!("Hook ({event}) 已阻止：{detail}"))
+        } else {
+            Err(format!("Hook ({event} / {target}) 已阻止：{detail}"))
+        }
+    }
+}
+
+pub const EVENTS: [&str; 5] = [
     "SessionStart",
     "TurnStart",
     "ToolCall",
     "TurnEnd",
     "SessionEnd",
 ];
-fn validate(rules: &Rules) -> Result<(), String> {
-    for (event, rule) in rules {
-        if !EVENTS.contains(&event.as_str()) {
-            return Err("未知 Hook 事件".into());
-        }
-        if rule.enabled {
-            let path = Path::new(&rule.program);
-            if !path.is_absolute() || !path.is_file() {
-                return Err(format!("{event} 需要可执行程序的完整路径"));
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RuleOrList {
+    Many(Vec<Rule>),
+    One(Rule),
+}
+
+pub fn deserialize_rules_value(value: Value) -> Result<Rules, String> {
+    let raw: BTreeMap<String, RuleOrList> =
+        serde_json::from_value(value).map_err(|e| format!("Hook 配置格式无效：{e}"))?;
+    let mut rules = Rules::new();
+    for (event, entry) in raw {
+        let list = match entry {
+            RuleOrList::Many(items) => items,
+            RuleOrList::One(item) => vec![item],
+        };
+        rules.insert(event, list);
+    }
+    Ok(rules)
+}
+
+pub fn deserialize_rules_bytes(bytes: &[u8]) -> Result<Rules, String> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("无法解析 Hook JSON：{e}"))?;
+    deserialize_rules_value(value)
+}
+
+/// Returns the target string matched by `Rule::matcher`:
+/// - `ToolCall`: `tool` if non-empty, otherwise `agent`.
+/// - `TurnEnd`: `result` if non-empty, otherwise `agent`.
+/// - All other events (`SessionStart`, `TurnStart`, `SessionEnd`): `tool` if non-empty,
+///   otherwise `agent` if non-empty, otherwise `event`.
+pub fn match_target<'a>(event: &'a str, agent: &'a str, tool: &'a str, result: &'a str) -> &'a str {
+    match event {
+        "ToolCall" => {
+            if !tool.is_empty() {
+                tool
+            } else {
+                agent
             }
-            #[cfg(windows)]
-            if !path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        }
+        "TurnEnd" => {
+            if !result.is_empty() {
+                result
+            } else {
+                agent
+            }
+        }
+        _ => {
+            if !tool.is_empty() {
+                tool
+            } else if !agent.is_empty() {
+                agent
+            } else {
+                event
+            }
+        }
+    }
+}
+
+fn rule_matches(rule: &Rule, target: &str) -> bool {
+    if !rule.enabled {
+        return false;
+    }
+    let Some(pattern) = rule.matcher.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    Regex::new(pattern)
+        .map(|re| re.is_match(target))
+        .unwrap_or(false)
+}
+
+pub fn validate(rules: &Rules) -> Result<(), String> {
+    for (event, list) in rules {
+        if !EVENTS.contains(&event.as_str()) {
+            return Err(format!("未知 Hook 事件：{event}"));
+        }
+        for (idx, rule) in list.iter().enumerate() {
+            let label = format!("{event}[{idx}]");
+            if let Some(pattern) = rule
+                .matcher
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             {
-                return Err(format!("{event} 请选择 .exe 程序，脚本请使用解释器执行"));
+                Regex::new(pattern)
+                    .map_err(|e| format!("{label} 的 matcher 正则无效：{e}"))?;
+            }
+            if rule.enabled {
+                let path = Path::new(&rule.program);
+                if !path.is_absolute() || !path.is_file() {
+                    return Err(format!("{label} 需要可执行程序的完整路径"));
+                }
+                #[cfg(windows)]
+                if !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                {
+                    return Err(format!("{label} 请选择 .exe 程序，脚本请使用解释器执行"));
+                }
             }
         }
     }
     Ok(())
 }
 
-struct Job {
+pub fn hooks_dir_for(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("agent-hooks.d")
+}
+
+fn sorted_dir_json_files(hooks_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    if !hooks_dir.exists() {
+        return Ok(Vec::new());
+    }
+    if !hooks_dir.is_dir() {
+        return Err(format!("{} 不是目录", hooks_dir.display()));
+    }
+    let mut files = Vec::new();
+    let entries =
+        std::fs::read_dir(hooks_dir).map_err(|e| format!("无法读取 Hooks 目录：{e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取 Hooks 目录项失败：{e}"))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_json = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+        if !is_json {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        files.push((name, path));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+fn hash_file_into(hasher: &mut Sha256, path: &Path) {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            hasher.update([1u8]);
+            hasher.update(meta.len().to_le_bytes());
+            let mtime_nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            hasher.update(mtime_nanos.to_le_bytes());
+            if let Ok(file) = std::fs::File::open(path) {
+                let mut buf = Vec::new();
+                if file
+                    .take(MAX_CONFIG_HASH_BYTES as u64)
+                    .read_to_end(&mut buf)
+                    .is_ok()
+                {
+                    hasher.update((buf.len() as u64).to_le_bytes());
+                    hasher.update(&buf);
+                }
+            }
+        }
+        Err(_) => {
+            hasher.update([0u8]);
+        }
+    }
+}
+
+fn compute_fingerprint(main_path: &Path, hooks_dir: &Path) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"main:");
+    hash_file_into(&mut hasher, main_path);
+    hasher.update(b"dir:");
+    match sorted_dir_json_files(hooks_dir) {
+        Ok(files) => {
+            hasher.update((files.len() as u64).to_le_bytes());
+            for (name, path) in files {
+                hasher.update(name.as_bytes());
+                hasher.update([0u8]);
+                hash_file_into(&mut hasher, &path);
+            }
+        }
+        Err(err) => {
+            hasher.update(b"err:");
+            hasher.update(err.as_bytes());
+        }
+    }
+    hasher.finalize().to_vec()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RuleEntry {
     rule: Rule,
+    source: String,
+}
+
+struct Job {
+    entry: RuleEntry,
+    target: String,
     payload: Value,
 }
+
+struct ExecOutcome {
+    status: String,
+    decision: HookDecision,
+}
+
 #[derive(Default)]
 struct Registry {
+    /// Editable rules from `agent-hooks.json`.
+    file_rules: Rules,
+    /// Read-only rules loaded from `agent-hooks.d/*.json`.
+    dir_rules: Rules,
+    /// Merged effective rules (`file_rules` followed by sorted `dir_rules`).
     rules: Rules,
+    /// Merged rules retaining source filenames for diagnostics.
+    entries: BTreeMap<String, Vec<RuleEntry>>,
+    /// Sorted list of loaded `*.json` filenames from `agent-hooks.d/`.
+    dir_files: Vec<String>,
     recent: VecDeque<Value>,
     dropped: u64,
     error: Option<String>,
+    reload_error: Option<String>,
+    fingerprint: Option<Vec<u8>>,
 }
+
+impl Registry {
+    fn record(&mut self, job: &Job, outcome: &ExecOutcome) {
+        let event = job.payload["event"].as_str().unwrap_or_default();
+        self.recent.push_front(json!({
+            "event": event,
+            "target": job.target,
+            "time": now_ms(),
+            "status": outcome.status,
+            "blocked": outcome.decision.blocked,
+            "reason": outcome.decision.reason,
+            "matcher": job.entry.rule.matcher,
+            "source": job.entry.source,
+        }));
+        self.recent.truncate(20);
+    }
+}
+
 pub struct Hooks {
     path: PathBuf,
+    hooks_dir: PathBuf,
     registry: Arc<Mutex<Registry>>,
     tx: mpsc::Sender<Job>,
 }
-async fn execute(job: &Job) -> String {
-    let mut cmd = tokio::process::Command::new(&job.rule.program);
+
+fn build_payload(event: &str, sid: &str, agent: &str, cwd: &str, tool: &str, result: &str) -> Value {
+    // STRICT PRIVACY RED LINE: Never include user prompt or tool arguments here.
+    json!({
+        "event": event,
+        "session_id": sid,
+        "agent": agent,
+        "cwd": cwd,
+        "tool": tool,
+        "result": result,
+        "timestamp_ms": now_ms(),
+    })
+}
+
+fn parse_decision_json(raw: &str) -> Option<HookDecision> {
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let obj = val.as_object()?;
+    if obj.get("block").and_then(Value::as_bool) == Some(true) {
+        let reason = obj
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        Some(HookDecision::block(reason))
+    } else {
+        Some(HookDecision::allow())
+    }
+}
+
+pub fn parse_decision(stdout: &[u8]) -> HookDecision {
+    let text = String::from_utf8_lossy(stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return HookDecision::allow();
+    }
+    if let Some(decision) = parse_decision_json(trimmed) {
+        return decision;
+    }
+    if let Some(last_line) = trimmed.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
+        if last_line.starts_with('{') && last_line.ends_with('}') {
+            if let Some(decision) = parse_decision_json(last_line) {
+                return decision;
+            }
+        }
+    }
+    HookDecision::allow()
+}
+
+fn build_command_env(
+    program: &str,
+    args: &[String],
+    payload: &Value,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    // Never interpolate event data into CLI args or run inside the agent's checkout.
+    cmd.args(args)
+        .env("ASTRISM_HOOK_EVENT", payload.to_string())
+        .env_remove("ASTRISM_MCP_TOKEN")
+        .env_remove("ASTRISM_MCP_URL")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(parent) = Path::new(program).parent() {
+        cmd.current_dir(parent);
+    }
+    cmd
+}
+
+async fn read_bounded_stdout<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
+    let mut captured = Vec::with_capacity(MAX_STDOUT_BYTES.min(1024));
+    let mut chunk = [0u8; 2048];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remaining = MAX_STDOUT_BYTES.saturating_sub(captured.len());
+                if remaining > 0 {
+                    let take = n.min(remaining);
+                    captured.extend_from_slice(&chunk[..take]);
+                }
+                // Keep draining past the cap so the child never stalls on a full pipe.
+            }
+        }
+    }
+    captured
+}
+
+fn read_bounded_stdout_sync<R: Read>(mut reader: R) -> Vec<u8> {
+    let mut captured = Vec::with_capacity(MAX_STDOUT_BYTES.min(1024));
+    let mut chunk = [0u8; 2048];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remaining = MAX_STDOUT_BYTES.saturating_sub(captured.len());
+                if remaining > 0 {
+                    let take = n.min(remaining);
+                    captured.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+    }
+    captured
+}
+
+fn outcome_from_result(
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+) -> ExecOutcome {
+    let decision = parse_decision(stdout);
+    let label = if decision.blocked {
+        "已阻止".into()
+    } else if status.success() {
+        "成功".into()
+    } else {
+        format!("退出码 {}", status.code().unwrap_or(-1))
+    };
+    ExecOutcome {
+        status: label,
+        decision,
+    }
+}
+
+async fn execute_async(job: &Job) -> ExecOutcome {
+    let mut cmd = tokio::process::Command::new(&job.entry.rule.program);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     // Never interpolate event data into a command or run in the agent's checkout.
-    cmd.args(&job.rule.args)
+    cmd.args(&job.entry.rule.args)
         .env("ASTRISM_HOOK_EVENT", job.payload.to_string())
         .env_remove("ASTRISM_MCP_TOKEN")
         .env_remove("ASTRISM_MCP_URL")
         .kill_on_drop(true)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(parent) = Path::new(&job.rule.program).parent() {
+    if let Some(parent) = Path::new(&job.entry.rule.program).parent() {
         cmd.current_dir(parent);
     }
-    match tokio::time::timeout(Duration::from_secs(10), cmd.status()).await {
-        Ok(Ok(status)) if status.success() => "成功".into(),
-        Ok(Ok(status)) => format!("退出码 {}", status.code().unwrap_or(-1)),
-        Ok(Err(_)) => "启动失败".into(),
-        Err(_) => "超时".into(),
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            return ExecOutcome {
+                status: "启动失败".into(),
+                decision: HookDecision::allow(),
+            }
+        }
+    };
+    let stdout = child.stdout.take();
+    let run = async {
+        let reader_fut = async move {
+            match stdout {
+                Some(out) => read_bounded_stdout(out).await,
+                None => Vec::new(),
+            }
+        };
+        let (wait_res, out_bytes) = tokio::join!(child.wait(), reader_fut);
+        (wait_res, out_bytes)
+    };
+    match tokio::time::timeout(HOOK_TIMEOUT, run).await {
+        Ok((Ok(status), out_bytes)) => outcome_from_result(status, &out_bytes),
+        Ok((Err(_), _)) => ExecOutcome {
+            status: "启动失败".into(),
+            decision: HookDecision::allow(),
+        },
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            ExecOutcome {
+                status: "超时".into(),
+                decision: HookDecision::allow(),
+            }
+        }
     }
 }
+
+fn execute_blocking(job: &Job) -> ExecOutcome {
+    let mut cmd = build_command_env(&job.entry.rule.program, &job.entry.rule.args, &job.payload);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            return ExecOutcome {
+                status: "启动失败".into(),
+                decision: HookDecision::allow(),
+            }
+        }
+    };
+    let stdout_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || read_bounded_stdout_sync(out))
+    });
+    let deadline = Instant::now() + HOOK_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(true);
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => break Err(false),
+        }
+    };
+    let out_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    match status {
+        Ok(st) => outcome_from_result(st, &out_bytes),
+        Err(true) => ExecOutcome {
+            status: "超时".into(),
+            decision: HookDecision::allow(),
+        },
+        Err(false) => ExecOutcome {
+            status: "启动失败".into(),
+            decision: HookDecision::allow(),
+        },
+    }
+}
+
+fn merge_entries(
+    file_rules: &Rules,
+    dir_parsed: &[(String, Rules)],
+) -> (Rules, Rules, BTreeMap<String, Vec<RuleEntry>>) {
+    let mut dir_rules = Rules::new();
+    let mut merged_rules = Rules::new();
+    let mut entries: BTreeMap<String, Vec<RuleEntry>> = BTreeMap::new();
+
+    for (event, list) in file_rules {
+        for rule in list {
+            merged_rules
+                .entry(event.clone())
+                .or_default()
+                .push(rule.clone());
+            entries.entry(event.clone()).or_default().push(RuleEntry {
+                rule: rule.clone(),
+                source: MAIN_SOURCE_NAME.to_string(),
+            });
+        }
+    }
+    for (filename, rules) in dir_parsed {
+        for (event, list) in rules {
+            for rule in list {
+                dir_rules
+                    .entry(event.clone())
+                    .or_default()
+                    .push(rule.clone());
+                merged_rules
+                    .entry(event.clone())
+                    .or_default()
+                    .push(rule.clone());
+                entries.entry(event.clone()).or_default().push(RuleEntry {
+                    rule: rule.clone(),
+                    source: filename.clone(),
+                });
+            }
+        }
+    }
+    (dir_rules, merged_rules, entries)
+}
+
+fn reload_registry(main_path: &Path, hooks_dir: &Path, reg: &mut Registry, force: bool) {
+    let fp = compute_fingerprint(main_path, hooks_dir);
+    if !force && reg.fingerprint.as_deref() == Some(fp.as_slice()) {
+        return;
+    }
+
+    let mut file_rules = Rules::new();
+    let mut main_error = None;
+    if main_path.exists() {
+        match std::fs::read(main_path) {
+            Ok(bytes) => match deserialize_rules_bytes(&bytes) {
+                Ok(parsed) => {
+                    main_error = validate(&parsed).err();
+                    file_rules = parsed;
+                }
+                Err(err) => main_error = Some(err),
+            },
+            Err(err) => main_error = Some(format!("无法读取本地 Hook 配置：{err}")),
+        }
+    }
+
+    let mut dir_parsed: Vec<(String, Rules)> = Vec::new();
+    let mut dir_files: Vec<String> = Vec::new();
+    let mut reload_errors: Vec<String> = Vec::new();
+    match sorted_dir_json_files(hooks_dir) {
+        Ok(files) => {
+            for (name, path) in files {
+                match std::fs::read(&path) {
+                    Ok(bytes) => match deserialize_rules_bytes(&bytes) {
+                        Ok(parsed) => match validate(&parsed) {
+                            Ok(()) => {
+                                dir_files.push(name.clone());
+                                dir_parsed.push((name, parsed));
+                            }
+                            Err(err) => reload_errors.push(format!("{name}: {err}")),
+                        },
+                        Err(err) => reload_errors.push(format!("{name}: {err}")),
+                    },
+                    Err(err) => reload_errors.push(format!("{name}: 读取失败：{err}")),
+                }
+            }
+        }
+        Err(err) => reload_errors.push(err),
+    }
+
+    let (dir_rules, merged_rules, entries) = merge_entries(&file_rules, &dir_parsed);
+    reg.file_rules = file_rules;
+    reg.dir_rules = dir_rules;
+    reg.rules = merged_rules;
+    reg.entries = entries;
+    reg.dir_files = dir_files;
+    reg.error = main_error;
+    reg.reload_error = (!reload_errors.is_empty()).then(|| reload_errors.join("；"));
+    reg.fingerprint = Some(fp);
+}
+
 impl Hooks {
     pub fn new(path: PathBuf) -> Self {
+        let hooks_dir = hooks_dir_for(&path);
         let mut data = Registry::default();
-        if path.exists() {
-            match std::fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-            {
-                Some(rules) => {
-                    data.error = validate(&rules).err();
-                    data.rules = rules;
-                }
-                None => data.error = Some("无法读取本地 Hook 配置".into()),
-            }
-        }
+        reload_registry(&path, &hooks_dir, &mut data, true);
         let registry = Arc::new(Mutex::new(data));
-        let shared = registry.clone();
         let (tx, mut rx) = mpsc::channel::<Job>(64);
-        tauri::async_runtime::spawn(async move {
-            while let Some(job) = rx.recv().await {
-                let event = job.payload["event"].as_str().unwrap_or_default();
-                if shared.lock().unwrap().rules.get(event) != Some(&job.rule) {
-                    continue;
+
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let shared = registry.clone();
+            let main_path = path.clone();
+            let dir_path = hooks_dir.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some(job) = rx.recv().await {
+                    let event = job.payload["event"].as_str().unwrap_or_default();
+                    let still_present = {
+                        let mut reg = shared.lock().unwrap();
+                        reload_registry(&main_path, &dir_path, &mut reg, false);
+                        reg.entries
+                            .get(event)
+                            .is_some_and(|list| list.contains(&job.entry))
+                    };
+                    if !still_present {
+                        continue;
+                    }
+                    let outcome = execute_async(&job).await;
+                    let mut reg = shared.lock().unwrap();
+                    reg.record(&job, &outcome);
                 }
-                let status = execute(&job).await;
-                let mut reg = shared.lock().unwrap();
-                reg.recent
-                    .push_front(json!({"event":event,"time":now_ms(),"status":status}));
-                reg.recent.truncate(20);
-            }
-        });
-        Self { path, registry, tx }
+            });
+
+            // Lightweight background directory hot-reload watcher. Stops once Hooks is dropped.
+            let weak = Arc::downgrade(&registry);
+            let watch_main = path.clone();
+            let watch_dir = hooks_dir.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(WATCH_INTERVAL);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    ticker.tick().await;
+                    let Some(shared) = weak.upgrade() else {
+                        break;
+                    };
+                    if let Ok(mut reg) = shared.lock() {
+                        reload_registry(&watch_main, &watch_dir, &mut reg, false);
+                    };
+                }
+            });
+        }
+
+        Self {
+            path,
+            hooks_dir,
+            registry,
+            tx,
+        }
     }
-    fn fire(&self, event: &str, sid: &str, agent: &str, cwd: &str, tool: &str, result: &str) {
+
+    pub fn refresh_if_changed(&self) {
         let mut reg = self.registry.lock().unwrap();
-        if reg.error.is_some() {
-            return;
+        reload_registry(&self.path, &self.hooks_dir, &mut reg, false);
+    }
+
+    fn collect_jobs(
+        &self,
+        event: &str,
+        sid: &str,
+        agent: &str,
+        cwd: &str,
+        tool: &str,
+        result: &str,
+    ) -> (String, Vec<Job>) {
+        let target = match_target(event, agent, tool, result).to_string();
+        let mut reg = self.registry.lock().unwrap();
+        reload_registry(&self.path, &self.hooks_dir, &mut reg, false);
+        if reg.error.is_some() && reg.dir_rules.is_empty() {
+            return (target, Vec::new());
         }
-        let Some(rule) = reg.rules.get(event).filter(|r| r.enabled).cloned() else {
-            return;
+        let Some(entries) = reg.entries.get(event) else {
+            return (target, Vec::new());
         };
-        let payload = json!({"event":event,"session_id":sid,"agent":agent,"cwd":cwd,"tool":tool,"result":result,"timestamp_ms":now_ms()});
-        if self.tx.try_send(Job { rule, payload }).is_err() {
-            reg.dropped += 1
+        let mut jobs = Vec::new();
+        for entry in entries {
+            // If main file has a validation/parse error, skip main-file rules but allow valid dir rules.
+            if reg.error.is_some() && entry.source == MAIN_SOURCE_NAME {
+                continue;
+            }
+            if rule_matches(&entry.rule, &target) {
+                jobs.push(Job {
+                    entry: entry.clone(),
+                    target: target.clone(),
+                    payload: build_payload(event, sid, agent, cwd, tool, result),
+                });
+            }
         }
+        (target, jobs)
+    }
+
+    fn fire(&self, event: &str, sid: &str, agent: &str, cwd: &str, tool: &str, result: &str) {
+        let (_, jobs) = self.collect_jobs(event, sid, agent, cwd, tool, result);
+        if jobs.is_empty() {
+            return;
+        }
+        let mut reg = self.registry.lock().unwrap();
+        for job in jobs {
+            if self.tx.try_send(job).is_err() {
+                reg.dropped += 1;
+            }
+        }
+    }
+
+    pub async fn eval_event_async(
+        &self,
+        event: &str,
+        sid: &str,
+        agent: &str,
+        cwd: &str,
+        tool: &str,
+        result: &str,
+    ) -> Result<(), String> {
+        let (target, jobs) = self.collect_jobs(event, sid, agent, cwd, tool, result);
+        for job in jobs {
+            let outcome = execute_async(&job).await;
+            let decision = outcome.decision.clone();
+            {
+                let mut reg = self.registry.lock().unwrap();
+                reg.record(&job, &outcome);
+            }
+            if decision.blocked {
+                return decision.into_result(event, &target);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn eval_event_blocking(
+        &self,
+        event: &str,
+        sid: &str,
+        agent: &str,
+        cwd: &str,
+        tool: &str,
+        result: &str,
+    ) -> Result<(), String> {
+        let (target, jobs) = self.collect_jobs(event, sid, agent, cwd, tool, result);
+        for job in jobs {
+            let outcome = execute_blocking(&job);
+            let decision = outcome.decision.clone();
+            {
+                let mut reg = self.registry.lock().unwrap();
+                reg.record(&job, &outcome);
+            }
+            if decision.blocked {
+                return decision.into_result(event, &target);
+            }
+        }
+        Ok(())
     }
 }
+
 #[tauri::command]
-pub fn hub_agent_hooks(hooks: State<'_, Hooks>, rules: Option<Rules>) -> Result<Value, String> {
+pub fn hub_agent_hooks(hooks: State<'_, Hooks>, rules: Option<Value>) -> Result<Value, String> {
     let mut reg = hooks.registry.lock().unwrap();
-    if let Some(rules) = rules {
-        validate(&rules)?;
-        let bytes = serde_json::to_vec_pretty(&rules).map_err(|e| e.to_string())?;
+    if let Some(raw_rules) = rules {
+        let parsed = deserialize_rules_value(raw_rules)?;
+        validate(&parsed)?;
+        let bytes = serde_json::to_vec_pretty(&parsed).map_err(|e| e.to_string())?;
         crate::commands::write_atomic(&hooks.path, &bytes).map_err(|e| e.to_string())?;
-        reg.rules = rules;
-        reg.error = None;
+        reload_registry(&hooks.path, &hooks.hooks_dir, &mut reg, true);
+    } else {
+        reload_registry(&hooks.path, &hooks.hooks_dir, &mut reg, false);
     }
-    Ok(json!({"rules":reg.rules,"recent":reg.recent,"dropped":reg.dropped,"error":reg.error}))
+    Ok(json!({
+        "rules": reg.file_rules,
+        "dir_rules": reg.dir_rules,
+        "effective_rules": reg.rules,
+        "hooks_dir": hooks.hooks_dir.to_string_lossy(),
+        "dir_files": reg.dir_files,
+        "recent": reg.recent,
+        "dropped": reg.dropped,
+        "error": reg.error,
+        "reload_error": reg.reload_error,
+    }))
 }
 
 pub fn session_event(app: &AppHandle, s: &AgentChatSession, created: bool) {
@@ -271,23 +968,7 @@ fn extract_edit_intent(
     Some((path, line_start, line_end, reason))
 }
 
-/// Unified internal `ToolCall` hook:
-/// 1. Fires the opt-in external hook (never leaking prompt or tool args).
-/// 2. Runs the built-in Iris Live-Edit Hook (emits `"iris-edit-intent"`).
-/// 3. Triggers the built-in Lumen lifecycle hook (marks arch cache dirty + records trail).
-pub fn tool_with_args(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
-    // Native clients may also report a Bridge invocation. The server emits it once.
-    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
-        return;
-    }
-    app.state::<Hooks>().fire(
-        "ToolCall",
-        &session.id,
-        &session.agent,
-        &session.cwd,
-        name,
-        "",
-    );
+fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
     let iris_disabled = app
         .try_state::<crate::models::AppState>()
         .and_then(|st| {
@@ -329,6 +1010,64 @@ pub fn tool_with_args(app: &AppHandle, session: &AgentChatSession, name: &str, a
     );
 }
 
+/// Async blocking-capable `ToolCall` hook:
+/// 1. Evaluates opt-in external hooks synchronously (never leaking prompt or tool args).
+///    Returns `Err(reason)` if a hook returns `{"block": true, "reason": "..."}`.
+/// 2. Runs the built-in Iris Live-Edit Hook (emits `"iris-edit-intent"`).
+/// 3. Triggers the built-in Lumen lifecycle hook (marks arch cache dirty + records trail).
+pub async fn tool_with_args_checked(
+    app: &AppHandle,
+    session: &AgentChatSession,
+    name: &str,
+    args: &Value,
+) -> Result<(), String> {
+    // Native clients may also report a Bridge invocation. The server emits it once.
+    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+        return Ok(());
+    }
+    app.state::<Hooks>()
+        .eval_event_async("ToolCall", &session.id, &session.agent, &session.cwd, name, "")
+        .await?;
+    run_builtin_tool_hooks(app, session, name, args);
+    Ok(())
+}
+
+/// Sync blocking-capable `ToolCall` hook for non-async callers (e.g., `approvals::Turn::log`).
+pub fn tool_checked(app: &AppHandle, session: &AgentChatSession, name: &str) -> Result<(), String> {
+    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+        return Ok(());
+    }
+    app.state::<Hooks>().eval_event_blocking(
+        "ToolCall",
+        &session.id,
+        &session.agent,
+        &session.cwd,
+        name,
+        "",
+    )?;
+    run_builtin_tool_hooks(app, session, name, &Value::Null);
+    Ok(())
+}
+
+/// Unified internal `ToolCall` hook (fire-and-forget variant).
+#[allow(dead_code)]
+pub fn tool_with_args(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
+    // Native clients may also report a Bridge invocation. The server emits it once.
+    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+        return;
+    }
+    app.state::<Hooks>().fire(
+        "ToolCall",
+        &session.id,
+        &session.agent,
+        &session.cwd,
+        name,
+        "",
+    );
+    run_builtin_tool_hooks(app, session, name, args);
+}
+
+#[allow(dead_code)]
 pub fn tool(app: &AppHandle, session: &AgentChatSession, name: &str) {
     tool_with_args(app, session, name, &Value::Null);
 }
@@ -382,18 +1121,50 @@ pub fn build_turn_context_hooks(
     let memory_and_lumen = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
     (system_tools_prompt, memory_and_lumen)
 }
+
+pub async fn bridge_tool_checked(app: &AppHandle, sid: &str, name: &str) -> Result<(), String> {
+    if crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+        app.state::<Hooks>()
+            .eval_event_async("ToolCall", sid, "mcp", "", name, "")
+            .await?;
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
 pub fn bridge_tool(app: &AppHandle, sid: &str, name: &str) {
     if crate::mcp_bridge::TOOL_NAMES.contains(&name) {
         app.state::<Hooks>()
             .fire("ToolCall", sid, "mcp", "", name, "");
     }
 }
+
 pub struct Run<'a> {
     app: &'a AppHandle,
     session: &'a AgentChatSession,
     pub outcome: &'static str,
 }
+
 impl<'a> Run<'a> {
+    pub async fn begin_checked(app: &'a AppHandle, session: &'a AgentChatSession) -> Result<Self, String> {
+        app.state::<Hooks>()
+            .eval_event_async(
+                "TurnStart",
+                &session.id,
+                &session.agent,
+                &session.cwd,
+                "",
+                "",
+            )
+            .await?;
+        Ok(Self {
+            app,
+            session,
+            outcome: "cancelled",
+        })
+    }
+
+    #[allow(dead_code)]
     pub fn begin(app: &'a AppHandle, session: &'a AgentChatSession) -> Self {
         app.state::<Hooks>().fire(
             "TurnStart",
@@ -410,6 +1181,7 @@ impl<'a> Run<'a> {
         }
     }
 }
+
 impl Drop for Run<'_> {
     fn drop(&mut self) {
         let s = self.session;
@@ -431,46 +1203,63 @@ impl Drop for Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn runs_only_enabled_events_in_order() {
-        let path = std::env::temp_dir().join(format!(
-            "astrism-hooks-{}-{}.json",
+
+    fn temp_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "astrism-{prefix}-{}-{}",
             std::process::id(),
             now_ms()
         ));
-        let hooks = Hooks::new(path);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn shell_rule(script: &str, matcher: Option<&str>) -> Rule {
         #[cfg(windows)]
         let (program, args) = (
             format!(
                 r"{}\System32\WindowsPowerShell\v1.0\powershell.exe",
                 std::env::var("SystemRoot").unwrap()
             ),
-            vec![
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "if (($env:ASTRISM_HOOK_EVENT | ConvertFrom-Json).agent -ne 'fixture') {exit 2}",
-            ],
+            vec!["-NoProfile", "-NonInteractive", "-Command", script],
         );
         #[cfg(not(windows))]
-        let (program, args) = (
-            "/bin/sh".to_string(),
-            vec!["-c", "test -n \"$ASTRISM_HOOK_EVENT\""],
-        );
-        let rule = Rule {
+        let (program, args) = ("/bin/sh".to_string(), vec!["-c", script]);
+        Rule {
             enabled: true,
             program,
             args: args.into_iter().map(str::to_owned).collect(),
-        };
-        for key in ["SessionStart", "ToolCall", "SessionEnd"] {
-            hooks
-                .registry
-                .lock()
-                .unwrap()
-                .rules
-                .insert(key.into(), rule.clone());
+            matcher: matcher.map(str::to_owned),
         }
-        validate(&hooks.registry.lock().unwrap().rules).unwrap();
+    }
+
+    #[tokio::test]
+    async fn runs_only_enabled_events_in_order() {
+        let dir = temp_dir("hooks-order");
+        let path = dir.join("agent-hooks.json");
+        let hooks = Hooks::new(path);
+        #[cfg(windows)]
+        let script =
+            "if (($env:ASTRISM_HOOK_EVENT | ConvertFrom-Json).agent -ne 'fixture') {exit 2}";
+        #[cfg(not(windows))]
+        let script = "test -n \"$ASTRISM_HOOK_EVENT\"";
+        let rule = shell_rule(script, None);
+        {
+            let mut reg = hooks.registry.lock().unwrap();
+            for key in ["SessionStart", "ToolCall", "SessionEnd"] {
+                reg.file_rules.insert(key.into(), vec![rule.clone()]);
+                reg.rules.insert(key.into(), vec![rule.clone()]);
+                reg.entries.insert(
+                    key.into(),
+                    vec![RuleEntry {
+                        rule: rule.clone(),
+                        source: MAIN_SOURCE_NAME.into(),
+                    }],
+                );
+            }
+            validate(&reg.rules).unwrap();
+            reg.fingerprint = Some(compute_fingerprint(&hooks.path, &hooks.hooks_dir));
+        }
         for event in EVENTS {
             hooks.fire(event, "test", "fixture", "", "", "");
         }
@@ -486,16 +1275,291 @@ mod tests {
         assert_eq!(reg.recent[1]["event"], "ToolCall");
         assert_eq!(reg.recent[2]["event"], "SessionStart");
         assert!(reg.recent.iter().all(|r| r["status"] == "成功"));
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_single_rule_and_rule_array_both_deserialize() {
+        let legacy = json!({
+            "ToolCall": {
+                "enabled": false,
+                "program": "C:\\bin\\hook.exe",
+                "args": ["--notify"]
+            }
+        });
+        let parsed_legacy = deserialize_rules_value(legacy).unwrap();
+        assert_eq!(parsed_legacy["ToolCall"].len(), 1);
+        assert_eq!(parsed_legacy["ToolCall"][0].program, "C:\\bin\\hook.exe");
+        assert_eq!(parsed_legacy["ToolCall"][0].args, vec!["--notify"]);
+        assert_eq!(parsed_legacy["ToolCall"][0].matcher, None);
+
+        let modern = json!({
+            "ToolCall": [
+                {
+                    "enabled": false,
+                    "program": "C:\\bin\\a.exe",
+                    "args": [],
+                    "matcher": "^Bash$"
+                },
+                {
+                    "enabled": false,
+                    "program": "C:\\bin\\b.exe",
+                    "args": ["--json"],
+                    "matcher": "write|edit"
+                }
+            ]
+        });
+        let parsed_modern = deserialize_rules_value(modern).unwrap();
+        assert_eq!(parsed_modern["ToolCall"].len(), 2);
+        assert_eq!(parsed_modern["ToolCall"][0].matcher.as_deref(), Some("^Bash$"));
+        assert_eq!(parsed_modern["ToolCall"][1].matcher.as_deref(), Some("write|edit"));
+    }
+
+    #[test]
+    fn regex_matcher_filters_and_validate_rejects_bad_regex() {
+        let rule = Rule {
+            enabled: true,
+            program: "/bin/echo".into(),
+            args: vec![],
+            matcher: Some("^(Bash|Write)$".into()),
+        };
+        assert_eq!(match_target("ToolCall", "codex", "Bash", ""), "Bash");
+        assert_eq!(match_target("ToolCall", "codex", "", ""), "codex");
+        assert_eq!(match_target("TurnStart", "claude", "", ""), "claude");
+
+        assert!(rule_matches(&rule, "Bash"));
+        assert!(rule_matches(&rule, "Write"));
+        assert!(!rule_matches(&rule, "read_file"));
+
+        let open_rule = Rule {
+            matcher: None,
+            ..rule.clone()
+        };
+        assert!(rule_matches(&open_rule, "anything"));
+
+        let mut bad_rules = Rules::new();
+        bad_rules.insert(
+            "ToolCall".into(),
+            vec![Rule {
+                enabled: false,
+                program: String::new(),
+                args: vec![],
+                matcher: Some("[unclosed(".into()),
+            }],
+        );
+        let err = validate(&bad_rules).unwrap_err();
+        assert!(err.contains("matcher"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn blocking_hook_blocks_with_reason_and_non_blocking_allows() {
+        let dir = temp_dir("hooks-block");
+        let path = dir.join("agent-hooks.json");
+
+        #[cfg(windows)]
+        let block_script = "Write-Output '{\"block\":true,\"reason\":\"dangerous command\"}'";
+        #[cfg(not(windows))]
+        let block_script = "echo '{\"block\":true,\"reason\":\"dangerous command\"}'";
+        #[cfg(windows)]
+        let allow_script = "Write-Output '{\"block\":false}'";
+        #[cfg(not(windows))]
+        let allow_script = "echo '{\"block\":false}'";
+
+        let mut rules = Rules::new();
+        rules.insert(
+            "ToolCall".into(),
+            vec![
+                shell_rule(allow_script, Some("^read_")),
+                shell_rule(block_script, Some("^danger_")),
+            ],
+        );
+        std::fs::write(&path, serde_json::to_vec_pretty(&rules).unwrap()).unwrap();
+
+        let hooks = Hooks::new(path);
+        assert!(hooks
+            .eval_event_async("ToolCall", "s1", "codex", "", "read_file", "")
+            .await
+            .is_ok());
+
+        let err = hooks
+            .eval_event_async("ToolCall", "s1", "codex", "", "danger_exec", "")
+            .await
+            .unwrap_err();
+        assert!(err.contains("dangerous command"), "unexpected err: {err}");
+        assert!(err.contains("danger_exec"), "unexpected err: {err}");
+
+        // Sync blocking API behaves identically.
+        let sync_err = hooks
+            .eval_event_blocking("ToolCall", "s1", "codex", "", "danger_exec", "")
+            .unwrap_err();
+        assert!(sync_err.contains("dangerous command"));
+
+        // Non-matching tool skips all hooks and allows immediately.
+        assert!(hooks
+            .eval_event_async("ToolCall", "s1", "codex", "", "other_tool", "")
+            .await
+            .is_ok());
+
+        let reg = hooks.registry.lock().unwrap();
+        assert_eq!(reg.recent[0]["status"], "已阻止");
+        assert_eq!(reg.recent[0]["blocked"], true);
+        assert_eq!(reg.recent[0]["reason"], "dangerous command");
+        drop(reg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn directory_hot_reload_tracks_add_modify_remove_and_invalid_files() {
+        let dir = temp_dir("hooks-hotreload");
+        let main_path = dir.join("agent-hooks.json");
+        let d_dir = hooks_dir_for(&main_path);
+        std::fs::create_dir_all(&d_dir).unwrap();
+
+        let hooks = Hooks::new(main_path.clone());
+        assert!(hooks.registry.lock().unwrap().rules.is_empty());
+
+        // 1. Add a valid drop-in file.
+        let f1 = d_dir.join("10-first.json");
+        let rule_a = shell_rule("exit 0", Some("^alpha$"));
+        let mut r1 = Rules::new();
+        r1.insert("ToolCall".into(), vec![rule_a]);
+        std::fs::write(&f1, serde_json::to_vec_pretty(&r1).unwrap()).unwrap();
+
+        hooks.refresh_if_changed();
+        {
+            let reg = hooks.registry.lock().unwrap();
+            assert_eq!(reg.dir_files, vec!["10-first.json"]);
+            assert_eq!(reg.rules["ToolCall"].len(), 1);
+            assert_eq!(reg.rules["ToolCall"][0].matcher.as_deref(), Some("^alpha$"));
+            assert!(reg.reload_error.is_none());
+        }
+
+        // 2. Add a second valid file + one broken file (error surfaced without crashing or dropping valid files).
+        let f2 = d_dir.join("20-second.json");
+        let mut r2 = Rules::new();
+        r2.insert("ToolCall".into(), vec![shell_rule("exit 0", Some("^beta$"))]);
+        std::fs::write(&f2, serde_json::to_vec_pretty(&r2).unwrap()).unwrap();
+
+        let bad = d_dir.join("99-bad.json");
+        std::fs::write(&bad, b"{ not valid json").unwrap();
+
+        hooks.refresh_if_changed();
+        {
+            let reg = hooks.registry.lock().unwrap();
+            assert_eq!(reg.dir_files, vec!["10-first.json", "20-second.json"]);
+            assert_eq!(reg.rules["ToolCall"].len(), 2);
+            assert_eq!(reg.rules["ToolCall"][0].matcher.as_deref(), Some("^alpha$"));
+            assert_eq!(reg.rules["ToolCall"][1].matcher.as_deref(), Some("^beta$"));
+            assert!(reg.reload_error.as_deref().unwrap_or("").contains("99-bad.json"));
+        }
+
+        // 3. Modify the first file.
+        let mut r1_mod = Rules::new();
+        r1_mod.insert("ToolCall".into(), vec![shell_rule("exit 0", Some("^gamma$"))]);
+        std::fs::write(&f1, serde_json::to_vec_pretty(&r1_mod).unwrap()).unwrap();
+        hooks.refresh_if_changed();
+        {
+            let reg = hooks.registry.lock().unwrap();
+            assert_eq!(reg.rules["ToolCall"][0].matcher.as_deref(), Some("^gamma$"));
+        }
+
+        // 4. Remove the second and broken files.
+        std::fs::remove_file(&f2).unwrap();
+        std::fs::remove_file(&bad).unwrap();
+        hooks.refresh_if_changed();
+        {
+            let reg = hooks.registry.lock().unwrap();
+            assert_eq!(reg.dir_files, vec!["10-first.json"]);
+            assert_eq!(reg.rules["ToolCall"].len(), 1);
+            assert!(reg.reload_error.is_none());
+        }
+
+        // 5. Remove the last file.
+        std::fs::remove_file(&f1).unwrap();
+        hooks.refresh_if_changed();
+        {
+            let reg = hooks.registry.lock().unwrap();
+            assert!(reg.dir_files.is_empty());
+            assert!(reg.rules.is_empty());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn privacy_red_line_excludes_prompt_args_and_mcp_credentials() {
+        let dir = temp_dir("hooks-privacy");
+        let path = dir.join("agent-hooks.json");
+        let capture = dir.join("captured.txt");
+        let cap_str = capture.to_string_lossy().replace('\'', "''");
+
+        #[cfg(windows)]
+        let script = format!(
+            "Set-Content -Path '{cap_str}' -Value ($env:ASTRISM_HOOK_EVENT + '|' + $env:ASTRISM_MCP_TOKEN + '|' + $env:ASTRISM_MCP_URL)"
+        );
+        #[cfg(not(windows))]
+        let script = format!(
+            "printf '%s|%s|%s' \"$ASTRISM_HOOK_EVENT\" \"$ASTRISM_MCP_TOKEN\" \"$ASTRISM_MCP_URL\" > '{cap_str}'"
+        );
+
+        let mut rules = Rules::new();
+        rules.insert("ToolCall".into(), vec![shell_rule(&script, None)]);
+        std::fs::write(&path, serde_json::to_vec_pretty(&rules).unwrap()).unwrap();
+
+        let payload = build_payload("ToolCall", "sess-1", "codex", "/repo", "edit_file", "");
+        let obj = payload.as_object().unwrap();
+        assert!(!obj.contains_key("prompt"));
+        assert!(!obj.contains_key("args"));
+        assert!(!obj.contains_key("tool_args"));
+        assert!(!obj.contains_key("input"));
+
+        let prev_token = std::env::var_os("ASTRISM_MCP_TOKEN");
+        let prev_url = std::env::var_os("ASTRISM_MCP_URL");
+        std::env::set_var("ASTRISM_MCP_TOKEN", "secret-token-xyz");
+        std::env::set_var("ASTRISM_MCP_URL", "http://127.0.0.1:9999/mcp");
+
+        let hooks = Hooks::new(path);
+        hooks
+            .eval_event_async("ToolCall", "sess-1", "codex", "/repo", "edit_file", "")
+            .await
+            .unwrap();
+
+        match prev_token {
+            Some(v) => std::env::set_var("ASTRISM_MCP_TOKEN", v),
+            None => std::env::remove_var("ASTRISM_MCP_TOKEN"),
+        }
+        match prev_url {
+            Some(v) => std::env::set_var("ASTRISM_MCP_URL", v),
+            None => std::env::remove_var("ASTRISM_MCP_URL"),
+        }
+
+        let captured = std::fs::read_to_string(&capture).unwrap();
+        assert!(captured.contains("\"tool\":\"edit_file\""));
+        assert!(!captured.contains("secret-token-xyz"));
+        assert!(!captured.contains("127.0.0.1:9999"));
+        assert!(!captured.contains("\"prompt\""));
+        assert!(!captured.contains("\"args\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_decision_handles_valid_invalid_and_multiline_stdout() {
+        assert!(!parse_decision(b"").blocked);
+        assert!(!parse_decision(b"plain log text").blocked);
+        assert!(!parse_decision(br#"{"block":false,"reason":"ok"}"#).blocked);
+        let d = parse_decision(br#"{"block":true,"reason":"policy violation"}"#);
+        assert!(d.blocked);
+        assert_eq!(d.reason.as_deref(), Some("policy violation"));
+        let multi = parse_decision(b"debug line\n{\"block\": true, \"reason\": \"last line\"}\n");
+        assert!(multi.blocked);
+        assert_eq!(multi.reason.as_deref(), Some("last line"));
     }
 
     #[test]
     fn build_turn_context_hooks_respects_plugin_flags() {
-        let root = std::env::temp_dir().join(format!(
-            "astrism-turn-hooks-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = temp_dir("turn-hooks");
         let config_path = root.join("config.json");
         let cwd = root.join("workspace").to_string_lossy().into_owned();
 
