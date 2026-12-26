@@ -9,6 +9,7 @@ pub mod codex;
 pub mod dsh;
 pub mod omp;
 pub mod pi;
+pub mod native;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -50,6 +51,7 @@ pub struct AgentsConfig {
     pub omp: AgentPluginConfig,
     pub agy: AgentPluginConfig,
     pub dsh: AgentPluginConfig,
+    pub native: AgentPluginConfig,
 }
 
 impl AgentsConfig {
@@ -61,6 +63,7 @@ impl AgentsConfig {
             "omp" => Some(&self.omp),
             "agy" => Some(&self.agy),
             "dsh" => Some(&self.dsh),
+            "native" => Some(&self.native),
             _ => None,
         }
     }
@@ -73,6 +76,7 @@ impl AgentsConfig {
             "omp" => Some(&mut self.omp),
             "agy" => Some(&mut self.agy),
             "dsh" => Some(&mut self.dsh),
+            "native" => Some(&mut self.native),
             _ => None,
         }
     }
@@ -148,6 +152,7 @@ pub const ALL_SPECS: &[AgentPluginSpec] = &[
     omp::SPEC,
     agy::SPEC,
     dsh::SPEC,
+    native::SPEC,
 ];
 
 fn matches_spec(spec: &AgentPluginSpec, normalized: &str) -> bool {

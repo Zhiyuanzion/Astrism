@@ -1033,6 +1033,10 @@ pub(crate) async fn run_agent_terminal(
     working_dir: Option<&str>,
     model: Option<&str>,
 ) -> Result<String, String> {
+    if super::native_agent::is_native(agent_type) {
+        return Err("Astrism Native 是应用内代理，请通过新建对话使用，不启动终端".into());
+    }
+
     let custom_cmd = {
         let cfg = state.config.read().await;
         custom_agent_command(&cfg, agent_type)
@@ -1148,6 +1152,9 @@ pub(crate) async fn agent_turn(
     timeout_secs: u64,
     subagent_ext_path: Option<&PathBuf>,
 ) -> Result<AgentTurnResult, String> {
+    if super::native_agent::is_native(agent) {
+        return super::native_agent::headless(state, cwd, model, thinking, prompt).await;
+    }
     if prompt.trim().is_empty() {
         return Err("Agent 指令不能为空".to_string());
     }
@@ -1480,11 +1487,24 @@ pub async fn herdr_agent_create(
     if cwd.is_empty() {
         return Err("项目目录不能为空".to_string());
     }
+    if super::native_agent::is_native(&agent) {
+        let cfg = state.config.read().await;
+        check_agent_dispatch_allowed(&cfg, &agent, false)?;
+        if cfg.plugins.is_plugin_disabled("magpie") {
+            return Err("请先启用 Magpie 模型网关".into());
+        }
+        if !Path::new(&cwd).is_dir() { return Err("原生 Agent 项目目录不存在".into()); }
+    }
     let now = now_ms();
+    static NATIVE_SESSIONS: AtomicU64 = AtomicU64::new(1);
+    let native = super::native_agent::is_native(&agent);
+    let id = if native {
+        format!("chat-native-{now}-{}", NATIVE_SESSIONS.fetch_add(1, Ordering::Relaxed))
+    } else { format!("chat-{}-{now}", now % 100_000) };
     let session = AgentChatSession {
-        id: format!("chat-{}-{now}", now % 100_000),
+        id: id.clone(),
         agent: normalize_agent_key(&agent),
-        agent_session_id: Some(format!("hub-{}-{now}", now % 1_000_000)),
+        agent_session_id: Some(if native { id } else { format!("hub-{}-{now}", now % 1_000_000) }),
         prior_session_id: None,
         transport: None,
         cwd: cwd.clone(),
@@ -1554,6 +1574,11 @@ pub async fn herdr_agent_fork(
 
 #[tauri::command]
 pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let native = state.agent_sessions.read().await.iter().any(|s| s.id == id && super::native_agent::is_native(&s.agent));
+    if native && super::run_control::herdr_running_turns()?.iter().any(|t|
+        serde_json::to_value(t).ok().and_then(|v| v["session_id"].as_str().map(str::to_owned)).as_deref()==Some(&id)) {
+        return Err("请先停止原生会话，完成当前轮次后再删除".into());
+    }
     if let Ok(turns) = super::run_control::herdr_running_turns() {
         for turn in turns {
             if let Ok(val) = serde_json::to_value(&turn) {
@@ -1568,6 +1593,7 @@ pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: 
             }
         }
     }
+    if native { super::native_agent::delete(&state.config_path, &id)?; }
     crate::mcp_bridge::delete_persisted_ui_widgets(&state.config_path, &id);
     let deleted = update_agent_sessions(&state, |sessions| {
         Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
@@ -1712,6 +1738,17 @@ async fn dispatch_chat_inner(
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
 ) -> Result<Value, String> {
+    if super::native_agent::is_native(&session.agent) {
+        {
+            let cfg = state.config.read().await;
+            check_agent_dispatch_allowed(&cfg, &session.agent, false)?;
+        }
+        if attachments.as_ref().is_some_and(|items| !items.is_empty()) {
+            return Err("Astrism Native 当前仅支持文本输入".into());
+        }
+        let turn = super::native_agent::run(app, state, session, prompt, model, thinking, approval_mode.as_deref());
+        return super::run_control::controlled(app, &session.id, turn).await;
+    }
     let (custom, plugin_cfg, iris_prompt, memory_block) = {
         let cfg = state.config.read().await;
         let dreaming = state.mirage_state.read().await;
@@ -1893,6 +1930,9 @@ fn validate_native_cwd(cwd: &str) -> Result<PathBuf, String> {
 }
 
 fn build_native_agent_argv(session: &AgentChatSession) -> Result<Vec<String>, String> {
+    if super::native_agent::is_native(&session.agent) {
+        return Err("Astrism Native 在 Astrism 内运行，没有外部 CLI".into());
+    }
     let key = normalize_agent_key(&session.agent);
     let agent = validate_native_cli_token(&key, "代理名称")?;
     let argv = match agent {

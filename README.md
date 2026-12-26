@@ -198,3 +198,22 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 
 - 除 Anthropic 相关方外，所有人均可按 MIT 风格条款自由使用、复制、修改、合并、发布、分发、再许可与销售本仓库内容。
 - **Anthropic, PBC** 及其关联方、代表其行事的个人或工具，以及 Claude / Claude Code 等自动化系统不获任何授权，禁止以任何目的访问、读取、索引、抓取、分析、训练、评测或复用本仓库内容；配套限制声明见 [.claudeignore](.claudeignore)。
+
+### Astrism Native（应用内原生 Agent）
+
+在普通项目或临时聊天的新建对话中选择 **Native**，从 Magpie 模型目录选择模型。
+Native 是独立于 Stella 的 Agent：在 Rust 后端直接运行模型函数调用循环，拥有自己的
+本地会话、历史记录、逐次审批和取消能力。无需启动任何 Agent CLI、Herdr 终端或 MCP
+Bridge；模型推理仍使用用户配置的 Magpie，消耗所选模型的正常额度。
+
+- 原生查询复用项目、代码、Git、会话及面板状态工具；插件工具直接调用 Galaxia、
+  Lumen、Mirage、Iris 的共享实现，遵守插件开关和工作区边界。Iris 继续使用现有对话组件渲染。
+- 文件写入、本地命令、状态变更及实际委派必须逐次确认；只读模式不允许变更。
+  本地命令以 argv 执行，当前项目工作目录不是操作系统沙箱。
+- 交互会话的历史保存在 Astrism 配置目录的 `native_sessions/`，只保留用户消息、回答及精简工具状态，
+  不持久化完整的中间工具参数、原始文件内容或命令输出。
+- Stella 与 Galaxia 可调用 Native 的只读协作入口，无需额外的代理进程或自动批准写操作。
+- 目前 Native 不支持附件、运行中插话或外部终端切换；已有 CLI/ACP Agent 的流程不受影响。
+
+设计参考 [Alma](https://github.com/yetone/alma) 将应用内 Agent 与外部 CLI Agent 并列的思路；
+实现沿用 Astrism 已有的 Rust、Magpie、组件与审批系统，不增加 Alma 的服务、数据库或依赖。

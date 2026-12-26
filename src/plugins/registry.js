@@ -13,6 +13,7 @@ import agentPi from "./agent-pi/manifest.js";
 import agentOmp from "./agent-omp/manifest.js";
 import agentAgy from "./agent-agy/manifest.js";
 import agentDsh from "./agent-dsh/manifest.js";
+import agentNative from "./agent-native/manifest.js";
 
 export const bundled = [
   {
@@ -82,4 +83,5 @@ export const bundled = [
     load: () => import("./agent-dsh/index.js"),
     preview: () => import("./agent-dsh/preview.js"),
   },
+  { manifest: agentNative, load: () => import("./agent-native/index.js"), preview: () => import("./agent-native/preview.js") },
 ];

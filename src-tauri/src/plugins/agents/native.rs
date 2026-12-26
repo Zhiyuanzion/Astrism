@@ -1,0 +1,32 @@
+//! In-process model-gateway agent; independent of Stella and all CLI adapters.
+use super::{apply_patch, capabilities_value, settings_value, AgentPluginSpec, PermissionOption};
+use crate::plugins::Plugin;
+
+pub const PERMISSIONS: &[PermissionOption] = &[
+    PermissionOption { value: "confirm", label: "变更审批", hint: "查询自动执行；文件写入、命令或插件变更仅本次确认", danger: false },
+    PermissionOption { value: "readonly", label: "只读", hint: "仅查询和展示，不执行变更或派发", danger: false },
+];
+pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    plugin_id: "agent-native", agent_key: "native", aliases: &["astrism-native"],
+    dispatch_key: "native", swarm_agent_type: "native", magpie_id: "native",
+    display_name: "Native", full_name: "Astrism Native",
+    default_swarm_role: "原生项目分析与工具执行", lead_priority: 200,
+    permissions: PERMISSIONS,
+    thinking_levels: &["low", "medium", "high", "xhigh", "max", "ultra"],
+    thinking_embedded: false, supports_approvals: true, supports_streaming: true,
+    supports_continue: true, continue_requires_cwd: true, supports_steer: false,
+    supports_attachments: false, max_image_bytes: None,
+    supports_native_system_prompt: true, supports_catalog: true, mcp_transport: "none",
+};
+pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
+    id: SPEC.plugin_id, commands: &["capabilities"], menu: &[],
+    settings: |all| settings_value(&all.agents.native),
+    configure: |all, patch| apply_patch(&SPEC, &mut all.agents.native, crate::plugins::decode(patch)?),
+    invoke: |_state, all, command, _params| Box::pin(async move {
+        match command {
+            "capabilities" => Ok(capabilities_value(&SPEC, &all.agents.native)),
+            _ => Err("不支持的命令".into()),
+        }
+    }),
+    background: |_app, _all| Box::pin(async {}),
+};

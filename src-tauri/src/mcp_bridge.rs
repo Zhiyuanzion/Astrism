@@ -6,12 +6,17 @@
 //! to all managed coding agents with zero external crate dependencies.
 
 use crate::models::{now_ms, AppState};
+use crate::native_plugin_tools::{Backend, ToolError, dispatch_tool};
+pub use crate::native_plugin_tools::{
+    delete_persisted_ui_widgets, load_persisted_ui_widgets, tool_definitions,
+    MAX_PERSISTED_UI_WIDGETS, MAX_UI_PAYLOAD_BYTES, TOOL_NAMES,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::AbortHandle;
@@ -20,78 +25,12 @@ pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "astrism";
 pub const SERVER_VERSION: &str = "1.0.0";
 pub const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_UI_PAYLOAD_BYTES: usize = 64 * 1024;
-pub const MAX_PERSISTED_UI_WIDGETS: usize = 30;
 pub const SESSION_HEADER: &str = "x-hub-session-id";
 pub const ENV_MCP_URL: &str = "ASTRISM_MCP_URL";
 pub const ENV_MCP_TOKEN: &str = "ASTRISM_MCP_TOKEN";
 pub const ENV_SESSION_ID: &str = "ASTRISM_SESSION_ID";
 
-static NEXT_WIDGET_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
-
-fn safe_widget_session_key(session_id: &str) -> Option<&str> {
-    let sid = session_id.trim();
-    if sid.is_empty() || sid.len() > 128 {
-        return None;
-    }
-    sid.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        .then_some(sid)
-        .filter(|s| !s.contains("..") && !s.starts_with('.'))
-}
-
-fn ui_widgets_file(config_path: &Path, session_id: &str) -> Option<PathBuf> {
-    let key = safe_widget_session_key(session_id)?;
-    let root = config_path.parent().unwrap_or_else(|| Path::new("."));
-    Some(root.join("ui_widgets").join(format!("{key}.json")))
-}
-
-pub fn load_persisted_ui_widgets(config_path: &Path, session_id: &str) -> Vec<Value> {
-    let Some(path) = ui_widgets_file(config_path, session_id) else {
-        return Vec::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default()
-}
-
-pub fn delete_persisted_ui_widgets(config_path: &Path, session_id: &str) {
-    if let Some(path) = ui_widgets_file(config_path, session_id) {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-fn persist_ui_widget(config_path: &Path, payload: &Value) {
-    let Some(sid) = payload["session_id"].as_str() else {
-        return;
-    };
-    let Some(path) = ui_widgets_file(config_path, sid) else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
-    let mut items = load_persisted_ui_widgets(config_path, sid);
-    if let Some(wid) = payload["widget_id"].as_str() {
-        items.retain(|item| item["widget_id"].as_str() != Some(wid));
-    }
-    items.push(payload.clone());
-    if items.len() > MAX_PERSISTED_UI_WIDGETS {
-        let drain_count = items.len() - MAX_PERSISTED_UI_WIDGETS;
-        items.drain(0..drain_count);
-    }
-    let Ok(bytes) = serde_json::to_vec(&items) else {
-        return;
-    };
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
-}
 
 #[tauri::command]
 pub async fn herdr_list_ui_widgets(
@@ -102,106 +41,6 @@ pub async fn herdr_list_ui_widgets(
     tokio::task::spawn_blocking(move || load_persisted_ui_widgets(&config_path, &session_id))
         .await
         .map_err(|e| e.to_string())
-}
-
-enum Backend {
-    App(AppHandle),
-    #[cfg(test)]
-    Test {
-        state: Arc<AppState>,
-        ui_events: Arc<tokio::sync::Mutex<Vec<Value>>>,
-    },
-}
-
-impl Backend {
-    fn app_handle(&self) -> Option<&AppHandle> {
-        match self {
-            Self::App(app) => Some(app),
-            #[cfg(test)]
-            Self::Test { .. } => None,
-        }
-    }
-
-    async fn emit_ui_render(&self, payload: Value) -> Result<(), String> {
-        match self {
-            Self::App(app) => {
-                let config_path = app.state::<AppState>().config_path.clone();
-                let to_save = payload.clone();
-                let _ = tokio::task::spawn_blocking(move || persist_ui_widget(&config_path, &to_save)).await;
-                app.emit("hub-ui-render", payload)
-                    .map_err(|e| format!("推送 Iris 渲染事件失败：{e}"))
-            }
-            #[cfg(test)]
-            Self::Test { state, ui_events } => {
-                persist_ui_widget(&state.config_path, &payload);
-                ui_events.lock().await.push(payload);
-                Ok(())
-            }
-        }
-    }
-
-    async fn emit_event(&self, event: &str, payload: Value) -> Result<(), String> {
-        match self {
-            Self::App(app) => app
-                .emit(event, payload)
-                .map_err(|e| format!("推送事件 {event} 失败：{e}")),
-            #[cfg(test)]
-            Self::Test { ui_events, .. } => {
-                ui_events
-                    .lock()
-                    .await
-                    .push(json!({ "_event": event, "payload": payload }));
-                Ok(())
-            }
-        }
-    }
-
-    fn config_path(&self) -> PathBuf {
-        match self {
-            Self::App(app) => app.state::<AppState>().config_path.clone(),
-            #[cfg(test)]
-            Self::Test { state, .. } => state.config_path.clone(),
-        }
-    }
-
-    async fn read_config(&self) -> crate::models::HubConfig {
-        match self {
-            Self::App(app) => app.state::<AppState>().config.read().await.clone(),
-            #[cfg(test)]
-            Self::Test { state, .. } => state.config.read().await.clone(),
-        }
-    }
-
-    async fn resolve_session_meta(
-        &self,
-        session_id: Option<&str>,
-    ) -> (Option<String>, Option<String>, Option<String>) {
-        let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return (None, None, None);
-        };
-        match self {
-            Self::App(app) => {
-                let state = app.state::<AppState>();
-                let sessions = state.agent_sessions.read().await;
-                let found = sessions.iter().find(|s| s.id == sid);
-                (
-                    found.map(|s| s.cwd.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.agent.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.title.clone()).filter(|s| !s.trim().is_empty()),
-                )
-            }
-            #[cfg(test)]
-            Self::Test { state, .. } => {
-                let sessions = state.agent_sessions.read().await;
-                let found = sessions.iter().find(|s| s.id == sid);
-                (
-                    found.map(|s| s.cwd.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.agent.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.title.clone()).filter(|s| !s.trim().is_empty()),
-                )
-            }
-        }
-    }
 }
 
 pub struct TempMcpConfig {
@@ -279,7 +118,7 @@ impl Drop for McpBridge {
 
 impl McpBridge {
     pub async fn start_for_app(app: AppHandle) -> Result<Arc<Self>, String> {
-        Self::start_with_backend(Arc::new(Backend::App(app))).await
+        Self::start_with_backend(Arc::new(Backend::app(app))).await
     }
 
     #[cfg(test)]
@@ -287,10 +126,7 @@ impl McpBridge {
         state: Arc<AppState>,
     ) -> Result<(Arc<Self>, Arc<tokio::sync::Mutex<Vec<Value>>>), String> {
         let ui_events = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let bridge = Self::start_with_backend(Arc::new(Backend::Test {
-            state,
-            ui_events: ui_events.clone(),
-        }))
+        let bridge = Self::start_with_backend(Arc::new(Backend::test(state, ui_events.clone())))
         .await?;
         Ok((bridge, ui_events))
     }
@@ -420,17 +256,6 @@ impl McpBridge {
         Ok(TempMcpConfig { path })
     }
 }
-
-pub const TOOL_NAMES: &[&str] = &[
-    "galaxia_list_agents",
-    "galaxia_disperse",
-    "galaxia_handoff",
-    "lumen_get_state",
-    "lumen_update_state",
-    "mirage_search",
-    "iris_render",
-    "iris_edit_intent",
-];
 
 pub const INTELLIGENT_UI_PROMPT_NO_MCP: &str = "\
 In Astrism (iris plugin), render KPIs, tables, charts, progress, collapses, or forms using allowlisted tags or ```ui-spec JSON (no <script>, <iframe>, on*, style).
@@ -972,801 +797,10 @@ async fn handle_connection(
     }
 }
 
-enum ToolError {
-    Protocol(i64, String),
-    Execution(String),
-}
-
-pub fn tool_definitions() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "galaxia_list_agents",
-            "description": "列出 Astrism 当前已启用的本地 Agent 插件及其安装状态与能力声明（权限模式、思考等级、流式与审批支持），供主代理按能力选择合适的协作者。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "galaxia_disperse",
-            "description": "由主代理通过 Dispersion 色散机制并行委派一个或多个自包含子任务给 Astrism 本地 Agent 插件。支持 preview_only=true 仅做校验与预览而不立即执行；正式派发会自动登记到当前会话的 Galaxia 实时观测面板（支持暂停/插话/中止），完成后返回结构化结果数组。",
-            "inputSchema": {
-                "type": "object",
-                "required": ["tasks"],
-                "properties": {
-                    "goal": {
-                        "type": "string",
-                        "description": "可选协作总目标说明，用于在 Galaxia 面板展示"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选所属对话会话 ID；缺省自动读取 X-Hub-Session-Id"
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "description": "可选工作目录绝对路径；缺省继承当前会话项目目录"
-                    },
-                    "preview_only": {
-                        "type": "boolean",
-                        "description": "设为 true 时仅校验并返回色散预览，不执行子代理"
-                    },
-                    "tasks": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 12,
-                        "description": "并行委派的子任务列表",
-                        "items": {
-                            "type": "object",
-                            "required": ["agent", "task"],
-                            "properties": {
-                                "id": { "type": "string", "description": "可选任务短 ID（如 t1）" },
-                                "agent": { "type": "string", "description": "目标 Agent key（如 codex/claude/pi/omp/agy/dsh）" },
-                                "role": { "type": "string", "description": "子代理角色说明（如 代码审查、单元测试）" },
-                                "task": { "type": "string", "description": "完整自包含的可执行任务描述" },
-                                "files_boundary": {
-                                    "type": "array",
-                                    "items": { "type": "string" },
-                                    "description": "允许该子任务修改的文件路径边界"
-                                },
-                                "thinking": { "type": "string", "description": "可选思考等级覆写（如 low/medium/high/max/xhigh）" },
-                                "permission_mode": { "type": "string", "description": "可选权限模式覆写（须在目标 Agent 支持范围内）" },
-                                "cwd": { "type": "string", "description": "可选单任务工作目录覆写" }
-                            },
-                            "additionalProperties": false
-                        }
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "galaxia_handoff",
-            "description": "将当前任务与交接上下文移交给另一位专长 Agent 插件执行（Handoff）。会自动在 Galaxia 实时观测面板追加移交记录与 handoff_chain（支持暂停/中止），并返回目标 Agent 的执行结果。",
-            "inputSchema": {
-                "type": "object",
-                "required": ["target_agent", "context"],
-                "properties": {
-                    "target_agent": {
-                        "type": "string",
-                        "description": "目标 Agent key（如 claude/codex/pi/omp/agy/dsh）"
-                    },
-                    "role": {
-                        "type": "string",
-                        "description": "接管角色说明（如 安全审计、重构专家）"
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "移交原因"
-                    },
-                    "context": {
-                        "type": "string",
-                        "description": "交接上下文与待完成任务摘要（必须自包含）"
-                    },
-                    "thinking": {
-                        "type": "string",
-                        "description": "可选思考等级覆写"
-                    },
-                    "permission_mode": {
-                        "type": "string",
-                        "description": "可选权限模式覆写"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选所属对话会话 ID；缺省自动读取 X-Hub-Session-Id"
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "description": "可选工作目录绝对路径；缺省继承当前会话项目目录"
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "lumen_get_state",
-            "description": "读取指定项目（缺省继承当前会话项目目录）的 Lumen 状态（项目 Git 现状、用户需求、工作轨迹、架构缓存）及压缩提示词摘要。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "cwd": {
-                        "type": "string",
-                        "description": "可选项目目录绝对路径；缺省继承当前会话项目目录"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选会话 ID；缺省自动读取 X-Hub-Session-Id"
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "lumen_update_state",
-            "description": "更新项目级（scope=\"project\"）或会话级（scope=\"session\"）的 Lumen 状态，支持写入摘要、会话目标、需求条目（按 id 或标题新增/更新）与工作轨迹。若用户将 Lumen 设为 model-only 自动填充模式，将返回提示且不覆盖状态。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "scope": {
-                        "type": "string",
-                        "enum": ["project", "session"],
-                        "description": "更新层级：project（默认，项目级）或 session（当前会话级）"
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "description": "可选项目目录绝对路径；缺省继承当前会话项目目录"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选会话 ID；缺省自动读取 X-Hub-Session-Id"
-                    },
-                    "summary": {
-                        "type": "string",
-                        "description": "项目或会话摘要（项目级传空字符串可恢复 Git 自动摘要）"
-                    },
-                    "goal": {
-                        "type": "string",
-                        "description": "仅 scope=\"session\" 有效：会话核心目标"
-                    },
-                    "requirements": {
-                        "type": "array",
-                        "description": "待新增或更新的需求列表（按 id 或标题匹配，支持 status: active|done|paused）",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "id": { "type": "string" },
-                                "title": { "type": "string" },
-                                "detail": { "type": "string" },
-                                "status": {
-                                    "type": "string",
-                                    "enum": ["active", "done", "paused"]
-                                }
-                            }
-                        }
-                    },
-                    "trail_entry": {
-                        "type": "object",
-                        "description": "可选新增一条工作轨迹记录",
-                        "properties": {
-                            "title": { "type": "string" },
-                            "detail": { "type": "string" },
-                            "files": {
-                                "type": "array",
-                                "items": { "type": "string" }
-                            },
-                            "kind": {
-                                "type": "string",
-                                "enum": ["git", "edit", "chat", "galaxia", "manual"]
-                            },
-                            "actor": { "type": "string" }
-                        }
-                    },
-                    "files": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "仅 scope=\"session\" 有效：追加关联文件路径列表"
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "mirage_search",
-            "description": "在 Mirage 长期记忆中执行本地零依赖混合检索（中英文混合分词 + BM25 + 时间衰减 + 置顶/置信度加权），返回排序后的记忆命中列表。",
-            "inputSchema": {
-                "type": "object",
-                "required": ["query"],
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "检索关键词或自然语言问题"
-                    },
-                    "scope": {
-                        "type": "string",
-                        "description": "可选作用域过滤（如 global / stella / codex / claude）"
-                    },
-                    "category": {
-                        "type": "string",
-                        "description": "可选分类过滤"
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 50,
-                        "description": "返回最大条数（默认 10）"
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "iris_render",
-            "description": "向当前 Astrism 对话流实时渲染 Iris 三档可视化组件（light 轻量原生组件 / standard 持久化交互组件 / boost 受限沙箱 HTML）。至少提供 spec、markup 或 html 之一，总载荷不超过 64 KiB。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "tier": {
-                        "type": "string",
-                        "enum": ["light", "standard", "boost"],
-                        "description": "可选渲染档位：light（默认）、standard 或 boost"
-                    },
-                    "widget_id": {
-                        "type": "string",
-                        "description": "可选组件唯一 ID（用于 standard/boost 状态持久化或就地更新）"
-                    },
-                    "title": {
-                        "type": "string",
-                        "description": "可选组件标题，展示在卡片或降级摘要头部"
-                    },
-                    "spec": {
-                        "type": "object",
-                        "description": "与 iris 插件 ui-spec 围栏块一致的 JSON 组件树"
-                    },
-                    "markup": {
-                        "type": "string",
-                        "description": "白名单声明式标签字符串，支持 <ui-card> <ui-metrics> <ui-metric> <ui-table> <ui-row> <ui-collapse> <ui-form> <ui-input> <ui-button> <ui-progress> <ui-chart>"
-                    },
-                    "html": {
-                        "type": "string",
-                        "description": "仅用于 tier=\"boost\" 的自包含 HTML 片段（在严格 CSP 无同源沙箱 iframe 中渲染）"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选目标会话 ID；缺省自动读取 HTTP 请求头 X-Hub-Session-Id"
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "iris_edit_intent",
-            "description": "Agent 修改文件前必须调用此工具上报目标文件路径、行号范围与修改原因，驱动右侧 Iris 面板实时打开文件、跳转高亮行并显示修改理由，同时写入 Lumen 工作轨迹并标记架构缓存为 dirty。",
-            "inputSchema": {
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "即将修改的目标文件路径（相对项目根目录或绝对路径）"
-                    },
-                    "line_start": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "可选起始行号（1-based）"
-                    },
-                    "line_end": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "可选结束行号（1-based）"
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "可选修改原因说明，显示在右侧实时跟随浮条"
-                    },
-                    "agent": {
-                        "type": "string",
-                        "description": "可选上报 Agent 名称；缺省继承会话 Agent"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "可选会话 ID；缺省自动读取 X-Hub-Session-Id"
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "description": "可选项目目录绝对路径；缺省继承会话项目目录"
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-    ]
-}
-
-async fn dispatch_tool(
-    backend: &Backend,
-    name: &str,
-    args: Value,
-    header_session_id: Option<&str>,
-) -> Result<Value, ToolError> {
-    match name {
-        "galaxia_list_agents" => handle_list_agents(backend).await,
-        "galaxia_disperse" => handle_galaxia_disperse(backend, args, header_session_id).await,
-        "galaxia_handoff" => handle_galaxia_handoff(backend, args, header_session_id).await,
-        "lumen_get_state" => handle_lumen_get_state(backend, args, header_session_id).await,
-        "lumen_update_state" => handle_lumen_update_state(backend, args, header_session_id).await,
-        "mirage_search" => handle_mirage_search(backend, args).await,
-        "iris_render" => handle_iris_render(backend, args, header_session_id).await,
-        "iris_edit_intent" => handle_iris_edit_intent(backend, args, header_session_id).await,
-        other => Err(ToolError::Protocol(
-            -32601,
-            format!("未知的 MCP 工具：{other}"),
-        )),
-    }
-}
-
-fn opt_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn opt_str_vec(args: &Value, key: &str) -> Vec<String> {
-    args.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-async fn handle_iris_render(
-    backend: &Backend,
-    args: Value,
-    header_session_id: Option<&str>,
-) -> Result<Value, ToolError> {
-    let cfg = backend.read_config().await;
-    if cfg.plugins.is_plugin_disabled("iris") {
-        return Err(ToolError::Execution(
-            "插件 iris 已停用，请在插件面板启用后再渲染交互式界面".into(),
-        ));
-    }
-
-    let tier = opt_str(&args, "tier")
-        .map(|t| t.to_ascii_lowercase())
-        .unwrap_or_else(|| "light".to_string());
-    if !matches!(tier.as_str(), "light" | "standard" | "boost") {
-        return Err(ToolError::Execution(format!(
-            "iris_render 参数 tier 仅支持 light、standard 或 boost（收到：{tier}）"
-        )));
-    }
-
-    let title = opt_str(&args, "title");
-    let spec = match args.get("spec") {
-        None | Some(Value::Null) => None,
-        Some(v) if v.is_object() || v.is_array() => Some(v.clone()),
-        Some(_) => {
-            return Err(ToolError::Execution(
-                "iris_render 参数 spec 必须是 JSON 对象或数组".into(),
-            ));
-        }
-    };
-    let markup = opt_str(&args, "markup");
-    let html = opt_str(&args, "html");
-
-    if spec.is_none() && markup.is_none() && html.is_none() {
-        return Err(ToolError::Execution(
-            "iris_render 至少需要提供非空的 spec、markup 或 html 参数".into(),
-        ));
-    }
-
-    let spec_bytes = spec
-        .as_ref()
-        .map(|v| serde_json::to_vec(v).map(|b| b.len()).unwrap_or(MAX_UI_PAYLOAD_BYTES + 1))
-        .unwrap_or(0);
-    let markup_bytes = markup.as_deref().map(str::len).unwrap_or(0);
-    let html_bytes = html.as_deref().map(str::len).unwrap_or(0);
-    if spec_bytes
-        .saturating_add(markup_bytes)
-        .saturating_add(html_bytes)
-        > MAX_UI_PAYLOAD_BYTES
-    {
-        return Err(ToolError::Execution(format!(
-            "iris_render 载荷过大（上限 {} 字节）",
-            MAX_UI_PAYLOAD_BYTES
-        )));
-    }
-
-    let session_id = opt_str(&args, "session_id")
-        .or_else(|| header_session_id.map(str::to_string))
-        .unwrap_or_default();
-    let timestamp_ms = now_ms();
-    let widget_id = opt_str(&args, "widget_id").unwrap_or_else(|| {
-        format!(
-            "iris-{timestamp_ms}-{}",
-            NEXT_WIDGET_ID.fetch_add(1, Ordering::Relaxed)
-        )
-    });
-
-    let payload = json!({
-        "session_id": session_id,
-        "widget_id": widget_id,
-        "tier": tier,
-        "title": title,
-        "spec": spec,
-        "markup": markup,
-        "html": html,
-        "timestamp_ms": timestamp_ms,
-    });
-    backend
-        .emit_ui_render(payload)
-        .await
-        .map_err(ToolError::Execution)?;
-
-    Ok(json!({
-        "ok": true,
-        "widget_id": widget_id,
-        "tier": tier,
-        "session_id": session_id,
-    }))
-}
-
-async fn handle_iris_edit_intent(
-    backend: &Backend,
-    args: Value,
-    header_session_id: Option<&str>,
-) -> Result<Value, ToolError> {
-    let path = opt_str(&args, "path")
-        .ok_or_else(|| ToolError::Execution("iris_edit_intent 缺少 path 参数".into()))?;
-    let line_start = args
-        .get("line_start")
-        .and_then(Value::as_u64)
-        .filter(|n| *n >= 1);
-    let line_end = args
-        .get("line_end")
-        .and_then(Value::as_u64)
-        .filter(|n| *n >= 1);
-    let reason = opt_str(&args, "reason").unwrap_or_default();
-    let session_id = opt_str(&args, "session_id")
-        .or_else(|| header_session_id.map(str::to_string))
-        .unwrap_or_default();
-    let (sess_cwd, sess_agent, _) = backend.resolve_session_meta((!session_id.is_empty()).then_some(session_id.as_str())).await;
-    let agent = opt_str(&args, "agent").or(sess_agent).unwrap_or_else(|| "agent".to_string());
-    let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
-    let at_ms = now_ms();
-
-    let payload = json!({
-        "path": path,
-        "line_start": line_start,
-        "line_end": line_end,
-        "reason": reason,
-        "agent": agent,
-        "session_id": session_id,
-        "at_ms": at_ms,
-    });
-    backend
-        .emit_event("iris-edit-intent", payload.clone())
-        .await
-        .map_err(ToolError::Execution)?;
-
-    if !cwd.trim().is_empty() {
-        let cfg_path = backend.config_path();
-        let line_hint = match (line_start, line_end) {
-            (Some(s), Some(e)) if e >= s => format!("{path}:{s}-{e}"),
-            (Some(s), _) => format!("{path}:{s}"),
-            _ => path.clone(),
-        };
-        let detail = if reason.is_empty() {
-            line_hint
-        } else {
-            format!("{line_hint} — {reason}")
-        };
-        let _ = crate::plugins::lumen::record_trail_event(
-            &cfg_path,
-            &cwd,
-            "edit",
-            &agent,
-            &format!("准备修改 {}", path.rsplit(['/', '\\']).next().unwrap_or(&path)),
-            &detail,
-            vec![path.clone()],
-        );
-        crate::plugins::lumen::mark_arch_dirty(&cfg_path, &cwd);
-    }
-
-    Ok(json!({
-        "ok": true,
-        "event": payload,
-    }))
-}
-
-async fn handle_lumen_get_state(
-    backend: &Backend,
-    args: Value,
-    header_session_id: Option<&str>,
-) -> Result<Value, ToolError> {
-    let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
-    let (sess_cwd, _, _) = backend.resolve_session_meta(session_id.as_deref()).await;
-    let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
-    if cwd.trim().is_empty() {
-        return Err(ToolError::Execution(
-            "lumen_get_state 无法确定项目目录，请显式传入 cwd".into(),
-        ));
-    }
-    let cfg_path = backend.config_path();
-    let state = crate::plugins::lumen::load_project_state(&cfg_path, &cwd);
-    let summary = crate::plugins::lumen::format_prompt_context(&cfg_path, &cwd, 1600);
-    Ok(json!({
-        "ok": true,
-        "cwd": cwd,
-        "state": state,
-        "summary": summary,
-    }))
-}
-
-async fn handle_lumen_update_state(
-    backend: &Backend,
-    args: Value,
-    header_session_id: Option<&str>,
-) -> Result<Value, ToolError> {
-    let cfg = backend.read_config().await;
-    if cfg.plugins.lumen.fill_mode.trim().eq_ignore_ascii_case("model") {
-        return Ok(json!({
-            "ok": false,
-            "skipped": true,
-            "reason": "model_only",
-            "message": "Lumen 当前设为指定模型自动填充模式，未写入 Agent 更新；如需 Agent 自行填写请切换为 agent 或 both 模式",
-        }));
-    }
-
-    let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
-    let (sess_cwd, sess_agent, _) = backend.resolve_session_meta(session_id.as_deref()).await;
-    let cwd = opt_str(&args, "cwd").or(sess_cwd);
-
-    let scope = opt_str(&args, "scope")
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "project".to_string());
-
-    let mut enriched = match args {
-        Value::Object(map) => map,
-        _ => serde_json::Map::new(),
-    };
-    enriched.insert("scope".to_string(), json!(scope));
-    if let Some(ref c) = cwd {
-        enriched.insert("cwd".to_string(), json!(c));
-    }
-    if let Some(ref sid) = session_id {
-        enriched.insert("session_id".to_string(), json!(sid));
-    }
-    if let Some(Value::Object(trail)) = enriched.get_mut("trail_entry") {
-        let missing_actor = trail
-            .get("actor")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .is_none_or(str::is_empty);
-        if missing_actor {
-            trail.insert(
-                "actor".to_string(),
-                json!(sess_agent.unwrap_or_else(|| "agent".to_string())),
-            );
-        }
-    }
-
-    if scope == "project" && cwd.as_deref().unwrap_or("").trim().is_empty() {
-        return Err(ToolError::Execution(
-            "lumen_update_state 无法确定项目目录，请显式传入 cwd".into(),
-        ));
-    }
-    if scope == "session" && session_id.as_deref().unwrap_or("").trim().is_empty() {
-        return Err(ToolError::Execution(
-            "lumen_update_state 更新会话级状态需要 session_id".into(),
-        ));
-    }
-
-    let cfg_path = backend.config_path();
-    let updated = crate::plugins::lumen::apply_agent_update(&cfg_path, &Value::Object(enriched))
-        .map_err(ToolError::Execution)?;
-    let _ = backend
-        .emit_event(
-            crate::plugins::lumen::EVENT_UPDATED,
-            updated["state"].clone(),
-        )
-        .await;
-    Ok(updated)
-}
-
-async fn handle_mirage_search(backend: &Backend, args: Value) -> Result<Value, ToolError> {
-    let query = opt_str(&args, "query")
-        .ok_or_else(|| ToolError::Execution("mirage_search 缺少 query 参数".into()))?;
-    let scope = opt_str(&args, "scope");
-    let category = opt_str(&args, "category");
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .map(|n| n.clamp(1, 50) as usize)
-        .unwrap_or(10);
-    let cfg_path = backend.config_path();
-    let hits = crate::plugins::mirage::search_from_disk(
-        &cfg_path,
-        &query,
-        scope.as_deref(),
-        category.as_deref(),
-        limit,
-    );
-    Ok(json!({
-        "ok": true,
-        "query": query,
-        "count": hits.len(),
-        "hits": hits,
-    }))
-}
-
-async fn handle_list_agents(backend: &Backend) -> Result<Value, ToolError> {
-    let cfg = backend.read_config().await;
-    let mut agents = Vec::new();
-    for spec in crate::plugins::agents::ALL_SPECS {
-        let row = crate::commands::herdr::build_managed_agent_row(
-            spec.dispatch_key,
-            spec.display_name,
-            &cfg,
-        );
-        if row["enabled"].as_bool() != Some(true) {
-            continue;
-        }
-        agents.push(json!({
-            "agent_type": row["agent_type"],
-            "plugin_id": row["plugin_id"],
-            "name": row["name"],
-            "installed": row["available"],
-            "capabilities": row["capabilities"],
-        }));
-    }
-    Ok(json!({ "agents": agents }))
-}
-
-async fn handle_galaxia_disperse(
-    backend: &Backend,
-    args: Value,
-    header_session_id: Option<&str>,
-) -> Result<Value, ToolError> {
-    let Some(raw_tasks) = args.get("tasks").and_then(Value::as_array) else {
-        return Err(ToolError::Execution(
-            "galaxia_disperse 需要提供 tasks 数组".into(),
-        ));
-    };
-    if raw_tasks.is_empty() {
-        return Err(ToolError::Execution(
-            "galaxia_disperse 的 tasks 不能为空".into(),
-        ));
-    }
-    if raw_tasks.len() > 12 {
-        return Err(ToolError::Execution(
-            "galaxia_disperse 单次最多支持 12 个并行子任务".into(),
-        ));
-    }
-    let mut tasks = Vec::with_capacity(raw_tasks.len());
-    for (idx, item) in raw_tasks.iter().enumerate() {
-        let agent = opt_str(item, "agent")
-            .ok_or_else(|| ToolError::Execution(format!("tasks[{idx}] 缺少 agent")))?;
-        let task = opt_str(item, "task")
-            .ok_or_else(|| ToolError::Execution(format!("tasks[{idx}] 缺少 task")))?;
-        tasks.push(crate::commands::stella::galaxia::McpDelegateTask {
-            id: opt_str(item, "id").unwrap_or_else(|| format!("t{}", idx + 1)),
-            agent,
-            role: opt_str(item, "role").unwrap_or_else(|| "子任务执行".into()),
-            task,
-            files_boundary: opt_str_vec(item, "files_boundary"),
-            thinking: opt_str(item, "thinking"),
-            permission_mode: opt_str(item, "permission_mode"),
-            cwd: opt_str(item, "cwd"),
-        });
-    }
-
-    let preview_only = args
-        .get("preview_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
-    let (sess_cwd, sess_agent, sess_title) = backend.resolve_session_meta(session_id.as_deref()).await;
-    let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
-    let goal = opt_str(&args, "goal");
-
-    if preview_only {
-        let preview_tasks: Vec<Value> = tasks
-            .iter()
-            .map(|t| {
-                json!({
-                    "id": t.id,
-                    "agent": t.agent,
-                    "role": t.role,
-                    "task": t.task,
-                    "files_boundary": t.files_boundary,
-                    "thinking": t.thinking,
-                    "permission_mode": t.permission_mode,
-                    "cwd": t.cwd,
-                })
-            })
-            .collect();
-        return Ok(json!({
-            "ok": true,
-            "preview_only": true,
-            "goal": goal,
-            "cwd": cwd,
-            "session_id": session_id.unwrap_or_default(),
-            "tasks": preview_tasks,
-        }));
-    }
-
-    let req = crate::commands::stella::galaxia::McpDelegateRequest {
-        goal,
-        session_id,
-        source_title: sess_title,
-        caller_agent: sess_agent,
-        cwd,
-        tasks,
-    };
-
-    let app = backend.app_handle();
-    let res = match backend {
-        Backend::App(app_handle) => {
-            let state = app_handle.state::<AppState>();
-            crate::commands::stella::galaxia::delegate_via_mcp(&state, app, req).await
-        }
-        #[cfg(test)]
-        Backend::Test { state, .. } => {
-            crate::commands::stella::galaxia::delegate_via_mcp(state, app, req).await
-        }
-    };
-    res.map_err(ToolError::Execution)
-}
-
-async fn handle_galaxia_handoff(
-    backend: &Backend,
-    args: Value,
-    header_session_id: Option<&str>,
-) -> Result<Value, ToolError> {
-    let target_agent = opt_str(&args, "target_agent")
-        .ok_or_else(|| ToolError::Execution("galaxia_handoff 缺少 target_agent".into()))?;
-    let context = opt_str(&args, "context")
-        .ok_or_else(|| ToolError::Execution("galaxia_handoff 缺少 context".into()))?;
-    let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
-    let (sess_cwd, sess_agent, sess_title) = backend.resolve_session_meta(session_id.as_deref()).await;
-    let cwd = opt_str(&args, "cwd").or(sess_cwd).unwrap_or_default();
-    let req = crate::commands::stella::galaxia::McpHandoffRequest {
-        target_agent,
-        role: opt_str(&args, "role").unwrap_or_else(|| "接管协作".into()),
-        reason: opt_str(&args, "reason").unwrap_or_else(|| "主代理发起移交".into()),
-        context,
-        thinking: opt_str(&args, "thinking"),
-        permission_mode: opt_str(&args, "permission_mode"),
-        session_id,
-        source_title: sess_title,
-        caller_agent: sess_agent,
-        cwd,
-    };
-
-    let app = backend.app_handle();
-    let res = match backend {
-        Backend::App(app_handle) => {
-            let state = app_handle.state::<AppState>();
-            crate::commands::stella::galaxia::handoff_via_mcp(&state, app, req).await
-        }
-        #[cfg(test)]
-        Backend::Test { state, .. } => {
-            crate::commands::stella::galaxia::handoff_via_mcp(state, app, req).await
-        }
-    };
-    res.map_err(ToolError::Execution)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_plugin_tools::persist_ui_widget;
     use crate::commands::herdr::HerdClient;
     use crate::models::{HubConfig, NexusState};
     use base64::Engine as _;
@@ -1852,6 +886,85 @@ mod tests {
             serde_json::from_str(&body).unwrap_or_else(|e| panic!("invalid JSON body `{body}`: {e}"))
         };
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn native_agent_tools_work_without_any_mcp_bridge_and_gate_mutations() {
+        use crate::native_plugin_tools::{native_definitions, NativeCall, NativeScope};
+        let (state, mut rx) = test_state(HubConfig::default());
+        assert!(state.mcp.is_none());
+        let root = state.config_path.parent().unwrap().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        let scope = NativeScope::new(Some(&cwd), "chat-native-fixture");
+        let ui_events = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let backend = Backend::test(state.clone(), ui_events.clone()).native(scope.clone());
+
+        let defs = native_definitions(&state.config.read().await.plugins);
+        assert_eq!(defs.len(), TOOL_NAMES.len());
+        for def in defs {
+            assert_eq!(def["type"], "function");
+            assert!(TOOL_NAMES.contains(&def["function"]["name"].as_str().unwrap()));
+            assert!(def["function"]["parameters"]["properties"].get("session_id").is_none());
+            assert!(def["function"]["parameters"]["properties"].get("cwd").is_none());
+        }
+
+        let read = backend.native_call("lumen_get_state", json!({}), false).await.unwrap();
+        let NativeCall::Executed(read) = read else { panic!("read unexpectedly gated") };
+        assert_eq!(read["cwd"], cwd);
+        let before = crate::plugins::lumen::load_project_state(&state.config_path, &cwd);
+
+        let blocked = backend.native_call_checked(
+            "lumen_update_state", json!({"summary":"not allowed"}), true,
+            async { Err("blocked by fixture hook".into()) },
+        ).await;
+        assert!(blocked.is_err());
+        let pending = backend.native_call("lumen_update_state", json!({"summary":"approved later"}), false).await.unwrap();
+        let NativeCall::AwaitingConfirmation(args) = pending else { panic!("unconfirmed mutation ran") };
+        let after_unconfirmed = crate::plugins::lumen::load_project_state(&state.config_path, &cwd);
+        assert_eq!(before.project_status.summary, after_unconfirmed.project_status.summary);
+        let done = backend.native_call("lumen_update_state", args, true).await.unwrap();
+        assert!(matches!(done, NativeCall::Executed(_)));
+        let after_confirmed = crate::plugins::lumen::load_project_state(&state.config_path, &cwd);
+        assert_eq!(after_confirmed.project_status.summary, "approved later");
+
+        // Preview/awaiting dispatch never starts a worker or creates a room.
+        let tasks = json!({"tasks":[{"agent":"codex","task":"inspect"}]});
+        let pending = backend.native_call("galaxia_disperse", tasks.clone(), false).await.unwrap();
+        assert!(matches!(pending, NativeCall::AwaitingConfirmation(_)));
+        let preview = backend.native_call("galaxia_disperse", json!({"tasks":tasks["tasks"],"preview_only":true}), false).await.unwrap();
+        assert!(matches!(preview, NativeCall::Executed(_)));
+        assert!(state.nexus_state.read().await.swarm_rooms.is_empty());
+        assert!(rx.try_recv().is_err());
+
+        // Foreign session/worktree fields (including per-task overrides) fail
+        // before the backend can be mutated or a hook can run.
+        assert!(backend.native_call("lumen_get_state", json!({"session_id":"foreign"}), false).await.is_err());
+        assert!(backend.native_call("lumen_update_state", json!({"cwd":"foreign","summary":"bad"}), true).await.is_err());
+        assert!(backend.native_call("galaxia_disperse", json!({"tasks":[{"agent":"codex","task":"x","cwd":"other"}]}), true).await.is_err());
+        assert!(backend.native_call("iris_edit_intent", json!({"path":"../escape.js"}), true).await.is_err());
+
+        // The native conversation uses the normal Iris event and scoped
+        // persisted widgets without ever constructing a bridge.
+        for value in [1, 2] {
+            let reply = backend.native_call("iris_render", json!({"widget_id":"counts","tier":"standard",
+                "markup":format!("<ui-metric label=\"Count\" value=\"{value}\" />")}), false).await.unwrap();
+            assert!(matches!(reply, NativeCall::Executed(_)));
+        }
+        let widgets = load_persisted_ui_widgets(&state.config_path, "chat-native-fixture");
+        assert_eq!(widgets.len(), 1);
+        assert_eq!(widgets[0]["session_id"], "chat-native-fixture");
+        assert!(widgets[0]["markup"].as_str().unwrap().contains("2"));
+        let events = ui_events.lock().await;
+        assert_eq!(events.len(), 3); // one Lumen update event, two Iris updates
+        assert_eq!(events.last().unwrap()["session_id"], "chat-native-fixture");
+        drop(events);
+
+        state.config.write().await.plugins.set_plugin_disabled_for_test("mirage");
+        assert!(backend.native_call("mirage_search", json!({"query":"x"}), false).await.is_err());
+        let defs = native_definitions(&state.config.read().await.plugins);
+        assert!(!defs.iter().any(|d| d["function"]["name"] == "mirage_search"));
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@
 | **Mirage** | 长期记忆与零依赖中英文混合 BM25 检索 | `src-tauri/src/plugins/mirage.rs` | `src/plugins/mirage/` |
 | **Spark** | 输入预测（全局 `Efficient` 基于 Lumen + 精简结果 / `Boost` 完整上下文） | `src-tauri/src/plugins/spark.rs` | `src/plugins/spark/` |
 | **Iris** | 三档可视化（`Light`/`Standard`/`Boost` 沙箱）+ 实时编辑跟随 + 项目组件架构图 | `src-tauri/src/commands/project_arch.rs`, `mcp_bridge.rs` | `src/plugins/iris/`, `project-files.js`, `iris-arch.js` |
+| **Native** | 独立应用内 Agent：Magpie 原生工具循环、独立会话、逐次审批，不依赖 Herdr/MCP | `src-tauri/src/commands/native_agent.rs`、`native_plugin_tools.rs` | `src/plugins/agent-native/`、现有会话界面 |
 
 ### 模块入口与子文件
 
@@ -49,7 +50,8 @@
    - `ToolCall`（`tool_with_args`）：统一触发外部自定义 Hook（不泄露 prompt 与工具参数）+ 内置 **Iris 实时编辑跟随**（`"iris-edit-intent"`）+ **Lumen 工作轨迹与架构标脏**。
    - `SessionStart` / `TurnEnd` / `SessionEnd`：统一驱动 Lumen 会话初始化、Git 刷新、按 `fill_mode` 自动模型填充及会话归档。
 2. **自定义 Hooks 入口**：收敛在 `MCP Bridge` 视图的 `自定义 Hooks` 页签，不单独占侧栏按钮。
-3. **内置 MCP 8 工具契约**（`astrism` 本地回环服务器）：
+3. **Native 与 MCP 共享插件工具实现**：8 个插件工具的 schema、校验和执行统一在 `native_plugin_tools.rs`，MCP 仅负责 HTTP/JSON-RPC 传输；Native 不通过 MCP 发请求。原生调用必须绑定真实会话、项目工作树，且变更经当前对话逐次审批。
+4. **内置 MCP 8 工具契约**（`astrism` 本地回环服务器）：
    - `galaxia_list_agents`、`galaxia_disperse`、`galaxia_handoff`
    - `lumen_get_state`、`lumen_update_state`
    - `mirage_search`

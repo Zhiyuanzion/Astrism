@@ -101,6 +101,47 @@ pub async fn herdr_approval_resolve(
     ack.await.map_err(|_| GONE)?
 }
 
+/// Approval for an in-process tool. The model cannot grant this, and the
+/// temporary callback is removed when the owning turn is stopped or dropped.
+pub(crate) async fn native_consent(
+    app: &AppHandle, session: &AgentChatSession, action: &str, detail: &str,
+) -> Result<bool, String> {
+    if detail.len() > 128 * 1024 {
+        return Err("原生工具审批参数过长，请拆分操作".into());
+    }
+    let now = now_ms();
+    let key = format!("native-{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let card = Card {
+        key: key.clone(), session_id: session.id.clone(), agent: session.agent.clone(),
+        title: session.title.clone(), cwd: session.cwd.clone(), action: action.into(),
+        detail: detail.into(), reason: "Astrism Native 请求执行此项变更".into(),
+        scope: "once", can_allow: true, can_session: false, created_ms: now,
+    };
+    PENDING.lock().map_err(|_| "审批状态不可用")?
+        .insert(key.clone(), Entry { card, tx, submitting: false });
+    struct PendingNative<'a> { app: &'a AppHandle, key: String }
+    impl Drop for PendingNative<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut pending) = PENDING.lock() { pending.remove(&self.key); }
+            let _ = self.app.emit("herdr-approvals", ());
+        }
+    }
+    let guard = PendingNative { app, key: key.clone() };
+    let _ = app.emit("herdr-approvals", ());
+    let decision = tokio::time::timeout(Duration::from_secs(300), rx.recv()).await
+        .map_err(|_| "原生工具审批已超时，未执行")?.ok_or(GONE)?;
+    if decision.key != key || decision.session {
+        let _ = decision.receipt.send(Err(GONE.into()));
+        return Err(GONE.into());
+    }
+    let allow = decision.allow;
+    // The receipt is for recording this one-time consent, not tool success.
+    drop(guard);
+    let _ = decision.receipt.send(Ok(()));
+    Ok(allow)
+}
+
 struct Request {
     id: Value,
     action: String,

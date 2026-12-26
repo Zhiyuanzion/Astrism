@@ -4,6 +4,7 @@ mod review_git;
 pub mod builtin_skills;
 pub mod commands;
 pub mod mcp_bridge;
+mod native_plugin_tools;
 pub mod models;
 pub mod plugins;
 use plugins::{plugin_configure, plugin_invoke, plugin_list};

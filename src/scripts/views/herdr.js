@@ -1026,6 +1026,7 @@ export function initHerdrView(container, hooks = {}) {
         agent_type: type,
         name: agentDisplayName(type, agentsCatalog),
         available,
+        builtin: a.transport === "builtin" || type === "native",
         magpieConnected,
         enabled: true,
         liveGroup,
@@ -1339,6 +1340,13 @@ export function initHerdrView(container, hooks = {}) {
       switchTerminalBtn.dataset.targetId = "";
       return;
     }
+    if ((chatSession || pastEntry)?.agent === "native") {
+      switchTerminalBtn.hidden = true;
+      switchTerminalBtn.disabled = true;
+      switchTerminalBtn.dataset.targetKind = "";
+      switchTerminalBtn.dataset.targetId = "";
+      return;
+    }
     switchTerminalBtn.hidden = false;
     if (termSession) {
       const live = Boolean(termSession.is_live);
@@ -1382,6 +1390,7 @@ export function initHerdrView(container, hooks = {}) {
           updated_ms: pastEntry.updated_at || 0,
         });
         if (!source?.cwd) throw new Error("当前会话缺少工作目录");
+        if (source.agent === "native") throw new Error("原生 Agent 无需外部终端");
         await api.herdrOpenAgentNative(source);
         controls.setNotice(sid, "已在真实终端启动会话");
       }
@@ -2881,7 +2890,7 @@ export function initHerdrView(container, hooks = {}) {
               .map((a) => {
                 const isAct = a.agent_type === curAgent;
                 const isLive = Boolean(a.liveGroup);
-                const statusTip = isLive
+                const statusTip = a.builtin ? (a.available ? "应用内原生 Agent · Magpie" : "请先启用模型网关") : isLive
                   ? "终端已就绪"
                   : a.available
                     ? "发送时自动启动终端"
@@ -2961,7 +2970,7 @@ export function initHerdrView(container, hooks = {}) {
         attachments.bind(promptEl, NEW_FILES, selectedNewChatAgent);
         const agent = enabledAgents.find((a) => a.agent_type === selectedNewChatAgent);
         if (!agent) return;
-        const identitySub = agent.liveGroup
+        const identitySub = agent.builtin ? (agent.available ? "应用内原生 Agent · Magpie" : "请先启用模型网关") : agent.liveGroup
           ? "终端已就绪"
           : agent.available
             ? "发送时启动终端"
@@ -3917,6 +3926,12 @@ export function initHerdrView(container, hooks = {}) {
         historyLoadedAt = 0;
         detailsBySessionId.delete(sid);
       } else {
+        if (row.session?.agent === "native" && !(await showConfirmDialog({
+          title: "删除原生对话记录",
+          message: "Native 对话由 Astrism 本地保存，删除此会话将删除其记录。确定继续吗？",
+          confirmLabel: "删除记录",
+          danger: true,
+        }))) return;
         await api.herdrAgentDelete(sid);
         sessionRevision++;
         store.herdr.agentSessions = store.herdr.agentSessions.filter(s => s.id !== sid);

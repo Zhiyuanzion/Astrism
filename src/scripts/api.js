@@ -432,7 +432,7 @@ async function invokeCmd(cmd, args = {}) {
           { id: "magpie/doubao-glm-5-3", label: "glm-5-3", sub: "magpie · 300K", thinking: lv.slice(3) },
         ],
         thinking_embedded: false,
-        source: "pi --list-models (mock)",
+        source: args.agent === "native" ? "Magpie · Astrism Native (mock)" : "pi --list-models (mock)",
       };
     }
     case "herdr_open_agent_native":
@@ -464,6 +464,7 @@ async function invokeCmd(cmd, args = {}) {
         { agent_type: "omp", name: "OMP", available: true, enabled: true, executable: "omp", configured_model: "magpie/workbuddy/glm-5.3-flash", configured_thinking: "high" },
         { agent_type: "claude", name: "Claude", available: true, enabled: true, executable: "claude", configured_model: null, configured_thinking: null },
         { agent_type: "dsh", name: "DSH", available: true, enabled: true, executable: "dsh", configured_model: null, configured_thinking: null },
+        { agent_type: "native", name: "Astrism Native", available: true, enabled: true, executable: null, transport: "builtin", configured_model: "magpie/workbuddy/deepseek-v4.1-flash", configured_thinking: null },
       ];
     case "herdr_set_agent_enabled":
       return { ok: true, agent: args.agent, enabled: args.enabled };

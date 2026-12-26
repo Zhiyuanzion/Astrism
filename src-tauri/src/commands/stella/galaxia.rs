@@ -265,6 +265,9 @@ fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<&'static str, Strin
         let pid = agent_plugins::plugin_id_for(key).unwrap_or(key);
         return Err(format!("插件 {pid} 已停用，请在插件面板启用"));
     }
+    if key == "native" && cfg.plugins.is_plugin_disabled("magpie") {
+        return Err("原生 Agent 需要启用 Magpie 模型网关".into());
+    }
     Ok(key)
 }
 
@@ -283,7 +286,7 @@ fn pick_lead_agent(
 ) -> Result<&'static str, String> {
     if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         let key = check_agent_enabled(cfg, raw)?;
-        if require_executable {
+        if require_executable && key != "native" {
             let pcfg = cfg.plugins.agent_config(key);
             if herdr::find_agent_executable_with_plugin(dispatch_key(key), &pcfg).is_none() {
                 return Err(format!("未找到 {} 可执行程序", display_name(key)));
@@ -298,6 +301,7 @@ fn pick_lead_agent(
     }
     if require_executable {
         for key in &candidates {
+            if *key == "native" { return Ok(key); }
             let pcfg = cfg.plugins.agent_config(key);
             if herdr::find_agent_executable_with_plugin(dispatch_key(key), &pcfg).is_some() {
                 return Ok(key);
@@ -547,6 +551,7 @@ fn build_turn_argv(
     system_prompt: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let _ = check_agent_enabled(cfg, canonical)?;
+    if canonical == "native" { return Err("原生 Agent 不使用 CLI argv".into()); }
     let spec_meta = agent_plugins::spec_for(canonical)
         .ok_or_else(|| format!("未注册的 Agent 插件：{canonical}"))?;
     let mut plugin_cfg = cfg.plugins.agent_config(canonical);
@@ -686,6 +691,28 @@ async fn execute_agent_turn_checked(
 ) -> Result<String, TurnExecutionError> {
     if ctrl.is_cancelled() {
         return Err(TurnExecutionError::Failed("运行已中止".into()));
+    }
+    if canonical == "native" {
+        {
+            let cfg = state.config.read().await;
+            check_agent_enabled(&cfg, canonical).map_err(TurnExecutionError::Failed)?;
+        }
+        let task = crate::commands::native_agent::headless(
+            state, Some(cwd), meta.model.as_deref(), meta.thinking.as_deref(), prompt,
+        );
+        let result = tokio::select! {
+            biased;
+            _ = async {
+                loop {
+                    let notified = ctrl.notify.notified();
+                    if ctrl.is_cancelled() { return; }
+                    notified.await;
+                }
+            } => return Err(TurnExecutionError::Failed("运行已中止".into())),
+            out = task => out.map_err(TurnExecutionError::Failed)?,
+        };
+        if result.reply.trim().is_empty() { return Err(TurnExecutionError::EmptyOutput); }
+        return Ok(result.reply);
     }
     let (cfg, memory_block) = {
         let cfg = state.config.read().await.clone();

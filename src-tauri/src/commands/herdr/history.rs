@@ -342,6 +342,9 @@ pub async fn herdr_get_chat_transcript(
     let Some(session) = session else {
         return Ok(json!({"available": false, "reason": "会话不存在"}));
     };
+    if crate::commands::native_agent::is_native(&session.agent) {
+        return crate::commands::native_agent::history(&state.config_path, &session, limit, snapshot_end);
+    }
     let agent = normalize_agent_key(&session.agent);
     tauri::async_runtime::spawn_blocking(move || {
         history_response(crate::commands::transcripts::load_chat_session_history(

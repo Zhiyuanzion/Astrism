@@ -580,6 +580,20 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
         .map(str::to_string)
         .unwrap_or_else(|| normalize_agent_key(&agent));
     match key.as_str() {
+        "native" => {
+            crate::plugins::require_gateway(&state).await?;
+            let cfg = state.config.read().await.plugins.clone();
+            let models = crate::plugins::magpie::magpie_list_models(
+                &state, cfg.magpie.magpie_url.clone(), Some(cfg.magpie.magpie_token.clone()).filter(|x|!x.is_empty())
+            ).await?;
+            let configured = models.first().map(|m|m.id.clone());
+            Ok(json!({"source":"Magpie · Astrism Native","configured_model":configured,
+                "configured_thinking":cfg.agent_config("native").default_thinking,
+                "thinking_embedded":false,
+                "models":models.iter().map(|m|json!({"id":m.id,"label":m.display_name,
+                    "sub":m.owned_by,"thinking":m.reasoning_levels})).collect::<Vec<_>>()
+            }))
+        }
         "pi" => {
             let adapter = crate::commands::agents::adapter_for("pi");
             let Some(argv) = adapter.catalog_argv() else {
@@ -1187,8 +1201,9 @@ fn agent_configured_model(agent: &str) -> (Option<String>, Option<String>) {
 pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models::HubConfig) -> Value {
     let plugin_id = crate::plugins::agents::plugin_id_for(id);
     let plugin_cfg = cfg.plugins.agent_config(id);
-    let executable = find_agent_executable_with_plugin(id, &plugin_cfg);
-    let available = executable.is_some();
+    let builtin = crate::commands::native_agent::is_native(id);
+    let executable = if builtin { None } else { find_agent_executable_with_plugin(id, &plugin_cfg) };
+    let available = if builtin { !cfg.plugins.is_plugin_disabled("magpie") } else { executable.is_some() };
     let legacy_disabled = cfg
         .agent_disabled
         .iter()
@@ -1201,6 +1216,7 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
         "plugin_id": plugin_id,
         "name": label,
         "available": available,
+        "transport": if builtin { "builtin" } else { "cli" },
         "enabled": !legacy_disabled && !plugin_disabled,
         "executable": executable,
         "configured_model": configured_model,

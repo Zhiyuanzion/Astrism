@@ -185,6 +185,7 @@ pub enum LibraryActionRequest {
 fn managed_agent_infos(all: &PluginConfig) -> Vec<ManagedAgentInfo> {
     crate::plugins::agents::ALL_SPECS
         .iter()
+        .filter(|spec| spec.agent_key != "native")
         .map(|spec| ManagedAgentInfo {
             panel_key: spec.agent_key.to_string(),
             magpie_id: spec.magpie_id.to_string(),
@@ -1309,7 +1310,7 @@ pub(crate) fn register_builtin_skill_in_dir(
     if !exists {
         let default_agents: Vec<String> = crate::plugins::agents::ALL_SPECS
             .iter()
-            .filter(|spec| !all.is_agent_plugin_disabled(spec.agent_key))
+            .filter(|spec| spec.agent_key != "native" && !all.is_agent_plugin_disabled(spec.agent_key))
             .map(|spec| spec.magpie_id.to_string())
             .collect();
         skills.push(json!({

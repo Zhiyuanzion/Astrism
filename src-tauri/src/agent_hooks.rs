@@ -1213,6 +1213,15 @@ pub fn build_turn_context_hooks(
     (system_tools_prompt, memory_and_lumen)
 }
 
+/// The native agent invokes in-process tools directly, so no MCP request will run the
+/// bridge hook. Evaluate the same blocking policy with trusted native metadata
+/// (and no prompt or arguments), including when a deferred plan is confirmed.
+pub(crate) async fn native_tool_checked(app: &AppHandle, sid: &str, cwd: &str, agent: &str, name: &str) -> Result<(), String> {
+    app.state::<Hooks>()
+        .eval_event_async("ToolCall", sid, agent, cwd, name, "")
+        .await
+}
+
 pub async fn bridge_tool_checked(app: &AppHandle, sid: &str, name: &str) -> Result<(), String> {
     if crate::mcp_bridge::TOOL_NAMES.contains(&name) {
         app.state::<Hooks>()

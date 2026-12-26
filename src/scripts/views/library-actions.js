@@ -272,7 +272,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
       ...(row.sources?.length ? [menuItem("查看历史原文",() => controls.openReader(row))] : []),
       menuItem("复制会话 ID",() => copy(nativeId,"会话 ID")),
       ...(row.path ? [menuItem("复制记录路径",() => copy(row.path,"记录路径"))] : []),
-      ...(full && !locked(row) ? [split,{...menuItem(sid.startsWith("past:") ? "删除对话记录" : "移除会话入口",() => remove(row)),danger:true}] : []),
+      ...(full && !locked(row) ? [split,{...menuItem(sid.startsWith("past:") || s.agent === "native" ? "删除对话记录" : "移除会话入口",() => remove(row)),danger:true}] : []),
     ];
   }
   function folderItems(folder) {

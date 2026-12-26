@@ -35,6 +35,7 @@ const PLUGINS: &[Plugin] = &[
     agents::omp::PLUGIN,
     agents::agy::PLUGIN,
     agents::dsh::PLUGIN,
+    agents::native::PLUGIN,
 ];
 
 fn is_default_disabled(id: &str) -> bool {

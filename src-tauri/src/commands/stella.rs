@@ -1,5 +1,5 @@
 pub mod galaxia;
-mod tools;
+pub(crate) mod tools;
 mod rooms;
 pub use rooms::*;
 mod missions;
