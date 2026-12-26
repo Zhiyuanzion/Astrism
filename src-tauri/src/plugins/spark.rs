@@ -853,7 +853,15 @@ async fn run_predict(
     }
 
     let strategy_id = strategy_for_agent(&agent, mode).0;
-    let raw_result = if mode == MODE_EFFICIENT {
+    let raw_result = if agent == "agy"
+        && session
+            .agent_session_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"))
+    {
+        run_agy_btw_sample(&session, &prompt, main_model, timeout_secs, cancel_rx).await
+    } else if mode == MODE_EFFICIENT {
         let explicit_lumen = params
             .lumen_context
             .as_deref()
@@ -967,6 +975,73 @@ async fn run_predict(
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             }))
         }
+    }
+}
+
+/// Antigravity native `/btw` side-question prediction: runs directly against the
+/// active Antigravity conversation and model without polluting the main thread.
+async fn run_agy_btw_sample(
+    session: &crate::commands::herdr::AgentChatSession,
+    prompt: &str,
+    main_model: Option<&str>,
+    timeout_secs: u64,
+    mut cancel_rx: watch::Receiver<bool>,
+) -> Result<String, String> {
+    use crate::commands::agents::{agy::Agy, AgentAdapter};
+    let bin = crate::commands::agents::agy::resolve_agy_binary();
+    let mut cmd = tokio::process::Command::new(&bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.arg("--output-format").arg("stream-json");
+    if let Some(sid) = session
+        .agent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("hub-"))
+    {
+        cmd.arg("--conversation").arg(sid);
+    }
+    if let Some(m) = main_model.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("--model").arg(m);
+    }
+    cmd.arg(format!("--print=/btw {prompt}"));
+    if !session.cwd.trim().is_empty() {
+        cmd.current_dir(session.cwd.trim());
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 agy /btw 预测失败: {e}"))?;
+
+    let output = tokio::select! {
+        _ = cancel_rx.changed() => {
+            return Err("cancelled".into());
+        }
+        res = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs.clamp(5, 90)),
+            child.wait_with_output(),
+        ) => {
+            match res {
+                Ok(Ok(out)) => out,
+                Ok(Err(e)) => return Err(format!("agy /btw 执行失败: {e}")),
+                Err(_) => return Err("agy /btw 预测超时".into()),
+            }
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let fallback = crate::commands::herdr::AgentTurnResult::default();
+    let parsed = Agy.parse_turn_output(&stdout, session.agent_session_id.as_deref(), &fallback);
+    if !parsed.reply.trim().is_empty() {
+        Ok(parsed.reply)
+    } else if !stdout.trim().is_empty() {
+        Ok(stdout)
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("agy /btw 返回为空: {}", stderr.trim()))
     }
 }
 
