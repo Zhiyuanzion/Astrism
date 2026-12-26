@@ -564,25 +564,55 @@ async fn connect_stdio(hc_path: &Path, target: &HerdrTarget) -> Result<HerdrIo, 
 }
 
 async fn spawn_events_conn(target: &HerdrTarget) -> Result<HerdrIo, String> {
-    let mut io = connect_herdr(target).await?;
-    write_and_flush(
-        &mut io.writer,
-        &json_line(&json!({"jsonrpc": "2.0", "id": 2, "method": "events.subscribe", "params": {}})),
-    )
-    .await?;
-    // Consume the subscribe response (snapshot); notifications follow.
-    loop {
-        let val = read_json_line(&mut io, 10)
-            .await?
-            .ok_or_else(|| "herdr 连接已退出".to_string())?;
-        if val.get("id").and_then(Value::as_u64) == Some(2) {
-            if let Some(err) = val.get("error") {
-                return Err(format!("herdr events.subscribe 失败: {err}"));
-            }
-            break;
-        }
+    let io = connect_herdr(target).await?;
+    subscribe_events(io, Duration::from_secs(10)).await
+}
+
+// The caller matches numeric IDs before handing a reply to this decoder.
+fn rpc_result(mut reply: Value) -> Result<Value, String> {
+    if reply["jsonrpc"] != "2.0" || reply.get("method").is_some()
+        || reply.get("result").is_some() == reply.get("error").is_some()
+    {
+        return Err("herdr RPC 响应格式无效".into());
     }
-    Ok(io)
+    if let Some(err) = reply.get("error") {
+        let msg = err["message"].as_str().unwrap_or("herdr 请求被拒绝");
+        let hint = err["data"]["hint"].as_str().unwrap_or("");
+        return Err(if hint.is_empty() {
+            msg.to_string()
+        } else {
+            format!("{msg} ({hint})")
+        });
+    }
+    // An explicit null is valid for ordinary calls. A missing result is not.
+    Ok(reply["result"].take())
+}
+
+async fn subscribe_events(mut io: HerdrIo, deadline: Duration) -> Result<HerdrIo, String> {
+    // One budget covers flushing the request and all reads, including unrelated events.
+    tokio::time::timeout(deadline, async {
+        write_and_flush(
+            &mut io.writer,
+            &json_line(&json!({"jsonrpc": "2.0", "id": 2, "method": "events.subscribe", "params": {}})),
+        )
+        .await?;
+        loop {
+            let val = read_json_line(&mut io, 10)
+                .await?
+                .ok_or_else(|| "herdr 连接已退出".to_string())?;
+            if val["id"].as_u64() != Some(2) {
+                continue;
+            }
+            let snapshot = rpc_result(val)
+                .map_err(|err| format!("herdr events.subscribe 失败: {err}"))?;
+            if snapshot["seq"].as_u64().is_none() || !snapshot["terminals"].is_array() {
+                return Err("herdr events.subscribe 快照无效".to_string());
+            }
+            return Ok(io);
+        }
+    })
+    .await
+    .map_err(|_| "herdr events.subscribe 超时".to_string())?
 }
 
 impl HerdClient {
@@ -669,17 +699,7 @@ impl HerdClient {
                     else {
                         continue;
                     };
-                    if let Some(err) = val.get("error") {
-                        let msg = err["message"].as_str().unwrap_or("herdr 请求被拒绝");
-                        let hint = err["data"]["hint"].as_str().unwrap_or("");
-                        let _ = sender.send(Err(if hint.is_empty() {
-                            msg.to_string()
-                        } else {
-                            format!("{msg} ({hint})")
-                        }));
-                    } else {
-                        let _ = sender.send(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
-                    }
+                    let _ = sender.send(rpc_result(val));
                 }
             };
             // Either half closing invalidates only this connection's pending calls.
