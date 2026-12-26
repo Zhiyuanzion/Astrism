@@ -102,6 +102,22 @@ pub fn set_immersive_dark_mode(window: &tauri::WebviewWindow, dark: bool) {
     }
 }
 
+/// Keeps DWM margins collapsed when custom titlebar buttons are rendered inside WebView2.
+/// Extending with MARGINS(-1) on a window that keeps WS_CAPTION | WS_SYSMENU causes Windows 11
+/// DWM to draw native caption buttons on top of the custom top-right controls.
+pub fn set_glass_frame(window: &tauri::WebviewWindow, _extend_full: bool) {
+    if let Ok(raw_hwnd) = window.hwnd() {
+        let hwnd = HWND(raw_hwnd.0);
+        let margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
+        };
+        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) };
+    }
+}
+
 /// Computes the client rectangle `[left, top, right, bottom]` for a normal (non-maximized)
 /// borderless window: preserves native invisible resize borders on left, right, and bottom,
 /// while leaving `top` untouched so WebView2 client origin `(0, 0)` starts at the exact top edge.
