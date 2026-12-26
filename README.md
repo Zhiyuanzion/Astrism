@@ -62,6 +62,10 @@
 
 ---
 
+## 产品与使用指南
+
+Astrism（Astra + Prism）以项目为协作边界，统一组织本地代理、Native 与 Stella，用独立会话、按需上下文和状态记录支持高效协作。它不提供额外的大模型额度；本地优先不等于完全离线。完整的 [Astrism 产品与使用指南](src-tauri/builtin_docs/astrism-guide.md) 随应用构建内嵌，Stella 可通过只读的 `query_astrism_guide` 工具按主题查阅，不依赖源代码目录、MCP 或用户记忆，也不会把整份文档反复注入上下文。当前机器状态与可用功能仍须实时核实。
+
 ## 核心架构一览
 
 ```mermaid

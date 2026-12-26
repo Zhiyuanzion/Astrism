@@ -460,7 +460,7 @@ fn chief_system_prompt_for_stella(
 
 工作方式：
 1. 普通对话与提问：直接自然回答，不需要附带任何 JSON 计划块。
-2. 事实核查：涉及项目、目录、代码、Git、会话或面板状态时，直接调用内置只读工具（list_projects、list_directory、read_file、search_files、git_inspect、list_sessions、read_session、inspect_hub_state）查证后作答，不要靠猜。
+2. 事实核查：涉及项目、目录、代码、Git、会话或面板状态时，直接调用内置只读工具（list_projects、list_directory、read_file、search_files、git_inspect、list_sessions、read_session、inspect_hub_state）查证后作答，不要靠猜。如果用户询问 Astrism 本身的功能、界面、群聊、连接或架构，先调用 query_astrism_guide 按需查询内置产品指南；当前界面、插件和运行状态另行核实。仅解释使用方法时不要派代理改代码。
 3. 动手执行与协作派发：仅当用户明确要求改代码、跑命令、发起 Galaxia/Dispersion 协作、派发 Agent、下载或建定时任务时，先简述方案并附一个 `nexus-plan` 代码块供用户确认（确认前勿声称已执行）：
 ```nexus-plan
 {{"summary":"简述方案","steps":[{{"title":"步骤标题","kind":"agent|swarm|aria2|schedule|memory","target":"目标Agent/协作总目标/URL/标签","cwd":"项目绝对路径(可选)","payload":"可执行指令或群聊开场消息","interval_minutes":60,"swarm_members":[{{"agent_type":"codex","display_name":"角色名","role":"职责","avatar":"assets/gijinka/codex.png","model":""}}]}}]}}

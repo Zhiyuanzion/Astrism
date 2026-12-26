@@ -4,6 +4,8 @@
 //! Write operations, shell builds/tests, downloads, schedules, and agent
 //! dispatches remain gated behind explicit user approval (`nexus-plan`).
 
+mod guide;
+
 use crate::commands::transcripts;
 use crate::models::AppState;
 use serde_json::{json, Value};
@@ -111,6 +113,23 @@ const SENSITIVE_NAME_SUBSTRINGS: &[&str] = &[
 
 pub fn definitions() -> Vec<Value> {
     vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "query_astrism_guide",
+                "description": "按需查阅随当前 Astrism 构建发布的只读产品介绍、界面操作、项目群聊、Agent/插件架构、连接、审批与超时指南；不代表本机实时状态。search 返回最多两节，list 列目录，read 按主题编号读取。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type":"string","enum":["list","search","read"]},
+                        "query": {"type":"string","description":"search 用的关键词或简短中文问题"},
+                        "topic": {"type":"string","description":"read 用的主题编号（从 list/search 获得）"}
+                    },
+                    "required":["action"],
+                    "additionalProperties":false
+                }
+            }
+        }),
         json!({
             "type": "function",
             "function": {
@@ -252,6 +271,14 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
     let args: Value = serde_json::from_str(args_json).unwrap_or_else(|_| json!({}));
     let str_arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim();
     match name {
+        "query_astrism_guide" => {
+            let detail = match str_arg("action") {
+                "read" => str_arg("topic"),
+                "search" => str_arg("query"),
+                _ => "主题目录",
+            };
+            ("查阅 Astrism 指南".into(), truncate_chars(detail, 48))
+        }
         "list_projects" => ("列出项目".to_string(), "扫描已知工作区与会话项目".to_string()),
         "list_directory" => {
             let p = str_arg("path");
@@ -341,6 +368,7 @@ pub async fn execute(
     };
 
     match name {
+        "query_astrism_guide" => guide::query(&args),
         "list_projects" => exec_list_projects(state, &args).await,
         "list_directory" => exec_list_directory(&args).await,
         "read_file" => exec_read_file(&args).await,
@@ -2048,7 +2076,7 @@ mod tests {
     }
 
     #[test]
-    fn definitions_expose_all_eight_readonly_tools() {
+    fn definitions_expose_all_nine_readonly_tools() {
         let defs = definitions();
         let names: Vec<&str> = defs
             .iter()
@@ -2057,6 +2085,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "query_astrism_guide",
                 "list_projects",
                 "list_directory",
                 "read_file",

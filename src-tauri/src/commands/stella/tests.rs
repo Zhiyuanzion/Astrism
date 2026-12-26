@@ -112,6 +112,8 @@ fn builds_prompt_with_memories_and_live_context() {
     assert!(prompt.contains("nexus-plan"));
     assert!(prompt.contains("list_projects"));
     assert!(prompt.contains("只读工具"));
+    assert!(prompt.contains("query_astrism_guide"));
+    assert!(!prompt.contains("项目绑定与统筹群聊入口"));
     assert!(prompt.ends_with("请安排实验"));
 }
 

@@ -18,6 +18,7 @@
 ### 模块入口与子文件
 
 - Herdr 的 `herdr.js` 负责装配会话视图。`herdr-messages.js`、`herdr-stream.js`、`herdr-suggestions.js`、`herdr-models.js` 分别负责消息渲染、流式更新、斜杠命令与提及、模型选择。后端子模块位于 `commands/herdr/`。
+- Astrism 随构建内嵌 [产品与使用指南](src-tauri/builtin_docs/astrism-guide.md)，Stella 通过 `query_astrism_guide` 按主题只读查询；更新界面入口、代理能力或运行语义时同步更新相关主题，避免把产品通用说明当作实时状态。
 - Stella 的 `stella.js` 保留主工作区及原有导出，抽屉、弹窗和协作房间分别位于 `stella-drawer.js`、`stella-dialogs.js` 和 `stella-room.js`。后端房间和任务调度位于 `commands/stella/rooms.rs` 与 `missions.rs`。
 - Galaxia 的 `galaxia.js` 负责视图交互，看板和拓扑位于 `galaxia-boards.js` 与 `galaxia-topology.js`。后端规划、执行、色散和 MCP 委派位于 `commands/stella/galaxia/`。
 - `src/styles/main.css` 按层叠顺序引入各模块样式，修改样式时请定位到对应子文件。
