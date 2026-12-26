@@ -668,11 +668,11 @@ function renderDrawerBodyHtml(tab, uiState) {
     return `
       ${
         takingOver
-          ? `<div class="rld-orch-notice" data-orch-dreaming-banner>
-              <span class="rld-orch-notice-text">已由 <strong>Mirage</strong> 接管 · ${dreamApplied}/${dreamTotal} 目标</span>
-              <span class="rld-orch-notice-actions" style="display:inline-flex;gap:6px;flex-shrink:0;white-space:nowrap;">
-                <button class="rld-orch-link" type="button" data-orch-dream-now>整理</button>
-                <button class="rld-orch-link" type="button" data-orch-dream-open>工作台 ↗</button>
+          ? `<div class="mrg-orch-notice" data-orch-dreaming-banner>
+              <span class="mrg-orch-notice-text">已由 <strong>Mirage</strong> 接管 · ${dreamApplied}/${dreamTotal} 目标</span>
+              <span class="mrg-orch-notice-actions">
+                <button class="btn btn-sm" type="button" data-orch-dream-now>整理</button>
+                <button class="btn btn-sm" type="button" data-orch-dream-open>工作台 ↗</button>
               </span>
             </div>`
           : ""

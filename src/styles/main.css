@@ -7749,6 +7749,32 @@ img[src="assets/gijinka/stella.png"] {
   object-position: 50% 38%;
 }
 
+/* Mirage takeover banner in Stella memory drawer */
+.mrg-orch-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle, var(--surface-panel));
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.mrg-orch-notice-text {
+  min-width: 0;
+  line-height: 1.4;
+}
+.mrg-orch-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 /* Portraits use the original artwork. Frame the head separately from full-body cards. */
 :is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
 .chief-welcome-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img[src^="data:image"]) {
