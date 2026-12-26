@@ -59,6 +59,7 @@ pub struct ShellConfigPatch {
 
 #[tauri::command]
 pub async fn hub_save_config(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     config: ShellConfigPatch,
 ) -> Result<serde_json::Value, String> {
@@ -71,8 +72,14 @@ pub async fn hub_save_config(
         next.theme = theme;
     }
     persist_config(&state, &next)?;
+    let changed = guard.herdr_hc_path.trim() != next.herdr_hc_path.trim();
     *guard = next;
-    Ok(public_config(&guard))
+    let saved = public_config(&guard);
+    drop(guard);
+    if changed {
+        state.herdr.connection_changed(app).await;
+    }
+    Ok(saved)
 }
 
 /// Write text to the system clipboard (Tauri plugin, works without browser grants).

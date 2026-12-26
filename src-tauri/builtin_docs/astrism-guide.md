@@ -42,7 +42,7 @@ Agent Hooks 统一生命周期联动（MCP Bridge 的「自定义 Hooks」页签
 关键词：Herdr|ACP|连接|保活|终端|解析|OMP|DSH|Antigravity|Claude|Codex|Pi|fallback|恢复|适配器
 
 对于未绑定的新外部对话，Herdr Core 托管后台进程，支持的 ACP v1 代理通过独立 stdin/stdout 提供回复、思考、工具事件与一次性审批；不抓取终端画面来解析 ACP。切换页面不重启代理；退出 Astrism 释放后台进程，下次按原会话编号恢复。OMP 原生 omp acp、Antigravity agy acp（支持版本才可用）、DSH 的 dsh --profile acp；Claude/Codex/Pi 需在插件配置已安装可信的 ACP 适配器绝对路径。具体能力、恢复方法、模型/思考/权限必须由代理确认；Codex ACP 当前仅支持可验证的只读模式。
-既有 CLI 对话、不兼容配置或探测失败可继续原连接，新对话也可关闭 ACP 探测。只有建立 ACP 会话或提交消息之前的探测阶段能回退；一旦开始建立会话或发送消息，错误应报告而不会从另一连接重发。需插件工具的外部 Agent 仍走 MCP，Native 与 Stella 内置工具不依赖该连接。不要从插件名称推断当前会话一定是 ACP。
+既有 CLI 对话、不兼容配置或探测失败可继续原连接，新对话也可关闭 ACP 探测。只有建立 ACP 会话或提交消息之前的探测阶段能回退；一旦开始建立会话或发送消息，错误应报告而不会从另一连接重发。需插件工具的外部 Agent 仍走 MCP，Native 与 Stella 内置工具不依赖该连接。不要从插件名称推断当前会话一定是 ACP。Herdr 的常规请求、ACP 保活、事件订阅、原生终端与被动状态查询统一使用连接目标选择规则：显式 hc 路径优先，HC_SOCKET 优先于旧 socket 变量，HC_SESSION 优先于旧 session 变量；明确指定的 socket 不跨目标回退。状态查询仅复用同目标的现有连接，或直连该目标已监听的 socket，不启动 hc；未连接时返回未知状态。
 
 ## agent-live-status | Stella 直接查询 Agent 实时状态
 关键词：实时状态|Agent状态|工作中|空闲|等待审批|运行中|断线|状态查询|状态上报|OSC7501

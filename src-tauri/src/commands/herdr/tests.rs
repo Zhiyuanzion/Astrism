@@ -33,13 +33,16 @@ fn bind_once_without_replacing_live_chat_or_resurrecting_deleted_rows() {
 }
 
 fn rpc_pair() -> (super::RpcConn, tokio::io::DuplexStream) {
+    rpc_pair_target(super::HerdrTarget::current(""))
+}
+fn rpc_pair_target(target: super::HerdrTarget) -> (super::RpcConn, tokio::io::DuplexStream) {
     let (client, server) = tokio::io::duplex(4096);
     let (reader, writer) = tokio::io::split(client);
     let conn = super::HerdClient::start_rpc(super::HerdrIo {
         reader: tokio::io::BufReader::new(Box::new(reader)),
         writer: Box::new(writer),
         child: None,
-    });
+    }, target);
     (conn, server)
 }
 
@@ -183,7 +186,7 @@ async fn herdr_native_pipe_handshake_and_status() {
             reader.read_line(&mut line).await.unwrap();
             let call: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(call["method"], method);
-            let reply = json!({"jsonrpc":"2.0", "id":call["id"], "result":{"live":2}});
+            let reply = json!({"jsonrpc":"2.0", "id":call["id"], "result":{"live":2,"generation":1}});
             reader.write_all(super::json_line(&reply).as_bytes()).await.unwrap();
         }
         // Keep the pipe open until the client has consumed the last reply.
@@ -194,9 +197,15 @@ async fn herdr_native_pipe_handshake_and_status() {
         let mut io = super::open_direct(std::path::Path::new(&name)).await.unwrap();
         super::handshake(&mut io).await.unwrap();
         let client = super::HerdClient::default();
-        *client.heartbeat.lock().await = Some(super::HerdClient::start_rpc(io));
+        *client.heartbeat.lock().await = Some(super::HerdClient::start_rpc(io, super::HerdrTarget::current("")));
         let reply = client.request("", "server.status", json!({}), Duration::from_secs(2)).await.unwrap();
         assert_eq!(reply["live"], 2);
+        // A live connection for the previous path must never service the new selection.
+        let missing = std::env::temp_dir().join(format!("missing-hc-{}", super::now_ms()));
+        let err = client.request(missing.to_str().unwrap(), "server.status", json!({}),
+            Duration::from_secs(2)).await.unwrap_err();
+        assert!(!err.is_empty());
+        assert!(client.heartbeat.lock().await.is_none());
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(responder, request);
@@ -657,4 +666,95 @@ fn validates_agy_continue_chat_targets() {
     assert!(super::validate_continue_target("agy", "", "D:\\code\\panel").is_err());
     assert!(super::validate_continue_target("codex", "cid-123", "").is_err());
     assert!(super::validate_continue_target("unknown", "cid-123", "D:\\code\\panel").is_err());
+}
+
+#[test]
+fn hc_selection_and_hello_contract() {
+    let socket = |pairs: &[(&str, &str)]| super::selected_socket(|k| {
+        pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.to_string())
+    });
+    assert_eq!(socket(&[("HC_SOCKET"," chosen "),("HERDR_SOCKET","old")]), Some("chosen".into()));
+    assert_eq!(socket(&[("HC_SESSION","scratch"),("HERDR_SOCKET","old")]), None);
+    assert_eq!(socket(&[("HERDR_SOCKET","old")]), Some("old".into()));
+    let good = json!({"jsonrpc":"2.0","id":1,"result":{"generation":1}});
+    assert!(super::validate_hello(&good).is_ok());
+    for (key, bad) in [("id",json!(2)),("jsonrpc",json!("1.0")),("error",json!({})),
+                       ("result",json!({})),("result",json!({"generation":2})),("method",json!("hello"))] {
+        let mut reply = good.clone();
+        reply[key] = bad;
+        assert!(super::validate_hello(&reply).is_err());
+    }
+}
+
+
+#[test]
+fn herdr_connection_target_is_shared_and_explicit() {
+    let target = |configured: &str, pairs: &[(&str, &str)]| {
+        super::HerdrTarget::select(configured, |key| {
+            pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
+        })
+    };
+    let selected = target("", &[("HC_SOCKET", "chosen"), ("HERDR_SOCKET", "old"), ("HC_SESSION", "s")]);
+    assert_eq!(selected.direct.as_deref(), Some(std::path::Path::new("chosen")));
+    assert_eq!(selected.explicit_socket, selected.direct);
+    let configured = target(" custom-hc ", &[("HC_SOCKET", "chosen"), ("HC_SESSION", "s")]);
+    assert_eq!(configured.configured, "custom-hc");
+    assert!(configured.direct.is_none(), "passive read must not bypass configured hc");
+    assert_eq!(configured.explicit_socket.as_deref(), Some(std::path::Path::new("chosen")));
+    assert_eq!(configured.session.as_deref(), Some("s"));
+    let session = target("", &[("HC_SESSION", "scratch"), ("HERDR_SOCKET", "old"), ("HERDR_SESSION", "legacy")]);
+    assert!(session.direct.is_none());
+    assert!(session.explicit_socket.is_none());
+    assert_eq!(session.session.as_deref(), Some("scratch"));
+    let legacy = target("custom-hc", &[("HERDR_SOCKET_PATH","legacy.sock"),("HERDR_SESSION","work")]);
+    let mut command = std::process::Command::new("hc");
+    legacy.configure_hc_environment(&mut command);
+    let env = command.get_envs().collect::<std::collections::HashMap<_,_>>();
+    assert_eq!(env[std::ffi::OsStr::new("HC_SOCKET")], Some(std::ffi::OsStr::new("legacy.sock")));
+    assert_eq!(env[std::ffi::OsStr::new("HC_SESSION")], Some(std::ffi::OsStr::new("work")));
+    assert_ne!(configured, session);
+}
+
+#[tokio::test]
+async fn passive_status_reuses_matching_heartbeat_and_rejects_stale_cache() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let client = super::HerdClient::default();
+    let current = super::HerdrTarget::select("explicit-hc", |_| None);
+    let old = super::HerdrTarget::select("old-hc", |_| None);
+    let (old_conn, _old_server) = rpc_pair_target(old);
+    *client.rpc.lock().await = Some(old_conn.clone());
+    assert!(client.passive_terminal_list(&current).await.unwrap_err().contains("没有可复用连接"));
+    assert!(old_conn.pending.lock().unwrap().is_empty());
+    let (heartbeat, server) = rpc_pair_target(current.clone());
+    *client.heartbeat.lock().await = Some(heartbeat.clone());
+    let respond = async {
+        let mut server = BufReader::new(server);
+        let mut line = String::new();
+        server.read_line(&mut line).await.unwrap();
+        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(req["method"], "terminal.list");
+        assert_eq!(req["params"]["all"], true);
+        let reply = json!({"jsonrpc":"2.0","id":req["id"],"result":{"terminals":[{"address":"selected"}]}});
+        server.write_all(super::json_line(&reply).as_bytes()).await.unwrap();
+    };
+    let (facts, ()) = tokio::join!(client.passive_terminal_list(&current), respond);
+    assert_eq!(facts.unwrap()[0]["address"], "selected");
+    assert!(old_conn.pending.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn passive_read_timeout_and_cancellation_keep_shared_rpc_healthy() {
+    use std::{sync::atomic::Ordering,time::Duration};
+    let client = super::HerdClient::default();
+    let (conn, _server) = rpc_pair();
+    let result = client.call_with_policy(&conn,"terminal.list",json!({}),Duration::from_millis(25),false).await;
+    assert!(result.unwrap_err().contains("超时"));
+    assert!(conn.alive.load(Ordering::Acquire));
+    assert!(conn.pending.lock().unwrap().is_empty());
+    let result = tokio::time::timeout(Duration::from_millis(25),
+        client.call_with_policy(&conn,"terminal.list",json!({}),Duration::from_secs(5),false)
+    ).await;
+    assert!(result.is_err());
+    assert!(conn.alive.load(Ordering::Acquire));
+    assert!(conn.pending.lock().unwrap().is_empty());
 }

@@ -439,11 +439,13 @@ pub async fn herdr_open_native(
         Some(path) => path,
         None => state.config.read().await.herdr_hc_path.clone(),
     };
-    let hc = resolve_hc_path(&configured)?;
+    let target = super::HerdrTarget::current(&configured);
+    let hc = resolve_hc_path(&target.configured)?;
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args([
+        let mut command = std::process::Command::new("cmd");
+        target.configure_hc_environment(&mut command);
+        command.args([
                 "/c",
                 "start",
                 "herdr attach",
@@ -457,8 +459,9 @@ pub async fn herdr_open_native(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::process::Command::new(&hc)
-            .args(["attach", tid])
+        let mut command = std::process::Command::new(&hc);
+        target.configure_hc_environment(&mut command);
+        command.args(["attach", tid])
             .spawn()
             .map_err(|e| format!("无法打开终端窗口: {e}"))?;
         Ok(())

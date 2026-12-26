@@ -93,6 +93,7 @@ impl Default for HerdClient {
 
 #[derive(Clone)]
 struct RpcConn {
+    target: HerdrTarget,
     pending: PendingMap,
     tx: mpsc::UnboundedSender<String>,
     alive: Arc<AtomicBool>,
@@ -349,8 +350,81 @@ fn json_line(value: &Value) -> String {
     s
 }
 
-fn spawn_conn(hc_path: &Path) -> Result<tokio::process::Child, String> {
+/// One selection policy for request, heartbeat, subscription and passive reads.
+/// A configured binary owns discovery; explicit socket targets never fall back
+/// to another instance. The connection key also invalidates stale cached RPCs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HerdrTarget {
+    configured: String,
+    direct: Option<PathBuf>,
+    explicit_socket: Option<PathBuf>,
+    session: Option<String>,
+}
+impl HerdrTarget {
+    fn current(configured: &str) -> Self {
+        Self::select(configured, |key| std::env::var(key).ok())
+    }
+    fn select(configured: &str, get: impl Fn(&str) -> Option<String>) -> Self {
+        let value = |key: &str| get(key).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let configured = configured.trim().to_owned();
+        let hc_session = value("HC_SESSION");
+        let legacy_session = value("HERDR_SESSION");
+        let session = hc_session.clone().or_else(|| legacy_session.clone());
+        let explicit_socket = selected_socket(&get);
+        let direct = if !configured.is_empty() {
+            None
+        } else if explicit_socket.is_some() {
+            explicit_socket.clone()
+        } else if hc_session.is_some() {
+            // hc owns its native session directory and SID naming convention.
+            None
+        } else {
+            default_herdr_socket(legacy_session.as_deref(), &value)
+        };
+        Self { configured, direct, explicit_socket, session }
+    }
+    fn configure_hc_environment(&self, cmd: &mut std::process::Command) {
+        cmd.env_remove("HC_SESSION").env_remove("HC_SOCKET");
+        if let Some(session) = &self.session { cmd.env("HC_SESSION", session); }
+        if let Some(socket) = &self.explicit_socket { cmd.env("HC_SOCKET", socket); }
+    }
+    fn matches(&self, conn: &RpcConn) -> bool {
+        conn.target == *self && conn.alive.load(Ordering::Acquire)
+    }
+}
+
+fn selected_socket(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let value = |key: &str| get(key).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    if let Some(path) = value("HC_SOCKET") { return Some(path.into()); }
+    if value("HC_SESSION").is_some() { return None; }
+    value("HERDR_SOCKET_PATH").or_else(|| value("HERDR_SOCKET")).map(PathBuf::from)
+}
+
+fn default_herdr_socket(session: Option<&str>, value: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let user = value("USERNAME")?;
+        let session = session.unwrap_or("default");
+        // Never enumerate other users' pipes by session suffix.
+        Some(PathBuf::from(format!(r"\\.\pipe\herdr-core-{user}-{session}.sock")))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = value("XDG_CONFIG_HOME").map(PathBuf::from)
+            .or_else(|| value("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        let dir = base.join("herdr");
+        Some(match session {
+            Some(session) => dir.join("sessions").join(session).join("herdr.sock"),
+            None => dir.join("herdr.sock"),
+        })
+    }
+}
+
+fn spawn_conn(hc_path: &Path, target: &HerdrTarget) -> Result<tokio::process::Child, String> {
     let mut cmd = Command::new(hc_path);
+    // Feed the same resolved environment target into hc instead of allowing
+    // a fallback to silently choose a different session.
+    target.configure_hc_environment(cmd.as_std_mut());
     cmd.arg("connect")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -372,71 +446,6 @@ async fn write_and_flush(
         .flush()
         .await
         .map_err(|e| format!("写入 herdr 连接失败: {e}"))
-}
-
-/// Locate herdr's own socket/named pipe the same way a native client would.
-fn discover_herdr_socket() -> Option<PathBuf> {
-    for key in ["HERDR_SOCKET_PATH", "HERDR_SOCKET"] {
-        if let Ok(value) = std::env::var(key) {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Some(PathBuf::from(value));
-            }
-        }
-    }
-    let session = std::env::var("HERDR_SESSION")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "default".to_string());
-
-    #[cfg(target_os = "windows")]
-    {
-        let suffix = format!("-{session}.sock");
-        if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
-            let mut hits: Vec<String> = Vec::new();
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("herdr-core-")
-                    && name.ends_with(&suffix)
-                    && !name.contains(".holder.")
-                {
-                    hits.push(name);
-                }
-            }
-            hits.sort();
-            if let Some(name) = hits.into_iter().next() {
-                return Some(PathBuf::from(format!(r"\\.\pipe\{name}")));
-            }
-        }
-        if let Ok(user) = std::env::var("USERNAME") {
-            let user = user.trim();
-            if !user.is_empty() {
-                return Some(PathBuf::from(format!(
-                    r"\\.\pipe\herdr-core-{user}-{session}.sock"
-                )));
-            }
-        }
-        None
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let base = std::env::var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .ok()
-            .or_else(|| {
-                std::env::var("HOME")
-                    .ok()
-                    .map(|h| PathBuf::from(h).join(".config"))
-            })?;
-        let dir = base.join("herdr");
-        let path = if std::env::var("HERDR_SESSION").is_ok() {
-            dir.join("sessions").join(&session).join("herdr.sock")
-        } else {
-            dir.join("herdr.sock")
-        };
-        Some(path)
-    }
 }
 
 async fn open_direct(path: &Path) -> Result<HerdrIo, String> {
@@ -491,28 +500,43 @@ async fn handshake(io: &mut HerdrIo) -> Result<(), String> {
     let val = read_json_line(io, 10)
         .await?
         .ok_or_else(|| "herdr 连接已退出".to_string())?;
+    validate_hello(&val)
+}
+
+fn validate_hello(val: &Value) -> Result<(), String> {
+    if val["jsonrpc"] != "2.0" || val["id"].as_u64() != Some(1)
+        || val.get("method").is_some() {
+        return Err("Invalid hc hello response envelope".into());
+    }
     if let Some(err) = val.get("error") {
         return Err(format!("herdr hello 被拒绝: {err}"));
+    }
+    if val["result"]["generation"].as_u64() != Some(1) {
+        return Err("Missing or incompatible hc protocol generation".into());
     }
     Ok(())
 }
 
-/// Direct socket/pipe first; fall back to spawning `hc connect`.
-async fn connect_herdr(configured: &str) -> Result<HerdrIo, String> {
-    let mut direct_err: Option<String> = None;
-    if let Some(path) = discover_herdr_socket() {
-        match open_direct(&path).await {
-            Ok(mut io) => match handshake(&mut io).await {
-                Ok(()) => return Ok(io),
-                Err(err) => direct_err = Some(err),
-            },
+/// Direct connection only: safe for passive status observation.
+async fn connect_direct_target(target: &HerdrTarget) -> Result<HerdrIo, String> {
+    let path = target.direct.as_ref().ok_or("Herdr 目标需要 hc，当前没有可复用连接")?;
+    let mut io = open_direct(path).await?;
+    handshake(&mut io).await?;
+    Ok(io)
+}
+
+async fn connect_herdr(target: &HerdrTarget) -> Result<HerdrIo, String> {
+    let mut direct_err = None;
+    if target.direct.is_some() {
+        match connect_direct_target(target).await {
+            Ok(io) => return Ok(io),
+            Err(err) if target.explicit_socket.is_some() => return Err(err),
             Err(err) => direct_err = Some(err),
         }
     }
-    // A usable native pipe does not require an installed or discoverable CLI.
     let fallback = async {
-        let hc_path = resolve_hc_path(configured)?;
-        connect_stdio(&hc_path).await
+        let hc_path = resolve_hc_path(&target.configured)?;
+        connect_stdio(&hc_path, target).await
     }.await;
     fallback.map_err(|err| match direct_err {
         Some(direct) => format!("{direct}；hc connect: {err}"),
@@ -520,8 +544,8 @@ async fn connect_herdr(configured: &str) -> Result<HerdrIo, String> {
     })
 }
 
-async fn connect_stdio(hc_path: &Path) -> Result<HerdrIo, String> {
-    let mut child = spawn_conn(hc_path)?;
+async fn connect_stdio(hc_path: &Path, target: &HerdrTarget) -> Result<HerdrIo, String> {
+    let mut child = spawn_conn(hc_path, target)?;
     let stdin = child
         .stdin
         .take()
@@ -539,8 +563,8 @@ async fn connect_stdio(hc_path: &Path) -> Result<HerdrIo, String> {
     Ok(io)
 }
 
-async fn spawn_events_conn(configured: &str) -> Result<HerdrIo, String> {
-    let mut io = connect_herdr(configured).await?;
+async fn spawn_events_conn(target: &HerdrTarget) -> Result<HerdrIo, String> {
+    let mut io = connect_herdr(target).await?;
     write_and_flush(
         &mut io.writer,
         &json_line(&json!({"jsonrpc": "2.0", "id": 2, "method": "events.subscribe", "params": {}})),
@@ -569,12 +593,28 @@ impl HerdClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.call_with_policy(conn, method, params, timeout, true).await
+    }
+
+    async fn call_with_policy(
+        &self, conn: &RpcConn, method: &str, params: Value,
+        timeout: Duration, retire_on_timeout: bool,
+    ) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         conn.pending
             .lock()
             .expect("pending map poisoned")
             .insert(id, tx);
+        // Cancellation (including an outer passive-read deadline) must also
+        // drop the outstanding sender, without poisoning a shared connection.
+        struct PendingRead(PendingMap, u64);
+        impl Drop for PendingRead {
+            fn drop(&mut self) {
+                if let Ok(mut pending) = self.0.lock() { pending.remove(&self.1); }
+            }
+        }
+        let _pending = PendingRead(conn.pending.clone(), id);
         let line = json_line(&json!({
             "jsonrpc": "2.0", "id": id, "method": method, "params": params
         }));
@@ -590,16 +630,17 @@ impl HerdClient {
                 conn.pending.lock().expect("pending map poisoned").remove(&id);
                 // A stalled transport may never reach EOF. Retire it for new calls
                 // without replaying commands or cancelling other in-flight callers.
-                conn.alive.store(false, Ordering::Release);
+                if retire_on_timeout { conn.alive.store(false, Ordering::Release); }
                 Err(format!("herdr 请求超时 ({method})"))
             }
         }
     }
 
-    fn start_rpc(io: HerdrIo) -> RpcConn {
+    fn start_rpc(io: HerdrIo, target: HerdrTarget) -> RpcConn {
         let HerdrIo { reader, mut writer, child } = io;
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let conn = RpcConn {
+            target,
             tx,
             alive: Arc::new(AtomicBool::new(true)),
             pending: Arc::new(StdMutex::new(HashMap::new())),
@@ -668,20 +709,40 @@ impl HerdClient {
             tx.send((params, reply)).expect("fixture worker");
             return rx.await.map_err(|_| "fixture disconnected".into());
         }
+        let target = HerdrTarget::current(configured);
         let dedicated = matches!(method, "machine.exec" | "terminal.wait")
             || (method == "terminal.send" && params["wait"] == true);
         let conn = if dedicated {
-            Self::start_rpc(connect_herdr(configured).await?)
+            Self::start_rpc(connect_herdr(&target).await?, target.clone())
         } else {
             let slot = if method == "server.status" { &self.heartbeat } else { &self.rpc };
             let mut guard = slot.lock().await;
-            if !guard.as_ref().is_some_and(|c| c.alive.load(Ordering::Acquire)) {
+            if !guard.as_ref().is_some_and(|c| target.matches(c)) {
                 *guard = None;
-                *guard = Some(Self::start_rpc(connect_herdr(configured).await?));
+                *guard = Some(Self::start_rpc(connect_herdr(&target).await?, target.clone()));
             }
             guard.as_ref().expect("connected above").clone()
         };
         self.call(&conn, method, params, timeout).await
+    }
+
+    /// Passive reads first reuse a live connection with the same selection
+    /// key (including heartbeat), then try only that target's direct socket.
+    /// They never spawn hc, invalidate a shared RPC, or guess another target.
+    async fn passive_terminal_list(&self, target: &HerdrTarget) -> Result<Vec<Value>, String> {
+        let rpc = self.rpc.lock().await.as_ref().filter(|c| target.matches(c)).cloned();
+        let cached = match rpc {
+            Some(conn) => Some(conn),
+            None => self.heartbeat.lock().await.as_ref().filter(|c| target.matches(c)).cloned(),
+        };
+        let conn = match cached {
+            Some(conn) => conn,
+            None => Self::start_rpc(connect_direct_target(target).await?, target.clone()),
+        };
+        let result = self.call_with_policy(
+            &conn, "terminal.list", json!({"all":true}), Duration::from_secs(3), false
+        ).await?;
+        result["terminals"].as_array().cloned().ok_or("Herdr 终端列表格式无效".into())
     }
 
     /// Start the auto-reconnecting events bridge once.
@@ -692,6 +753,20 @@ impl HerdClient {
         }
         let watch_target = Arc::clone(&self.watch_target);
         *guard = Some(tokio::spawn(events_loop(app, watch_target)));
+    }
+
+    /// A saved target change also stops stale terminal watches immediately.
+    /// In-flight calls retain their connection; new calls must match the new key.
+    pub async fn connection_changed(&self, app: AppHandle) {
+        self.stop_watch().await;
+        self.heartbeat.lock().await.take();
+        self.rpc.lock().await.take();
+        let mut events = self.events_task.lock().await;
+        if let Some(previous) = events.take() {
+            previous.abort();
+            let target = Arc::clone(&self.watch_target);
+            *events = Some(tokio::spawn(events_loop(app, target)));
+        }
     }
 
     pub async fn stop_watch(&self) {
@@ -726,7 +801,8 @@ async fn events_loop(
     loop {
         let state = app.state::<AppState>();
         let configured = state.config.read().await.herdr_hc_path.clone();
-        match spawn_events_conn(&configured).await {
+        let target = HerdrTarget::current(&configured);
+        match spawn_events_conn(&target).await {
                 Err(err) => {
                     let _ = app.emit(
                         "herdr-status",
@@ -742,7 +818,19 @@ async fn events_loop(
                     let _keep = (writer, child);
                     let _ = app.emit("herdr-status", json!({"online": true, "error": null}));
                     let mut lines = reader.lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
+                    loop {
+                        // Re-read the configured selection even when no events
+                        // arrive; do not continue reporting an old server.
+                        let line = tokio::select! {
+                            result = lines.next_line() => match result { Ok(Some(line)) => line, _ => break },
+                            _ = tokio::time::sleep(Duration::from_millis(800)) => {
+                                let current = state.config.read().await.herdr_hc_path.clone();
+                                if HerdrTarget::current(&current) != target { break; }
+                                continue;
+                            }
+                        };
+                        let current = state.config.read().await.herdr_hc_path.clone();
+                        if HerdrTarget::current(&current) != target { break; }
                         let Ok(val) = serde_json::from_str::<Value>(&line) else {
                             continue;
                         };
@@ -1039,43 +1127,8 @@ pub(crate) async fn live_status_terminal_facts(state: &AppState) -> Result<Vec<V
             let result = rx.await.map_err(|_| "fixture disconnected")?;
             return result["terminals"].as_array().cloned().ok_or("invalid terminal list".into());
         }
-        let id = state.herdr.next_id.fetch_add(1, Ordering::Relaxed);
-        let line = json_line(&json!({"jsonrpc":"2.0","id":id,"method":"terminal.list","params":{"all":true}}));
-        // A private direct connection cannot invalidate a shared RPC worker
-        // if the status query itself times out.
-        let direct = async {
-            let path = discover_herdr_socket().ok_or("Herdr 本地连接不可用")?;
-            let mut io = open_direct(&path).await?;
-            handshake(&mut io).await?;
-            write_and_flush(&mut io.writer, &line).await?;
-            loop {
-                let packet = read_json_line(&mut io, 3).await?.ok_or("Herdr 连接已关闭")?;
-                if packet["id"].as_u64() == Some(id) {
-                    return packet["result"]["terminals"].as_array().cloned().ok_or_else(|| "Herdr 终端列表格式无效".to_string());
-                }
-            }
-        };
-        if let Ok(Ok(facts)) = tokio::time::timeout(Duration::from_secs(2), direct).await {
-            return Ok(facts);
-        }
-        // Older deployments may have an already established hc connection.
-        // Only reuse it; never spawn hc, and don't invalidate it on timeout.
-        let conn = {
-            let cached = state.herdr.rpc.lock().await;
-            cached.as_ref().filter(|c| c.alive.load(Ordering::Acquire)).cloned()
-        }.ok_or("Herdr 本地连接不可用")?;
-        struct PendingRead(PendingMap, u64);
-        impl Drop for PendingRead {
-            fn drop(&mut self) {
-                if let Ok(mut pending) = self.0.lock() { pending.remove(&self.1); }
-            }
-        }
-        let (reply, rx) = oneshot::channel();
-        conn.pending.lock().map_err(|_| "Herdr 状态不可用")?.insert(id, reply);
-        let _guard = PendingRead(conn.pending.clone(), id);
-        conn.tx.send(line).map_err(|_| "Herdr 连接已关闭")?;
-        let result = rx.await.map_err(|_| "Herdr 连接已断开")??;
-        result["terminals"].as_array().cloned().ok_or("Herdr 终端列表格式无效".into())
+        let configured = state.config.read().await.herdr_hc_path.clone();
+        state.herdr.passive_terminal_list(&HerdrTarget::current(&configured)).await
     }
     tokio::time::timeout(Duration::from_secs(5), read(state)).await
         .map_err(|_| "Herdr 状态查询超时".to_string())?
