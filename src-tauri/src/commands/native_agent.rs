@@ -411,6 +411,14 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
 /// tools without a panel approval card. Mutations are unavailable in headless
 /// runs; requesting them must use a managed Native conversation.
 pub(crate) async fn headless(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str) -> Result<AgentTurnResult,String> {
+    headless_inner(state, cwd, model, thinking, prompt, false).await
+}
+
+pub(crate) async fn headless_collaboration(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str) -> Result<AgentTurnResult,String> {
+    headless_inner(state, cwd, model, thinking, prompt, true).await
+}
+
+async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, collaboration: bool) -> Result<AgentTurnResult,String> {
     plugins::require_gateway(state).await?;
     let plugin_cfg = {
         let cfg = state.config.read().await;
@@ -434,7 +442,11 @@ pub(crate) async fn headless(state: &AppState, cwd: Option<&str>, model: Option<
     for round in 0..=MAX_ROUNDS {
         let sink = Sink { app:None,sid:"",round_id:String::new() };
         let allowed = round < MAX_ROUNDS && count < MAX_CALLS;
-        let output = plugins::chat_with_tools(state,&model,thinking,messages.clone(),allowed.then_some(&defs[..]),&sink).await?;
+        let output = if collaboration {
+            plugins::collaboration_chat_with_tools(state,&model,thinking,messages.clone(),allowed.then_some(&defs[..]),&sink).await?
+        } else {
+            plugins::chat_with_tools(state,&model,thinking,messages.clone(),allowed.then_some(&defs[..]),&sink).await?
+        };
         if output.tool_calls.is_empty() || !allowed {
             return Ok(AgentTurnResult { reply:output.content, actual_model:Some(model), mode:"native-readonly".into(),..Default::default() });
         }

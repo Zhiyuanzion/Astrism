@@ -1089,6 +1089,8 @@ pub struct ChatCompletionTurn {
 struct StreamAccumulator {
     tool_calls: std::collections::BTreeMap<usize, ToolCallItem>,
     finish_reason: Option<String>,
+    done: bool,
+    stream_error: Option<String>,
 }
 
 impl StreamAccumulator {
@@ -1157,11 +1159,15 @@ fn chat_stream_deltas(
         if !part.ends_with(b"\n") {
             continue;
         }
-        if let Some(event) = std::str::from_utf8(pending)
-            .ok()
-            .and_then(|line| line.trim().strip_prefix("data:"))
-            .and_then(|data| serde_json::from_str::<Value>(data).ok())
-        {
+        let data = std::str::from_utf8(pending).ok()
+            .and_then(|line| line.trim().strip_prefix("data:"));
+        if data.is_some_and(|data| data.trim() == "[DONE]") {
+            acc.done = true;
+        }
+        if let Some(event) = data.and_then(|data| serde_json::from_str::<Value>(data).ok()) {
+            if let Some(error) = event.get("error").filter(|e| !e.is_null()) {
+                acc.stream_error = Some(error["message"].as_str().unwrap_or("模型接口报告流错误").to_string());
+            }
             let choice = &event["choices"][0];
             if let Some(reason) = choice["finish_reason"]
                 .as_str()
@@ -1194,7 +1200,7 @@ pub(super) async fn stream_chat(
     preferred_model: &str,
     reasoning_effort: Option<&str>,
     messages: Vec<Value>,
-    timeout_secs: u64,
+    timeout_secs: Option<u64>,
     delta_sink: &dyn super::DeltaSink,
 ) -> Result<String, String> {
     let turn = stream_chat_with_tools(
@@ -1476,7 +1482,7 @@ pub(super) async fn stream_chat_with_tools(
     reasoning_effort: Option<&str>,
     messages: Vec<Value>,
     tools: Option<&[Value]>,
-    timeout_secs: u64,
+    timeout_secs: Option<u64>,
     delta_sink: &dyn super::DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
     let clean_base = cfg.magpie_url.trim().trim_end_matches('/');
@@ -1484,6 +1490,10 @@ pub(super) async fn stream_chat_with_tools(
         return Err("Magpie 服务地址不能为空".to_string());
     }
     let model = resolve_magpie_model(http, cfg, preferred_model).await?;
+    let collaboration = timeout_secs.is_none();
+    // Resolve aliases with the normal short-lived service client. The
+    // actual model request instead uses a separate idle-based client.
+    let http = if collaboration { super::collaboration_http_client() } else { http };
     let url = format!("{clean_base}/v1/chat/completions");
 
     let has_tool_history = messages
@@ -1513,17 +1523,21 @@ pub(super) async fn stream_chat_with_tools(
             payload.get("tool_choice").and_then(Value::as_str) == Some("auto");
         let sent_tools = payload.contains_key("tools");
 
-        let mut req = http
-            .post(&url)
-            .timeout(Duration::from_secs(timeout_secs))
-            .json(&Value::Object(payload));
+        let mut req = http.post(&url).json(&Value::Object(payload));
+        if let Some(timeout_secs) = timeout_secs {
+            req = req.timeout(Duration::from_secs(timeout_secs));
+        }
         if !cfg.magpie_token.trim().is_empty() {
             req = req.bearer_auth(cfg.magpie_token.trim());
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|err| format!("连接 Magpie 模型接口失败: {err}"))?;
+        // Header latency is independent of the total turn duration.
+        let sent = if collaboration {
+            tokio::time::timeout(crate::commands::herdr::COLLABORATION_IDLE_LIMIT, req.send()).await
+                .map_err(|_| "Magpie 连续 20 分钟未收到响应头；请求可能已送达，未自动重试".to_string())?
+        } else {
+            req.send().await
+        };
+        let resp = sent.map_err(|err| format!("连接 Magpie 模型接口失败: {err}"))?;
         let status = resp.status();
         if status.is_success() {
             break resp;
@@ -1586,14 +1600,24 @@ pub(super) async fn stream_chat_with_tools(
             accumulated.push_str(&delta);
             delta_sink.emit(&delta, &accumulated).await;
         }
-        if chunk.is_none() {
+        if collaboration {
+            if let Some(error) = &acc.stream_error {
+                return Err(format!("Magpie 模型流失败：{}；未自动重试", super::service_message(error, &cfg.magpie_token)));
+            }
+        }
+        if chunk.is_none() || (collaboration && acc.done) {
             break;
         }
     }
 
+    let mut complete_json_response = false;
     if accumulated.trim().is_empty() && acc.tool_calls.is_empty() {
         if let Ok(parsed) = serde_json::from_slice::<Value>(&raw_buf) {
             let choice = &parsed["choices"][0];
+            complete_json_response = choice["message"].is_object();
+            if collaboration && parsed.get("error").is_some_and(|e| !e.is_null()) {
+                return Err("Magpie 模型接口报告错误；未自动重试".into());
+            }
             if let Some(txt) = choice["message"]["content"].as_str() {
                 accumulated = txt.to_string();
             }
@@ -1606,6 +1630,9 @@ pub(super) async fn stream_chat_with_tools(
         }
     }
 
+    if collaboration && !acc.done && acc.finish_reason.is_none() && !complete_json_response {
+        return Err("Magpie 连接结束，但未收到完整轮次结束标记；未自动重试".into());
+    }
     let finish_reason = acc.finish_reason.clone();
     let tool_calls = acc.finish();
     Ok(ChatCompletionTurn {

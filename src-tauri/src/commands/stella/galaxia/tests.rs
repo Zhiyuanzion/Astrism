@@ -1,4 +1,5 @@
 use super::*;
+use base64::Engine as _;
 use tokio::sync::{mpsc, oneshot, RwLock};
 
 type Requests = mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>;
@@ -335,7 +336,7 @@ async fn failed_or_timed_out_turns_do_not_nudge() {
         (json!({ "exit_code": 7, "stdout": "" }), "进程退出码 7"),
         (
             json!({ "exit_code": 0, "stdout": "", "timed_out": true }),
-            "未收到有效输出",
+            "Agent 无输出超时，未自动重试",
         ),
     ] {
         let (state, mut requests) = make_state(

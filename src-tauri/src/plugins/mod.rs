@@ -309,7 +309,7 @@ pub(crate) async fn chat(
     tokio::select! {
         biased;
         _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
-        response=magpie::stream_chat(&state.http,&cfg.magpie,model,effort,messages,180,sink)=>response,
+        response=magpie::stream_chat(&state.http,&cfg.magpie,model,effort,messages,Some(180),sink)=>response,
     }
 }
 
@@ -325,15 +325,62 @@ pub(crate) async fn chat_with_tools(
     tokio::select! {
         biased;
         _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
-        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,180,sink)=>response,
+        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,Some(180),sink)=>response,
     }
 }
 
+/// Collaboration uses the same gateway permission guard, but no total HTTP
+/// response timeout. A separately configured client enforces connect and idle
+/// read deadlines (including response headers).
+pub(crate) async fn collaboration_chat(
+    state: &AppState,
+    model: &str,
+    effort: Option<&str>,
+    messages: Vec<Value>,
+    sink: &dyn DeltaSink,
+) -> Result<String, String> {
+    let turn = collaboration_chat_with_tools(state, model, effort, messages, None, sink).await?;
+    Ok(turn.content)
+}
+
+pub(crate) async fn collaboration_chat_with_tools(
+    state: &AppState,
+    model: &str,
+    effort: Option<&str>,
+    messages: Vec<Value>,
+    tools: Option<&[Value]>,
+    sink: &dyn DeltaSink,
+) -> Result<ChatCompletionTurn, String> {
+    let (cfg, mut changed) = permit(state, &magpie::PLUGIN, None).await?;
+    tokio::select! {
+        biased;
+        _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
+        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,None,sink)=>response,
+    }
+}
+
+pub(super) fn collaboration_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        service_http_builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .read_timeout(crate::commands::herdr::COLLABORATION_IDLE_LIMIT)
+            .build()
+            .expect("failed to build collaboration HTTP client")
+    });
+    &CLIENT
+}
+
 pub(crate) fn http_client() -> reqwest::Client {
+    service_http_builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .expect("failed to build plugin HTTP client")
+}
+
+fn service_http_builder() -> reqwest::ClientBuilder {
     // A 307/308 can replay the entire JSON-RPC body (including its secret).
     // Follow redirects only within the service the user configured.
     reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() < 10
                 && attempt
@@ -346,8 +393,6 @@ pub(crate) fn http_client() -> reqwest::Client {
                 attempt.stop()
             }
         }))
-        .build()
-        .expect("failed to build plugin HTTP client")
 }
 
 fn service_message(message: &str, secret: &str) -> String {
@@ -743,5 +788,55 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod collaboration_timeout_tests {
+    use super::*;
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn collaboration_http_has_idle_not_total_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<&'static [u8]>(1);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).await.unwrap();
+                request.extend_from_slice(&byte);
+                if request.ends_with(b"\r\n\r\n") { break; }
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
+            while let Some(chunk) = rx.recv().await {
+                socket.write_all(chunk).await.unwrap();
+            }
+        });
+        let mut response = collaboration_http_client().get(url).send().await.unwrap();
+        // Use a runnable task to prevent Tokio's automatic time advance while
+        // waiting for OS socket readiness; only our explicit advances count.
+        let keep_running = tokio::spawn(async { loop { tokio::task::yield_now().await; } });
+        time::pause();
+        for chunk in [b"1\r\na\r\n".as_slice(), b"1\r\nb\r\n".as_slice(), b"1\r\nc\r\n".as_slice()] {
+            let mut read = Box::pin(response.chunk());
+            assert!(futures_util::poll!(&mut read).is_pending());
+            time::advance(Duration::from_secs(700)).await;
+            assert!(futures_util::poll!(&mut read).is_pending());
+            tx.send(chunk).await.unwrap();
+            let data = read.await.unwrap().unwrap();
+            assert_eq!(data.len(), 1);
+        }
+        let mut read = Box::pin(response.chunk());
+        assert!(futures_util::poll!(&mut read).is_pending());
+        time::advance(crate::commands::herdr::COLLABORATION_IDLE_LIMIT + Duration::from_secs(1)).await;
+        assert!(read.await.unwrap_err().is_timeout());
+        keep_running.abort();
+        drop(tx);
+        server.abort();
+        time::resume();
     }
 }

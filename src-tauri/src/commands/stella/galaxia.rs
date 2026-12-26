@@ -19,7 +19,6 @@ use super::*;
 use crate::commands::{agents, herdr};
 use crate::models::{HiveRun, HiveStep, HubConfig, PendingDispersion, PendingDispersionTask};
 use crate::plugins::agents as agent_plugins;
-use base64::Engine as _;
 use futures_util::future::join_all;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, Semaphore};
@@ -30,7 +29,6 @@ const DEFAULT_MAX_CONCURRENCY: u32 = 4;
 const MAX_CONCURRENCY_LIMIT: u32 = 8;
 const DEFAULT_MAX_HANDOFFS: u32 = 4;
 const MAX_TASKS_PER_TURN: usize = 12;
-const TURN_TIMEOUT_SECS: u64 = 600;
 const MAX_OBSERVATION_CHARS: usize = 1600;
 const MAX_TOTAL_HISTORY_CHARS: usize = 12000;
 
@@ -650,12 +648,6 @@ fn build_turn_argv(
     Ok(argv)
 }
 
-fn decode_b64(raw: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(raw.trim())
-        .unwrap_or_default();
-    String::from_utf8_lossy(&bytes).into_owned()
-}
 
 pub(super) enum TurnExecutionError {
     EmptyOutput,
@@ -697,7 +689,7 @@ async fn execute_agent_turn_checked(
             let cfg = state.config.read().await;
             check_agent_enabled(&cfg, canonical).map_err(TurnExecutionError::Failed)?;
         }
-        let task = crate::commands::native_agent::headless(
+        let task = crate::commands::native_agent::headless_collaboration(
             state, Some(cwd), meta.model.as_deref(), meta.thinking.as_deref(), prompt,
         );
         let result = tokio::select! {
@@ -746,15 +738,8 @@ async fn execute_agent_turn_checked(
         },
     )
     .map_err(TurnExecutionError::Failed)?;
-    let mut params = json!({
-        "argv": argv,
-        "timeout": TURN_TIMEOUT_SECS,
-    });
-    if !cwd.trim().is_empty() {
-        params["cwd"] = json!(cwd.trim());
-    }
-
-    let res = tokio::select! {
+    let plugin_cfg = cfg.plugins.agent_config(canonical);
+    let (stdout, stderr, exit) = tokio::select! {
         biased;
         _ = async {
             loop {
@@ -767,19 +752,14 @@ async fn execute_agent_turn_checked(
         } => {
             return Err(TurnExecutionError::Failed("运行已中止".into()));
         }
-        out = herdr::herdr_request(
-            state,
-            "machine.exec",
-            params,
-            Duration::from_secs(TURN_TIMEOUT_SECS + 20),
-        ) => out.map_err(TurnExecutionError::Failed)?,
+        out = herdr::collaboration_command(state, &argv, dispatch_key(canonical), Some(cwd), &plugin_cfg)
+            => out.map_err(TurnExecutionError::Failed)?,
     };
 
     if ctrl.is_cancelled() {
         return Err(TurnExecutionError::Failed("运行已中止".into()));
     }
 
-    let stdout = decode_b64(res["stdout"].as_str().unwrap_or_default());
     let dkey = dispatch_key(canonical);
     if dkey == "dsh"
         && stdout
@@ -792,21 +772,27 @@ async fn execute_agent_turn_checked(
         ));
     }
 
+    if let Some(error) = stdout.lines().rev().find_map(|line| {
+        let ev = serde_json::from_str::<Value>(line).ok()?;
+        match ev["type"].as_str()? {
+            "turn.failed" => ev["error"]["message"].as_str(),
+            "error" => ev["message"].as_str(),
+            "message_end" => ev["message"]["errorMessage"].as_str(),
+            _ => None,
+        }.map(str::to_owned)
+    }) {
+        return Err(TurnExecutionError::Failed(format!("{} 执行失败：{}", display_name(canonical), error.chars().take(300).collect::<String>())));
+    }
     let parsed = agents::adapter_for(dkey).parse_turn_output(
         &stdout,
         None,
         &herdr::AgentTurnResult::default(),
     );
-    let exit = res["exit_code"]
-        .as_i64()
-        .or_else(|| res["exitCode"].as_i64())
-        .unwrap_or(0);
     let empty = EmptyTurnNudgeTracker::is_output_empty(&parsed.reply);
-    if exit == 0 && res["timed_out"] != true && empty {
+    if exit == 0 && empty {
         return Err(TurnExecutionError::EmptyOutput);
     }
-    if exit != 0 || res["timed_out"] == true {
-        let stderr = decode_b64(res["stderr"].as_str().unwrap_or_default());
+    if exit != 0 {
         let diag = stderr
             .lines()
             .rev()

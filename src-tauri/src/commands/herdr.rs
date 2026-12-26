@@ -4,6 +4,8 @@
 
 pub(crate) mod acp_transport;
 pub(crate) use super::approvals::acp::TRANSPORT as ACP_TRANSPORT;
+mod long_turn;
+pub(crate) use long_turn::IDLE_LIMIT as COLLABORATION_IDLE_LIMIT;
 mod agy;
 use agy::*;
 mod streaming;
@@ -1138,8 +1140,68 @@ fn pi_cli_entry() -> Option<String> {
     super::agents::pi::cli_entry().map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Run one agent turn through herdr `machine.exec` and parse the reply.
-/// `machine.exec` caps at 600 s; long tool-heavy turns surface as partial output.
+/// Keep bounded one-shot callers unchanged; collaboration uses real pipe
+/// activity, never a whole-turn wall clock.
+#[derive(Clone, Copy)]
+pub(crate) enum TurnLimit {
+    Fixed(u64),
+    Collaboration,
+}
+
+pub(crate) async fn collaboration_command(
+    _state: &AppState,
+    argv: &[String],
+    agent: &str,
+    cwd: Option<&str>,
+    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
+) -> Result<(String, String, i64), String> {
+    #[cfg(test)]
+    if let Some(tx) = &_state.herdr.fixture {
+        let (reply, rx) = oneshot::channel();
+        tx.send((json!({"argv":argv,"cwd":cwd}), reply)).map_err(|_| "fixture disconnected")?;
+        let result = rx.await.map_err(|_| "fixture disconnected")?;
+        if result["timed_out"] == true { return Err("Agent 无输出超时，未自动重试".into()); }
+        return Ok((
+            String::from_utf8_lossy(&base64_decode(result["stdout"].as_str().unwrap_or_default())).into_owned(),
+            String::from_utf8_lossy(&base64_decode(result["stderr"].as_str().unwrap_or_default())).into_owned(),
+            result["exit_code"].as_i64().unwrap_or(-1),
+        ));
+    }
+    let cmd = local_agent_command(argv, agent, cwd, plugin_cfg)?;
+    let out = long_turn::run(cmd).await?;
+    Ok((out.stdout, out.stderr, out.exit))
+}
+
+fn local_agent_command(
+    argv: &[String],
+    agent: &str,
+    cwd: Option<&str>,
+    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
+) -> Result<Command, String> {
+    let configured_cli = {
+        let trimmed = plugin_cfg.cli_path.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    };
+    let (executable, prefix) = if agent == "omp" {
+        crate::commands::agents::omp::resolve_launch(configured_cli)
+    } else {
+        (PathBuf::from(argv.first().ok_or("Agent 缺少启动命令")?), Vec::new())
+    };
+    let mut cmd = Command::new(executable);
+    cmd.args(&prefix).args(&argv[1..]);
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) { cmd.current_dir(dir); }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    hide_console(&mut cmd);
+    inject_widened_path(&mut cmd);
+    inject_proxy_env(&mut cmd);
+    Ok(cmd)
+}
+
+/// Run one agent turn and parse the reply. Group chat uses owned local pipes,
+/// because Herdr machine.exec rejects lifetimes above 600 seconds.
 pub(crate) async fn agent_turn(
     state: &AppState,
     agent: &str,
@@ -1149,14 +1211,17 @@ pub(crate) async fn agent_turn(
     thinking: Option<&str>,
     ephemeral: bool,
     prompt: &str,
-    timeout_secs: u64,
+    limit: TurnLimit,
     subagent_ext_path: Option<&PathBuf>,
 ) -> Result<AgentTurnResult, String> {
     if super::native_agent::is_native(agent) {
-        return tokio::time::timeout(
-            Duration::from_secs(timeout_secs.min(600)),
-            super::native_agent::headless(state, cwd, model, thinking, prompt),
-        ).await.map_err(|_| "原生 Agent 协作任务超时".to_string())?;
+        return match limit {
+            TurnLimit::Collaboration => super::native_agent::headless_collaboration(state, cwd, model, thinking, prompt).await,
+            TurnLimit::Fixed(timeout_secs) => tokio::time::timeout(
+                Duration::from_secs(timeout_secs.min(600)),
+                super::native_agent::headless(state, cwd, model, thinking, prompt),
+            ).await.map_err(|_| "原生 Agent 协作任务超时".to_string())?,
+        };
     }
     if prompt.trim().is_empty() {
         return Err("Agent 指令不能为空".to_string());
@@ -1251,69 +1316,51 @@ pub(crate) async fn agent_turn(
         }
         argv
     };
+    let bridge = state.mcp.as_deref().filter(|_| !custom);
     let (stdout, stderr, exit, timed_out) =
-        if let Some(bridge) = state.mcp.as_deref().filter(|_| !custom) {
+        if bridge.is_some() || matches!(limit, TurnLimit::Collaboration) {
             let bridge_session_id = agent_session_id.map(str::trim).unwrap_or("");
             let mut argv = argv;
             let mut _mcp_cfg = None;
             let canonical = normalize_agent_key(agent);
-            if canonical == "codex" {
+            if let Some(bridge) = bridge.filter(|_| canonical == "codex") {
                 let extra = bridge.codex_mcp_args(bridge_session_id);
                 let insert_at = argv
                     .iter()
                     .position(|a| a == "--")
                     .unwrap_or_else(|| argv.len().saturating_sub(1));
                 argv.splice(insert_at..insert_at, extra);
-            } else if canonical == "claude" {
+            } else if let Some(bridge) = bridge.filter(|_| canonical == "claude") {
                 let cfg_guard = bridge.write_claude_mcp_config(bridge_session_id)?;
                 let extra = crate::plugins::agents::claude::mcp_args(cfg_guard.path());
                 let insert_at = argv.len().saturating_sub(1);
                 argv.splice(insert_at..insert_at, extra);
                 _mcp_cfg = Some(cfg_guard);
             }
-            let configured_cli = {
-                let trimmed = plugin_cfg.cli_path.trim();
-                (!trimmed.is_empty()).then_some(trimmed)
-            };
-            let mut prefix_args: Vec<String> = Vec::new();
-            let executable = if canonical == "omp" {
-                let (prog, extra) = crate::commands::agents::omp::resolve_launch(configured_cli);
-                prefix_args = extra;
-                prog
-            } else {
-                PathBuf::from(&argv[0])
-            };
-            let mut cmd = Command::new(executable);
-            cmd.args(&prefix_args);
-            if argv.len() > 1 {
-                cmd.args(&argv[1..]);
-            }
-            bridge.apply_env(&mut cmd, bridge_session_id);
-            if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-                cmd.current_dir(dir);
-            }
-            cmd.stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true);
-            hide_console(&mut cmd);
-            inject_widened_path(&mut cmd);
-            inject_proxy_env(&mut cmd);
-            let child = cmd
-                .spawn()
-                .map_err(|e| format!("启动 {agent} 失败: {e}"))?;
-            let timeout = Duration::from_secs(timeout_secs.min(600));
-            match tokio::time::timeout(timeout, child.wait_with_output()).await {
-                Ok(Ok(output)) => (
-                    String::from_utf8_lossy(&output.stdout).into_owned(),
-                    String::from_utf8_lossy(&output.stderr).into_owned(),
-                    output.status.code().unwrap_or(0) as i64,
-                    false,
-                ),
-                Ok(Err(e)) => return Err(format!("等待 {agent} 输出失败: {e}")),
-                Err(_) => (String::new(), format!("{agent} 执行超时"), -1, true),
+            let mut cmd = local_agent_command(&argv, if custom { "custom" } else { &canonical }, cwd, &plugin_cfg)?;
+            if let Some(bridge) = bridge { bridge.apply_env(&mut cmd, bridge_session_id); }
+            match limit {
+                TurnLimit::Collaboration => {
+                    let out = long_turn::run(cmd).await?;
+                    (out.stdout, out.stderr, out.exit, false)
+                }
+                TurnLimit::Fixed(timeout_secs) => {
+                    let child = cmd.spawn().map_err(|e| format!("启动 {agent} 失败: {e}"))?;
+                    let timeout = Duration::from_secs(timeout_secs.min(600));
+                    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+                        Ok(Ok(output)) => (
+                            String::from_utf8_lossy(&output.stdout).into_owned(),
+                            String::from_utf8_lossy(&output.stderr).into_owned(),
+                            output.status.code().unwrap_or(0) as i64,
+                            false,
+                        ),
+                        Ok(Err(e)) => return Err(format!("等待 {agent} 输出失败: {e}")),
+                        Err(_) => (String::new(), format!("{agent} 执行超时"), -1, true),
+                    }
+                }
             }
         } else {
+            let TurnLimit::Fixed(timeout_secs) = limit else { unreachable!() };
             let mut params = json!({ "argv": argv, "timeout": timeout_secs.min(600) });
             if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
                 params["cwd"] = json!(dir);
@@ -1348,17 +1395,21 @@ pub(crate) async fn agent_turn(
     } else {
         super::agents::adapter_for(agent).parse_turn_output(&stdout, agent_session_id, &AgentTurnResult::default())
     };
-    if result.reply.trim().is_empty() || exit != 0 || timed_out {
-        let diagnostic = stdout.lines().rev().find_map(|line| {
-            let ev = serde_json::from_str::<Value>(line).ok()?;
-            match ev["type"].as_str()? {
-                "turn.failed" => ev["error"]["message"].as_str(),
-                "error" => ev["message"].as_str(),
-                "message_end" => ev["message"]["errorMessage"].as_str(),
-                _ => None,
-            }.map(str::to_owned)
-        }).or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_owned))
-          .unwrap_or_else(|| if exit != 0 { format!("进程退出码 {exit}") } else { "请检查模型和连接，或稍后重试".into() });
+    let structured_error = stdout.lines().rev().find_map(|line| {
+        let ev = serde_json::from_str::<Value>(line).ok()?;
+        match ev["type"].as_str()? {
+            "turn.failed" => ev["error"]["message"].as_str(),
+            "error" => ev["message"].as_str(),
+            "message_end" => ev["message"]["errorMessage"].as_str(),
+            _ => None,
+        }.map(str::to_owned)
+    });
+    // Only a confirmed clean exit without a reported failure may be nudged.
+    if exit != 0 || timed_out || (matches!(limit, TurnLimit::Collaboration) && structured_error.is_some())
+        || (result.reply.trim().is_empty() && !matches!(limit, TurnLimit::Collaboration)) {
+        let diagnostic = structured_error
+            .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_owned))
+            .unwrap_or_else(|| if exit != 0 { format!("进程退出码 {exit}") } else { "请检查模型和连接，或稍后重试".into() });
         return Err(format!("{agent} 未完成回复。{}", diagnostic.chars().take(400).collect::<String>()));
     }
     if result.agent_session_id.is_none() {
@@ -1809,7 +1860,7 @@ async fn dispatch_chat_inner(
         _ => {
             let turn = agent_turn(
                 state, &session.agent, Some(&session.cwd), session.agent_session_id.as_deref(),
-                model, thinking, false, &input.prompt, 560, Some(&state.subagent_ext_path),
+                model, thinking, false, &input.prompt, TurnLimit::Fixed(560), Some(&state.subagent_ext_path),
             ).await?;
             Ok(json!({
                 "reply": turn.reply,

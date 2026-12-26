@@ -897,31 +897,31 @@ impl SwarmChain {
                     member.reasoning_effort.as_deref(),
                     false,
                     prompt,
-                    AGENT_TURN_TIMEOUT_SECS,
+                    super::super::herdr::TurnLimit::Collaboration,
                     Some(events.clone()),
                 )
                 .await?;
                 Ok((reply.reply, reply.agent_session_id))
             } else {
-                let reply = plugins::chat(
-                    &state,
-                    &snapshot.brain_model,
-                    snapshot.brain_reasoning_effort.as_deref(),
-                    vec![json!({ "role": "user", "content": prompt })],
-                    &events,
-                )
-                .await;
+                let reply = tokio::select! {
+                    biased;
+                    _ = events.wait_inactive() => Err("Swarm 回复请求已取消，未自动重试".into()),
+                    result = plugins::collaboration_chat(
+                        &state,
+                        &snapshot.brain_model,
+                        snapshot.brain_reasoning_effort.as_deref(),
+                        vec![json!({ "role": "user", "content": prompt })],
+                        &events,
+                    ) => result,
+                };
                 reply.map(|content| (content.trim().to_string(), None))
             }
         };
         let empty_reply = |result: &Result<(String, Option<String>), String>| match result {
             Ok((content, _)) => galaxia::EmptyTurnNudgeTracker::is_output_empty(content),
-            Err(err) => {
-                (err.contains("未返回") && err.ends_with("正文"))
-                    || member.is_some_and(|m| {
-                        err == &format!("{} 未完成回复。请检查模型和连接，或稍后重试", m.agent_type)
-                    })
-            }
+            // A transport failure, timeout or cancellation is never an
+            // empty successful turn. The prompt may already have run.
+            Err(_) => false,
         };
         let mut reply = execute(&prompt).await;
         let is_silent = matches!(&reply, Ok((content, _)) if is_silent_swarm_reply(content));

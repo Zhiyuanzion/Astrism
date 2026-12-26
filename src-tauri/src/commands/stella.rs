@@ -29,7 +29,6 @@ const MESSAGE_LIMIT: usize = 120;
 const MISSION_LIMIT: usize = 60;
 const SCHEDULE_RUNNING: &str = "运行中";
 const SWARM_MAX_HOP: u8 = 2;
-const AGENT_TURN_TIMEOUT_SECS: u64 = 180;
 const MAX_BRAIN_TOOL_ROUNDS: usize = 8;
 const DEFAULT_SOUL: &str = "# 人格与风格\n\n你是 Stella，用户的个人 AI 搭档兼项目总控。\n- 语气自然、真诚、简练，像靠谱的同事直接沟通，不说官话套话，不堆砌客套。\n- 日常闲聊与问答直接自然作答；查代码/项目/Git/会话时主动调只读工具核实一手事实；只有用户要求动手改代码、跑命令或发起协作时，才给出精简可确认的执行方案。\n";
 const DEFAULT_AGENTS: &str = "# 成员分工（Galaxia 星群）\n\n- Claude Code：复杂架构、代码审查与多文件重构。\n- Codex：后端、逻辑与测试。\n- Antigravity：前端、全栈与系统分析。\n- Pi：快速编码与脚本。\n- OMP：轻量定制 Agent。\n- DSH：深度推理与问题诊断。\n\n可用 Dispersion（色散）预览并确认子任务与写入边界后并行委派；群聊中可用 `@agent` 点名协同。\n";
@@ -678,6 +677,13 @@ impl PromptEvents {
         }
     }
 
+    async fn wait_inactive(&self) {
+        loop {
+            if !self.is_active().await { return; }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     async fn emit_delta(&self, delta: &str, accumulated: &str) {
         match self {
             Self::Brain(app) => {
@@ -720,7 +726,7 @@ fn resume_session<'a>(agent: &str, key: Option<&'a str>) -> Option<&'a str> {
     })
 }
 
-/// Run one agent turn via herdr `machine.exec` and surface the reply.
+/// Run one agent turn and surface the reply.
 ///
 /// Model and thinking level ride the command line of every turn, so a picker
 /// change is effective on the next message. Structured replies come from
@@ -735,7 +741,7 @@ async fn agent_turn_reply(
     thinking: Option<&str>,
     ephemeral: bool,
     prompt: &str,
-    timeout_secs: u64,
+    limit: super::herdr::TurnLimit,
     events: Option<PromptEvents>,
 ) -> Result<super::herdr::AgentTurnResult, String> {
     if prompt.trim().is_empty() {
@@ -751,7 +757,10 @@ async fn agent_turn_reply(
         .lock_owned()
         .await;
 
-    let result = super::herdr::agent_turn(
+    if let Some(events) = &events {
+        if !events.is_active().await { return Err("Swarm 回复请求已取消".into()); }
+    }
+    let task = super::herdr::agent_turn(
         state,
         agent,
         cwd,
@@ -760,10 +769,18 @@ async fn agent_turn_reply(
         thinking,
         ephemeral,
         prompt,
-        timeout_secs,
+        limit,
         Some(&state.subagent_ext_path),
-    )
-    .await;
+    );
+    let result = if let Some(events) = &events {
+        tokio::select! {
+            biased;
+            _ = events.wait_inactive() => Err("Swarm 回复请求已取消，未自动重试".into()),
+            out = task => out,
+        }
+    } else {
+        task.await
+    };
 
     match result {
         Ok(mut turn) => {
