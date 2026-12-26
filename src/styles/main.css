@@ -7668,3 +7668,36 @@ select.access-native-select[hidden] {
   background: linear-gradient(90deg, #ef4444 0%, #f43f5e 60%, #fb7185 100%);
   box-shadow: 0 0 8px rgba(239, 68, 68, 0.32);
 }
+
+/* Hide the full character sheet until its portrait has been framed. */
+img[src="assets/gijinka/stella.png"] {
+  visibility: var(--portrait-ready, hidden);
+  content: var(--portrait, normal);
+}
+/* Portraits use the original artwork. Frame the head separately from full-body cards. */
+:is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
+.chief-welcome-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img[src^="data:image"]) {
+  object-position: 50% 0;
+  image-rendering: auto;
+}
+:is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
+.chief-welcome-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img)[src*="assets/gijinka/"] {
+  object-fit: cover;
+  content: var(--portrait, normal);
+  padding: 0;
+}
+:is(.chief-avatar-opt img, .chief-welcome-avatar, #hub-chief-avatar)[src*="assets/gijinka/"] {
+  content: var(--large-portrait, normal);
+}
+.chief-avatar-grid .chief-avatar-opt { height: 80px; }
+.chief-avatar-opt img[src*="assets/gijinka/"] { width: 72px; height: 72px; max-width: 100%; object-fit: contain; }
+.swarm-mini-ava img.swarm-avatar-img { width: 100%; height: 100%; }
+
+.hub-modal:has(.chief-avatar-grid) {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+}
+.hub-modal:has(.chief-avatar-grid) > * { flex-shrink: 0; }
+@media (max-width: 430px) {
+  .chief-avatar-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

@@ -41,11 +41,22 @@ fn nexus_id() -> String {
     format!("nexus-{}-{seq}", now_ms())
 }
 
+fn migrate_chief_avatar(state: &mut NexusState) {
+    // Older versions persisted the Gemini preset even when never selected.
+    if !state.stella_avatar_migrated {
+        if state.chief_avatar == "assets/gijinka/agy.png" || state.chief_avatar.is_empty() {
+            state.chief_avatar = NexusState::default().chief_avatar;
+        }
+        state.stella_avatar_migrated = true;
+    }
+}
+
 pub fn load_persisted_nexus_state(path: &PathBuf) -> NexusState {
     let mut state: NexusState = fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    migrate_chief_avatar(&mut state);
     for mission in &mut state.missions {
         let mut interrupted = false;
         for step in &mut mission.steps {
@@ -2595,6 +2606,22 @@ pub fn spawn_nexus_scheduler_loop(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stella_replaces_only_the_legacy_default_once() {
+        let gemini = "assets/gijinka/agy.png";
+        let mut state: NexusState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();
+        migrate_chief_avatar(&mut state);
+        assert_eq!(state.chief_avatar, "assets/gijinka/stella.png");
+        state.chief_avatar = gemini.into();
+        let mut saved: NexusState = serde_json::from_value(json!(state)).unwrap();
+        migrate_chief_avatar(&mut saved);
+        assert_eq!(saved.chief_avatar, gemini);
+        let mut custom: NexusState =
+            serde_json::from_value(json!({"chief_avatar": "data:image/webp;base64,abc"})).unwrap();
+        migrate_chief_avatar(&mut custom);
+        assert_eq!(custom.chief_avatar, "data:image/webp;base64,abc");
+    }
 
     #[test]
     fn only_real_native_sessions_are_resumed() {

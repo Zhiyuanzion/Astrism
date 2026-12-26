@@ -90,3 +90,101 @@ export function matchAgentGijinka(agentOrProvider) {
   if (!norm) return null;
   return GIJINKA_ROSTER.find((item) => item.test(norm)) || null;
 }
+
+// Square in source-width units, including transparent space above horns and ears.
+// Only avatar slots use these frames. Cards and saved paths keep the full PNG.
+const headFrames = new Map([
+  // Stella's main portrait on the 2496px-wide character sheet.
+  ["stella",   [920 / 2496, 0, 832 / 2496]],
+  ["agy",      [0.50,  0.012, 0.74]],
+  ["codex",    [0.50, -0.107, 0.94]],
+  ["qwen",     [0.50, -0.045, 0.82]],
+  ["zcode",    [0.50, -0.072, 0.86]],
+  ["deepseek", [0.50, -0.088, 0.86]],
+  ["kimi",     [0.50, -0.095, 0.86]],
+  ["minimax",  [0.50, -0.083, 0.84]],
+]);
+
+// WebView2 can alias a large object-view-box at small sizes. Render lossless
+// display levels once per character and let the browser choose for the screen.
+const portraits = new Set();
+function portraitLevels(img, key, frame) {
+  const [cx, top, width] = headFrames.get(key);
+  const levels = [];
+  for (const size of [64, 144, 288, 432]) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.imageSmoothingQuality = "high";
+    const w = size / width;
+    ctx.drawImage(img, size / 2 - cx * w, -top * w, w, w * (img.displayHeight ?? img.naturalHeight) / (img.displayWidth ?? img.naturalWidth));
+    levels.push({size, url: canvas.toDataURL("image/png")});
+  }
+  const set = base => "image-set(" + levels.filter(l => l.size >= base)
+    .map(l => 'url("' + l.url + '") ' + (l.size / base) + "x").join(",") + ")";
+  return "--small-" + frame + ":" + set(64) + ";--large-" + frame + ":" + set(144) + ";";
+}
+
+function showFrame(rule, frame) {
+  rule.style.setProperty("--portrait", "var(--small-" + frame + ")");
+  rule.style.setProperty("--large-portrait", "var(--large-" + frame + ")");
+}
+
+// drawImage on an animated <img> always uses the first frame. Decode the
+// blink separately, then share the two cached sets across all avatar slots.
+async function installBlink(src, key, rule) {
+  if (!window.ImageDecoder) return;
+  const response = await fetch(src);
+  if (!response.ok) return;
+  const decoder = new ImageDecoder({type: "image/png", data: await response.arrayBuffer()});
+  try {
+    await decoder.tracks.ready;
+    if (decoder.tracks.selectedTrack?.frameCount !== 2) return;
+    const {image: first} = await decoder.decode({frameIndex: 0});
+    const delay = first.duration / 1000;
+    first.close();
+    const {image: second} = await decoder.decode({frameIndex: 1});
+    try {
+      const duration = second.duration / 1000;
+      if (!(delay > 0 && duration > 0)) return;
+      const closed = portraitLevels(second, key, "closed");
+      if (!closed) return;
+      rule.style.cssText += closed;
+      const blink = () => {
+        showFrame(rule, "closed");
+        setTimeout(() => {
+          showFrame(rule, "open");
+          setTimeout(blink, delay);
+        }, duration);
+      };
+      setTimeout(blink, delay);
+    } finally {
+      second.close();
+    }
+  } finally {
+    decoder.close();
+  }
+}
+
+export function installHeadPortraits() {
+  document.addEventListener("load", e => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    const src = img.getAttribute("src");
+    const key = /^assets\/gijinka\/([a-z]+)\.(?:png|jpg)$/.exec(src)?.[1];
+    if (!headFrames.has(key) || portraits.has(key)) return;
+    const open = portraitLevels(img, key, "open");
+    if (!open) return;
+    const style = document.createElement("style");
+    style.textContent = 'img[src="' + src + '"]{' + open + '}';
+    document.head.append(style);
+    portraits.add(key);
+    const rule = style.sheet.cssRules[0];
+    showFrame(rule, "open");
+    rule.style.setProperty("--portrait-ready", "visible");
+    if (!src.endsWith(".png")) return;
+    installBlink(img.src, key, rule)
+      .catch(err => console.warn("Avatar animation unavailable", key, err));
+  }, true);
+}

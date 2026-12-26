@@ -140,6 +140,11 @@ impl<'a> Turn<'a> {
     }
 
     fn log(&mut self, kind: &'static str, content: &str, raw: Value) {
+        if kind == "tool" && raw["phase"] == "start" {
+            if let (Some(app), Some(name)) = (self.app, raw["toolName"].as_str()) {
+                crate::agent_hooks::tool(app, self.session, name);
+            }
+        }
         self.logs.push((kind, content.to_owned(), raw.clone()));
         if let Some(app) = self.app {
             let _ = app.emit(

@@ -1,3 +1,5 @@
+mod agent_hooks;
+mod worktrees;
 pub mod builtin_skills;
 pub mod commands;
 pub mod mcp_bridge;
@@ -321,6 +323,7 @@ pub fn run() {
             let initial_dark = initial_cfg.theme == "dark";
             CURRENT_DARK_MODE.store(initial_dark, Ordering::Release);
 
+            app.manage(agent_hooks::Hooks::new(config_dir.join("agent-hooks.json")));
             let mcp = match tauri::async_runtime::block_on(
                 mcp_bridge::McpBridge::start_for_app(app.handle().clone()),
             ) {
@@ -489,6 +492,8 @@ pub fn run() {
             herdr_approval_resolve,
             hub_copy_text,
             mcp_bridge::hub_mcp_info,
+            agent_hooks::hub_agent_hooks,
+            worktrees::hub_worktrees,
             hub_focus_window,
             hub_get_window_state,
             hub_get_app_info,

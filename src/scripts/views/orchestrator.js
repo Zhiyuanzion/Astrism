@@ -10,7 +10,7 @@ import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-star
 import { api } from "../api.js";
 import { renderMemoryCloudSvg } from "../memory-cloud.js";
 import { mountPopoverSelect } from "../popover-select.js";
-import { escapeHtml, formatTime, notifyStore, store, subscribeStore } from "../store.js";
+import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, notifyStore, store, subscribeStore } from "../store.js";
 import { buildSwarmOverviewData } from "../swarm-overview.js";
 
 const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
@@ -86,6 +86,7 @@ function enabledKnownAgents() {
 }
 
 const PRESET_AVATARS = [
+  { id: DEFAULT_CHIEF_AVATAR, label: "Stella" },
   { id: "assets/gijinka/agy.png", label: "Gemini 娘" },
   { id: "assets/gijinka/codex.png", label: "GPT 白龙娘" },
   { id: "assets/gijinka/zcode.png", label: "GLM 娘" },
@@ -150,7 +151,7 @@ function renderMemberAvatarHtml(member, agentSvg, extraClass = "") {
   return agentSvg ? agentSvg(member?.agent_type || "") : "";
 }
 
-function resizeAvatarFile(file, maxSize = 160) {
+function resizeAvatarFile(file, maxSize = 1024) {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -159,6 +160,7 @@ function resizeAvatarFile(file, maxSize = 160) {
       const img = new Image();
       img.onload = () => {
         try {
+          if (Math.max(img.width, img.height) <= maxSize) return resolve(rawUrl);
           const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
           const w = Math.max(1, Math.round((img.width || maxSize) * scale));
           const h = Math.max(1, Math.round((img.height || maxSize) * scale));
@@ -166,8 +168,10 @@ function resizeAvatarFile(file, maxSize = 160) {
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
           ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL("image/webp", 0.86));
+          resolve(canvas.toDataURL("image/webp", 0.98));
         } catch {
           resolve(rawUrl);
         }
@@ -229,7 +233,7 @@ function openAvatarPickerModal({ currentAvatar = "", agentType = "", agentSvg = 
   backdrop.querySelector("#sav-upload").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const dataUrl = await resizeAvatarFile(file, 160);
+    const dataUrl = await resizeAvatarFile(file);
     if (dataUrl) {
       selected = dataUrl;
       onSelect?.(selected);
@@ -305,7 +309,7 @@ function openMemberEditModal({ roomId, member, agentSvg = null, onSaved } = {}) 
   backdrop.querySelector("#sme-avatar-upload").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const dataUrl = await resizeAvatarFile(file, 160);
+    const dataUrl = await resizeAvatarFile(file);
     if (dataUrl) {
       selectedAvatar = dataUrl;
       for (const el of grid.querySelectorAll(".chief-avatar-opt")) el.classList.remove("is-active");
@@ -493,7 +497,7 @@ function getAgentSelectOptions(agentSvgFn, agentDisplayNameFn) {
 function applyNexusStateSnapshot(next) {
   if (!next) return;
   store.nexus.chief_name = next.chief_name || "Stella";
-  store.nexus.chief_avatar = next.chief_avatar || "assets/gijinka/agy.png";
+  store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
   store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
   store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
   store.nexus.brain_agent = next.brain_agent || "antigravity";
@@ -1015,7 +1019,7 @@ export function openProfileModal({ onSaved } = {}) {
   const existing = document.getElementById("hub-profile-modal");
   if (existing) existing.remove();
 
-  let selectedAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
+  let selectedAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const backdrop = document.createElement("div");
   backdrop.id = "hub-profile-modal";
   backdrop.className = "hub-modal-backdrop";
@@ -1403,7 +1407,7 @@ const sharedUiState = {
 export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, onStateChange } = {}) {
   ensureGalaxiaStarmapOverlay();
   const chiefName = store.nexus.chief_name || "Stella";
-  const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
+  const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const starters=gateway() ? STARTER_PROMPTS.filter(p=>!p.service || getService(p.service)) : [];
   const curBrainModel = store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
   const galaxiaRooms = store.nexus.swarm_rooms || [];
@@ -2241,7 +2245,7 @@ export function renderSwarmWorkspace(
   }
 
   const chiefName = store.nexus.chief_name || "Stella";
-  const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
+  const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const folders = typeof getProjectFolders === "function" ? getProjectFolders() || [] : [];
   const availableToAdd = enabledKnownAgents();
 

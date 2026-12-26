@@ -1,3 +1,5 @@
+import { installHeadPortraits } from "./views/gijinka-card.js";
+import { initBridge } from "./views/bridge.js";
 import { initChatDisplay } from "./chat-display.js";
 import { api, isTauriEnv } from "./api.js";
 import {
@@ -752,14 +754,17 @@ async function bootstrap() {
   }
 
   const views = {
+    bridge: document.getElementById("view-bridge"),
     herdr: document.getElementById("view-herdr"),
     plugins: document.getElementById("view-plugins"),
     settings: document.getElementById("view-settings"),
   };
+  installHeadPortraits();
   const herdrCtrl = initHerdrView(views.herdr, {
     openPlugins: id=>switchView("plugins",id),
     openSettings: () => switchView("settings"),
   });
+  const bridge = initBridge(views.bridge);
   function showSwarm() {
     switchView("herdr");
     herdrCtrl.openSwarmPanel();
@@ -875,6 +880,7 @@ async function bootstrap() {
     store.activeView = name;
     plugins.emit("view",name);
     if (name==="plugins") pluginPanel.show(id);
+    if (name==="bridge") bridge.show(); else bridge.hide();
     for (const [key, el] of Object.entries(views)) {
       if (key === "settings") continue;
       el.classList.toggle("is-hidden", key !== name);

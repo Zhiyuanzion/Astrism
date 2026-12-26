@@ -1,3 +1,4 @@
+import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
 import { bundled as BUNDLED_PLUGINS } from "../../plugins/registry.js";
 import {
@@ -36,6 +37,7 @@ import {
   escapeHtml,
   formatTime,
   notifyStore,
+  DEFAULT_CHIEF_AVATAR,
   store,
   subscribeStore,
 } from "../store.js";
@@ -1758,7 +1760,7 @@ export function initHerdrView(container, hooks = {}) {
       <aside class="harness-sidebar">
         <div class="hub-chief-entry" id="hub-chief-card" title="点击进入总调度对话">
           <div class="hub-chief-avatar-wrap" id="hub-chief-avatar-wrap">
-            <img id="hub-chief-avatar" src="assets/gijinka/agy.png" alt="" />
+            <img id="hub-chief-avatar" src="${DEFAULT_CHIEF_AVATAR}" alt="" />
             <span class="hub-chief-pulse"></span>
           </div>
           <div class="hub-chief-meta">
@@ -1792,6 +1794,12 @@ export function initHerdrView(container, hooks = {}) {
           ).join("")}
         </nav>
 
+        <div class="agent-workspace-actions">
+          <button type="button" data-workspace="trees" title="Git 工作树">
+            <svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m0-1c0-5 12 0 12-7"/></svg>工作树</button>
+          <button type="button" data-workspace="hooks" title="Agent Hooks">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M12 6v10a5 5 0 0 0 10 0v-3l-3 3M4 9h4m-6 4h6m-4 4h4"/></svg>Hooks</button>
+        </div>
         <div class="folder-section-head">
           <span>文件夹</span>
           <div class="folder-head-actions">
@@ -2909,7 +2917,22 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
+  const agentPane = document.createElement("div");
+  agentPane.className = "agent-workspace";
+  const workspaceTools = initAgentWorkspace(agentPane, openProject);
+  const workspaceButtons = container.querySelectorAll("[data-workspace]");
+  for (const button of workspaceButtons) {
+    button.onclick = () => switchSubView(button.dataset.workspace);
+  }
+  let workspaceProject;
   function switchSubView(viewName) {
+    if (["trees", "hooks"].includes(viewName) && !["trees", "hooks"].includes(activeSubView)) {
+      workspaceProject = selectedLocalProject();
+    }
+    workspaceTools.hide();
+    for (const button of workspaceButtons) {
+      button.setAttribute("aria-pressed", String(button.dataset.workspace === viewName));
+    }
     closeSlashMenu();
     closeMentionMenu();
     resetNewChatView();
@@ -2959,7 +2982,7 @@ export function initHerdrView(container, hooks = {}) {
           btn.classList.toggle("is-active", btn.dataset.subview === effectiveView);
         }
         const navDef = NAV_ITEMS.find((n) => n.id === effectiveView);
-        activeTitleEl.textContent = navDef?.sub || navDef?.label || "";
+        activeTitleEl.textContent = ({trees:"Git 工作树",hooks:"Agent Hooks"})[effectiveView] || navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
       if (!isOrch && isSwarmPluginActive()) swarm?.sync();
@@ -3132,7 +3155,7 @@ export function initHerdrView(container, hooks = {}) {
   function applyNexusSnapshot(next) {
     if (!next) return;
     store.nexus.chief_name = next.chief_name || "Stella";
-    store.nexus.chief_avatar = next.chief_avatar || "assets/gijinka/agy.png";
+    store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
     store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
     store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
     store.nexus.brain_agent = next.brain_agent || "antigravity";
@@ -3161,7 +3184,7 @@ export function initHerdrView(container, hooks = {}) {
   function renderOrchestratorSidebar() {
     if (!chiefCardEl || !swarmListEl) return;
     const chiefName = store.nexus.chief_name || "Stella";
-    const chiefAvatar = store.nexus.chief_avatar || "assets/gijinka/agy.png";
+    const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
     if (chiefAvatarEl && chiefAvatarEl.getAttribute("src") !== chiefAvatar) {
       chiefAvatarEl.setAttribute("src", chiefAvatar);
     }
@@ -3189,7 +3212,7 @@ export function initHerdrView(container, hooks = {}) {
               .slice(0, 4)
               .map(
                 (m) =>
-                  `<span class="swarm-mini-ava ${m.status === "working" ? "is-working" : ""}">${agentSvg(m.agent_type, customAgentIconByType)}</span>`
+                  `<span class="swarm-mini-ava ${m.status === "working" ? "is-working" : ""}">${m.avatar ? `<img class="swarm-avatar-img" src="${escapeHtml(m.avatar)}" alt="" />` : agentSvg(m.agent_type, customAgentIconByType)}</span>`
               )
               .join("");
             return `
@@ -4138,6 +4161,12 @@ export function initHerdrView(container, hooks = {}) {
 
   async function renderSubpanel(viewName) {
     resetNewChatView();
+    if (viewName === "trees" || viewName === "hooks") {
+      subpanelPaneEl.replaceChildren(agentPane);
+      subpanelPaneEl.scrollTop = 0;
+      workspaceTools.show(viewName, workspaceProject);
+      return;
+    }
     if (viewName === "chief") {
       renderChiefWorkspace(subpanelPaneEl, {
         renderSafeMarkdown,
@@ -4275,6 +4304,7 @@ export function initHerdrView(container, hooks = {}) {
                   <div id="new-chat-folder-host"></div>
                 </div>
                 <span id="new-chat-branch"></span>
+                <button type="button" class="meta-action-btn" id="new-chat-trees" title="管理 Git 工作树">工作树</button>
                 <select class="new-chat-access" hidden></select>
                 <button type="button" class="meta-action-btn ${isTempChat ? "is-active" : ""}" id="btn-new-chat-temp-toggle" title="切换临时聊天">临时聊天</button>
                 <button type="button" class="meta-action-btn" id="btn-new-chat-create-project" title="选择已有文件夹或新建文件夹">+ 添加文件夹</button>
@@ -4376,6 +4406,7 @@ export function initHerdrView(container, hooks = {}) {
       const tempToggleBtn = subpanelPaneEl.querySelector("#btn-new-chat-temp-toggle");
       const createProjBtn = subpanelPaneEl.querySelector("#btn-new-chat-create-project");
       const branchEl = subpanelPaneEl.querySelector("#new-chat-branch");
+      subpanelPaneEl.querySelector("#new-chat-trees").onclick = () => switchSubView("trees");
 
       function applyFolderSelectionUi(id, { persist = true } = {}) {
         selectedNewChatFolderId = id;
@@ -7179,5 +7210,10 @@ export function initHerdrView(container, hooks = {}) {
 
   syncSwarmPluginUi();
 
+  function openProject(path) {
+    rememberDir(path);
+    renderSidebar();
+    openFolderChat(folderId(path));
+  }
   return { refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
 }
