@@ -285,7 +285,7 @@ pub(super) async fn streaming_agy_turn(
     thinking: Option<&str>,
     images: &[PathBuf],
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
-    intelligent_ui_enabled: bool,
+    system_tools_prompt: Option<&str>,
     memory_prompt: Option<&str>,
 ) -> Result<Value, String> {
     // `agy` uses `--print=<prompt>` and reads staged image/file paths from the
@@ -313,8 +313,6 @@ pub(super) async fn streaming_agy_turn(
         .is_none_or(|id| id.is_empty() || id.starts_with("hub-"));
 
     loop {
-        let iui_prompt = intelligent_ui_enabled
-            .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(false));
         let argv = crate::commands::agents::turn_argv_for_with_options(
             "agy",
             &crate::commands::agents::TurnSpec {
@@ -327,13 +325,14 @@ pub(super) async fn streaming_agy_turn(
             None,
             None,
             plugin_cfg,
-            iui_prompt,
+            system_tools_prompt,
         )?;
         let mut cmd = Command::new(&executable);
         cmd.args(&argv[1..]);
         if let Some(mcp) = state.mcp.as_deref() {
             mcp.apply_env(&mut cmd, &session.id);
         }
+        inject_widened_path(&mut cmd);
         if !session.cwd.trim().is_empty() {
             cmd.current_dir(session.cwd.trim());
         }

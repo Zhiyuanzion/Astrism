@@ -14,7 +14,7 @@ import {
 import { api } from "../api.js";
 import { openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
-  createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, stageFiles,
+  createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
   NEW_FILES,
 } from "./attachments.js";
 import { installHerdrControls } from "./herdr-controls.js";
@@ -27,7 +27,7 @@ import {
   installChangeReviewHandlers, prepareChangeButtons,
 } from "./herdr-changes.js";
 import { installSwarmPanel, nativeRun, groupRun } from "./galaxia-panel.js";
-import { closeLumenPopover, openSessionLumenPopover } from "./lumen-popovers.js";
+import { closeLumenPopover, openSessionLumenPopover, syncSessionLumenIfOpen } from "./lumen-popovers.js";
 import { renderProjectHub } from "./project-hub.js";
 import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, swarmCalls, swarmResult } from "./galaxia.js";
 import { escapeHtml, notifyStore, DEFAULT_CHIEF_AVATAR, store, subscribeStore } from "../store.js";
@@ -96,7 +96,7 @@ const NEW_CHAT_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="non
 
 const NAV_ITEMS = [
   { id: "new_chat", label: "新建对话", icon: NEW_CHAT_ICON },
-  { id: "temp_chat", label: "临时聊天", icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>` },
+  { id: "new_swarm", label: "新建群聊", icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>` },
 ];
 
 function appendLog(sessionId, entry) {
@@ -228,11 +228,7 @@ export function initHerdrView(container, hooks = {}) {
           <button class="icon-mini-btn hub-chief-edit-btn" id="hub-chief-edit-btn" type="button" title="修改名称与头像">✎</button>
         </div>
 
-        <div class="swarm-sidebar-sec" id="hub-swarm-section">
-          <div class="swarm-sidebar-head">
-            <span>群聊</span>
-            <button class="icon-mini-btn" id="btn-sidebar-new-swarm" type="button" title="新建群聊">+</button>
-          </div>
+        <div class="swarm-sidebar-sec is-empty" id="hub-swarm-section" hidden>
           <div class="swarm-sidebar-list" id="hub-swarm-list"></div>
         </div>
 
@@ -279,10 +275,6 @@ export function initHerdrView(container, hooks = {}) {
           </button>
           <button type="button" class="btn btn-sm" id="swarm-open" aria-controls="swarm-panel" aria-expanded="false">
             ${icon("members",15)} <span>Galaxia</span><small></small>
-          </button>
-          <button type="button" class="btn btn-sm" id="chief-starmap-open" hidden aria-expanded="false" title="打开 Stella 总星图">
-            <span aria-hidden="true">✦</span>
-            <span>总星图</span>
           </button>
           <button type="button" class="btn btn-sm" id="chief-drawer-open" hidden aria-expanded="false" title="展开/收起 Stella 面板">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
@@ -923,6 +915,24 @@ export function initHerdrView(container, hooks = {}) {
     }
   }
 
+  function restoreUnsentDraft(sid, text, { notice } = {}) {
+    if (!sid) return false;
+    const restored = String(text ?? "").trim();
+    if (!restored) return false;
+    const isVisible = sid === store.herdr.selectedSessionId && activeSubView === "chat";
+    const existing = (isVisible && composerSid === sid ? promptInput.value : drafts.get(sid)) || "";
+    const trimmedExisting = existing.trim();
+    const next = !trimmedExisting
+      ? restored
+      : (trimmedExisting === restored || trimmedExisting.startsWith(`${restored}\n\n`))
+        ? existing
+        : `${restored}\n\n${existing}`;
+    if (composerSid === sid && next) clearComposerPrediction(sid, true);
+    setDraft(sid, next);
+    if (notice) controls.setNotice(sid, notice);
+    return true;
+  }
+
   function bindComposer(sid) {
     if (composerSid === sid) return;
     const prevSid = composerSid;
@@ -1230,6 +1240,9 @@ export function initHerdrView(container, hooks = {}) {
   };
   let irisStateSig = currentIrisSig();
   subscribeStore((topic) => {
+    if (topic === "nexus") {
+      scheduleSidebar();
+    }
     if (topic === "plugins" || topic === "plugin:galaxia") {
       syncSwarmPluginUi();
     }
@@ -1439,13 +1452,11 @@ export function initHerdrView(container, hooks = {}) {
       }
     }
     const swarmOpenBtn = container.querySelector("#swarm-open");
-    const chiefStarmapBtn = container.querySelector("#chief-starmap-open");
     const chiefDrawerBtn = container.querySelector("#chief-drawer-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || isProjectHub || !canShowSwarmTopbar();
-    if (chiefStarmapBtn) chiefStarmapBtn.hidden = !isChief;
+    if (swarmOpenBtn) swarmOpenBtn.hidden = (isOrch && !isChief) || isProjectHub || !canShowSwarmTopbar();
     if (chiefDrawerBtn) chiefDrawerBtn.hidden = !isChief;
     syncLumenTopbarUi();
-    if (isOrch || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if ((isOrch && !isChief) || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
     if (isProjectHub) closeLumenPopover({ restoreFocus: false });
 
     if (!isChat) {
@@ -1497,7 +1508,38 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   function renderLiveConnections() {
-    const groups = getUniqueLiveAgents(store.herdr.sessions.filter((s) => !isShellSession(s)));
+    const liveItems = [];
+    const seenIds = new Set();
+    for (const s of store.herdr.sessions.filter((x) => !isShellSession(x))) {
+      if (!s?.id || seenIds.has(s.id)) continue;
+      seenIds.add(s.id);
+      liveItems.push(s);
+    }
+    for (const sid of activeStreams.keys()) {
+      if (!sid || seenIds.has(sid)) continue;
+      const sess = sessionFor(sid);
+      if (!sess?.agent) continue;
+      seenIds.add(sid);
+      liveItems.push({ id: sid, agent: sess.agent, status: "working", is_live: true });
+    }
+    for (const s of store.herdr.agentSessions || []) {
+      if (!s?.id || seenIds.has(s.id) || !s.agent) continue;
+      if (controls.active(s.id) || ["running", "working", "prompting", "busy"].includes(String(s.status || "").toLowerCase())) {
+        seenIds.add(s.id);
+        liveItems.push({ id: s.id, agent: s.agent, status: "working", is_live: true });
+      }
+    }
+    for (const r of store.nexus?.swarm_rooms || []) {
+      for (const m of r.members || []) {
+        if (m.status !== "working" || !m.agent_type) continue;
+        const sid = `swarm:${r.id}`;
+        const key = `${sid}:${m.effective_id || m.id || m.agent_type}`;
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        liveItems.push({ id: sid, agent: m.agent_type, status: "working", is_live: true });
+      }
+    }
+    const groups = getUniqueLiveAgents(liveItems);
     if (!groups.length) {
       liveConnsStripEl.classList.add("is-hidden");
       liveConnsStripEl.innerHTML = "";
@@ -1510,8 +1552,9 @@ export function initHerdrView(container, hooks = {}) {
         .map((g) => {
           const primary = g.connections[0];
           const selected =
-            activeSubView === "chat" &&
-            g.connections.some((c) => c.id === store.herdr.selectedSessionId)
+            (activeSubView === "chat" &&
+              g.connections.some((c) => c.id === store.herdr.selectedSessionId)) ||
+            g.connections.some((c) => c.id === activeSubView)
               ? "is-selected"
               : "";
           const countBadge =
@@ -1519,7 +1562,7 @@ export function initHerdrView(container, hooks = {}) {
               ? `<span class="live-conn-count">${g.connections.length}</span>`
               : "";
           return `
-            <button class="live-conn-chip ${selected}" data-sid="${escapeHtml(primary.id)}" title="${escapeHtml(`${agentDisplayName(g.agent, agentsCatalog)} · ${g.connections.length} 个已连接会话`)}">
+            <button class="live-conn-chip ${selected}" data-sid="${escapeHtml(primary.id)}" title="${escapeHtml(`${agentDisplayName(g.agent, agentsCatalog)} · ${g.connections.length} 个活跃会话`)}">
               ${agentSvg(g.agent, customAgentIconByType)}
               ${countBadge}
               <span class="live-conn-dot ${g.hasPrompting ? "is-prompting" : ""}"></span>
@@ -1683,6 +1726,44 @@ export function initHerdrView(container, hooks = {}) {
     swarm?.sync();
   }
 
+  function regularSwarmRooms() {
+    return (store.nexus.swarm_rooms || []).filter((r) => r && !r.hive);
+  }
+
+  function roomFolderId(room, folderIdSet) {
+    const fid = folderId(room?.project_dir);
+    return fid && folderIdSet.has(fid) ? fid : null;
+  }
+
+  function renderSwarmRoomRow(r, { projectBound = false } = {}) {
+    const rid = String(r.id || "");
+    const active = activeSubView === `swarm:${rid}` ? "is-active" : "";
+    const workingCount = (r.members || []).filter((m) => m.status === "working").length;
+    const avatars = (r.members || [])
+      .slice(0, 4)
+      .map(
+        (m) =>
+          `<span class="swarm-mini-ava ${m.status === "working" ? "is-working" : ""}">${m.avatar ? `<img class="swarm-avatar-img" src="${escapeHtml(m.avatar)}" alt="" />` : agentSvg(m.agent_type, customAgentIconByType)}</span>`
+      )
+      .join("");
+    const tip = projectBound
+      ? `${r.title} · 项目统筹群聊${r.goal ? ` — ${r.goal}` : ""}`
+      : r.title;
+    return `
+      <div class="swarm-room-row ${projectBound ? "is-project-bound " : ""}${active}" data-swarm-room="${escapeHtml(rid)}" title="${escapeHtml(tip)}">
+        <div class="swarm-room-main">
+          <div class="swarm-room-avatars">${avatars}</div>
+          <span class="swarm-room-title">${escapeHtml(r.title)}</span>
+          ${projectBound ? `<span class="swarm-room-kind" title="项目统筹群聊">群聊</span>` : ""}
+        </div>
+        <span class="swarm-room-meta">
+          ${r.hive ? `<span class="conv-age">${hiveProgress(r)}</span>` : workingCount > 0 ? `<span class="swarm-working-dot"></span>` : `<span class="conv-age">${(r.messages || []).length}</span>`}
+          <button class="icon-mini-btn swarm-room-del" type="button" data-swarm-del="${escapeHtml(rid)}" ${hiveBusy(r) ? "disabled" : ""} title="${hiveBusy(r) ? "蜂巢运行中" : "删除群聊"}">×</button>
+        </span>
+      </div>
+    `;
+  }
+
   function renderOrchestratorSidebar() {
     if (!chiefCardEl || !swarmListEl) return;
     const chiefName = store.nexus.chief_name || "Stella";
@@ -1702,36 +1783,15 @@ export function initHerdrView(container, hooks = {}) {
     chiefCardEl.classList.toggle("is-active", activeSubView === "chief");
     chiefCardEl.classList.toggle("is-busy", Boolean(store.nexus.thinking));
 
-    const rooms = (store.nexus.swarm_rooms || []).filter(r => !r.hive);
+    const folderIdSet = new Set(projectFolders.map((f) => f.id));
+    const rooms = regularSwarmRooms().filter((r) => !roomFolderId(r, folderIdSet));
     const swarmSecEl = container.querySelector("#hub-swarm-section");
-    if (swarmSecEl) swarmSecEl.classList.toggle("is-empty", rooms.length === 0);
+    if (swarmSecEl) {
+      swarmSecEl.classList.toggle("is-empty", rooms.length === 0);
+      swarmSecEl.hidden = rooms.length === 0;
+    }
     swarmListEl.innerHTML = rooms.length
-      ? rooms
-          .map((r) => {
-            const rid = String(r.id || "");
-            const active = activeSubView === `swarm:${rid}` ? "is-active" : "";
-            const workingCount = (r.members || []).filter((m) => m.status === "working").length;
-            const avatars = (r.members || [])
-              .slice(0, 4)
-              .map(
-                (m) =>
-                  `<span class="swarm-mini-ava ${m.status === "working" ? "is-working" : ""}">${m.avatar ? `<img class="swarm-avatar-img" src="${escapeHtml(m.avatar)}" alt="" />` : agentSvg(m.agent_type, customAgentIconByType)}</span>`
-              )
-              .join("");
-            return `
-              <div class="swarm-room-row ${active}" data-swarm-room="${escapeHtml(rid)}" title="${escapeHtml(r.title)}">
-                <div class="swarm-room-main">
-                  <div class="swarm-room-avatars">${avatars}</div>
-                  <span class="swarm-room-title">${escapeHtml(r.title)}</span>
-                </div>
-                <span class="swarm-room-meta">
-                  ${r.hive ? `<span class="conv-age">${hiveProgress(r)}</span>` : workingCount > 0 ? `<span class="swarm-working-dot"></span>` : `<span class="conv-age">${(r.messages || []).length}</span>`}
-                  <button class="icon-mini-btn swarm-room-del" type="button" data-swarm-del="${escapeHtml(rid)}" ${hiveBusy(r) ? "disabled" : ""} title="${hiveBusy(r) ? "蜂巢运行中" : "删除群聊"}">×</button>
-                </span>
-              </div>
-            `;
-          })
-          .join("")
+      ? rooms.map((r) => renderSwarmRoomRow(r)).join("")
       : "";
   }
 
@@ -1825,14 +1885,13 @@ export function initHerdrView(container, hooks = {}) {
     // repaint when something visible actually changed.
     const sig = JSON.stringify([
       selectedSessionId, activeSubView, recentDirs, [...removedFolders],
-      (store.nexus.swarm_rooms || []).filter(r => !r.hive).map(r => [r.id, r.title, r.messages.length]),
+      regularSwarmRooms().map(r => [r.id, r.title, r.goal || "", r.project_dir || "", (r.messages || []).length, (r.members || []).filter(m => m.status === "working").length]),
       rows.map(r => [r.sid,r.key,r.time,r.created,r.session.title,r.session.cwd,r.session.model,r.session.branch,
         r.unread,r.attention,r.busy,r.waiting,r.draft,r.archived,r.memberCount]),
       sessions.map((s) => [s.id, s.agent, s.title, s.is_live, s.status, s.activity, s.updated_at]),
     ]);
     if (sig === sidebarSig) return;
     sidebarSig = sig;
-    renderOrchestratorSidebar();
     renderLiveConnections();
 
     // The sidebar, new-chat picker and swarm dialogs share one directory list.
@@ -1851,6 +1910,29 @@ export function initHerdrView(container, hooks = {}) {
       projectFolders = folders;
       syncFolderPicker?.();
     }
+    const folderIdSet = new Set(folders.map((f) => f.id));
+    renderOrchestratorSidebar();
+
+    const projectRoomsByFolder = new Map();
+    for (const r of regularSwarmRooms()) {
+      const fid = roomFolderId(r, folderIdSet);
+      if (!fid) continue;
+      if (!projectRoomsByFolder.has(fid)) projectRoomsByFolder.set(fid, []);
+      projectRoomsByFolder.get(fid).push(r);
+    }
+    const blockWithProjectRooms = (args) => {
+      if (args.project) {
+        const boundRooms = projectRoomsByFolder.get(args.id) || [];
+        if (boundRooms.length) {
+          const roomRowsHtml = boundRooms
+            .map((r) => renderSwarmRoomRow(r, { projectBound: true }))
+            .join("");
+          const baseRows = args.rows === '<div class="library-empty">暂无会话</div>' ? "" : args.rows;
+          return folderBlock({ ...args, rows: roomRowsHtml + baseRows });
+        }
+      }
+      return folderBlock(args);
+    };
 
     const more = (id, list, render) => {
       const n = list.length;
@@ -1867,7 +1949,7 @@ export function initHerdrView(container, hooks = {}) {
       return body + `<button type="button" class="herdr-more" data-expand-group="${escapeHtml(id)}" aria-expanded="${expanded}">${expanded ? "收起" : "显示其余 " + (n - limit) + " 个会话"}</button>`;
     };
     const folderBlocks = libraryGroups({
-      lib,filter,rows,folders,block:folderBlock,more,agentName:agent => agentDisplayName(agent,agentsCatalog),
+      lib,filter,rows,folders,block:blockWithProjectRooms,more,agentName:agent => agentDisplayName(agent,agentsCatalog),
       newIcon:NEW_CHAT_ICON,chat:(r,showProject) => renderChat(r,{
         selected:activeSubView === "chat" && r.sid === selectedSessionId,stamp:formatSessionStamp(r.time),
         avatar:agentSvg(r.session.agent,customAgentIconByType),agent:agentDisplayName(r.session.agent,agentsCatalog),showProject,
@@ -3224,12 +3306,23 @@ export function initHerdrView(container, hooks = {}) {
   window.addEventListener("focus",readWhenVisible);
   document.addEventListener("visibilitychange",readWhenVisible);
 
+  function syncRightPanelsForSession(sid) {
+    const cleanSid = String(sid || "").trim();
+    const termSession = store.herdr.sessions.find((s) => s.id === cleanSid);
+    const cwd = projectForChanges(cleanSid) || termSession?.project || "";
+    const sessionObj = sessionFor(cleanSid);
+    const title = sessionObj ? conversationTitle(sessionObj, cleanSid) : activeTitleEl?.textContent || cleanSid;
+    syncSessionLumenIfOpen(container.querySelector("#lumen-session-btn"), cleanSid, cwd, title);
+    if (isSwarmPluginActive()) swarm?.sync();
+  }
+
   async function selectSession(sessionId,automatic=false) {
     if (sessionId?.startsWith("past:")) return selectPastSession(sessionId,automatic);
     store.herdr.selectedSessionId = sessionId;
     visitSession(sessionId,automatic);
     switchSubView("chat");
     renderSidebar();
+    syncRightPanelsForSession(sessionId);
     if (String(sessionId || "").startsWith("chat-")) {
       if (!chatHistoryLoaded.has(sessionId) && !(store.herdr.logsBySession.get(sessionId) || []).length) {
         chatHistoryLoaded.add(sessionId);
@@ -3293,6 +3386,7 @@ export function initHerdrView(container, hooks = {}) {
     visitSession(sessionId,automatic);
     switchSubView("chat");
     renderSidebar();
+    syncRightPanelsForSession(sessionId);
     if (detailsBySessionId.has(sessionId)) return updateChangedHistory(sessionId);
     const entry = historySessions.find((h) => `past:${h.id}` === sessionId);
     if (!entry) return;
@@ -3500,10 +3594,13 @@ export function initHerdrView(container, hooks = {}) {
       label.textContent = `排队 ${i+1}　${label.title}`;
       row.append(label);
       button(row, "取回", () => {
-        if (promptInput.value || attachments.has(sid)) return controls.setNotice(sid, "请先处理输入框中的草稿");
+        if (item.files.length && attachments.has(sid)) {
+          return controls.setNotice(sid, "输入框中已有附件，请先发送或移除后再取回带附件的排队消息");
+        }
+        const hadDraft = Boolean(((sid === store.herdr.selectedSessionId && activeSubView === "chat" && composerSid === sid) ? promptInput.value : drafts.get(sid))?.trim());
         removeQueued(sid, item);
-        attachments.restore(sid, item.files);
-        setDraft(sid, item.text);
+        if (item.files.length) attachments.restore(sid, item.files);
+        restoreUnsentDraft(sid, item.text, hadDraft ? { notice: "已取回排队消息，并放在当前草稿前" } : undefined);
         promptInput.focus();
       });
       if (canSteer(sid) && !item.files.length) button(row, "插话", () => steer(item));
@@ -3609,7 +3706,9 @@ export function initHerdrView(container, hooks = {}) {
       try {
         await api.sendHerdrPrompt(sid, text, false);
       } catch (err) {
-        if (!drafts.has(sid)) setDraft(sid, original);
+        restoreUnsentDraft(sid, original, {
+          notice: "发送失败，未送达内容已放回输入框",
+        });
         appendLog(sid, {
           kind: "error",
           content: `发送失败: ${String(err?.message || err)}`,
@@ -3650,16 +3749,23 @@ export function initHerdrView(container, hooks = {}) {
   navListEl.addEventListener("click", (e) => {
     const btn = e.target.closest(".harness-nav-item[data-subview]");
     if (!btn) return;
-    if (btn.dataset.subview === "temp_chat") openFolderChat(TEMP_CHAT_FOLDER_ID);
+    if (btn.dataset.subview === "new_swarm") openCreateSwarmDialog();
     else openCurrentFolderChat();
   });
 
   liveConnsStripEl.addEventListener("click", (e) => {
     const chip = e.target.closest(".live-conn-chip[data-sid]");
-    if (chip) selectSession(chip.dataset.sid);
+    if (!chip) return;
+    const targetSid = chip.dataset.sid || "";
+    if (targetSid.startsWith("swarm:")) openSwarmRoom(targetSid.slice(6));
+    else selectSession(targetSid);
   });
 
   sessionListEl.addEventListener("click", (e) => {
+    if (e.target.closest("[data-swarm-del], [data-swarm-room]")) {
+      handleSwarmRowClick(e);
+      return;
+    }
     const menu = e.target.closest("[data-chat-menu],[data-folder-menu],[data-section-menu]");
     if (menu) {
       const target = menu.parentElement.querySelector(".conv-row,.folder-open-btn,.folder-toggle");
@@ -4529,7 +4635,7 @@ export function initHerdrView(container, hooks = {}) {
     });
   }
 
-  newSwarmBtn?.addEventListener("click", () => {
+  function openCreateSwarmDialog() {
     openNewSwarmModal({
       agentSvgFn: (t) => agentSvg(t, customAgentIconByType),
       projectFolders,
@@ -4537,13 +4643,16 @@ export function initHerdrView(container, hooks = {}) {
       ensureAgentCatalog: (agentType) => ensureAgentCatalog(agentType),
       isAgentCatalogLoaded: (agentType) => isAgentCatalogLoaded(agentType),
       onCreated: (roomId) => {
-        renderOrchestratorSidebar();
+        sidebarSig = "";
+        renderSidebar();
         if (roomId) openSwarmRoom(roomId);
       },
     });
-  });
+  }
 
-  swarmListEl?.addEventListener("click", async (e) => {
+  newSwarmBtn?.addEventListener("click", openCreateSwarmDialog);
+
+  async function handleSwarmRowClick(e) {
     const delBtn = e.target.closest("[data-swarm-del]");
     if (delBtn) {
       e.stopPropagation();
@@ -4557,17 +4666,19 @@ export function initHerdrView(container, hooks = {}) {
       })))) return;
       const nextState = await api.swarmDeleteRoom(rid);
       applyNexusSnapshot(nextState);
+      sidebarSig = "";
       if (activeSubView === `swarm:${rid}`) {
         switchSubView("chief");
-      } else {
-        renderOrchestratorSidebar();
       }
+      renderSidebar();
       notifyStore("nexus");
       return;
     }
     const row = e.target.closest("[data-swarm-room]");
     if (row) openSwarmRoom(row.dataset.swarmRoom);
-  });
+  }
+
+  swarmListEl?.addEventListener("click", handleSwarmRowClick);
 
   api.listen("nexus-brain-delta", ({ payload }) => {
     if (!store.nexus.thinking || !payload) return;
@@ -4935,6 +5046,14 @@ export function initHerdrView(container, hooks = {}) {
     if (localLink) {
       const path = localLink.dataset.localPath || "";
       if (!path) return;
+      const imgExt = /\.(png|jpe?g|gif|webp)$/i.exec(path);
+      if (imgExt && /^[a-zA-Z]:[\\/]/.test(path)) {
+        const extLower = imgExt[1].toLowerCase();
+        const mime = extLower === "png" ? "image/png" : extLower === "gif" ? "image/gif" : extLower === "webp" ? "image/webp" : "image/jpeg";
+        const name = path.replaceAll("\\", "/").split("/").filter(Boolean).pop() || "image";
+        void showAttachmentPreview({ id: "", name, path, mime, size: 0, external: true, imported: true });
+        return;
+      }
       const sid = feed?.sid;
       const cwd = projectForChanges(sid);
       const relative = changeRelativePath(cwd, path);
@@ -5102,5 +5221,5 @@ export function initHerdrView(container, hooks = {}) {
     renderSidebar();
     openFolderChat(folderId(path));
   }
-  return { refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
+  return { refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
 }

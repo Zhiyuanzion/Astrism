@@ -360,6 +360,211 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn json_escaped_chars_len(text: &str) -> usize {
+    serde_json::to_string(text)
+        .map(|s| s.chars().count().saturating_sub(2))
+        .unwrap_or(0)
+}
+
+fn truncate_string_to_json_budget(
+    text: &str,
+    max_raw_chars: usize,
+    max_encoded_chars: usize,
+) -> (String, bool) {
+    if text.chars().count() <= max_raw_chars && json_escaped_chars_len(text) <= max_encoded_chars {
+        return (text.to_string(), false);
+    }
+    if max_raw_chars == 0 || max_encoded_chars == 0 {
+        return (String::new(), true);
+    }
+    let char_offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let total_chars = char_offsets.len();
+    let max_prefix = total_chars.min(max_raw_chars.saturating_sub(1));
+    let mut lo = 0usize;
+    let mut hi = max_prefix;
+    let mut best = String::new();
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let end = if mid < total_chars {
+            char_offsets[mid]
+        } else {
+            text.len()
+        };
+        let candidate = format!("{}…", &text[..end]);
+        if candidate.chars().count() <= max_raw_chars
+            && json_escaped_chars_len(&candidate) <= max_encoded_chars
+        {
+            best = candidate;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    (best, true)
+}
+
+fn shrink_object_strings_to_budget(
+    obj: &mut serde_json::Map<String, Value>,
+    skip_keys: &[&str],
+    max_chars: usize,
+) {
+    loop {
+        let current_len = serde_json::to_string_pretty(&Value::Object(obj.clone()))
+            .unwrap_or_default()
+            .chars()
+            .count();
+        if current_len <= max_chars {
+            break;
+        }
+        let excess = current_len - max_chars;
+        let longest_key = obj
+            .iter()
+            .filter(|(k, v)| !skip_keys.contains(&k.as_str()) && v.is_string())
+            .max_by_key(|(_, v)| v.as_str().map(json_escaped_chars_len).unwrap_or(0))
+            .map(|(k, _)| k.clone());
+        let Some(key) = longest_key else {
+            break;
+        };
+        let val = obj
+            .get(&key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if val.is_empty() {
+            break;
+        }
+        let encoded_len = json_escaped_chars_len(&val);
+        let target_encoded = encoded_len.saturating_sub(excess.max(1));
+        let (shorter, _) = truncate_string_to_json_budget(&val, usize::MAX, target_encoded);
+        if shorter == val {
+            obj.insert(key, Value::String(String::new()));
+        } else {
+            obj.insert(key, Value::String(shorter));
+        }
+    }
+}
+
+/// Serialize a structured JSON object containing a list field within `max_chars`.
+/// Shrinks the list (preserving prefix, or suffix when `keep_from_end` is true) before
+/// serializing so the output is always valid JSON, within `max_chars`, and reports
+/// `"truncated": true` whenever any item was omitted due to either an upstream cap
+/// (`initially_truncated`) or the character budget.
+fn serialize_bounded_json_list(
+    mut base: serde_json::Map<String, Value>,
+    list_key: &str,
+    count_key: Option<&str>,
+    items: &[Value],
+    initially_truncated: bool,
+    keep_from_end: bool,
+    max_chars: usize,
+) -> (String, usize, bool) {
+    let build = |base: &serde_json::Map<String, Value>, count: usize, truncated: bool| -> String {
+        let mut obj = base.clone();
+        if let Some(ck) = count_key {
+            obj.insert(ck.to_string(), json!(count));
+        }
+        obj.insert("truncated".to_string(), json!(truncated));
+        let slice = if keep_from_end {
+            &items[items.len().saturating_sub(count)..]
+        } else {
+            &items[..count]
+        };
+        obj.insert(list_key.to_string(), json!(slice));
+        serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default()
+    };
+
+    let full_out = build(&base, items.len(), initially_truncated);
+    if full_out.chars().count() <= max_chars {
+        return (full_out, items.len(), initially_truncated);
+    }
+
+    if items.is_empty() {
+        base.insert("truncated".to_string(), json!(true));
+        if let Some(ck) = count_key {
+            base.insert(ck.to_string(), json!(0));
+        }
+        base.insert(list_key.to_string(), json!([]));
+        shrink_object_strings_to_budget(&mut base, &["truncated", list_key], max_chars);
+        let out = serde_json::to_string_pretty(&Value::Object(base)).unwrap_or_default();
+        return (out, 0, true);
+    }
+
+    let mut lo = 0usize;
+    let mut hi = items.len().saturating_sub(1);
+    let mut best_count = 0usize;
+    let mut best_out: Option<String> = None;
+
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let candidate = build(&base, mid, true);
+        if candidate.chars().count() <= max_chars {
+            best_count = mid;
+            best_out = Some(candidate);
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    if let Some(out) = best_out {
+        return (out, best_count, true);
+    }
+
+    base.insert("truncated".to_string(), json!(true));
+    if let Some(ck) = count_key {
+        base.insert(ck.to_string(), json!(0));
+    }
+    base.insert(list_key.to_string(), json!([]));
+    shrink_object_strings_to_budget(&mut base, &["truncated", list_key], max_chars);
+    let out = serde_json::to_string_pretty(&Value::Object(base)).unwrap_or_default();
+    (out, 0, true)
+}
+
+fn serialize_bounded_json_sections(
+    mut obj: serde_json::Map<String, Value>,
+    section_keys: &[&str],
+    initially_truncated: bool,
+    max_chars: usize,
+) -> (String, bool) {
+    obj.insert("truncated".to_string(), json!(initially_truncated));
+    let full_out = serde_json::to_string_pretty(&Value::Object(obj.clone())).unwrap_or_default();
+    if full_out.chars().count() <= max_chars {
+        return (full_out, initially_truncated);
+    }
+
+    obj.insert("truncated".to_string(), json!(true));
+    loop {
+        let out = serde_json::to_string_pretty(&Value::Object(obj.clone())).unwrap_or_default();
+        if out.chars().count() <= max_chars {
+            return (out, true);
+        }
+        let target_key = section_keys
+            .iter()
+            .filter_map(|key| {
+                let arr = obj.get(*key)?.as_array()?;
+                if arr.is_empty() {
+                    return None;
+                }
+                let size = serde_json::to_string(arr).map(|s| s.len()).unwrap_or(0);
+                Some((*key, size))
+            })
+            .max_by_key(|(_, size)| *size)
+            .map(|(k, _)| k);
+        let Some(key) = target_key else {
+            shrink_object_strings_to_budget(&mut obj, &["truncated"], max_chars);
+            let out = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default();
+            return (out, true);
+        };
+        if let Some(arr) = obj.get_mut(key).and_then(Value::as_array_mut) {
+            arr.pop();
+        }
+    }
+}
+
 fn compact_path_label(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -636,6 +841,7 @@ async fn exec_list_projects(state: &AppState, args: &Value) -> Result<(String, S
     }
 
     let total = items.len();
+    let initially_truncated = total > 50;
     let payload: Vec<Value> = items
         .into_iter()
         .take(50)
@@ -653,12 +859,23 @@ async fn exec_list_projects(state: &AppState, args: &Value) -> Result<(String, S
         })
         .collect();
 
-    let out = serde_json::to_string_pretty(&json!({
-        "total_projects": total,
-        "projects": payload,
-    }))
-    .unwrap_or_default();
-    Ok((truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS), format!("发现 {total} 个项目")))
+    let mut base = serde_json::Map::new();
+    base.insert("total_projects".to_string(), json!(total));
+    let (out, returned, truncated) = serialize_bounded_json_list(
+        base,
+        "projects",
+        Some("returned_projects"),
+        &payload,
+        initially_truncated,
+        false,
+        MAX_TOOL_OUTPUT_CHARS,
+    );
+    let summary = if truncated {
+        format!("发现 {total} 个项目（返回 {returned} 个，已截断）")
+    } else {
+        format!("发现 {total} 个项目")
+    };
+    Ok((out, summary))
 }
 
 async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
@@ -764,17 +981,20 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
         }
 
         walk(&root, &root, 1, max_depth, include_hidden, &mut entries, &mut truncated);
-        let count = entries.len();
-        let out = serde_json::to_string_pretty(&json!({
-            "root": display_clean_path(&root),
-            "count": count,
-            "truncated": truncated,
-            "entries": entries,
-        }))
-        .unwrap_or_default();
+        let mut base = serde_json::Map::new();
+        base.insert("root".to_string(), json!(display_clean_path(&root)));
+        let (out, count, final_truncated) = serialize_bounded_json_list(
+            base,
+            "entries",
+            Some("count"),
+            &entries,
+            truncated,
+            false,
+            MAX_TOOL_OUTPUT_CHARS,
+        );
         Ok((
-            truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS),
-            format!("{count} 项{}", if truncated { "（已截断）" } else { "" }),
+            out,
+            format!("{count} 项{}", if final_truncated { "（已截断）" } else { "" }),
         ))
     })
     .await
@@ -824,32 +1044,52 @@ async fn exec_read_file(args: &Value) -> Result<(String, String), String> {
             .min(start_line.saturating_add(MAX_READ_LINES - 1))
             .min(total_lines.max(1));
 
+        let clean_path = display_clean_path(&file_path);
+        let mut shell = serde_json::Map::new();
+        shell.insert("path".to_string(), json!(clean_path));
+        shell.insert("total_lines".to_string(), json!(total_lines));
+        shell.insert("start_line".to_string(), json!(start_line));
+        shell.insert("end_line".to_string(), json!(total_lines));
+        shell.insert("truncated".to_string(), json!(false));
+        shell.insert("content".to_string(), json!(""));
+        shrink_object_strings_to_budget(&mut shell, &["content", "truncated"], MAX_TOOL_OUTPUT_CHARS.saturating_sub(64));
+        let base_chars = serde_json::to_string_pretty(&Value::Object(shell.clone()))
+            .unwrap_or_default()
+            .chars()
+            .count();
+        let max_body_encoded_chars = MAX_TOOL_OUTPUT_CHARS.saturating_sub(base_chars);
+
         let mut body = String::new();
+        let mut body_encoded_chars = 0usize;
         let mut actual_end = start_line.saturating_sub(1);
         let mut char_truncated = false;
         if start_line <= total_lines {
             for (idx, line) in lines[start_line - 1..capped_end].iter().enumerate() {
                 let line_no = start_line + idx;
                 let formatted = format!("{line_no:>5} | {line}\n");
-                if body.chars().count() + formatted.chars().count() > MAX_TOOL_OUTPUT_CHARS - 500 {
+                let encoded_len = json_escaped_chars_len(&formatted);
+                if body_encoded_chars.saturating_add(encoded_len) > max_body_encoded_chars {
                     char_truncated = true;
                     break;
                 }
                 body.push_str(&formatted);
+                body_encoded_chars = body_encoded_chars.saturating_add(encoded_len);
                 actual_end = line_no;
             }
         }
 
-        let out = serde_json::to_string_pretty(&json!({
-            "path": display_clean_path(&file_path),
-            "total_lines": total_lines,
-            "start_line": start_line,
-            "end_line": actual_end,
-            "truncated": char_truncated || actual_end < total_lines,
-            "content": body,
-        }))
-        .unwrap_or_default();
-        Ok((out, format!("L{start_line}-L{actual_end} / 共 {total_lines} 行")))
+        let truncated = char_truncated || actual_end < total_lines;
+        shell.insert("end_line".to_string(), json!(actual_end));
+        shell.insert("truncated".to_string(), json!(truncated));
+        shell.insert("content".to_string(), json!(body));
+        let out = serde_json::to_string_pretty(&Value::Object(shell)).unwrap_or_default();
+        Ok((
+            out,
+            format!(
+                "L{start_line}-L{actual_end} / 共 {total_lines} 行{}",
+                if truncated { "（已截断）" } else { "" }
+            ),
+        ))
     })
     .await
     .map_err(|err| format!("读取文件任务失败: {err}"))?
@@ -1020,19 +1260,26 @@ async fn exec_search_files(args: &Value) -> Result<(String, String), String> {
             &mut truncated,
         );
 
-        let hit_count = matches.len();
-        let out = serde_json::to_string_pretty(&json!({
-            "root": display_clean_path(&root),
-            "query": query,
-            "files_scanned": files_scanned,
-            "match_count": hit_count,
-            "truncated": truncated,
-            "matches": matches,
-        }))
-        .unwrap_or_default();
+        let match_values: Vec<Value> = matches.into_iter().map(Value::String).collect();
+        let mut base = serde_json::Map::new();
+        base.insert("root".to_string(), json!(display_clean_path(&root)));
+        base.insert("query".to_string(), json!(query));
+        base.insert("files_scanned".to_string(), json!(files_scanned));
+        let (out, hit_count, final_truncated) = serialize_bounded_json_list(
+            base,
+            "matches",
+            Some("match_count"),
+            &match_values,
+            truncated,
+            false,
+            MAX_TOOL_OUTPUT_CHARS,
+        );
         Ok((
-            truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS),
-            format!("{hit_count} 处命中（扫描 {files_scanned} 文件）"),
+            out,
+            format!(
+                "{hit_count} 处命中（扫描 {files_scanned} 文件{}）",
+                if final_truncated { "，已截断" } else { "" }
+            ),
         ))
     })
     .await
@@ -1100,19 +1347,38 @@ async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
     };
 
     let line_count = stdout.lines().count();
-    let body = if action == "diff" {
-        truncate_chars(&stdout, MAX_DIFF_CHARS)
+    let mut shell = serde_json::Map::new();
+    shell.insert("repo".to_string(), json!(display_clean_path(&repo_dir)));
+    shell.insert("action".to_string(), json!(action));
+    shell.insert("lines".to_string(), json!(line_count));
+    shell.insert("truncated".to_string(), json!(false));
+    shell.insert("output".to_string(), json!(""));
+    shrink_object_strings_to_budget(
+        &mut shell,
+        &["action", "output", "truncated"],
+        MAX_TOOL_OUTPUT_CHARS.saturating_sub(64),
+    );
+    let base_chars = serde_json::to_string_pretty(&Value::Object(shell.clone()))
+        .unwrap_or_default()
+        .chars()
+        .count();
+    let max_encoded = MAX_TOOL_OUTPUT_CHARS.saturating_sub(base_chars);
+    let max_raw = if action == "diff" {
+        MAX_DIFF_CHARS
     } else {
-        truncate_chars(&stdout, MAX_TOOL_OUTPUT_CHARS)
+        MAX_TOOL_OUTPUT_CHARS
     };
-    let out = serde_json::to_string_pretty(&json!({
-        "repo": display_clean_path(&repo_dir),
-        "action": action,
-        "lines": line_count,
-        "output": if body.is_empty() { "(无输出)" } else { &body },
-    }))
-    .unwrap_or_default();
-    Ok((out, format!("{action} · {line_count} 行")))
+    let (body, truncated) = truncate_string_to_json_budget(&stdout, max_raw, max_encoded);
+    shell.insert("truncated".to_string(), json!(truncated));
+    shell.insert(
+        "output".to_string(),
+        json!(if body.is_empty() { "(无输出)" } else { &body }),
+    );
+    let out = serde_json::to_string_pretty(&Value::Object(shell)).unwrap_or_default();
+    Ok((
+        out,
+        format!("{action} · {line_count} 行{}", if truncated { "（已截断）" } else { "" }),
+    ))
 }
 
 async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, String), String> {
@@ -1143,6 +1409,7 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
 
     let mut rows: Vec<Value> = Vec::new();
     let mut seen_ids = BTreeSet::new();
+    let mut has_more = false;
 
     for h in history {
         if let Some(pf) = project_filter.as_deref() {
@@ -1150,6 +1417,10 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
             if !cwd_norm.contains(pf) {
                 continue;
             }
+        }
+        if rows.len() >= limit {
+            has_more = true;
+            break;
         }
         seen_ids.insert(h.session_id.clone());
         rows.push(json!({
@@ -1163,12 +1434,9 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
             "last_message": h.last_message.map(|m| truncate_chars(&m, 160)),
             "path": h.path,
         }));
-        if rows.len() >= limit {
-            break;
-        }
     }
 
-    if rows.len() < limit {
+    if !has_more {
         for s in panel_sessions {
             if let Some(af) = agent_filter.as_deref() {
                 if !s.agent.eq_ignore_ascii_case(af) {
@@ -1185,6 +1453,11 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
             if seen_ids.contains(&sid) {
                 continue;
             }
+            if rows.len() >= limit {
+                has_more = true;
+                break;
+            }
+            seen_ids.insert(sid.clone());
             rows.push(json!({
                 "session_id": sid,
                 "agent": s.agent,
@@ -1194,19 +1467,22 @@ async fn exec_list_sessions(state: &AppState, args: &Value) -> Result<(String, S
                 "updated_at": s.updated_ms,
                 "panel_managed_id": s.id,
             }));
-            if rows.len() >= limit {
-                break;
-            }
         }
     }
 
-    let count = rows.len();
-    let out = serde_json::to_string_pretty(&json!({
-        "count": count,
-        "sessions": rows,
-    }))
-    .unwrap_or_default();
-    Ok((truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS), format!("{count} 条会话")))
+    let (out, count, truncated) = serialize_bounded_json_list(
+        serde_json::Map::new(),
+        "sessions",
+        Some("count"),
+        &rows,
+        has_more,
+        false,
+        MAX_TOOL_OUTPUT_CHARS,
+    );
+    Ok((
+        out,
+        format!("{count} 条会话{}", if truncated { "（已截断）" } else { "" }),
+    ))
 }
 
 async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
@@ -1276,20 +1552,28 @@ async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
             })
             .collect();
 
-        let shown = turns_json.len();
-        let out = serde_json::to_string_pretty(&json!({
-            "agent": transcript.detail.agent_type,
-            "session_id": transcript.session_id,
-            "title": transcript.detail.title,
-            "model": transcript.detail.model,
-            "total_turns": transcript.detail.total_turns,
-            "shown_turns": shown,
-            "turns": turns_json,
-        }))
-        .unwrap_or_default();
+        let initially_truncated = turns_json.len() < transcript.detail.total_turns.max(total);
+        let mut base = serde_json::Map::new();
+        base.insert("agent".to_string(), json!(transcript.detail.agent_type));
+        base.insert("session_id".to_string(), json!(transcript.session_id));
+        base.insert("title".to_string(), json!(transcript.detail.title));
+        base.insert("model".to_string(), json!(transcript.detail.model));
+        base.insert("total_turns".to_string(), json!(transcript.detail.total_turns));
+        let (out, shown, final_truncated) = serialize_bounded_json_list(
+            base,
+            "turns",
+            Some("shown_turns"),
+            &turns_json,
+            initially_truncated,
+            true,
+            MAX_TOOL_OUTPUT_CHARS,
+        );
         Ok((
-            truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS),
-            format!("最近 {shown}/{total} 轮"),
+            out,
+            format!(
+                "最近 {shown}/{total} 轮{}",
+                if final_truncated { "（已截断）" } else { "" }
+            ),
         ))
     })
     .await
@@ -1305,8 +1589,12 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
 
     let nexus = state.nexus_state.read().await.clone();
     let mut obj = serde_json::Map::new();
+    let mut initially_truncated = false;
 
     if matches!(section, "all" | "missions") {
+        if nexus.missions.len() > 12 {
+            initially_truncated = true;
+        }
         let missions: Vec<Value> = nexus
             .missions
             .iter()
@@ -1358,6 +1646,9 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
     }
 
     if matches!(section, "all" | "swarms") {
+        if nexus.swarm_rooms.len() > 10 {
+            initially_truncated = true;
+        }
         let rooms: Vec<Value> = nexus
             .swarm_rooms
             .iter()
@@ -1390,6 +1681,9 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
     }
 
     if matches!(section, "all" | "memories") {
+        if nexus.memories.len() > 25 {
+            initially_truncated = true;
+        }
         let memories: Vec<Value> = nexus
             .memories
             .iter()
@@ -1405,15 +1699,21 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
         obj.insert("memories".to_string(), json!(memories));
     }
 
+    let (out, truncated) = serialize_bounded_json_sections(
+        obj,
+        &["memories", "missions", "swarm_rooms", "schedules"],
+        initially_truncated,
+        MAX_TOOL_OUTPUT_CHARS,
+    );
     let detail = format!(
-        "任务 {} · 定时 {} · 蜂巢 {} · 记忆 {}",
+        "任务 {} · 定时 {} · 蜂巢 {} · 记忆 {}{}",
         nexus.missions.len(),
         nexus.schedules.len(),
         nexus.swarm_rooms.len(),
-        nexus.memories.len()
+        nexus.memories.len(),
+        if truncated { "（已截断）" } else { "" }
     );
-    let out = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default();
-    Ok((truncate_chars(&out, MAX_TOOL_OUTPUT_CHARS), detail))
+    Ok((out, detail))
 }
 
 #[cfg(test)]
@@ -1523,6 +1823,226 @@ mod tests {
         assert!(search_json.contains("notes.md:2"));
         assert!(!search_json.contains("dep.js"));
         assert!(!search_json.contains(".env"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn list_directory_normal_small_dir_is_not_truncated() {
+        let dir = make_temp_dir("small");
+        fs::write(dir.join("a.txt"), "alpha").unwrap();
+        fs::write(dir.join("b.txt"), "beta").unwrap();
+
+        let (out, summary) = exec_list_directory(&json!({
+            "path": dir.to_string_lossy(),
+            "max_depth": 1
+        }))
+        .await
+        .unwrap();
+
+        assert!(out.chars().count() <= MAX_TOOL_OUTPUT_CHARS);
+        let parsed: Value = serde_json::from_str(&out).expect("must be valid JSON");
+        assert_eq!(parsed["truncated"], false);
+        assert_eq!(parsed["count"], 2);
+        let entries = parsed["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(!summary.contains("已截断"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn list_directory_under_entry_cap_truncates_as_valid_json_when_over_char_budget() {
+        let dir = make_temp_dir("long");
+        // Use a few long-named subdirectories (depth 2) so each relative path is ~140-160 chars
+        // while staying safely below Windows MAX_PATH (260).
+        let base_len = dir.to_string_lossy().chars().count();
+        let max_total = 240usize;
+        let avail = max_total.saturating_sub(base_len + 2);
+        let sub_len = (avail / 2).clamp(20, 75);
+        let file_stem_len = (avail.saturating_sub(sub_len + 8)).clamp(20, 75);
+
+        let total_files = 140usize;
+        assert!(total_files < MAX_DIR_ENTRIES);
+        let per_sub = 35usize;
+        for group in 0..(total_files / per_sub) {
+            let sub_name = format!("d{group:02}_{}", "s".repeat(sub_len.saturating_sub(4)));
+            let sub_dir = dir.join(&sub_name);
+            fs::create_dir_all(&sub_dir).unwrap();
+            for i in 0..per_sub {
+                let fname = format!("f{i:02}_{}.txt", "n".repeat(file_stem_len.saturating_sub(4)));
+                fs::write(sub_dir.join(fname), "x").unwrap();
+            }
+        }
+
+        let (out, summary) = exec_list_directory(&json!({
+            "path": dir.to_string_lossy(),
+            "max_depth": 2
+        }))
+        .await
+        .unwrap();
+
+        assert!(
+            out.chars().count() <= MAX_TOOL_OUTPUT_CHARS,
+            "output length {} exceeded {}",
+            out.chars().count(),
+            MAX_TOOL_OUTPUT_CHARS
+        );
+        let parsed: Value = serde_json::from_str(&out).expect("output must be valid JSON");
+        assert_eq!(parsed["truncated"], true, "must mark truncated=true when budget-trimmed");
+        let entries = parsed["entries"].as_array().expect("entries must be array");
+        assert_eq!(parsed["count"].as_u64().unwrap() as usize, entries.len());
+        assert!(!entries.is_empty());
+        assert!(entries.len() < total_files + (total_files / per_sub));
+        assert!(summary.contains("已截断"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_json_list_handles_projects_budget_upstream_cap_and_keep_from_end() {
+        // Simulate exec_list_projects with < 50 items whose serialized JSON exceeds budget.
+        let projects: Vec<Value> = (0..40)
+            .map(|i| {
+                json!({
+                    "path": format!("/very/long/project/path/{i}/{}", "segment/".repeat(70)),
+                    "is_git": true,
+                    "git_branch": "main",
+                    "session_count": i,
+                    "agents": ["claude", "codex"],
+                    "sources": ["history"],
+                    "last_active_ms": 1_700_000_000_000u64 + i as u64,
+                })
+            })
+            .collect();
+        let mut base = serde_json::Map::new();
+        base.insert("total_projects".to_string(), json!(projects.len()));
+        let (out, returned, truncated) = serialize_bounded_json_list(
+            base,
+            "projects",
+            Some("returned_projects"),
+            &projects,
+            false,
+            false,
+            MAX_TOOL_OUTPUT_CHARS,
+        );
+        assert!(out.chars().count() <= MAX_TOOL_OUTPUT_CHARS);
+        let parsed: Value = serde_json::from_str(&out).expect("must be valid JSON");
+        assert!(truncated);
+        assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["total_projects"], 40);
+        assert_eq!(parsed["returned_projects"], returned);
+        assert_eq!(parsed["projects"].as_array().unwrap().len(), returned);
+        assert!(returned > 0 && returned < 40);
+
+        // Upstream cap (initially_truncated = true) must stay true even when within budget.
+        let small = vec![json!("a"), json!("b")];
+        let (out_cap, cap_count, cap_trunc) = serialize_bounded_json_list(
+            serde_json::Map::new(),
+            "items",
+            Some("count"),
+            &small,
+            true,
+            false,
+            1000,
+        );
+        let parsed_cap: Value = serde_json::from_str(&out_cap).unwrap();
+        assert!(cap_trunc);
+        assert_eq!(cap_count, 2);
+        assert_eq!(parsed_cap["truncated"], true);
+
+        // keep_from_end retains trailing entries when trimming.
+        let turns: Vec<Value> = (0..10)
+            .map(|i| json!({ "idx": i, "text": "x".repeat(80) }))
+            .collect();
+        let (out_tail, tail_count, tail_trunc) = serialize_bounded_json_list(
+            serde_json::Map::new(),
+            "turns",
+            Some("shown_turns"),
+            &turns,
+            false,
+            true,
+            450,
+        );
+        assert!(out_tail.chars().count() <= 450);
+        let parsed_tail: Value = serde_json::from_str(&out_tail).unwrap();
+        assert!(tail_trunc);
+        assert_eq!(parsed_tail["truncated"], true);
+        let tail_arr = parsed_tail["turns"].as_array().unwrap();
+        assert_eq!(tail_arr.len(), tail_count);
+        assert!(tail_count > 0 && tail_count < 10);
+        assert_eq!(tail_arr.last().unwrap()["idx"], 9);
+
+        // Oversized metadata string with empty list still produces valid bounded JSON.
+        let mut huge_base = serde_json::Map::new();
+        huge_base.insert("root".to_string(), json!("p".repeat(500)));
+        let (out_meta, meta_count, meta_trunc) = serialize_bounded_json_list(
+            huge_base,
+            "entries",
+            Some("count"),
+            &[],
+            false,
+            false,
+            160,
+        );
+        assert!(out_meta.chars().count() <= 160);
+        let parsed_meta: Value = serde_json::from_str(&out_meta).unwrap();
+        assert!(meta_trunc);
+        assert_eq!(meta_count, 0);
+        assert_eq!(parsed_meta["truncated"], true);
+        assert_eq!(parsed_meta["entries"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn bounded_json_sections_and_json_string_budget_stay_valid() {
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "memories".to_string(),
+            json!((0..20).map(|i| json!({ "content": format!("m{i}-{}", "z".repeat(120)) })).collect::<Vec<_>>()),
+        );
+        obj.insert(
+            "schedules".to_string(),
+            json!((0..5).map(|i| json!({ "name": format!("s{i}") })).collect::<Vec<_>>()),
+        );
+        let (out, truncated) =
+            serialize_bounded_json_sections(obj, &["memories", "schedules"], false, 900);
+        assert!(out.chars().count() <= 900);
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert!(truncated);
+        assert_eq!(parsed["truncated"], true);
+        assert!(parsed["memories"].as_array().unwrap().len() < 20);
+
+        // Escaped quotes double in JSON length.
+        let quotes = "\"".repeat(50);
+        let (trimmed, was_trimmed) = truncate_string_to_json_budget(&quotes, 100, 30);
+        assert!(was_trimmed);
+        assert!(json_escaped_chars_len(&trimmed) <= 30);
+        assert!(trimmed.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn read_file_with_heavy_json_escaping_stays_within_budget() {
+        let dir = make_temp_dir("escape");
+        let file = dir.join("quotes.txt");
+        let line = format!("{}\n", "\"".repeat(200));
+        fs::write(&file, line.repeat(80)).unwrap();
+
+        let (out, _) = exec_read_file(&json!({
+            "path": file.to_string_lossy(),
+            "start_line": 1,
+            "end_line": 80
+        }))
+        .await
+        .unwrap();
+
+        assert!(
+            out.chars().count() <= MAX_TOOL_OUTPUT_CHARS,
+            "read_file output {} exceeded {}",
+            out.chars().count(),
+            MAX_TOOL_OUTPUT_CHARS
+        );
+        let parsed: Value = serde_json::from_str(&out).expect("must be valid JSON");
+        assert_eq!(parsed["truncated"], true);
 
         let _ = fs::remove_dir_all(&dir);
     }

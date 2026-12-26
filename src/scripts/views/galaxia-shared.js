@@ -74,9 +74,9 @@ export const STATUS = {
   interrupted: "已中断",
 };
 
-const DONE_STATES = new Set(["done", "completed", "recorded", "skipped"]);
+const DONE_STATES = new Set(["done", "completed", "skipped"]);
 const ACTIVE_STATES = new Set(["planning", "working", "running"]);
-const WAIT_STATES = new Set(["pending", "paused", "idle"]);
+const WAIT_STATES = new Set(["pending", "paused", "idle", "recorded"]);
 const FAIL_STATES = new Set(["failed", "error", "interrupted", "cancelled"]);
 
 export const roomUi = new Map();
@@ -521,9 +521,13 @@ export function buildWorkThreads(room) {
               agentType: m.agent_type,
               status: m.status === "working" ? "working" : "recorded",
             })),
-            doneCount: members.filter((m) => m.status !== "working").length,
+            doneCount: members.filter((m) => isDone(m.status)).length,
             totalCount: members.length,
-            status: members.some((m) => m.status === "working") ? "running" : "done",
+            status: members.some((m) => isWorking(m.status))
+              ? "running"
+              : members.length && members.every((m) => isDone(m.status))
+                ? "done"
+                : "pending",
           },
         ]
       : [];

@@ -1,5 +1,61 @@
 use super::*;
 
+static SWARM_ACTIVE_TASKS: LazyLock<
+    std::sync::Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>,
+> = LazyLock::new(std::sync::Mutex::default);
+
+pub(super) const SWARM_PROMPT_MARKER: &str = "<!-- astrism:swarm-room -->";
+const SWARM_FULL_BOARD_LIMIT: usize = 12;
+const SWARM_DELTA_BOARD_LIMIT: usize = 12;
+const SWARM_DELTA_FALLBACK_LIMIT: usize = 6;
+const SWARM_SILENCE_RULE: &str =
+    "发言纪律：仅在有实质进展、新发现、阻塞说明或明确交接时回复。任务完成或无需补充时，严禁发收尾总结、道谢、庆祝、核对附和或无意义的 @ 接龙——请只回复 [NO_REPLY]。\n子任务如需并行拆解委派，可调用 `galaxia_disperse`（分光）发起协作。";
+const SWARM_SILENCE_REMINDER: &str =
+    "静默规则：仅在有实质进展、新发现、阻塞或明确交接时回复；否则只回复 [NO_REPLY]，勿发收尾总结、道谢或无意义 @ 接龙。子任务需并行委派时可调用 `galaxia_disperse`（分光）。";
+
+fn track_swarm_task(room_id: &str, handle: tokio::task::AbortHandle) {
+    if let Ok(mut map) = SWARM_ACTIVE_TASKS.lock() {
+        map.retain(|_, handles| {
+            handles.retain(|h| !h.is_finished());
+            !handles.is_empty()
+        });
+        if !handle.is_finished() {
+            map.entry(room_id.to_string()).or_default().push(handle);
+        }
+    }
+}
+
+pub(super) fn abort_room_tasks(room_id: &str) -> usize {
+    let handles = SWARM_ACTIVE_TASKS
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(room_id))
+        .unwrap_or_default();
+    let count = handles.len();
+    for handle in handles {
+        handle.abort();
+    }
+    count
+}
+
+pub(super) fn is_silent_swarm_reply(text: &str) -> bool {
+    let normalized = text.trim().to_ascii_lowercase();
+    matches!(normalized.as_str(), "[no_reply]" | "no_reply" | "(no output)")
+}
+
+pub(super) fn filter_self_mentions(
+    mentions: Vec<String>,
+    speaker_key: Option<&str>,
+) -> Vec<String> {
+    let Some(speaker) = speaker_key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return mentions;
+    };
+    mentions
+        .into_iter()
+        .filter(|target| !target.eq_ignore_ascii_case(speaker))
+        .collect()
+}
+
 pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> {
     let mention_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-');
     let mut mentions = Vec::new();
@@ -281,14 +337,16 @@ pub async fn swarm_delete_room(
     state: State<'_, AppState>,
     room_id: String,
 ) -> Result<NexusState, String> {
-    edit_state(&state, |nexus| {
+    let next = edit_state(&state, |nexus| {
         if nexus.swarm_rooms.iter().any(|r| r.id == room_id && galaxia::busy(r)) {
             return Err("蜂巢正在运行，暂不能删除".into());
         }
         nexus.swarm_rooms.retain(|room| room.id != room_id);
         Ok(())
     })
-    .await
+    .await?;
+    abort_room_tasks(&room_id);
+    Ok(next)
 }
 
 #[tauri::command]
@@ -461,17 +519,17 @@ pub async fn swarm_clear_room(
     state: State<'_, AppState>,
     room_id: String,
 ) -> Result<NexusState, String> {
-    edit_swarm_room(&state, &room_id, |room| {
+    let next = edit_swarm_room(&state, &room_id, |room| {
         room.messages.clear();
         for member in &mut room.members {
             member.agent_session_id = None;
-            if member.status == "working" {
-                member.status = "waiting".to_string();
-            }
+            member.status = "waiting".to_string();
         }
         Ok(())
     })
-    .await
+    .await?;
+    abort_room_tasks(&room_id);
+    Ok(next)
 }
 
 fn swarm_member_ref<'a>(room: &'a SwarmRoom, key: &str) -> Option<&'a SwarmMember> {
@@ -506,6 +564,56 @@ fn swarm_member_mut<'a>(
     Ok(&mut room.members[pos])
 }
 
+fn format_board_line(message: &SwarmMessage) -> String {
+    let content = excerpt(&message.content, 2000);
+    if let Some(seq) = message.seq {
+        format!("#{seq} {}：{content}", message.sender_name)
+    } else {
+        format!("{}：{content}", message.sender_name)
+    }
+}
+
+fn format_trigger_line(trigger: &SwarmMessage) -> String {
+    if let Some(seq) = trigger.seq {
+        format!("#{seq} {}：{}", trigger.sender_name, trigger.content)
+    } else {
+        format!("{}：{}", trigger.sender_name, trigger.content)
+    }
+}
+
+fn delta_messages_for_member<'a>(
+    room: &'a SwarmRoom,
+    member: &SwarmMember,
+    trigger_id: &str,
+) -> Vec<&'a SwarmMessage> {
+    let member_id = member.effective_id();
+    let last_own_idx = room.messages.iter().rposition(|msg| {
+        if let Some(id) = msg.member_id.as_deref() {
+            id.eq_ignore_ascii_case(member_id)
+        } else {
+            msg.sender_type == "agent" && msg.sender_name == member.display_name
+        }
+    });
+    let candidates: Vec<&SwarmMessage> = match last_own_idx {
+        Some(idx) => room.messages[idx + 1..]
+            .iter()
+            .filter(|msg| msg.id != trigger_id)
+            .collect(),
+        None => room
+            .messages
+            .iter()
+            .filter(|msg| msg.id != trigger_id)
+            .collect(),
+    };
+    let cap = if last_own_idx.is_some() {
+        SWARM_DELTA_BOARD_LIMIT
+    } else {
+        SWARM_DELTA_FALLBACK_LIMIT
+    };
+    let start = candidates.len().saturating_sub(cap);
+    candidates[start..].to_vec()
+}
+
 pub(super) fn swarm_prompt(
     room: &SwarmRoom,
     trigger: &SwarmMessage,
@@ -514,6 +622,60 @@ pub(super) fn swarm_prompt(
     live_context: &str,
     proactive_ping: bool,
 ) -> String {
+    swarm_prompt_for_member(
+        room,
+        trigger,
+        speaker,
+        role,
+        live_context,
+        proactive_ping,
+        None,
+    )
+}
+
+pub(super) fn swarm_prompt_for_member(
+    room: &SwarmRoom,
+    trigger: &SwarmMessage,
+    speaker: &str,
+    role: &str,
+    live_context: &str,
+    proactive_ping: bool,
+    member: Option<&SwarmMember>,
+) -> String {
+    let is_resumed = member.is_some_and(|m| m.agent_session_id.is_some());
+    let live_trimmed = live_context.trim();
+    if is_resumed {
+        let mut sections = vec![format!(
+            "{SWARM_PROMPT_MARKER}\n你是 {speaker}（{role}），继续在群聊「{}」中协作。{SWARM_SILENCE_REMINDER}",
+            room.title
+        )];
+        if let Some(m) = member {
+            let delta = delta_messages_for_member(room, m, &trigger.id);
+            if !delta.is_empty() {
+                let board = delta
+                    .into_iter()
+                    .map(format_board_line)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                sections.push(format!("上次发言后的新消息\n{board}"));
+            }
+        }
+        if !live_trimmed.is_empty() {
+            sections.push(format!("实时上下文\n{live_trimmed}"));
+        }
+        if proactive_ping {
+            sections.push(
+                "这是主动发言请求。仅在有实质进度、见解或下一步时简短发言；否则只回复 [NO_REPLY]。"
+                    .to_string(),
+            );
+        }
+        sections.push(format!(
+            "请回应触发本轮的消息\n{}",
+            format_trigger_line(trigger)
+        ));
+        return sections.join("\n\n");
+    }
+
     let roster = room
         .members
         .iter()
@@ -534,22 +696,21 @@ pub(super) fn swarm_prompt(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let recent = &room.messages[room.messages.len().saturating_sub(12)..];
+    let recent = &room.messages[room.messages.len().saturating_sub(SWARM_FULL_BOARD_LIMIT)..];
     let board = recent
         .iter()
-        .map(|message| {
-            format!(
-                "{}：{}",
-                message.sender_name,
-                excerpt(&message.content, 2000)
-            )
-        })
+        .map(format_board_line)
         .collect::<Vec<_>>()
         .join("\n");
-    let ping = if proactive_ping {
-        "\n这是主动发言请求。请查看最新群聊看板上下文，主动贡献一条简洁进度、见解或具体下一步。\n"
+    let live_section = if live_trimmed.is_empty() {
+        String::new()
     } else {
-        ""
+        format!("\n\n实时上下文\n{live_trimmed}")
+    };
+    let ping = if proactive_ping {
+        "\n\n这是主动发言请求。仅在有实质进度、见解或具体下一步时简短发言；否则只回复 [NO_REPLY]。\n"
+    } else {
+        "\n"
     };
     let dir_note = if room.project_dir.trim().is_empty() {
         "未指定（使用默认工作区）".to_string()
@@ -587,11 +748,10 @@ pub(super) fn swarm_prompt(
             .join(" / ")
     };
     format!(
-        "你是 {speaker}，负责{role}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各成员拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。{goal_note}\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}\n\n实时上下文\n{live_context}\n{ping}\n请回应触发本轮的看板消息\n{}：{}",
+        "{SWARM_PROMPT_MARKER}\n你是 {speaker}，负责{role}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各成员拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。\n{SWARM_SILENCE_RULE}{goal_note}\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}{live_section}{ping}\n请回应触发本轮的看板消息\n{}",
         room.title,
         dir_note,
-        trigger.sender_name,
-        trigger.content,
+        format_trigger_line(trigger),
     )
 }
 
@@ -704,13 +864,14 @@ impl SwarmChain {
         let role = member.map_or("群聊协调（可直接 @ 成员分工）", |m| {
             m.role.as_str()
         });
-        let prompt = swarm_prompt(
+        let prompt = swarm_prompt_for_member(
             room,
             trigger,
             sender_name,
             role,
             &self.live_context,
             proactive_ping,
+            member,
         );
         let events = PromptEvents::Swarm {
             chain: self.clone(),
@@ -763,8 +924,12 @@ impl SwarmChain {
             }
         };
         let mut reply = execute(&prompt).await;
+        let is_silent = matches!(&reply, Ok((content, _)) if is_silent_swarm_reply(content));
         let mut tracker = galaxia::EmptyTurnNudgeTracker::default();
-        if empty_reply(&reply) && tracker.should_nudge(&format!("{responder}/{trigger_ref}"), "") {
+        if !is_silent
+            && empty_reply(&reply)
+            && tracker.should_nudge(&format!("{responder}/{trigger_ref}"), "")
+        {
             let (_, posted) = update_state(&state, |nexus| {
                 if !self.is_active(nexus, member_key.as_deref()) {
                     return Ok(false);
@@ -805,7 +970,9 @@ impl SwarmChain {
                 emit_update(&self.app, &state).await;
                 let nudged_prompt = galaxia::build_empty_turn_nudge_prompt(&prompt, sender_name);
                 reply = execute(&nudged_prompt).await;
-                if empty_reply(&reply) {
+                let retry_silent =
+                    matches!(&reply, Ok((content, _)) if is_silent_swarm_reply(content));
+                if !retry_silent && empty_reply(&reply) {
                     reply = Err("重试后仍未收到有效输出".into());
                 }
             } else {
@@ -829,11 +996,14 @@ impl SwarmChain {
                     m.agent_session_id = Some(cid.clone());
                 }
             }
+            if matches!(&reply, Ok((content, _)) if is_silent_swarm_reply(content)) {
+                return Ok(None);
+            }
             let (message, relays) = match reply {
                 Ok((content, _)) => {
                     let mentions = parse_swarm_mentions(&content, &room.members);
                     let relays = if room.relay_enabled && hop < SWARM_MAX_HOP {
-                        mentions.clone()
+                        filter_self_mentions(mentions.clone(), msg_member_id.as_deref())
                     } else {
                         Vec::new()
                     };
@@ -971,6 +1141,7 @@ pub async fn swarm_post_message(
     })
     .await?;
     emit_update(&app, &state).await;
+    let task_room_id = room_id.clone();
     let chain = SwarmChain {
         app,
         room_id,
@@ -978,7 +1149,8 @@ pub async fn swarm_post_message(
         anchor_id,
         live_context: live_context.unwrap_or_default(),
     };
-    tauri::async_runtime::spawn(chain.run(targets, 0, HashSet::new()));
+    let handle = tokio::spawn(chain.run(targets, 0, HashSet::new()));
+    track_swarm_task(&task_room_id, handle.abort_handle());
     Ok(snapshot)
 }
 
@@ -1031,6 +1203,7 @@ pub async fn swarm_proactive_ping(
     })
     .await?;
     emit_update(&app, &state).await;
+    let task_room_id = room_id.clone();
     let chain = SwarmChain {
         app,
         room_id,
@@ -1039,7 +1212,7 @@ pub async fn swarm_proactive_ping(
         live_context: live_context.unwrap_or_default(),
     };
     let claimed = snapshot.clone();
-    tauri::async_runtime::spawn(async move {
+    let handle = tokio::spawn(async move {
         let visited = HashSet::from([key.to_lowercase()]);
         let result = chain.reply(&claimed, Some(key), 0, true).await;
         drop(turn);
@@ -1056,5 +1229,193 @@ pub async fn swarm_proactive_ping(
             Err(err) => eprintln!("保存 Swarm 主动发言失败: {err}"),
         }
     });
+    track_swarm_task(&task_room_id, handle.abort_handle());
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_silent_swarm_replies_case_insensitively() {
+        for raw in [
+            "[NO_REPLY]",
+            "  [no_reply]\n",
+            "NO_REPLY",
+            "no_reply",
+            "(no output)",
+            "  (No Output)  ",
+        ] {
+            assert!(is_silent_swarm_reply(raw), "expected silent: {raw:?}");
+        }
+        for raw in [
+            "",
+            "   ",
+            "收到，无补充",
+            "说明：[NO_REPLY] 表示静默",
+            "no output needed",
+        ] {
+            assert!(!is_silent_swarm_reply(raw), "expected non-silent: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn filters_speaker_self_from_relay_targets() {
+        let members = [
+            SwarmMember {
+                id: "codex".into(),
+                agent_type: "codex".into(),
+                display_name: "后端架构师".into(),
+                ..SwarmMember::default()
+            },
+            SwarmMember {
+                id: "claude".into(),
+                agent_type: "claude".into(),
+                display_name: "审查专家".into(),
+                ..SwarmMember::default()
+            },
+            SwarmMember {
+                id: "codex-2".into(),
+                agent_type: "codex".into(),
+                display_name: "测试专家".into(),
+                ..SwarmMember::default()
+            },
+        ];
+        let parsed = parse_swarm_mentions("@codex @claude 请接手", &members);
+        assert_eq!(parsed, ["codex", "codex-2", "claude"]);
+        assert_eq!(
+            filter_self_mentions(parsed.clone(), Some("codex")),
+            ["codex-2", "claude"]
+        );
+        assert_eq!(
+            filter_self_mentions(parsed.clone(), Some("CODEX")),
+            ["codex-2", "claude"]
+        );
+        assert_eq!(filter_self_mentions(parsed, None), ["codex", "codex-2", "claude"]);
+    }
+
+    #[test]
+    fn resumed_swarm_prompt_is_compact_delta_while_first_turn_has_roster_and_rules() {
+        let codex = SwarmMember {
+            id: "codex".into(),
+            agent_type: "codex".into(),
+            display_name: "Codex".into(),
+            role: "后端".into(),
+            model: Some("gpt-6.2-sol".into()),
+            agent_session_id: Some("sess-123".into()),
+            ..SwarmMember::default()
+        };
+        let claude = SwarmMember {
+            id: "claude".into(),
+            agent_type: "claude".into(),
+            display_name: "Claude".into(),
+            role: "审查".into(),
+            model: Some("claude-opus".into()),
+            ..SwarmMember::default()
+        };
+        let messages = vec![
+            SwarmMessage {
+                id: "m1".into(),
+                seq: Some(1),
+                sender_type: "user".into(),
+                sender_name: "用户".into(),
+                content: "历史消息一，不应该在 resumed 轮重复发送".into(),
+                ..SwarmMessage::default()
+            },
+            SwarmMessage {
+                id: "m2".into(),
+                seq: Some(2),
+                sender_type: "agent".into(),
+                sender_name: "Codex".into(),
+                member_id: Some("codex".into()),
+                content: "我上一轮已经完成后端接口".into(),
+                ..SwarmMessage::default()
+            },
+            SwarmMessage {
+                id: "m3".into(),
+                seq: Some(3),
+                sender_type: "agent".into(),
+                sender_name: "Claude".into(),
+                member_id: Some("claude".into()),
+                content: "delta 审查意见：注意空值".into(),
+                ..SwarmMessage::default()
+            },
+            SwarmMessage {
+                id: "m4".into(),
+                seq: Some(4),
+                sender_type: "user".into(),
+                sender_name: "用户".into(),
+                content: "@codex 看下 #3".into(),
+                ..SwarmMessage::default()
+            },
+        ];
+        let room = SwarmRoom {
+            id: "room-1".into(),
+            title: "联调群".into(),
+            goal: "完成端到端联调".into(),
+            project_dir: "D:\\code\\panel".into(),
+            members: vec![codex.clone(), claude.clone()],
+            messages,
+            ..SwarmRoom::default()
+        };
+        let trigger = &room.messages[3];
+
+        let first = swarm_prompt_for_member(
+            &room,
+            trigger,
+            "Claude",
+            "审查",
+            "在线",
+            false,
+            Some(&claude),
+        );
+        assert!(first.starts_with(SWARM_PROMPT_MARKER));
+        assert!(first.contains("[NO_REPLY]"));
+        assert!(first.contains("galaxia_disperse"));
+        assert!(first.contains("群聊成员与模型配置"));
+        assert!(first.contains("gpt-6.2-sol"));
+        assert!(first.contains("历史消息一"));
+        assert!(first.contains("完成端到端联调"));
+
+        let resumed = swarm_prompt_for_member(
+            &room,
+            trigger,
+            "Codex",
+            "后端",
+            "",
+            false,
+            Some(&codex),
+        );
+        assert!(resumed.starts_with(SWARM_PROMPT_MARKER));
+        assert!(resumed.contains("[NO_REPLY]"));
+        assert!(resumed.contains("galaxia_disperse"));
+        assert!(!resumed.contains("群聊成员与模型配置"));
+        assert!(!resumed.contains("claude-opus"));
+        assert!(!resumed.contains("历史消息一"));
+        assert!(!resumed.contains("我上一轮已经完成后端接口"));
+        assert!(resumed.contains("#3 Claude：delta 审查意见：注意空值"));
+        assert!(resumed.contains("#4 用户：@codex 看下 #3"));
+        assert!(!resumed.contains("实时上下文"));
+        assert!(resumed.len() < first.len());
+    }
+
+    #[tokio::test]
+    async fn abort_room_tasks_cancels_only_target_room() {
+        let room_a = format!("test-room-a-{}", now_ms());
+        let room_b = format!("test-room-b-{}", now_ms());
+        let task_a = tokio::spawn(std::future::pending::<()>());
+        let task_b = tokio::spawn(std::future::pending::<()>());
+        let handle_a = task_a.abort_handle();
+        let handle_b = task_b.abort_handle();
+        track_swarm_task(&room_a, handle_a);
+        track_swarm_task(&room_b, handle_b);
+
+        assert_eq!(abort_room_tasks(&room_a), 1);
+        assert!(task_a.await.unwrap_err().is_cancelled());
+        assert!(!task_b.is_finished());
+
+        assert_eq!(abort_room_tasks(&room_b), 1);
+        assert!(task_b.await.unwrap_err().is_cancelled());
+    }
 }

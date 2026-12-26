@@ -82,7 +82,7 @@ pub(super) async fn streaming_agent_turn(
     thinking: Option<&str>,
     images: &[PathBuf],
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
-    intelligent_ui_enabled: bool,
+    system_tools_prompt: Option<&str>,
     memory_prompt: Option<&str>,
 ) -> Result<Value, String> {
     let agent = crate::commands::agents::adapter_for(&session.agent).key();
@@ -96,7 +96,7 @@ pub(super) async fn streaming_agent_turn(
             thinking,
             images,
             plugin_cfg,
-            intelligent_ui_enabled,
+            system_tools_prompt,
             memory_prompt,
         )
         .await;
@@ -113,11 +113,8 @@ pub(super) async fn streaming_agent_turn(
     } else {
         None
     };
-    let has_mcp = agent == "pi" && state.mcp.is_some();
-    let iui_prompt = intelligent_ui_enabled
-        .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(has_mcp));
     let combined_sys =
-        crate::plugins::mirage::combine_system_prompts(iui_prompt, memory_prompt);
+        crate::plugins::mirage::combine_system_prompts(system_tools_prompt, memory_prompt);
     let mut argv = crate::commands::agents::turn_argv_for_with_options(
         agent,
         &crate::commands::agents::TurnSpec {
@@ -175,6 +172,7 @@ pub(super) async fn streaming_agent_turn(
     if let Some(mcp) = state.mcp.as_deref() {
         mcp.apply_env(&mut cmd, &session.id);
     }
+    inject_widened_path(&mut cmd);
     if !session.cwd.trim().is_empty() {
         cmd.current_dir(session.cwd.trim());
     }

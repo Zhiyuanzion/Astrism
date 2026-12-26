@@ -262,10 +262,16 @@ function wirePanelResizer(resizer, panel, workspace) {
   };
 }
 
-function mountPanelShell({ anchorEl, layer, title, subtitle }) {
+function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", forceReplace = false }) {
   ensureGlobalListeners();
 
-  if (activeController && activeController.anchorEl === anchorEl && activeController.layer === layer) {
+  if (
+    !forceReplace &&
+    activeController &&
+    activeController.anchorEl === anchorEl &&
+    activeController.layer === layer &&
+    (!sessionId || activeController.sessionId === sessionId)
+  ) {
     closeLumenPopover({ restoreFocus: true });
     return null;
   }
@@ -310,10 +316,6 @@ function mountPanelShell({ anchorEl, layer, title, subtitle }) {
       <button type="button" class="lumen-action-btn is-primary" data-lumen-ai-fill title="使用所选模型（留空跟随中枢默认）AI 自动填充">
         ${ICONS.sparkle}
         <span>AI 填充</span>
-      </button>
-      <button type="button" class="lumen-action-btn is-gold" data-lumen-starmap title="${starmapLabel}" aria-label="${starmapLabel}">
-        ${ICONS.starmap}
-        <span>星图</span>
       </button>
       <button type="button" class="lumen-icon-btn" data-lumen-settings title="Lumen 设置" aria-label="Lumen 设置">${ICONS.settings}</button>
     </div>
@@ -475,7 +477,7 @@ function mountPanelShell({ anchorEl, layer, title, subtitle }) {
     }
   };
 
-  activeController = { anchorEl, layer, el: panel, cleanup };
+  activeController = { anchorEl, layer, sessionId, el: panel, cleanup };
 
   closeBtn?.addEventListener("click", () => closeLumenPopover({ restoreFocus: true }));
 
@@ -568,22 +570,44 @@ function renderTrailHtml(items) {
   if (!items.length) {
     return `<div class="lumen-empty">暂无工作轨迹，可在上方记录关键进展或等待 Agent 自动写入</div>`;
   }
+  const kindLabelMap = {
+    commit: "提交",
+    session: "对话总结",
+    manual: "记录",
+    git: "Git",
+    edit: "改动",
+    chat: "对话",
+    galaxia: "协作",
+  };
   return `<div class="lumen-timeline">${items
     .slice(0, 40)
     .map((ev) => {
+      const kind = String(ev.kind || "manual").trim().toLowerCase();
+      const kindLabel = kindLabelMap[kind] || kind || "manual";
       const files = Array.isArray(ev.files) ? ev.files.slice(0, 5) : [];
       const extraFiles = Array.isArray(ev.files) && ev.files.length > 5 ? ev.files.length - 5 : 0;
       const fullTime = formatFullTime(ev.at_ms);
+      const isCommit = kind === "commit";
+      const rawDetail = String(ev.detail || "").trim();
+      const commitHash =
+        isCommit && /^[0-9a-f]{7,40}$/i.test(rawDetail) ? rawDetail.slice(0, 12) : "";
+      const detailText =
+        isCommit && commitHash
+          ? ""
+          : kind === "session" && rawDetail === String(ev.title || "").trim()
+            ? ""
+            : rawDetail;
       return `<article class="lumen-timeline-item">
         <div class="lumen-timeline-node" aria-hidden="true"></div>
         <div class="lumen-timeline-card">
           <div class="lumen-trail-top">
-            <span class="lumen-trail-kind">${esc(ev.kind || "manual")}</span>
+            <span class="lumen-trail-kind">${esc(kindLabel)}</span>
+            ${commitHash ? `<code class="lumen-commit-hash" title="${esc(rawDetail)}">${esc(commitHash)}</code>` : ""}
             <span class="lumen-trail-actor">${esc(ev.actor || "system")}</span>
             <span class="lumen-trail-time" title="${esc(fullTime)}">${esc(formatRelative(ev.at_ms))}</span>
           </div>
           <div class="lumen-trail-title">${esc(ev.title || "")}</div>
-          ${ev.detail ? `<div class="lumen-trail-detail">${esc(ev.detail)}</div>` : ""}
+          ${detailText ? `<div class="lumen-trail-detail">${esc(detailText)}</div>` : ""}
           ${
             files.length
               ? `<div class="lumen-trail-files">${files
@@ -1289,7 +1313,26 @@ export async function openProjectLumenPopover(anchorEl, projectPath, projectName
   });
 }
 
-export async function openSessionLumenPopover(anchorEl, sessionId, cwd = "", sessionTitle = "") {
+export function syncSessionLumenIfOpen(anchorEl, sessionId, cwd = "", sessionTitle = "") {
+  if (!activeController || activeController.layer !== "session") return;
+  const sid = String(sessionId || "").trim();
+  if (!sid) {
+    closeLumenPopover({ restoreFocus: false });
+    return;
+  }
+  if (activeController.sessionId === sid) return;
+  void openSessionLumenPopover(anchorEl || activeController.anchorEl, sid, cwd, sessionTitle, {
+    forceReplace: true,
+  });
+}
+
+export async function openSessionLumenPopover(
+  anchorEl,
+  sessionId,
+  cwd = "",
+  sessionTitle = "",
+  { forceReplace = false } = {},
+) {
   const sid = String(sessionId || "").trim();
   if (!sid) return;
   const cwdStr = String(cwd || "").trim();
@@ -1298,6 +1341,8 @@ export async function openSessionLumenPopover(anchorEl, sessionId, cwd = "", ses
   const shell = mountPanelShell({
     anchorEl,
     layer: "session",
+    sessionId: sid,
+    forceReplace,
     title,
     subtitle,
   });

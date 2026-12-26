@@ -15,6 +15,7 @@ import { renderHighlightedMatch } from "./ui-utils.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
 import { initPluginPanel } from "./views/plugins.js";
+import { hasCompletedOnboarding, openOnboardingWizard } from "./views/onboarding.js";
 
 const THEME_ORDER = ["auto", "light", "dark"];
 const THEME_META = {
@@ -45,7 +46,7 @@ document.addEventListener(
   true
 );
 
-function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
+function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onOpenOnboarding) {
   container.innerHTML = `
     <div class="dsh-settings-modal" role="dialog" aria-modal="true" aria-label="设置">
       <div class="view-header dsh-settings-head">
@@ -163,6 +164,14 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
               <button type="button" class="theme-seg-btn" data-uipref-val="comfortable">舒适</button>
               <button type="button" class="theme-seg-btn" data-uipref-val="compact">紧凑</button>
             </div>
+          </div>
+
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">首次启动引导</div>
+              <div class="dsh-row-desc">重新检测本地 Agent CLI、切换主题材质并快速配置首个项目</div>
+            </div>
+            <button type="button" class="btn btn-sm" id="settings-reopen-onboarding">打开引导向导</button>
           </div>
         </div>
 
@@ -338,6 +347,11 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange) {
     });
   }
   syncUiPrefControls();
+
+  container.querySelector("#settings-reopen-onboarding")?.addEventListener("click", () => {
+    container.querySelector("#settings-close-btn")?.click();
+    onOpenOnboarding?.();
+  });
 
   async function loadAgents() {
     if (!agentsListEl) return;
@@ -721,18 +735,28 @@ function initQuickSearch({ switchView, openHerdrSession, openChief, openSwarmRoo
 
 function updateTopBar() {
   const topAgentEl = document.getElementById("top-agent-count");
-  if (store.herdr.error) {
+  const termAgents = (store.herdr.sessions || []).filter((s) => !isShellSession(s));
+  const chatAgents = (store.herdr.agentSessions || []).filter((s) => s && s.agent && !isShellSession(s));
+  const swarmWorking = (store.nexus?.swarm_rooms || []).reduce(
+    (sum, r) => sum + (r.members || []).filter((m) => m.status === "working").length,
+    0
+  );
+  const activeTerm = termAgents.filter(
+    (s) =>
+      s.is_live ||
+      ["running", "active", "working", "busy", "prompting", "connected"].includes(String(s.status).toLowerCase())
+  ).length;
+  const activeChat = chatAgents.filter((s) =>
+    ["running", "active", "working", "busy", "prompting"].includes(String(s.status).toLowerCase())
+  ).length;
+  const totalCount = termAgents.length + chatAgents.length;
+  const activeTotal = activeTerm + activeChat + swarmWorking;
+  if (store.herdr.error && totalCount === 0) {
     topAgentEl.textContent = "离线";
-  } else if (store.herdr.failedChecks) {
+  } else if (store.herdr.failedChecks && totalCount === 0) {
     topAgentEl.textContent = "重连中";
-  } else if (store.herdr.online) {
-    const agentSessions = store.herdr.sessions.filter((s) => !isShellSession(s));
-    const activeAgents = agentSessions.filter(
-      (s) =>
-        s.is_live ||
-        ["running", "active", "working", "busy", "prompting", "connected"].includes(String(s.status).toLowerCase())
-    ).length;
-    topAgentEl.textContent = store.herdr.terminalError ? "待更新" : `${activeAgents}/${agentSessions.length}`;
+  } else if (store.herdr.online || totalCount > 0 || activeTotal > 0) {
+    topAgentEl.textContent = store.herdr.terminalError && totalCount === 0 ? "待更新" : `${activeTotal}/${Math.max(totalCount, activeTotal)}`;
   } else {
     topAgentEl.textContent = "连接中";
   }
@@ -804,11 +828,35 @@ async function bootstrap() {
     await savePartialConfig(api, { theme: next }).catch(() => {});
   }
 
+  function launchOnboarding() {
+    openOnboardingWizard({
+      getTheme: () => store.config.theme || "auto",
+      setTheme: (mode) => setThemePreference(mode),
+      getVibrancy: () => readUiPrefs().vibrancy || "acrylic",
+      setVibrancy: (vib) => {
+        const next = updateUiPrefs({ vibrancy: vib });
+        applyTheme(store.config.theme || "auto");
+        return next;
+      },
+      plugins,
+      onAddProject: (dir) => {
+        if (dir) {
+          switchView("herdr");
+          herdrCtrl.openProject?.(dir);
+        }
+      },
+      onFinish: () => {
+        void refreshAll();
+      },
+    });
+  }
+
   const settingsCtrl = initSettingsView(
     views.settings,
     refreshAll,
     setThemePreference,
-    () => applyTheme(store.config.theme || "auto")
+    () => applyTheme(store.config.theme || "auto"),
+    launchOnboarding
   );
   settingsCtrl.syncForm(store.config);
   applyTheme(store.config.theme || "auto");
@@ -1022,6 +1070,9 @@ async function bootstrap() {
   });
   document.addEventListener("visibilitychange", () => void syncPollers());
   await syncPollers();
+  if (!hasCompletedOnboarding()) {
+    launchOnboarding();
+  }
 }
 
 bootstrap();

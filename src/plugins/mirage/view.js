@@ -213,6 +213,14 @@ export function createState() {
       runs: [],
       last_dream_at_ms: 0,
       last_source_watermark_ms: 0,
+      extraction_health: {
+        model: "",
+        fallback_model: "",
+        last_error: "",
+        consecutive_failures: 0,
+        last_failed_at_ms: 0,
+        last_succeeded_at_ms: 0,
+      },
       stats: {
         total_items: 0,
         pinned_items: 0,
@@ -265,6 +273,7 @@ export function initMirageView(ctx, state) {
     </div>
     <div class="mrg-kpi-strip" data-mrg-kpis></div>
     <div class="mrg-tuning-bar" data-mrg-tuning></div>
+    <div class="mrg-health-banner-host" data-mrg-health-banner hidden></div>
     <div class="mrg-toolbar">
       <div class="tab-group" role="tablist">
         <button class="tab-btn is-active" type="button" role="tab" data-mrg-tab="memory">云图 &amp; 记忆摘要</button>
@@ -287,6 +296,7 @@ export function initMirageView(ctx, state) {
   const searchResultsEl = root.querySelector("[data-mrg-search-results]");
   const kpisEl = root.querySelector("[data-mrg-kpis]");
   const tuningEl = root.querySelector("[data-mrg-tuning]");
+  const healthBannerEl = root.querySelector("[data-mrg-health-banner]");
   const statusEl = root.querySelector("[data-mrg-status]");
   const bodyEl = root.querySelector("[data-mrg-body]");
 
@@ -520,6 +530,17 @@ export function initMirageView(ctx, state) {
       ...next,
       settings: { ...state.data.settings, ...(next.settings || {}) },
       stats: { ...state.data.stats, ...(next.stats || {}) },
+      extraction_health: {
+        model: "",
+        fallback_model: "",
+        last_error: "",
+        consecutive_failures: 0,
+        last_failed_at_ms: 0,
+        last_succeeded_at_ms: 0,
+        ...(next.extraction_health && typeof next.extraction_health === "object"
+          ? next.extraction_health
+          : {}),
+      },
       items: Array.isArray(next.items) ? next.items : [],
       runs: Array.isArray(next.runs) ? next.runs : [],
       agent_signals: Array.isArray(next.agent_signals) ? next.agent_signals : [],
@@ -562,8 +583,17 @@ export function initMirageView(ctx, state) {
       const next = await ctx.call("dreamNow", { force, prefer_llm });
       applySnapshot(next);
       const latest = state.data.runs[0];
+      const health = state.data.extraction_health || {};
       const modeText = latest ? MODE_LABELS[latest.mode] || latest.mode : "完成";
-      setStatus(`记忆巩固完成（${modeText}）：${latest?.note || "活体记忆已更新"}`);
+      if (
+        latest?.mode === "local-heuristic" &&
+        Number(health.consecutive_failures || 0) > 0 &&
+        String(health.last_error || "").trim()
+      ) {
+        setStatus(`LLM 合成失败（已回退本地启发归纳，未推进水位线）：${health.last_error}`, true);
+      } else {
+        setStatus(`记忆巩固完成（${modeText}）：${latest?.note || "活体记忆已更新"}`);
+      }
     } catch (err) {
       setStatus(`巩固失败：${errMsg(err)}`, true);
     } finally {
@@ -1362,11 +1392,53 @@ export function initMirageView(ctx, state) {
     else bodyEl.innerHTML = renderMemoryTab();
   }
 
+  function renderHealthBanner() {
+    if (!healthBannerEl) return;
+    const h = state.data.extraction_health || {};
+    const failures = Number(h.consecutive_failures || 0);
+    const errText = String(h.last_error || "").trim();
+    if (failures <= 0 || !errText) {
+      healthBannerEl.hidden = true;
+      healthBannerEl.innerHTML = "";
+      return;
+    }
+    const model = String(h.model || "").trim() || "默认合成模型";
+    const fallback = String(h.fallback_model || "").trim();
+    const failedAt = Number(h.last_failed_at_ms || 0);
+    const fallbackSucceeded =
+      fallback && Number(h.last_succeeded_at_ms || 0) >= failedAt && failedAt > 0;
+    const hint = fallbackSucceeded
+      ? `已临时回退至 ${fallback} 完成本轮合成；请检查或更换合成模型。`
+      : fallback
+        ? `已尝试回退至 ${fallback} 仍失败，本次已回退本地启发归纳且未推进水位线，后续巩固将自动重试。`
+        : "本次已回退本地启发归纳且未推进水位线，后续巩固将自动重试。";
+
+    healthBannerEl.hidden = false;
+    healthBannerEl.innerHTML = `
+      <div class="mrg-health-banner" role="alert">
+        <div class="mrg-health-main">
+          <div class="mrg-health-head">
+            <span class="mrg-pill is-warn">连续失败 ${failures} 次</span>
+            <strong>记忆合成模型异常：${escapeHtml(model)}</strong>
+            ${fallback ? `<span class="mrg-panel-sub">回退模型：${escapeHtml(fallback)}</span>` : ""}
+            ${failedAt > 0 ? `<span class="mrg-panel-sub">${escapeHtml(formatClock(failedAt))}</span>` : ""}
+          </div>
+          <div class="mrg-health-error">${escapeHtml(errText)}</div>
+          <div class="mrg-panel-sub">${escapeHtml(hint)}</div>
+        </div>
+        <div class="mrg-health-actions">
+          <button class="btn btn-sm" type="button" data-mrg-action="dream" ${state.dreaming ? "disabled" : ""}>立即重试</button>
+        </div>
+      </div>
+    `;
+  }
+
   function render() {
     renderSearchFilters();
     renderSearchResults();
     renderHeaderAndKpis();
     renderTuningBar();
+    renderHealthBanner();
     renderBody();
   }
 

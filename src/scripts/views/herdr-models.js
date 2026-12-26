@@ -6,6 +6,22 @@ import { messageIcon } from "./herdr-messages.js";
 
 export const AGENT_CATALOG_CACHE = new Map();
 export const THINKING_LABELS = { off: "无", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
+const PROBLEM_LABELS = {
+  missing: "CLI 未安装",
+  timeout: "读取超时",
+  auth: "需要登录",
+  failed: "读取失败",
+  empty: "无可用模型",
+};
+const EMPTY_CATALOG_RETRY_MS = 30_000;
+
+function catalogProblemMessage(cached) {
+  if (!cached) return "";
+  if (cached.warning) return cached.warning;
+  if (cached.problem) return PROBLEM_LABELS[cached.problem] || `模型读取异常（${cached.problem}）`;
+  if (cached.source === "error") return "读取模型失败，请刷新重试";
+  return "";
+}
 
 export function shortModelName(id) {
   const s = String(id || "").trim();
@@ -59,8 +75,13 @@ export function agentDefaultModel(agent) {
 export async function loadAgentCatalog(agent) {
   const key = catalogKey(agent);
   const cached = AGENT_CATALOG_CACHE.get(key);
-  if (cached && (cached.source === "pending" || (cached.source !== "error" && Array.isArray(cached.models) && cached.models.length > 0))) {
-    return cached.request ?? cached;
+  if (cached) {
+    if (cached.source === "pending") return cached.request ?? cached;
+    const hasModels = Array.isArray(cached.models) && cached.models.length > 0;
+    const freshFailure = Date.now() - (cached.fetchedAt || 0) < EMPTY_CATALOG_RETRY_MS;
+    if ((cached.source !== "error" && hasModels) || freshFailure) {
+      return cached;
+    }
   }
   // Both pickers must await the real request. Resolving a pending placeholder
   // immediately would keep remounting the picker and starve the IPC response.
@@ -68,11 +89,9 @@ export async function loadAgentCatalog(agent) {
   AGENT_CATALOG_CACHE.set(key, pending);
   pending.request = fetchAgentCatalog(key).then((catalog) => {
     if (AGENT_CATALOG_CACHE.get(key) === pending) {
-      if (catalog.source === "error" || !Array.isArray(catalog.models) || catalog.models.length === 0) {
-        AGENT_CATALOG_CACHE.delete(key);
-      } else {
-        AGENT_CATALOG_CACHE.set(key, catalog);
-      }
+      // Keep error/empty results cached so callers render problem/warning
+      // instead of clearing the entry and re-fetching in a tight loop.
+      AGENT_CATALOG_CACHE.set(key, catalog);
     }
     return catalog;
   });
@@ -83,17 +102,27 @@ async function fetchAgentCatalog(key) {
   let data = { models: [], thinkingEmbedded: false, source: "none" };
   try {
     data = (await api.herdrAgentCatalog(key)) || data;
-  } catch {
-    data = { models: [], source: "error" };
+  } catch (err) {
+    const detail = String(err?.message || err || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    data = {
+      models: [],
+      source: "error",
+      problem: "failed",
+      warning: detail || "读取模型失败，请刷新重试",
+    };
   }
+  const problem = typeof data.problem === "string" && data.problem.trim() ? data.problem.trim() : null;
+  const warning = typeof data.warning === "string" ? data.warning.trim() : "";
   return {
     models: Array.isArray(data.models) ? data.models.filter((m) => m?.id) : [],
     thinkingEmbedded: Boolean(data.thinking_embedded),
     configuredLabel: data.configured_label || "",
-    warning: data.warning || "",
+    problem,
+    warning,
     configuredModel: data.configured_model || null,
     configuredThinking: data.configured_thinking || null,
     source: data.source === "pending" ? "none" : data.source || "none",
+    fetchedAt: Date.now(),
   };
 }
 
@@ -305,13 +334,19 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
     const { levels } = catalogThinkingFor(agent, currentModel);
     const nativeDefault = cached?.models.find((m) => m.id === currentModel)?.default_thinking;
-    trigger.title = currentModel || "使用 Agent 默认模型";
+    const problemMsg = catalogProblemMessage(cached);
+    const baseTitle = currentModel || "使用 Agent 默认模型";
+    trigger.title = problemMsg ? `${baseTitle} — ${problemMsg}` : baseTitle;
     if (parsedSelected) {
       trigger.querySelector(".model-picker-label").textContent = parsedSelected.baseLabel;
       trigger.querySelector(".mtp-level").textContent = parsedSelected.effortLabel;
     } else {
-      trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || cached?.configuredLabel ||
-        (trigger.disabled ? "读取模型中…" : cached?.source === "error" ? "模型读取失败" : "默认模型");
+      const emptyLabel = trigger.disabled
+        ? "读取模型中…"
+        : !options.length && (cached?.problem || cached?.source === "error")
+          ? (PROBLEM_LABELS[cached?.problem] || "模型读取失败")
+          : "默认模型";
+      trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || cached?.configuredLabel || emptyLabel;
       trigger.querySelector(".mtp-level").textContent = levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
     }
     levelsHost.hidden = !levels.length;
@@ -328,8 +363,12 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
       const haystack = `${o.label} ${o.value} ${o.sub}`.toLowerCase();
       return query.every((token) => haystack.includes(token));
     });
-    const message = !options.length && cached?.warning ? cached.warning : cached?.source === "error" ? "读取模型失败，请刷新重试" :
-      !options.length ? "使用 Agent 默认模型" : "没有找到匹配的模型";
+    const problemMsg = catalogProblemMessage(cached);
+    const message = !options.length && problemMsg
+      ? problemMsg
+      : !options.length
+        ? "使用 Agent 默认模型"
+        : "没有找到匹配的模型";
 
     if (isEmbedded && matches.length) {
       groupedEntries = groupEmbeddedModelOptions(matches);
@@ -382,7 +421,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
           </button>`;
       }).join("") || `<div class="account-note">${escapeHtml(message)}</div>`;
     }
-    if (options.length && cached?.warning) list.insertAdjacentHTML("afterbegin", `<div class="account-note">${escapeHtml(cached.warning)}</div>`);
+    if (options.length && problemMsg) list.insertAdjacentHTML("afterbegin", `<div class="account-note">${escapeHtml(problemMsg)}</div>`);
     list.scrollTop = 0;
   };
   const close = () => {

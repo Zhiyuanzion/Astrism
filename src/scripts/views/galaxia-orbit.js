@@ -108,7 +108,7 @@ export function renderOrbit(viewport, model, state, avatar) {
       links.push(prismRay(layout, coords[i], n.phase === "plan", classes));
     } else links.push(`<path class="orbit-link ${classes}" d="${path}"/>`);
     const detail = n.detail || labels[tone] || labels.idle;
-    const glyph = n.kind === "project" ? icon("folder",22) : n.kind === "room" ? icon("members",21) : image(n.agent);
+    const glyph = n.html || (n.kind === "project" ? icon("folder",22) : n.kind === "room" ? icon("members",21) : image(n.agent));
     nodes.push(`<button type="button" class="orbit-node ${classes}" data-node-id="${esc(n.id)}" data-node-kind="${n.kind}" data-phase="${n.phase || ""}" ${nodeAttrs(n)}
       style="left:${x}px;top:${y}px" aria-pressed="${selected}" title="${esc([n.title,n.role,detail,n.path].filter(Boolean).join(" · "))}">
       <span class="orbit-disc">${glyph}<i></i></span>

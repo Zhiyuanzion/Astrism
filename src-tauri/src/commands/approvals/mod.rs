@@ -141,11 +141,20 @@ impl<'a> Turn<'a> {
     }
 
     fn log(&mut self, kind: &'static str, content: &str, raw: Value) {
-        if kind == "tool" && raw["phase"] == "start" {
+        if kind == "tool" {
             if let (Some(app), Some(name)) = (self.app, raw["toolName"].as_str()) {
-                if let Err(err) = crate::agent_hooks::tool_checked(app, self.session, name) {
-                    self.blocked_reason = Some(err);
-                    return;
+                if raw["phase"] == "start" {
+                    if let Err(err) = crate::agent_hooks::tool_with_args_checked_sync(
+                        app,
+                        self.session,
+                        name,
+                        &raw["args"],
+                    ) {
+                        self.blocked_reason = Some(err);
+                        return;
+                    }
+                } else if raw["phase"] == "update" {
+                    crate::agent_hooks::tool_builtin_only(app, self.session, name, &raw["args"]);
                 }
             }
         }
@@ -414,6 +423,7 @@ fn local_command_with_path(
     cli_path: Option<&str>,
 ) -> Result<Command, String> {
     let mut cmd = native_command_with_path(&session.agent, cli_path)?;
+    super::herdr::inject_widened_path(&mut cmd);
     cmd.current_dir(&session.cwd);
     Ok(cmd)
 }
@@ -700,7 +710,7 @@ pub(super) async fn codex_turn(
     approval_mode: Option<&str>,
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
     mcp: Option<&crate::mcp_bridge::McpBridge>,
-    intelligent_ui_enabled: bool,
+    system_tools_prompt: Option<&str>,
     memory_prompt: Option<&str>,
 ) -> Result<Value, String> {
     let effective_mode =
@@ -712,10 +722,8 @@ pub(super) async fn codex_turn(
         if let Some(bridge) = mcp {
             codex::apply_mcp(&mut cmd, &session.id, bridge);
         }
-        let iui = intelligent_ui_enabled
-            .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(mcp.is_some()));
         if let Some(sys_prompt) =
-            crate::plugins::mirage::combine_system_prompts(iui, memory_prompt)
+            crate::plugins::mirage::combine_system_prompts(system_tools_prompt, memory_prompt)
         {
             codex::apply_system_prompt(&mut cmd, Some(&sys_prompt));
         }
@@ -744,7 +752,7 @@ pub(super) async fn claude_turn(
     permission_mode: Option<&str>,
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
     mcp: Option<&crate::mcp_bridge::McpBridge>,
-    intelligent_ui_enabled: bool,
+    system_tools_prompt: Option<&str>,
     memory_prompt: Option<&str>,
 ) -> Result<Value, String> {
     // In bypassPermissions (YOLO) the CLI still forwards safety-check requests
@@ -768,10 +776,8 @@ pub(super) async fn claude_turn(
             permission_mode,
             plugin_cfg,
         )?;
-        let iui = intelligent_ui_enabled
-            .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(mcp.is_some()));
         if let Some(sys_prompt) =
-            crate::plugins::mirage::combine_system_prompts(iui, memory_prompt)
+            crate::plugins::mirage::combine_system_prompts(system_tools_prompt, memory_prompt)
         {
             claude::apply_system_prompt(&mut cmd, Some(&sys_prompt));
         }

@@ -27,8 +27,11 @@ const DEFAULT_MAX_TRAIL_ITEMS: usize = 120;
 const DEFAULT_MAX_PROMPT_CHARS: usize = 2000;
 const MAX_DIRTY_FILES: usize = 60;
 const MAX_RECENT_COMMITS: usize = 5;
+const MAX_COMMIT_TRAIL_ITEMS: usize = 30;
 const MAX_TRAIL_FILES: usize = 24;
 const MAX_REQUIREMENT_TOMBSTONES: usize = 200;
+const MAX_ACTIVE_WORK_IDENTIFIERS: usize = 12;
+const MAX_IDENTIFIER_CHARS: usize = 80;
 const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
 const GIT_TIMEOUT_MS: u64 = 4_000;
 const BACKGROUND_POLL_SECS: u64 = 30;
@@ -147,6 +150,23 @@ pub struct RequirementTombstone {
     pub deleted_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ActiveWork {
+    pub next_action: String,
+    pub waiting_on: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_identifiers: Vec<String>,
+}
+
+impl ActiveWork {
+    pub fn is_empty(&self) -> bool {
+        self.next_action.trim().is_empty()
+            && self.waiting_on.trim().is_empty()
+            && self.key_identifiers.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LumenState {
@@ -155,6 +175,8 @@ pub struct LumenState {
     pub user_requirements: Vec<UserRequirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requirement_tombstones: Vec<RequirementTombstone>,
+    #[serde(default, skip_serializing_if = "ActiveWork::is_empty")]
+    pub active_work: ActiveWork,
     pub work_trail: Vec<WorkTrailEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch_cache: Option<Value>,
@@ -171,6 +193,8 @@ pub struct SessionLumenState {
     pub requirements: Vec<UserRequirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requirement_tombstones: Vec<RequirementTombstone>,
+    #[serde(default, skip_serializing_if = "ActiveWork::is_empty")]
+    pub active_work: ActiveWork,
     pub trail: Vec<WorkTrailEvent>,
     pub files: Vec<String>,
     pub updated_at_ms: u64,
@@ -441,6 +465,8 @@ fn normalize_requirement_status(raw: &str) -> String {
 fn normalize_trail_kind(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "git" => "git",
+        "commit" => "commit",
+        "session" => "session",
         "edit" | "file" => "edit",
         "chat" | "conversation" => "chat",
         "galaxia" | "swarm" | "hive" | "dispersion" => "galaxia",
@@ -647,10 +673,250 @@ fn run_git_with_timeout(cwd: &str, args: &[&str], timeout: Duration) -> Option<S
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitCommitInfo {
+    full_hash: String,
+    short_hash: String,
+    at_ms: u64,
+    author: String,
+    subject: String,
+}
+
+fn parse_git_commit_log(raw: &str) -> Vec<GitCommitInfo> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split('\x1f');
+        let Some(full_hash) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(short_hash) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let ts_secs: u64 = parts
+            .next()
+            .map(str::trim)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let author = parts.next().map(str::trim).unwrap_or("git");
+        let subject = parts.next().map(str::trim).unwrap_or("");
+        if !seen.insert(short_hash.to_ascii_lowercase()) {
+            continue;
+        }
+        out.push(GitCommitInfo {
+            full_hash: full_hash.to_string(),
+            short_hash: short_hash.to_string(),
+            at_ms: ts_secs.saturating_mul(1000),
+            author: if author.is_empty() {
+                "git".to_string()
+            } else {
+                author.to_string()
+            },
+            subject: if subject.is_empty() {
+                short_hash.to_string()
+            } else {
+                subject.to_string()
+            },
+        });
+    }
+    out
+}
+
+fn commit_to_trail_event(c: &GitCommitInfo) -> WorkTrailEvent {
+    WorkTrailEvent {
+        id: format!("commit:{}", c.short_hash),
+        kind: "commit".to_string(),
+        actor: c.author.clone(),
+        title: c.subject.clone(),
+        detail: c.short_hash.clone(),
+        files: Vec::new(),
+        at_ms: c.at_ms,
+    }
+}
+
+fn sort_and_cap_trail(trail: &mut Vec<WorkTrailEvent>, max_items: usize) {
+    trail.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.id.cmp(&b.id)));
+    trail.truncate(max_items.clamp(10, 500));
+}
+
+fn sync_commit_trails(
+    trail: &mut Vec<WorkTrailEvent>,
+    commits: Vec<WorkTrailEvent>,
+    max_items: usize,
+) {
+    let mut by_id: std::collections::HashMap<String, WorkTrailEvent> =
+        std::collections::HashMap::with_capacity(trail.len() + commits.len());
+    for ev in trail.drain(..) {
+        by_id.insert(ev.id.clone(), ev);
+    }
+    for commit in commits {
+        by_id.insert(commit.id.clone(), commit);
+    }
+    *trail = by_id.into_values().collect();
+    sort_and_cap_trail(trail, max_items);
+}
+
+fn build_session_summary_trail_event(
+    session_id: &str,
+    agent: &str,
+    session: &SessionLumenState,
+) -> Option<WorkTrailEvent> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    let summary = session.summary.trim();
+    let goal = session.goal.trim();
+    let title = if !summary.is_empty() {
+        summary.to_string()
+    } else if !goal.is_empty() {
+        goal.to_string()
+    } else {
+        return None;
+    };
+    let detail = if !summary.is_empty() && !goal.is_empty() && goal != summary {
+        goal.to_string()
+    } else {
+        String::new()
+    };
+    let actor = {
+        let a = agent.trim();
+        if !a.is_empty() {
+            a.to_string()
+        } else {
+            session
+                .trail
+                .iter()
+                .map(|t| t.actor.trim())
+                .find(|a| !a.is_empty() && *a != "user")
+                .unwrap_or("session")
+                .to_string()
+        }
+    };
+    Some(WorkTrailEvent {
+        id: format!("session:{sid}"),
+        kind: "session".to_string(),
+        actor,
+        title,
+        detail,
+        files: session.files.iter().take(MAX_TRAIL_FILES).cloned().collect(),
+        at_ms: if session.updated_at_ms > 0 {
+            session.updated_at_ms
+        } else {
+            now_ms()
+        },
+    })
+}
+
+fn upsert_session_summary_trail_unlocked(
+    config_path: &Path,
+    cwd: &str,
+    session_id: &str,
+    agent: &str,
+    session: &SessionLumenState,
+    max_items: usize,
+) -> Result<Option<LumenState>, String> {
+    let trimmed_cwd = cwd.trim();
+    if trimmed_cwd.is_empty() {
+        return Ok(None);
+    }
+    let Some(ev) = build_session_summary_trail_event(session_id, agent, session) else {
+        return Ok(None);
+    };
+    let mut state = load_project_state_unlocked(config_path, trimmed_cwd);
+    state.cwd = trimmed_cwd.to_string();
+    let id = ev.id.clone();
+    state.work_trail.retain(|item| item.id != id);
+    let ts = ev.at_ms;
+    state.work_trail.push(ev);
+    sort_and_cap_trail(&mut state.work_trail, max_items);
+    state.updated_at_ms = state.updated_at_ms.max(ts);
+    save_project_state_unlocked(config_path, &state)?;
+    Ok(Some(state))
+}
+
+fn upsert_session_summary_trail(
+    config_path: &Path,
+    cwd: &str,
+    session_id: &str,
+    agent: &str,
+    session: &SessionLumenState,
+    max_items: usize,
+) -> Result<Option<LumenState>, String> {
+    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    upsert_session_summary_trail_unlocked(config_path, cwd, session_id, agent, session, max_items)
+}
+
+fn collect_session_summary_trails(config_path: &Path, cwd: &str) -> Vec<WorkTrailEvent> {
+    let norm_cwd = normalize_cwd(cwd);
+    if norm_cwd.is_empty() {
+        return Vec::new();
+    }
+    let Some(dir) = sessions_dir(config_path) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(session) = serde_json::from_slice::<SessionLumenState>(&bytes) else {
+            continue;
+        };
+        if session.cwd.trim().is_empty() || normalize_cwd(&session.cwd) != norm_cwd {
+            continue;
+        }
+        if let Some(ev) = build_session_summary_trail_event(&session.session_id, "", &session) {
+            out.push(ev);
+        }
+    }
+    out
+}
+
+fn stitch_project_work_trail(
+    config_path: &Path,
+    state: &LumenState,
+    max_items: usize,
+) -> Vec<WorkTrailEvent> {
+    let mut by_id: std::collections::HashMap<String, WorkTrailEvent> =
+        std::collections::HashMap::with_capacity(state.work_trail.len());
+    for ev in &state.work_trail {
+        by_id.insert(ev.id.clone(), ev.clone());
+    }
+    for sess_ev in collect_session_summary_trails(config_path, &state.cwd) {
+        match by_id.get(&sess_ev.id) {
+            Some(existing)
+                if existing.at_ms > sess_ev.at_ms
+                    || (existing.at_ms == sess_ev.at_ms
+                        && existing.actor != "session"
+                        && sess_ev.actor == "session") => {}
+            _ => {
+                by_id.insert(sess_ev.id.clone(), sess_ev);
+            }
+        }
+    }
+    let mut stitched: Vec<WorkTrailEvent> = by_id.into_values().collect();
+    sort_and_cap_trail(&mut stitched, max_items);
+    stitched
+}
+
 struct GitSnapshot {
+    is_git: bool,
     branch: String,
     dirty_files: Vec<String>,
     recent_commits: Vec<String>,
+    commit_trails: Vec<WorkTrailEvent>,
 }
 
 fn collect_git_snapshot(cwd: &str) -> GitSnapshot {
@@ -660,9 +926,11 @@ fn collect_git_snapshot(cwd: &str) -> GitSnapshot {
         .unwrap_or_default();
     if branch.is_empty() {
         return GitSnapshot {
+            is_git: false,
             branch: String::new(),
             dirty_files: Vec::new(),
             recent_commits: Vec::new(),
+            commit_trails: Vec::new(),
         };
     }
     let dirty_files = run_git_with_timeout(cwd, &["status", "--short"], timeout)
@@ -675,20 +943,47 @@ fn collect_git_snapshot(cwd: &str) -> GitSnapshot {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let recent_commits = run_git_with_timeout(cwd, &["log", "-n", "5", "--oneline"], timeout)
-        .map(|s| {
-            s.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .take(MAX_RECENT_COMMITS)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let formatted_log = run_git_with_timeout(
+        cwd,
+        &[
+            "log",
+            "-n",
+            "30",
+            "--format=%H%x1f%h%x1f%ct%x1f%an%x1f%s",
+        ],
+        timeout,
+    )
+    .unwrap_or_default();
+    let parsed_commits = parse_git_commit_log(&formatted_log);
+    let commit_trails: Vec<WorkTrailEvent> = parsed_commits
+        .iter()
+        .take(MAX_COMMIT_TRAIL_ITEMS)
+        .map(commit_to_trail_event)
+        .collect();
+    let recent_commits = if !parsed_commits.is_empty() {
+        parsed_commits
+            .iter()
+            .take(MAX_RECENT_COMMITS)
+            .map(|c| format!("{} {}", c.short_hash, c.subject))
+            .collect()
+    } else {
+        run_git_with_timeout(cwd, &["log", "-n", "5", "--oneline"], timeout)
+            .map(|s| {
+                s.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .take(MAX_RECENT_COMMITS)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
     GitSnapshot {
+        is_git: true,
         branch,
         dirty_files,
         recent_commits,
+        commit_trails,
     }
 }
 
@@ -708,6 +1003,13 @@ pub fn refresh_git_status(config_path: &Path, cwd: &str) -> Result<LumenState, S
     state.project_status.branch = snapshot.branch;
     state.project_status.dirty_files = snapshot.dirty_files;
     state.project_status.recent_commits = snapshot.recent_commits;
+    if snapshot.is_git && !snapshot.commit_trails.is_empty() {
+        sync_commit_trails(
+            &mut state.work_trail,
+            snapshot.commit_trails,
+            DEFAULT_MAX_TRAIL_ITEMS,
+        );
+    }
     state.project_status.updated_at_ms = now;
     state.updated_at_ms = now;
     refresh_auto_summary(&mut state);
@@ -800,6 +1102,631 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn is_blank_anchor(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || matches!(
+            lower.as_str(),
+            "none" | "n/a" | "na" | "nil" | "null" | "-" | "无" | "暂无" | "没有"
+        )
+}
+
+fn normalize_anchor_text(raw: &str) -> String {
+    let trimmed = raw.trim().replace('\n', " ");
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if is_blank_anchor(&collapsed) {
+        String::new()
+    } else {
+        collapsed
+    }
+}
+
+fn strip_token_punctuation(raw: &str) -> &str {
+    raw.trim_matches(|c: char| {
+        matches!(
+            c,
+            '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | ',' | ';' | '.'
+                | '!' | '?' | '，' | '。' | '；' | '：' | '、' | '）' | '（' | '】' | '【'
+        )
+    })
+    .trim_end_matches(':')
+}
+
+fn sanitize_identifier(raw: &str) -> Option<String> {
+    let stripped = strip_token_punctuation(raw).trim();
+    if stripped.is_empty() || is_blank_anchor(stripped) {
+        return None;
+    }
+    if stripped.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let normalized = if stripped.contains('\\') {
+        stripped.replace('\\', "/")
+    } else {
+        stripped.to_string()
+    };
+    if normalized.chars().count() > MAX_IDENTIFIER_CHARS {
+        return None;
+    }
+    if !normalized.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn push_unique_identifier(
+    out: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    raw: &str,
+) {
+    if out.len() >= MAX_ACTIVE_WORK_IDENTIFIERS {
+        return;
+    }
+    if let Some(id) = sanitize_identifier(raw) {
+        let key = id.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(id);
+        }
+    }
+}
+
+fn is_valid_branch_token(raw: &str) -> bool {
+    let s = strip_token_punctuation(raw);
+    !s.is_empty()
+        && s.len() <= MAX_IDENTIFIER_CHARS
+        && s.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+}
+
+fn is_hex_sha(s: &str, require_mixed: bool) -> bool {
+    if !(7..=40).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    if !require_mixed {
+        return true;
+    }
+    let has_digit = s.bytes().any(|b| b.is_ascii_digit());
+    let has_alpha = s.bytes().any(|b| b.is_ascii_alphabetic());
+    has_digit && has_alpha
+}
+
+fn is_build_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 12 || !b.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    if !s.starts_with("20") {
+        return false;
+    }
+    let month: u8 = s[4..6].parse().unwrap_or(0);
+    let day: u8 = s[6..8].parse().unwrap_or(0);
+    let hour: u8 = s[8..10].parse().unwrap_or(99);
+    let min: u8 = s[10..12].parse().unwrap_or(99);
+    (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23 && min <= 59
+}
+
+fn is_semver_token(s: &str) -> bool {
+    let body = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
+    let core = body.split('-').next().unwrap_or(body);
+    let mut parts = core.split('.');
+    let (Some(a), Some(b), Some(c), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    !a.is_empty()
+        && !b.is_empty()
+        && !c.is_empty()
+        && a.bytes().all(|ch| ch.is_ascii_digit())
+        && b.bytes().all(|ch| ch.is_ascii_digit())
+        && c.bytes().all(|ch| ch.is_ascii_digit())
+}
+
+fn is_known_file_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    const EXTS: &[&str] = &[
+        ".rs", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".json", ".toml", ".css", ".html",
+        ".md", ".yml", ".yaml", ".sh", ".bat", ".cmd", ".ps1", ".py", ".go", ".sql", ".lock",
+        ".svg", ".txt", ".xml", ".ini", ".cfg",
+    ];
+    EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn is_likely_path_or_branch(s: &str) -> bool {
+    if !s.is_ascii() || s.len() > MAX_IDENTIFIER_CHARS {
+        return false;
+    }
+    if s.starts_with("http://")
+        || s.starts_with("https://")
+        || s.starts_with("file://")
+        || s.starts_with("//")
+    {
+        return false;
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-' | b'+'))
+    {
+        return false;
+    }
+    if is_known_file_extension(s) {
+        return s.bytes().any(|b| b.is_ascii_alphanumeric());
+    }
+    if !s.contains('/') || s.ends_with('/') {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "feat/",
+        "feature/",
+        "fix/",
+        "bugfix/",
+        "chore/",
+        "refactor/",
+        "hotfix/",
+        "release/",
+        "codex/",
+        "src/",
+        "src-tauri/",
+        "docs/",
+        "tests/",
+        "test/",
+        "scripts/",
+        "electron/",
+        "server-go/",
+        "assets/",
+        "plugins/",
+        "commands/",
+        "./",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn extract_dirty_file_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let after_rename = trimmed
+        .split_once(" -> ")
+        .map(|(_, right)| right.trim())
+        .unwrap_or(trimmed);
+    let candidate = if let Some((prefix, rest)) = after_rename.split_once(char::is_whitespace) {
+        if (1..=2).contains(&prefix.len())
+            && prefix
+                .bytes()
+                .all(|b| matches!(b, b'M' | b'A' | b'D' | b'R' | b'C' | b'U' | b'?' | b'!'))
+        {
+            rest.trim()
+        } else {
+            after_rename
+        }
+    } else {
+        after_rename
+    };
+    sanitize_identifier(candidate)
+}
+
+fn extract_commit_sha(line: &str) -> Option<String> {
+    let first = strip_token_punctuation(line.split_whitespace().next()?);
+    if is_hex_sha(first, false) {
+        Some(first.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn extract_leading_digits(raw: &str) -> Option<&str> {
+    let s = raw.trim_start_matches('#');
+    let end = s
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(s.len());
+    if end > 0 {
+        Some(&s[..end])
+    } else {
+        None
+    }
+}
+
+fn extract_identifiers_from_text(
+    text: &str,
+    out: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if text.trim().is_empty() || out.len() >= MAX_ACTIVE_WORK_IDENTIFIERS {
+        return;
+    }
+
+    // 1. GitHub Actions CI run IDs inside URLs or paths (actions/runs/<digits>).
+    let mut rest = text;
+    while let Some(pos) = rest.find("actions/runs/") {
+        let after = &rest[pos + "actions/runs/".len()..];
+        if let Some(digits) = extract_leading_digits(after) {
+            if digits.len() >= 6 {
+                push_unique_identifier(out, seen, &format!("run:{digits}"));
+            }
+        }
+        rest = after;
+    }
+
+    // 2. Token-by-token scan for labeled IDs and concrete hard-fact tokens.
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut i = 0;
+    while i < tokens.len() && out.len() < MAX_ACTIVE_WORK_IDENTIFIERS {
+        let raw_tok = tokens[i];
+        let tok = strip_token_punctuation(raw_tok);
+        let lower = tok.to_ascii_lowercase();
+
+        // Labeled PR / Issue / Build / CI run / Branch / Commit.
+        if matches!(lower.as_str(), "pr" | "pull") {
+            if let Some(next) = tokens.get(i + 1) {
+                let next_clean = strip_token_punctuation(next);
+                if let Some(digits) = extract_leading_digits(next_clean) {
+                    if (1..=7).contains(&digits.len())
+                        && (next_clean.starts_with('#') || digits.len() == next_clean.len())
+                    {
+                        push_unique_identifier(out, seen, &format!("PR#{digits}"));
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(num_part) = lower
+            .strip_prefix("pr#")
+            .or_else(|| lower.strip_prefix("pr:"))
+        {
+            if let Some(digits) = extract_leading_digits(num_part) {
+                if (1..=7).contains(&digits.len()) && digits.len() == num_part.len() {
+                    push_unique_identifier(out, seen, &format!("PR#{digits}"));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if lower == "issue" {
+            if let Some(next) = tokens.get(i + 1) {
+                let next_clean = strip_token_punctuation(next);
+                if let Some(digits) = extract_leading_digits(next_clean) {
+                    if (1..=7).contains(&digits.len())
+                        && (next_clean.starts_with('#') || digits.len() == next_clean.len())
+                    {
+                        push_unique_identifier(out, seen, &format!("issue#{digits}"));
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(num_part) = lower
+            .strip_prefix("issue#")
+            .or_else(|| lower.strip_prefix("issue:"))
+        {
+            if let Some(digits) = extract_leading_digits(num_part) {
+                if (1..=7).contains(&digits.len()) && digits.len() == num_part.len() {
+                    push_unique_identifier(out, seen, &format!("issue#{digits}"));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if matches!(lower.as_str(), "run" | "run_id" | "run-id") {
+            if let Some(next) = tokens.get(i + 1) {
+                let next_clean = strip_token_punctuation(next);
+                if let Some(digits) = extract_leading_digits(next_clean) {
+                    if digits.len() >= 6 && digits.len() == next_clean.len() {
+                        push_unique_identifier(out, seen, &format!("run:{digits}"));
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(num_part) = lower
+            .strip_prefix("run:")
+            .or_else(|| lower.strip_prefix("run_id:"))
+            .or_else(|| lower.strip_prefix("run="))
+        {
+            if let Some(digits) = extract_leading_digits(num_part) {
+                if digits.len() >= 6 && digits.len() == num_part.len() {
+                    push_unique_identifier(out, seen, &format!("run:{digits}"));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if lower == "build" {
+            if let Some(next) = tokens.get(i + 1) {
+                let next_clean = strip_token_punctuation(next);
+                if is_build_timestamp(next_clean) {
+                    push_unique_identifier(out, seen, next_clean);
+                    i += 2;
+                    continue;
+                }
+                if let Some(digits) = extract_leading_digits(next_clean) {
+                    if digits.len() >= 4 && digits.len() == next_clean.len() {
+                        push_unique_identifier(out, seen, &format!("build:{digits}"));
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(num_part) = lower
+            .strip_prefix("build:")
+            .or_else(|| lower.strip_prefix("build#"))
+        {
+            if let Some(digits) = extract_leading_digits(num_part) {
+                if digits.len() >= 4 && digits.len() == num_part.len() {
+                    push_unique_identifier(out, seen, &format!("build:{digits}"));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if lower == "branch" {
+            if let Some(next) = tokens.get(i + 1) {
+                let next_clean = strip_token_punctuation(next);
+                if is_valid_branch_token(next_clean) {
+                    push_unique_identifier(out, seen, next_clean);
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        if let Some(br_part) = tok
+            .strip_prefix("branch:")
+            .or_else(|| tok.strip_prefix("Branch:"))
+        {
+            if is_valid_branch_token(br_part) {
+                push_unique_identifier(out, seen, br_part);
+                i += 1;
+                continue;
+            }
+        }
+        if matches!(lower.as_str(), "commit" | "committed" | "pushed" | "merged") {
+            if let Some(next) = tokens.get(i + 1) {
+                let next_clean = strip_token_punctuation(next);
+                if is_hex_sha(next_clean, false) {
+                    push_unique_identifier(out, seen, &next_clean.to_ascii_lowercase());
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+
+        // Standalone concrete tokens (never prose).
+        let normalized_tok = if tok.contains('\\') {
+            tok.replace('\\', "/")
+        } else {
+            tok.to_string()
+        };
+        if is_build_timestamp(&normalized_tok) {
+            push_unique_identifier(out, seen, &normalized_tok);
+        } else if is_hex_sha(&normalized_tok, true) {
+            push_unique_identifier(out, seen, &normalized_tok.to_ascii_lowercase());
+        } else if let Some(digits) = normalized_tok.strip_prefix('#') {
+            if (1..=7).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+                push_unique_identifier(out, seen, &normalized_tok);
+            }
+        } else if is_semver_token(&normalized_tok) {
+            push_unique_identifier(out, seen, &normalized_tok);
+        } else if is_likely_path_or_branch(&normalized_tok) {
+            push_unique_identifier(out, seen, &normalized_tok);
+        }
+
+        i += 1;
+    }
+}
+
+fn collect_project_key_identifiers(state: &LumenState, extra_texts: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // 1. Current git branch (highest priority anchor).
+    let branch = state.project_status.branch.trim();
+    if !branch.is_empty() && is_valid_branch_token(branch) {
+        push_unique_identifier(&mut out, &mut seen, branch);
+    }
+
+    // 2. Identifiers referenced in active next_action / waiting_on and extra synthesis text.
+    extract_identifiers_from_text(&state.active_work.next_action, &mut out, &mut seen);
+    extract_identifiers_from_text(&state.active_work.waiting_on, &mut out, &mut seen);
+    for text in extra_texts {
+        extract_identifiers_from_text(text, &mut out, &mut seen);
+    }
+
+    // 3. Preserve previously recorded concrete identifiers (no prose sentences).
+    for id in &state.active_work.key_identifiers {
+        push_unique_identifier(&mut out, &mut seen, id);
+    }
+
+    // 4. Recent commit SHAs.
+    for commit in state.project_status.recent_commits.iter().take(2) {
+        if let Some(sha) = extract_commit_sha(commit) {
+            push_unique_identifier(&mut out, &mut seen, &sha);
+        }
+    }
+
+    // 5. Dirty files and recent trail files.
+    for dirty in state.project_status.dirty_files.iter().take(6) {
+        if let Some(path) = extract_dirty_file_path(dirty) {
+            push_unique_identifier(&mut out, &mut seen, &path);
+        }
+    }
+    for ev in state.work_trail.iter().take(6) {
+        for f in &ev.files {
+            push_unique_identifier(&mut out, &mut seen, f);
+        }
+    }
+
+    // 6. Concrete IDs in summary, active requirements, and recent trail prose.
+    extract_identifiers_from_text(&state.project_status.summary, &mut out, &mut seen);
+    for req in state
+        .user_requirements
+        .iter()
+        .filter(|r| r.status != "done")
+        .take(8)
+    {
+        extract_identifiers_from_text(&req.title, &mut out, &mut seen);
+        extract_identifiers_from_text(&req.detail, &mut out, &mut seen);
+    }
+    for ev in state.work_trail.iter().take(8) {
+        extract_identifiers_from_text(&ev.title, &mut out, &mut seen);
+        extract_identifiers_from_text(&ev.detail, &mut out, &mut seen);
+    }
+
+    out
+}
+
+fn collect_session_key_identifiers(state: &SessionLumenState, extra_texts: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // 1. Active next_action / waiting_on and extra synthesis text.
+    extract_identifiers_from_text(&state.active_work.next_action, &mut out, &mut seen);
+    extract_identifiers_from_text(&state.active_work.waiting_on, &mut out, &mut seen);
+    for text in extra_texts {
+        extract_identifiers_from_text(text, &mut out, &mut seen);
+    }
+
+    // 2. Preserve existing concrete identifiers (no prose sentences).
+    for id in &state.active_work.key_identifiers {
+        push_unique_identifier(&mut out, &mut seen, id);
+    }
+
+    // 3. Modified / tracked session files and recent trail files.
+    for f in state.files.iter().take(6) {
+        push_unique_identifier(&mut out, &mut seen, f);
+    }
+    for ev in state.trail.iter().take(6) {
+        for f in &ev.files {
+            push_unique_identifier(&mut out, &mut seen, f);
+        }
+    }
+
+    // 4. Concrete IDs in goal, summary, active requirements, and trail prose.
+    extract_identifiers_from_text(&state.goal, &mut out, &mut seen);
+    extract_identifiers_from_text(&state.summary, &mut out, &mut seen);
+    for req in state
+        .requirements
+        .iter()
+        .filter(|r| r.status != "done")
+        .take(8)
+    {
+        extract_identifiers_from_text(&req.title, &mut out, &mut seen);
+        extract_identifiers_from_text(&req.detail, &mut out, &mut seen);
+    }
+    for ev in state.trail.iter().take(8) {
+        extract_identifiers_from_text(&ev.title, &mut out, &mut seen);
+        extract_identifiers_from_text(&ev.detail, &mut out, &mut seen);
+    }
+
+    out
+}
+
+fn merge_project_active_work(
+    state: &mut LumenState,
+    incoming_next: &str,
+    incoming_waiting: &str,
+    force: bool,
+    extra_texts: &[&str],
+) {
+    let next_action = normalize_anchor_text(incoming_next);
+    if !next_action.is_empty() && (state.active_work.next_action.trim().is_empty() || force) {
+        state.active_work.next_action = next_action;
+    }
+    let waiting_on = normalize_anchor_text(incoming_waiting);
+    if !waiting_on.is_empty() && (state.active_work.waiting_on.trim().is_empty() || force) {
+        state.active_work.waiting_on = waiting_on;
+    }
+    state.active_work.key_identifiers = collect_project_key_identifiers(state, extra_texts);
+}
+
+fn merge_session_active_work(
+    state: &mut SessionLumenState,
+    incoming_next: &str,
+    incoming_waiting: &str,
+    force: bool,
+    extra_texts: &[&str],
+) {
+    let next_action = normalize_anchor_text(incoming_next);
+    if !next_action.is_empty() && (state.active_work.next_action.trim().is_empty() || force) {
+        state.active_work.next_action = next_action;
+    }
+    let waiting_on = normalize_anchor_text(incoming_waiting);
+    if !waiting_on.is_empty() && (state.active_work.waiting_on.trim().is_empty() || force) {
+        state.active_work.waiting_on = waiting_on;
+    }
+    state.active_work.key_identifiers = collect_session_key_identifiers(state, extra_texts);
+}
+
+fn format_active_work_section(
+    next_action: &str,
+    waiting_on: &str,
+    key_identifiers: &[String],
+    budget: usize,
+) -> String {
+    let next = normalize_anchor_text(next_action);
+    let waiting = normalize_anchor_text(waiting_on);
+    if next.is_empty() && waiting.is_empty() && key_identifiers.is_empty() {
+        return String::new();
+    }
+    let header = "## Active work\n";
+    if budget <= header.trim_end().chars().count() + 8 {
+        return String::new();
+    }
+    let mut section = String::from(header);
+    if !next.is_empty() {
+        let prefix = "- 下一步：";
+        let avail = budget.saturating_sub(section.chars().count() + prefix.chars().count() + 1);
+        if avail >= 6 {
+            section.push_str(prefix);
+            section.push_str(&truncate_chars(&next, avail));
+            section.push('\n');
+        }
+    }
+    if !waiting.is_empty() {
+        let prefix = "- 等待中：";
+        let avail = budget.saturating_sub(section.chars().count() + prefix.chars().count() + 1);
+        if avail >= 6 {
+            section.push_str(prefix);
+            section.push_str(&truncate_chars(&waiting, avail));
+            section.push('\n');
+        }
+    }
+    if !key_identifiers.is_empty() {
+        let prefix = "- 关键标识：";
+        let base_len = section.chars().count() + prefix.chars().count();
+        if base_len < budget {
+            let mut joined = String::new();
+            for id in key_identifiers {
+                let sep = if joined.is_empty() { "" } else { ", " };
+                let needed = base_len + joined.chars().count() + sep.chars().count() + id.chars().count();
+                if needed > budget {
+                    break;
+                }
+                joined.push_str(sep);
+                joined.push_str(id);
+            }
+            if !joined.is_empty() {
+                section.push_str(prefix);
+                section.push_str(&joined);
+                section.push('\n');
+            }
+        }
+    }
+    let trimmed = section.trim_end();
+    if trimmed.chars().count() > header.trim_end().chars().count() {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
 fn format_state_prompt(state: &LumenState, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -811,7 +1738,11 @@ fn format_state_prompt(state: &LumenState, max_chars: usize) -> String {
         || !ps.summary.trim().is_empty();
     let has_reqs = !state.user_requirements.is_empty();
     let has_trail = !state.work_trail.is_empty();
-    if !has_status && !has_reqs && !has_trail {
+    let key_identifiers = collect_project_key_identifiers(state, &[]);
+    let has_active_work = !state.active_work.next_action.trim().is_empty()
+        || !state.active_work.waiting_on.trim().is_empty()
+        || !key_identifiers.is_empty();
+    if !has_active_work && !has_status && !has_reqs && !has_trail {
         return String::new();
     }
 
@@ -824,8 +1755,32 @@ fn format_state_prompt(state: &LumenState, max_chars: usize) -> String {
     let mut remaining = max_chars.saturating_sub(overhead);
     let mut body = String::new();
 
+    if has_active_work && remaining > 24 {
+        let budget = if has_status || has_reqs || has_trail {
+            remaining.min((max_chars * 35) / 100).max(remaining.min(80))
+        } else {
+            remaining
+        };
+        let active_section = format_active_work_section(
+            &state.active_work.next_action,
+            &state.active_work.waiting_on,
+            &key_identifiers,
+            budget,
+        );
+        if !active_section.is_empty() {
+            let len = active_section.chars().count();
+            body.push_str(&active_section);
+            remaining = remaining.saturating_sub(len);
+        }
+    }
+
     if has_status && remaining > 24 {
-        let mut section = String::from("## 项目现状\n");
+        let header = if body.is_empty() {
+            "## 项目现状\n"
+        } else {
+            "\n\n## 项目现状\n"
+        };
+        let mut section = String::from(header);
         if !ps.branch.trim().is_empty() {
             section.push_str(&format!("- 分支：{}\n", ps.branch.trim()));
         }
@@ -871,14 +1826,20 @@ fn format_state_prompt(state: &LumenState, max_chars: usize) -> String {
             section.push('\n');
         }
         let budget = if has_reqs || has_trail {
-            remaining.min((max_chars * 45) / 100).max(remaining / 3)
+            let share = (remaining * 55) / 100;
+            remaining
+                .min((max_chars * 40) / 100)
+                .min(share)
+                .max(remaining.min(60))
         } else {
             remaining
         };
         let sliced = truncate_chars(section.trim_end(), budget);
         let len = sliced.chars().count();
-        body.push_str(&sliced);
-        remaining = remaining.saturating_sub(len);
+        if len > header.trim().chars().count() {
+            body.push_str(&sliced);
+            remaining = remaining.saturating_sub(len);
+        }
     }
 
     if has_reqs && remaining > 24 {
@@ -1060,6 +2021,8 @@ struct SynthesizedRequirement {
 struct ProjectSynthesisOutput {
     summary: String,
     requirements: Vec<SynthesizedRequirement>,
+    next_action: String,
+    waiting_on: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -1068,6 +2031,8 @@ struct SessionSynthesisOutput {
     goal: String,
     summary: String,
     requirements: Vec<SynthesizedRequirement>,
+    next_action: String,
+    waiting_on: String,
 }
 
 fn extract_json_object(raw: &str) -> Option<String> {
@@ -1100,6 +2065,8 @@ fn parse_project_synthesis(raw: &str) -> Result<ProjectSynthesisOutput, String> 
     let mut parsed: ProjectSynthesisOutput = serde_json::from_str(&json_str)
         .map_err(|e| format!("解析项目 Lumen 合成 JSON 失败: {e}"))?;
     parsed.summary = parsed.summary.trim().to_string();
+    parsed.next_action = normalize_anchor_text(&parsed.next_action);
+    parsed.waiting_on = normalize_anchor_text(&parsed.waiting_on);
     parsed.requirements = parsed
         .requirements
         .into_iter()
@@ -1124,6 +2091,8 @@ fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, String> 
         .map_err(|e| format!("解析会话 Lumen 合成 JSON 失败: {e}"))?;
     parsed.goal = parsed.goal.trim().to_string();
     parsed.summary = parsed.summary.trim().to_string();
+    parsed.next_action = normalize_anchor_text(&parsed.next_action);
+    parsed.waiting_on = normalize_anchor_text(&parsed.waiting_on);
     parsed.requirements = parsed
         .requirements
         .into_iter()
@@ -1722,7 +2691,7 @@ fn list_projects_summary(config_path: &Path) -> Vec<Value> {
     list.into_iter().map(|(_, v)| v).collect()
 }
 
-fn state_payload(cfg: &PluginConfig, state: &LumenState) -> Value {
+fn state_payload(config_path: &Path, cfg: &PluginConfig, state: &LumenState) -> Value {
     let active_requirements = state
         .user_requirements
         .iter()
@@ -1744,12 +2713,16 @@ fn state_payload(cfg: &PluginConfig, state: &LumenState) -> Value {
         .and_then(|v| v.get("dirty"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let stitched_trail =
+        stitch_project_work_trail(config_path, state, cfg.lumen.max_trail_items);
+    let trail_count = stitched_trail.len();
     json!({
         "cwd": state.cwd,
         "project_hash": if state.cwd.trim().is_empty() { String::new() } else { project_hash(&state.cwd) },
         "project_status": state.project_status,
         "user_requirements": state.user_requirements,
-        "work_trail": state.work_trail,
+        "active_work": state.active_work,
+        "work_trail": stitched_trail,
         "arch_cache": state.arch_cache,
         "updated_at_ms": state.updated_at_ms,
         "settings": settings(cfg),
@@ -1758,7 +2731,7 @@ fn state_payload(cfg: &PluginConfig, state: &LumenState) -> Value {
             "active_requirements": active_requirements,
             "paused_requirements": paused_requirements,
             "done_requirements": done_requirements,
-            "trail_count": state.work_trail.len(),
+            "trail_count": trail_count,
             "has_arch_cache": state.arch_cache.is_some(),
             "arch_dirty": arch_dirty,
         },
@@ -1851,6 +2824,7 @@ fn session_state_payload(state: &SessionLumenState) -> Value {
         "goal": state.goal,
         "summary": state.summary,
         "requirements": state.requirements,
+        "active_work": state.active_work,
         "trail": state.trail,
         "files": state.files,
         "updated_at_ms": state.updated_at_ms,
@@ -1983,7 +2957,7 @@ fn invoke<'a>(
                 let args: CwdParams = decode(params)?;
                 let cwd = resolve_cwd(state, args.cwd.as_deref()).await;
                 let data = load_project_state(&state.config_path, &cwd);
-                Ok(state_payload(cfg, &data))
+                Ok(state_payload(&state.config_path, cfg, &data))
             }
             "refreshProject" => {
                 let args: CwdParams = decode(params)?;
@@ -1997,7 +2971,7 @@ fn invoke<'a>(
                     tokio::task::spawn_blocking(move || refresh_git_status(&config_path, &cwd_clone))
                         .await
                         .map_err(|e| format!("刷新项目状态失败: {e}"))??;
-                Ok(state_payload(cfg, &updated))
+                Ok(state_payload(&state.config_path, cfg, &updated))
             }
             "upsertRequirement" => {
                 let args: UpsertRequirementParams = decode(params)?;
@@ -2073,7 +3047,7 @@ fn invoke<'a>(
                 data.updated_at_ms = data.updated_at_ms.max(write_ts);
                 refresh_auto_summary(&mut data);
                 save_project_state_unlocked(&state.config_path, &data)?;
-                Ok(state_payload(cfg, &data))
+                Ok(state_payload(&state.config_path, cfg, &data))
             }
             "deleteRequirement" => {
                 let args: DeleteRequirementParams = decode(params)?;
@@ -2105,7 +3079,7 @@ fn invoke<'a>(
                 data.updated_at_ms = data.updated_at_ms.max(deleted_at);
                 refresh_auto_summary(&mut data);
                 save_project_state_unlocked(&state.config_path, &data)?;
-                Ok(state_payload(cfg, &data))
+                Ok(state_payload(&state.config_path, cfg, &data))
             }
             "setSummary" => {
                 let args: SetSummaryParams = decode(params)?;
@@ -2129,7 +3103,7 @@ fn invoke<'a>(
                 data.project_status.updated_at_ms = now;
                 data.updated_at_ms = now;
                 save_project_state_unlocked(&state.config_path, &data)?;
-                Ok(state_payload(cfg, &data))
+                Ok(state_payload(&state.config_path, cfg, &data))
             }
             "recordTrail" => {
                 let args: RecordTrailParams = decode(params)?;
@@ -2147,7 +3121,7 @@ fn invoke<'a>(
                     args.files.unwrap_or_default(),
                     cfg.lumen.max_trail_items,
                 )?;
-                Ok(state_payload(cfg, &updated))
+                Ok(state_payload(&state.config_path, cfg, &updated))
             }
             "clearTrail" => {
                 let args: CwdParams = decode(params)?;
@@ -2162,7 +3136,7 @@ fn invoke<'a>(
                 data.work_trail.clear();
                 data.updated_at_ms = now;
                 save_project_state_unlocked(&state.config_path, &data)?;
-                Ok(state_payload(cfg, &data))
+                Ok(state_payload(&state.config_path, cfg, &data))
             }
             "listProjects" => Ok(json!({ "projects": list_projects_summary(&state.config_path) })),
             "previewPrompt" => {
@@ -2242,6 +3216,8 @@ fn invoke<'a>(
 严格输出如下 JSON（不要附加任何多余解释或 Markdown 代码块）：
 {
   "summary": "1-2句中文项目现状摘要（简洁具体，<=160字）",
+  "next_action": "最优先的下一步具体动作（<=60字，没有可留空）",
+  "waiting_on": "当前阻塞或等待事项（<=40字，没有留空）",
   "requirements": [
     { "title": "需求标题（<=30字）", "detail": "简要说明（<=80字）", "status": "active|done|paused" }
   ]
@@ -2252,11 +3228,14 @@ fn invoke<'a>(
 3. 严禁虚构不存在的改动或任务。"#;
 
                 let user_prompt = format!(
-                    "项目目录: {cwd}\nGit 分支: {}\n未提交文件 ({}):\n{}\n最近提交:\n{}\n\n已有摘要:\n{}\n\n已有需求:\n{}\n\n近期工作轨迹:\n{}\n\n近期会话:\n{}",
+                    "项目目录: {cwd}\nGit 分支: {}\n未提交文件 ({}):\n{}\n最近提交:\n{}\n\n已有 Active work:\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n\n已有摘要:\n{}\n\n已有需求:\n{}\n\n近期工作轨迹:\n{}\n\n近期会话:\n{}",
                     current.project_status.branch,
                     current.project_status.dirty_files.len(),
                     current.project_status.dirty_files.iter().take(25).cloned().collect::<Vec<_>>().join("\n"),
                     current.project_status.recent_commits.join("\n"),
+                    truncate_chars(&current.active_work.next_action, 120),
+                    truncate_chars(&current.active_work.waiting_on, 80),
+                    current.active_work.key_identifiers.join(", "),
                     truncate_chars(&current.project_status.summary, 300),
                     truncate_chars(&existing_reqs, 1600),
                     truncate_chars(&trail_text, 1600),
@@ -2275,6 +3254,7 @@ fn invoke<'a>(
                 let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
+                let summary_hint = parsed.summary.clone();
                 if (!data.project_status.manual_summary || force) && !parsed.summary.is_empty() {
                     data.project_status.summary = parsed.summary;
                     data.project_status.manual_summary = true;
@@ -2291,9 +3271,16 @@ fn invoke<'a>(
                         now,
                     );
                 }
+                merge_project_active_work(
+                    &mut data,
+                    &parsed.next_action,
+                    &parsed.waiting_on,
+                    force,
+                    &[&summary_hint],
+                );
                 data.updated_at_ms = now;
                 save_project_state_unlocked(&state.config_path, &data)?;
-                Ok(state_payload(cfg, &data))
+                Ok(state_payload(&state.config_path, cfg, &data))
             }
             "getSessionState" => {
                 let args: SessionStateParams = decode(params)?;
@@ -2309,7 +3296,7 @@ fn invoke<'a>(
                 let now = now_ms();
                 let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut data = load_session_state_unlocked(&state.config_path, &session_id, cwd);
-                data.session_id = session_id;
+                data.session_id = session_id.clone();
                 if !cwd.is_empty() {
                     data.cwd = cwd.to_string();
                 }
@@ -2321,6 +3308,16 @@ fn invoke<'a>(
                 }
                 data.updated_at_ms = now;
                 save_session_state_unlocked(&state.config_path, &data)?;
+                if !data.cwd.trim().is_empty() {
+                    let _ = upsert_session_summary_trail_unlocked(
+                        &state.config_path,
+                        &data.cwd,
+                        &session_id,
+                        "",
+                        &data,
+                        cfg.lumen.max_trail_items,
+                    );
+                }
                 Ok(session_state_payload(&data))
             }
             "upsertSessionRequirement" => {
@@ -2556,6 +3553,8 @@ fn invoke<'a>(
 {
   "goal": "一句话会话核心目标（<=48字）",
   "summary": "1-2句中文进展摘要（<=160字）",
+  "next_action": "最优先的下一步具体动作（<=60字，没有可留空）",
+  "waiting_on": "当前阻塞或等待事项（<=40字，没有留空）",
   "requirements": [
     { "title": "需求标题（<=30字）", "detail": "简要说明（<=80字）", "status": "active|done|paused" }
   ]
@@ -2566,9 +3565,12 @@ fn invoke<'a>(
 3. 严禁虚构不存在的结论或改动。"#;
 
                 let user_prompt = format!(
-                    "会话 ID: {session_id}\n会话标题: {title_hint}\n项目目录: {cwd}\n已有目标: {}\n已有摘要: {}\n已有需求:\n{}\n工作轨迹:\n{}\n相关文件: {}\n\n近期消息:\n{}",
+                    "会话 ID: {session_id}\n会话标题: {title_hint}\n项目目录: {cwd}\n已有目标: {}\n已有摘要: {}\n已有 Active work:\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n已有需求:\n{}\n工作轨迹:\n{}\n相关文件: {}\n\n近期消息:\n{}",
                     truncate_chars(&current.goal, 200),
                     truncate_chars(&current.summary, 300),
+                    truncate_chars(&current.active_work.next_action, 120),
+                    truncate_chars(&current.active_work.waiting_on, 80),
+                    current.active_work.key_identifiers.join(", "),
                     truncate_chars(&existing_reqs, 1600),
                     truncate_chars(&trail_text, 1600),
                     current.files.join(", "),
@@ -2597,6 +3599,8 @@ fn invoke<'a>(
                 if !cwd.is_empty() {
                     data.cwd = cwd;
                 }
+                let goal_hint = parsed.goal.clone();
+                let summary_hint = parsed.summary.clone();
                 if (data.goal.trim().is_empty() || force) && !parsed.goal.is_empty() {
                     data.goal = parsed.goal;
                 }
@@ -2614,8 +3618,36 @@ fn invoke<'a>(
                         now,
                     );
                 }
+                merge_session_active_work(
+                    &mut data,
+                    &parsed.next_action,
+                    &parsed.waiting_on,
+                    force,
+                    &[&goal_hint, &summary_hint],
+                );
                 data.updated_at_ms = now;
+                let agent_hint = session_meta
+                    .as_ref()
+                    .map(|s| s.agent.as_str())
+                    .unwrap_or("");
+                if let Some(ev) = build_session_summary_trail_event(
+                    &data.session_id,
+                    agent_hint,
+                    &data,
+                ) {
+                    upsert_edit_trail_vec(&mut data.trail, ev, cfg.lumen.max_trail_items);
+                }
                 save_session_state_unlocked(&state.config_path, &data)?;
+                if !data.cwd.trim().is_empty() {
+                    let _ = upsert_session_summary_trail_unlocked(
+                        &state.config_path,
+                        &data.cwd,
+                        &data.session_id,
+                        agent_hint,
+                        &data,
+                        cfg.lumen.max_trail_items,
+                    );
+                }
                 Ok(session_state_payload(&data))
             }
             _ => Err("Lumen 没有此命令".to_string()),
@@ -2683,6 +3715,152 @@ fn is_file_edit_tool(tool: &str) -> bool {
         || lower.contains("apply_patch")
 }
 
+fn normalize_edited_file_for_trail(cwd: &str, raw_path: &str) -> String {
+    let trimmed = raw_path.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let norm_cwd = cwd.trim().replace('\\', "/");
+    let norm_cwd = norm_cwd.trim_end_matches('/');
+    if !norm_cwd.is_empty() {
+        let lower_path = trimmed.to_ascii_lowercase();
+        let lower_cwd = format!("{}/", norm_cwd.to_ascii_lowercase());
+        if lower_path.starts_with(&lower_cwd) {
+            return trimmed[norm_cwd.len() + 1..].to_string();
+        }
+    }
+    trimmed
+}
+
+fn upsert_edit_trail_vec(
+    trail: &mut Vec<WorkTrailEvent>,
+    event: WorkTrailEvent,
+    cap: usize,
+) {
+    trail.retain(|e| e.id != event.id);
+    trail.insert(0, event);
+    trail.truncate(cap.clamp(10, 300));
+}
+
+fn handle_tool_call_hook(
+    config_path: &Path,
+    sid: &str,
+    agent: &str,
+    cwd: &str,
+    tool: &str,
+    edited_path: &str,
+) -> Option<LumenState> {
+    let cwd = cwd.trim();
+    let edited_rel = normalize_edited_file_for_trail(cwd, edited_path);
+    if !is_file_edit_tool(tool) && edited_rel.is_empty() {
+        return None;
+    }
+    if !cwd.is_empty() {
+        mark_arch_dirty(config_path, cwd);
+    }
+
+    let now = now_ms();
+    let actor = if agent.trim().is_empty() {
+        "agent".to_string()
+    } else {
+        agent.trim().to_string()
+    };
+    let sid_clean = sid.trim();
+    let file_name = if !edited_rel.is_empty() {
+        edited_rel
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&edited_rel)
+            .to_string()
+    } else {
+        String::new()
+    };
+    let key_part = if !edited_rel.is_empty() {
+        edited_rel.to_ascii_lowercase()
+    } else {
+        tool.trim().to_ascii_lowercase()
+    };
+    let event_id = format!(
+        "edit:{}:{}",
+        if sid_clean.is_empty() { "proj" } else { sid_clean },
+        key_part
+    );
+    let title = if !file_name.is_empty() {
+        format!("修改 {file_name}")
+    } else {
+        format!("文件改动 ({})", tool.trim())
+    };
+    let detail = if !edited_rel.is_empty() && edited_rel != file_name {
+        edited_rel.clone()
+    } else {
+        String::new()
+    };
+    let files = if !edited_rel.is_empty() {
+        vec![edited_rel.clone()]
+    } else {
+        Vec::new()
+    };
+    let ev = WorkTrailEvent {
+        id: event_id,
+        kind: "edit".into(),
+        actor,
+        title,
+        detail,
+        files,
+        at_ms: now,
+    };
+
+    if !sid_clean.is_empty() {
+        let mut s = load_session_state(config_path, sid_clean, cwd);
+        if !edited_rel.is_empty() && !s.files.iter().any(|f| f.eq_ignore_ascii_case(&edited_rel)) {
+            s.files.push(edited_rel.clone());
+            if s.files.len() > 60 {
+                let overflow = s.files.len() - 60;
+                s.files.drain(0..overflow);
+            }
+        }
+        upsert_edit_trail_vec(&mut s.trail, ev.clone(), DEFAULT_MAX_TRAIL_ITEMS);
+        s.updated_at_ms = now;
+        let _ = save_session_state(config_path, &s);
+    }
+
+    if cwd.is_empty() {
+        return None;
+    }
+    let mut state = load_project_state(config_path, cwd);
+    upsert_edit_trail_vec(&mut state.work_trail, ev, DEFAULT_MAX_TRAIL_ITEMS);
+    state.updated_at_ms = now;
+    save_project_state(config_path, &state).ok()?;
+    Some(state)
+}
+
+fn handle_session_end_hook(
+    config_path: &Path,
+    sid: &str,
+    agent: &str,
+    cwd: &str,
+) -> Option<LumenState> {
+    if sid.trim().is_empty() || cwd.trim().is_empty() {
+        return None;
+    }
+    let s = load_session_state(config_path, sid, cwd);
+    let agent_name = if agent.trim().is_empty() {
+        "agent"
+    } else {
+        agent.trim()
+    };
+    upsert_session_summary_trail(
+        config_path,
+        cwd,
+        sid,
+        agent_name,
+        &s,
+        DEFAULT_MAX_TRAIL_ITEMS,
+    )
+    .ok()?
+}
+
 /// Built-in Agent lifecycle hook handler invoked from `agent_hooks.rs`.
 /// Runs asynchronously and never blocks the agent turn or user hooks.
 pub(crate) fn on_lifecycle_hook(
@@ -2740,28 +3918,22 @@ pub(crate) fn on_lifecycle_hook(
                 }
             }
             "ToolCall" => {
-                if !cwd.is_empty() && is_file_edit_tool(&tool) {
+                if (!cwd.is_empty() || !sid.is_empty())
+                    && (is_file_edit_tool(&tool) || !result.is_empty())
+                {
                     let cp = config_path.clone();
+                    let sid_c = sid.clone();
+                    let agent_c = agent.clone();
                     let cwd_c = cwd.clone();
-                    let agent_c = if agent.is_empty() {
-                        "agent".to_string()
-                    } else {
-                        agent.clone()
-                    };
                     let tool_c = tool.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        mark_arch_dirty(&cp, &cwd_c);
-                        let _ = record_trail_event(
-                            &cp,
-                            &cwd_c,
-                            "edit",
-                            &agent_c,
-                            &format!("调用工具 {tool_c}"),
-                            "",
-                            Vec::new(),
-                        );
+                    let edited_c = result.clone();
+                    if let Ok(Some(updated)) = tokio::task::spawn_blocking(move || {
+                        handle_tool_call_hook(&cp, &sid_c, &agent_c, &cwd_c, &tool_c, &edited_c)
                     })
-                    .await;
+                    .await
+                    {
+                        emit_updated(&app_handle, &updated);
+                    }
                 }
             }
             "TurnEnd" => {
@@ -2820,30 +3992,9 @@ pub(crate) fn on_lifecycle_hook(
                     let cp = config_path.clone();
                     let sid_c = sid.clone();
                     let cwd_c = cwd.clone();
-                    let agent_c = if agent.is_empty() {
-                        "agent".to_string()
-                    } else {
-                        agent.clone()
-                    };
+                    let agent_c = agent.clone();
                     if let Ok(Some(updated)) = tokio::task::spawn_blocking(move || {
-                        let s = load_session_state(&cp, &sid_c, &cwd_c);
-                        let summary = if !s.summary.trim().is_empty() {
-                            s.summary.trim().to_string()
-                        } else if !s.goal.trim().is_empty() {
-                            s.goal.trim().to_string()
-                        } else {
-                            return None;
-                        };
-                        record_trail_event(
-                            &cp,
-                            &cwd_c,
-                            "chat",
-                            &agent_c,
-                            &format!("会话归档 ({sid_c})"),
-                            &summary,
-                            s.files,
-                        )
-                        .ok()
+                        handle_session_end_hook(&cp, &sid_c, &agent_c, &cwd_c)
                     })
                     .await
                     {
@@ -3601,6 +4752,383 @@ mod tests {
         assert!(final_state.trail.is_empty());
         assert_eq!(final_state.requirements.len(), 1);
         assert_eq!(final_state.requirements[0].id, "r2");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn active_work_backward_compat_deserialization_and_skip_empty() {
+        // Legacy project JSON without active_work deserializes cleanly and omits empty field on serialize.
+        let legacy_proj: LumenState = serde_json::from_value(json!({
+            "cwd": "d:/code/panel",
+            "project_status": { "branch": "main" },
+            "user_requirements": []
+        }))
+        .unwrap();
+        assert!(legacy_proj.active_work.is_empty());
+        let proj_json = serde_json::to_value(&legacy_proj).unwrap();
+        assert!(proj_json.get("active_work").is_none());
+
+        // Legacy session JSON without active_work deserializes cleanly and omits empty field on serialize.
+        let legacy_sess: SessionLumenState = serde_json::from_value(json!({
+            "session_id": "s-legacy",
+            "cwd": "d:/code/panel",
+            "goal": "legacy goal"
+        }))
+        .unwrap();
+        assert!(legacy_sess.active_work.is_empty());
+        let sess_json = serde_json::to_value(&legacy_sess).unwrap();
+        assert!(sess_json.get("active_work").is_none());
+
+        // Non-empty active_work round-trips faithfully.
+        let mut proj = legacy_proj;
+        proj.active_work = ActiveWork {
+            next_action: "补充 Lumen 单测".into(),
+            waiting_on: "CI run 12345678".into(),
+            key_identifiers: vec!["feat/lumen".into(), "PR#42".into()],
+        };
+        let encoded = serde_json::to_string(&proj).unwrap();
+        let decoded: LumenState = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.active_work, proj.active_work);
+    }
+
+    #[test]
+    fn active_work_identifier_extraction_dedup_and_no_bloat() {
+        let mut state = LumenState {
+            cwd: "d:/code/panel".into(),
+            project_status: ProjectStatus {
+                branch: "feat/active-work".into(),
+                dirty_files: vec![
+                    "M src-tauri/src/plugins/lumen.rs".into(),
+                    "?? src/scripts/views/lumen-popovers.js".into(),
+                    "R old.rs -> src/new.rs".into(),
+                ],
+                recent_commits: vec![
+                    "9b6253734 feat: preserve active work".into(),
+                    "deadbee refactor: cleanup".into(),
+                ],
+                summary: "See PR #42, pr#42, issue #108, build 202612261311, https://github.com/org/repo/actions/runs/987654321 and v0.4.1281 (status: active/done/paused).".into(),
+                manual_summary: true,
+                updated_at_ms: 1,
+            },
+            active_work: ActiveWork {
+                next_action: "Fix PR#42 in src-tauri\\src\\plugins\\lumen.rs".into(),
+                waiting_on: "run_id: 987654321".into(),
+                key_identifiers: vec![
+                    "This is a rewritten prose sentence that must never be preserved".into(),
+                    "PR#42".into(),
+                    "abc1234".into(),
+                    "feat/ACTIVE-WORK".into(),
+                ],
+            },
+            user_requirements: vec![UserRequirement {
+                id: "r1".into(),
+                title: "Preserve hard facts".into(),
+                detail: "Check commit 1234abc and issue#108, not agent/model/both".into(),
+                status: "active".into(),
+                updated_at_ms: 1,
+            }],
+            ..Default::default()
+        };
+
+        // Add many extra files to ensure the identifier cap of 12 is strictly enforced.
+        state.work_trail.push(WorkTrailEvent {
+            id: "t1".into(),
+            kind: "edit".into(),
+            actor: "agent".into(),
+            title: "Bulk edit".into(),
+            detail: "".into(),
+            files: (0..20).map(|i| format!("src/mod_{i}.rs")).collect(),
+            at_ms: 1,
+        });
+
+        let ids = collect_project_key_identifiers(&state, &[]);
+        assert_eq!(ids.len(), MAX_ACTIVE_WORK_IDENTIFIERS);
+        assert_eq!(ids[0], "feat/active-work");
+        assert!(ids.iter().any(|id| id == "PR#42"));
+        assert!(ids.iter().any(|id| id == "src-tauri/src/plugins/lumen.rs"));
+        assert!(ids.iter().any(|id| id == "run:987654321"));
+        assert!(ids.iter().any(|id| id == "abc1234"));
+        assert!(ids.iter().any(|id| id == "9b6253734"));
+
+        // Strictly no full prose sentences and no case-insensitive duplicates.
+        assert!(ids.iter().all(|id| !id.contains(' ')));
+        assert!(!ids.iter().any(|id| id.contains("active/done")));
+        assert!(!ids.iter().any(|id| id.contains("agent/model")));
+        let lower_set: std::collections::HashSet<String> =
+            ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+        assert_eq!(lower_set.len(), ids.len());
+
+        // Merging twice is strictly idempotent (zero growth / zero duplication).
+        merge_project_active_work(&mut state, "", "", false, &[]);
+        let first = state.active_work.key_identifiers.clone();
+        merge_project_active_work(&mut state, "", "", false, &[]);
+        assert_eq!(state.active_work.key_identifiers, first);
+
+        // Synthesis schema supports optional next_action & waiting_on and preserves existing identifiers.
+        let legacy_synth = parse_project_synthesis(
+            r#"{"summary":"已更新","requirements":[{"title":"A","status":"active"}]}"#,
+        )
+        .unwrap();
+        assert!(legacy_synth.next_action.is_empty());
+        assert!(legacy_synth.waiting_on.is_empty());
+
+        let full_synth = parse_session_synthesis(
+            r#"{"goal":"修复回归","summary":"已定位","next_action":"跑单测","waiting_on":"无","requirements":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(full_synth.next_action, "跑单测");
+        assert!(full_synth.waiting_on.is_empty());
+
+        let mut sess = SessionLumenState {
+            session_id: "s1".into(),
+            cwd: "d:/code/panel".into(),
+            active_work: ActiveWork {
+                next_action: String::new(),
+                waiting_on: "等待 review".into(),
+                key_identifiers: vec!["issue#99".into()],
+            },
+            files: vec!["src/scripts/views/lumen-popovers.js".into()],
+            ..Default::default()
+        };
+        merge_session_active_work(
+            &mut sess,
+            &full_synth.next_action,
+            &full_synth.waiting_on,
+            false,
+            &["Check PR#77"],
+        );
+        assert_eq!(sess.active_work.next_action, "跑单测");
+        assert_eq!(sess.active_work.waiting_on, "等待 review");
+        assert!(sess.active_work.key_identifiers.iter().any(|i| i == "issue#99"));
+        assert!(sess.active_work.key_identifiers.iter().any(|i| i == "PR#77"));
+        assert!(sess
+            .active_work
+            .key_identifiers
+            .iter()
+            .any(|i| i == "src/scripts/views/lumen-popovers.js"));
+    }
+
+    #[test]
+    fn format_prompt_context_surfaces_active_work_at_top_within_budget() {
+        let root = temp_dir("active-work-prompt");
+        let config_path = root.join("config.json");
+        let cwd = root.join("proj").to_string_lossy().into_owned();
+
+        let state = LumenState {
+            cwd: cwd.clone(),
+            project_status: ProjectStatus {
+                branch: "feat/active-work".into(),
+                dirty_files: vec!["M src-tauri/src/plugins/lumen.rs".into()],
+                recent_commits: vec!["abc1234 feat: add anchor".into()],
+                summary: "正在为 Lumen 增加结构化 Active work 锚点并保持硬事实标识符不丢失".into(),
+                manual_summary: true,
+                updated_at_ms: 10,
+            },
+            active_work: ActiveWork {
+                next_action: "运行 cargo test 并向 coordinator 汇报".into(),
+                waiting_on: "CI run 12345678".into(),
+                key_identifiers: vec![
+                    "PR#42".into(),
+                    "issue#108".into(),
+                    "202612261311".into(),
+                    "src-tauri/src/plugins/lumen.rs".into(),
+                ],
+            },
+            user_requirements: vec![UserRequirement {
+                id: "r1".into(),
+                title: "保留硬事实标识符".into(),
+                detail: "禁止整句膨胀".into(),
+                status: "active".into(),
+                updated_at_ms: 10,
+            }],
+            work_trail: vec![WorkTrailEvent {
+                id: "t1".into(),
+                kind: "edit".into(),
+                actor: "agent".into(),
+                title: "更新 lumen.rs".into(),
+                detail: "".into(),
+                files: vec!["src-tauri/src/plugins/lumen.rs".into()],
+                at_ms: 10,
+            }],
+            ..Default::default()
+        };
+        save_project_state(&config_path, &state).unwrap();
+
+        let full = format_prompt_context(&config_path, &cwd, 1200);
+        assert!(full.chars().count() <= 1200);
+        let aw_pos = full.find("## Active work").expect("missing Active work section");
+        let status_pos = full.find("## 项目现状").expect("missing 项目现状 section");
+        let req_pos = full.find("## 用户需求").expect("missing 用户需求 section");
+        assert!(aw_pos < status_pos);
+        assert!(status_pos < req_pos);
+        assert!(full.contains("- 下一步：运行 cargo test 并向 coordinator 汇报"));
+        assert!(full.contains("- 等待中：CI run 12345678"));
+        assert!(full.contains("- 关键标识："));
+        assert!(full.contains("feat/active-work"));
+        assert!(full.contains("PR#42"));
+
+        // Tight budget still keeps output strictly bounded and never truncates an identifier mid-token.
+        let tight = format_prompt_context(&config_path, &cwd, 280);
+        assert!(tight.chars().count() <= 280);
+        assert!(tight.starts_with("<lumen_state cwd="));
+        assert!(tight.ends_with("</lumen_state>"));
+        assert!(tight.contains("## Active work"));
+        if let Some(id_line) = tight.lines().find(|l| l.starts_with("- 关键标识：")) {
+            let list = id_line.trim_start_matches("- 关键标识：");
+            for token in list.split(", ") {
+                assert!(!token.contains('…'), "identifier was truncated: {token}");
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn git_commit_log_parsing_and_deduplication() {
+        let raw = "\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1fa1b2c3d\x1f1700000200\x1fAlice\x1ffeat: add commit trail\n\
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\x1fb2c3d4e\x1f1700000100\x1fBob\x1ffix: dedup refresh\n\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1fa1b2c3d\x1f1700000200\x1fAlice\x1ffeat: duplicate\n\
+malformed line without delimiters\n";
+
+        let parsed = parse_git_commit_log(raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].short_hash, "a1b2c3d");
+        assert_eq!(parsed[0].at_ms, 1_700_000_200_000);
+        assert_eq!(parsed[0].author, "Alice");
+        assert_eq!(parsed[0].subject, "feat: add commit trail");
+        assert_eq!(parsed[1].short_hash, "b2c3d4e");
+
+        let mut trail = vec![WorkTrailEvent {
+            id: "manual-1".into(),
+            kind: "manual".into(),
+            actor: "user".into(),
+            title: "里程碑记录".into(),
+            detail: "".into(),
+            files: vec![],
+            at_ms: 1_700_000_150_000,
+        }];
+        let commits: Vec<WorkTrailEvent> = parsed.iter().map(commit_to_trail_event).collect();
+        sync_commit_trails(&mut trail, commits.clone(), 50);
+        sync_commit_trails(&mut trail, commits, 50);
+
+        assert_eq!(trail.len(), 3);
+        assert_eq!(trail[0].id, "commit:a1b2c3d");
+        assert_eq!(trail[0].kind, "commit");
+        assert_eq!(trail[0].detail, "a1b2c3d");
+        assert_eq!(trail[1].id, "manual-1");
+        assert_eq!(trail[2].id, "commit:b2c3d4e");
+    }
+
+    #[test]
+    fn non_git_project_stitches_session_summaries_chronologically() {
+        let root = temp_dir("stitch-sessions");
+        let config_path = root.join("config.json");
+        let proj = root.join("notes-app");
+        let other = root.join("other-app");
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let cwd = proj.to_string_lossy().into_owned();
+        let other_cwd = other.to_string_lossy().into_owned();
+
+        let mut state = load_project_state(&config_path, &cwd);
+        state.work_trail.push(WorkTrailEvent {
+            id: "manual-mid".into(),
+            kind: "manual".into(),
+            actor: "user".into(),
+            title: "确认方案".into(),
+            detail: "".into(),
+            files: vec![],
+            at_ms: 2_000,
+        });
+        save_project_state(&config_path, &state).unwrap();
+
+        let s_old = SessionLumenState {
+            session_id: "s-old".into(),
+            cwd: cwd.clone(),
+            goal: "初始化结构".into(),
+            summary: "完成目录搭建".into(),
+            updated_at_ms: 1_000,
+            ..Default::default()
+        };
+        let s_new = SessionLumenState {
+            session_id: "s-new".into(),
+            cwd: cwd.clone(),
+            goal: "补齐测试".into(),
+            summary: "所有测试通过".into(),
+            files: vec!["src/app.rs".into()],
+            updated_at_ms: 3_000,
+            ..Default::default()
+        };
+        let s_other = SessionLumenState {
+            session_id: "s-other".into(),
+            cwd: other_cwd,
+            goal: "无关项目".into(),
+            summary: "不应出现在当前项目".into(),
+            updated_at_ms: 4_000,
+            ..Default::default()
+        };
+        save_session_state(&config_path, &s_old).unwrap();
+        save_session_state(&config_path, &s_new).unwrap();
+        save_session_state(&config_path, &s_other).unwrap();
+
+        // Updating a session summary trail via SessionEnd hook updates in-place with agent actor.
+        handle_session_end_hook(&config_path, "s-new", "claude", &cwd);
+        let mut s_new_v2 = s_new.clone();
+        s_new_v2.summary = "二次更新后的会话总结".into();
+        s_new_v2.updated_at_ms = 3_500;
+        save_session_state(&config_path, &s_new_v2).unwrap();
+        handle_session_end_hook(&config_path, "s-new", "claude", &cwd);
+
+        let cfg = PluginConfig::default();
+        let loaded = load_project_state(&config_path, &cwd);
+        let payload = state_payload(&config_path, &cfg, &loaded);
+        let trail = payload["work_trail"].as_array().unwrap();
+        assert_eq!(trail.len(), 3);
+        assert_eq!(trail[0]["id"], "session:s-new");
+        assert_eq!(trail[0]["kind"], "session");
+        assert_eq!(trail[0]["actor"], "claude");
+        assert_eq!(trail[0]["title"], "二次更新后的会话总结");
+        assert_eq!(trail[1]["id"], "manual-mid");
+        assert_eq!(trail[2]["id"], "session:s-old");
+        assert_eq!(payload["stats"]["trail_count"], 3);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tool_call_hook_records_coalesced_file_edits_and_ignores_reads() {
+        let root = temp_dir("tool-call-edits");
+        let config_path = root.join("config.json");
+        let cwd = root.join("repo").to_string_lossy().into_owned();
+
+        save_arch_cache(&config_path, &cwd, json!({ "nodes": 2 })).unwrap();
+        assert_eq!(
+            load_project_state(&config_path, &cwd).arch_cache.unwrap()["dirty"],
+            false
+        );
+
+        // Read-only tools must not create trail noise.
+        assert!(handle_tool_call_hook(&config_path, "s1", "claude", &cwd, "read_file", "").is_none());
+        assert!(load_project_state(&config_path, &cwd).work_trail.is_empty());
+
+        // File edits record coalesced edit trail entries in both project and session state.
+        let edited = format!("{}/src/app.rs", cwd.replace('\\', "/"));
+        handle_tool_call_hook(&config_path, "s1", "claude", &cwd, "edit_file", &edited);
+        handle_tool_call_hook(&config_path, "s1", "claude", &cwd, "edit_file", &edited);
+        handle_tool_call_hook(&config_path, "s1", "claude", &cwd, "write_file", &format!("{}/src/lib.rs", cwd.replace('\\', "/")));
+
+        let after = load_project_state(&config_path, &cwd);
+        assert_eq!(after.arch_cache.unwrap()["dirty"], true);
+        assert_eq!(after.work_trail.len(), 2);
+        assert_eq!(after.work_trail[0].kind, "edit");
+        assert_eq!(after.work_trail[0].title, "修改 lib.rs");
+        assert_eq!(after.work_trail[1].title, "修改 app.rs");
+
+        let sess = load_session_state(&config_path, "s1", &cwd);
+        assert_eq!(sess.trail.len(), 2);
+        assert_eq!(sess.files, vec!["src/app.rs", "src/lib.rs"]);
 
         let _ = fs::remove_dir_all(&root);
     }

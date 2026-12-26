@@ -1149,6 +1149,8 @@ pub(crate) async fn agent_turn(
     let (custom_cmd, plugin_cfg, iris_prompt, memory_block) = {
         let cfg = state.config.read().await;
         let dreaming = state.mirage_state.read().await;
+        let custom_cmd = custom_agent_command(&cfg, agent);
+        let has_mcp = custom_cmd.is_none() && state.mcp.is_some();
         let (iris_prompt, memory) = crate::agent_hooks::build_turn_context_hooks(
             &state.config_path,
             &cfg.plugins,
@@ -1156,10 +1158,10 @@ pub(crate) async fn agent_turn(
             agent,
             cwd.unwrap_or(""),
             prompt,
-            false,
+            has_mcp,
         );
         (
-            custom_agent_command(&cfg, agent),
+            custom_cmd,
             cfg.plugins.agent_config(agent),
             iris_prompt,
             memory,
@@ -1237,15 +1239,94 @@ pub(crate) async fn agent_turn(
         }
         argv
     };
-    let mut params = json!({ "argv": argv, "timeout": timeout_secs.min(600) });
-    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        params["cwd"] = json!(dir);
-    }
-    let res = herdr_request(state, "machine.exec", params, Duration::from_secs(timeout_secs.min(600) + 20)).await?;
-    let stdout = String::from_utf8_lossy(
-        &base64_decode(res["stdout"].as_str().unwrap_or_default()),
-    )
-    .into_owned();
+    let (stdout, stderr, exit, timed_out) =
+        if let Some(bridge) = state.mcp.as_deref().filter(|_| !custom) {
+            let bridge_session_id = agent_session_id.map(str::trim).unwrap_or("");
+            let mut argv = argv;
+            let mut _mcp_cfg = None;
+            let canonical = normalize_agent_key(agent);
+            if canonical == "codex" {
+                let extra = bridge.codex_mcp_args(bridge_session_id);
+                let insert_at = argv
+                    .iter()
+                    .position(|a| a == "--")
+                    .unwrap_or_else(|| argv.len().saturating_sub(1));
+                argv.splice(insert_at..insert_at, extra);
+            } else if canonical == "claude" {
+                let cfg_guard = bridge.write_claude_mcp_config(bridge_session_id)?;
+                let extra = crate::plugins::agents::claude::mcp_args(cfg_guard.path());
+                let insert_at = argv.len().saturating_sub(1);
+                argv.splice(insert_at..insert_at, extra);
+                _mcp_cfg = Some(cfg_guard);
+            }
+            let configured_cli = {
+                let trimmed = plugin_cfg.cli_path.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            };
+            let mut prefix_args: Vec<String> = Vec::new();
+            let executable = if canonical == "omp" {
+                let (prog, extra) = crate::commands::agents::omp::resolve_launch(configured_cli);
+                prefix_args = extra;
+                prog
+            } else {
+                PathBuf::from(&argv[0])
+            };
+            let mut cmd = Command::new(executable);
+            cmd.args(&prefix_args);
+            if argv.len() > 1 {
+                cmd.args(&argv[1..]);
+            }
+            bridge.apply_env(&mut cmd, bridge_session_id);
+            if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                cmd.current_dir(dir);
+            }
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            hide_console(&mut cmd);
+            inject_widened_path(&mut cmd);
+            inject_proxy_env(&mut cmd);
+            let child = cmd
+                .spawn()
+                .map_err(|e| format!("启动 {agent} 失败: {e}"))?;
+            let timeout = Duration::from_secs(timeout_secs.min(600));
+            match tokio::time::timeout(timeout, child.wait_with_output()).await {
+                Ok(Ok(output)) => (
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                    output.status.code().unwrap_or(0) as i64,
+                    false,
+                ),
+                Ok(Err(e)) => return Err(format!("等待 {agent} 输出失败: {e}")),
+                Err(_) => (String::new(), format!("{agent} 执行超时"), -1, true),
+            }
+        } else {
+            let mut params = json!({ "argv": argv, "timeout": timeout_secs.min(600) });
+            if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                params["cwd"] = json!(dir);
+            }
+            let res = herdr_request(
+                state,
+                "machine.exec",
+                params,
+                Duration::from_secs(timeout_secs.min(600) + 20),
+            )
+            .await?;
+            let stdout = String::from_utf8_lossy(
+                &base64_decode(res["stdout"].as_str().unwrap_or_default()),
+            )
+            .into_owned();
+            let stderr = String::from_utf8_lossy(
+                &base64_decode(res["stderr"].as_str().unwrap_or_default()),
+            )
+            .into_owned();
+            let exit = res["exit_code"]
+                .as_i64()
+                .or_else(|| res["exitCode"].as_i64())
+                .unwrap_or(0);
+            (stdout, stderr, exit, res["timed_out"] == true)
+        };
     if !custom && agent == "dsh" && stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .any(|ev| ev["type"] == "final" && ev["reason"]["error"].is_object()) {
         return Err("DSH 未完成回复，请检查本机配置与额度".into());
@@ -1255,10 +1336,7 @@ pub(crate) async fn agent_turn(
     } else {
         super::agents::adapter_for(agent).parse_turn_output(&stdout, agent_session_id, &AgentTurnResult::default())
     };
-    let exit = res["exit_code"].as_i64().or_else(|| res["exitCode"].as_i64()).unwrap_or(0);
-    if result.reply.trim().is_empty() || exit != 0 || res["timed_out"] == true {
-        let stderr = base64_decode(res["stderr"].as_str().unwrap_or_default());
-        let stderr = String::from_utf8_lossy(&stderr);
+    if result.reply.trim().is_empty() || exit != 0 || timed_out {
         let diagnostic = stdout.lines().rev().find_map(|line| {
             let ev = serde_json::from_str::<Value>(line).ok()?;
             match ev["type"].as_str()? {
@@ -1446,6 +1524,20 @@ pub async fn herdr_agent_fork(
 
 #[tauri::command]
 pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    if let Ok(turns) = super::run_control::herdr_running_turns() {
+        for turn in turns {
+            if let Ok(val) = serde_json::to_value(&turn) {
+                let matches_session =
+                    val.get("session_id").and_then(Value::as_str) == Some(id.as_str());
+                let stopping = val.get("stopping").and_then(Value::as_bool).unwrap_or(false);
+                if matches_session && !stopping {
+                    if let Some(run_id) = val.get("run_id").and_then(Value::as_str) {
+                        let _ = super::run_control::herdr_cancel_turn(id.clone(), run_id.to_string());
+                    }
+                }
+            }
+        }
+    }
     crate::mcp_bridge::delete_persisted_ui_widgets(&state.config_path, &id);
     let deleted = update_agent_sessions(&state, |sessions| {
         Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
@@ -1610,13 +1702,12 @@ async fn dispatch_chat_inner(
             memory,
         )
     };
-    let intelligent_ui_enabled = iris_prompt.is_some();
     let adapter = super::agents::adapter_for(&session.agent);
     let key = if custom { "custom" } else { adapter.key() };
     let input = super::attachments::prepare(app, key, prompt, attachments).await?;
     match key {
-        "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled, memory_block.as_deref()).await,
-        "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), intelligent_ui_enabled, memory_block.as_deref()).await,
+        "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
+        "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
         _ if !custom && adapter.streams() => {
             let mut effective_cfg = plugin_cfg.clone();
             if let Some(mode) = approval_mode
@@ -1626,7 +1717,7 @@ async fn dispatch_chat_inner(
             {
                 effective_cfg.permission_mode = mode.to_string();
             }
-            let turn = streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &effective_cfg, intelligent_ui_enabled, memory_block.as_deref());
+            let turn = streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &effective_cfg, iris_prompt.as_deref(), memory_block.as_deref());
             super::run_control::controlled(app, &session.id, turn).await
         },
         _ => {

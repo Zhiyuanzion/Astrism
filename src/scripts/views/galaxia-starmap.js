@@ -898,7 +898,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     return `<div class="theme-segmented" role="group" aria-label="色散模式">
       ${[["confirm","确认后色散"],["auto","自动色散"]].map(([key,label]) =>
         `<button class="theme-seg-btn${mode === key ? " is-active" : ""}" ${attr}="${key}" aria-pressed="${mode === key}" ${state.modeBusy ? "disabled" : ""}>${label}</button>`).join("")}
-    </div>${state.modeError ? `<span class="galaxia-drawer-error" role="alert">${esc(state.modeError)}</span>` : ""}`;
+    </div>`;
   }
 
   function lumenLink(path, lumen) {
@@ -1093,7 +1093,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
   function renderSessionLevel(proj, room, sessionRec) {
     if (room) syncDispersionDraft(room);
     const nodes = buildLevel3Nodes({ room, sessionRecord: sessionRec });
-    const projected = !room || room.hive?.mode === "native" || room.hive?.mode === "group";
+    const isGroupRoom = Boolean(room && (!room.hive || room.hive.mode === "group"));
+    const projected = !room || !room.hive || room.hive.mode === "native" || room.hive.mode === "group";
     const st = room ? roomStatus(room) : sessionRec?.status || "idle";
     const executions = nodes.filter(n => n.phase !== "plan");
     const doneCount = executions.filter(n => n.tone === "done").length;
@@ -1104,31 +1105,35 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
     const lumen = lumenSummaryOf(ensureLumenProject(proj?.path || room?.project_dir || state.projectPath, rerenderSafe));
     const sessLumen = sessionLumenSummaryOf(ensureLumenSession(state.sessionId || room?.session_id, rerenderSafe));
-
+    const chiefName = store.nexus?.chief_name || "Stella";
+    const chiefAvatar = store.nexus?.chief_avatar || DEFAULT_CHIEF_AVATAR;
 
     const planStep = (room?.hive?.steps || []).find((s) => ["plan", "proposal"].includes(s.kind));
     const leadMember = (room?.members || []).find((m) =>
       /主代理|规划|lead|chief|coord/i.test(String(m.role || ""))
     );
-    const leadAgent =
-      room?.hive?.lead_agent ||
-      planStep?.from_agent ||
-      planStep?.agent ||
-      planStep?.to_agent ||
-      room?.hive?.active_agent ||
-      sessionRec?.agent ||
-      state.agentType ||
-      leadMember?.agent_type ||
-      (room?.hive?.mode === "native" ? room?.members?.[0]?.agent_type : "") ||
-      room?.members?.[0]?.agent_type ||
-      "";
-    const centerName = leadAgent ? agentShortName(leadAgent) : "主代理";
+    const leadAgent = isGroupRoom
+      ? "stella"
+      : room?.hive?.lead_agent ||
+        planStep?.from_agent ||
+        planStep?.agent ||
+        planStep?.to_agent ||
+        room?.hive?.active_agent ||
+        sessionRec?.agent ||
+        state.agentType ||
+        leadMember?.agent_type ||
+        (room?.hive?.mode === "native" ? room?.members?.[0]?.agent_type : "") ||
+        room?.members?.[0]?.agent_type ||
+        "";
+    const centerName = isGroupRoom ? chiefName : leadAgent ? agentShortName(leadAgent) : "主代理";
     const centerGoal = room?.goal || room?.title || sessLumen?.goal || state.sessionTitle || sessionRec?.title || "围绕当前对话色散拆解与并行协作";
 
     const prism = !projected || awaiting || nodes.length > 0;
-    // Native sessions expose the lead and its children, but no separate plan records.
+    // Native sessions and group chats expose the lead and its children, but no separate plan records.
     const displayNodes = !prism || nodes.some(n => n.phase === "plan") ? nodes : [{
       id: "galaxia:lead", phase: "plan", agentType: leadAgent, name: centerName,
+      isChief: isGroupRoom,
+      avatarHtml: isGroupRoom ? `<img class="orbit-chief-avatar" src="${esc(chiefAvatar)}" alt="${esc(chiefName)}">` : "",
       role: "主代理", task: centerGoal, status: st, tone: statusTone(st), files: [],
     }, ...nodes];
     const selectedNode = displayNodes.find(n => n.id === state.selectedId);
@@ -1139,11 +1144,15 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       const filesHtml = selectedNode.files.length
         ? `<div class="galaxia-node-files">${selectedNode.files.map((f) => `<span class="galaxia-file-chip" title="${esc(f)}">${esc(f)}</span>`).join("")}</div>`
         : `<span class="account-note">未上报文件写入边界</span>`;
+      const selectedAvatarHtml = selectedNode.isChief
+        ? `<span class="swarm-avatar-badge"><img class="swarm-avatar-img" src="${esc(chiefAvatar)}" alt="${esc(chiefName)}"></span>`
+        : badgeAvatar(opts.avatar, selectedNode.agentType, selectedNode.name);
+      const selectedAgentLabel = selectedNode.isChief ? chiefName : shortAgentLabel(selectedNode.agentType);
       drawerHtml = `<header class="galaxia-drawer-head">
-          ${badgeAvatar(opts.avatar, selectedNode.agentType, selectedNode.name)}
+          ${selectedAvatarHtml}
           <div class="galaxia-drawer-id">
             <strong>${esc(selectedNode.name)}</strong>
-            <small>${esc([selectedNode.role, selectedNode.model || shortAgentLabel(selectedNode.agentType)].filter(Boolean).join(" · "))}</small>
+            <small>${esc([selectedNode.role, selectedNode.model || selectedAgentLabel].filter(Boolean).join(" · "))}</small>
           </div>
           <button type="button" class="galaxia-drawer-close" data-drawer-close aria-label="关闭抽屉">×</button>
         </header>
@@ -1151,7 +1160,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
           <div class="galaxia-drawer-meta">
             ${statusBadge(selectedNode.status)}
             ${selectedNode.elapsed ? `<span class="tag">耗时 ${esc(selectedNode.elapsed)}</span>` : ""}
-            <span class="tag">${esc(shortAgentLabel(selectedNode.agentType))}</span>
+            <span class="tag">${esc(selectedAgentLabel)}</span>
           </div>
           ${selectedNode.task ? `<section class="galaxia-drawer-section"><h4>当前任务</h4><div class="galaxia-drawer-output">${esc(selectedNode.task)}</div></section>` : ""}
           <section class="galaxia-drawer-section"><h4>文件边界 / 改动</h4>${filesHtml}</section>
@@ -1201,10 +1210,12 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       entries: displayNodes.map(n => ({
         phase: n.phase || "execute",
         id: n.id, title: n.name, kind: "subagent", agent: n.agentType, role: n.task || n.role,
+        html: n.avatarHtml || "",
         tone: n.tone, detail: n.id === "galaxia:lead" ? "主代理" :
           [n.turn ? "第 " + n.turn + " 轮" : "", STATUS_LABELS[n.status] || n.status].filter(Boolean).join(" · "),
       })),
-      core: { title: prism ? "色散" : centerName, agent: leadAgent, html: leadAgent ? "" : stellaStarSvg(34),
+      core: { title: prism ? "色散" : centerName, agent: leadAgent,
+        html: isGroupRoom ? `<img src="${esc(chiefAvatar)}" alt="">` : leadAgent ? "" : stellaStarSvg(34),
         detail: executions.length ? doneCount + " / " + executions.length + " 完成" : prism ? "等待执行" : "主代理", hint: centerGoal },
       empty: "暂无子代理，输入 /galaxia 发起协作。",
       actions: (room && !projected ? modeSwitch(dispMode, false) : state.sessionId
@@ -1266,10 +1277,14 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       ${model.bannerHtml}
       <header class="galaxia-nav-bar">
         <div class="galaxia-nav-left">
-          <button type="button" class="galaxia-exit-btn" data-starmap-exit title="退出星图 (Esc)">
+          ${
+            opts.hideExit
+              ? ""
+              : `<button type="button" class="galaxia-exit-btn" data-starmap-exit title="退出星图 (Esc)">
             ${glyphArrowLeft(14)}<span>${esc(opts.exitLabel || "退出星图")}</span>
           </button>
-          <span class="galaxia-nav-divider" aria-hidden="true"></span>
+          <span class="galaxia-nav-divider" aria-hidden="true"></span>`
+          }
           ${renderBreadcrumb(proj, room, sessionRec)}
         </div>
         <div class="galaxia-nav-right">
@@ -1283,6 +1298,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         <div class="orbit-pages" aria-live="polite"></div>
         <div class="orbit-actions">${model.actions}</div>
       </div>
+      ${state.modeError ? `<div class="galaxia-tools-error" role="alert">${esc(state.modeError)}</div>` : ""}
       <div class="galaxia-canvas-viewport" aria-label="星图画布">
         <div class="galaxia-stage"></div>
         <aside class="galaxia-drawer${model.drawerOpen ? " is-open" : ""}" aria-label="详情抽屉">${model.drawerHtml}</aside>

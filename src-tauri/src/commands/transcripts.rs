@@ -1337,6 +1337,23 @@ fn collect_agy_transcripts(root: &Path, limit: usize, out: &mut Vec<PathBuf>) {
     out.extend(ranked.into_iter().map(|(_, p)| p));
 }
 
+fn is_swarm_group_chat_text(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("<!-- astrism:swarm-room")
+            || trimmed.starts_with("你在 Swarm 多 Agent 群聊「")
+            || (trimmed.starts_with("你是 ") && trimmed.contains("你在 Swarm 多 Agent 群聊「"))
+    })
+}
+
+fn is_swarm_first_user_message(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && !is_noise_user_text(trimmed)
+        && !is_compaction_text(trimmed)
+        && is_swarm_group_chat_text(trimmed)
+}
+
 fn user_title(text: &str) -> String {
     let text = text.trim();
     if is_noise_user_text(text) || is_compaction_text(text) {
@@ -1445,7 +1462,11 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 }
                 if title.is_empty() && value["type"].as_str() == Some("USER_INPUT") {
                     if let Some(content) = value["content"].as_str() {
-                        title = user_title(&extract_agy_user_text(content));
+                        let user_text = extract_agy_user_text(content);
+                        if is_swarm_first_user_message(&user_text) {
+                            return None;
+                        }
+                        title = user_title(&user_text);
                     }
                 }
             }
@@ -1497,7 +1518,11 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                         && payload["type"].as_str() == Some("message")
                         && payload["role"].as_str() == Some("user")
                     {
-                        title = user_title(&content_text(&payload["content"]));
+                        let user_text = content_text(&payload["content"]);
+                        if is_swarm_first_user_message(&user_text) {
+                            return None;
+                        }
+                        title = user_title(&user_text);
                     }
                 }
                 _ => {}
@@ -1537,11 +1562,19 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 if title.is_empty() && value["type"].as_str() == Some("message") && !is_compaction_record(&value) {
                     let role = value["message"]["role"].as_str().unwrap_or("");
                     if role == "user" {
-                        title = user_title(&content_text(&value["message"]["content"]));
+                        let user_text = content_text(&value["message"]["content"]);
+                        if is_swarm_first_user_message(&user_text) {
+                            return None;
+                        }
+                        title = user_title(&user_text);
                     }
                 }
                 if title.is_empty() && value["type"].as_str() == Some("user") && value["isMeta"] != true && !is_compaction_record(&value) {
-                    title = user_title(&content_text(&value["message"]["content"]));
+                    let user_text = content_text(&value["message"]["content"]);
+                    if is_swarm_first_user_message(&user_text) {
+                        return None;
+                    }
+                    title = user_title(&user_text);
                 }
             }
         }
@@ -2500,6 +2533,63 @@ mod tests {
         assert_eq!(capped.len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn filters_swarm_group_chat_transcripts_while_keeping_normal_chats() {
+        let codex_marker = [
+            r#"{"type":"session_meta","payload":{"id":"sw-1","cwd":"D:/code/panel"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<!-- astrism:swarm-room -->\n你是 Codex，负责后端。\n请回应触发本轮的消息"}]}}"#,
+        ]
+        .join("\n");
+        assert!(history_head("codex", &codex_marker).is_none());
+
+        let codex_legacy = [
+            r#"{"type":"session_meta","payload":{"id":"sw-2","cwd":"D:/code/panel"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"你是 Codex，负责后端。你在 Swarm 多 Agent 群聊「联调群」中协同工作。"}]}}"#,
+        ]
+        .join("\n");
+        assert!(history_head("codex", &codex_legacy).is_none());
+
+        let codex_with_memory_prefix = [
+            r#"{"type":"session_meta","payload":{"id":"sw-3","cwd":"D:/code/panel"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<memory>偏好中文</memory>\n<!-- astrism:swarm-room -->\n继续在群聊中协作"}]}}"#,
+        ]
+        .join("\n");
+        assert!(history_head("codex", &codex_with_memory_prefix).is_none());
+
+        let claude_swarm = [
+            r#"{"type":"user","sessionId":"sw-cl","cwd":"D:/code/panel","message":{"role":"user","content":"<!-- astrism:swarm-room -->\n你是 Claude Code，负责审查。"}}"#,
+        ]
+        .join("\n");
+        assert!(history_head("claude", &claude_swarm).is_none());
+
+        let pi_swarm = [
+            r#"{"type":"session","id":"sw-pi","cwd":"D:/code/panel"}"#,
+            r#"{"type":"message","message":{"role":"user","content":"你在 Swarm 多 Agent 群聊「重构」中协同工作。"}}"#,
+        ]
+        .join("\n");
+        assert!(history_head("pi", &pi_swarm).is_none());
+
+        let agy_swarm = [
+            r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-26T01:00:00Z","content":"<USER_REQUEST>\n<!-- astrism:swarm-room -->\n你是 Antigravity\n</USER_REQUEST>"}"#,
+        ]
+        .join("\n");
+        assert!(history_head("agy", &agy_swarm).is_none());
+
+        let normal_codex = [
+            r#"{"type":"session_meta","payload":{"id":"norm-1","cwd":"D:/code/panel"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"帮我修复 transcript 过滤 `<!-- astrism:swarm-room -->` 泄漏的问题"}]}}"#,
+        ]
+        .join("\n");
+        let row = history_head("codex", &normal_codex).unwrap();
+        assert_eq!(row.session_id, "norm-1");
+        assert!(row.title.starts_with("帮我修复 transcript"));
+
+        let normal_claude = r#"{"type":"user","sessionId":"norm-cl","cwd":"D:/code/panel","message":{"role":"user","content":"解释这段 Rust 代码"}}"#;
+        let cl_row = history_head("claude", normal_claude).unwrap();
+        assert_eq!(cl_row.title, "解释这段 Rust 代码");
     }
 
     #[test]

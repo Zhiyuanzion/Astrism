@@ -258,6 +258,43 @@ impl Protocol for Claude {
                     }
                 }
             }
+            "system" if event["subtype"] == "api_error" => {
+                let err_msg = event["error"]["formatted"]
+                    .as_str()
+                    .or_else(|| event["error"]["message"].as_str())
+                    .or_else(|| event["message"].as_str())
+                    .unwrap_or("API 请求失败")
+                    .trim();
+                let short_err: String = err_msg
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(160)
+                    .collect();
+                let attempt = event["retryAttempt"].as_u64().unwrap_or(0);
+                let retry_ms = event["retryInMs"].as_u64().unwrap_or(0);
+                let status = if attempt > 0 && retry_ms > 0 {
+                    format!(
+                        "API 错误（第 {attempt} 次重试，{:.1}s 后）：{short_err}",
+                        retry_ms as f64 / 1000.0
+                    )
+                } else if attempt > 0 {
+                    format!("API 错误（第 {attempt} 次重试）：{short_err}")
+                } else {
+                    format!("API 错误：{short_err}")
+                };
+                t.log(
+                    "progress",
+                    &status,
+                    json!({
+                        "apiError": true,
+                        "status": event["error"]["status"],
+                        "retryAttempt": attempt,
+                        "retryInMs": retry_ms,
+                    }),
+                );
+            }
             "control_request" => request(t, event, self.auto_allow)?,
             "control_cancel_request" => t.cancel(&event["request_id"]),
             "stream_event" if event["event"]["delta"]["type"] == "text_delta" => {

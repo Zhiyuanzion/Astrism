@@ -9,12 +9,14 @@ use crate::models::{now_ms, AppState, NexusMemory};
 use crate::plugins::{chat, decode, DeltaSink, Plugin, PluginConfig};
 use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike};
 use futures_util::future::BoxFuture;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -26,6 +28,7 @@ const MAX_RUNS: usize = 20;
 const STALE_PLANNED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_SEARCH_LIMIT: usize = 8;
 const MAX_SEARCH_LIMIT: usize = 30;
+const EXTRACTION_ERROR_MAX_CHARS: usize = 200;
 const SUBSET_DISCLAIMER: &str =
     "注：以上仅为自动召回子集，如需更多历史请调用 mirage_search。";
 const SLEEP_CONSOLIDATION_JACCARD_THRESHOLD: f64 = 0.55;
@@ -264,6 +267,17 @@ pub struct MirageRunRecord {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
+pub struct MirageExtractionHealth {
+    pub model: String,
+    pub fallback_model: String,
+    pub last_error: String,
+    pub consecutive_failures: u32,
+    pub last_failed_at_ms: u64,
+    pub last_succeeded_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct MirageState {
     pub summary_md: String,
     pub manual_summary: bool,
@@ -277,6 +291,7 @@ pub struct MirageState {
     pub last_dream_at_ms: u64,
     pub last_source_watermark_ms: u64,
     pub takeover_migrated: bool,
+    pub extraction_health: MirageExtractionHealth,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1509,7 +1524,10 @@ pub(crate) async fn mirror_nexus_toggle_pin(state: &AppState, legacy_id: &str, p
 async fn state_payload(state: &AppState) -> Value {
     let cfg = state.config.read().await.clone();
     let mirage = state.mirage_state.read().await.clone();
-    let legacy_count = state.nexus_state.read().await.memories.len();
+    let (legacy_count, brain_model) = {
+        let nexus = state.nexus_state.read().await;
+        (nexus.memories.len(), nexus.brain_model.trim().to_string())
+    };
 
     let mut catalog = Vec::new();
     for (key, label, kind, injection_mode) in builtin_targets() {
@@ -1593,6 +1611,21 @@ async fn state_payload(state: &AppState) -> Value {
         .filter(|entry| entry["source_enabled"].as_bool() == Some(true))
         .count();
 
+    let effective_primary = if !cfg.plugins.mirage.synthesis_model.trim().is_empty() {
+        cfg.plugins.mirage.synthesis_model.trim().to_string()
+    } else {
+        brain_model
+    };
+    let extraction_health = if mirage.extraction_health.consecutive_failures > 0
+        && !effective_primary.is_empty()
+        && !mirage.extraction_health.model.is_empty()
+        && effective_primary != mirage.extraction_health.model
+    {
+        MirageExtractionHealth::default()
+    } else {
+        mirage.extraction_health.clone()
+    };
+
     json!({
         "enabled": !cfg.plugins.is_plugin_disabled(PLUGIN_ID),
         "takeover_nexus": cfg.plugins.mirage.takeover_nexus,
@@ -1609,6 +1642,7 @@ async fn state_payload(state: &AppState) -> Value {
         "runs": mirage.runs,
         "last_dream_at_ms": mirage.last_dream_at_ms,
         "last_source_watermark_ms": mirage.last_source_watermark_ms,
+        "extraction_health": extraction_health,
         "stats": {
             "total_items": total_items,
             "pinned_items": pinned_items,
@@ -1908,15 +1942,184 @@ fn extract_json_object(raw: &str) -> Option<String> {
     }
 }
 
+fn sanitize_extraction_error_with_secret(raw: &str, secret: &str) -> String {
+    static URL_QUERY_RE: OnceLock<Regex> = OnceLock::new();
+    static BEARER_RE: OnceLock<Regex> = OnceLock::new();
+    static KEY_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    static KV_SECRET_RE: OnceLock<Regex> = OnceLock::new();
+
+    let url_query_re = URL_QUERY_RE
+        .get_or_init(|| Regex::new(r#"(https?://[^\s"'?#]+)\?[^\s"'#]*"#).expect("valid url regex"));
+    let bearer_re = BEARER_RE
+        .get_or_init(|| Regex::new(r#"(?i)\b(bearer\s+)[^\s"',;]+"#).expect("valid bearer regex"));
+    let key_prefix_re = KEY_PREFIX_RE.get_or_init(|| {
+        Regex::new(r"\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{10,}|gh[pousr]_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,})\b")
+            .expect("valid key prefix regex")
+    });
+    let kv_secret_re = KV_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password)\s*[:=]\s*([^\s"',;&}]+)"#,
+        )
+        .expect("valid kv secret regex")
+    });
+
+    let mut text = raw.to_string();
+    let trimmed_secret = secret.trim();
+    if trimmed_secret.len() >= 8 && trimmed_secret != "magpie" {
+        text = text.replace(trimmed_secret, "[REDACTED]");
+    }
+    text = url_query_re.replace_all(&text, "$1").into_owned();
+    text = bearer_re.replace_all(&text, "${1}[REDACTED]").into_owned();
+    text = key_prefix_re.replace_all(&text, "[REDACTED]").into_owned();
+    text = kv_secret_re.replace_all(&text, "${1}=[REDACTED]").into_owned();
+
+    let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single_line.chars();
+    let truncated: String = chars.by_ref().take(EXTRACTION_ERROR_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{}…", truncated.trim_end())
+    } else {
+        truncated
+    }
+}
+
+fn sanitize_extraction_error(raw: &str) -> String {
+    sanitize_extraction_error_with_secret(raw, "")
+}
+
+struct LlmSynthesisOutcome {
+    output: Option<LlmSynthesisOutput>,
+    model_used: String,
+    primary_model: String,
+    fallback_model: String,
+    error: Option<String>,
+    attempted: bool,
+}
+
+impl LlmSynthesisOutcome {
+    fn skipped() -> Self {
+        Self {
+            output: None,
+            model_used: String::new(),
+            primary_model: String::new(),
+            fallback_model: String::new(),
+            error: None,
+            attempted: false,
+        }
+    }
+
+    fn should_advance_watermark(&self) -> bool {
+        !self.attempted || self.output.is_some()
+    }
+}
+
+async fn run_llm_with_fallback<F, Fut>(
+    primary_model: &str,
+    brain_model: &str,
+    secret: &str,
+    mut run: F,
+) -> LlmSynthesisOutcome
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<LlmSynthesisOutput, String>>,
+{
+    let primary = primary_model.trim();
+    if primary.is_empty() {
+        return LlmSynthesisOutcome::skipped();
+    }
+    match run(primary.to_string()).await {
+        Ok(output) => LlmSynthesisOutcome {
+            output: Some(output),
+            model_used: primary.to_string(),
+            primary_model: primary.to_string(),
+            fallback_model: String::new(),
+            error: None,
+            attempted: true,
+        },
+        Err(err) => {
+            let primary_err = sanitize_extraction_error_with_secret(&err, secret);
+            let brain = brain_model.trim();
+            if !brain.is_empty() && brain != primary {
+                match run(brain.to_string()).await {
+                    Ok(output) => LlmSynthesisOutcome {
+                        output: Some(output),
+                        model_used: brain.to_string(),
+                        primary_model: primary.to_string(),
+                        fallback_model: brain.to_string(),
+                        error: Some(primary_err),
+                        attempted: true,
+                    },
+                    Err(fb_err) => {
+                        let fb_clean = sanitize_extraction_error_with_secret(&fb_err, secret);
+                        let combined = sanitize_extraction_error_with_secret(
+                            &format!("{primary_err}；回退 {brain} 失败: {fb_clean}"),
+                            secret,
+                        );
+                        LlmSynthesisOutcome {
+                            output: None,
+                            model_used: String::new(),
+                            primary_model: primary.to_string(),
+                            fallback_model: brain.to_string(),
+                            error: Some(combined),
+                            attempted: true,
+                        }
+                    }
+                }
+            } else {
+                LlmSynthesisOutcome {
+                    output: None,
+                    model_used: String::new(),
+                    primary_model: primary.to_string(),
+                    fallback_model: String::new(),
+                    error: Some(primary_err),
+                    attempted: true,
+                }
+            }
+        }
+    }
+}
+
+fn apply_extraction_health(
+    health: &mut MirageExtractionHealth,
+    outcome: &LlmSynthesisOutcome,
+    finished_at_ms: u64,
+) {
+    if !outcome.attempted {
+        return;
+    }
+    if outcome.output.is_some() && outcome.error.is_none() {
+        health.model = outcome.primary_model.clone();
+        health.fallback_model.clear();
+        health.last_error.clear();
+        health.consecutive_failures = 0;
+        health.last_succeeded_at_ms = finished_at_ms;
+        return;
+    }
+    if let Some(err) = &outcome.error {
+        if health.model != outcome.primary_model {
+            health.consecutive_failures = 0;
+        }
+        health.model = outcome.primary_model.clone();
+        health.fallback_model = outcome.fallback_model.clone();
+        health.last_error = err.clone();
+        health.consecutive_failures = health.consecutive_failures.saturating_add(1);
+        health.last_failed_at_ms = finished_at_ms;
+        if outcome.output.is_some() {
+            health.last_succeeded_at_ms = finished_at_ms;
+        }
+    }
+}
+
 async fn try_llm_synthesis(
     state: &AppState,
     model: &str,
     current: &MirageState,
     digest: &SourceDigest,
-) -> Option<LlmSynthesisOutput> {
+) -> Result<LlmSynthesisOutput, String> {
     if model.trim().is_empty() {
-        return None;
+        return Err("未配置可用的合成模型".to_string());
     }
+    let secret = state.config.read().await.plugins.magpie.magpie_token.clone();
     let tz_fallback = if digest.time_zone.trim().is_empty() {
         local_time_zone_offset()
     } else {
@@ -1972,7 +2175,8 @@ async fn try_llm_synthesis(
         if item.is_merged() {
             continue;
         }
-        let record = serde_json::to_string(item).ok()?;
+        let record = serde_json::to_string(item)
+            .map_err(|e| sanitize_extraction_error_with_secret(&format!("序列化已有记忆失败: {e}"), &secret))?;
         let size = record.chars().count() + 1;
         if size <= remaining {
             records.push(record);
@@ -2020,9 +2224,13 @@ async fn try_llm_synthesis(
         json!({ "role": "user", "content": user_prompt }),
     ];
 
-    let reply = chat(state, model, None, messages, &NoopSink).await.ok()?;
-    let json_str = extract_json_object(&reply)?;
-    serde_json::from_str::<LlmSynthesisOutput>(&json_str).ok()
+    let reply = chat(state, model, None, messages, &NoopSink)
+        .await
+        .map_err(|e| sanitize_extraction_error_with_secret(&e, &secret))?;
+    let json_str = extract_json_object(&reply)
+        .ok_or_else(|| "模型未返回有效 JSON 对象".to_string())?;
+    serde_json::from_str::<LlmSynthesisOutput>(&json_str)
+        .map_err(|e| sanitize_extraction_error_with_secret(&format!("解析合成 JSON 失败: {e}"), &secret))
 }
 
 fn heuristic_category_for_line(line: &str) -> Option<&'static str> {
@@ -2848,10 +3056,16 @@ pub(crate) async fn run_consolidation_cycle(
         digest.brain_model.clone()
     };
 
-    let llm_result = if prefer_llm && !cfg.is_plugin_disabled("magpie") {
-        try_llm_synthesis(state, &target_model, &current, &digest).await
+    let secret = cfg.magpie.magpie_token.clone();
+    let llm_outcome = if prefer_llm && !cfg.is_plugin_disabled("magpie") {
+        let current_ref = &current;
+        let digest_ref = &digest;
+        run_llm_with_fallback(&target_model, &digest.brain_model, &secret, |model| async move {
+            try_llm_synthesis(state, &model, current_ref, digest_ref).await
+        })
+        .await
     } else {
-        None
+        LlmSynthesisOutcome::skipped()
     };
 
     let finished_at_ms = now_ms();
@@ -2866,13 +3080,28 @@ pub(crate) async fn run_consolidation_cycle(
     }
     let mut next = current;
     next.cross_agent_brief.clear();
+    apply_extraction_health(&mut next.extraction_health, &llm_outcome, finished_at_ms);
+    let advance_watermark = llm_outcome.should_advance_watermark();
     let (mode, model_used, added, updated, expired, conflicts_resolved, note) =
-        if let Some(llm) = llm_result {
+        if let Some(llm) = llm_outcome.output {
             let (a, u, e, c, n) = apply_llm_output(&mut next, llm, finished_at_ms);
-            ("llm-synthesis".to_string(), target_model, a, u, e, c, n)
+            let note = if let Some(primary_err) = llm_outcome.error {
+                format!(
+                    "主合成模型 {} 失败，已回退 {}（{}）；{n}",
+                    llm_outcome.primary_model, llm_outcome.model_used, primary_err
+                )
+            } else {
+                n
+            };
+            ("llm-synthesis".to_string(), llm_outcome.model_used, a, u, e, c, note)
         } else {
             let (a, u, e, c, n) =
                 apply_local_heuristic_consolidation(&mut next, &digest, finished_at_ms);
+            let note = if let Some(err) = llm_outcome.error {
+                format!("LLM 合成失败（已回退本地启发归纳，未推进水位线：{err}）；{n}")
+            } else {
+                n
+            };
             (
                 "local-heuristic".to_string(),
                 "local".to_string(),
@@ -2880,7 +3109,7 @@ pub(crate) async fn run_consolidation_cycle(
                 u,
                 e,
                 c,
-                n,
+                note,
             )
         };
 
@@ -2891,7 +3120,9 @@ pub(crate) async fn run_consolidation_cycle(
     }
 
     next.last_dream_at_ms = finished_at_ms;
-    next.last_source_watermark_ms = digest.watermark_ms;
+    if advance_watermark {
+        next.last_source_watermark_ms = digest.watermark_ms;
+    }
     next.runs.insert(
         0,
         MirageRunRecord {
@@ -3237,6 +3468,7 @@ fn invoke<'a>(
             }
             "setTuning" => {
                 let args: SetTuningParams = decode(params)?;
+                let mut model_changed = false;
                 {
                     let mut cfg_guard = state.config.write().await;
                     let mut next_cfg = cfg_guard.clone();
@@ -3245,7 +3477,11 @@ fn invoke<'a>(
                         if model.len() > 200 {
                             return Err("合成模型名称过长".to_string());
                         }
-                        r.synthesis_model = model.trim().to_string();
+                        let trimmed = model.trim().to_string();
+                        if trimmed != r.synthesis_model {
+                            model_changed = true;
+                        }
+                        r.synthesis_model = trimmed;
                     }
                     if let Some(minutes) = args.auto_dream_minutes {
                         if minutes > 1440 {
@@ -3277,9 +3513,15 @@ fn invoke<'a>(
                     *cfg_guard = next_cfg;
                 }
                 let cfg = state.config.read().await.plugins.clone();
-                let guard = state.mirage_state.read().await;
-                maybe_sync_memory_md(state, &cfg, &guard);
-                drop(guard);
+                if model_changed {
+                    let mut guard = state.mirage_state.write().await;
+                    guard.extraction_health = MirageExtractionHealth::default();
+                    persist_mirage_state(&state.mirage_state_path, &guard)?;
+                    maybe_sync_memory_md(state, &cfg, &guard);
+                } else {
+                    let guard = state.mirage_state.read().await;
+                    maybe_sync_memory_md(state, &cfg, &guard);
+                }
                 Ok(state_payload(state).await)
             }
             "previewPrompt" => {
@@ -4360,5 +4602,199 @@ mod tests {
         assert_eq!(rep.still_active_count, 2);
         assert_eq!(rep.archived_with_provenance_count, 1);
         assert_eq!(rep.pinned_preserved_count, 1);
+    }
+
+    #[test]
+    fn extraction_error_sanitization_redacts_queries_keys_and_collapses_lines() {
+        let raw = "HTTP 403\nPOST https://api.example.com/v1/chat?api_key=secret123&foo=bar\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload\ntoken=abc987xyz key sk-1234567890abcdef custom_secret_value_42";
+        let clean = sanitize_extraction_error_with_secret(raw, "custom_secret_value_42");
+        assert!(!clean.contains('\n'));
+        assert!(!clean.contains("secret123"));
+        assert!(!clean.contains("foo=bar"));
+        assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!clean.contains("abc987xyz"));
+        assert!(!clean.contains("sk-1234567890abcdef"));
+        assert!(!clean.contains("custom_secret_value_42"));
+        assert!(clean.contains("https://api.example.com/v1/chat"));
+        assert!(clean.contains("[REDACTED]"));
+
+        // Truncates long errors to single line with ellipsis.
+        let long = format!("error {}", "x".repeat(EXTRACTION_ERROR_MAX_CHARS + 50));
+        let truncated = sanitize_extraction_error(&long);
+        assert!(truncated.ends_with('…'));
+        assert!(truncated.chars().count() <= EXTRACTION_ERROR_MAX_CHARS + 1);
+    }
+
+    #[tokio::test]
+    async fn llm_fallback_and_extraction_health_lifecycle() {
+        // 1. Custom model fails, brain_model fallback succeeds -> advances watermark and records fallback health.
+        let mut called = Vec::new();
+        let outcome = run_llm_with_fallback("custom-403", "brain-ok", "", |m| {
+            called.push(m.clone());
+            async move {
+                if m == "custom-403" {
+                    Err("403 forbidden https://gw.local/v1?key=leak".into())
+                } else {
+                    Ok(LlmSynthesisOutput {
+                        summary_md: "ok".into(),
+                        cross_agent_brief: String::new(),
+                        items: vec![],
+                        conflicts_resolved: 0,
+                        note: "fallback ok".into(),
+                    })
+                }
+            }
+        })
+        .await;
+        assert_eq!(called, vec!["custom-403", "brain-ok"]);
+        assert!(outcome.output.is_some());
+        assert_eq!(outcome.model_used, "brain-ok");
+        assert_eq!(outcome.fallback_model, "brain-ok");
+        assert!(outcome.should_advance_watermark());
+        assert!(!outcome.error.as_deref().unwrap_or("").contains("key=leak"));
+
+        let mut health = MirageExtractionHealth::default();
+        apply_extraction_health(&mut health, &outcome, 100);
+        assert_eq!(health.model, "custom-403");
+        assert_eq!(health.fallback_model, "brain-ok");
+        assert_eq!(health.consecutive_failures, 1);
+        assert_eq!(health.last_failed_at_ms, 100);
+        assert_eq!(health.last_succeeded_at_ms, 100);
+
+        // 2. Both primary and fallback fail -> watermark MUST NOT advance, consecutive_failures increments.
+        let outcome_fail = run_llm_with_fallback("custom-403", "brain-ok", "", |m| async move {
+            Err(format!("500 from {m}"))
+        })
+        .await;
+        assert!(outcome_fail.attempted);
+        assert!(outcome_fail.output.is_none());
+        assert!(!outcome_fail.should_advance_watermark());
+        apply_extraction_health(&mut health, &outcome_fail, 200);
+        assert_eq!(health.consecutive_failures, 2);
+        assert_eq!(health.last_failed_at_ms, 200);
+        assert!(health.last_error.contains("500 from custom-403"));
+        assert!(health.last_error.contains("回退 brain-ok 失败"));
+
+        // 3. Same primary model == brain_model only attempts once.
+        let mut once_calls = Vec::new();
+        let outcome_same = run_llm_with_fallback("brain-only", "brain-only", "", |m| {
+            once_calls.push(m);
+            async move { Err("timeout".into()) }
+        })
+        .await;
+        assert_eq!(once_calls, vec!["brain-only"]);
+        assert!(outcome_same.fallback_model.is_empty());
+        assert!(!outcome_same.should_advance_watermark());
+
+        // 4. Primary success clears error & consecutive_failures.
+        let outcome_ok = run_llm_with_fallback("custom-403", "brain-ok", "", |_| async move {
+            Ok(LlmSynthesisOutput {
+                summary_md: "healthy".into(),
+                cross_agent_brief: String::new(),
+                items: vec![],
+                conflicts_resolved: 0,
+                note: "ok".into(),
+            })
+        })
+        .await;
+        assert!(outcome_ok.should_advance_watermark());
+        apply_extraction_health(&mut health, &outcome_ok, 300);
+        assert_eq!(health.consecutive_failures, 0);
+        assert!(health.last_error.is_empty());
+        assert!(health.fallback_model.is_empty());
+        assert_eq!(health.last_succeeded_at_ms, 300);
+
+        // 5. Skipped LLM allows watermark advancement and leaves health untouched.
+        let skipped = LlmSynthesisOutcome::skipped();
+        assert!(skipped.should_advance_watermark());
+        apply_extraction_health(&mut health, &skipped, 400);
+        assert_eq!(health.last_succeeded_at_ms, 300);
+    }
+
+    #[tokio::test]
+    async fn run_consolidation_cycle_guards_watermark_on_llm_failure_and_resets_on_model_change() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let body = r#"{"error":{"message":"model not allowed https://gw.test/v1?api_key=TOPSECRET"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let state = test_state();
+        {
+            let mut cfg = state.config.write().await;
+            cfg.plugins.mirage.scan_agent_logs = false;
+            cfg.plugins.mirage.synthesis_model = "bad-custom".into();
+            cfg.plugins.magpie.magpie_url = format!("http://{addr}");
+            cfg.plugins.magpie.magpie_token = "tok-test-secret".into();
+        }
+        {
+            let mut nexus = state.nexus_state.write().await;
+            nexus.brain_model = "fallback-brain".into();
+            nexus.messages.push(crate::models::NexusMessage {
+                id: "m1".into(),
+                role: "user".into(),
+                content: "请记住以后默认使用中文简报".into(),
+                timestamp_ms: 5555,
+                ..Default::default()
+            });
+        }
+        state.mirage_state.write().await.last_source_watermark_ms = 1000;
+
+        let ran = run_consolidation_cycle(&state, false, true).await.unwrap();
+        assert!(ran);
+        let _ = server.await;
+
+        let after = state.mirage_state.read().await.clone();
+        // Watermark MUST NOT advance when LLM synthesis failed.
+        assert_eq!(after.last_source_watermark_ms, 1000);
+        assert_eq!(after.extraction_health.model, "bad-custom");
+        assert_eq!(after.extraction_health.fallback_model, "fallback-brain");
+        assert_eq!(after.extraction_health.consecutive_failures, 1);
+        assert!(after.extraction_health.last_failed_at_ms > 0);
+        assert!(!after.extraction_health.last_error.is_empty());
+        assert!(!after.extraction_health.last_error.contains("TOPSECRET"));
+        assert!(!after.extraction_health.last_error.contains("api_key="));
+        assert_eq!(after.runs[0].mode, "local-heuristic");
+        assert!(after.runs[0].note.contains("未推进水位线"));
+
+        // Exposed in state_payload.
+        let payload = state_payload(&state).await;
+        assert_eq!(payload["extraction_health"]["consecutive_failures"], 1);
+        assert_eq!(payload["extraction_health"]["model"], "bad-custom");
+
+        // Changing synthesis_model via setTuning resets extraction_health.
+        let updated = plugin_invoke(
+            &state,
+            PLUGIN_ID,
+            "setTuning",
+            json!({ "synthesis_model": "good-model" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated["extraction_health"]["consecutive_failures"], 0);
+        assert_eq!(updated["extraction_health"]["last_error"], "");
+        assert_eq!(
+            state.mirage_state.read().await.extraction_health,
+            MirageExtractionHealth::default()
+        );
+
+        // Backward-compatible deserialization of legacy JSON without extraction_health.
+        let legacy: MirageState = serde_json::from_str(r#"{"summary_md":"legacy"}"#).unwrap();
+        assert_eq!(legacy.extraction_health, MirageExtractionHealth::default());
     }
 }

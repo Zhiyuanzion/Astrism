@@ -11,7 +11,23 @@ import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store } from "../store.js";
+import { showConfirmDialog } from "../ui-utils.js";
 import { buildSwarmOverviewData } from "../galaxia-overview.js";
+
+const SWARM_MARKER_PREFIX_RE = /^\s*<!--\s*astrism:swarm-room\b[^>]*-->\s*/i;
+
+function sanitizeSwarmDisplayText(text) {
+  return String(text ?? "").replace(SWARM_MARKER_PREFIX_RE, "");
+}
+
+function isMemberWorkingLive(roomId, member) {
+  if (!member) return false;
+  if (member.status === "working") return true;
+  const streamMap = store.nexus.swarmStreaming?.[roomId];
+  if (!streamMap) return false;
+  const mid = memberKeyOf(member);
+  return Boolean(streamMap[mid] || streamMap[member.agent_type]);
+}
 
 function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
   const ov = buildSwarmOverviewData(room, chiefName);
@@ -63,7 +79,7 @@ function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
 
   const timelineHtml = ov.timeline.length
     ? ov.timeline
-        .slice(0, large ? 10 : 6)
+        .slice(0, 6)
         .map(
           (item) => `
           <div class="swarm-timeline-row is-${escapeHtml(item.kind)}">
@@ -102,7 +118,7 @@ function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
   `;
 
   const topoBlock = `
-    <div class="swarm-hive-topo-host" id="swarm-hive-topo-host" style="height:360px;min-height:320px;display:flex;flex-direction:column;"></div>
+    <div class="swarm-hive-topo-host" id="swarm-hive-topo-host" style="height:440px;min-height:380px;display:flex;flex-direction:column;"></div>
   `;
 
   return `
@@ -188,10 +204,10 @@ export function renderSwarmWorkspace(
             <div class="swarm-mention-bar" id="swarm-mention-bar">
               <button class="swarm-mention-chip" type="button" data-mention="@all">@all 全员</button>
               ${(room.members || [])
-                .map(
-                  (m) =>
-                    `<button class="swarm-mention-chip" type="button" data-mention="@${escapeHtml(m.display_name)}">@${escapeHtml(m.display_name)}</button>`
-                )
+                .map((m) => {
+                  const working = isMemberWorkingLive(roomId, m);
+                  return `<button class="swarm-mention-chip${working ? " is-working" : ""}" type="button" data-mention="@${escapeHtml(m.display_name)}" title="${working ? "正在发言中" : escapeHtml(m.role || "群聊成员")}">${working ? `<span class="swarm-mention-dot" aria-hidden="true"></span>` : ""}@${escapeHtml(m.display_name)}</button>`;
+                })
                 .join("")}
             </div>
             <div class="harness-composer-card">
@@ -301,8 +317,12 @@ export function renderSwarmWorkspace(
           ${(room.members || [])
             .map((m) => {
               const mid = memberKeyOf(m);
+              const isWorking = isMemberWorkingLive(roomId, m);
+              const isErr = m.status === "error";
+              const statusText = isErr ? "异常" : isWorking ? "发言中" : "待命";
+              const statusCls = isErr ? "is-err" : isWorking ? "is-working" : "";
               return `
-            <div class="swarm-member-card">
+            <div class="swarm-member-card ${statusCls}">
               <div class="swarm-member-card-head">
                 <div class="swarm-member-card-id">
                   ${renderMemberAvatarHtml(m, agentSvg, "is-sm")}
@@ -310,15 +330,17 @@ export function renderSwarmWorkspace(
                     <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                       <strong style="font-size:12.5px;">${escapeHtml(m.display_name)}</strong>
                       <span class="tag" style="font-size:10px;">${escapeHtml(m.agent_type)}</span>
-                      <span class="swarm-state-dot ${m.status === "working" ? "is-working" : ""}"></span>
-                      <span class="account-note">${m.status === "working" ? "发言中" : "等待中"}</span>
+                      <span class="swarm-member-state ${statusCls}">
+                        <span class="swarm-state-dot ${statusCls}" aria-hidden="true"></span>
+                        <span>${statusText}</span>
+                      </span>
                     </div>
                     <div class="account-note" style="margin-top:2px;">${escapeHtml(m.role || "群聊成员")}</div>
                   </div>
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0;">
                   <button class="btn btn-sm" type="button" data-swarm-edit="${escapeHtml(mid)}" title="编辑名称、职责与头像">编辑</button>
-                  <button class="btn btn-sm" type="button" data-swarm-ping="${escapeHtml(mid)}" title="触发该成员基于当前共享目录主动发言">发言</button>
+                  <button class="btn btn-sm" type="button" data-swarm-ping="${escapeHtml(mid)}" ${isWorking ? "disabled" : ""} title="${isWorking ? "该成员正在发言中" : "触发该成员基于当前共享目录主动发言"}">发言</button>
                   <button class="btn btn-sm btn-danger" type="button" data-swarm-remove="${escapeHtml(mid)}" title="移出群聊">移出</button>
                 </div>
               </div>
@@ -550,10 +572,22 @@ export function renderSwarmWorkspace(
         </div>
 
         <div class="nexus-drawer-card swarm-drawer-actions">
-          <button class="btn btn-sm btn-danger" type="button" id="swarm-settings-delete">删除当前群聊</button>
+          <div class="swarm-danger-actions">
+            <button class="btn btn-sm" type="button" id="swarm-settings-clear" ${(room.messages || []).length ? "" : "disabled"}>清空消息</button>
+            <button class="btn btn-sm btn-danger" type="button" id="swarm-settings-delete">删除当前群聊</button>
+          </div>
+          <div class="swarm-action-error" id="swarm-settings-error" hidden></div>
         </div>
       </div>
     `;
+
+    const settingsErrorEl = swarmDrawerBodyEl.querySelector("#swarm-settings-error");
+    const showSettingsError = (err) => {
+      if (!settingsErrorEl) return;
+      const msg = String(err?.message || err || "").trim();
+      settingsErrorEl.textContent = msg;
+      settingsErrorEl.hidden = !msg;
+    };
 
     const settingsFolderHost = swarmDrawerBodyEl.querySelector("#swarm-settings-folder-host");
     if (settingsFolderHost) {
@@ -564,8 +598,13 @@ export function renderSwarmWorkspace(
         dropDirection: "down",
         options: folderOptions,
         onChange: async (dir) => {
-          applyNexusStateSnapshot(await api.swarmSetProjectDir(roomId, dir));
-          onStateChange?.();
+          showSettingsError("");
+          try {
+            applyNexusStateSnapshot(await api.swarmSetProjectDir(roomId, dir));
+            onStateChange?.();
+          } catch (err) {
+            showSettingsError(err);
+          }
         },
       });
     }
@@ -573,26 +612,94 @@ export function renderSwarmWorkspace(
     swarmDrawerBodyEl
       .querySelector("#swarm-browse-folder-btn")
       ?.addEventListener("click", async () => {
+        showSettingsError("");
         const picked = await api.pickFolder(room.project_dir || null).catch(() => null);
         if (picked) {
-          applyNexusStateSnapshot(await api.swarmSetProjectDir(roomId, picked));
-          onStateChange?.();
+          try {
+            applyNexusStateSnapshot(await api.swarmSetProjectDir(roomId, picked));
+            onStateChange?.();
+          } catch (err) {
+            showSettingsError(err);
+          }
         }
       });
 
     swarmDrawerBodyEl
       .querySelector("#swarm-settings-relay")
       ?.addEventListener("change", async (e) => {
-        applyNexusStateSnapshot(await api.swarmToggleRelay(roomId, e.target.checked));
-        onStateChange?.();
+        showSettingsError("");
+        try {
+          applyNexusStateSnapshot(await api.swarmToggleRelay(roomId, e.target.checked));
+          onStateChange?.();
+        } catch (err) {
+          e.target.checked = !e.target.checked;
+          showSettingsError(err);
+        }
+      });
+
+    swarmDrawerBodyEl
+      .querySelector("#swarm-settings-clear")
+      ?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        showSettingsError("");
+        const confirmed = await showConfirmDialog({
+          title: "清空群聊消息",
+          message: `确定清空「${room.title}」的全部看板消息并停止当前活跃响应吗？成员配置将保留。`,
+          confirmLabel: "清空消息",
+          cancelLabel: "取消",
+          danger: true,
+        });
+        if (!confirmed) return;
+        btn.disabled = true;
+        try {
+          const nextState = await api.swarmClearRoom(roomId);
+          if (store.nexus.swarmStreaming?.[roomId]) {
+            delete store.nexus.swarmStreaming[roomId];
+          }
+          applyNexusStateSnapshot(nextState);
+          const refreshed = (store.nexus.swarm_rooms || []).find((r) => r.id === roomId);
+          if (refreshed) {
+            room.messages = refreshed.messages || [];
+            room.members = refreshed.members || room.members;
+          }
+          paintSwarmFeed();
+          paintSwarmDrawer();
+          onStateChange?.();
+        } catch (err) {
+          btn.disabled = false;
+          showSettingsError(err);
+        }
       });
 
     swarmDrawerBodyEl
       .querySelector("#swarm-settings-delete")
-      ?.addEventListener("click", async () => {
-        applyNexusStateSnapshot(await api.swarmDeleteRoom(roomId));
-        onRoomDeleted?.(roomId);
-        onStateChange?.();
+      ?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        showSettingsError("");
+        const confirmed = await showConfirmDialog({
+          title: "删除群聊",
+          message: `确定删除群聊「${room.title}」吗？相关消息板记录将被移除，活跃响应将被终止。`,
+          confirmLabel: "删除群聊",
+          cancelLabel: "取消",
+          danger: true,
+        });
+        if (!confirmed) return;
+        btn.disabled = true;
+        try {
+          const nextState = await api.swarmDeleteRoom(roomId);
+          paneEl.__swarmStarmapCtrl?.destroy?.();
+          paneEl.__swarmStarmapCtrl = null;
+          paneEl.__orchPaintSwarmFeed = null;
+          if (store.nexus.swarmStreaming?.[roomId]) {
+            delete store.nexus.swarmStreaming[roomId];
+          }
+          applyNexusStateSnapshot(nextState);
+          onRoomDeleted?.(roomId);
+          onStateChange?.();
+        } catch (err) {
+          btn.disabled = false;
+          showSettingsError(err);
+        }
       });
   }
 
@@ -657,16 +764,18 @@ export function renderSwarmWorkspace(
     const renderedMsgs = msgs
       .map((m) => {
         if (m.call) return swarmResult(m.call, renderSafeMarkdown);
+        const content = sanitizeSwarmDisplayText(m.content);
         if (m.sender_type === "user") {
           const seqText = postSeqLabel(m);
           const refsHtml = postRefsChipsHtml(m.refs);
-          return `<div class="nexus-msg-row is-user"><div class="nexus-msg-user">${escapeHtml(m.content)}${seqText || refsHtml ? `<div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:4px;font-size:10.5px;color:var(--ink-muted);font-family:var(--font-mono);">${refsHtml}${seqText ? `<span>${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div></div>`;
+          return `<div class="nexus-msg-row is-user"><div class="nexus-msg-user">${escapeHtml(content)}${seqText || refsHtml ? `<div class="swarm-msg-meta-row is-on-user">${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div></div>`;
         }
         if (m.sender_type === "system") {
-          const kindBadge = postKindBadgeHtml(m.kind);
+          const kind = String(m.kind || "message").trim().toLowerCase();
+          const kindBadge = postKindBadgeHtml(kind);
           const refsHtml = postRefsChipsHtml(m.refs);
           const seqText = postSeqLabel(m);
-          return `<div class="swarm-sys-note" data-post-kind="${escapeHtml(m.kind || "message")}">${kindBadge ? `${kindBadge} ` : ""}${escapeHtml(m.content)}${refsHtml ? ` ${refsHtml}` : ""}${seqText ? ` <span style="font-family:var(--font-mono);color:var(--ink-muted);font-size:10.5px;">${escapeHtml(seqText)}</span>` : ""}</div>`;
+          return `<div class="swarm-sys-note" data-post-kind="${escapeHtml(kind)}">${kindBadge}${escapeHtml(content)}${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>`;
         }
         const memberObj = m.member_id
           ? (room.members || []).find((x) => memberKeyOf(x) === m.member_id)
@@ -686,23 +795,27 @@ export function renderSwarmWorkspace(
           m.sender_type === "chief"
             ? getGatewayModelDisplay(store.nexus.brain_model)
             : memberObj?.model || "";
+        const roleText = memberObj?.role && memberObj.role.trim().toLowerCase() !== String(m.sender_name || "").trim().toLowerCase()
+          ? memberObj.role.trim()
+          : "";
+        const seqText = postSeqLabel(m);
         return `
           <div class="nexus-msg-row is-bot">
-            <div class="nexus-msg-bot swarm-board-msg">
-              <div class="nexus-bot-head">
-                <span class="nexus-bot-badge">
+            <div class="nexus-msg-bot swarm-board-msg" data-post-kind="${escapeHtml(String(m.kind || "message").trim().toLowerCase())}">
+              <div class="nexus-bot-head swarm-bot-head">
+                <span class="nexus-bot-badge swarm-bot-badge">
                   ${avatarHtml}
                   <span>${escapeHtml(m.sender_name)}</span>
-                  ${memberObj?.role ? `<span class="account-note">${escapeHtml(memberObj.role)}</span>` : ""}
+                  ${roleText ? `<span class="account-note swarm-role-label">${escapeHtml(roleText)}</span>` : ""}
                   ${modelTag ? `<span class="tag">${escapeHtml(modelTag)}</span>` : ""}
                   ${memberObj?.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(memberObj.reasoning_effort))}</span>` : ""}
                   ${m.proactive ? `<span class="tag is-proactive">主动发言</span>` : ""}
                   ${postKindBadgeHtml(m.kind)}
                   ${postRefsChipsHtml(m.refs)}
                 </span>
-                <span class="nexus-bot-time">${postSeqLabel(m) ? `<span style="font-family:var(--font-mono);margin-right:6px;">${escapeHtml(postSeqLabel(m))}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
+                <span class="nexus-bot-time">${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
               </div>
-              <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(m.content) : escapeHtml(m.content)}</div>
+              <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(content) : escapeHtml(content)}</div>
             </div>
           </div>
         `;
@@ -728,16 +841,22 @@ export function renderSwarmWorkspace(
           streamKey === "chief"
             ? chiefName
             : memberObj?.display_name || streamKey;
+        const sModel =
+          streamKey === "chief"
+            ? getGatewayModelDisplay(store.nexus.brain_model)
+            : memberObj?.model || "";
         return `
         <div class="nexus-msg-row is-bot">
           <div class="nexus-msg-bot is-streaming swarm-board-msg">
-            <div class="nexus-bot-head">
-              <span class="nexus-bot-badge">
+            <div class="nexus-bot-head swarm-bot-head">
+              <span class="nexus-bot-badge swarm-bot-badge">
                 ${sAvatar}
-                <span>${escapeHtml(sName)} 正在输入...</span>
+                <span>${escapeHtml(sName)}</span>
+                ${sModel ? `<span class="tag">${escapeHtml(sModel)}</span>` : ""}
+                <span class="swarm-streaming-pill"><span class="swarm-state-dot is-working" aria-hidden="true"></span>正在输入...</span>
               </span>
             </div>
-            <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(text) : escapeHtml(text)}</div>
+            <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(sanitizeSwarmDisplayText(text)) : escapeHtml(sanitizeSwarmDisplayText(text))}</div>
           </div>
         </div>
       `;
@@ -806,16 +925,32 @@ export function renderSwarmWorkspace(
     }
     const pingBtn = e.target.closest("[data-swarm-ping]");
     if (pingBtn) {
-      applyNexusStateSnapshot(
-        await api.swarmProactivePing(roomId, pingBtn.dataset.swarmPing, buildLiveContextSnapshot())
-      );
-      onStateChange?.();
+      if (pingBtn.disabled) return;
+      pingBtn.disabled = true;
+      try {
+        applyNexusStateSnapshot(
+          await api.swarmProactivePing(roomId, pingBtn.dataset.swarmPing, buildLiveContextSnapshot())
+        );
+        onStateChange?.();
+      } catch (err) {
+        pingBtn.disabled = false;
+        inputEl.setCustomValidity(String(err?.message || err));
+        inputEl.reportValidity();
+      }
       return;
     }
     const rmBtn = e.target.closest("[data-swarm-remove]");
     if (rmBtn) {
-      applyNexusStateSnapshot(await api.swarmRemoveMember(roomId, rmBtn.dataset.swarmRemove));
-      onStateChange?.();
+      if (rmBtn.disabled) return;
+      rmBtn.disabled = true;
+      try {
+        applyNexusStateSnapshot(await api.swarmRemoveMember(roomId, rmBtn.dataset.swarmRemove));
+        onStateChange?.();
+      } catch (err) {
+        rmBtn.disabled = false;
+        inputEl.setCustomValidity(String(err?.message || err));
+        inputEl.reportValidity();
+      }
     }
   });
 

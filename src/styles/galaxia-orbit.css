@@ -43,7 +43,7 @@
   border-radius: 9px;
   height: 30px;
 }
-.orbit-search { padding: 0 9px; width: clamp(100px, 22cqw, 208px); }
+.orbit-search { padding: 0 9px; width: clamp(118px, 32cqw, 208px); min-width: 118px; }
 .orbit-search:focus-within { border-color: var(--blue); }
 .orbit-search input {
   background: transparent;
@@ -56,7 +56,17 @@
 }
 .orbit-search input::placeholder { color: var(--ink-muted); }
 .orbit-pages:empty { display: none; }
-.orbit-actions { margin-left: auto; }
+.orbit-actions { margin-left: auto; flex-wrap: wrap; }
+.galaxia-tools-error {
+  flex: none;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  overflow-wrap: anywhere;
+}
 .orbit-actions .theme-segmented { padding: 2px; display: flex; width: auto; gap: 2px; }
 .orbit-actions .theme-seg-btn { font-size: 12px; padding: 0 10px; height: 24px; white-space: nowrap; }
 .orbit-actions .theme-seg-btn[aria-pressed=true] { color: var(--blue); background: var(--surface-input); box-shadow: 0 1px 4px var(--line); }
@@ -69,6 +79,8 @@
   gap: 4px;
   color: var(--ink-soft);
   padding: 0 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .orbit-pages button, .orbit-zoom button { background: transparent; border: none; border-radius: 7px; height: 26px; min-width: 26px; padding: 0 5px; }
 .orbit-zoom button:first-child { font-size: 18px; }
@@ -149,7 +161,7 @@
   box-shadow: 0 0 0 4px var(--orbit-paper), 0 0 0 5px var(--blue-light), 0 0 32px var(--orbit-hairline);
 }
 .orbit-sun img, .orbit-disc img, .orbit-disc svg, .orbit-sun svg { width: 58%; height: 58%; object-fit: contain; border-radius: 24%; }
-.orbit-sun img:not([class]) { width: 100%; height: 100%; object-fit: cover; }
+.orbit-sun img:not([class]), .orbit-disc img.orbit-chief-avatar { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .orbit-node[data-node-kind=project] svg { fill: var(--blue-soft); stroke-width: 1.6; }
 .orbit-disc i {
   position: absolute;
@@ -194,11 +206,13 @@
   .galaxia-3l-root.is-compact .galaxia-nav-bar { padding: 7px 8px; gap: 4px; }
   .galaxia-3l-root.is-compact .galaxia-nav-left { flex: 1 1 100%; }
   .galaxia-3l-root.is-compact .galaxia-nav-right { margin: 0; padding-left: 6px; }
+  .galaxia-3l-root.is-compact .galaxia-canvas-viewport { min-height: 0; flex: 1 1 0; }
   .orbit-tools, .orbit-footer { padding: 6px 9px; font-size: 11px; gap: 4px; }
+  .orbit-search { flex: 1 1 116px; min-width: 116px; }
   .orbit-actions .theme-seg-btn { padding: 0 6px; font-size: 11px; }
   .orbit-pages button { min-width: 19px; padding: 0 2px; }
   .orbit-footer > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .orbit-action { padding: 0 5px; }
+  .orbit-action { padding: 0 7px; }
 }
 
 /* Dispersion light mode: match Stella starmap light canvas with sunlit white-gold beam */

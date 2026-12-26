@@ -231,30 +231,22 @@ export function installSwarmPanel(container, hooks) {
         <span class="galaxia-disp-pill" data-galaxia-disp-pill data-state="idle">待命</span>
       </div>
     </div>
-    <div class="swarm-scope" hidden>
-      <strong></strong><select class="input" aria-label="切换 Galaxia 任务"></select>
-    </div>
     <div class="swarm-panel-content"></div>`;
 
   const pane = sidebar.querySelector(".swarm-panel-content");
-  const scopeRow = sidebar.querySelector(".swarm-scope");
-  const source = sidebar.querySelector(".swarm-scope select");
-  const heading = sidebar.querySelector(".swarm-scope strong");
   const headTitle = sidebar.querySelector(".swarm-head-title");
   const headStatus = sidebar.querySelector(".swarm-head-status");
   const headStatusText = headStatus.querySelector("span");
   const miniCountEl = sidebar.querySelector("[data-galaxia-count]");
   const miniPillEl = sidebar.querySelector("[data-galaxia-disp-pill]");
-  const viewSwitchBtns = Array.from(sidebar.querySelectorAll("[data-swarm-view]"));
   const closeBtn = sidebar.querySelector("[data-swarm-close]");
   const refresh = sidebar.querySelector("[data-swarm-refresh]");
 
   const choices = new Map();
   let owner = "";
   let current = null;
-  let options = "";
   let previousFocus;
-  let viewMode = "list"; // "list" | "starmap"
+  let viewingRecord = false;
   let starmapCtrl = null;
   let starmapContext = null;
   let starmapKey = "";
@@ -277,23 +269,22 @@ export function installSwarmPanel(container, hooks) {
     }
   }
 
-  function syncViewSwitch() {
-    for (const btn of viewSwitchBtns) {
-      const active = btn.dataset.swarmView === viewMode;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
-    }
-    if (viewMode === "starmap") {
-      scopeRow.hidden = true;
-      source.hidden = true;
-    }
-  }
-
   function inferSessionStarmapContext(scope, run) {
     const rawId = run?.id || "";
     const isRealRoom = rawId && !rawId.startsWith("native:") && !rawId.startsWith("group:");
     const roomId = isRealRoom ? rawId : rawId.startsWith("group:") ? rawId.slice(6) : "";
     const ownerStr = String(scope?.owner || "");
+    if (ownerStr === "chief") {
+      return {
+        level: "global",
+        roomId: "",
+        sessionId: "",
+        projectPath: "",
+        projectName: "",
+        sessionTitle: "",
+        agentType: "",
+      };
+    }
     const sessionId =
       run?.session_id ||
       (ownerStr && !ownerStr.startsWith("swarm:") && !ownerStr.startsWith("chief") && ownerStr !== "new_chat"
@@ -321,6 +312,7 @@ export function installSwarmPanel(container, hooks) {
   }
 
   function mountDockedStarmap(ctx, { force = false } = {}) {
+    viewingRecord = false;
     pane.__orchPaintSwarmFeed = null;
     const level = ctx.level || (ctx.roomId || ctx.sessionId ? "session" : ctx.projectPath ? "project" : "session");
     const nextKey = JSON.stringify([level, ctx.projectPath || "", ctx.roomId || "", ctx.sessionId || ""]);
@@ -338,18 +330,12 @@ export function installSwarmPanel(container, hooks) {
       roomId: ctx.roomId || "",
       agentType: ctx.agentType || "",
       compact: true,
-      exitLabel: "返回列表",
+      hideExit: true,
       enableEscape: false,
       avatar: ctx.avatar || hooks.avatar,
       markdown: ctx.markdown || hooks.markdown,
       getProjectFolders: ctx.getProjectFolders || null,
-      onExit: () => {
-        viewMode = "list";
-        starmapContext = null;
-        disposeStarmap();
-        syncViewSwitch();
-        sync();
-      },
+      onExit: () => close(),
       onRoomUpdate: (next) => {
         if (!next) return;
         ctx.onRoomUpdate?.(next);
@@ -366,9 +352,8 @@ export function installSwarmPanel(container, hooks) {
       },
       onReadRecord: (node, member) => {
         if (!member?.key) return;
-        viewMode = "list";
+        viewingRecord = true;
         disposeStarmap();
-        syncViewSwitch();
         mountRecord(pane, member, {
           transcript: hooks.transcript,
           quote: hooks.scope()?.canQuote
@@ -380,8 +365,7 @@ export function installSwarmPanel(container, hooks) {
         const backBtn = pane.querySelector("[data-back]");
         if (backBtn) {
           backBtn.onclick = () => {
-            viewMode = "starmap";
-            syncViewSwitch();
+            viewingRecord = false;
             if (starmapContext) mountDockedStarmap(starmapContext, { force: true });
             else sync();
           };
@@ -459,8 +443,7 @@ export function installSwarmPanel(container, hooks) {
     if (sidebar.hidden) return;
     disposeStarmap();
     starmapContext = null;
-    viewMode = "list";
-    syncViewSwitch();
+    viewingRecord = false;
     sidebar.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
     pane.replaceChildren();
@@ -493,94 +476,35 @@ export function installSwarmPanel(container, hooks) {
     if (opening && sidebar.hidden) previousFocus = document.activeElement;
     sidebar.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
-    heading.textContent = scope.title;
-    heading.title = scope.title;
-    const nextOptions = JSON.stringify(runs.map((r) => [r.id, r.title, r.goal, (r.members || []).length, r.hive?.status || ""]));
-    if (nextOptions !== options) {
-      options = nextOptions;
-      source.replaceChildren(
-        ...runs.map((run) => {
-          const title =
-            run.hive.mode === "native"
-              ? "子代理 · " + run.members.length + (runs.some((r) => r.hive.mode === "group") ? " · " + run.title : "")
-              : run.hive.mode === "group"
-                ? "群聊成员 · " + run.members.length
-                : (isAutonomousHive(run) ? "色散 · " : "/galaxia · ") + run.goal;
-          return new Option(title, run.id);
-        })
-      );
-    }
     const preferred = id || choices.get(owner);
     current = runs.find((r) => r.id === preferred) || runs[0];
+    if (current) choices.set(owner, current.id);
 
-    if (viewMode === "starmap" && !opening) {
-      syncViewSwitch();
-      if (ownerChanged && (!starmapContext || starmapContext.level === "session")) {
-        starmapContext = inferSessionStarmapContext(scope, current);
-      }
-      if (!starmapContext) starmapContext = inferSessionStarmapContext(scope, current);
-      if (starmapContext.level === "project") {
-        const pLabel = starmapContext.projectName || String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() || "项目";
-        updateMiniBar(current, runs);
-        headTitle.textContent = `项目星图 · ${pLabel}`;
-        headTitle.title = starmapContext.projectPath || pLabel;
-        headStatus.hidden = true;
-      } else {
-        updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
-      }
-      mountDockedStarmap(starmapContext);
-      return;
+    if (viewingRecord && !opening && !ownerChanged) return;
+    if (opening || ownerChanged || !starmapContext) {
+      starmapContext = inferSessionStarmapContext(scope, current);
     }
-
-    if (opening && viewMode === "starmap") {
-      viewMode = "list";
-      starmapContext = null;
-      disposeStarmap();
-    }
-    syncViewSwitch();
-    // Show switcher bar only when multiple sources exist.
-    scopeRow.hidden = runs.length < 2;
-    source.hidden = runs.length < 2;
-    updateHeader(current, scope.title, runs);
-    if (!current) {
-      disposeStarmap();
-      if (!pane.querySelector(".swarm-empty")) {
-        pane.innerHTML = `<div class="swarm-empty">${icon("members", 28)}<strong>暂无 Galaxia 协作任务</strong>
-          <p>主代理在对话中调用协作/委派工具或子代理时，任务流与移交链路会自动显示在这里</p></div>`;
-      }
+    if (starmapContext.level === "project") {
+      const pLabel = starmapContext.projectName || String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() || "项目";
+      updateMiniBar(current, runs);
+      headTitle.textContent = `Galaxia · ${pLabel}`;
+      headTitle.title = starmapContext.projectPath || pLabel;
+      headStatus.hidden = true;
+    } else if (starmapContext.level === "global") {
+      updateMiniBar(current, runs);
+      headTitle.textContent = "Galaxia · 总览";
+      headTitle.title = "Galaxia · 总览";
+      headStatus.hidden = true;
     } else {
-      disposeStarmap();
-      choices.set(owner, current.id);
-      source.value = current.id;
-      const roomId = current.id;
-      renderHive(pane, current, {
-        avatar: hooks.avatar,
-        markdown: hooks.markdown,
-        tab,
-        stamp: hooks.stamp,
-        readRecord: (node, member) =>
-          mountRecord(node, member, {
-            transcript: hooks.transcript,
-            quote: scope.canQuote
-              ? (text) => {
-                  if (hooks.quote(text)) close({ restore: false });
-                }
-              : null,
-          }),
-        onUpdate(next) {
-          if (next) hooks.update(next);
-          if (current?.id !== roomId) return null;
-          if (next) updateHeader(next, scope.title, runs);
-          return next || current;
-        },
-      });
+      updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
     }
+    mountDockedStarmap(starmapContext, { force: opening });
     if (opening && !skipFocus) closeBtn.focus({ preventScroll: true });
   }
 
   function open(id, tab, { skipFocus = false } = {}) {
-    viewMode = "list";
     starmapContext = null;
+    viewingRecord = false;
     disposeStarmap();
     sync({ opening: true, id, tab, skipFocus });
   }
@@ -591,25 +515,6 @@ export function installSwarmPanel(container, hooks) {
 
   trigger.onclick = toggle;
   closeBtn.onclick = () => close();
-
-  for (const btn of viewSwitchBtns) {
-    btn.addEventListener("click", () => {
-      const nextMode = btn.dataset.swarmView === "starmap" ? "starmap" : "list";
-      if (nextMode === viewMode && (nextMode === "list" || pane.querySelector(".galaxia-3l-root"))) return;
-      viewMode = nextMode;
-      syncViewSwitch();
-      if (nextMode === "starmap") {
-        const scope = hooks.scope();
-        starmapContext = inferSessionStarmapContext(scope, current);
-        updateHeader(current, scope.title, scope.runs());
-        mountDockedStarmap(starmapContext, { force: true });
-      } else {
-        starmapContext = null;
-        disposeStarmap();
-        sync();
-      }
-    });
-  }
 
   const onOpenStarmapEvent = (e) => {
     if (!sidebar.isConnected) {
@@ -629,7 +534,6 @@ export function installSwarmPanel(container, hooks) {
     owner = scope.owner;
     sidebar.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
-    viewMode = "starmap";
     starmapContext = {
       level: inferredLevel,
       projectPath: detail.projectPath || "",
@@ -645,25 +549,24 @@ export function installSwarmPanel(container, hooks) {
       onOpenSession: detail.onOpenSession || null,
       onOpenRoom: detail.onOpenRoom || null,
     };
-    syncViewSwitch();
     if (inferredLevel === "project") {
       const pLabel =
         starmapContext.projectName ||
         String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() ||
         "项目";
       updateMiniBar(current, runs);
-      headTitle.textContent = `项目星图 · ${pLabel}`;
+      headTitle.textContent = `Galaxia · ${pLabel}`;
       headTitle.title = starmapContext.projectPath || pLabel;
       headStatus.hidden = true;
     } else if (inferredLevel === "global") {
       updateMiniBar(current, runs);
-      headTitle.textContent = "Stella 总星图";
-      headTitle.title = "Stella 总星图";
+      headTitle.textContent = "Galaxia · 总览";
+      headTitle.title = "Galaxia · 总览";
       headStatus.hidden = true;
     } else {
       updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
-      const sLabel = starmapContext.sessionTitle || current?.goal || current?.title || scope.title || "对话星图";
-      headTitle.textContent = `对话星图 · ${sLabel}`;
+      const sLabel = starmapContext.sessionTitle || current?.goal || current?.title || scope.title || "对话";
+      headTitle.textContent = `Galaxia · ${sLabel}`;
       headTitle.title = sLabel;
     }
     mountDockedStarmap(starmapContext, { force: true });
@@ -671,12 +574,11 @@ export function installSwarmPanel(container, hooks) {
   };
   window.addEventListener("galaxia:open-starmap", onOpenStarmapEvent);
 
-  source.onchange = () => sync({ id: source.value });
   refresh.onclick = async () => {
     refresh.disabled = true;
     try {
       await hooks.refresh();
-      if (viewMode === "starmap" && starmapCtrl) {
+      if (starmapCtrl) {
         starmapCtrl.refresh();
       } else {
         sync();

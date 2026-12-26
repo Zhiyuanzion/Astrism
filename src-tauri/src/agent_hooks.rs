@@ -944,7 +944,25 @@ fn extract_edit_intent(
             "file",
             "filename",
         ],
-    )?;
+    )
+    .or_else(|| {
+        args.get("files")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|item| {
+                item.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| extract_arg_str(item, &["path", "file_path", "filePath"]))
+            })
+    })
+    .or_else(|| {
+        args.get("edits")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|item| extract_arg_str(item, &["path", "file_path", "filePath"]))
+    })?;
     let path = resolve_edit_path(&raw_path, cwd);
     let line_start = extract_arg_u64(
         args,
@@ -969,6 +987,7 @@ fn extract_edit_intent(
 }
 
 fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
+    let edit_intent = extract_edit_intent(name, args, &session.cwd);
     let iris_disabled = app
         .try_state::<crate::models::AppState>()
         .and_then(|st| {
@@ -979,9 +998,7 @@ fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &st
         })
         .unwrap_or(false);
     if !iris_disabled {
-        if let Some((path, line_start, line_end, reason)) =
-            extract_edit_intent(name, args, &session.cwd)
-        {
+        if let Some((path, line_start, line_end, reason)) = edit_intent.as_ref() {
             let _ = app.emit(
                 "iris-edit-intent",
                 json!({
@@ -999,6 +1016,10 @@ fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &st
             );
         }
     }
+    let edited_path = edit_intent
+        .as_ref()
+        .map(|(p, ..)| p.as_str())
+        .unwrap_or("");
     crate::plugins::lumen::on_lifecycle_hook(
         app,
         "ToolCall",
@@ -1006,7 +1027,7 @@ fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &st
         &session.agent,
         &session.cwd,
         name,
-        "",
+        edited_path,
     );
 }
 
@@ -1033,7 +1054,12 @@ pub async fn tool_with_args_checked(
 }
 
 /// Sync blocking-capable `ToolCall` hook for non-async callers (e.g., `approvals::Turn::log`).
-pub fn tool_checked(app: &AppHandle, session: &AgentChatSession, name: &str) -> Result<(), String> {
+pub fn tool_with_args_checked_sync(
+    app: &AppHandle,
+    session: &AgentChatSession,
+    name: &str,
+    args: &Value,
+) -> Result<(), String> {
     if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
         return Ok(());
     }
@@ -1045,8 +1071,21 @@ pub fn tool_checked(app: &AppHandle, session: &AgentChatSession, name: &str) -> 
         name,
         "",
     )?;
-    run_builtin_tool_hooks(app, session, name, &Value::Null);
+    run_builtin_tool_hooks(app, session, name, args);
     Ok(())
+}
+
+/// Fire built-in Iris/Lumen hooks when finalized tool args arrive on `"update"`.
+pub fn tool_builtin_only(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
+    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+        return;
+    }
+    run_builtin_tool_hooks(app, session, name, args);
+}
+
+#[allow(dead_code)]
+pub fn tool_checked(app: &AppHandle, session: &AgentChatSession, name: &str) -> Result<(), String> {
+    tool_with_args_checked_sync(app, session, name, &Value::Null)
 }
 
 /// Unified internal `ToolCall` hook (fire-and-forget variant).

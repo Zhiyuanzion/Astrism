@@ -3,9 +3,11 @@ mod limit;
 mod models;
 use crate::models::{now_ms, AppState};
 use models::*;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
@@ -1209,6 +1211,263 @@ pub(super) async fn stream_chat(
     Ok(turn.content)
 }
 
+const MAX_REFUSED_PARAM_RETRIES: usize = 2;
+const DROPPABLE_PARAMS: [&str; 4] = [
+    "reasoning_effort",
+    "tool_choice",
+    "parallel_tool_calls",
+    "tools",
+];
+
+type RefusedParamsCache = Mutex<HashMap<(String, String), HashSet<&'static str>>>;
+
+fn refused_params_cache() -> &'static RefusedParamsCache {
+    static CACHE: OnceLock<RefusedParamsCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_cached_refused_params(base_url: &str, model: &str) -> HashSet<&'static str> {
+    let key = (base_url.to_string(), model.to_string());
+    refused_params_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn record_refused_params(base_url: &str, model: &str, params: &[&'static str]) {
+    if params.is_empty() {
+        return;
+    }
+    let key = (base_url.to_string(), model.to_string());
+    let mut guard = refused_params_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(key)
+        .or_default()
+        .extend(params.iter().copied());
+}
+
+fn droppable_param(name: &str) -> Option<&'static str> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "reasoning_effort" => Some("reasoning_effort"),
+        "tool_choice" => Some("tool_choice"),
+        "parallel_tool_calls" => Some("parallel_tool_calls"),
+        "tools" => Some("tools"),
+        _ => None,
+    }
+}
+
+fn preceded_by_value_qualifier(text: &str, start: usize) -> bool {
+    let prefix = text[..start].trim_end();
+    let prefix_lower = prefix.to_ascii_lowercase();
+    let stripped = prefix_lower.trim_end_matches(|c: char| matches!(c, '"' | '\'' | '`' | '\\'));
+    let stripped = stripped.trim_end();
+    [
+        "value of",
+        "value for",
+        "values of",
+        "values for",
+        "invalid value",
+        "unsupported value",
+        "format for",
+        "schema for",
+    ]
+    .iter()
+    .any(|q| stripped.ends_with(q))
+}
+
+fn scan_refused_params_text(text: &str, out: &mut HashSet<&'static str>) {
+    static LIST_RE: OnceLock<Regex> = OnceLock::new();
+    static WORD_RE: OnceLock<Regex> = OnceLock::new();
+    static NAME_RE: OnceLock<Regex> = OnceLock::new();
+    static IS_UNSUPPORTED_RE: OnceLock<Regex> = OnceLock::new();
+    static DIRECT_RE: OnceLock<Regex> = OnceLock::new();
+    static TOOLS_UNSUPPORTED_RE: OnceLock<Regex> = OnceLock::new();
+    static EXTRA_RE: OnceLock<Regex> = OnceLock::new();
+    static LOC_RE: OnceLock<Regex> = OnceLock::new();
+
+    let list_re = LIST_RE.get_or_init(|| {
+        Regex::new(r#"(?i)not\s+support\s+param(?:eter)?s?:?\s*[\[{]([^\]}]*)[\]}]"#)
+            .expect("valid list regex")
+    });
+    let word_re = WORD_RE.get_or_init(|| {
+        Regex::new(r#"[a-z_]+(?:\.[a-z_]+)*"#).expect("valid word regex")
+    });
+    let name_re = NAME_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:unsupported|unknown|unrecognized|unexpected)(?:\s+request|\s+keyword)?\s+(?:parameter|param|argument|field|name|property)(?:s|\(s\))?(?:\s+supplied)?\s*:?\s*[\\"'`]*([a-z_]+(?:\.[a-z_]+)*)"#,
+        )
+        .expect("valid name regex")
+    });
+    let is_unsupported_re = IS_UNSUPPORTED_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:^|[\s"'`\\:(])(reasoning_effort|tool_choice|parallel_tool_calls|tools)(?:["'`\\)]|\s)+(?:is|are)\s+(?:not\s+supported|unsupported|not\s+permitted|not\s+allowed)\b"#,
+        )
+        .expect("valid is_unsupported regex")
+    });
+    let direct_re = DIRECT_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:does\s+not|doesn'?t|do\s+not|don'?t)\s+support\s+(?:the\s+)?(?:param(?:eter)?\s+)?["'`\\]*(reasoning_effort|tool_choice|parallel_tool_calls|tools)["'`\\]*\b"#,
+        )
+        .expect("valid direct regex")
+    });
+    let tools_unsupported_re = TOOLS_UNSUPPORTED_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:(?:does\s+not|doesn'?t|do\s+not|don'?t|no\s+endpoints?\s+found\s+that|cannot)\s+support|not\s+support(?:ed)?\s*:?|unsupported|lack(?:s)?\s+support\s+for)\s+(?:the\s+)?["'`\\]*(?:tools?|tool[_\s-]?use|tool[_\s-]?calling|function[_\s-]?call(?:ing|s)?)["'`\\]*\b|\b(?:tools?|tool[_\s-]?use|tool[_\s-]?calling|function[_\s-]?call(?:ing|s)?)\s+(?:is|are)\s+(?:not\s+supported|unsupported|not\s+available|not\s+permitted|not\s+allowed|disabled)\b"#,
+        )
+        .expect("valid tools unsupported regex")
+    });
+    let extra_re = EXTRA_RE.get_or_init(|| {
+        Regex::new(r#"(?i)extra_forbidden|extra inputs are not permitted"#)
+            .expect("valid extra regex")
+    });
+    let loc_re = LOC_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)"body\\*"\s*,\s*\\*"([a-z_]+)\\*"\s*\]|([a-z_]+(?:\.[a-z_]+)*)\s*(?::|—|-)\s*extra inputs"#,
+        )
+        .expect("valid loc regex")
+    });
+
+    for cap in list_re.captures_iter(text) {
+        if let Some(list) = cap.get(1) {
+            for word in word_re.find_iter(list.as_str()) {
+                if let Some(param) = droppable_param(word.as_str()) {
+                    out.insert(param);
+                }
+            }
+        }
+    }
+
+    for cap in name_re.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            if let Some(param) = droppable_param(m.as_str()) {
+                out.insert(param);
+            }
+        }
+    }
+
+    for cap in is_unsupported_re.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            if !preceded_by_value_qualifier(text, m.start()) {
+                if let Some(param) = droppable_param(m.as_str()) {
+                    out.insert(param);
+                }
+            }
+        }
+    }
+
+    for cap in direct_re.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            let after = text[m.end()..]
+                .trim_start_matches(|c: char| matches!(c, '"' | '\'' | '`' | '\\'))
+                .trim_start();
+            if !after.starts_with('=') && !preceded_by_value_qualifier(text, m.start()) {
+                if let Some(param) = droppable_param(m.as_str()) {
+                    out.insert(param);
+                }
+            }
+        }
+    }
+
+    if tools_unsupported_re.is_match(text) {
+        out.insert("tools");
+    }
+
+    if extra_re.is_match(text) {
+        for cap in loc_re.captures_iter(text) {
+            for idx in [1, 2] {
+                if let Some(m) = cap.get(idx) {
+                    if let Some(param) = droppable_param(m.as_str()) {
+                        out.insert(param);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_refused_params(err_body: &str) -> Vec<&'static str> {
+    let mut found = HashSet::new();
+    let mut texts = Vec::new();
+
+    let parsed = serde_json::from_str::<Value>(err_body).ok();
+    if let Some(parsed) = parsed.as_ref() {
+        if let Some(msg) = parsed["error"]["message"].as_str() {
+            texts.push(msg);
+        } else if let Some(msg) = parsed["error"].as_str() {
+            texts.push(msg);
+        }
+        if let Some(msg) = parsed["message"].as_str() {
+            texts.push(msg);
+        }
+        if let Some(msg) = parsed["detail"].as_str() {
+            texts.push(msg);
+        } else if let Some(items) = parsed["detail"].as_array() {
+            for item in items {
+                let is_extra = item["type"].as_str() == Some("extra_forbidden");
+                if is_extra {
+                    if let Some(loc) = item["loc"].as_array() {
+                        if loc.first().and_then(Value::as_str) == Some("body") {
+                            if let Some(name) = loc.get(1).and_then(Value::as_str) {
+                                if let Some(param) = droppable_param(name) {
+                                    found.insert(param);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(msg) = item["msg"].as_str() {
+                    texts.push(msg);
+                }
+            }
+        }
+    }
+
+    if texts.is_empty() {
+        scan_refused_params_text(err_body, &mut found);
+    } else {
+        for text in texts {
+            scan_refused_params_text(text, &mut found);
+        }
+    }
+
+    DROPPABLE_PARAMS
+        .into_iter()
+        .filter(|p| found.contains(p))
+        .collect()
+}
+
+fn apply_refused_params_to_payload(
+    payload: &mut serde_json::Map<String, Value>,
+    refused: &HashSet<&'static str>,
+    has_tool_history: bool,
+) -> Vec<&'static str> {
+    let mut dropped = Vec::new();
+    if refused.contains("reasoning_effort") && payload.remove("reasoning_effort").is_some() {
+        dropped.push("reasoning_effort");
+    }
+    if refused.contains("parallel_tool_calls") && payload.remove("parallel_tool_calls").is_some() {
+        dropped.push("parallel_tool_calls");
+    }
+    if refused.contains("tools") && !has_tool_history {
+        if payload.remove("tools").is_some() {
+            dropped.push("tools");
+        }
+        // Without `tools`, `tool_choice` is invalid on OpenAI-compatible endpoints.
+        payload.remove("tool_choice");
+    }
+    if refused.contains("tool_choice")
+        && payload.get("tool_choice").and_then(Value::as_str) == Some("auto")
+    {
+        payload.remove("tool_choice");
+        dropped.push("tool_choice");
+    }
+    dropped
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn stream_chat_with_tools(
     http: &reqwest::Client,
@@ -1230,7 +1489,10 @@ pub(super) async fn stream_chat_with_tools(
     let has_tool_history = messages
         .iter()
         .any(|m| m.get("role").and_then(Value::as_str) == Some("tool"));
-    let mut use_tools = tools.filter(|t| !t.is_empty());
+    let use_tools = tools.filter(|t| !t.is_empty());
+
+    let mut refused = get_cached_refused_params(clean_base, &model);
+    let mut retries = 0usize;
 
     let mut resp = loop {
         let mut payload = serde_json::Map::new();
@@ -1244,6 +1506,13 @@ pub(super) async fn stream_chat_with_tools(
             payload.insert("tools".to_string(), json!(t));
             payload.insert("tool_choice".to_string(), json!("auto"));
         }
+        apply_refused_params_to_payload(&mut payload, &refused, has_tool_history);
+        let sent_reasoning_effort = payload.contains_key("reasoning_effort");
+        let sent_parallel_tool_calls = payload.contains_key("parallel_tool_calls");
+        let sent_tool_choice_auto =
+            payload.get("tool_choice").and_then(Value::as_str) == Some("auto");
+        let sent_tools = payload.contains_key("tools");
+
         let mut req = http
             .post(&url)
             .timeout(Duration::from_secs(timeout_secs))
@@ -1259,21 +1528,36 @@ pub(super) async fn stream_chat_with_tools(
         if status.is_success() {
             break resp;
         }
-        if use_tools.is_some()
-            && !has_tool_history
-            && matches!(status.as_u16(), 400 | 422)
-        {
-            let body = resp.text().await.unwrap_or_default();
-            eprintln!(
-                "Magpie 模型 {} 不支持 tools 参数 (HTTP {}), 回退为纯对话: {}",
-                model,
-                status,
-                super::service_message(&body, &cfg.magpie_token)
-            );
-            use_tools = None;
-            continue;
-        }
         let body = resp.text().await.unwrap_or_default();
+        if retries < MAX_REFUSED_PARAM_RETRIES && matches!(status.as_u16(), 400 | 422) {
+            let detected = parse_refused_params(&body);
+            let mut newly_refused = Vec::new();
+            for param in detected {
+                let present_and_droppable = match param {
+                    "reasoning_effort" => sent_reasoning_effort,
+                    "parallel_tool_calls" => sent_parallel_tool_calls,
+                    "tool_choice" => sent_tool_choice_auto,
+                    "tools" => sent_tools && !has_tool_history,
+                    _ => false,
+                };
+                if present_and_droppable && refused.insert(param) {
+                    newly_refused.push(param);
+                }
+            }
+            if !newly_refused.is_empty() {
+                record_refused_params(clean_base, &model, &newly_refused);
+                eprintln!(
+                    "[RefusedParams] Magpie {} (model={}) refused {:?} (HTTP {}), retrying without: {}",
+                    clean_base,
+                    model,
+                    newly_refused,
+                    status,
+                    super::service_message(&body, &cfg.magpie_token)
+                );
+                retries += 1;
+                continue;
+            }
+        }
         let err_msg = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
@@ -1648,6 +1932,191 @@ mod tests {
         assert_eq!(models[1].display_name, "local/qwen4-35b-a3b-apex-i-compact");
         assert!(!models[1].reasoning);
         assert!(models[1].reasoning_levels.is_empty());
+    }
+
+    #[test]
+    fn parses_refused_params_from_gateway_errors() {
+        // LiteLLM list and dict formats
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"error":{"message":"litellm.UnsupportedParamsError: anthropic does not support parameters: ['reasoning_effort', 'tool_choice'], for model=claude-sonnet-5-6."}}"#
+            ),
+            vec!["reasoning_effort", "tool_choice"]
+        );
+        assert_eq!(
+            super::parse_refused_params(
+                "does not support parameters: {'parallel_tool_calls': True}"
+            ),
+            vec!["parallel_tool_calls"]
+        );
+
+        // OpenAI / Gemini / serde / Python formats
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported with this model.","param":"reasoning_effort"}}"#
+            ),
+            vec!["reasoning_effort"]
+        );
+        assert_eq!(
+            super::parse_refused_params(r#"{"error":{"message":"Unknown parameter: 'tool_choice'."}}"#),
+            vec!["tool_choice"]
+        );
+        assert_eq!(
+            super::parse_refused_params("Unrecognized request argument supplied: parallel_tool_calls"),
+            vec!["parallel_tool_calls"]
+        );
+        assert_eq!(
+            super::parse_refused_params(r#"Unknown name "reasoning_effort": Cannot find field."#),
+            vec!["reasoning_effort"]
+        );
+        assert_eq!(
+            super::parse_refused_params("unexpected keyword argument 'parallel_tool_calls'"),
+            vec!["parallel_tool_calls"]
+        );
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"error":{"message":"tool_choice is not supported by this provider"}}"#
+            ),
+            vec!["tool_choice"]
+        );
+        assert_eq!(
+            super::parse_refused_params("property 'tool_choice' is unsupported"),
+            vec!["tool_choice"]
+        );
+
+        // Pydantic 422 extra_forbidden structured and text formats
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"detail":[{"type":"extra_forbidden","loc":["body","reasoning_effort"],"msg":"Extra inputs are not permitted"}]}"#
+            ),
+            vec!["reasoning_effort"]
+        );
+        assert_eq!(
+            super::parse_refused_params("parallel_tool_calls: Extra inputs are not permitted"),
+            vec!["parallel_tool_calls"]
+        );
+
+        // Direct "does not support <param>" phrasing
+        assert_eq!(
+            super::parse_refused_params("This model does not support reasoning_effort."),
+            vec!["reasoning_effort"]
+        );
+
+        // Explicit tools / function-calling unsupported errors
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"error":{"message":"This model does not support tools"}}"#
+            ),
+            vec!["tools"]
+        );
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"error":{"message":"No endpoints found that support tool use"}}"#
+            ),
+            vec!["tools"]
+        );
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"error":{"message":"function calling is not supported for this model"}}"#
+            ),
+            vec!["tools"]
+        );
+        assert_eq!(
+            super::parse_refused_params(
+                r#"{"error":{"message":"tools are not supported by this deployment"}}"#
+            ),
+            vec!["tools"]
+        );
+    }
+
+    #[test]
+    fn ignores_unrelated_errors_when_parsing_refused_params() {
+        assert!(super::parse_refused_params(
+            r#"{"error":{"message":"Invalid value for 'temperature': 2.5. Must be between 0 and 2."}}"#
+        )
+        .is_empty());
+        assert!(super::parse_refused_params(
+            r#"{"error":{"message":"This model's maximum context length is 8192 tokens, requested 10240."}}"#
+        )
+        .is_empty());
+        assert!(super::parse_refused_params(
+            r#"{"error":{"message":"Invalid value for 'reasoning_effort': 'extreme'.","param":"reasoning_effort"}}"#
+        )
+        .is_empty());
+        assert!(super::parse_refused_params(
+            r#"{"error":{"message":"The value of 'tool_choice' is not supported"}}"#
+        )
+        .is_empty());
+        assert!(super::parse_refused_params(
+            r#"{"error":{"message":"Invalid schema for function 'search' in tools[0]: missing 'type'"}}"#
+        )
+        .is_empty());
+        assert!(super::parse_refused_params(
+            r#"{"error":{"message":"model does not support reasoning_effort='xhigh'"}}"#
+        )
+        .is_empty());
+        assert!(super::parse_refused_params(
+            r#"{"error":{"message":"Unsupported parameter: 'temperature'"}}"#
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn caches_refused_params_per_endpoint_and_model_and_applies_safely() {
+        let base_a = "http://unit-test-refused-a.local:3425";
+        let base_b = "http://unit-test-refused-b.local:3425";
+        let model = "test-model-refused-cache";
+
+        super::record_refused_params(base_a, model, &["reasoning_effort", "tool_choice"]);
+        super::record_refused_params(base_b, model, &["tools"]);
+
+        let cached_a = super::get_cached_refused_params(base_a, model);
+        assert!(cached_a.contains("reasoning_effort"));
+        assert!(cached_a.contains("tool_choice"));
+        assert!(!cached_a.contains("tools"));
+
+        let cached_other_model = super::get_cached_refused_params(base_a, "other-model");
+        assert!(cached_other_model.is_empty());
+
+        // Dropping reasoning_effort and tool_choice preserves tools, even with tool history
+        let mut payload = serde_json::Map::new();
+        payload.insert("model".into(), json!(model));
+        payload.insert("reasoning_effort".into(), json!("high"));
+        payload.insert("tools".into(), json!([{"type": "function"}]));
+        payload.insert("tool_choice".into(), json!("auto"));
+        let dropped = super::apply_refused_params_to_payload(&mut payload, &cached_a, true);
+        assert_eq!(dropped, vec!["reasoning_effort", "tool_choice"]);
+        assert!(!payload.contains_key("reasoning_effort"));
+        assert!(!payload.contains_key("tool_choice"));
+        assert!(payload.contains_key("tools"));
+
+        // Non-auto tool_choice stays untouched
+        let mut non_auto = serde_json::Map::new();
+        non_auto.insert("tool_choice".into(), json!("required"));
+        let dropped_non_auto =
+            super::apply_refused_params_to_payload(&mut non_auto, &cached_a, false);
+        assert!(dropped_non_auto.is_empty());
+        assert_eq!(non_auto.get("tool_choice"), Some(&json!("required")));
+
+        // Cached `tools` drops tools + orphan tool_choice only when !has_tool_history
+        let cached_b = super::get_cached_refused_params(base_b, model);
+        let mut payload_no_hist = serde_json::Map::new();
+        payload_no_hist.insert("tools".into(), json!([{"type": "function"}]));
+        payload_no_hist.insert("tool_choice".into(), json!("auto"));
+        let dropped_b =
+            super::apply_refused_params_to_payload(&mut payload_no_hist, &cached_b, false);
+        assert_eq!(dropped_b, vec!["tools"]);
+        assert!(!payload_no_hist.contains_key("tools"));
+        assert!(!payload_no_hist.contains_key("tool_choice"));
+
+        let mut payload_with_hist = serde_json::Map::new();
+        payload_with_hist.insert("tools".into(), json!([{"type": "function"}]));
+        payload_with_hist.insert("tool_choice".into(), json!("auto"));
+        let dropped_hist =
+            super::apply_refused_params_to_payload(&mut payload_with_hist, &cached_b, true);
+        assert!(dropped_hist.is_empty());
+        assert!(payload_with_hist.contains_key("tools"));
+        assert!(payload_with_hist.contains_key("tool_choice"));
     }
 }
 

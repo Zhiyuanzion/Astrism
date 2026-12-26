@@ -33,7 +33,11 @@ export function overviewHtml(room, avatar, stamp) {
   const progressPct = metrics.totalTasks ? Math.round((metrics.doneTasks / metrics.totalTasks) * 100) : 0;
 
   const progressTone = native
-    ? "recorded"
+    ? metrics.totalTasks && metrics.doneTasks === metrics.totalTasks
+      ? "done"
+      : members.some((m) => ["working", "running", "planning"].includes(m.status))
+        ? "running"
+        : "waiting"
     : statusTone(st);
   const progressLabel = native
     ? `共 ${metrics.memberCount} 位子代理 · ${threads.length} 个分组`
@@ -62,7 +66,7 @@ export function overviewHtml(room, avatar, stamp) {
 
   const progressBar = `<div class="swarm-progress-bar" data-tone="${esc(progressTone)}">
     <span class="swarm-progress-icon" data-tone="${esc(progressTone)}">${
-      progressTone === "done" || progressTone === "recorded"
+      progressTone === "done"
         ? glyphCheck(12)
         : progressTone === "failed"
           ? "!"
