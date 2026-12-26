@@ -303,6 +303,7 @@ export function installSwarmPanel(container, hooks) {
     return {
       level: "session",
       roomId,
+      room: run || null,
       sessionId,
       projectPath,
       projectName: "",
@@ -317,6 +318,7 @@ export function installSwarmPanel(container, hooks) {
     const level = ctx.level || (ctx.roomId || ctx.sessionId ? "session" : ctx.projectPath ? "project" : "session");
     const nextKey = JSON.stringify([level, ctx.projectPath || "", ctx.roomId || "", ctx.sessionId || ""]);
     if (!force && starmapCtrl && starmapKey === nextKey && pane.querySelector(".galaxia-3l-root")) {
+      starmapCtrl.setRoom?.(ctx.room || null);
       return;
     }
     disposeStarmap();
@@ -328,6 +330,7 @@ export function installSwarmPanel(container, hooks) {
       sessionId: ctx.sessionId || "",
       sessionTitle: ctx.sessionTitle || "",
       roomId: ctx.roomId || "",
+      room: ctx.room || null,
       agentType: ctx.agentType || "",
       compact: true,
       hideExit: true,
@@ -483,6 +486,8 @@ export function installSwarmPanel(container, hooks) {
     if (viewingRecord && !opening && !ownerChanged) return;
     if (opening || ownerChanged || !starmapContext) {
       starmapContext = inferSessionStarmapContext(scope, current);
+    } else if (starmapContext.level === "session") {
+      starmapContext.room = current || null;
     }
     if (starmapContext.level === "project") {
       const pLabel = starmapContext.projectName || String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() || "项目";
@@ -541,6 +546,7 @@ export function installSwarmPanel(container, hooks) {
       sessionId: detail.sessionId || "",
       sessionTitle: detail.sessionTitle || "",
       roomId: detail.roomId || "",
+      room: detail.room !== undefined ? detail.room : (inferredLevel === "session" && !detail.roomId && (!detail.sessionId || detail.sessionId === scope.owner) ? current || null : null),
       agentType: detail.agentType || "",
       avatar: detail.avatar || null,
       markdown: detail.markdown || null,

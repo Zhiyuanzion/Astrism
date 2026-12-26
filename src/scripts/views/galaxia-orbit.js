@@ -39,20 +39,53 @@ export function orbitLayout(width, height, total) {
   return { cx, cy, rx, ry, compact, label, size: size || 1, coords: coords || [] };
 }
 
-// A smaller, evenly spaced ring may collide even if a larger one fits.
-// In that case reuse evenly distributed slots from the validated full ring.
-export function orbitPage(width, height, count, requestedPage) {
+// Never paginate: if nodes exceed one orbit ring, add concentric outer rings and expand stage size.
+export function orbitPage(width, height, count) {
   const full = orbitLayout(width, height, count);
-  const pages = Math.max(1, Math.ceil(count / full.size));
-  const page = Math.min(pages - 1, Math.max(0, requestedPage));
-  const pageSize = Math.ceil(count / pages);
-  const first = page * pageSize;
-  const n = Math.min(pageSize, count - first);
-  const layout = n === full.size ? full : orbitLayout(width, height, n);
-  if (layout.coords.length < n) {
-    layout.coords = Array.from({length: n}, (_, i) => full.coords[Math.floor(i * full.size / n)]);
+  if (count <= full.size) {
+    const layout = count === full.size ? full : orbitLayout(width, height, count);
+    if (layout.coords.length < count) {
+      layout.coords = Array.from({length: count}, (_, i) => full.coords[Math.floor(i * full.size / count)]);
+    }
+    return {layout, stageWidth: width, stageHeight: height, first: 0, page: 0, pages: 1, count};
   }
-  return {layout, first, page, pages, count: n};
+
+  const compact = full.compact;
+  const label = full.label;
+  const box = compact ? 82 : 91;
+  const ringStepX = label + 18;
+  const ringStepY = box + 16;
+  const rings = [];
+  let remaining = count;
+  let rIdx = 0;
+  while (remaining > 0) {
+    const rx = full.rx + rIdx * ringStepX;
+    const ry = full.ry + rIdx * ringStepY;
+    const approxPerim = TAU * Math.sqrt((rx * rx + ry * ry) / 2);
+    const cap = rIdx === 0 ? full.size : Math.max(6, Math.floor(approxPerim / Math.max(label + 8, box + 8)));
+    const take = Math.min(remaining, cap);
+    rings.push({ rx, ry, take, offset: rIdx % 2 === 1 ? 0.5 : 0 });
+    remaining -= take;
+    rIdx++;
+  }
+
+  const maxRing = rings[rings.length - 1];
+  const stageWidth = Math.max(width, Math.ceil((maxRing.rx + label / 2 + 18) * 2));
+  const stageHeight = Math.max(height, Math.ceil((maxRing.ry + box / 2 + 28) * 2));
+  const cx = Math.round(stageWidth / 2);
+  const cy = Math.round(stageHeight / 2 - 12);
+  const coords = [];
+  for (const ring of rings) {
+    for (let i = 0; i < ring.take; i++) {
+      const angle = (i + ring.offset) * TAU / ring.take - Math.PI / 2;
+      coords.push({
+        x: Math.round(cx + Math.cos(angle) * ring.rx),
+        y: Math.round(cy + Math.sin(angle) * ring.ry),
+      });
+    }
+  }
+  const layout = { cx, cy, rx: full.rx, ry: full.ry, compact, label, size: count, coords };
+  return { layout, stageWidth, stageHeight, first: 0, page: 0, pages: 1, count };
 }
 
 function sky(width, height, {cx,cy,rx,ry,compact}) {
@@ -87,10 +120,12 @@ export function renderOrbit(viewport, model, state, avatar) {
   const { entries, core, empty } = model;
   const query = state.query.trim().toLowerCase();
   const matches = query ? entries.filter(n => [n.title,n.agent,n.path,n.detail,n.role].join(" ").toLowerCase().includes(query)) : entries;
-  const width = Math.max(304, viewport.clientWidth);
-  const height = Math.max(340, viewport.clientHeight);
-  const slice = model.prism ? prismPage(width,height,matches,state.page)
-    : orbitPage(width,height,matches.length,state.page);
+  const baseWidth = Math.max(304, viewport.clientWidth);
+  const baseHeight = Math.max(340, viewport.clientHeight);
+  const slice = model.prism ? prismPage(baseWidth,baseHeight,matches,state.page)
+    : orbitPage(baseWidth,baseHeight,matches.length,state.page);
+  const width = slice.stageWidth || baseWidth;
+  const height = slice.stageHeight || baseHeight;
   const {layout,page,pages} = slice;
   state.page = page;
   const visible = slice.visible ?? matches.slice(slice.first,slice.first+slice.count);

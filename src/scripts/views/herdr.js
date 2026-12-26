@@ -3908,6 +3908,7 @@ export function initHerdrView(container, hooks = {}) {
         }))) return;
         await api.herdrAgentHistoryDelete(row.session.path);
         historySessions = historySessions.filter(h => "past:" + h.id !== sid);
+        store.herdr.historySessions = historySessions;
         historyRequest++;
         historyLoadedAt = 0;
         detailsBySessionId.delete(sid);
@@ -4286,6 +4287,7 @@ export function initHerdrView(container, hooks = {}) {
           for (const h of rows) if (h.managed_id) bindNativeSession(h.managed_id,h.session_id);
           detectHistoryChanges(rows);
           historySessions = rows;
+          store.herdr.historySessions = rows;
           indexMembers(rows);
           renderSidebar();
           if (resumeKey && registryReady && activeSubView === "chat" && !drafts.size && !activeStreams.size &&

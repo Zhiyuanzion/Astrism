@@ -28,6 +28,7 @@ export const store = {
     sessions: [],
     agents: [],
     agentSessions: [],
+    historySessions: [],
     selectedSessionId: null,
     logsBySession: new Map(),
     wsStatus: "idle",

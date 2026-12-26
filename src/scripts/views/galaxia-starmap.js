@@ -370,7 +370,16 @@ function collectProjects({ getProjectFolders } = {}) {
     } catch {}
   }
 
-  // 2. Agent session records
+  // 2. Agent session records (enriched with native CLI children from historySessions)
+  const historyRows = Array.isArray(store.herdr?.historySessions) ? store.herdr.historySessions : [];
+  const historyByManagedId = new Map();
+  const historyBySessionId = new Map();
+  for (const h of historyRows) {
+    if (h.managed_id && !historyByManagedId.has(h.managed_id)) historyByManagedId.set(h.managed_id, h);
+    if (h.session_id && !historyBySessionId.has(h.session_id)) historyBySessionId.set(h.session_id, h);
+  }
+  const matchedHistoryIds = new Set();
+
   for (const s of store.herdr?.agentSessions || []) {
     const cwd = s.cwd || s.project_dir || s.project || "";
     const proj = ensureProj(cwd);
@@ -378,6 +387,17 @@ function collectProjects({ getProjectFolders } = {}) {
     const key = String(s.id || s.session_id || s.agent_session_id || s.path || "");
     if (!key || proj.sessionKeys.has(key)) continue;
     proj.sessionKeys.add(key);
+    const linkedHistory =
+      historyByManagedId.get(s.id) ||
+      (s.agent_session_id ? historyBySessionId.get(s.agent_session_id) : null) ||
+      (s.session_id ? historyBySessionId.get(s.session_id) : null) ||
+      null;
+    if (linkedHistory?.id) matchedHistoryIds.add(String(linkedHistory.id));
+    const children = Array.isArray(s.children) && s.children.length
+      ? s.children
+      : Array.isArray(linkedHistory?.children)
+        ? linkedHistory.children
+        : [];
     const rawSt = String(s.status || "").toLowerCase();
     const attention = Boolean(s.attention || rawSt === "attention" || rawSt === "waiting_input");
     const busy = Boolean(
@@ -386,18 +406,47 @@ function collectProjects({ getProjectFolders } = {}) {
     proj.sessions.push({
       id: key,
       sid: String(s.session_id || s.agent_session_id || s.id || key),
-      title: s.title || s.summary || "未命名会话",
-      agent: s.agent_type || s.agent || "agent",
-      model: s.model || "",
+      title: s.title || s.summary || linkedHistory?.title || "未命名会话",
+      agent: s.agent_type || s.agent || linkedHistory?.agent || "agent",
+      model: s.model || linkedHistory?.model || "",
       status: attention ? "attention" : busy ? "working" : rawSt || "idle",
       busy,
       attention,
-      path: s.path || "",
+      path: s.path || linkedHistory?.path || "",
       cwd: proj.path,
       updatedAt: Number(s.updated_at_ms || s.updated_at || s.mtime_ms || 0) || 0,
-      children: Array.isArray(s.children) ? s.children : [],
+      children,
       roomId: null,
       raw: s,
+    });
+  }
+
+  // 2b. Unmatched native CLI history sessions (with their own sub-agent children)
+  for (const h of historyRows) {
+    if (h.id && matchedHistoryIds.has(String(h.id))) continue;
+    const cwd = h.cwd || h.project_dir || h.project || "";
+    const proj = ensureProj(cwd);
+    if (!proj) continue;
+    const key = String(h.id ? `past:${h.id}` : h.session_id || h.path || "");
+    if (!key || proj.sessionKeys.has(key)) continue;
+    proj.sessionKeys.add(key);
+    const rawSt = String(h.status || h.member_status || "").toLowerCase();
+    const busy = ACTIVE_STATES.has(rawSt);
+    proj.sessions.push({
+      id: key,
+      sid: String(h.session_id || h.id || key),
+      title: h.title || h.summary || "历史会话",
+      agent: h.agent || h.agent_type || "agent",
+      model: h.model || "",
+      status: busy ? "working" : rawSt || "recorded",
+      busy,
+      attention: false,
+      path: h.path || "",
+      cwd: proj.path,
+      updatedAt: Number(h.updated_at_ms || h.updated_at || h.mtime_ms || 0) || 0,
+      children: Array.isArray(h.children) ? h.children : [],
+      roomId: null,
+      raw: h,
     });
   }
 
@@ -546,37 +595,57 @@ function buildLevel3Nodes({ room, sessionRecord }) {
     return nodes;
   }
 
-  // Fallback: native child sub-agents from sessionRecord
-  const children = Array.isArray(sessionRecord?.children) ? sessionRecord.children : [];
-  return children.map((child, idx) => {
-    const id = String(child.id || child.path || `child-${idx}`);
-    const agentType = child.agent || child.agent_type || "subagent";
-    return {
-      id,
-      agentType,
-      name: child.member_name || agentShortName(agentType) || `子代理 ${idx + 1}`,
-      role: child.title || "子代理",
-      model: child.model || "",
-      status: child.member_status || child.status || "recorded",
-      tone: statusTone(child.member_status || child.status || "recorded"),
-      summary: cleanPreview(child.last_message || child.summary || child.title || "有记录", 90),
-      task: child.title || "",
-      output: child.last_message || child.summary || child.result || "",
-      files: normalizeScopeList(child),
-      error: child.error || "",
-      elapsed: formatDurationMs(child.duration_ms),
-      recordKey: id,
-      member: {
+  // Fallback: native child sub-agents from sessionRecord (recursively flattened to match nativeRun)
+  const rootChildren = Array.isArray(sessionRecord?.children) ? sessionRecord.children : [];
+  const flatNodes = [];
+  const seen = new Set();
+  function walkChildren(list, parent) {
+    for (let idx = 0; idx < list.length; idx++) {
+      const child = list[idx];
+      if (!child || typeof child !== "object") continue;
+      const id = String(child.id || child.path || `child-${flatNodes.length}-${idx}`);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const agentType = child.agent || child.agent_type || "subagent";
+      const name = child.member_name || agentShortName(agentType) || `子代理 ${flatNodes.length + 1}`;
+      const task = child.title && child.title !== name && child.title !== child.session_id ? child.title : "";
+      const status = child.member_status || child.status || "recorded";
+      const member = {
         key: id,
         agent_type: agentType,
-        display_name: child.member_name || agentShortName(agentType),
-        role: child.title || "",
+        display_name: name,
+        role: task,
         model: child.model || "",
-        status: child.member_status || "recorded",
+        status,
         record: child,
-      },
-    };
-  });
+        depth: parent ? parent.depth + 1 : 0,
+        parent: parent?.key,
+        parentName: parent?.display_name,
+      };
+      flatNodes.push({
+        id,
+        agentType,
+        name,
+        role: task || "子代理",
+        model: child.model || "",
+        status,
+        tone: statusTone(status),
+        summary: cleanPreview(child.last_message || child.summary || child.result || task || "有记录", 90),
+        task,
+        output: child.last_message || child.summary || child.result || "",
+        files: normalizeScopeList(child),
+        error: child.error || "",
+        elapsed: formatDurationMs(child.duration_ms),
+        recordKey: id,
+        member,
+      });
+      if (Array.isArray(child.children) && child.children.length) {
+        walkChildren(child.children, member);
+      }
+    }
+  }
+  walkChildren(rootChildren, null);
+  return flatNodes;
 }
 
 function tryOpenSessionFallback(sid, projectPath) {
@@ -729,14 +798,40 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
   function findSessionRecord(proj) {
     if (!state.sessionId) return null;
+    const rawSid = String(state.sessionId);
+    const bareSid = rawSid.replace(/^past:/, "");
+    const historyRows = Array.isArray(store.herdr?.historySessions) ? store.herdr.historySessions : [];
+    const matchHistoryChildren = (rec) => {
+      if (Array.isArray(rec?.children) && rec.children.length) return rec.children;
+      const hit = historyRows.find(
+        (h) =>
+          (rec?.id && (h.managed_id === rec.id || h.id === rec.id || `past:${h.id}` === rec.id)) ||
+          (rec?.sid && (h.session_id === rec.sid || h.id === rec.sid)) ||
+          (rec?.raw?.agent_session_id && h.session_id === rec.raw.agent_session_id)
+      );
+      return Array.isArray(hit?.children) ? hit.children : [];
+    };
+
     const list = proj?.sessions || [];
-    const hit = list.find((s) => s.id === state.sessionId || s.sid === state.sessionId);
-    if (hit) return hit;
+    const hit = list.find(
+      (s) =>
+        s.id === rawSid ||
+        s.sid === rawSid ||
+        s.id === bareSid ||
+        s.sid === bareSid ||
+        s.id === `past:${bareSid}` ||
+        s.raw?.agent_session_id === rawSid ||
+        s.raw?.agent_session_id === bareSid
+    );
+    if (hit) {
+      const children = matchHistoryChildren(hit);
+      return children.length !== (hit.children?.length || 0) ? { ...hit, children } : hit;
+    }
     for (const s of store.herdr?.agentSessions || []) {
-      if (s.id === state.sessionId || s.session_id === state.sessionId || s.agent_session_id === state.sessionId) {
-        return {
-          id: s.id || state.sessionId,
-          sid: s.session_id || s.agent_session_id || s.id || state.sessionId,
+      if (s.id === rawSid || s.session_id === rawSid || s.agent_session_id === rawSid || s.agent_session_id === bareSid) {
+        const rec = {
+          id: s.id || rawSid,
+          sid: s.session_id || s.agent_session_id || s.id || rawSid,
           title: s.title || state.sessionTitle || "当前对话",
           agent: s.agent_type || s.agent || state.agentType || "agent",
           model: s.model || "",
@@ -744,6 +839,23 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
           cwd: s.cwd || state.projectPath || "",
           children: Array.isArray(s.children) ? s.children : [],
           raw: s,
+        };
+        rec.children = matchHistoryChildren(rec);
+        return rec;
+      }
+    }
+    for (const h of historyRows) {
+      if (h.id === rawSid || h.id === bareSid || `past:${h.id}` === rawSid || h.session_id === rawSid || h.session_id === bareSid || h.managed_id === rawSid) {
+        return {
+          id: h.id ? `past:${h.id}` : rawSid,
+          sid: h.session_id || h.id || rawSid,
+          title: h.title || state.sessionTitle || "当前对话",
+          agent: h.agent || h.agent_type || state.agentType || "agent",
+          model: h.model || "",
+          status: h.status || h.member_status || "recorded",
+          cwd: h.cwd || state.projectPath || "",
+          children: Array.isArray(h.children) ? h.children : [],
+          raw: h,
         };
       }
     }
@@ -775,18 +887,18 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
   function lazyFetchAgentSessions() {
     if (state.loadedSessionsOnce) return;
-    if ((store.herdr?.agentSessions || []).length > 0) {
+    if ((store.herdr?.historySessions || []).length > 0) {
       state.loadedSessionsOnce = true;
       return;
     }
     state.loadedSessionsOnce = true;
     if (typeof api?.listAgentSessions === "function") {
       Promise.resolve()
-        .then(() => api.listAgentSessions(null, 80))
+        .then(() => api.listAgentSessions())
         .then((res) => {
           const rows = Array.isArray(res) ? res : Array.isArray(res?.sessions) ? res.sessions : [];
-          if (rows.length && !(store.herdr.agentSessions || []).length) {
-            store.herdr.agentSessions = rows;
+          if (rows.length && !(store.herdr.historySessions || []).length) {
+            store.herdr.historySessions = rows;
             if (!destroyed) render();
           }
         })
@@ -1238,8 +1350,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     if (readout) readout.textContent = `${Math.round(v.scale * 100)}%`;
   }
 
-  function orbitViewKey(viewport) {
-    return `${state.level}|${state.projectPath}|${state.roomId || state.sessionId}|${viewport.clientWidth}x${viewport.clientHeight}`;
+  function orbitViewKey(viewport, mw = 0, mh = 0) {
+    return `${state.level}|${state.projectPath}|${state.roomId || state.sessionId}|${viewport.clientWidth}x${viewport.clientHeight}|${mw}x${mh}`;
   }
 
   function computeFit(viewport, mw, mh) {
@@ -1318,7 +1430,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     const viewport = root.querySelector(".galaxia-canvas-viewport");
     if (viewport) {
       const {width,height} = renderOrbit(viewport, model, state, opts.avatar);
-      const viewKey = orbitViewKey(viewport);
+      const viewKey = orbitViewKey(viewport, width, height);
       if (!state.view || state.viewKey !== viewKey) {
         state.viewKey = viewKey;
         state.view = computeFit(viewport, width, height);
@@ -1437,6 +1549,15 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
   function setLevel(patch = {}) {
     cancelSelection();
+    const targetChanged =
+      (patch.level && patch.level !== "session") ||
+      (patch.sessionId !== undefined && patch.sessionId !== state.sessionId) ||
+      (patch.roomId !== undefined && patch.roomId !== state.roomId);
+    if (patch.room !== undefined) {
+      injectedRoom = patch.room || null;
+    } else if (targetChanged) {
+      injectedRoom = null;
+    }
     if (patch.level) state.level = patch.level;
     if (patch.projectPath !== undefined) state.projectPath = patch.projectPath;
     if (patch.projectName !== undefined) state.projectName = patch.projectName;
@@ -1910,6 +2031,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     setRoom(nextRoom) {
       injectedRoom = nextRoom || null;
       if (nextRoom?.id) state.roomId = nextRoom.id;
+      else if (String(state.roomId || "").startsWith("native:")) state.roomId = "";
       rerenderSafe();
     },
     refresh: () => render(),

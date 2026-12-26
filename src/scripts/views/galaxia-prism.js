@@ -3,31 +3,64 @@ export function spectrum(i) {
   return "var(--spectrum-" + colors[i % colors.length] + ")";
 }
 
-// A short planning column stays visible while longer execution lists are paged.
-export function prismPage(width, height, entries, requested) {
+// Never paginate: when a side exceeds one vertical column, split evenly into multiple columns
+// and expand the stage width so fit-to-viewport keeps every node visible without overlap.
+export function prismPage(width, height, entries) {
   const compact = width < 550 || height < 400;
-  const cx = width/2, cy = height/2 - 10;
-  const rx = Math.min(width*.345, 355);
-  const label = Math.min(156, Math.floor(width*.29));
-  const pitch = compact ? 85 : 100;
-  const limit = Math.max(1, Math.floor((height - 42)/pitch));
+  const label = Math.min(148, Math.max(92, Math.floor(width * .28)));
+  const pitch = compact ? 84 : 98;
+  const perCol = Math.max(1, Math.floor((height - 48) / pitch));
   const plans = entries.filter(n => n.phase === "plan");
   const actions = entries.filter(n => n.phase !== "plan");
-  const pages = Math.max(1, Math.ceil(Math.max(plans.length,actions.length)/limit));
-  const page = Math.max(0, Math.min(requested, pages-1));
+
+  const planCols = plans.length ? Math.max(1, Math.ceil(plans.length / perCol)) : 0;
+  const actionCols = actions.length ? Math.max(1, Math.ceil(actions.length / perCol)) : 0;
+  const baseRx = Math.min(Math.max(width * .33, compact ? 116 : 168), 320);
+  const colStep = Math.max(label + 14, compact ? 104 : 132);
+  const padX = Math.ceil(label / 2) + 18;
+  const leftSpan = planCols ? baseRx + (planCols - 1) * colStep + padX : baseRx * .55;
+  const rightSpan = actionCols ? baseRx + (actionCols - 1) * colStep + padX : baseRx * .55;
+
+  const stageWidth = Math.max(width, Math.ceil(leftSpan + rightSpan));
+  const extraX = Math.max(0, stageWidth - (leftSpan + rightSpan));
+  const cx = Math.round(leftSpan + extraX / 2);
+  const cy = Math.round(height / 2 - 10);
+
   const coords = [], visible = [];
-  for (const column of [plans,actions]) {
-    const side = column === plans ? -1 : 1;
-    const start = Math.max(0, Math.min(page, Math.ceil(column.length / limit) - 1)) * limit;
-    const rows = column.slice(start,start+limit);
-    const spacing = Math.min(pitch*1.45,(height-139)/Math.max(1,rows.length-1));
-    rows.forEach((entry,i) => {
-      const y = cy + (i-(rows.length-1)/2)*spacing;
-      coords.push({x:cx+side*rx, y, index:start+i, hue:rows.length > 1 ? Math.round(6*i/(rows.length-1)) : 4});
-      visible.push(entry);
-    });
+  for (const [column, side, colCount] of [[plans, -1, planCols], [actions, 1, actionCols]]) {
+    if (!column.length) continue;
+    const baseSize = Math.floor(column.length / colCount);
+    const rem = column.length % colCount;
+    let cursor = 0;
+    for (let c = 0; c < colCount; c++) {
+      const count = baseSize + (c < rem ? 1 : 0);
+      const rows = column.slice(cursor, cursor + count);
+      const x = Math.round(cx + side * (baseRx + c * colStep));
+      const availH = Math.max(0, height - 134);
+      const spacing = rows.length > 1 ? Math.min(pitch * 1.4, availH / (rows.length - 1)) : 0;
+      const stagger = colCount > 1 && c % 2 === 1 && rows.length < perCol ? spacing * .18 : 0;
+      rows.forEach((entry, i) => {
+        const y = Math.round(cy + (i - (rows.length - 1) / 2) * spacing + stagger);
+        const globalIdx = cursor + i;
+        coords.push({
+          x,
+          y,
+          index: globalIdx,
+          hue: column.length > 1 ? Math.round(6 * globalIdx / (column.length - 1)) : 4,
+        });
+        visible.push(entry);
+      });
+      cursor += count;
+    }
   }
-  return {layout:{cx,cy,rx,ry:height*.36,coords,compact,label},visible,page,pages};
+  return {
+    layout: { cx, cy, rx: baseRx, ry: height * .36, coords, compact, label },
+    stageWidth,
+    stageHeight: height,
+    visible,
+    page: 0,
+    pages: 1,
+  };
 }
 
 export function prismRay(layout, point, planning, classes) {
