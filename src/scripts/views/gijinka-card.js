@@ -106,30 +106,81 @@ const headFrames = new Map([
 // WebView2 can alias a large object-view-box at small sizes. Render lossless
 // display levels once per character and let the browser choose for the screen.
 const portraits = new Set();
+function portraitLevels(img, key, frame) {
+  const [cx, top, width] = headFrames.get(key);
+  const levels = [];
+  for (const size of [64, 144, 288, 432]) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.imageSmoothingQuality = "high";
+    const w = size / width;
+    ctx.drawImage(img, size / 2 - cx * w, -top * w, w, w * (img.displayHeight ?? img.naturalHeight) / (img.displayWidth ?? img.naturalWidth));
+    levels.push({size, url: canvas.toDataURL("image/png")});
+  }
+  const set = base => "image-set(" + levels.filter(l => l.size >= base)
+    .map(l => 'url("' + l.url + '") ' + (l.size / base) + "x").join(",") + ")";
+  return "--small-" + frame + ":" + set(64) + ";--large-" + frame + ":" + set(144) + ";";
+}
+
+function showFrame(rule, frame) {
+  rule.style.setProperty("--portrait", "var(--small-" + frame + ")");
+  rule.style.setProperty("--large-portrait", "var(--large-" + frame + ")");
+}
+
+// drawImage on an animated <img> always uses the first frame. Decode the
+// blink separately, then share the two cached sets across all avatar slots.
+async function installBlink(src, key, rule) {
+  if (!window.ImageDecoder) return;
+  const response = await fetch(src);
+  if (!response.ok) return;
+  const decoder = new ImageDecoder({type: "image/png", data: await response.arrayBuffer()});
+  try {
+    await decoder.tracks.ready;
+    if (decoder.tracks.selectedTrack?.frameCount !== 2) return;
+    const {image: first} = await decoder.decode({frameIndex: 0});
+    const delay = first.duration / 1000;
+    first.close();
+    const {image: second} = await decoder.decode({frameIndex: 1});
+    try {
+      const duration = second.duration / 1000;
+      if (!(delay > 0 && duration > 0)) return;
+      const closed = portraitLevels(second, key, "closed");
+      if (!closed) return;
+      rule.style.cssText += closed;
+      const blink = () => {
+        showFrame(rule, "closed");
+        setTimeout(() => {
+          showFrame(rule, "open");
+          setTimeout(blink, delay);
+        }, duration);
+      };
+      setTimeout(blink, delay);
+    } finally {
+      second.close();
+    }
+  } finally {
+    decoder.close();
+  }
+}
+
 export function installHeadPortraits() {
   document.addEventListener("load", e => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
-    const key = /^assets\/gijinka\/([a-z]+)\.png$/.exec(img.getAttribute("src"))?.[1];
+    const src = img.getAttribute("src");
+    const key = /^assets\/gijinka\/([a-z]+)\.png$/.exec(src)?.[1];
     if (!headFrames.has(key) || portraits.has(key)) return;
-    const [cx, top, width] = headFrames.get(key);
-    const levels = [];
-    for (const size of [64, 144, 288, 432]) {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = size;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      ctx.imageSmoothingQuality = "high";
-      const w = size / width;
-      ctx.drawImage(img, size / 2 - cx * w, -top * w, w, w * img.naturalHeight / img.naturalWidth);
-      levels.push({size, url: canvas.toDataURL("image/png")});
-    }
-    const set = base => "image-set(" + levels.filter(l => l.size >= base)
-      .map(l => 'url("' + l.url + '") ' + (l.size / base) + "x").join(",") + ")";
+    const open = portraitLevels(img, key, "open");
+    if (!open) return;
     const style = document.createElement("style");
-    const selector = 'img[src="assets/gijinka/' + key + '.png"]';
-    style.textContent = selector + "{--portrait:" + set(64) + ";--large-portrait:" + set(144) + "}";
+    style.textContent = 'img[src="' + src + '"]{' + open + '}';
     document.head.append(style);
     portraits.add(key);
+    const rule = style.sheet.cssRules[0];
+    showFrame(rule, "open");
+    installBlink(img.src, key, rule)
+      .catch(err => console.warn("Avatar animation unavailable", key, err));
   }, true);
 }
