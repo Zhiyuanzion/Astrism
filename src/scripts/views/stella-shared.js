@@ -372,13 +372,7 @@ export function getGatewayModelOptions() {
   if (cur && !opts.some((o) => o.value === cur)) {
     opts.unshift({ value: cur, label: cur, sub: "当前" });
   }
-  if (!opts.length) {
-    opts.push({
-      value: "agy-cli/gemini-4-hydrogen",
-      label: "Gemini 4 Hydrogen",
-      sub: "默认",
-    });
-  }
+  opts.unshift({ value: "", label: "未选模型", sub: "请手动选择" });
   return opts;
 }
 
@@ -412,6 +406,7 @@ export function formatReasoningShort(level) {
 
 export function getGatewayReasoningOptions(modelId) {
   const opts = [{ value: "", label: "默认推理", sub: "跟随模型" }];
+  if (!String(modelId || "").trim()) return opts;
   const found = gatewayModels().find((m) => m.id === modelId);
   const levels =
     Array.isArray(found?.reasoning_levels) && found.reasoning_levels.length
@@ -487,11 +482,11 @@ export function getAgentSelectOptions(agentSvgFn, agentDisplayNameFn) {
   });
 }
 
-export function applyNexusStateSnapshot(next) {
+export function applyNexusStateSnapshot(next, { mergeRooms, notify = true } = {}) {
   if (!next) return;
   store.nexus.chief_name = next.chief_name || "Stella";
   store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
-  store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
+  store.nexus.brain_model = typeof next.brain_model === "string" ? next.brain_model : (store.nexus.brain_model || "");
   store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
   store.nexus.brain_agent = next.brain_agent || "antigravity";
   store.nexus.brain_terminal_id = next.brain_terminal_id || null;
@@ -499,7 +494,10 @@ export function applyNexusStateSnapshot(next) {
   store.nexus.missions = Array.isArray(next.missions) ? next.missions : [];
   store.nexus.memories = Array.isArray(next.memories) ? next.memories : [];
   store.nexus.schedules = Array.isArray(next.schedules) ? next.schedules : [];
-  store.nexus.swarm_rooms = Array.isArray(next.swarm_rooms) ? next.swarm_rooms : [];
+  const rooms = Array.isArray(next.swarm_rooms) ? next.swarm_rooms : [];
+  if (mergeRooms) mergeRooms(rooms);
+  else store.nexus.swarm_rooms = rooms;
+  if (next.docs) store.nexus.docs = next.docs;
   for (const r of store.nexus.swarm_rooms) {
     const map = store.nexus.swarmStreaming?.[r.id];
     if (!map) continue;
@@ -510,7 +508,7 @@ export function applyNexusStateSnapshot(next) {
       if (!stillWorking) delete map[key];
     }
   }
-  notifyStore("nexus");
+  if (notify) notifyStore("nexus");
 }
 
 export const sharedUiState = {

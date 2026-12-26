@@ -36,7 +36,7 @@ export const store = {
   nexus: {
     chief_name: "中枢",
     chief_avatar: DEFAULT_CHIEF_AVATAR,
-    brain_model: "agy-cli/gemini-4-hydrogen",
+    brain_model: "",
     brain_reasoning_effort: null,
     brain_agent: "antigravity",
     brain_terminal_id: null,

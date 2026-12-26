@@ -258,6 +258,7 @@ export function renderDrawerBodyHtml(tab, uiState) {
         <div class="account-note" style="font-family:var(--font-mono);word-break:break-all;">${escapeHtml(
           docs.docs_dir || "本地 Markdown 身份与规则档案"
         )}</div>
+        ${activeDoc !== "MEMORY.md" && docs.default_profile_revision ? `<div class="account-note">${(docs.differing_defaults || []).includes(activeDoc) ? `当前档案与内置默认 v${escapeHtml(String(docs.default_profile_revision))} 不同；保留原内容，不自动覆盖。` : `内置默认 v${escapeHtml(String(docs.default_profile_revision))}`}</div>` : ""}
         <textarea class="input input-mono doc-textarea" id="orch-doc-textarea" rows="13">${escapeHtml(docContent)}</textarea>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <span class="account-note" id="orch-doc-tip">${escapeHtml(uiState.docTip || "自动注入总控与群聊提示词")}</span>

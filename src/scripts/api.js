@@ -166,7 +166,7 @@ const mockState = {
   nexus: {
     chief_name: "中枢",
     chief_avatar: DEFAULT_CHIEF_AVATAR,
-    brain_model: "agy-cli/gemini-4-hydrogen",
+    brain_model: "",
     brain_reasoning_effort: null,
     brain_agent: "antigravity",
     brain_terminal_id: null,
@@ -596,8 +596,9 @@ async function invokeCmd(cmd, args = {}) {
     case "nexus_load_state":
       return structuredClone(mockState.nexus);
     case "nexus_set_brain":
-      if (args.brainModel && String(args.brainModel).trim()) {
+      if (args.brainModel !== undefined && args.brainModel !== null) {
         mockState.nexus.brain_model = String(args.brainModel).trim();
+        if (!mockState.nexus.brain_model) mockState.nexus.brain_reasoning_effort = null;
       }
       if (args.brainReasoningEffort !== undefined && args.brainReasoningEffort !== null) {
         const clean = String(args.brainReasoningEffort).trim();

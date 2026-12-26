@@ -20,7 +20,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const chiefName = store.nexus.chief_name || "Stella";
   const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const starters=gateway() ? STARTER_PROMPTS.filter(p=>!p.service || getService(p.service)) : [];
-  const curBrainModel = store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
+  const curBrainModel = store.nexus.brain_model || "";
   const galaxiaRooms = store.nexus.swarm_rooms || [];
   const hasLiveGalaxia = galaxiaRooms.some((r) => ["planning", "running", "working"].includes(r.hive?.status));
   const awaitingDispersion = galaxiaRooms.some((r) => r.hive?.pending_dispersion?.status === "awaiting_confirm");
@@ -184,7 +184,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   function mountChiefModelPicker() {
     if (!brainHostEl) return;
     const options = getGatewayModelOptions();
-    let currentModel = store.nexus.brain_model || curBrainModel;
+    let currentModel = store.nexus.brain_model || "";
     let currentEffort = String(store.nexus.brain_reasoning_effort || "").trim();
 
     brainHostEl.innerHTML = `
@@ -611,6 +611,11 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     if (!gateway()) return openPlugins?.();
     const clean = String(text || "").trim();
     if (!clean || store.nexus.thinking) return;
+    if (!String(store.nexus.brain_model || "").trim()) {
+      inputEl.value = clean;
+      brainHostEl?.querySelector("[data-mtp-trigger]")?.click();
+      return;
+    }
     store.nexus.thinking = true;
     store.nexus.streamingText = "";
     store.nexus.streamingTools = [];

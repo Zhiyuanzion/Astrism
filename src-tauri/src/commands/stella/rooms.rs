@@ -914,6 +914,9 @@ impl SwarmChain {
                 .await?;
                 Ok((reply.reply, reply.agent_session_id))
             } else {
+                if snapshot.brain_model.trim().is_empty() {
+                    return Err("请先为 Stella 选择模型，或直接 @ 群成员".into());
+                }
                 let reply = tokio::select! {
                     biased;
                     _ = events.wait_inactive() => Err("Swarm 回复请求已取消，未自动重试".into()),

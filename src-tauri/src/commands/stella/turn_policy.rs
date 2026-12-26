@@ -1,0 +1,163 @@
+//! Route Stella's available read-only capabilities before contacting a model.
+//! This is a conservative capability gate, not a semantic intent classifier.
+//! An ambiguous utterance gets a normal answer or a clarification, never a
+//! broad discovery request. Native Agent's independent tool loop is unaffected.
+
+const GUIDE: &[&str] = &["query_astrism_guide"];
+const MEMORY: &[&str] = &["recall_memory"];
+const STATUS: &[&str] = &["query_agent_status", "inspect_hub_state"];
+const SESSIONS: &[&str] = &["list_sessions", "read_session"];
+const PROJECT: &[&str] = &["list_projects", "list_directory", "read_file", "search_files", "git_inspect"];
+const PLAN: &[&str] = &["query_agent_status", "inspect_hub_state", "query_astrism_guide", "list_projects", "list_directory", "read_file", "search_files", "git_inspect", "list_sessions"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TurnPolicy {
+    Conversation,
+    Guide,
+    Recall,
+    Status,
+    Sessions,
+    Project,
+    Plan,
+}
+
+fn contains_any(message: &str, terms: &[&str]) -> bool {
+    terms.iter().any(|term| message.contains(term))
+}
+
+impl TurnPolicy {
+    pub(super) fn classify(message: &str, previous_user: Option<&str>, has_project: bool, named_project: bool) -> Self {
+        let m = message.trim().to_lowercase();
+        let any = |terms: &[&str]| contains_any(&m, terms);
+        // Explicit continuation of a prior lookup can inherit its *read* scope.
+        // Bare acknowledgements never inherit an executable plan or tool set.
+        if matches!(m.as_str(), "继续查" | "再查一下" | "再看看" | "继续核实" | "再检查一下" | "check again" | "look again" | "continue checking") {
+            return match previous_user.map(|s| Self::classify(s, None, has_project, named_project)) {
+                Some(Self::Guide) => Self::Guide,
+                Some(Self::Recall) => Self::Recall,
+                Some(Self::Status) => Self::Status,
+                Some(Self::Sessions) => Self::Sessions,
+                Some(Self::Project) => Self::Project,
+                _ => Self::Conversation,
+            };
+        }
+        let deny_lookup = any(&["不要查", "别查", "不用查", "无需查", "不要检索", "别检索", "不需要检索", "不要扫描", "don't check", "do not check"]);
+        let deny_changes = any(&["不要执行", "别执行", "不要修改", "别修改", "不要改", "别改", "只读", "don't run", "do not run", "do not modify", "read only", "read-only"]);
+        let read = any(&["查", "看", "检查", "核实", "读取", "列", "找", "搜索", "有哪些", "多少", "在哪", "check", "look", "list", "read", "find", "search", "inspect", "show", "where"]);
+        let explicit_mutation = any(&["帮我修", "帮我改", "帮我优化", "请优化", "请修", "请改", "请修改", "请重构", "并修复", "并修改", "然后修复", "之后修改", "修改一下", "改一下", "写入", "运行测试", "执行命令", "派发任务", "提交到", "推送到", "合并到", "please fix", "please edit", "and fix", "and edit", "run tests", "commit changes", "push to", "merge into"]);
+        let explanation = any(&["是什么", "什么是", "什么意思", "原理", "怎么", "如何", "怎样", "为什么", "解释", "介绍", "对比", "区别", "what is", "how does", "how to use", "explain", "difference"]);
+        let product = any(&["astrism", "stella", "mirage", "lumen", "galaxia", "dispersion", "swarm", "project hub", "herdr", "magpie", "iris", "spark", "群聊", "星图", "分光", "插件", "worktree"]);
+        let agent = any(&["agent", "代理", "codex", "claude", "antigravity", "native", "omp", "dsh", "herdr", "成员", "终端", "群聊", "工作区"]);
+        let status = any(&["状态", "在干嘛", "在做什么", "忙不忙", "进度", "完成了吗", "结束了吗", "正在跑", "在跑", "工作中", "卡住", "等待审批", "在线", "离线", "运行中", "可用", "status", "progress", "running", "working", "idle", "connected", "available"]);
+        let memory = any(&["之前说", "以前说", "上次说", "记得", "还记", "回忆", "查记忆", "我的偏好", "remember", "recall", "last time", "previously"]);
+        let local = named_project || any(&["项目", "仓库", "代码", "源码", "文件", "目录", "分支", "提交", "diff", "git", "readme", "cargo.toml", "src/", "src-tauri", ":\\", "project", "repo", "file", "folder", "directory", "branch", "commit", "source"]);
+        let action = any(&["改代码", "修代码", "改一下", "修改", "修复", "优化", "改造", "实现", "添加", "更新", "构建", "重构", "删除", "写入", "创建", "新增", "运行", "执行", "派发", "委派", "安排", "下载", "安装", "定时", "计划任务", "提交", "推送", "合并", "implement", "fix", "refactor", "edit", "write", "create", "delete", "run ", "dispatch", "delegate", "download", "schedule", "push", "merge"]);
+        let actionable = local || agent || any(&["安排实验", "提醒我", "下载", "安装", "定时", "派发", "委派", "分光", "跑命令", "执行命令", "command", "schedule", "download", "delegate", "dispatch"]);
+        if deny_lookup { return Self::Conversation; }
+        if explanation && product && !(agent && status && any(&["现在", "当前", "实际", "本机", "right now", "current"])) {
+            return Self::Guide;
+        }
+        if agent && status && !any(&["状态是什么", "状态什么意思", "status means"]) {
+            return Self::Status;
+        }
+        if action && actionable && !explanation && !deny_changes && (!read || explicit_mutation) {
+            return Self::Plan;
+        }
+        if memory { return Self::Recall; }
+        let session = any(&["会话记录", "聊天记录", "对话记录", "历史会话", "会话列表", "转录", "session history", "chat history", "sessions", "transcript"]);
+        if session && !explanation { return Self::Sessions; }
+
+        if (local && (read || status) || has_project && read && any(&["这里", "这个", "当前", "check this", "inspect this"])) && !explanation { return Self::Project; }
+        if product && any(&["功能", "支持", "入口", "设置", "配置", "文档", "help", "feature", "support", "setup", "guide"]) {
+            return Self::Guide;
+        }
+        Self::Conversation
+    }
+
+    pub(super) fn tools(self) -> &'static [&'static str] {
+        match self {
+            Self::Conversation => &[],
+            Self::Guide => GUIDE,
+            Self::Recall => MEMORY,
+            Self::Status => STATUS,
+            Self::Sessions => SESSIONS,
+            Self::Project => PROJECT,
+            Self::Plan => PLAN,
+        }
+    }
+
+    pub(super) fn allows(self, name: &str) -> bool { self.tools().contains(&name) }
+
+    // Separate round and aggregate call limits: parallel batches cannot bypass
+    // the budget. One final tool-free answer is allowed after the last lookup.
+    pub(super) fn rounds(self) -> usize {
+        match self {
+            Self::Conversation => 0,
+            Self::Recall => 1,
+            Self::Guide | Self::Status | Self::Sessions => 2,
+            Self::Project => 3,
+            Self::Plan => 4,
+        }
+    }
+    pub(super) fn calls(self) -> usize {
+        match self {
+            Self::Conversation => 0,
+            Self::Recall => 1,
+            Self::Guide | Self::Status | Self::Sessions => 2,
+            Self::Project => 4,
+            Self::Plan => 6,
+        }
+    }
+    pub(super) fn take_call(self, remaining: &mut usize, name: &str) -> bool {
+        if *remaining == 0 || !self.allows(name) { return false; }
+        *remaining -= 1;
+        true
+    }
+    pub(super) fn permits_plan(self) -> bool { self == Self::Plan }
+    pub(super) fn needs_workspace(self) -> bool {
+        matches!(self, Self::Project | Self::Plan | Self::Status | Self::Sessions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TurnPolicy::*;
+    use super::TurnPolicy;
+    #[test]
+    fn routes_each_turn_to_a_narrow_tool_subset() {
+        for (message, expected) in [
+            ("你好", Conversation), ("解释一下 BFS", Conversation),
+            ("不用查项目，解释一下 BFS", Conversation), ("为什么 Stella 动不动检索所有项目", Guide),
+            ("Astrism 群聊怎么创建", Guide), ("你还记得之前我说的偏好吗", Recall),
+            ("看看 Codex 现在在干嘛", Status), ("查看历史会话列表", Sessions),
+            ("列出所有项目", Project), ("查看 Git 提交记录", Project), ("检查项目运行状态", Project),
+            ("不要修改，检查项目文件", Project), ("请改代码并运行测试", Plan), ("帮我优化 Astrism 项目", Plan), ("看看项目哪里能优化", Project), ("请安排实验", Plan),
+            ("OK", Conversation),
+        ] {
+            assert_eq!(TurnPolicy::classify(message, None, false, false), expected, "{message}");
+        }
+        assert_eq!(TurnPolicy::classify("查找 Astrism", None, false, true), Project);
+        assert_eq!(TurnPolicy::classify("你好", None, true, false), Conversation);
+        assert_eq!(TurnPolicy::classify("继续查", Some("看看 Codex 现在在干嘛"), false, false), Status);
+        assert_eq!(TurnPolicy::classify("嗯", Some("列出所有项目"), false, false), Conversation);
+        assert_eq!(TurnPolicy::classify("继续查", Some("请修改文件"), false, false), Conversation);
+        assert_eq!(Conversation.rounds(), 0);
+        assert!(Conversation.tools().is_empty());
+        assert!(!Status.allows("list_projects"));
+        assert_eq!(Guide.tools(), &["query_astrism_guide"]);
+        assert_eq!(Recall.tools(), &["recall_memory"]);
+        assert!(!Project.permits_plan());
+        assert!(Plan.permits_plan());
+    }
+    #[test]
+    fn aggregate_budget_rejects_unsolicited_and_excess_calls() {
+        let mut left = Status.calls();
+        assert!(!Status.take_call(&mut left, "list_projects"));
+        assert_eq!(left, 2);
+        assert!(Status.take_call(&mut left, "query_agent_status"));
+        assert!(Status.take_call(&mut left, "inspect_hub_state"));
+        assert!(!Status.take_call(&mut left, "query_agent_status"));
+        assert_eq!(left, 0);
+        assert!(!Conversation.take_call(&mut 0, "recall_memory"));
+    }
+}

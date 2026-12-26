@@ -37,6 +37,7 @@ import { matchAgentGijinka } from "./gijinka-card.js";
 import { mountApprovals } from "./approvals.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { openNewSwarmModal, openProfileModal, renderChiefWorkspace, renderSwarmWorkspace } from "./stella.js";
+import { applyNexusStateSnapshot } from "./stella-shared.js";
 import { agentDisplayName, agentSvg, isShellSession } from "./herdr-agents.js";
 import {
   renderSafeMarkdown, timelineFragment, showTimelineBody, assistantContent, hydrateIris,
@@ -1712,28 +1713,7 @@ export function initHerdrView(container, hooks = {}) {
 
   function applyNexusSnapshot(next) {
     if (!next) return;
-    store.nexus.chief_name = next.chief_name || "Stella";
-    store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
-    store.nexus.brain_model = next.brain_model || store.nexus.brain_model || "agy-cli/gemini-4-hydrogen";
-    store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
-    store.nexus.brain_agent = next.brain_agent || "antigravity";
-    store.nexus.brain_connection_id = next.brain_connection_id || null;
-    store.nexus.messages = Array.isArray(next.messages) ? next.messages : [];
-    store.nexus.missions = Array.isArray(next.missions) ? next.missions : [];
-    store.nexus.memories = Array.isArray(next.memories) ? next.memories : [];
-    store.nexus.schedules = Array.isArray(next.schedules) ? next.schedules : [];
-    mergeHiveRoomsSnapshot(Array.isArray(next.swarm_rooms) ? next.swarm_rooms : []);
-    for (const r of store.nexus.swarm_rooms) {
-      const map = store.nexus.swarmStreaming?.[r.id];
-      if (!map) continue;
-      for (const key of Object.keys(map)) {
-        const stillWorking = (r.members || []).some(
-          (m) => m.agent_type === key && m.status === "working"
-        );
-        if (!stillWorking) delete map[key];
-      }
-    }
-    if (next.docs) store.nexus.docs = next.docs;
+    applyNexusStateSnapshot(next, { mergeRooms: mergeHiveRoomsSnapshot, notify: false });
     store.nexus.online = true;
     store.nexus.error = "";
     swarm?.sync();

@@ -442,6 +442,7 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
         Some(m) if !m.trim().is_empty() => m.to_string(),
         _ => state.nexus_state.read().await.brain_model.clone(),
     };
+    if model.trim().is_empty() { return Err("请先选择 Native 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
     let defs = filter_defs(base_tools::definitions().into_iter().filter(|d| {
         matches!(d["function"]["name"].as_str(),Some("list_directory"|"read_file"|"search_files"|"git_inspect"))

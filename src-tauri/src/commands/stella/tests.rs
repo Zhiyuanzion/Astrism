@@ -110,10 +110,12 @@ fn builds_prompt_with_memories_and_live_context() {
     assert!(!prompt.contains("编号<0>"));
     assert!(prompt.contains("aria2 速度 3 MB/s"));
     assert!(prompt.contains("nexus-plan"));
-    assert!(prompt.contains("list_projects"));
     assert!(prompt.contains("只读工具"));
-    assert!(prompt.contains("query_astrism_guide"));
-    assert!(prompt.contains("recall_memory"));
+    assert!(prompt.find("<persona>").unwrap() < prompt.find("nexus-plan").unwrap());
+    let chat = build_nexus_brain_prompt("你好", &state, &docs, "");
+    assert!(!chat.contains("nexus-plan"));
+    assert!(!chat.contains("list_projects"));
+    assert!(chat.contains("足够就直接回答"));
     assert!(prompt.contains("足够就直接回答"));
     assert!(prompt.contains("不默认标题或列表"));
     assert!(prompt.contains("不同意见"));
@@ -225,7 +227,9 @@ fn seed_and_roundtrip_orchestrator_docs() {
     let seeded = ensure_orchestrator_docs_seeded(&docs_dir, &state).unwrap();
     assert_eq!(seeded.docs_dir, docs_dir.to_string_lossy());
     assert!(seeded.soul_md.contains("Stella"));
-    assert!(seeded.agents_md.contains("Codex"));
+    assert!(seeded.agents_md.contains("不预设某个 Agent"));
+    assert_eq!(seeded.default_profile_revision, PROFILE_DEFAULT_REVISION);
+    assert!(seeded.differing_defaults.is_empty());
     assert!(seeded.user_md.contains("常用环境"));
     assert!(seeded
         .memory_md
@@ -243,6 +247,7 @@ fn seed_and_roundtrip_orchestrator_docs() {
     assert_eq!(edited.agents_md, "自定义成员\n");
     assert_eq!(edited.user_md, "自定义偏好\n");
     assert_eq!(edited.memory_md, "手动补充\n");
+    assert_eq!(edited.differing_defaults, vec!["SOUL.md", "AGENTS.md", "USER.md"]);
 
     state.memories.remove(0);
     state.memories[0].pinned = false;
@@ -393,4 +398,20 @@ fn swarm_supports_multiple_instances_custom_profiles_and_chief_plan() {
     assert_eq!(plan.steps[0].swarm_members.len(), 2);
     assert_eq!(plan.steps[0].swarm_members[0].display_name.as_deref(), Some("后端架构师"));
     assert_eq!(plan.steps[0].swarm_members[1].role.as_deref(), Some("回归测试"));
+}
+
+
+#[test]
+fn stella_history_does_not_reinject_tool_traces_and_default_model_is_blank() {
+    let messages = vec![NexusMessage {
+        role:"nexus".into(), content:"这是上一次回答".into(),
+        tool_traces:vec![NexusToolTrace { name:"list_projects".into(), summary:"旧调用".into(), ..Default::default() }],
+        ..Default::default()
+    }];
+    let history = build_stella_history(&messages);
+    assert_eq!(history[0]["content"], "这是上一次回答");
+    assert!(!history[0]["content"].as_str().unwrap().contains("list_projects"));
+    assert!(NexusState::default().brain_model.is_empty());
+    assert!(serde_json::from_str::<NexusState>("{}").unwrap().brain_model.is_empty());
+    assert_eq!(serde_json::from_str::<NexusState>(r#"{"brain_model":"custom"}"#).unwrap().brain_model, "custom");
 }

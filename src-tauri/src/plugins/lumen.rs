@@ -3247,6 +3247,7 @@ fn invoke<'a>(
                     json!({ "role": "user", "content": user_prompt }),
                 ];
                 let model = resolve_synthesis_model(state, cfg, None, Some(&cwd)).await;
+                if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
                 let reply = crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?;
                 let parsed = parse_project_synthesis(&reply)?;
 
@@ -3589,6 +3590,7 @@ fn invoke<'a>(
                     (!cwd.is_empty()).then_some(cwd.as_str()),
                 )
                 .await;
+                if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
                 let reply = crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?;
                 let parsed = parse_session_synthesis(&reply)?;
 

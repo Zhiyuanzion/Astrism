@@ -256,7 +256,7 @@ impl Default for NexusState {
             chief_name: "中枢".to_string(),
             chief_avatar: "assets/gijinka/stella.png".to_string(),
             stella_avatar_migrated: true,
-            brain_model: "agy-cli/gemini-4-hydrogen".to_string(),
+            brain_model: String::new(),
             brain_reasoning_effort: None,
             brain_agent: "antigravity".to_string(),
             brain_terminal_id: None,
@@ -526,6 +526,8 @@ impl Default for SwarmRoom {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OrchestratorDocs {
+    pub default_profile_revision: u32,
+    pub differing_defaults: Vec<String>,
     pub soul_md: String,
     pub agents_md: String,
     pub user_md: String,

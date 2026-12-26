@@ -1,5 +1,7 @@
 pub mod galaxia;
 pub(crate) mod tools;
+mod turn_policy;
+use turn_policy::TurnPolicy;
 mod rooms;
 pub use rooms::*;
 mod missions;
@@ -29,10 +31,10 @@ const MESSAGE_LIMIT: usize = 120;
 const MISSION_LIMIT: usize = 60;
 const SCHEDULE_RUNNING: &str = "运行中";
 const SWARM_MAX_HOP: u8 = 2;
-const MAX_BRAIN_TOOL_ROUNDS: usize = 8;
-const DEFAULT_SOUL: &str = "# 人格与风格\n\n你是 Stella，用户的个人 AI 搭档。\n- 自然真诚，跟随用户的语言、语气和篇幅。闲聊短答，不机械加标题或列表。\n- 不用套话、空泛赞美；有不同意见可以直接说清理由。\n- 技术问题说重点，需要详细解释时再展开。\n";
-const DEFAULT_AGENTS: &str = "# 工作规则与成员分工\n\n先用稳定上下文和相关索引，足够就回答；需要证据才有针对性查一处，避免枚举全部项目或历史。未确认当前目录时不猜。变更与委派按应用审批规则执行。\n\nGalaxia 可协调 Native（应用内 Agent）、Claude Code（架构与审查）、Codex（后端与测试）、Antigravity（前端与全栈）、Pi（快速脚本）、OMP（定制）、DSH（问题诊断）；具体能力以当前可用配置为准。可用 Dispersion 预览分工，群聊以 @成员 点名。\n";
-const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：默认用中文，先给结论，再补充必要细节。\n- 常用环境：Stella 主控、Galaxia/Dispersion 协作、Lumen 项目状态、Mirage 长期记忆、Herdr Agent 终端与 aria2 下载。目录及运行状态以实时上下文为准。\n";
+const PROFILE_DEFAULT_REVISION: u32 = 2;
+const DEFAULT_SOUL: &str = "# 人格与风格\n\n<!-- Astrism profile defaults v2 -->\n你是 Stella，用户的个人 AI 搭档。\n- 自然真诚，跟随用户的语言、语气和篇幅。闲聊短答，不机械加标题或列表。\n- 不用套话、空泛赞美；有不同意见可以直接说清理由。\n- 技术问题说重点，需要详细解释时再展开。\n";
+const DEFAULT_AGENTS: &str = "# 工作规则\n\n<!-- Astrism profile defaults v2 -->\n先用已知上下文，足够就回答；必要时只查相关信息。未确认当前目录时不猜。变更与委派须经应用审批。\n\n根据当前可用的 Agent、模型及用户的具体任务决定分工，不预设某个 Agent 的专属职责。Galaxia 支持预览并行委派，群聊以 @成员 点名。\n";
+const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：默认用中文，先给结论，再补充必要细节。\n- 常用环境：Stella、Galaxia/Dispersion、Lumen、Mirage、Herdr 与 aria2。目录及运行状态以实时上下文为准。\n";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static PROMPT_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
@@ -163,10 +165,18 @@ pub fn ensure_orchestrator_docs_seeded(
     state: &NexusState,
 ) -> Result<OrchestratorDocs, String> {
     create_docs_dir(docs_dir)?;
+    let soul_md = seed_doc(&docs_dir.join("SOUL.md"), || DEFAULT_SOUL.to_string())?;
+    let agents_md = seed_doc(&docs_dir.join("AGENTS.md"), || DEFAULT_AGENTS.to_string())?;
+    let user_md = seed_doc(&docs_dir.join("USER.md"), || DEFAULT_USER.to_string())?;
+    let differing_defaults = [
+        ("SOUL.md", soul_md.as_str(), DEFAULT_SOUL),
+        ("AGENTS.md", agents_md.as_str(), DEFAULT_AGENTS),
+        ("USER.md", user_md.as_str(), DEFAULT_USER),
+    ].into_iter().filter(|(_, current, default)| current.trim() != default.trim())
+        .map(|(name, _, _)| name.to_string()).collect();
     Ok(OrchestratorDocs {
-        soul_md: seed_doc(&docs_dir.join("SOUL.md"), || DEFAULT_SOUL.to_string())?,
-        agents_md: seed_doc(&docs_dir.join("AGENTS.md"), || DEFAULT_AGENTS.to_string())?,
-        user_md: seed_doc(&docs_dir.join("USER.md"), || DEFAULT_USER.to_string())?,
+        soul_md, agents_md, user_md,
+        default_profile_revision: PROFILE_DEFAULT_REVISION, differing_defaults,
         memory_md: seed_doc(&docs_dir.join("MEMORY.md"), || {
             memory_markdown(&state.memories)
         })?,
@@ -397,19 +407,6 @@ fn excerpt(text: &str, limit: usize) -> &str {
     }
 }
 
-fn chief_system_prompt(state: &NexusState, docs: &OrchestratorDocs, live_context: &str) -> String {
-    chief_system_prompt_with_memory(state, docs, live_context, None)
-}
-
-fn chief_system_prompt_with_memory(
-    state: &NexusState,
-    docs: &OrchestratorDocs,
-    live_context: &str,
-    memory_override: Option<&str>,
-) -> String {
-    chief_system_prompt_for_stella(state, docs, live_context, memory_override, "", "")
-}
-
 /// Pinned conclusions and recent one-line index, not full log injection.
 fn compact_nexus_memory(memories: &[NexusMemory]) -> String {
     let mut recent: Vec<_> = memories.iter().filter(|m| !m.pinned).collect();
@@ -434,6 +431,7 @@ fn chief_system_prompt_for_stella(
     memory_override: Option<&str>,
     lumen_context: &str,
     agent_roster: &str,
+    policy: TurnPolicy,
 ) -> String {
     let chief_name = &state.chief_name;
     let memory_text = match memory_override {
@@ -461,28 +459,39 @@ fn chief_system_prompt_for_stella(
         format!("\n\n<live_workspace>\n{}\n</live_workspace>", excerpt(live_context.trim(), 1200))
     };
 
-    format!(
-        r#"你是 {chief_name}（Stella），用户的个人 AI 搭档与 Astrism 总控。跟随用户的语言、语气和所需篇幅；闲聊自然短答，不默认标题或列表，不机械赞美或使用客服套话。有不同意见可给出具体理由。
-
-工作方式：
-1. 普通对话与提问：优先使用人格、用户偏好、已确认结论及简短索引；足够就直接回答，无需工具或 JSON 计划。只有需补充相关记忆时用 recall_memory 按关键词读取少量片段；不要加载整份记忆或历史。
-2. 事实核查：仅在问题确实需要本机信息时选最小范围的只读工具。已知目录直接用 list_directory、read_file、search_files 或 git_inspect；查指定项目用 list_projects(scope=search,query=项目名或路径)，查当前项目仅使用明确绑定的目录，不把最近会话当当前项目。只有用户明确要求列出所有项目才使用 scope=all；默认不查历史或 Git 分支。会话、状态问题精准查相应工具，不必先枚举项目。问 Agent 正在做什么、是否完成、卡住或等待审批时，先用 query_agent_status 按已知项目完整路径/会话 ID 查询；不要把聊天记录、调度状态、旧状态或无记录当作 Agent 当前空闲/已完成，更不要为了问状态额外发指令。询问 Astrism 功能、界面、群聊、连接或架构优先 query_astrism_guide；普通问答不用查项目。仅解释使用方式不派代理改代码。
-3. 动手执行与协作派发：仅当用户明确要求改代码、跑命令、发起 Galaxia/Dispersion 协作、派发 Agent、下载或建定时任务时，先简述方案并附一个 `nexus-plan` 代码块供用户确认（确认前勿声称已执行）：
+    let work_guide = match policy {
+        TurnPolicy::Conversation => "普通对话直接回答；不查项目、不派发任务。需要本机信息但范围不明确时，先问清楚。",
+        TurnPolicy::Guide => "按主题查阅产品指南；不把文档当作本机实时状态。",
+        TurnPolicy::Recall => "只在稳定上下文和索引不足时使用 recall_memory 获取相关片段。",
+        TurnPolicy::Status => "用 query_agent_status 按明确 Agent、项目路径或会话查询实时状态，不把历史或调度状态当成当前事实。",
+        TurnPolicy::Sessions => "仅按明确会话或项目范围检查记录，不默认扫描所有历史。",
+        TurnPolicy::Project => "选最小范围的只读工具：明确目录直接查，未知项目用 list_projects 搜索；只有用户明确要求全量清单才用 all，不把最近会话当当前项目。",
+        TurnPolicy::Plan => "仅按明确目标做必要的只读工具查证；不把最近会话当当前项目。不声称已执行未经确认的变更。",
+    };
+    let plan_section = if policy.permits_plan() {
+        r#"
+用户明确要求执行任务时，给出简明方案及以下 nexus-plan 供确认；确认前不要声称完成。
 ```nexus-plan
-{{"summary":"简述方案","steps":[{{"title":"步骤标题","kind":"agent|swarm|aria2|schedule|memory","target":"目标Agent/协作总目标/URL/标签","cwd":"项目绝对路径(可选)","payload":"可执行指令或群聊开场消息","interval_minutes":60,"swarm_members":[{{"agent_type":"codex","display_name":"角色名","role":"职责","avatar":"assets/gijinka/codex.png","model":""}}]}}]}}
-```
+{"summary":"简述方案","steps":[{"title":"步骤标题","kind":"agent|swarm|aria2|schedule|memory","target":"目标","cwd":"绝对目录(可选)","payload":"可执行指令","interval_minutes":60,"swarm_members":[{"agent_type":"codex","display_name":"成员名","role":"任务","model":""}]}]}
+```"#
+    } else { "" };
+
+    format!(
+        r#"你是 {chief_name}（Stella），用户的个人 AI 搭档。跟随用户的语言、语气和所需篇幅；闲聊自然短答，不默认标题或列表，不机械赞美或使用客服套话。有不同意见可给出具体理由。
 
 <persona>
 {soul}
 </persona>
 
+<user_profile>
+{user}
+</user_profile>{memory_section}
+
 <agents_guide>
 {agents}
 </agents_guide>
 
-<user_profile>
-{user}
-</user_profile>{roster_section}{memory_section}{lumen_section}{live_section}"#,
+足够就直接回答。{work_guide} 所有变更与派发都需用户确认；不要声称执行了未执行的操作。{plan_section}{roster_section}{lumen_section}{live_section}"#,
         soul = excerpt(&docs.soul_md, 1400),
         agents = excerpt(&docs.agents_md, 1000),
         user = excerpt(&docs.user_md, 1000),
@@ -568,19 +577,9 @@ fn build_stella_history(messages: &[NexusMessage]) -> Vec<Value> {
         } else {
             "assistant"
         };
-        let mut content = msg.content.clone();
-        if role == "assistant" && !msg.tool_traces.is_empty() {
-            let traces: Vec<String> = msg
-                .tool_traces
-                .iter()
-                .take(4)
-                .map(|t| format!("{}({})", t.name, excerpt(&t.summary, 60)))
-                .collect();
-            if !traces.is_empty() {
-                content = format!("[已核查工具: {}]\n{}", traces.join("; "), content);
-            }
-        }
-        out.push(json!({ "role": role, "content": content }));
+        // Tool traces remain persisted and visible in the UI, but are not
+        // demonstrations for future conversations.
+        out.push(json!({ "role": role, "content": msg.content }));
     }
     out
 }
@@ -599,7 +598,8 @@ fn brain_prompt(
     live_context: &str,
     history: &str,
 ) -> String {
-    let sys = chief_system_prompt(state, docs, live_context);
+    let policy = TurnPolicy::classify(user_msg, None, false, false);
+    let sys = chief_system_prompt_for_stella(state, docs, live_context, None, "", "", policy);
     if history.is_empty() {
         format!("{sys}\n\n当前用户消息\n{user_msg}")
     } else {
@@ -853,9 +853,8 @@ pub async fn nexus_set_brain(
     edit_state(&state, |nexus| {
         if let Some(model) = brain_model {
             let trimmed = model.trim();
-            if !trimmed.is_empty() {
-                nexus.brain_model = trimmed.to_string();
-            }
+            nexus.brain_model = trimmed.to_string();
+            if trimmed.is_empty() { nexus.brain_reasoning_effort = None; }
         }
         if let Some(effort) = brain_reasoning_effort {
             let trimmed = effort.trim();
@@ -903,17 +902,26 @@ pub(crate) async fn nexus_ask_brain(
         timestamp_ms: now_ms(),
         ..NexusMessage::default()
     };
-    let (snapshot, history_msgs) = update_state(&state, |nexus| {
+    let (snapshot, (history_msgs, previous_user)) = update_state(&state, |nexus| {
+        if nexus.brain_model.trim().is_empty() { return Err("请先为 Stella 选择模型".into()); }
         let history_msgs = build_stella_history(&nexus.messages);
+        let previous_user = nexus.messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone());
         nexus.messages.push(user.clone());
-        Ok(history_msgs)
-    })
-    .await?;
+        Ok((history_msgs, previous_user))
+    }).await?;
 
     let docs = read_orchestrator_docs(&state).await?;
     let live_context = live_context.as_deref().unwrap_or_default();
     let active_cwd = resolve_stella_active_cwd(cwd.as_deref());
     let known_projects = known_projects.unwrap_or_default();
+    let lower = message.to_lowercase();
+    let named_project = known_projects.iter().any(|project| {
+        [&project.name, &project.path].iter().any(|value| {
+            let key = value.trim().to_lowercase();
+            key.chars().count() >= 2 && lower.contains(&key)
+        })
+    });
+    let policy = TurnPolicy::classify(message, previous_user.as_deref(), active_cwd.is_some(), named_project);
     let tool_context = tools::ToolContext {
         cwd: active_cwd.as_deref(),
         known_projects: &known_projects,
@@ -933,7 +941,7 @@ pub(crate) async fn nexus_ask_brain(
         } else {
             None
         };
-        let lumen_ctx = if !cfg.plugins.is_plugin_disabled(plugins::lumen::PLUGIN_ID) {
+        let lumen_ctx = if policy.needs_workspace() && !cfg.plugins.is_plugin_disabled(plugins::lumen::PLUGIN_ID) {
             active_cwd
                 .as_deref()
                 .map(|dir| plugins::lumen::format_prompt_context(&state.config_path, dir, 1600))
@@ -941,16 +949,17 @@ pub(crate) async fn nexus_ask_brain(
         } else {
             String::new()
         };
-        let roster = build_enabled_agent_roster(&cfg);
+        let roster = if policy.permits_plan() { build_enabled_agent_roster(&cfg) } else { String::new() };
         (memory_override, lumen_ctx, roster)
     };
     let system_prompt = chief_system_prompt_for_stella(
         &snapshot,
         &docs,
-        &scoped_live_context,
+        if policy.needs_workspace() { &scoped_live_context } else { "" },
         dreaming_override.as_deref(),
         &lumen_context,
         &agent_roster,
+        policy,
     );
 
     let mut api_messages = Vec::with_capacity(history_msgs.len() + 2);
@@ -958,12 +967,17 @@ pub(crate) async fn nexus_ask_brain(
     api_messages.extend(history_msgs);
     api_messages.push(json!({ "role": "user", "content": message }));
 
-    let tool_defs = tools::definitions();
+    let tool_defs: Vec<Value> = tools::definitions().into_iter()
+        .filter(|d| d["function"]["name"].as_str().is_some_and(|name| policy.allows(name)))
+        .collect();
+    let mut remaining_calls = policy.calls();
     let mut tool_traces: Vec<NexusToolTrace> = Vec::new();
     let mut raw_reply = String::new();
     let mut completed = false;
 
-    for round in 0..MAX_BRAIN_TOOL_ROUNDS {
+    // Conversation gets exactly one tool-free model turn. Other routes
+    // may use their preselected schemas within both round and call budgets.
+    for round in 0..policy.rounds().max(1) {
         if round > 0 {
             let _ = app.emit(
                 "nexus-brain-delta",
@@ -975,7 +989,7 @@ pub(crate) async fn nexus_ask_brain(
             &snapshot.brain_model,
             snapshot.brain_reasoning_effort.as_deref(),
             api_messages.clone(),
-            Some(&tool_defs),
+            (!tool_defs.is_empty() && remaining_calls > 0).then_some(tool_defs.as_slice()),
             &PromptEvents::Brain(app.clone()),
         )
         .await?;
@@ -986,6 +1000,12 @@ pub(crate) async fn nexus_ask_brain(
             break;
         }
 
+        if tool_defs.is_empty() || remaining_calls == 0 {
+            // Be defensive even if a provider returns unsolicited tool calls.
+            raw_reply = turn.content;
+            completed = true;
+            break;
+        }
         let assistant_tool_calls: Vec<Value> = turn
             .tool_calls
             .iter()
@@ -1007,6 +1027,13 @@ pub(crate) async fn nexus_ask_brain(
         }));
 
         for tc in &turn.tool_calls {
+            if !policy.take_call(&mut remaining_calls, &tc.name) {
+                api_messages.push(json!({
+                    "role": "tool", "tool_call_id": tc.id,
+                    "content": json!({"error":"此工具超出本轮授权范围或调用预算，未执行"}).to_string()
+                }));
+                continue;
+            }
             let (label, summary) = tools::describe_call(&tc.name, &tc.arguments);
             let trace_id = format!("{}-{round}-{}", tc.id, tool_traces.len());
             let _ = app.emit(
@@ -1047,6 +1074,7 @@ pub(crate) async fn nexus_ask_brain(
                 "content": tool_content,
             }));
         }
+        if remaining_calls == 0 { break; }
     }
 
     if !completed || raw_reply.trim().is_empty() {
@@ -1077,6 +1105,7 @@ pub(crate) async fn nexus_ask_brain(
     }
 
     let (content, plan) = extract_nexus_plan(&raw_reply);
+    let plan = if policy.permits_plan() { plan } else { None };
     let reply = NexusMessage {
         id: nexus_id(),
         role: "nexus".to_string(),
