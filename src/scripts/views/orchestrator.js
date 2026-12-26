@@ -669,9 +669,9 @@ function renderDrawerBodyHtml(tab, uiState) {
       ${
         takingOver
           ? `<div class="rld-orch-notice" data-orch-dreaming-banner>
-              <span class="rld-orch-notice-text">已由 <strong>RollLog-Dreaming</strong> 接管 · ${dreamApplied}/${dreamTotal} 目标</span>
-              <span class="rld-orch-notice-actions">
-                <button class="rld-orch-link" type="button" data-orch-dream-now>做梦</button>
+              <span class="rld-orch-notice-text">已由 <strong>Mirage</strong> 接管 · ${dreamApplied}/${dreamTotal} 目标</span>
+              <span class="rld-orch-notice-actions" style="display:inline-flex;gap:6px;flex-shrink:0;white-space:nowrap;">
+                <button class="rld-orch-link" type="button" data-orch-dream-now>整理</button>
                 <button class="rld-orch-link" type="button" data-orch-dream-open>工作台 ↗</button>
               </span>
             </div>`
@@ -712,7 +712,7 @@ function renderDrawerBodyHtml(tab, uiState) {
             <span>置顶</span>
           </label>
         </div>
-        <textarea class="input" name="content" rows="2" placeholder="${takingOver ? "直接写入 RollLog-Dreaming 跨 Agent 记忆..." : "写入长期记忆..."}" required></textarea>
+        <textarea class="input" name="content" rows="2" placeholder="${takingOver ? "直接写入 Mirage 跨 Agent 记忆..." : "写入长期记忆..."}" required></textarea>
         <button class="btn btn-sm btn-primary" type="submit">写入记忆节点</button>
       </form>
 
@@ -1431,16 +1431,6 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
   paneEl.innerHTML = `
     <div class="orch-shell">
-      <div class="stella-minimal-bar" id="stella-minimal-bar">
-        <div class="stella-identity">
-          <span class="stella-emblem">${stellaStarIcon}</span>
-          <strong>${escapeHtml(chiefName)}</strong>
-        </div>
-        <button type="button" class="btn btn-sm stella-starmap-btn" id="stella-open-starmap" title="打开 Stella 3 级总星图">
-          ${hasLiveGalaxia || awaitingDispersion ? `<span class="stella-live-dot${awaitingDispersion ? " is-warn" : ""}"></span>` : `<span aria-hidden="true">✦</span>`}
-          <span>总星图</span>
-        </button>
-      </div>
       <div class="stella-starmap-host" id="stella-starmap-host" ${sharedUiState.stellaStarmapOpen ? "" : "hidden"}></div>
       <div class="nexus-layout" id="stella-chat-layout" ${sharedUiState.stellaStarmapOpen ? "hidden" : ""}>
         <section class="nexus-chat-col">
@@ -1484,10 +1474,14 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const drawerTabsEl = paneEl.querySelector("#chief-drawer-tabs");
   const drawerBodyEl = paneEl.querySelector("#chief-drawer-body");
   const brainHostEl = paneEl.querySelector("#chief-brain-picker-host");
-  const minimalBarEl = paneEl.querySelector("#stella-minimal-bar");
-  const openStarmapBtn = paneEl.querySelector("#stella-open-starmap");
   const starmapHostEl = paneEl.querySelector("#stella-starmap-host");
   const chatLayoutEl = paneEl.querySelector("#stella-chat-layout");
+
+  function syncTopbarStarmapBtn() {
+    const btn = document.querySelector("#chief-starmap-open");
+    if (!btn) return;
+    btn.setAttribute("aria-expanded", sharedUiState.stellaStarmapOpen ? "true" : "false");
+  }
 
   function closeStellaStarmap() {
     sharedUiState.stellaStarmapOpen = false;
@@ -1499,17 +1493,17 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       starmapHostEl.hidden = true;
       starmapHostEl.replaceChildren();
     }
-    if (minimalBarEl) minimalBarEl.hidden = false;
     if (chatLayoutEl) chatLayoutEl.hidden = false;
+    syncTopbarStarmapBtn();
     inputEl?.focus?.();
   }
 
   function openStellaStarmap() {
     if (!starmapHostEl) return;
     sharedUiState.stellaStarmapOpen = true;
-    if (minimalBarEl) minimalBarEl.hidden = true;
     if (chatLayoutEl) chatLayoutEl.hidden = true;
     starmapHostEl.hidden = false;
+    syncTopbarStarmapBtn();
     if (paneEl.__stellaStarmapCtrl) {
       paneEl.__stellaStarmapCtrl.destroy?.();
       paneEl.__stellaStarmapCtrl = null;
@@ -1540,7 +1534,11 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     });
   }
 
-  openStarmapBtn?.addEventListener("click", openStellaStarmap);
+  syncTopbarStarmapBtn();
+  paneEl.__toggleChiefStarmap = () => {
+    if (sharedUiState.stellaStarmapOpen) closeStellaStarmap();
+    else openStellaStarmap();
+  };
   if (sharedUiState.stellaStarmapOpen) {
     openStellaStarmap();
   }
@@ -1833,7 +1831,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
                     : escapeHtml(store.nexus.streamingText)
                   : store.nexus.streamingTools?.length
                   ? `<p style="color:var(--ink-muted);">正在汇总只读检查结果...</p>`
-                  : `<p style="color:var(--ink-muted);">正在阅读 SOUL.md、AGENTS.md 与置顶记忆...</p>`
+                  : `<p style="color:var(--ink-muted);">正在思考...</p>`
               }</div>
             </div>
           </div>
