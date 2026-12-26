@@ -120,11 +120,9 @@ export function libraryGroups({lib, filter, rows, folders, block, chat, more, ag
       if (!items.length && filter !== "all") continue;
       const same = counts.get(f.name.toLowerCase()) > 1;
       const inSection = lib.owners.has(f.id);
-      const html = block({id:f.id, label:f.name, title:f.path, project:true, icon:icon("folder",14),
+      const html = block({id:f.id, label:f.name, title:f.path, path:f.path, project:true, icon:icon("folder",14),
         parent:same ? f.path.replace(/[\\/]+$/, "").replace(/[\\/][^\\/]+$/, "") : "",
-        action:iconButton("", "项目级 Lumen 状态", "lumen", `data-project-lumen="${esc(f.path)}" data-project-name="${esc(f.name)}" aria-haspopup="dialog" aria-expanded="false"`) +
-          iconButton("", "打开项目星图", "starmap", `data-project-starmap="${esc(f.path)}" data-project-name="${esc(f.name)}"`) +
-          iconButton("", "文件夹操作", "more", 'data-folder-menu aria-haspopup="menu"') +
+        action:iconButton("", "文件夹操作", "more", 'data-folder-menu aria-haspopup="menu"') +
           `<button type="button" class="icon-mini-btn" data-new-in-folder="${esc(f.id)}" title="在此文件夹新建对话" aria-label="在 ${esc(f.path)} 新建对话">${newIcon}</button>`,
         rows:more(f.id,items,r => chat(r,false)) || '<div class="library-empty">暂无会话</div>'});
       if (inSection) placed.set(f.id,{key:f.id, time:items.reduce((n,r) => Math.max(n,r.time),0), attention:items.some(r => r.attention), html});

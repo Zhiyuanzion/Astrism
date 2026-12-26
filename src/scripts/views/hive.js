@@ -775,7 +775,10 @@ function overviewHtml(room, avatar, stamp) {
 
 function nativeBoardHtml(room, avatar, stamp, query) {
   const q = String(query || "").trim().toLowerCase();
-  const rows = [...(room.members || [])].sort((a, b) => (b.record?.updated_at || 0) - (a.record?.updated_at || 0));
+  // Chronological order (#1 oldest -> #N latest) like a real message board
+  const rows = [...(room.members || [])].sort(
+    (a, b) => (a.record?.started_at || a.record?.updated_at || 0) - (b.record?.started_at || b.record?.updated_at || 0),
+  );
   const filtered = q
     ? rows.filter((m) => {
         const meta = memberDisplayMeta(m);
@@ -784,26 +787,31 @@ function nativeBoardHtml(room, avatar, stamp, query) {
         );
       })
     : rows;
-  if (!filtered.length) return `<p class="hive-caption">${q ? "未找到匹配的动态记录" : "暂无子代理动态"}</p>`;
+  if (!filtered.length) return `<p class="hive-caption">${q ? "未找到匹配的消息" : "暂无协作消息"}</p>`;
   return `<div class="swarm-feed-list">${filtered
     .map((m, idx) => {
-      const seq = filtered.length - idx;
+      const seq = idx + 1;
       const meta = memberDisplayMeta(m);
       const lastMsg = memberLastMessage(m);
-      const bodyText = lastMsg || (!meta.isTaskTitle && m.role ? m.role : "");
+      const taskText = !meta.isTaskTitle && m.role ? m.role : "";
+      const bodyText = lastMsg || taskText;
       const clock = shortClock(m.record?.updated_at) || stamp(m.record?.updated_at);
-      const target = m.parentName ? shortHandle(m.parentName) : "";
+      const fromHandle = m.parentName ? shortHandle(m.parentName) : "@主代理";
+      const toHandle = meta.handle;
+      const hasReply = Boolean(lastMsg);
+      const sender = hasReply ? toHandle : fromHandle;
+      const receiver = hasReply ? fromHandle : toHandle;
       return `<button type="button" class="swarm-msg-card is-clickable" data-open-record="${esc(m.key)}" data-depth="${m.depth || 0}">
         ${badgeAvatar(avatar, m.agent_type, meta.title)}
         <div class="swarm-msg-main">
           <div class="swarm-msg-head">
-            <strong>${esc(meta.handle)}</strong>
-            ${meta.isTaskTitle ? `<span class="swarm-kind-pill">${esc(meta.badge)}</span>` : ""}
-            ${target ? `<span class="swarm-msg-arrow">←</span><span class="swarm-msg-to">${esc(target)}</span>` : ""}
+            <strong>${esc(sender)}</strong>
+            <span class="swarm-msg-arrow">→</span>
+            <span class="swarm-msg-to">${esc(receiver)}</span>
             <span class="swarm-msg-meta">#${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
           </div>
-          ${bodyText ? `<p class="swarm-msg-text is-clamped-3">${esc(bodyText)}</p>` : `<p class="swarm-msg-text is-muted">暂无回复</p>`}
-          <div class="swarm-msg-foot">${agentPill(m.agent_type, shortAgentLabel(m.agent_type))}${m.model ? `<small>${esc(m.model)}</small>` : ""}${stateTag(m)}</div>
+          ${taskText && hasReply ? `<p class="swarm-msg-text is-muted" style="margin-bottom:4px;font-size:11.5px;">任务：${esc(taskText)}</p>` : ""}
+          ${bodyText ? `<p class="swarm-msg-text is-clamped-3">${esc(bodyText)}</p>` : `<p class="swarm-msg-text is-muted">等待回复…</p>`}
         </div>
       </button>`;
     })
@@ -1081,11 +1089,12 @@ function membersHtml(room, avatar, stamp, query) {
 
   const parts = [];
   if (activeRows.length) {
-    parts.push(`<div class="swarm-member-list">${activeRows.map(renderRow).join("")}</div>`);
+    parts.push(`<div class="swarm-members-section-title" style="font-size:11px;font-weight:700;color:var(--success);padding:4px 6px 2px;letter-spacing:.04em;">干活中 · ${activeRows.length}</div>
+      <div class="swarm-member-list">${activeRows.map(renderRow).join("")}</div>`);
   }
   if (doneRows.length) {
     parts.push(`<details class="swarm-members-archive" open>
-      <summary>${glyphChevron(12)}<span>已完成 / 归档 · ${doneRows.length}</span></summary>
+      <summary>${glyphChevron(12)}<span>静默 / 已结束 · ${doneRows.length}</span></summary>
       <div class="swarm-member-list">${doneRows.map(renderRow).join("")}</div>
     </details>`);
   }
@@ -2614,7 +2623,6 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
         <button class="tab-btn" type="button" role="tab" data-hive-tab="overview">概览</button>
         <button class="tab-btn" type="button" role="tab" data-hive-tab="board">消息板 <span class="hive-tab-badge" data-badge="board"></span></button>
         <button class="tab-btn" type="button" role="tab" data-hive-tab="members">成员 <span class="hive-tab-badge" data-badge="members"></span></button>
-        <button class="tab-btn" type="button" role="tab" data-hive-tab="flow">蜂巢拓扑</button>
       </div>
       <div class="hive-meta"><strong class="hive-progress"></strong></div>
     </div>
@@ -2819,11 +2827,13 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
         starmapRoomId = current.id;
         starmapCtrl = mountGalaxiaStarmap(feed, {
           level: "session",
+          room: current,
           roomId: current.id,
           projectPath: current.project_dir || "",
           sessionTitle: current.goal || current.title || "",
-          exitLabel: "退出星图",
-          enableEscape: true,
+          compact: true,
+          exitLabel: "概览",
+          enableEscape: false,
           avatar,
           markdown,
           onExit: () => {
@@ -2844,6 +2854,8 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
             feed.querySelector("[data-back]")?.focus({ preventScroll: true });
           },
         });
+      } else {
+        starmapCtrl.setRoom?.(current);
       }
       lastTab = ui.tab;
       return;

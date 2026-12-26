@@ -837,6 +837,7 @@ button {
 }
 
 .folder-header {
+  position: relative;
   display: flex;
   align-items: center;
   border-radius: 8px;
@@ -847,6 +848,56 @@ button {
 .folder-header:focus-within {
   background: var(--surface-hover);
   color: var(--ink);
+}
+
+.folder-header.is-selected {
+  background: var(--surface-selected);
+  color: var(--ink);
+}
+
+.folder-chevron-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 30px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.folder-chevron-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.folder-chevron-btn[aria-expanded="true"] .folder-chevron {
+  transform: rotate(90deg);
+}
+
+.folder-open-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  height: 30px;
+  padding: 0 4px 0 2px;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  font: 600 12px var(--font-sans);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.folder-open-btn svg {
+  flex: none;
 }
 
 .folder-toggle {
@@ -6532,15 +6583,38 @@ button {
   min-width: 28px;
 }
 
-.harness-sidebar .folder-toggle {
+.harness-sidebar .folder-toggle,
+.harness-sidebar .folder-open-btn {
   min-height: 32px;
-  padding-inline: 8px;
   font-size: 13px;
 }
 
-.harness-sidebar .folder-toggle .folder-name {
-  flex-shrink: 0;
-  max-width: 75%;
+.harness-sidebar .folder-toggle {
+  padding-inline: 8px;
+}
+
+.harness-sidebar .folder-chevron-btn {
+  min-height: 32px;
+}
+
+.harness-sidebar .folder-toggle .folder-name,
+.harness-sidebar .folder-open-btn .folder-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.harness-sidebar .folder-header.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--blue);
+  pointer-events: none;
 }
 
 .harness-sidebar .folder-items {
@@ -7669,11 +7743,12 @@ select.access-native-select[hidden] {
   box-shadow: 0 0 8px rgba(239, 68, 68, 0.32);
 }
 
-/* Hide the full character sheet until its portrait has been framed. */
+/* Stella default avatar is already a centered 512x512 head portrait. */
 img[src="assets/gijinka/stella.png"] {
-  visibility: var(--portrait-ready, hidden);
-  content: var(--portrait, normal);
+  object-fit: cover;
+  object-position: 50% 38%;
 }
+
 /* Portraits use the original artwork. Frame the head separately from full-body cards. */
 :is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
 .chief-welcome-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img[src^="data:image"]) {

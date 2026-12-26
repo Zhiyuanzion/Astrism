@@ -31,7 +31,8 @@ import { sessionSources } from "./library-search.js";
 import { icon, libraryGroups, renderChat } from "./library-groups.js";
 import { changeCards, changeRelativePath, extractTurnChanges, getChangeRecordForCard, installChangeReviewHandlers, prepareChangeButtons } from "./herdr-changes.js";
 import { installSwarmPanel, nativeRun, groupRun } from "./swarm-panel.js";
-import { openProjectLumenPopover, openSessionLumenPopover } from "./lumen-popovers.js";
+import { closeLumenPopover, openSessionLumenPopover } from "./lumen-popovers.js";
+import { renderProjectHub } from "./project-hub.js";
 import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, swarmCalls, swarmResult } from "./hive.js";
 import {
   escapeHtml,
@@ -638,7 +639,7 @@ function turnText(turn) {
     .map((b) => b.text).filter(Boolean).join(user ? "\n" : "\n\n");
 }
 
-const USER_PROTOCOL_TAG_RE = /<(command-message|command-name|skill-format|command-args|system-reminder|local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/gi;
+const USER_PROTOCOL_TAG_RE = /<(command-message|command-name|skill-format|command-args|system-reminder|task-notification|local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/gi;
 const USER_FENCE_RE = /(^ {0,3}(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?\n {0,3}(?:`{3,}|~{3,})[ \t]*(?:\n|$))/gm;
 
 function parseUserProtocolBlocks(rawText) {
@@ -694,6 +695,24 @@ function parseUserProtocolBlocks(rawText) {
     }
     if (tag === "system-reminder") {
       if (inner) contextBlocks.push({ kind: tag, label: "系统上下文", content: inner });
+      return "";
+    }
+    if (tag === "task-notification") {
+      if (inner) {
+        const status = inner.match(/<status>([\s\S]*?)<\/status>/i)?.[1]?.trim() || "";
+        const summary = inner.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1]?.trim() || "";
+        const note = inner.match(/<note>([\s\S]*?)<\/note>/i)?.[1]?.trim() || "";
+        const taskId = inner.match(/<task-id>([\s\S]*?)<\/task-id>/i)?.[1]?.trim() || "";
+        const headParts = ["后台任务通知", status, summary].filter(Boolean);
+        const label = headParts.join(" · ").slice(0, 90);
+        const pretty = [
+          taskId ? `任务 ID: ${taskId}` : "",
+          status ? `状态: ${status}` : "",
+          summary ? `摘要: ${summary}` : "",
+          note ? `\n${note}` : "",
+        ].filter(Boolean).join("\n") || inner;
+        contextBlocks.push({ kind: tag, label, content: pretty });
+      }
       return "";
     }
     if (tag === "local-command-stdout") {
@@ -1794,12 +1813,6 @@ export function initHerdrView(container, hooks = {}) {
           ).join("")}
         </nav>
 
-        <div class="agent-workspace-actions">
-          <button type="button" data-workspace="trees" title="Git 工作树">
-            <svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m0-1c0-5 12 0 12-7"/></svg>工作树</button>
-          <button type="button" data-workspace="hooks" title="Agent Hooks">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M12 6v10a5 5 0 0 0 10 0v-3l-3 3M4 9h4m-6 4h6m-4 4h4"/></svg>Hooks</button>
-        </div>
         <div class="folder-section-head">
           <span>文件夹</span>
           <div class="folder-head-actions">
@@ -1830,6 +1843,10 @@ export function initHerdrView(container, hooks = {}) {
           </button>
           <button type="button" class="btn btn-sm" id="swarm-open" aria-controls="swarm-panel" aria-expanded="false">
             ${icon("members",15)} <span>Galaxia</span><small></small>
+          </button>
+          <button type="button" class="btn btn-sm" id="chief-starmap-open" hidden aria-expanded="false" title="打开 Stella 总星图">
+            <span aria-hidden="true">✦</span>
+            <span>总星图</span>
           </button>
           <button type="button" class="btn btn-sm" id="chief-drawer-open" hidden aria-expanded="false" title="展开/收起 Stella 面板">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
@@ -1900,6 +1917,10 @@ export function initHerdrView(container, hooks = {}) {
   const activeTitleEl = container.querySelector("#herdr-active-title");
   const activeAgentEl = container.querySelector("#herdr-active-agent");
   const wsTagEl = container.querySelector("#herdr-ws-tag");
+  const chiefStarmapOpenBtn = container.querySelector("#chief-starmap-open");
+  chiefStarmapOpenBtn?.addEventListener("click", () => {
+    subpanelPaneEl.__toggleChiefStarmap?.();
+  });
   const chiefDrawerOpenBtn = container.querySelector("#chief-drawer-open");
   chiefDrawerOpenBtn?.addEventListener("click", () => {
     subpanelPaneEl.__toggleChiefDrawer?.();
@@ -2240,6 +2261,13 @@ export function initHerdrView(container, hooks = {}) {
   const collapsedFolders = loadCollapsedFolders();
   let agentsCatalog = [];
   let activeSubView = "chat";
+  let projectHubCtrl = null;
+  function disposeProjectHub() {
+    if (projectHubCtrl) {
+      projectHubCtrl.destroy();
+      projectHubCtrl = null;
+    }
+  }
   let projectFolders = [];
   let syncFolderPicker = null;
   let syncModelPicker = null;
@@ -2752,10 +2780,11 @@ export function initHerdrView(container, hooks = {}) {
   }
   function syncSwarmPluginUi() {
     const isOrch = activeSubView === "chief" || activeSubView.startsWith("swarm:");
+    const isProjectHub = activeSubView.startsWith("project:");
     const swarmOpenBtn = container.querySelector("#swarm-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || !canShowSwarmTopbar();
+    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || isProjectHub || !canShowSwarmTopbar();
     syncLumenTopbarUi();
-    if (isOrch || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if (isOrch || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
     else swarm?.sync();
   }
 
@@ -2919,15 +2948,16 @@ export function initHerdrView(container, hooks = {}) {
 
   const agentPane = document.createElement("div");
   agentPane.className = "agent-workspace";
-  const workspaceTools = initAgentWorkspace(agentPane, openProject);
+  const workspaceTools = initAgentWorkspace(agentPane, openProject, () => switchSubView("chat"));
   const workspaceButtons = container.querySelectorAll("[data-workspace]");
   for (const button of workspaceButtons) {
     button.onclick = () => switchSubView(button.dataset.workspace);
   }
   let workspaceProject;
-  function switchSubView(viewName) {
-    if (["trees", "hooks"].includes(viewName) && !["trees", "hooks"].includes(activeSubView)) {
-      workspaceProject = selectedLocalProject();
+  function switchSubView(viewName, explicitProject = "") {
+    if (["trees", "hooks"].includes(viewName)) {
+      if (explicitProject) workspaceProject = explicitProject;
+      else if (!["trees", "hooks"].includes(activeSubView)) workspaceProject = selectedLocalProject();
     }
     workspaceTools.hide();
     for (const button of workspaceButtons) {
@@ -2940,22 +2970,33 @@ export function initHerdrView(container, hooks = {}) {
       selectedNewChatFolderId = TEMP_CHAT_FOLDER_ID;
     }
     const effectiveView = viewName === "temp_chat" ? "new_chat" : viewName;
+    disposeProjectHub();
     activeSubView = effectiveView;
     library.topState();
     const isChat = effectiveView === "chat";
     const isChief = effectiveView === "chief";
+    const isProjectHub = effectiveView.startsWith("project:");
     const isOrch = isChief || effectiveView.startsWith("swarm:");
     chatPaneEl.classList.toggle("is-hidden", !isChat);
     composerWrapEl.classList.toggle("is-hidden", !isChat);
     subpanelPaneEl.classList.toggle("is-hidden", isChat);
-    subpanelPaneEl.classList.toggle("is-orch-mode", isOrch);
+    subpanelPaneEl.classList.toggle("is-orch-mode", isOrch || isProjectHub);
     chiefCardEl?.classList.toggle("is-active", isChief);
+    if (!isProjectHub) {
+      for (const el of sessionListEl.querySelectorAll(".folder-header.is-selected")) {
+        el.classList.remove("is-selected");
+        el.querySelector("[data-open-project]")?.removeAttribute("aria-current");
+      }
+    }
     const swarmOpenBtn = container.querySelector("#swarm-open");
+    const chiefStarmapBtn = container.querySelector("#chief-starmap-open");
     const chiefDrawerBtn = container.querySelector("#chief-drawer-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || !canShowSwarmTopbar();
+    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || isProjectHub || !canShowSwarmTopbar();
+    if (chiefStarmapBtn) chiefStarmapBtn.hidden = !isChief;
     if (chiefDrawerBtn) chiefDrawerBtn.hidden = !isChief;
     syncLumenTopbarUi();
-    if (isOrch || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if (isOrch || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if (isProjectHub) closeLumenPopover({ restoreFocus: false });
 
     if (!isChat) {
       controls.hide();
@@ -2977,6 +3018,13 @@ export function initHerdrView(container, hooks = {}) {
         const rid = effectiveView.slice(6);
         const rm = (store.nexus.swarm_rooms || []).find((r) => r.id === rid);
         activeTitleEl.textContent = rm?.title || "群聊";
+      } else if (isProjectHub) {
+        for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
+          btn.classList.remove("is-active");
+        }
+        const pid = effectiveView.slice(8);
+        const folder = projectFolders.find((f) => f.id === pid);
+        activeTitleEl.textContent = folder?.name || "项目工作区";
       } else {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
           btn.classList.toggle("is-active", btn.dataset.subview === effectiveView);
@@ -2985,7 +3033,7 @@ export function initHerdrView(container, hooks = {}) {
         activeTitleEl.textContent = ({trees:"Git 工作树",hooks:"Agent Hooks"})[effectiveView] || navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
-      if (!isOrch && isSwarmPluginActive()) swarm?.sync();
+      if (!isOrch && !isProjectHub && isSwarmPluginActive()) swarm?.sync();
     } else {
       for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
         btn.classList.toggle("is-active", btn.dataset.subview === "chat");
@@ -3234,17 +3282,26 @@ export function initHerdrView(container, hooks = {}) {
 
   const toggleFoldersBtn = container.querySelector("#btn-toggle-folders");
 
-  function folderBlock({ id, label, icon, title = label, parent = "", action = "", rows, project=false, section=false }) {
+  function folderBlock({ id, label, icon, title = label, path = "", parent = "", action = "", rows, project=false, section=false }) {
     const collapsed = collapsedFolders.has(id);
+    const selected = project && activeSubView === `project:${id}`;
     return `<div class="folder-group${collapsed ? " is-collapsed" : ""}${section ? " library-section" : ""}" data-fid="${escapeHtml(id)}" ${project ? `data-library-key="${escapeHtml(id)}" draggable="true"` : ""}>
-      <div class="folder-header">
-        <button type="button" class="folder-toggle" data-toggle-folder="${escapeHtml(id)}"
+      <div class="folder-header${selected ? " is-selected" : ""}">
+        ${project ? `<button type="button" class="folder-chevron-btn" data-toggle-folder="${escapeHtml(id)}"
+                aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开" : "收起"} ${escapeHtml(label)}" title="${collapsed ? "展开对话列表" : "收起对话列表"}">
+          <svg class="folder-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
+        </button>
+        <button type="button" class="folder-open-btn" data-open-project="${escapeHtml(id)}" data-project-path="${escapeHtml(path || title)}" data-project-name="${escapeHtml(label)}" ${selected ? 'aria-current="true"' : ""} title="${escapeHtml(title)}">
+          ${icon}
+          <span class="folder-name">${escapeHtml(label)}</span>
+          ${parent ? `<span class="folder-parent">${escapeHtml(parent)}</span>` : ""}
+        </button>` : `<button type="button" class="folder-toggle" data-toggle-folder="${escapeHtml(id)}"
                 aria-expanded="${!collapsed}" title="${escapeHtml(title)}">
           <svg class="folder-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
           ${icon}
           <span class="folder-name">${escapeHtml(label)}</span>
           ${parent ? `<span class="folder-parent">${escapeHtml(parent)}</span>` : ""}
-        </button>
+        </button>`}
         ${action}
       </div>
       <div class="folder-items">${rows}</div>
@@ -3443,7 +3500,7 @@ export function initHerdrView(container, hooks = {}) {
     }));
 
     const focused = sessionListEl.contains(document.activeElement) ? document.activeElement : null;
-    const attr = ["data-sid","data-term","data-past","data-toggle-folder","data-expand-group","data-new-in-folder","data-project-lumen","data-project-starmap"].find(a => focused?.hasAttribute(a));
+    const attr = ["data-sid","data-term","data-past","data-open-project","data-toggle-folder","data-expand-group","data-new-in-folder"].find(a => focused?.hasAttribute(a));
     const top = sessionListEl.scrollTop;
     sessionListEl.innerHTML = folderBlocks.join("") || `<div class="library-empty-state">${icon(lib.prefs.view === "activity" ? "activity" : "find",24)}<span>${lib.prefs.view === "activity" ? "暂时没有新动态" : "没有匹配的对话"}</span></div>`;
     if (attr) [...sessionListEl.querySelectorAll("["+attr+"]")].find(n => n.getAttribute(attr) === focused.getAttribute(attr))?.focus({preventScroll:true});
@@ -4161,6 +4218,35 @@ export function initHerdrView(container, hooks = {}) {
 
   async function renderSubpanel(viewName) {
     resetNewChatView();
+    if (viewName.startsWith("project:")) {
+      disposeProjectHub();
+      const pid = viewName.slice(8);
+      const folder = projectFolders.find((f) => f.id === pid);
+      if (!folder) {
+        switchSubView("new_chat");
+        return;
+      }
+      activeTitleEl.textContent = folder.name;
+      subpanelPaneEl.scrollTop = 0;
+      projectHubCtrl = renderProjectHub(subpanelPaneEl, {
+        projectPath: folder.path,
+        projectName: folder.name,
+        openSession: (sid) => {
+          if (sid) selectSession(sid);
+        },
+        openRoom: (rid) => {
+          if (rid) openSwarmRoom(rid);
+        },
+        openProject,
+        avatar: (t) => agentSvg(t, customAgentIconByType),
+        markdown: renderSafeMarkdown,
+        onExit: () => {
+          switchSubView(store.herdr.selectedSessionId ? "chat" : "new_chat");
+          renderSidebar();
+        },
+      });
+      return;
+    }
     if (viewName === "trees" || viewName === "hooks") {
       subpanelPaneEl.replaceChildren(agentPane);
       subpanelPaneEl.scrollTop = 0;
@@ -4492,7 +4578,8 @@ export function initHerdrView(container, hooks = {}) {
           const folderIdAtSubmit = selectedNewChatFolderId;
           const isTemp = selectedNewChatFolderId === TEMP_CHAT_FOLDER_ID;
           const folder = isTemp ? null : projectFolders.find((f) => f.id === selectedNewChatFolderId);
-          if (!isAgentCatalogLoaded(agent)) await loadAgentCatalog(agent);
+          // Do not block new-chat submission on slow CLI catalog probing; warm it in background.
+          if (!isAgentCatalogLoaded(agent)) void loadAgentCatalog(agent);
           const { model, thinking } = deckSelection(agent);
           const targetDir = await resolveTargetWorkingDir(isTemp, folder);
           const session = await api.herdrAgentCreate(agent, targetDir || null, Array.from(text.split(/\r?\n/)[0] || files[0]?.name || "").slice(0,60).join("") || null, model, thinking);
@@ -4508,14 +4595,23 @@ export function initHerdrView(container, hooks = {}) {
           }
           msgEl.textContent = "";
           registerChat(session);
+          // Seed empty detail cache immediately so switching to the new chat renders synchronously without waiting for disk/transcript round-trips.
+          if (!detailsBySessionId.has(session.id)) {
+            detailsBySessionId.set(session.id, {
+              ...session,
+              messages: [],
+              loaded: true,
+            });
+          }
           renderSidebar();
+          // Start streaming immediately before awaiting secondary UI refreshes.
+          const sendPromise = sendChatMessage(session.id, text, null, { checked: checkRun, files, approvalMode });
           // A slow create must not steal focus back from another conversation.
           if (unchanged && activeSubView === "new_chat" && form.isConnected &&
               selectedNewChatFolderId === folderIdAtSubmit && selectedNewChatAgent === agent) {
-            await selectSession(session.id);
+            void selectSession(session.id);
           }
-          // Creation is complete. A different conversation needn't wait for this reply.
-          void sendChatMessage(session.id, text, null, { checked: checkRun, files, approvalMode });
+          void sendPromise;
         } catch (err) {
           const currentMsg = subpanelPaneEl.querySelector("#new-chat-msg");
           if (currentMsg) {
@@ -5109,32 +5205,19 @@ export function initHerdrView(container, hooks = {}) {
   });
 
   sessionListEl.addEventListener("click", (e) => {
-    const projLumenBtn = e.target.closest("[data-project-lumen]");
-    if (projLumenBtn) {
-      e.stopPropagation();
-      const projectPath = projLumenBtn.dataset.projectLumen || "";
-      const projectName = projLumenBtn.dataset.projectName
-        || projectFolders.find((f) => f.path === projectPath)?.name
-        || "";
-      void openProjectLumenPopover(projLumenBtn, projectPath, projectName);
-      return;
-    }
-    const projStarMapBtn = e.target.closest("[data-project-starmap]");
-    if (projStarMapBtn) {
-      e.stopPropagation();
-      const projectPath = projStarMapBtn.dataset.projectStarmap || "";
-      const projectName = projStarMapBtn.dataset.projectName
-        || projectFolders.find((f) => f.path === projectPath)?.name
-        || "";
-      window.dispatchEvent(new CustomEvent("galaxia:open-starmap", {
-        detail: { level: "project", projectPath, projectName },
-      }));
-      return;
-    }
     const menu = e.target.closest("[data-chat-menu],[data-folder-menu],[data-section-menu]");
     if (menu) {
-      const target = menu.parentElement.querySelector(".conv-row,.folder-toggle");
+      const target = menu.parentElement.querySelector(".conv-row,.folder-open-btn,.folder-toggle");
       openSidebarContextMenu(e,target);
+      return;
+    }
+    const openProjBtn = e.target.closest("[data-open-project]");
+    if (openProjBtn) {
+      const pid = openProjBtn.dataset.openProject || "";
+      if (pid) {
+        switchSubView(`project:${pid}`);
+        renderSidebar();
+      }
       return;
     }
     const expand = e.target.closest("[data-expand-group]");
@@ -5342,13 +5425,13 @@ export function initHerdrView(container, hooks = {}) {
       return;
     }
 
-    const folderHead = targetEl.closest("[data-toggle-folder]");
+    const folderHead = targetEl.closest("[data-open-project],[data-toggle-folder]");
     if (folderHead) {
-      if (library.sectionMenu(folderHead.dataset.toggleFolder,folderHead,event)) {
+      const fidRaw = folderHead.dataset.openProject || folderHead.dataset.toggleFolder;
+      if (library.sectionMenu(fidRaw,folderHead,event)) {
         event.preventDefault();
         return;
       }
-      const fidRaw = folderHead.dataset.toggleFolder;
       if (fidRaw === "temp-chat") return;
       const folder = projectFolders.find((f) => f.id === fidRaw);
       if (!folder) return;
@@ -5398,7 +5481,9 @@ export function initHerdrView(container, hooks = {}) {
               expandedGroups.delete(folder.id);
               persistFolders();
               if (selectedNewChatFolderId === folder.id) selectedNewChatFolderId = TEMP_CHAT_FOLDER_ID;
-              if (rows.some(row => row.sid === store.herdr.selectedSessionId)) {
+              if (activeSubView === `project:${folder.id}`) {
+                switchSubView("new_chat");
+              } else if (rows.some(row => row.sid === store.herdr.selectedSessionId)) {
                 store.herdr.selectedSessionId = null;
                 if (activeSubView === "chat") switchSubView("new_chat");
               }
@@ -7148,7 +7233,7 @@ export function initHerdrView(container, hooks = {}) {
     const total=[...sources.keys()].reduce((n,k)=>n+memberCounts.get(k),room?.members?.length || 0)
       +calls.reduce((n,r)=>n+(r.members?.length || 0),0);
     return {
-      owner:origin || activeSubView,title,total,origin,canQuote:!!session || !!room && !room.hive,
+      owner:origin || activeSubView,title,total,origin,cwd:session?.cwd || term?.project || "",canQuote:!!session || !!room && !room.hive,
       runs:()=>[
         ...(room ? [room.hive ? room : groupRun(room)] : []),
         ...Array.from(sources.values(),source=>nativeRun(source,memberGroups.get(source.key),
@@ -7196,16 +7281,6 @@ export function initHerdrView(container, hooks = {}) {
     const cwd = projectForChanges(sid) || termSession?.project || "";
     const sessionTitle = activeTitleEl?.textContent || sid;
     void openSessionLumenPopover(btn, sid, cwd, sessionTitle);
-  });
-
-  container.querySelector("#swarm-open")?.addEventListener("click", () => {
-    const sid = store.herdr.selectedSessionId || "";
-    const termSession = store.herdr.sessions.find((s) => s.id === sid);
-    const projectPath = projectForChanges(sid) || termSession?.project || "";
-    const sessionTitle = activeTitleEl?.textContent || "";
-    window.dispatchEvent(new CustomEvent("galaxia:open-starmap", {
-      detail: { level: "session", sessionId: sid, projectPath, sessionTitle },
-    }));
   });
 
   syncSwarmPluginUi();
