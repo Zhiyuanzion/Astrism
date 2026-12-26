@@ -1,3 +1,4 @@
+import { openGitReview } from "./git-review.js";
 import { api, isTauriEnv } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
 import { showConfirmDialog } from "../ui-utils.js";
@@ -12,7 +13,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
     <div role="status" class="br-message"></div>
     <div data-pane="trees" hidden>
       <h3>仓库目录</h3><div class="br-line"><input class="input" aria-label="仓库目录" data-root placeholder="选择项目或已有工作树"><button class="btn btn-sm" data-pick>浏览</button><button class="btn btn-sm" data-list>读取</button></div>
-      <div data-rows></div>
+      <div data-rows></div><div data-review-host></div>
       <form data-add hidden>
         <h3>添加工作树</h3>
         <div class="br-line"><select class="input" name="mode" aria-label="分支模式"><option value="create">从 HEAD 新建分支</option><option value="checkout">已有本地分支</option></select>
@@ -32,6 +33,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
       </details>
       <h3>最近执行</h3><div data-recent></div>
     </div></div>`;
+  let closeReview;
   const q = selector => root.querySelector(selector);
   const repo=q("[data-root]"), form=q("[data-add]"), rules=q("[data-rules]");
   let tab="", timer, version=0, loaded=false, busy=false, rows=[], listed="", autoDest="";
@@ -85,7 +87,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
   function renderRows(){
     q("[data-rows]").innerHTML=rows.map((r,i)=>`<div class="br-row">
       <div><b>${esc(r.branch||"分离 HEAD")}</b> <small>${esc(r.head)} ${r.primary?"主工作树":""} ${r.current?"当前":""} ${r.locked?"锁定":""} ${r.missing?"路径失效":""}</small><code>${esc(r.path)}</code></div>
-      ${!r.missing&&!r.bare?`<button class="btn btn-sm" data-open="${i}">新对话</button>`:""}
+      ${!r.missing&&!r.bare?`<button class="btn btn-sm" data-inspect="${i}">审阅</button><button class="btn btn-sm" data-open="${i}">新对话</button>`:""}
       ${!r.current&&!r.primary&&!r.locked&&!r.missing&&!r.bare?`<button class="btn btn-sm" data-remove="${i}">移除</button>`:""}
     </div>`).join("");
     form.hidden=!rows.length;
@@ -108,7 +110,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
       if(action==="list"){rows=[];renderRows()}
     }finally{busy=false;q('[data-pane="trees"]').inert=false}
   }
-  repo.oninput=()=>{rows=[];renderRows()};
+  repo.oninput=()=>{closeReview?.();rows=[];renderRows()};
   repo.onkeydown=e=>{if(e.key==="Enter")void trees()};
   form.elements.branch.oninput=()=>{
     const dest=form.elements.dest;
@@ -124,7 +126,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
     for(const p of root.querySelectorAll("[data-pane]"))p.hidden=p.dataset.pane!==tab;
     q("h2").textContent = tab==="trees" ? "Git 工作树" : "Agent Hooks";
     if(tab==="trees"){
-      if(project && project!==repo.value){repo.value=project;form.reset();autoDest=""}
+      if(project && project!==repo.value){closeReview?.();repo.value=project;form.reset();autoDest=""}
     }
     if(!isTauriEnv())say("浏览器预览，实际操作请使用桌面端");
     void refresh();
@@ -140,7 +142,9 @@ export function initAgentWorkspace(root, openProject, onBack) {
         const path=await api.pickFolder(repo.value||null);
         if(!path)return;
         if("dest" in d)form.elements.dest.value=path;
-        else {repo.value=path;form.reset();autoDest="";await trees()}
+        else {closeReview?.();repo.value=path;form.reset();autoDest="";await trees()}
+      } else if("inspect" in d){
+        closeReview=openGitReview({host:q("[data-review-host]"),cwd:rows[d.inspect].path,onChanged:()=>void trees()});
       } else if("open" in d)openProject(rows[d.open].path);
       else if("remove" in d){
         const r=rows[d.remove];
@@ -148,5 +152,5 @@ export function initAgentWorkspace(root, openProject, onBack) {
       }
     }catch(e){say(error(e),true)}
   };
-  return {show,hide(){clearTimeout(timer);version++;tab=""}};
+  return {show,hide(){closeReview?.();clearTimeout(timer);version++;tab=""}};
 }

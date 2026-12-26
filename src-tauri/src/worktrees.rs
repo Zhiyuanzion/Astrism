@@ -138,11 +138,99 @@ pub async fn hub_worktrees(
             {
                 return Err("含有改动、未跟踪或忽略文件，已保留工作树".into());
             }
+            let base = rows
+                .iter()
+                .find(|r| r.primary && !r.bare && !r.missing && !r.branch.is_empty())
+                .ok_or("主工作树无可用分支")?;
+            if row.branch.is_empty() {
+                return Err("拒绝清理分离 HEAD 的工作树".into());
+            }
+            let head = git(Path::new(path), &["rev-parse", "HEAD"]).await?;
+            git(
+                Path::new(&base.path),
+                &["merge-base", "--is-ancestor", head.trim(), "HEAD"],
+            )
+            .await
+            .map_err(|_| "尚未合并至主工作树，已保留分支及工作目录")?;
             git(cwd, &["worktree", "remove", "--", path]).await?;
         }
         _ => return Err("未知工作树操作".into()),
     }
     list(cwd).await
+}
+
+/// The destination is always the primary checkout from Git's registry, never a
+/// caller-provided path or inferred default branch. Resolve it again on every action.
+#[tauri::command]
+pub async fn hub_review(
+    cwd: String,
+    action: String,
+    expected: Option<crate::review_git::Version>,
+    scope: Option<String>,
+    file: Option<String>,
+    patch_id: Option<String>,
+    message: Option<String>,
+) -> Result<serde_json::Value, String> {
+    use crate::review_git as review;
+    let here = Path::new(&cwd);
+    if !here.is_absolute() || !here.is_dir() {
+        return Err("需要本地工作树目录".into());
+    }
+    let rows = list(here).await?;
+    let source = rows
+        .iter()
+        .find(|r| r.current && !r.bare && !r.missing)
+        .ok_or("未找到当前工作树")?;
+    if here.canonicalize().map_err(|e| e.to_string())?
+        != Path::new(&source.path)
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+    {
+        return Err(
+            "当前项目是工作树的子目录；为避免影响项目外的文件，请从 Worktree 页打开仓库根目录"
+                .into(),
+        );
+    }
+    let primary = rows
+        .iter()
+        .find(|r| r.primary && !r.bare && !r.missing)
+        .ok_or("主工作树不可用")?;
+    if source.locked && action != "state" && action != "diff" {
+        return Err("工作树已锁定".into());
+    }
+    let c = std::path::PathBuf::from(&source.path);
+    let b = std::path::PathBuf::from(&primary.path);
+    tauri::async_runtime::spawn_blocking(move || {
+        if action == "state" {
+            return serde_json::to_value(review::state(&c, &b)?).map_err(|e| e.to_string());
+        }
+        let v = expected.ok_or("请先刷新审阅面板")?;
+        let name = file.as_deref().unwrap_or("");
+        if action == "diff" {
+            if !review::matches(&c, &b, &v)? {
+                return Err("工作树已变化，请刷新".into());
+            }
+            return serde_json::to_value(review::diff(
+                &c,
+                &v,
+                scope.as_deref().unwrap_or("working"),
+                name,
+            )?)
+            .map_err(|e| e.to_string());
+        }
+        review::apply(
+            &c,
+            &b,
+            &v,
+            &action,
+            name,
+            patch_id.as_deref().unwrap_or(""),
+            message.as_deref().unwrap_or(""),
+        )
+        .map(serde_json::Value::String)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

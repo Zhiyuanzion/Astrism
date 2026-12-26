@@ -279,6 +279,7 @@ async function invokeCmd(cmd, args = {}) {
     case "hub_agent_hooks":
       if (!args.rules) return {rules:{}, recent:[]};
       throw Error("请在桌面端配置本地 Hook");
+    case "hub_review":
     case "hub_worktrees":
       throw Error("请在桌面端操作 Git 工作树");
     case "herdr_approvals_pending":
@@ -1082,6 +1083,7 @@ async function invokeCmd(cmd, args = {}) {
 export const api = {
   bridgeStatus: () => invokeCmd("hub_mcp_info"),
   agentHooks: (rules = null) => invokeCmd("hub_agent_hooks", {rules}),
+  reviewGit: (cwd, action, args = {}) => invokeCmd("hub_review", {cwd, action, ...args}),
   worktrees: (cwd, action = "list", path = null, branch = null) => invokeCmd("hub_worktrees", {cwd, action, path, branch}),
   pendingApprovals: () => invokeCmd("herdr_approvals_pending"),
   resolveApproval: (sessionId, key, allow, session = false) => invokeCmd("herdr_approval_resolve", { sessionId, key, allow, session }),

@@ -1,5 +1,6 @@
 mod agent_hooks;
 mod worktrees;
+mod review_git;
 pub mod builtin_skills;
 pub mod commands;
 pub mod mcp_bridge;
@@ -500,6 +501,7 @@ pub fn run() {
             mcp_bridge::hub_mcp_info,
             agent_hooks::hub_agent_hooks,
             worktrees::hub_worktrees,
+            worktrees::hub_review,
             hub_focus_window,
             hub_get_window_state,
             hub_get_app_info,

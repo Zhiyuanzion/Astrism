@@ -918,3 +918,20 @@ select.access-native-select[hidden] {
   text-decoration-color: var(--blue);
 }
 
+
+.git-review { min-width: 0; color: var(--ink); background: var(--surface-paper); }
+.git-review.code-preview-panel { resize: horizontal; overflow: auto; min-width: min(320px,40%); max-width: 65%; }
+.git-review-inline { border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.git-review .cp-head { min-height: 44px; display: flex; justify-content: space-between; align-items: center; }
+.gr-scroll { padding: 10px; flex: 1; min-height: 0; overflow: auto; }
+.gr-scroll p, .gr-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.gr-scroll h4 { margin: 12px 0 6px; }
+.gr-scroll small { color: var(--ink-muted); }
+.gr-row, .gr-files { display:flex; gap: 5px; flex-wrap: wrap; margin: 6px 0; }
+.gr-files { max-height: 160px; overflow-y: auto; }
+.gr-files button { max-width: 100%; overflow:hidden; text-overflow:ellipsis; }
+.git-review button[aria-pressed=true], .git-review .diff-line.gr-selected { background:var(--surface-hover); outline:1px solid var(--blue); }
+.git-review .diff-line[data-old] { cursor:text; }
+.gr-note { display:grid; gap:3px; border-left:2px solid var(--blue); padding:5px 8px; margin:6px 0; }
+.gr-note button { justify-self:start; }
+.git-review textarea, .git-review input { width:100%; }

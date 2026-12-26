@@ -90,26 +90,33 @@ export function parseUnifiedDiff(raw, maxChars = 24000) {
   let oldNum = null;
   let newNum = null;
 
+  let oldLeft=0, newLeft=0;
   for (const line of rawLines) {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (hunk) {
       hasHunks = true;
       oldNum = Number(hunk[1]);
-      newNum = Number(hunk[2]);
+      newNum = Number(hunk[3]);
+      oldLeft=Number(hunk[2]??1);newLeft=Number(hunk[4]??1);
       lines.push({ kind: "hunk", oldNum: null, newNum: null, text: line });
       continue;
     }
-    if (/^(diff --git |index [0-9a-f]+\.\.[0-9a-f]+|new file mode |deleted file mode |old mode |new mode |--- |\+\+\+ |rename from |rename to |\\ No newline)/.test(line)) {
+    if (hasHunks && !oldLeft && !newLeft) {oldNum=null;newNum=null}
+    const inside=hasHunks && (oldLeft || newLeft);
+    if ((!inside || !/^[ +-]/.test(line)) && /^(diff --git |index [0-9a-f]+\.\.[0-9a-f]+|new file mode |deleted file mode |old mode |new mode |--- |\+\+\+ |rename from |rename to |\\ No newline)/.test(line)) {
       lines.push({ kind: "meta", oldNum: null, newNum: null, text: line });
       continue;
     }
     if (line.startsWith("+")) {
+      if(inside && newLeft) newLeft--;
       added++;
       lines.push({ kind: "added", oldNum: null, newNum: newNum !== null ? newNum++ : null, text: line });
     } else if (line.startsWith("-")) {
+      if(inside && oldLeft) oldLeft--;
       removed++;
       lines.push({ kind: "removed", oldNum: oldNum !== null ? oldNum++ : null, newNum: null, text: line });
     } else {
+      if(inside && line.startsWith(" ")){oldLeft=Math.max(0,oldLeft-1);newLeft=Math.max(0,newLeft-1)}
       const o = oldNum !== null ? oldNum++ : null;
       const n = newNum !== null ? newNum++ : null;
       lines.push({ kind: "context", oldNum: o, newNum: n, text: line });
@@ -218,6 +225,7 @@ function card(kind, path, move, diff, note = "", snippets = []) {
       ${parsed ? statsBadgeHtml(parsed.added, parsed.removed) : ""}
       <button type="button" class="btn btn-sm herdr-review-btn is-${status}" data-review-toggle aria-label="${meta.aria}" aria-pressed="${status === "reviewed"}">${meta.label}</button>
       ${kind === "删除" ? "" : '<button type="button" class="btn btn-sm" data-open-change hidden>预览</button>'}
+      <button type="button" class="btn btn-sm" data-git-review>审阅工作树</button>
       <button type="button" class="btn btn-sm" data-copy-change="${escapeHtml(target || path)}">复制路径</button>
     </div>${hasDiff ? escapeDiff(diff) : ""}
   </div>`;
@@ -690,6 +698,7 @@ export function extractTurnChanges(tools, cwd, assistantText = "") {
 }
 
 export function prepareChangeButtons(root, cwd) {
+  for (const el of root.querySelectorAll("[data-git-review]")) el.hidden = !cwd;
   for (const el of root.querySelectorAll("[data-open-change]")) {
     const path = el.nextElementSibling?.dataset.copyChange
       || el.closest(".herdr-file-change")?.querySelector("[data-copy-change]")?.dataset.copyChange;

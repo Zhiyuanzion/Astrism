@@ -1,6 +1,7 @@
 import { flyStellaAvatar } from "./stella-avatar.js";
 import { createStreamRenderer } from "./herdr-stream.js";
 import { installComposerSuggestions } from "./herdr-suggestions.js";
+import { openGitReview, closeGitReview } from "./git-review.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
 import {
@@ -12,7 +13,7 @@ import {
   agentPermissionFor, agentServiceKey,
 } from "../chat-display.js";
 import { api } from "../api.js";
-import { openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
+import { closeCodePreview, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
   createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
   NEW_FILES,
@@ -269,6 +270,7 @@ export function initHerdrView(container, hooks = {}) {
           </div>
           <span class="status-badge herdr-inline-status" id="herdr-status-badge"><span class="status-dot"></span>等待连接</span>
           <button class="btn btn-sm" id="herdr-refresh-btn" hidden aria-hidden="true">刷新</button>
+          <button type="button" class="btn btn-sm" id="session-git-review" hidden title="审阅此会话工作树">审阅</button>
           <button type="button" class="btn btn-sm lumen-topbar-capsule" id="lumen-session-btn" data-session-lumen hidden title="会话级 Lumen 状态" aria-haspopup="dialog" aria-expanded="false">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
             <span>Lumen</span>
@@ -1221,6 +1223,7 @@ export function initHerdrView(container, hooks = {}) {
     if (!lumenBtn) return;
     const isChat = activeSubView === "chat";
     const hasSid = Boolean(store.herdr.selectedSessionId);
+    container.querySelector("#session-git-review").hidden = !projectForChanges(store.herdr.selectedSessionId);
     lumenBtn.hidden = !isChat || !hasSid || !Boolean(getService("lumen"));
   }
   function syncSwarmPluginUi() {
@@ -1403,6 +1406,7 @@ export function initHerdrView(container, hooks = {}) {
   }
   let workspaceProject;
   function switchSubView(viewName, explicitProject = "") {
+    closeGitReview();
     const returning = activeSubView === "chief" && viewName !== "chief"
       ? activeTitleEl.querySelector(".chief-title-avatar")?.getBoundingClientRect() : null;
     if (["trees", "hooks"].includes(viewName)) {
@@ -5041,7 +5045,33 @@ export function initHerdrView(container, hooks = {}) {
     root.scrollIntoView({ block: "nearest" });
   }
 
+  function reviewConversation(sid, initialFile="") {
+    const cwd=projectForChanges(sid), session=sessionFor(sid);
+    if(!cwd || !session) return;
+    const same=()=>projectForChanges(sid)===cwd && Boolean(sessionFor(sid));
+    const valid=()=>same() && !controls.active(sid) && !legacyRun(sid) &&
+      (!sid.startsWith("past:") || detailsBySessionId.has(sid));
+    closeCodePreview();closeLumenPopover({restoreFocus:false});swarm?.close({restore:false});
+    openGitReview({host:container.querySelector(".harness-workspace"),cwd,initialFile,dock:true,target:{
+      id:sid,label:`${conversationTitle(session,sid)} · ${session.agent} · ${sid}`,same,valid,
+      send:async text=>{
+        if(!valid()) throw Error("原会话不可用，未发送");
+        let accepted=false;
+        // Same user-turn path and approvals as the normal composer. Never use a
+        // currently visible composer as fallback for an unavailable original.
+        void sendChatMessage(sid,text,null,{onAccepted:()=>{accepted=true}});
+        if(!accepted)throw Error("消息未被会话接收；草稿已保留");
+      }
+    }});
+  }
+  container.querySelector("#session-git-review").onclick=()=>reviewConversation(store.herdr.selectedSessionId);
+  for(const selector of ["#swarm-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
   chatPaneEl.addEventListener("click", async (e) => {
+    const review=e.target.closest("[data-git-review]");
+    if(review){
+      const sid=feed?.sid, path=review.closest(".herdr-file-change")?.querySelector("[data-copy-change]")?.dataset.copyChange;
+      reviewConversation(sid,changeRelativePath(projectForChanges(sid),path)||"");return;
+    }
     const earlier = e.target.closest("[data-load-earlier]");
     if (earlier) { await loadEarlier(earlier); return; }
     const localLink = e.target.closest(".md-local-link[data-local-path]");
