@@ -1246,4 +1246,3 @@ async fn handle_galaxia_handoff(
     };
     res.map_err(ToolError::Execution)
 }
-
