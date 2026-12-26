@@ -62,35 +62,6 @@
 
 ---
 
-## 界面与视觉预览
-
-> Astrism 原生支持 Windows 11 **Mica / Acrylic** 亚克力毛玻璃与 **浅色 / 深色 / 跟随系统** 主题：浅色模式下色散画布采用通透日光背景与 `#FFFFDA` 白金色光束，深色模式保留深邃夜空与白光棱镜。
-
-<div align="center">
-  <table>
-    <tr>
-      <td align="center" width="25%">
-        <img src="src/assets/posters/antigravity.jpg" alt="Antigravity Workspace" width="100%" /><br />
-        <sub><b>Antigravity</b></sub>
-      </td>
-      <td align="center" width="25%">
-        <img src="src/assets/posters/codex.jpg" alt="Codex Workspace" width="100%" /><br />
-        <sub><b>Codex</b></sub>
-      </td>
-      <td align="center" width="25%">
-        <img src="src/assets/posters/pi.jpg" alt="Pi Workspace" width="100%" /><br />
-        <sub><b>Pi</b></sub>
-      </td>
-      <td align="center" width="25%">
-        <img src="src/assets/posters/omp.jpg" alt="OMP Workspace" width="100%" /><br />
-        <sub><b>OMP</b></sub>
-      </td>
-    </tr>
-  </table>
-</div>
-
----
-
 ## 核心架构一览
 
 ```mermaid
