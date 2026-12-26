@@ -183,7 +183,7 @@ async fn herdr_native_pipe_handshake_and_status() {
             reader.read_line(&mut line).await.unwrap();
             let call: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(call["method"], method);
-            let reply = json!({"jsonrpc":"2.0", "id":call["id"], "result":{"live":2}});
+            let reply = json!({"jsonrpc":"2.0", "id":call["id"], "result":{"live":2,"generation":1}});
             reader.write_all(super::json_line(&reply).as_bytes()).await.unwrap();
         }
         // Keep the pipe open until the client has consumed the last reply.
@@ -657,4 +657,22 @@ fn validates_agy_continue_chat_targets() {
     assert!(super::validate_continue_target("agy", "", "D:\\code\\panel").is_err());
     assert!(super::validate_continue_target("codex", "cid-123", "").is_err());
     assert!(super::validate_continue_target("unknown", "cid-123", "D:\\code\\panel").is_err());
+}
+
+#[test]
+fn hc_selection_and_hello_contract() {
+    let socket = |pairs: &[(&str, &str)]| super::selected_socket(|k| {
+        pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.to_string())
+    });
+    assert_eq!(socket(&[("HC_SOCKET"," chosen "),("HERDR_SOCKET","old")]), Some("chosen".into()));
+    assert_eq!(socket(&[("HC_SESSION","scratch"),("HERDR_SOCKET","old")]), None);
+    assert_eq!(socket(&[("HERDR_SOCKET","old")]), Some("old".into()));
+    let good = json!({"jsonrpc":"2.0","id":1,"result":{"generation":1}});
+    assert!(super::validate_hello(&good).is_ok());
+    for (key, bad) in [("id",json!(2)),("jsonrpc",json!("1.0")),("error",json!({})),
+                       ("result",json!({})),("result",json!({"generation":2})),("method",json!("hello"))] {
+        let mut reply = good.clone();
+        reply[key] = bad;
+        assert!(super::validate_hello(&reply).is_err());
+    }
 }

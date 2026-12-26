@@ -347,6 +347,11 @@ fn json_line(value: &Value) -> String {
 
 fn spawn_conn(hc_path: &Path) -> Result<tokio::process::Child, String> {
     let mut cmd = Command::new(hc_path);
+    if !std::env::var("HC_SESSION").is_ok_and(|v| !v.trim().is_empty()) {
+        if let Ok(session) = std::env::var("HERDR_SESSION") {
+            if !session.trim().is_empty() { cmd.env("HC_SESSION", session); }
+        }
+    }
     cmd.arg("connect")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -370,50 +375,29 @@ async fn write_and_flush(
         .map_err(|e| format!("写入 herdr 连接失败: {e}"))
 }
 
+fn selected_socket(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let value = |key: &str| get(key).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    if let Some(path) = value("HC_SOCKET") { return Some(path.into()); }
+    if value("HC_SESSION").is_some() { return None; }
+    value("HERDR_SOCKET_PATH").or_else(|| value("HERDR_SOCKET")).map(PathBuf::from)
+}
+
 /// Locate herdr's own socket/named pipe the same way a native client would.
 fn discover_herdr_socket() -> Option<PathBuf> {
-    for key in ["HERDR_SOCKET_PATH", "HERDR_SOCKET"] {
-        if let Ok(value) = std::env::var(key) {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Some(PathBuf::from(value));
-            }
-        }
+    if let Some(path) = selected_socket(|key| std::env::var(key).ok()) {
+        return Some(path);
     }
-    let session = std::env::var("HERDR_SESSION")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "default".to_string());
-
+    // hc knows its own session directory and Windows SID pipe convention.
+    if std::env::var("HC_SESSION").is_ok_and(|v| !v.trim().is_empty()) {
+        return None;
+    }
+    let session = std::env::var("HERDR_SESSION").ok()
+        .filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "default".into());
     #[cfg(target_os = "windows")]
     {
-        let suffix = format!("-{session}.sock");
-        if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
-            let mut hits: Vec<String> = Vec::new();
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("herdr-core-")
-                    && name.ends_with(&suffix)
-                    && !name.contains(".holder.")
-                {
-                    hits.push(name);
-                }
-            }
-            hits.sort();
-            if let Some(name) = hits.into_iter().next() {
-                return Some(PathBuf::from(format!(r"\\.\pipe\{name}")));
-            }
-        }
-        if let Ok(user) = std::env::var("USERNAME") {
-            let user = user.trim();
-            if !user.is_empty() {
-                return Some(PathBuf::from(format!(
-                    r"\\.\pipe\herdr-core-{user}-{session}.sock"
-                )));
-            }
-        }
-        None
+        let user = std::env::var("USERNAME").ok()?;
+        if user.trim().is_empty() { return None; }
+        Some(PathBuf::from(format!(r"\\.\pipe\herdr-core-{user}-{session}.sock")))
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -487,14 +471,28 @@ async fn handshake(io: &mut HerdrIo) -> Result<(), String> {
     let val = read_json_line(io, 10)
         .await?
         .ok_or_else(|| "herdr 连接已退出".to_string())?;
+    validate_hello(&val)
+}
+
+fn validate_hello(val: &Value) -> Result<(), String> {
+    if val["jsonrpc"] != "2.0" || val["id"].as_u64() != Some(1)
+        || val.get("method").is_some() {
+        return Err("Invalid hc hello response envelope".into());
+    }
     if let Some(err) = val.get("error") {
         return Err(format!("herdr hello 被拒绝: {err}"));
+    }
+    if val["result"]["generation"].as_u64() != Some(1) {
+        return Err("Missing or incompatible hc protocol generation".into());
     }
     Ok(())
 }
 
 /// Direct socket/pipe first; fall back to spawning `hc connect`.
 async fn connect_herdr(configured: &str) -> Result<HerdrIo, String> {
+    if !configured.trim().is_empty() {
+        return connect_stdio(&resolve_hc_path(configured)?).await;
+    }
     let mut direct_err: Option<String> = None;
     if let Some(path) = discover_herdr_socket() {
         match open_direct(&path).await {
@@ -504,6 +502,9 @@ async fn connect_herdr(configured: &str) -> Result<HerdrIo, String> {
             },
             Err(err) => direct_err = Some(err),
         }
+    }
+    if std::env::var("HC_SOCKET").is_ok_and(|v| !v.trim().is_empty()) {
+        return Err(direct_err.unwrap_or_else(|| "Invalid HC_SOCKET".into()));
     }
     // A usable native pipe does not require an installed or discoverable CLI.
     let fallback = async {
