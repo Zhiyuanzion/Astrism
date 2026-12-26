@@ -1167,16 +1167,16 @@ pub(crate) async fn agent_turn(
             memory,
         )
     };
-    let native_sys = custom_cmd.is_none()
-        && crate::plugins::mirage::supports_native_system_prompt(agent);
-    let effective_prompt = if native_sys {
-        prompt.trim().to_string()
-    } else {
-        crate::plugins::mirage::prepend_prompt_memory(
-            prompt.trim(),
-            memory_block.as_deref(),
-        )
-    };
+    let is_resumed = agent_session_id
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"));
+    let memory_block = crate::agent_hooks::dedup_session_turn_context(
+        agent_session_id.unwrap_or(""),
+        is_resumed,
+        memory_block,
+    );
+    let effective_prompt =
+        crate::plugins::mirage::prepend_prompt_memory(prompt.trim(), memory_block.as_deref());
     let spec = super::agents::TurnSpec {
         agent_session_id,
         model,
@@ -1193,10 +1193,7 @@ pub(crate) async fn agent_turn(
         pi_cli_entry()
     };
     let custom = custom_cmd.is_some();
-    let combined_sys = crate::plugins::mirage::combine_system_prompts(
-        iris_prompt.as_deref(),
-        if native_sys { memory_block.as_deref() } else { None },
-    );
+    let combined_sys = iris_prompt;
     let argv = match custom_cmd {
         Some(cmd) => vec![cmd, effective_prompt.clone()],
         None => super::agents::turn_argv_for_with_options(
@@ -1695,6 +1692,13 @@ async fn dispatch_chat_inner(
             prompt,
             state.mcp.is_some(),
         );
+        let is_resumed = session
+            .agent_session_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"));
+        let memory =
+            crate::agent_hooks::dedup_session_turn_context(&session.id, is_resumed, memory);
         (
             custom,
             cfg.plugins.agent_config(&session.agent),

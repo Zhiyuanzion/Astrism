@@ -113,8 +113,11 @@ pub(super) async fn streaming_agent_turn(
     } else {
         None
     };
-    let combined_sys =
-        crate::plugins::mirage::combine_system_prompts(system_tools_prompt, memory_prompt);
+    let effective_prompt =
+        crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
+    let static_sys = system_tools_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let mut argv = crate::commands::agents::turn_argv_for_with_options(
         agent,
         &crate::commands::agents::TurnSpec {
@@ -122,12 +125,12 @@ pub(super) async fn streaming_agent_turn(
             model,
             thinking,
             ephemeral: false,
-            prompt,
+            prompt: &effective_prompt,
         },
         pi_entry.as_deref(),
         Some(state.subagent_ext_path.as_path()),
         plugin_cfg,
-        combined_sys.as_deref(),
+        static_sys,
     )?;
     let use_rpc = matches!(agent, "pi" | "omp");
     let rpc_images = if use_rpc && !images.is_empty() {

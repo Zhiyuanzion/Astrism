@@ -87,7 +87,7 @@ fn default_auto_dream_minutes() -> u64 {
 }
 
 fn default_max_prompt_chars() -> usize {
-    3200
+    2000
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,7 +122,7 @@ impl Default for Config {
             auto_dream_minutes: 30,
             synthesis_model: String::new(),
             scan_agent_logs: true,
-            max_prompt_chars: 3200,
+            max_prompt_chars: 2000,
             default_for_custom: false,
             apply_agents: default_apply_agents(),
             source_agents: default_apply_agents(),
@@ -640,6 +640,8 @@ pub(crate) fn strip_injected_memory_blocks(text: &str) -> String {
         for (open, close) in [
             ("<mirage_memory", "</mirage_memory>"),
             ("<rolllog_dreaming_memory", "</rolllog_dreaming_memory>"),
+            ("<lumen_state", "</lumen_state>"),
+            ("<astrism_context", "</astrism_context>"),
         ] {
             if tail
                 .strip_prefix(open)

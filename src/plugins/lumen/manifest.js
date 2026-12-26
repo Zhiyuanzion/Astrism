@@ -91,7 +91,7 @@ export default {
       type: "number",
       min: 200,
       max: 12000,
-      default: 2000,
+      default: 1500,
     },
   ],
 };

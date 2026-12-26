@@ -432,15 +432,11 @@ Ex: <ui-card title=\"OK\" tone=\"blue\"><ui-metrics><ui-metric label=\"Pass\" va
 MCP: galaxia_list_agents, galaxia_disperse, galaxia_handoff, lumen_get_state, lumen_update_state, mirage_search, iris_edit_intent (report path, lines & reason before editing).";
 
 pub const ASTRISM_MCP_TOOLS_PROMPT: &str = "\
-Astrism built-in MCP server (`astrism`) tools — use them proactively when helpful:
-- `galaxia_list_agents`: list enabled local agents and their capabilities before delegating.
-- `galaxia_disperse`: split complex multi-module work into parallel sub-tasks (`goal`, `tasks[{id,agent,role,task,files_boundary}]`).
-- `galaxia_handoff`: hand off the task to a specialist agent with self-contained `context`.
-- `lumen_get_state`: read current project Lumen state (git status, user requirements, work trail).
-- `lumen_update_state`: update project or session Lumen (`scope: \"project\"|\"session\"`, `summary`, `goal`, `requirements`, `trail_entry`) when goals or milestones change.
-- `mirage_search`: search long-term Mirage memory (`query`, optional `scope`/`category`/`limit`).
-- `iris_render`: render interactive Iris UI in chat (`tier: \"light\"|\"standard\"|\"boost\"`, `widget_id`, `spec`/`markup`/`html`).
-- `iris_edit_intent`: before editing a source file, report `{path, line_start, line_end, reason}` so Astrism opens the file, jumps to the line, and shows your modification reason live.";
+Astrism MCP (`astrism`) tools (full schemas via MCP; use proactively):
+- `galaxia_list_agents` / `galaxia_disperse` / `galaxia_handoff`: inspect agents, split multi-module work, or hand off.
+- `lumen_get_state` / `lumen_update_state`: read or update project/session goals, requirements & work trail.
+- `mirage_search`: search long-term memory beyond the auto-recalled subset.
+- `iris_render` / `iris_edit_intent`: render UI or report file/lines/reason before editing.";
 
 pub fn astrism_mcp_tools_system_prompt() -> &'static str {
     ASTRISM_MCP_TOOLS_PROMPT

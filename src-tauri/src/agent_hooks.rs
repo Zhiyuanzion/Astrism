@@ -1111,8 +1111,69 @@ pub fn tool(app: &AppHandle, session: &AgentChatSession, name: &str) {
     tool_with_args(app, session, name, &Value::Null);
 }
 
+static LAST_INJECTED_CONTEXT_HASH: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn fnv1a_64(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Build the static, session-invariant system prompt (Iris UI + MCP tools).
+/// Kept free of per-turn dynamic data so provider prompt caches stay warm.
+pub fn build_static_system_prompt(
+    cfg: &crate::plugins::PluginConfig,
+    has_mcp: bool,
+) -> Option<String> {
+    if !cfg.is_plugin_disabled("iris") {
+        // `INTELLIGENT_UI_PROMPT_WITH_MCP` already lists all 8 MCP tools;
+        // avoid duplicating `ASTRISM_MCP_TOOLS_PROMPT` on top of it.
+        Some(crate::mcp_bridge::intelligent_ui_system_prompt(has_mcp).to_string())
+    } else if has_mcp {
+        Some(crate::mcp_bridge::astrism_mcp_tools_system_prompt().to_string())
+    } else {
+        None
+    }
+}
+
+/// Deduplicate dynamic turn context (`Lumen + Mirage`) per session.
+/// On resumed turns, if the rendered context is byte-identical to what was
+/// already injected in an earlier turn of the same session, return `None`
+/// so conversation history does not accumulate duplicate memory blocks.
+pub fn dedup_session_turn_context(
+    session_id: &str,
+    is_resumed: bool,
+    context: Option<String>,
+) -> Option<String> {
+    let text = context?.trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let key = session_id.trim();
+    if key.is_empty() {
+        return Some(text);
+    }
+    let hash = fnv1a_64(&text);
+    let mut guard = LAST_INJECTED_CONTEXT_HASH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if is_resumed && guard.get(key).copied() == Some(hash) {
+        return None;
+    }
+    if guard.len() >= 512 && !guard.contains_key(key) {
+        guard.clear();
+    }
+    guard.insert(key.to_string(), hash);
+    Some(text)
+}
+
 /// Unified `TurnStart` context injection hook for Iris, Lumen, and Mirage.
-/// Returns `(iris_system_prompt, memory_and_lumen_prompt)`.
+/// Returns `(static_system_prompt, dynamic_memory_and_lumen_context)`.
 pub fn build_turn_context_hooks(
     config_path: &Path,
     cfg: &crate::plugins::PluginConfig,
@@ -1122,20 +1183,11 @@ pub fn build_turn_context_hooks(
     user_prompt: &str,
     has_mcp: bool,
 ) -> (Option<String>, Option<String>) {
-    let iris_prompt = (!cfg.is_plugin_disabled("iris"))
-        .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(has_mcp).to_string());
-    let mcp_tools_prompt =
-        has_mcp.then(|| crate::mcp_bridge::astrism_mcp_tools_system_prompt().to_string());
-    let system_tools_prompt = match (iris_prompt, mcp_tools_prompt) {
-        (Some(iris), Some(mcp)) => Some(format!("{iris}\n\n{mcp}")),
-        (Some(iris), None) => Some(iris),
-        (None, Some(mcp)) => Some(mcp),
-        (None, None) => None,
-    };
+    let system_tools_prompt = build_static_system_prompt(cfg, has_mcp);
 
     let mut context_parts: Vec<String> = Vec::new();
     if !cfg.is_plugin_disabled("lumen") && !cwd.trim().is_empty() {
-        let max_chars = cfg.lumen.max_prompt_chars.min(1800);
+        let max_chars = cfg.lumen.max_prompt_chars.min(1500);
         let lumen_ctx = crate::plugins::lumen::format_prompt_context(config_path, cwd, max_chars);
         if !lumen_ctx.trim().is_empty() {
             context_parts.push(lumen_ctx);
@@ -1754,5 +1806,37 @@ mod tests {
         assert_eq!(intent.3, "unify hooks");
 
         assert!(extract_edit_intent("read_file", &json!({"path": "a.rs"}), cwd).is_none());
+    }
+
+    #[test]
+    fn static_system_prompt_avoids_duplicate_mcp_list_when_iris_enabled() {
+        let cfg = crate::plugins::PluginConfig::default();
+        let with_mcp = build_static_system_prompt(&cfg, true).expect("expected static prompt");
+        assert_eq!(with_mcp, crate::mcp_bridge::intelligent_ui_system_prompt(true));
+        assert!(
+            !with_mcp.contains("Astrism MCP (`astrism`) tools"),
+            "should not duplicate MCP tool list when Iris prompt already includes them"
+        );
+
+        let mut no_iris = cfg.clone();
+        no_iris.set_plugin_disabled_for_test("iris");
+        let mcp_only = build_static_system_prompt(&no_iris, true).expect("expected mcp prompt");
+        assert_eq!(mcp_only, crate::mcp_bridge::astrism_mcp_tools_system_prompt());
+    }
+
+    #[test]
+    fn dedup_session_turn_context_skips_identical_resumed_context() {
+        let sid = "dedup-test-session-1";
+        let first = dedup_session_turn_context(sid, false, Some("<lumen_state>v1</lumen_state>".into()));
+        assert_eq!(first.as_deref(), Some("<lumen_state>v1</lumen_state>"));
+
+        let same_resumed = dedup_session_turn_context(sid, true, Some("<lumen_state>v1</lumen_state>".into()));
+        assert!(same_resumed.is_none(), "identical context on resumed turn must be skipped");
+
+        let changed_resumed = dedup_session_turn_context(sid, true, Some("<lumen_state>v2</lumen_state>".into()));
+        assert_eq!(changed_resumed.as_deref(), Some("<lumen_state>v2</lumen_state>"));
+
+        let fresh_session = dedup_session_turn_context(sid, false, Some("<lumen_state>v2</lumen_state>".into()));
+        assert_eq!(fresh_session.as_deref(), Some("<lumen_state>v2</lumen_state>"));
     }
 }

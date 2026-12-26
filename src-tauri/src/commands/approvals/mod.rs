@@ -722,17 +722,20 @@ pub(super) async fn codex_turn(
         if let Some(bridge) = mcp {
             codex::apply_mcp(&mut cmd, &session.id, bridge);
         }
-        if let Some(sys_prompt) =
-            crate::plugins::mirage::combine_system_prompts(system_tools_prompt, memory_prompt)
+        if let Some(sys_prompt) = system_tools_prompt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
-            codex::apply_system_prompt(&mut cmd, Some(&sys_prompt));
+            codex::apply_system_prompt(&mut cmd, Some(sys_prompt));
         }
+        let effective_prompt =
+            crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
         cmd.args(["app-server", "--stdio"]);
         run(
             app,
             session,
             cmd,
-            codex::Codex::new(prompt, model, effective_thinking, images)
+            codex::Codex::new(&effective_prompt, model, effective_thinking, images)
                 .with_permissions(Some(effective_mode))?,
             codex::initialize(),
         )
@@ -776,12 +779,15 @@ pub(super) async fn claude_turn(
             permission_mode,
             plugin_cfg,
         )?;
-        if let Some(sys_prompt) =
-            crate::plugins::mirage::combine_system_prompts(system_tools_prompt, memory_prompt)
+        if let Some(sys_prompt) = system_tools_prompt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
-            claude::apply_system_prompt(&mut cmd, Some(&sys_prompt));
+            claude::apply_system_prompt(&mut cmd, Some(sys_prompt));
         }
-        let first = claude::input(prompt, images).await?;
+        let effective_prompt =
+            crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
+        let first = claude::input(&effective_prompt, images).await?;
         run(
             app,
             session,
@@ -808,8 +814,7 @@ pub(crate) async fn claude_sample(
     permission_mode: Option<&str>,
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
     mcp: Option<&crate::mcp_bridge::McpBridge>,
-    intelligent_ui_enabled: bool,
-    memory_prompt: Option<&str>,
+    system_tools_prompt: Option<&str>,
     timeout_secs: u64,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<String, String> {
@@ -846,12 +851,11 @@ pub(crate) async fn claude_sample(
     if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('-')) {
         cmd.args(["--model", m]);
     }
-    let iui = intelligent_ui_enabled
-        .then(|| crate::mcp_bridge::intelligent_ui_system_prompt(mcp.is_some()));
-    if let Some(sys_prompt) =
-        crate::plugins::mirage::combine_system_prompts(iui, memory_prompt)
+    if let Some(sys_prompt) = system_tools_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        claude::apply_system_prompt(&mut cmd, Some(&sys_prompt));
+        claude::apply_system_prompt(&mut cmd, Some(sys_prompt));
     }
     cmd.stdin(Stdio::piped());
 

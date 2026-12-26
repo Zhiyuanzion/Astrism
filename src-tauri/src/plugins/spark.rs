@@ -796,7 +796,7 @@ async fn run_predict(
     let timeout_secs = cfg.spark.timeout_secs.clamp(5, 90);
     let prompt = build_prediction_prompt();
 
-    let (plugin_cfg, intelligent_ui_enabled, memory_block, session_from_store) = {
+    let (plugin_cfg, intelligent_ui_enabled, static_sys_prompt, memory_block, session_from_store) = {
         let app_cfg = state.config.read().await;
         let mirage = state.mirage_state.read().await;
         let sessions = state.agent_sessions.read().await;
@@ -804,6 +804,7 @@ async fn run_predict(
         (
             app_cfg.plugins.agent_config(&agent),
             !app_cfg.plugins.is_plugin_disabled("iris"),
+            crate::agent_hooks::build_static_system_prompt(&app_cfg.plugins, state.mcp.is_some()),
             crate::plugins::mirage::render_memory_block(
                 &app_cfg.plugins,
                 &mirage,
@@ -912,8 +913,7 @@ async fn run_predict(
                     params.approval_mode.as_deref(),
                     &plugin_cfg,
                     state.mcp.as_deref(),
-                    intelligent_ui_enabled,
-                    memory_block.as_deref(),
+                    static_sys_prompt.as_deref(),
                     timeout_secs,
                     cancel_rx,
                 )

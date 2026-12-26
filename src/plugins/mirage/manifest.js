@@ -82,7 +82,7 @@ export default {
       type: "number",
       min: 400,
       max: 16000,
-      default: 3200,
+      default: 2000,
     },
     {
       key: "default_for_custom",

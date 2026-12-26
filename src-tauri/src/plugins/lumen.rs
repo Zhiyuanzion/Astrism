@@ -24,7 +24,7 @@ pub const PLUGIN_ID: &str = "lumen";
 pub const EVENT_UPDATED: &str = "lumen-updated";
 
 const DEFAULT_MAX_TRAIL_ITEMS: usize = 120;
-const DEFAULT_MAX_PROMPT_CHARS: usize = 2000;
+const DEFAULT_MAX_PROMPT_CHARS: usize = 1500;
 const MAX_DIRTY_FILES: usize = 60;
 const MAX_RECENT_COMMITS: usize = 5;
 const MAX_COMMIT_TRAIL_ITEMS: usize = 30;
@@ -4028,7 +4028,7 @@ mod tests {
         assert!(cfg.lumen.auto_track_git);
         assert!(cfg.lumen.auto_extract_requirements);
         assert_eq!(cfg.lumen.max_trail_items, 120);
-        assert_eq!(cfg.lumen.max_prompt_chars, 2000);
+        assert_eq!(cfg.lumen.max_prompt_chars, 1500);
         assert_eq!(cfg.lumen.fill_mode, "agent");
         assert_eq!(cfg.lumen.synthesis_model, "");
 

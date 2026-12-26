@@ -1093,13 +1093,41 @@ fn parse_agy(text: &str) -> Parsed {
     parsed
 }
 
+fn strip_injected_context_from_turns(turns: &mut [HerdrTurn]) {
+    for turn in turns.iter_mut() {
+        if turn.role != "user" {
+            continue;
+        }
+        for block in &mut turn.blocks {
+            if block.block_type != "text" {
+                continue;
+            }
+            if let Some(raw) = block.text.as_deref() {
+                if raw.contains("<mirage_memory")
+                    || raw.contains("<lumen_state")
+                    || raw.contains("<rolllog_dreaming_memory")
+                    || raw.contains("<astrism_context")
+                {
+                    let cleaned = crate::plugins::mirage::strip_injected_memory_blocks(raw);
+                    block.text = Some(cleaned);
+                }
+            }
+        }
+        turn.blocks.retain(|b| {
+            b.block_type != "text" || b.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        });
+    }
+}
+
 fn parse_for(source: &str, text: &str) -> Parsed {
-    match source {
+    let mut parsed = match source {
         "codex" => parse_codex(text),
         "claude" => parse_claude(text),
         "agy" => parse_agy(text),
         _ => parse_pi(text),
-    }
+    };
+    strip_injected_context_from_turns(&mut parsed.turns);
+    parsed
 }
 
 fn activity_of(turns: &[HerdrTurn], herdr_state: Option<&str>) -> String {
@@ -1355,7 +1383,8 @@ fn is_swarm_first_user_message(text: &str) -> bool {
 }
 
 fn user_title(text: &str) -> String {
-    let text = text.trim();
+    let cleaned = crate::plugins::mirage::strip_injected_memory_blocks(text);
+    let text = cleaned.trim();
     if is_noise_user_text(text) || is_compaction_text(text) {
         return String::new();
     }
