@@ -1,16 +1,13 @@
-#view-bridge { color: var(--ink); font-size: 13px; }
-#view-bridge [hidden] { display: none; }
+#view-bridge, .agent-workspace { color: var(--ink); font-size: 13px; }
+.br-wrap [hidden] { display: none; }
 .br-scroll { overflow: auto; height: 100%; }
 .br-wrap { max-width: 1060px; margin: 0 auto; padding: clamp(20px,4vw,54px); }
-.br-wrap header, .br-line, .br-row, .br-server, .br-name, .br-wrap nav, .br-wrap fieldset label {
+.br-wrap header, .br-line, .br-row, .br-server, .br-name, .br-wrap fieldset label {
   display: flex; align-items: center; gap: 12px;
 }
 .br-wrap header { justify-content: space-between; }
 .br-wrap h2 { margin: 0; font-size: 24px; letter-spacing: -.6px; }
 .br-wrap h3 { margin: 22px 0 12px; font-size: 15px; }
-.br-wrap nav { border-bottom: 1px solid var(--line); margin: 16px 0 20px; gap: 22px; }
-.br-wrap nav button { background: none; border: none; padding: 10px 1px; color: var(--ink-muted); cursor:pointer; font: inherit; border-bottom: 2px solid transparent; }
-.br-wrap nav button[aria-pressed=true] { color: var(--blue); border-color: currentColor; font-weight:600; }
 .br-server, .br-metrics { padding: 22px 24px; background: var(--surface-paper); border: 1px solid var(--line); }
 .br-server { border-radius: 14px 14px 0 0; gap: 30px; flex-wrap: wrap; }
 .br-server > :first-child, .br-row > div { flex: 1; min-width: 0; }
@@ -43,3 +40,14 @@
   .br-server > :first-child { flex-basis:100%; }
   .br-row { flex-wrap:wrap; }
 }
+
+.agent-workspace .br-wrap { padding: 6px 0 22px; max-width: 860px; }
+.agent-workspace-actions { display: flex; gap: 6px; margin: 0 4px 8px; }
+.agent-workspace-actions button {
+  color: var(--ink-soft); background: var(--surface-subtle); border: 1px solid transparent;
+  border-radius: 7px; display:flex; align-items:center; justify-content:center; gap:6px;
+  min-height:30px; flex:1; padding: 3px; font-size:12px; font-weight:500; cursor:pointer;
+}
+.agent-workspace-actions button:hover { background:var(--surface-hover); color:var(--ink); }
+.agent-workspace-actions button[aria-pressed=true] { background:var(--blue-soft); color:var(--blue); }
+.agent-workspace-actions svg { width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }

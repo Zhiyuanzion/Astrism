@@ -90,3 +90,46 @@ export function matchAgentGijinka(agentOrProvider) {
   if (!norm) return null;
   return GIJINKA_ROSTER.find((item) => item.test(norm)) || null;
 }
+
+// Square in source-width units, including transparent space above horns and ears.
+// Only avatar slots use these frames. Cards and saved paths keep the full PNG.
+const headFrames = new Map([
+  ["agy",      [0.50,  0.012, 0.74]],
+  ["codex",    [0.50, -0.107, 0.94]],
+  ["qwen",     [0.50, -0.045, 0.82]],
+  ["zcode",    [0.50, -0.072, 0.86]],
+  ["deepseek", [0.50, -0.088, 0.86]],
+  ["kimi",     [0.50, -0.095, 0.86]],
+  ["minimax",  [0.50, -0.083, 0.84]],
+]);
+
+// WebView2 can alias a large object-view-box at small sizes. Render lossless
+// display levels once per character and let the browser choose for the screen.
+const portraits = new Set();
+export function installHeadPortraits() {
+  document.addEventListener("load", e => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    const key = /^assets\/gijinka\/([a-z]+)\.png$/.exec(img.getAttribute("src"))?.[1];
+    if (!headFrames.has(key) || portraits.has(key)) return;
+    const [cx, top, width] = headFrames.get(key);
+    const levels = [];
+    for (const size of [64, 144, 288, 432]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.imageSmoothingQuality = "high";
+      const w = size / width;
+      ctx.drawImage(img, size / 2 - cx * w, -top * w, w, w * img.naturalHeight / img.naturalWidth);
+      levels.push({size, url: canvas.toDataURL("image/png")});
+    }
+    const set = base => "image-set(" + levels.filter(l => l.size >= base)
+      .map(l => 'url("' + l.url + '") ' + (l.size / base) + "x").join(",") + ")";
+    const style = document.createElement("style");
+    const selector = 'img[src="assets/gijinka/' + key + '.png"]';
+    style.textContent = selector + "{--portrait:" + set(64) + ";--large-portrait:" + set(144) + "}";
+    document.head.append(style);
+    portraits.add(key);
+  }, true);
+}

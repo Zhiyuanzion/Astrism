@@ -149,7 +149,7 @@ function renderMemberAvatarHtml(member, agentSvg, extraClass = "") {
   return agentSvg ? agentSvg(member?.agent_type || "") : "";
 }
 
-function resizeAvatarFile(file, maxSize = 160) {
+function resizeAvatarFile(file, maxSize = 1024) {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -158,6 +158,7 @@ function resizeAvatarFile(file, maxSize = 160) {
       const img = new Image();
       img.onload = () => {
         try {
+          if (Math.max(img.width, img.height) <= maxSize) return resolve(rawUrl);
           const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
           const w = Math.max(1, Math.round((img.width || maxSize) * scale));
           const h = Math.max(1, Math.round((img.height || maxSize) * scale));
@@ -165,8 +166,10 @@ function resizeAvatarFile(file, maxSize = 160) {
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d");
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
           ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL("image/webp", 0.86));
+          resolve(canvas.toDataURL("image/webp", 0.98));
         } catch {
           resolve(rawUrl);
         }
@@ -228,7 +231,7 @@ function openAvatarPickerModal({ currentAvatar = "", agentType = "", agentSvg = 
   backdrop.querySelector("#sav-upload").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const dataUrl = await resizeAvatarFile(file, 160);
+    const dataUrl = await resizeAvatarFile(file);
     if (dataUrl) {
       selected = dataUrl;
       onSelect?.(selected);
@@ -304,7 +307,7 @@ function openMemberEditModal({ roomId, member, agentSvg = null, onSaved } = {}) 
   backdrop.querySelector("#sme-avatar-upload").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const dataUrl = await resizeAvatarFile(file, 160);
+    const dataUrl = await resizeAvatarFile(file);
     if (dataUrl) {
       selectedAvatar = dataUrl;
       for (const el of grid.querySelectorAll(".chief-avatar-opt")) el.classList.remove("is-active");

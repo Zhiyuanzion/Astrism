@@ -1,3 +1,4 @@
+import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
 import { bundled as BUNDLED_PLUGINS } from "../../plugins/registry.js";
 import {
@@ -1757,6 +1758,12 @@ export function initHerdrView(container, hooks = {}) {
           ).join("")}
         </nav>
 
+        <div class="agent-workspace-actions">
+          <button type="button" data-workspace="trees" title="Git 工作树">
+            <svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m0-1c0-5 12 0 12-7"/></svg>工作树</button>
+          <button type="button" data-workspace="hooks" title="Agent Hooks">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M12 6v10a5 5 0 0 0 10 0v-3l-3 3M4 9h4m-6 4h6m-4 4h4"/></svg>Hooks</button>
+        </div>
         <div class="folder-section-head">
           <span>文件夹</span>
           <div class="folder-head-actions">
@@ -2855,7 +2862,22 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
+  const agentPane = document.createElement("div");
+  agentPane.className = "agent-workspace";
+  const workspaceTools = initAgentWorkspace(agentPane, openProject);
+  const workspaceButtons = container.querySelectorAll("[data-workspace]");
+  for (const button of workspaceButtons) {
+    button.onclick = () => switchSubView(button.dataset.workspace);
+  }
+  let workspaceProject;
   function switchSubView(viewName) {
+    if (["trees", "hooks"].includes(viewName) && !["trees", "hooks"].includes(activeSubView)) {
+      workspaceProject = selectedLocalProject();
+    }
+    workspaceTools.hide();
+    for (const button of workspaceButtons) {
+      button.setAttribute("aria-pressed", String(button.dataset.workspace === viewName));
+    }
     closeSlashMenu();
     closeMentionMenu();
     resetNewChatView();
@@ -2904,7 +2926,7 @@ export function initHerdrView(container, hooks = {}) {
           btn.classList.toggle("is-active", btn.dataset.subview === effectiveView);
         }
         const navDef = NAV_ITEMS.find((n) => n.id === effectiveView);
-        activeTitleEl.textContent = navDef?.sub || navDef?.label || "";
+        activeTitleEl.textContent = ({trees:"Git 工作树",hooks:"Agent Hooks"})[effectiveView] || navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
       if (!isOrch && isSwarmPluginActive()) swarm?.sync();
@@ -3080,7 +3102,7 @@ export function initHerdrView(container, hooks = {}) {
               .slice(0, 4)
               .map(
                 (m) =>
-                  `<span class="swarm-mini-ava ${m.status === "working" ? "is-working" : ""}">${agentSvg(m.agent_type, customAgentIconByType)}</span>`
+                  `<span class="swarm-mini-ava ${m.status === "working" ? "is-working" : ""}">${m.avatar ? `<img class="swarm-avatar-img" src="${escapeHtml(m.avatar)}" alt="" />` : agentSvg(m.agent_type, customAgentIconByType)}</span>`
               )
               .join("");
             return `
@@ -4026,6 +4048,12 @@ export function initHerdrView(container, hooks = {}) {
 
   async function renderSubpanel(viewName) {
     resetNewChatView();
+    if (viewName === "trees" || viewName === "hooks") {
+      subpanelPaneEl.replaceChildren(agentPane);
+      subpanelPaneEl.scrollTop = 0;
+      workspaceTools.show(viewName, workspaceProject);
+      return;
+    }
     if (viewName === "chief") {
       renderChiefWorkspace(subpanelPaneEl, {
         renderSafeMarkdown,
@@ -4265,7 +4293,7 @@ export function initHerdrView(container, hooks = {}) {
       const tempToggleBtn = subpanelPaneEl.querySelector("#btn-new-chat-temp-toggle");
       const createProjBtn = subpanelPaneEl.querySelector("#btn-new-chat-create-project");
       const branchEl = subpanelPaneEl.querySelector("#new-chat-branch");
-      subpanelPaneEl.querySelector("#new-chat-trees").onclick = () => hooks.openTrees?.();
+      subpanelPaneEl.querySelector("#new-chat-trees").onclick = () => switchSubView("trees");
 
       function applyFolderSelectionUi(id, { persist = true } = {}) {
         selectedNewChatFolderId = id;
@@ -7015,5 +7043,5 @@ export function initHerdrView(container, hooks = {}) {
     renderSidebar();
     openFolderChat(folderId(path));
   }
-  return { currentProject: selectedLocalProject, openProject, refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
+  return { refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, renderConversation, quickEntries:library.quickEntries };
 }
