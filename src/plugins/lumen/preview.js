@@ -177,6 +177,8 @@ function buildPayload(project) {
       auto_extract_requirements: "true",
       max_trail_items: 120,
       max_prompt_chars: 2000,
+      fill_mode: "agent",
+      synthesis_model: "",
     },
     stats: {
       dirty_count: (project.project_status?.dirty_files || []).length,
@@ -382,6 +384,25 @@ export function preview(command, params = {}) {
       const s = ensureSession(store, params.session_id, params.cwd);
       s.trail = [];
       s.updated_at_ms = Date.now();
+      saveStore(store);
+      return buildSessionPayload(s);
+    }
+    case "synthesizeProject": {
+      const p = ensureProject(store, params.cwd);
+      const now = Date.now();
+      p.project_status.summary = `${autoSummary(p)}（预览模拟 AI 合成）`;
+      p.project_status.manual_summary = true;
+      p.project_status.updated_at_ms = now;
+      p.updated_at_ms = now;
+      saveStore(store);
+      return buildPayload(p);
+    }
+    case "synthesizeSession": {
+      const s = ensureSession(store, params.session_id, params.cwd);
+      const now = Date.now();
+      if (!s.goal || params.force) s.goal = "完善 Lumen 自动填充流程（预览模拟）";
+      if (!s.summary || params.force) s.summary = "已基于当前会话记录完成模拟 AI 合成。";
+      s.updated_at_ms = now;
       saveStore(store);
       return buildSessionPayload(s);
     }

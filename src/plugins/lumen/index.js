@@ -81,6 +81,26 @@ export async function activate(ctx) {
     return next;
   };
 
+  const synthesizeProject = async (cwd, force = false) => {
+    const params = typeof cwd === "object" && cwd !== null ? cwd : { ...(cwd ? { cwd } : {}), force: Boolean(force) };
+    const next = await ctx.call("synthesizeProject", params);
+    applySnapshot(next);
+    return next;
+  };
+
+  const synthesizeSession = async (sessionId, cwd, messages, force = false) => {
+    const params =
+      typeof sessionId === "object" && sessionId !== null
+        ? sessionId
+        : {
+            session_id: String(sessionId || ""),
+            ...(cwd ? { cwd: String(cwd) } : {}),
+            ...(Array.isArray(messages) ? { messages } : {}),
+            force: Boolean(force),
+          };
+    return ctx.call("synthesizeSession", params);
+  };
+
   ctx.commands.register("refresh", "刷新当前项目 Lumen 状态", () => refreshProject());
   ctx.commands.register("settings", "配置 Lumen", () => ctx.settings.open());
 
@@ -122,6 +142,7 @@ export async function activate(ctx) {
     setSummary,
     recordTrail,
     clearTrail,
+    synthesizeProject,
     listProjects: () => ctx.call("listProjects", {}),
     getSessionState: (sessionId, cwd) => ctx.call("getSessionState", normalizeSessionArg(sessionId, cwd)),
     setSessionGoal: (params) => ctx.call("setSessionGoal", params || {}),
@@ -130,6 +151,8 @@ export async function activate(ctx) {
     recordSessionTrail: (params) => ctx.call("recordSessionTrail", params || {}),
     clearSessionTrail: (sessionId, cwd) =>
       ctx.call("clearSessionTrail", normalizeSessionArg(sessionId, cwd)),
+    synthesizeSession,
+    getFillMode: () => cachedState.settings?.fill_mode || "agent",
     openSettings: () => ctx.settings.open(),
   });
 
@@ -138,6 +161,9 @@ export async function activate(ctx) {
   });
 
   await ctx.onNative("lumen-updated", (payload) => {
+    if (payload && typeof payload === "object" && payload.session_id && !payload.project_status) {
+      return;
+    }
     if (payload && typeof payload === "object" && payload.project_status) {
       if (!cachedState.cwd || payload.cwd === cachedState.cwd) {
         applySnapshot(payload);

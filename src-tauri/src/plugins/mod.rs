@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem},
-    AppHandle, Manager, State, Wry,
+    AppHandle, Emitter, Manager, State, Wry,
 };
 use tokio::sync::watch;
 
@@ -251,12 +251,19 @@ async fn invoke(state: &AppState, id: &str, command: &str, params: Value) -> Res
 
 #[tauri::command]
 pub async fn plugin_invoke(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     command: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
-    invoke(&state, &id, &command, params.unwrap_or_else(|| json!({}))).await
+    let result = invoke(&state, &id, &command, params.unwrap_or_else(|| json!({}))).await?;
+    if id == lumen::PLUGIN_ID
+        && matches!(command.as_str(), "synthesizeProject" | "synthesizeSession")
+    {
+        let _ = app.emit(lumen::EVENT_UPDATED, &result);
+    }
+    Ok(result)
 }
 
 pub(crate) async fn require_gateway(state: &AppState) -> Result<(), String> {

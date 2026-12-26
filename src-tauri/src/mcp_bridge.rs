@@ -414,6 +414,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "galaxia_disperse",
     "galaxia_handoff",
     "lumen_get_state",
+    "lumen_update_state",
     "mirage_search",
     "iris_render",
     "iris_edit_intent",
@@ -428,7 +429,22 @@ pub const INTELLIGENT_UI_PROMPT_WITH_MCP: &str = "\
 In Astrism (iris plugin), render UI via iris_render (tier light|standard|boost, widget_id, spec/markup/html) or emit allowlisted tags / ```ui-spec JSON (no <script>, <iframe>, on*, style).
 Tags: <ui-card title tone>, <ui-metrics>/<ui-metric label value delta tone/>, <ui-table title columns=\"A,B\">/<ui-row cells=\"a,b\"/>, <ui-chart type=\"bar|sparkline\" data=\"A:10,B:20\"/>, <ui-progress label value max/>, <ui-collapse title>, <ui-form id><ui-input name label/><ui-button action=\"increment|toggle|copy|reset|submit\" target label/></ui-form>.
 Ex: <ui-card title=\"OK\" tone=\"blue\"><ui-metrics><ui-metric label=\"Pass\" value=\"98%\" tone=\"success\"/></ui-metrics><ui-chart type=\"bar\" data=\"Core:94,UI:88\"/></ui-card>
-MCP: galaxia_list_agents, galaxia_disperse, galaxia_handoff, lumen_get_state, mirage_search, iris_edit_intent (report path, lines & reason before editing).";
+MCP: galaxia_list_agents, galaxia_disperse, galaxia_handoff, lumen_get_state, lumen_update_state, mirage_search, iris_edit_intent (report path, lines & reason before editing).";
+
+pub const ASTRISM_MCP_TOOLS_PROMPT: &str = "\
+Astrism built-in MCP server (`astrism`) tools — use them proactively when helpful:
+- `galaxia_list_agents`: list enabled local agents and their capabilities before delegating.
+- `galaxia_disperse`: split complex multi-module work into parallel sub-tasks (`goal`, `tasks[{id,agent,role,task,files_boundary}]`).
+- `galaxia_handoff`: hand off the task to a specialist agent with self-contained `context`.
+- `lumen_get_state`: read current project Lumen state (git status, user requirements, work trail).
+- `lumen_update_state`: update project or session Lumen (`scope: \"project\"|\"session\"`, `summary`, `goal`, `requirements`, `trail_entry`) when goals or milestones change.
+- `mirage_search`: search long-term Mirage memory (`query`, optional `scope`/`category`/`limit`).
+- `iris_render`: render interactive Iris UI in chat (`tier: \"light\"|\"standard\"|\"boost\"`, `widget_id`, `spec`/`markup`/`html`).
+- `iris_edit_intent`: before editing a source file, report `{path, line_start, line_end, reason}` so Astrism opens the file, jumps to the line, and shows your modification reason live.";
+
+pub fn astrism_mcp_tools_system_prompt() -> &'static str {
+    ASTRISM_MCP_TOOLS_PROMPT
+}
 
 /// Compact, cross-agent system prompt teaching Astrism's Iris UI contract.
 /// When `has_mcp` is true, also documents `iris_render`, `iris_edit_intent`,
@@ -1057,6 +1073,75 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "lumen_update_state",
+            "description": "更新项目级（scope=\"project\"）或会话级（scope=\"session\"）的 Lumen 状态，支持写入摘要、会话目标、需求条目（按 id 或标题新增/更新）与工作轨迹。若用户将 Lumen 设为 model-only 自动填充模式，将返回提示且不覆盖状态。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["project", "session"],
+                        "description": "更新层级：project（默认，项目级）或 session（当前会话级）"
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "可选项目目录绝对路径；缺省继承当前会话项目目录"
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "可选会话 ID；缺省自动读取 X-Hub-Session-Id"
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "项目或会话摘要（项目级传空字符串可恢复 Git 自动摘要）"
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": "仅 scope=\"session\" 有效：会话核心目标"
+                    },
+                    "requirements": {
+                        "type": "array",
+                        "description": "待新增或更新的需求列表（按 id 或标题匹配，支持 status: active|done|paused）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "detail": { "type": "string" },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["active", "done", "paused"]
+                                }
+                            }
+                        }
+                    },
+                    "trail_entry": {
+                        "type": "object",
+                        "description": "可选新增一条工作轨迹记录",
+                        "properties": {
+                            "title": { "type": "string" },
+                            "detail": { "type": "string" },
+                            "files": {
+                                "type": "array",
+                                "items": { "type": "string" }
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": ["git", "edit", "chat", "galaxia", "manual"]
+                            },
+                            "actor": { "type": "string" }
+                        }
+                    },
+                    "files": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "仅 scope=\"session\" 有效：追加关联文件路径列表"
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "mirage_search",
             "description": "在 Mirage 长期记忆中执行本地零依赖混合检索（中英文混合分词 + BM25 + 时间衰减 + 置顶/置信度加权），返回排序后的记忆命中列表。",
             "inputSchema": {
@@ -1179,6 +1264,7 @@ async fn dispatch_tool(
         "galaxia_disperse" => handle_galaxia_disperse(backend, args, header_session_id).await,
         "galaxia_handoff" => handle_galaxia_handoff(backend, args, header_session_id).await,
         "lumen_get_state" => handle_lumen_get_state(backend, args, header_session_id).await,
+        "lumen_update_state" => handle_lumen_update_state(backend, args, header_session_id).await,
         "mirage_search" => handle_mirage_search(backend, args).await,
         "iris_render" => handle_iris_render(backend, args, header_session_id).await,
         "iris_edit_intent" => handle_iris_edit_intent(backend, args, header_session_id).await,
@@ -1392,6 +1478,77 @@ async fn handle_lumen_get_state(
         "state": state,
         "summary": summary,
     }))
+}
+
+async fn handle_lumen_update_state(
+    backend: &Backend,
+    args: Value,
+    header_session_id: Option<&str>,
+) -> Result<Value, ToolError> {
+    let cfg = backend.read_config().await;
+    if cfg.plugins.lumen.fill_mode.trim().eq_ignore_ascii_case("model") {
+        return Ok(json!({
+            "ok": false,
+            "skipped": true,
+            "reason": "model_only",
+            "message": "Lumen 当前设为指定模型自动填充模式，未写入 Agent 更新；如需 Agent 自行填写请切换为 agent 或 both 模式",
+        }));
+    }
+
+    let session_id = opt_str(&args, "session_id").or_else(|| header_session_id.map(str::to_string));
+    let (sess_cwd, sess_agent, _) = backend.resolve_session_meta(session_id.as_deref()).await;
+    let cwd = opt_str(&args, "cwd").or(sess_cwd);
+
+    let scope = opt_str(&args, "scope")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "project".to_string());
+
+    let mut enriched = match args {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    enriched.insert("scope".to_string(), json!(scope));
+    if let Some(ref c) = cwd {
+        enriched.insert("cwd".to_string(), json!(c));
+    }
+    if let Some(ref sid) = session_id {
+        enriched.insert("session_id".to_string(), json!(sid));
+    }
+    if let Some(Value::Object(trail)) = enriched.get_mut("trail_entry") {
+        let missing_actor = trail
+            .get("actor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if missing_actor {
+            trail.insert(
+                "actor".to_string(),
+                json!(sess_agent.unwrap_or_else(|| "agent".to_string())),
+            );
+        }
+    }
+
+    if scope == "project" && cwd.as_deref().unwrap_or("").trim().is_empty() {
+        return Err(ToolError::Execution(
+            "lumen_update_state 无法确定项目目录，请显式传入 cwd".into(),
+        ));
+    }
+    if scope == "session" && session_id.as_deref().unwrap_or("").trim().is_empty() {
+        return Err(ToolError::Execution(
+            "lumen_update_state 更新会话级状态需要 session_id".into(),
+        ));
+    }
+
+    let cfg_path = backend.config_path();
+    let updated = crate::plugins::lumen::apply_agent_update(&cfg_path, &Value::Object(enriched))
+        .map_err(ToolError::Execution)?;
+    let _ = backend
+        .emit_event(
+            crate::plugins::lumen::EVENT_UPDATED,
+            updated["state"].clone(),
+        )
+        .await;
+    Ok(updated)
 }
 
 async fn handle_mirage_search(backend: &Backend, args: Value) -> Result<Value, ToolError> {
@@ -1759,6 +1916,7 @@ mod tests {
                 "galaxia_disperse",
                 "galaxia_handoff",
                 "lumen_get_state",
+                "lumen_update_state",
                 "mirage_search",
                 "iris_render",
                 "iris_edit_intent",
@@ -1799,7 +1957,7 @@ mod tests {
         assert_eq!(info["calls"], 2);
         assert_eq!(info["failed"], 1);
         assert_eq!(info["active"], 0);
-        assert_eq!(info["recent"][0]["name"], "hub_ui_render");
+        assert_eq!(info["recent"][0]["name"], "iris_render");
         assert!(!info.to_string().contains(&bridge.token));
         assert!(!info.to_string().contains("chat-123"));
 
@@ -2131,7 +2289,106 @@ mod tests {
         assert!(with_mcp.contains("galaxia_disperse"));
         assert!(with_mcp.contains("galaxia_handoff"));
         assert!(with_mcp.contains("lumen_get_state"));
+        assert!(with_mcp.contains("lumen_update_state"));
         assert!(with_mcp.contains("mirage_search"));
+    }
+
+    #[tokio::test]
+    async fn lumen_update_state_respects_fill_mode_and_emits_event() {
+        let cwd = std::env::temp_dir()
+            .join(format!("astrism-mcp-lumen-{}", now_ms()))
+            .to_string_lossy()
+            .into_owned();
+        let mut cfg = HubConfig::default();
+        cfg.plugins.lumen.fill_mode = "agent".to_string();
+        let (state, _rx) = test_state(cfg);
+        let (bridge, events) = McpBridge::start_for_test(state.clone()).await.unwrap();
+
+        let (_, proj_res) = mcp_call(
+            &bridge,
+            Some("chat-lumen-1"),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "lumen_update_state",
+                    "arguments": {
+                        "scope": "project",
+                        "cwd": cwd,
+                        "summary": "MCP 写入摘要",
+                        "requirements": [{ "title": "新增工具", "status": "active" }],
+                        "trail_entry": { "title": "完成更新", "kind": "edit" }
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(proj_res["result"]["isError"], false);
+        assert_eq!(proj_res["result"]["structuredContent"]["ok"], true);
+        assert_eq!(
+            proj_res["result"]["structuredContent"]["state"]["project_status"]["summary"],
+            "MCP 写入摘要"
+        );
+        let evs = events.lock().await;
+        assert!(evs.iter().any(|e| e["_event"] == crate::plugins::lumen::EVENT_UPDATED));
+        drop(evs);
+
+        // Switching to model-only mode rejects/skips agent writes with a clear hint
+        state.config.write().await.plugins.lumen.fill_mode = "model".to_string();
+        let (_, skipped_res) = mcp_call(
+            &bridge,
+            Some("chat-lumen-1"),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": {
+                    "name": "lumen_update_state",
+                    "arguments": {
+                        "scope": "project",
+                        "cwd": cwd,
+                        "summary": "不应写入"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(skipped_res["result"]["isError"], false);
+        assert_eq!(skipped_res["result"]["structuredContent"]["skipped"], true);
+        assert!(skipped_res["result"]["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("指定模型自动填充模式"));
+        let persisted = crate::plugins::lumen::load_project_state(&state.config_path, &cwd);
+        assert_eq!(persisted.project_status.summary, "MCP 写入摘要");
+
+        // `both` mode allows agent updates on session scope too
+        state.config.write().await.plugins.lumen.fill_mode = "both".to_string();
+        let (_, sess_res) = mcp_call(
+            &bridge,
+            Some("chat-lumen-1"),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 23,
+                "method": "tools/call",
+                "params": {
+                    "name": "lumen_update_state",
+                    "arguments": {
+                        "scope": "session",
+                        "cwd": cwd,
+                        "goal": "会话级目标"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(sess_res["result"]["isError"], false);
+        assert_eq!(sess_res["result"]["structuredContent"]["ok"], true);
+        assert_eq!(
+            sess_res["result"]["structuredContent"]["state"]["goal"],
+            "会话级目标"
+        );
     }
 
     #[test]

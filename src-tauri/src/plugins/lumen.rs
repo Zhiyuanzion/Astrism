@@ -60,6 +60,19 @@ fn default_trail_kind() -> String {
     "manual".to_string()
 }
 
+fn default_fill_mode() -> String {
+    "agent".to_string()
+}
+
+pub fn normalize_fill_mode(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "agent" => Ok("agent".to_string()),
+        "model" => Ok("model".to_string()),
+        "both" => Ok("both".to_string()),
+        _ => Err("填充模式应为 agent、model 或 both".to_string()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
@@ -71,6 +84,10 @@ pub struct Config {
     pub max_trail_items: usize,
     #[serde(default = "default_max_prompt_chars")]
     pub max_prompt_chars: usize,
+    #[serde(default = "default_fill_mode")]
+    pub fill_mode: String,
+    #[serde(default)]
+    pub synthesis_model: String,
 }
 
 impl Default for Config {
@@ -80,6 +97,8 @@ impl Default for Config {
             auto_extract_requirements: true,
             max_trail_items: DEFAULT_MAX_TRAIL_ITEMS,
             max_prompt_chars: DEFAULT_MAX_PROMPT_CHARS,
+            fill_mode: default_fill_mode(),
+            synthesis_model: String::new(),
         }
     }
 }
@@ -156,12 +175,14 @@ pub(super) const PLUGIN: Plugin = Plugin {
         "clearTrail",
         "listProjects",
         "previewPrompt",
+        "synthesizeProject",
         "getSessionState",
         "setSessionGoal",
         "upsertSessionRequirement",
         "deleteSessionRequirement",
         "recordSessionTrail",
         "clearSessionTrail",
+        "synthesizeSession",
     ],
     menu: &[],
     settings,
@@ -199,6 +220,8 @@ fn settings(cfg: &PluginConfig) -> Value {
         "auto_extract_requirements": bool_str(c.auto_extract_requirements),
         "max_trail_items": c.max_trail_items,
         "max_prompt_chars": c.max_prompt_chars,
+        "fill_mode": normalize_fill_mode(&c.fill_mode).unwrap_or_else(|_| default_fill_mode()),
+        "synthesis_model": c.synthesis_model,
     })
 }
 
@@ -232,6 +255,18 @@ fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
                     return Err("上下文字符预算应在 200 至 12000 之间".to_string());
                 }
                 next.max_prompt_chars = n;
+            }
+            "fill_mode" => {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| "填充模式应为 agent、model 或 both".to_string())?;
+                next.fill_mode = normalize_fill_mode(raw)?;
+            }
+            "synthesis_model" => {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| "自动填充模型名称应为字符串".to_string())?;
+                next.synthesis_model = raw.trim().to_string();
             }
             _ => return Err(format!("Lumen 不支持设置项 {key}")),
         }
@@ -991,6 +1026,469 @@ pub fn emit_updated(app: &AppHandle, state: &LumenState) {
     let _ = app.emit(EVENT_UPDATED, state);
 }
 
+struct NoopSink;
+
+impl crate::plugins::DeltaSink for NoopSink {
+    fn emit<'a>(&'a self, _delta: &'a str, _accumulated: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct SynthesizedRequirement {
+    title: String,
+    detail: String,
+    status: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct ProjectSynthesisOutput {
+    summary: String,
+    requirements: Vec<SynthesizedRequirement>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct SessionSynthesisOutput {
+    goal: String,
+    summary: String,
+    requirements: Vec<SynthesizedRequirement>,
+}
+
+fn extract_json_object(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return Some(trimmed.to_string());
+    }
+    if let Some(start) = trimmed.find("```") {
+        let rest = &trimmed[start + 3..];
+        let body = rest.split_once('\n').map(|(_, b)| b).unwrap_or(rest);
+        if let Some(end) = body.find("```") {
+            let candidate = body[..end].trim();
+            if candidate.starts_with('{') && candidate.ends_with('}') {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    let first = trimmed.find('{')?;
+    let last = trimmed.rfind('}')?;
+    if last > first {
+        Some(trimmed[first..=last].to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_project_synthesis(raw: &str) -> Result<ProjectSynthesisOutput, String> {
+    let json_str = extract_json_object(raw)
+        .ok_or_else(|| "模型未返回有效的 JSON 对象".to_string())?;
+    let mut parsed: ProjectSynthesisOutput = serde_json::from_str(&json_str)
+        .map_err(|e| format!("解析项目 Lumen 合成 JSON 失败: {e}"))?;
+    parsed.summary = parsed.summary.trim().to_string();
+    parsed.requirements = parsed
+        .requirements
+        .into_iter()
+        .filter_map(|mut r| {
+            r.title = r.title.trim().to_string();
+            if r.title.is_empty() {
+                return None;
+            }
+            r.detail = r.detail.trim().to_string();
+            r.status = normalize_requirement_status(&r.status);
+            Some(r)
+        })
+        .take(20)
+        .collect();
+    Ok(parsed)
+}
+
+fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, String> {
+    let json_str = extract_json_object(raw)
+        .ok_or_else(|| "模型未返回有效的 JSON 对象".to_string())?;
+    let mut parsed: SessionSynthesisOutput = serde_json::from_str(&json_str)
+        .map_err(|e| format!("解析会话 Lumen 合成 JSON 失败: {e}"))?;
+    parsed.goal = parsed.goal.trim().to_string();
+    parsed.summary = parsed.summary.trim().to_string();
+    parsed.requirements = parsed
+        .requirements
+        .into_iter()
+        .filter_map(|mut r| {
+            r.title = r.title.trim().to_string();
+            if r.title.is_empty() {
+                return None;
+            }
+            r.detail = r.detail.trim().to_string();
+            r.status = normalize_requirement_status(&r.status);
+            Some(r)
+        })
+        .take(20)
+        .collect();
+    Ok(parsed)
+}
+
+fn merge_requirements(
+    existing: &mut Vec<UserRequirement>,
+    incoming: Vec<SynthesizedRequirement>,
+    id_prefix: &str,
+    force: bool,
+    now: u64,
+) {
+    if force {
+        let old = std::mem::take(existing);
+        let mut next = Vec::with_capacity(incoming.len());
+        for item in incoming {
+            let key = item.title.to_ascii_lowercase();
+            let id = old
+                .iter()
+                .find(|r| r.title.trim().to_ascii_lowercase() == key)
+                .map(|r| r.id.clone())
+                .unwrap_or_else(|| next_id(id_prefix));
+            next.push(UserRequirement {
+                id,
+                title: item.title,
+                detail: item.detail,
+                status: normalize_requirement_status(&item.status),
+                updated_at_ms: now,
+            });
+        }
+        *existing = next;
+        return;
+    }
+
+    let mut to_prepend = Vec::new();
+    for item in incoming {
+        let key = item.title.to_ascii_lowercase();
+        if let Some(found) = existing
+            .iter_mut()
+            .find(|r| r.title.trim().to_ascii_lowercase() == key)
+        {
+            if found.detail.trim().is_empty() && !item.detail.trim().is_empty() {
+                found.detail = item.detail.trim().to_string();
+                found.updated_at_ms = now;
+            }
+        } else {
+            to_prepend.push(UserRequirement {
+                id: next_id(id_prefix),
+                title: item.title,
+                detail: item.detail,
+                status: normalize_requirement_status(&item.status),
+                updated_at_ms: now,
+            });
+        }
+    }
+    if !to_prepend.is_empty() {
+        to_prepend.append(existing);
+        *existing = to_prepend;
+    }
+}
+
+fn upsert_agent_requirement(
+    list: &mut Vec<UserRequirement>,
+    item: &Value,
+    id_prefix: &str,
+    now: u64,
+) -> bool {
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if title.is_empty() && id.is_none() {
+        return false;
+    }
+    let detail_opt = item
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string());
+    let status_opt = item
+        .get("status")
+        .and_then(Value::as_str)
+        .map(normalize_requirement_status);
+
+    let title_key = title.to_ascii_lowercase();
+    let matched_idx = id
+        .and_then(|target_id| list.iter().position(|r| r.id == target_id))
+        .or_else(|| {
+            if title_key.is_empty() {
+                None
+            } else {
+                list.iter()
+                    .position(|r| r.title.trim().to_ascii_lowercase() == title_key)
+            }
+        });
+
+    if let Some(idx) = matched_idx {
+        let existing = &mut list[idx];
+        if !title.is_empty() {
+            existing.title = title.to_string();
+        }
+        if let Some(detail) = detail_opt {
+            existing.detail = detail;
+        }
+        if let Some(status) = status_opt {
+            existing.status = status;
+        }
+        existing.updated_at_ms = now;
+        true
+    } else if !title.is_empty() {
+        list.insert(
+            0,
+            UserRequirement {
+                id: id.map(str::to_string).unwrap_or_else(|| next_id(id_prefix)),
+                title: title.to_string(),
+                detail: detail_opt.unwrap_or_default(),
+                status: status_opt.unwrap_or_else(default_requirement_status),
+                updated_at_ms: now,
+            },
+        );
+        true
+    } else {
+        false
+    }
+}
+
+fn parse_trail_entry(val: &Value, id_prefix: &str, now: u64) -> Option<WorkTrailEvent> {
+    let title = val
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let detail = val
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let kind = val
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("manual");
+    let actor = val
+        .get("actor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agent");
+    let files = val
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(WorkTrailEvent {
+        id: next_id(id_prefix),
+        kind: normalize_trail_kind(kind),
+        actor: actor.to_string(),
+        title: title.to_string(),
+        detail: detail.to_string(),
+        files: sanitize_files(files),
+        at_ms: now,
+    })
+}
+
+/// Apply an agent-originated MCP update to either project-level or session-level Lumen state.
+pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, String> {
+    let scope = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "project".to_string());
+    let now = now_ms();
+
+    match scope.as_str() {
+        "project" => {
+            let cwd = args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if cwd.is_empty() {
+                return Err("更新项目级 Lumen 缺少 cwd 参数".to_string());
+            }
+            let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = load_project_state_unlocked(config_path, cwd);
+            state.cwd = cwd.to_string();
+            let mut changed = false;
+
+            if let Some(summary) = args.get("summary").and_then(Value::as_str) {
+                let trimmed = summary.trim();
+                if trimmed.is_empty() {
+                    state.project_status.manual_summary = false;
+                    state.project_status.summary =
+                        build_auto_summary(&state.project_status, &state.user_requirements);
+                } else {
+                    state.project_status.manual_summary = true;
+                    state.project_status.summary = trimmed.to_string();
+                }
+                state.project_status.updated_at_ms = now;
+                changed = true;
+            }
+            if let Some(reqs) = args.get("requirements").and_then(Value::as_array) {
+                for item in reqs {
+                    if upsert_agent_requirement(&mut state.user_requirements, item, "req", now) {
+                        changed = true;
+                    }
+                }
+                refresh_auto_summary(&mut state);
+            }
+            if let Some(entry_val) = args.get("trail_entry").filter(|v| v.is_object()) {
+                if let Some(ev) = parse_trail_entry(entry_val, "trail", now) {
+                    state.work_trail.insert(0, ev);
+                    state.work_trail.truncate(DEFAULT_MAX_TRAIL_ITEMS);
+                    changed = true;
+                }
+            }
+            if changed {
+                state.updated_at_ms = now;
+                save_project_state_unlocked(config_path, &state)?;
+            }
+            Ok(json!({
+                "ok": true,
+                "scope": "project",
+                "cwd": state.cwd,
+                "state": state,
+            }))
+        }
+        "session" => {
+            let session_id = args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if session_id.is_empty() {
+                return Err("更新会话级 Lumen 缺少 session_id 参数".to_string());
+            }
+            let cwd = args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut data = load_session_state_unlocked(config_path, session_id, cwd);
+            data.session_id = session_id.to_string();
+            if !cwd.is_empty() {
+                data.cwd = cwd.to_string();
+            }
+            let mut changed = false;
+
+            if let Some(goal) = args.get("goal").and_then(Value::as_str) {
+                data.goal = goal.trim().to_string();
+                changed = true;
+            }
+            if let Some(summary) = args.get("summary").and_then(Value::as_str) {
+                data.summary = summary.trim().to_string();
+                changed = true;
+            }
+            if let Some(reqs) = args.get("requirements").and_then(Value::as_array) {
+                for item in reqs {
+                    if upsert_agent_requirement(&mut data.requirements, item, "sreq", now) {
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(entry_val) = args.get("trail_entry").filter(|v| v.is_object()) {
+                if let Some(ev) = parse_trail_entry(entry_val, "strail", now) {
+                    for f in &ev.files {
+                        if !data.files.contains(f) && data.files.len() < MAX_TRAIL_FILES {
+                            data.files.push(f.clone());
+                        }
+                    }
+                    data.trail.insert(0, ev);
+                    data.trail.truncate(DEFAULT_MAX_TRAIL_ITEMS);
+                    changed = true;
+                }
+            }
+            if let Some(files_arr) = args.get("files").and_then(Value::as_array) {
+                let raw = files_arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>();
+                for f in sanitize_files(raw) {
+                    if !data.files.contains(&f) && data.files.len() < MAX_TRAIL_FILES {
+                        data.files.push(f);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                data.updated_at_ms = now;
+                save_session_state_unlocked(config_path, &data)?;
+            }
+            Ok(json!({
+                "ok": true,
+                "scope": "session",
+                "session_id": data.session_id,
+                "cwd": data.cwd,
+                "state": data,
+            }))
+        }
+        other => Err(format!("不支持的 Lumen scope：{other}（应为 project 或 session）")),
+    }
+}
+
+fn format_messages_digest(messages: &[Value]) -> String {
+    let mut lines = Vec::new();
+    for msg in messages.iter().rev().take(24).rev() {
+        let line = if let Some(s) = msg.as_str() {
+            s.trim().to_string()
+        } else {
+            let role = msg
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("msg");
+            let text = msg
+                .get("content")
+                .and_then(Value::as_str)
+                .or_else(|| msg.get("text").and_then(Value::as_str))
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!("[{role}] {}", truncate_chars(&text.replace('\n', " "), 260))
+            }
+        };
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_turns_digest(turns: &[crate::models::HerdrTurn]) -> String {
+    let mut lines = Vec::new();
+    for turn in turns.iter().rev().take(24).rev() {
+        let text = turn
+            .blocks
+            .iter()
+            .filter_map(|b| b.text.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !text.is_empty() {
+            lines.push(format!(
+                "[{}] {}",
+                turn.role,
+                truncate_chars(&text.replace('\n', " "), 260)
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
 fn list_projects_summary(config_path: &Path) -> Vec<Value> {
     let Some(dir) = lumen_dir(config_path) else {
         return Vec::new();
@@ -1242,6 +1740,51 @@ struct RecordSessionTrailParams {
     files: Option<Vec<String>>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SynthesizeProjectParams {
+    cwd: Option<String>,
+    force: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SynthesizeSessionParams {
+    session_id: String,
+    cwd: Option<String>,
+    messages: Option<Vec<Value>>,
+    force: Option<bool>,
+}
+
+async fn resolve_synthesis_model(
+    state: &AppState,
+    cfg: &PluginConfig,
+    session_model: Option<&str>,
+    cwd: Option<&str>,
+) -> String {
+    let explicit = cfg.lumen.synthesis_model.trim();
+    if !explicit.is_empty() {
+        return explicit.to_string();
+    }
+    if let Some(m) = session_model.map(str::trim).filter(|s| !s.is_empty()) {
+        return m.to_string();
+    }
+    if let Some(dir) = cwd.map(normalize_cwd).filter(|s| !s.is_empty()) {
+        let sessions = state.agent_sessions.read().await;
+        if let Some(m) = sessions
+            .iter()
+            .filter(|s| normalize_cwd(&s.cwd) == dir)
+            .max_by_key(|s| s.updated_ms)
+            .and_then(|s| s.model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return m.to_string();
+        }
+    }
+    state.nexus_state.read().await.brain_model.trim().to_string()
+}
+
 fn invoke<'a>(
     state: &'a AppState,
     cfg: &'a PluginConfig,
@@ -1414,6 +1957,110 @@ fn invoke<'a>(
                     "prompt": prompt,
                 }))
             }
+            "synthesizeProject" => {
+                let args: SynthesizeProjectParams = decode(params)?;
+                let force = args.force.unwrap_or(false);
+                let cwd = resolve_cwd(state, args.cwd.as_deref()).await;
+                if cwd.is_empty() {
+                    return Err("请先选择或填写项目路径".to_string());
+                }
+                let config_path = state.config_path.clone();
+                let cwd_clone = cwd.clone();
+                let current =
+                    tokio::task::spawn_blocking(move || refresh_git_status(&config_path, &cwd_clone))
+                        .await
+                        .map_err(|e| format!("刷新项目状态失败: {e}"))??;
+
+                let norm_cwd = normalize_cwd(&cwd);
+                let recent_sessions = {
+                    let sessions = state.agent_sessions.read().await;
+                    let mut list: Vec<_> = sessions
+                        .iter()
+                        .filter(|s| !s.cwd.trim().is_empty() && normalize_cwd(&s.cwd) == norm_cwd)
+                        .cloned()
+                        .collect();
+                    list.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+                    list.truncate(10);
+                    list
+                };
+
+                let mut session_lines = Vec::new();
+                for s in &recent_sessions {
+                    let sl = load_session_state(&state.config_path, &s.id, &cwd);
+                    let mut line = format!("- [{}|{}] {}", s.agent, s.id, s.title.trim());
+                    if !sl.goal.trim().is_empty() {
+                        line.push_str(&format!(" | 目标: {}", truncate_chars(&sl.goal, 80)));
+                    }
+                    if !sl.summary.trim().is_empty() {
+                        line.push_str(&format!(" | 摘要: {}", truncate_chars(&sl.summary, 100)));
+                    }
+                    session_lines.push(line);
+                }
+
+                let existing_reqs = current
+                    .user_requirements
+                    .iter()
+                    .take(20)
+                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, truncate_chars(&r.detail, 80)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let trail_text = current
+                    .work_trail
+                    .iter()
+                    .take(20)
+                    .map(|t| format!("- [{}|{}] {} {}", t.kind, t.actor, t.title, truncate_chars(&t.detail, 80)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+
+                let system_prompt = r#"你是 Lumen 项目状态合成器。请根据项目的 Git 状态、最近工作轨迹、近期会话和已有需求，生成简洁准确的项目状态摘要和需求列表。
+严格输出如下 JSON（不要附加任何多余解释或 Markdown 代码块）：
+{
+  "summary": "1-2句中文项目现状摘要（简洁具体，<=160字）",
+  "requirements": [
+    { "title": "需求标题（<=30字）", "detail": "简要说明（<=80字）", "status": "active|done|paused" }
+  ]
+}
+规则：
+1. status 只能是 active、done 或 paused。
+2. 最多输出 8 条最具价值的需求，保留已有仍有效的需求。
+3. 严禁虚构不存在的改动或任务。"#;
+
+                let user_prompt = format!(
+                    "项目目录: {cwd}\nGit 分支: {}\n未提交文件 ({}):\n{}\n最近提交:\n{}\n\n已有摘要:\n{}\n\n已有需求:\n{}\n\n近期工作轨迹:\n{}\n\n近期会话:\n{}",
+                    current.project_status.branch,
+                    current.project_status.dirty_files.len(),
+                    current.project_status.dirty_files.iter().take(25).cloned().collect::<Vec<_>>().join("\n"),
+                    current.project_status.recent_commits.join("\n"),
+                    truncate_chars(&current.project_status.summary, 300),
+                    truncate_chars(&existing_reqs, 1600),
+                    truncate_chars(&trail_text, 1600),
+                    truncate_chars(&session_lines.join("\n"), 1800),
+                );
+
+                let llm_messages = vec![
+                    json!({ "role": "system", "content": system_prompt }),
+                    json!({ "role": "user", "content": user_prompt }),
+                ];
+                let model = resolve_synthesis_model(state, cfg, None, Some(&cwd)).await;
+                let reply = crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?;
+                let parsed = parse_project_synthesis(&reply)?;
+
+                let now = now_ms();
+                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let mut data = load_project_state_unlocked(&state.config_path, &cwd);
+                data.cwd = cwd;
+                if (!data.project_status.manual_summary || force) && !parsed.summary.is_empty() {
+                    data.project_status.summary = parsed.summary;
+                    data.project_status.manual_summary = true;
+                    data.project_status.updated_at_ms = now;
+                }
+                if !parsed.requirements.is_empty() || force {
+                    merge_requirements(&mut data.user_requirements, parsed.requirements, "req", force, now);
+                }
+                data.updated_at_ms = now;
+                save_project_state_unlocked(&state.config_path, &data)?;
+                Ok(state_payload(cfg, &data))
+            }
             "getSessionState" => {
                 let args: SessionStateParams = decode(params)?;
                 let session_id = require_session_id(&args.session_id)?;
@@ -1573,6 +2220,123 @@ fn invoke<'a>(
                 save_session_state_unlocked(&state.config_path, &data)?;
                 Ok(session_state_payload(&data))
             }
+            "synthesizeSession" => {
+                let args: SynthesizeSessionParams = decode(params)?;
+                let session_id = require_session_id(&args.session_id)?;
+                let force = args.force.unwrap_or(false);
+                let session_meta = {
+                    let sessions = state.agent_sessions.read().await;
+                    sessions.iter().find(|s| s.id == session_id).cloned()
+                };
+                let cwd = args
+                    .cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| session_meta.as_ref().map(|s| s.cwd.clone()))
+                    .unwrap_or_default();
+
+                let current = load_session_state(&state.config_path, &session_id, &cwd);
+                let msg_digest = if let Some(msgs) = args.messages.as_ref().filter(|m| !m.is_empty()) {
+                    format_messages_digest(msgs)
+                } else if let Some(meta) = session_meta.clone() {
+                    tokio::task::spawn_blocking(move || {
+                        crate::commands::transcripts::load_chat_session_history(
+                            &meta.agent,
+                            &meta.cwd,
+                            meta.agent_session_id.as_deref(),
+                            meta.created_ms,
+                            Some(30),
+                            None,
+                        )
+                        .map(|(transcript, _)| format_turns_digest(&transcript.detail.turns))
+                        .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+
+                let existing_reqs = current
+                    .requirements
+                    .iter()
+                    .take(20)
+                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, truncate_chars(&r.detail, 80)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let trail_text = current
+                    .trail
+                    .iter()
+                    .take(20)
+                    .map(|t| format!("- [{}|{}] {} {}", t.kind, t.actor, t.title, truncate_chars(&t.detail, 80)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let title_hint = session_meta
+                    .as_ref()
+                    .map(|s| s.title.trim())
+                    .unwrap_or("");
+
+                let system_prompt = r#"你是 Lumen 会话状态合成器。请根据当前会话标题、近期消息、已有目标/摘要、需求和工作轨迹，提炼 concise 的会话状态。
+严格输出如下 JSON（不要附加任何多余解释或 Markdown 代码块）：
+{
+  "goal": "一句话会话核心目标（<=48字）",
+  "summary": "1-2句中文进展摘要（<=160字）",
+  "requirements": [
+    { "title": "需求标题（<=30字）", "detail": "简要说明（<=80字）", "status": "active|done|paused" }
+  ]
+}
+规则：
+1. status 只能是 active、done 或 paused。
+2. 最多输出 8 条会话需求，保留未过时的已有条目。
+3. 严禁虚构不存在的结论或改动。"#;
+
+                let user_prompt = format!(
+                    "会话 ID: {session_id}\n会话标题: {title_hint}\n项目目录: {cwd}\n已有目标: {}\n已有摘要: {}\n已有需求:\n{}\n工作轨迹:\n{}\n相关文件: {}\n\n近期消息:\n{}",
+                    truncate_chars(&current.goal, 200),
+                    truncate_chars(&current.summary, 300),
+                    truncate_chars(&existing_reqs, 1600),
+                    truncate_chars(&trail_text, 1600),
+                    current.files.join(", "),
+                    truncate_chars(&msg_digest, 4000),
+                );
+
+                let llm_messages = vec![
+                    json!({ "role": "system", "content": system_prompt }),
+                    json!({ "role": "user", "content": user_prompt }),
+                ];
+                let session_model_opt = session_meta.as_ref().and_then(|s| s.model.as_deref());
+                let model = resolve_synthesis_model(
+                    state,
+                    cfg,
+                    session_model_opt,
+                    (!cwd.is_empty()).then_some(cwd.as_str()),
+                )
+                .await;
+                let reply = crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?;
+                let parsed = parse_session_synthesis(&reply)?;
+
+                let now = now_ms();
+                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let mut data = load_session_state_unlocked(&state.config_path, &session_id, &cwd);
+                data.session_id = session_id;
+                if !cwd.is_empty() {
+                    data.cwd = cwd;
+                }
+                if (data.goal.trim().is_empty() || force) && !parsed.goal.is_empty() {
+                    data.goal = parsed.goal;
+                }
+                if (data.summary.trim().is_empty() || force) && !parsed.summary.is_empty() {
+                    data.summary = parsed.summary;
+                }
+                if !parsed.requirements.is_empty() || force {
+                    merge_requirements(&mut data.requirements, parsed.requirements, "sreq", force, now);
+                }
+                data.updated_at_ms = now;
+                save_session_state_unlocked(&state.config_path, &data)?;
+                Ok(session_state_payload(&data))
+            }
             _ => Err("Lumen 没有此命令".to_string()),
         }
     })
@@ -1610,6 +2374,207 @@ fn background(app: AppHandle, cfg: PluginConfig) -> BoxFuture<'static, ()> {
     })
 }
 
+static AUTO_SYNTH_INFLIGHT: LazyLock<Mutex<std::collections::HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+fn is_file_edit_tool(tool: &str) -> bool {
+    let lower = tool.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "edit"
+            | "write"
+            | "multiedit"
+            | "edit_file"
+            | "write_file"
+            | "apply_patch"
+            | "str_replace"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "create_file"
+            | "delete_file"
+            | "iris_edit_intent"
+    ) || lower.contains("apply_edits")
+        || lower.contains("edit_file")
+        || lower.contains("write_file")
+        || lower.contains("apply_patch")
+}
+
+/// Built-in Agent lifecycle hook handler invoked from `agent_hooks.rs`.
+/// Runs asynchronously and never blocks the agent turn or user hooks.
+pub(crate) fn on_lifecycle_hook(
+    app: &AppHandle,
+    event: &str,
+    sid: &str,
+    agent: &str,
+    cwd: &str,
+    tool: &str,
+    result: &str,
+) {
+    let event = event.to_string();
+    let sid = sid.trim().to_string();
+    let agent = agent.trim().to_string();
+    let cwd = cwd.trim().to_string();
+    let tool = tool.trim().to_string();
+    let result = result.trim().to_string();
+    let app_handle = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app_handle.try_state::<AppState>() else {
+            return;
+        };
+        let plugin_cfg = {
+            let cfg = state.config.read().await;
+            if cfg.plugins.is_plugin_disabled(PLUGIN_ID) {
+                return;
+            }
+            cfg.plugins.clone()
+        };
+        let config_path = state.config_path.clone();
+
+        match event.as_str() {
+            "SessionStart" => {
+                if !sid.is_empty() {
+                    let cp = config_path.clone();
+                    let sid_c = sid.clone();
+                    let cwd_c = cwd.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let s = load_session_state(&cp, &sid_c, &cwd_c);
+                        if s.updated_at_ms == 0 {
+                            let _ = save_session_state(&cp, &s);
+                        }
+                    })
+                    .await;
+                }
+                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git {
+                    let cp = config_path.clone();
+                    let cwd_c = cwd.clone();
+                    if let Ok(Ok(updated)) =
+                        tokio::task::spawn_blocking(move || refresh_git_status(&cp, &cwd_c)).await
+                    {
+                        emit_updated(&app_handle, &updated);
+                    }
+                }
+            }
+            "ToolCall" => {
+                if !cwd.is_empty() && is_file_edit_tool(&tool) {
+                    let cp = config_path.clone();
+                    let cwd_c = cwd.clone();
+                    let agent_c = if agent.is_empty() {
+                        "agent".to_string()
+                    } else {
+                        agent.clone()
+                    };
+                    let tool_c = tool.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        mark_arch_dirty(&cp, &cwd_c);
+                        let _ = record_trail_event(
+                            &cp,
+                            &cwd_c,
+                            "edit",
+                            &agent_c,
+                            &format!("调用工具 {tool_c}"),
+                            "",
+                            Vec::new(),
+                        );
+                    })
+                    .await;
+                }
+            }
+            "TurnEnd" => {
+                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git {
+                    let cp = config_path.clone();
+                    let cwd_c = cwd.clone();
+                    if let Ok(Ok(updated)) =
+                        tokio::task::spawn_blocking(move || refresh_git_status(&cp, &cwd_c)).await
+                    {
+                        emit_updated(&app_handle, &updated);
+                    }
+                }
+                let fill_mode = plugin_cfg.lumen.fill_mode.as_str();
+                if matches!(fill_mode, "model" | "both") && result != "cancelled" {
+                    let key = format!("turn:{sid}:{cwd}");
+                    let acquired = {
+                        let mut guard = AUTO_SYNTH_INFLIGHT
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard.insert(key.clone())
+                    };
+                    if acquired {
+                        if !sid.is_empty() {
+                            if let Ok(val) = invoke(
+                                &state,
+                                &plugin_cfg,
+                                "synthesizeSession",
+                                json!({ "session_id": sid, "cwd": cwd }),
+                            )
+                            .await
+                            {
+                                let _ = app_handle.emit(EVENT_UPDATED, &val);
+                            }
+                        }
+                        if !cwd.is_empty() {
+                            if let Ok(val) = invoke(
+                                &state,
+                                &plugin_cfg,
+                                "synthesizeProject",
+                                json!({ "cwd": cwd }),
+                            )
+                            .await
+                            {
+                                let _ = app_handle.emit(EVENT_UPDATED, &val);
+                            }
+                        }
+                        let mut guard = AUTO_SYNTH_INFLIGHT
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard.remove(&key);
+                    }
+                }
+            }
+            "SessionEnd" => {
+                if !sid.is_empty() && !cwd.is_empty() {
+                    let cp = config_path.clone();
+                    let sid_c = sid.clone();
+                    let cwd_c = cwd.clone();
+                    let agent_c = if agent.is_empty() {
+                        "agent".to_string()
+                    } else {
+                        agent.clone()
+                    };
+                    if let Ok(Some(updated)) = tokio::task::spawn_blocking(move || {
+                        let s = load_session_state(&cp, &sid_c, &cwd_c);
+                        let summary = if !s.summary.trim().is_empty() {
+                            s.summary.trim().to_string()
+                        } else if !s.goal.trim().is_empty() {
+                            s.goal.trim().to_string()
+                        } else {
+                            return None;
+                        };
+                        record_trail_event(
+                            &cp,
+                            &cwd_c,
+                            "chat",
+                            &agent_c,
+                            &format!("会话归档 ({sid_c})"),
+                            &summary,
+                            s.files,
+                        )
+                        .ok()
+                    })
+                    .await
+                    {
+                        emit_updated(&app_handle, &updated);
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1632,6 +2597,8 @@ mod tests {
         assert!(cfg.lumen.auto_extract_requirements);
         assert_eq!(cfg.lumen.max_trail_items, 120);
         assert_eq!(cfg.lumen.max_prompt_chars, 2000);
+        assert_eq!(cfg.lumen.fill_mode, "agent");
+        assert_eq!(cfg.lumen.synthesis_model, "");
 
         PLUGIN
             .update(
@@ -1641,7 +2608,9 @@ mod tests {
                     "auto_track_git": "false",
                     "auto_extract_requirements": false,
                     "max_trail_items": 80,
-                    "max_prompt_chars": 1500
+                    "max_prompt_chars": 1500,
+                    "fill_mode": "both",
+                    "synthesis_model": " gemini-flash "
                 })),
             )
             .unwrap();
@@ -1649,16 +2618,183 @@ mod tests {
         assert!(!cfg.lumen.auto_extract_requirements);
         assert_eq!(cfg.lumen.max_trail_items, 80);
         assert_eq!(cfg.lumen.max_prompt_chars, 1500);
+        assert_eq!(cfg.lumen.fill_mode, "both");
+        assert_eq!(cfg.lumen.synthesis_model, "gemini-flash");
+
+        PLUGIN
+            .update(&mut cfg, None, Some(json!({ "fill_mode": "MODEL" })))
+            .unwrap();
+        assert_eq!(cfg.lumen.fill_mode, "model");
 
         for bad in [
             json!({ "max_trail_items": 5 }),
             json!({ "max_trail_items": 999 }),
             json!({ "max_prompt_chars": 50 }),
             json!({ "auto_track_git": "maybe" }),
+            json!({ "fill_mode": "invalid" }),
+            json!({ "fill_mode": 123 }),
+            json!({ "synthesis_model": true }),
             json!({ "unknown": true }),
         ] {
             assert!(PLUGIN.update(&mut cfg, None, Some(bad)).is_err());
         }
+    }
+
+    #[test]
+    fn apply_agent_update_handles_project_and_session() {
+        let root = temp_dir("agent-update");
+        let config_path = root.join("config.json");
+        let cwd = root.join("proj").to_string_lossy().into_owned();
+
+        let proj_res = apply_agent_update(
+            &config_path,
+            &json!({
+                "scope": "project",
+                "cwd": cwd,
+                "summary": "正在实现 Lumen 自动填充",
+                "requirements": [
+                    { "title": "支持 Agent 写入", "detail": "通过 MCP 工具", "status": "active" },
+                    { "title": "支持模型合成", "status": "paused" }
+                ],
+                "trail_entry": {
+                    "title": "新增 lumen_update_state",
+                    "detail": "支持项目和会话双层更新",
+                    "files": ["src-tauri/src/mcp_bridge.rs"],
+                    "kind": "edit",
+                    "actor": "codex"
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(proj_res["ok"], true);
+        assert_eq!(proj_res["scope"], "project");
+        let st = load_project_state(&config_path, &cwd);
+        assert_eq!(st.project_status.summary, "正在实现 Lumen 自动填充");
+        assert!(st.project_status.manual_summary);
+        assert_eq!(st.user_requirements.len(), 2);
+        assert_eq!(st.work_trail.len(), 1);
+        assert_eq!(st.work_trail[0].actor, "codex");
+
+        // Update existing requirement by case-insensitive title
+        apply_agent_update(
+            &config_path,
+            &json!({
+                "scope": "project",
+                "cwd": cwd,
+                "requirements": [
+                    { "title": "支持 agent 写入", "status": "done" }
+                ]
+            }),
+        )
+        .unwrap();
+        let st2 = load_project_state(&config_path, &cwd);
+        assert_eq!(st2.user_requirements.len(), 2);
+        let updated_req = st2
+            .user_requirements
+            .iter()
+            .find(|r| r.title == "支持 agent 写入")
+            .unwrap();
+        assert_eq!(updated_req.status, "done");
+        assert_eq!(updated_req.detail, "通过 MCP 工具");
+
+        // Session update
+        let sess_res = apply_agent_update(
+            &config_path,
+            &json!({
+                "scope": "session",
+                "session_id": "chat-agent-1",
+                "cwd": cwd,
+                "goal": "完成 Lumen 自动填充",
+                "summary": "后端已就绪",
+                "requirements": [
+                    { "title": "补充单元测试", "status": "active" }
+                ],
+                "trail_entry": {
+                    "title": "更新 lumen.rs",
+                    "files": ["src-tauri/src/plugins/lumen.rs"]
+                },
+                "files": ["src/scripts/views/lumen-popovers.js"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(sess_res["ok"], true);
+        assert_eq!(sess_res["scope"], "session");
+        let sl = load_session_state(&config_path, "chat-agent-1", &cwd);
+        assert_eq!(sl.goal, "完成 Lumen 自动填充");
+        assert_eq!(sl.summary, "后端已就绪");
+        assert_eq!(sl.requirements.len(), 1);
+        assert_eq!(sl.trail.len(), 1);
+        assert_eq!(sl.files.len(), 2);
+
+        assert!(apply_agent_update(&config_path, &json!({ "scope": "bad" })).is_err());
+        assert!(apply_agent_update(&config_path, &json!({ "scope": "session" })).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn synthesis_json_parsing_and_merge_rules() {
+        let fenced = "以下是结果：\n```json\n{\"summary\":\"  已完成核心开发  \",\"requirements\":[{\"title\":\"  API 改造 \",\"detail\":\"新增字段\",\"status\":\"COMPLETED\"},{\"title\":\"\",\"status\":\"active\"}]}\n```";
+        let proj = parse_project_synthesis(fenced).unwrap();
+        assert_eq!(proj.summary, "已完成核心开发");
+        assert_eq!(proj.requirements.len(), 1);
+        assert_eq!(proj.requirements[0].title, "API 改造");
+        assert_eq!(proj.requirements[0].status, "done");
+
+        let raw_sess = "说明 {\"goal\":\"修复 Bug\",\"summary\":\"已定位根因\",\"requirements\":[{\"title\":\"回归测试\",\"status\":\"hold\"}]} 结束";
+        let sess = parse_session_synthesis(raw_sess).unwrap();
+        assert_eq!(sess.goal, "修复 Bug");
+        assert_eq!(sess.summary, "已定位根因");
+        assert_eq!(sess.requirements[0].status, "paused");
+
+        assert!(parse_project_synthesis("not json at all").is_err());
+
+        // Non-force merge preserves existing status & detail
+        let mut reqs = vec![UserRequirement {
+            id: "r1".into(),
+            title: "API 改造".into(),
+            detail: "手动备注".into(),
+            status: "paused".into(),
+            updated_at_ms: 1,
+        }];
+        merge_requirements(
+            &mut reqs,
+            vec![
+                SynthesizedRequirement {
+                    title: "api 改造".into(),
+                    detail: "AI 新描述".into(),
+                    status: "active".into(),
+                },
+                SynthesizedRequirement {
+                    title: "前端按钮".into(),
+                    detail: "AI 填充".into(),
+                    status: "active".into(),
+                },
+            ],
+            "req",
+            false,
+            2,
+        );
+        assert_eq!(reqs.len(), 2);
+        let existing = reqs.iter().find(|r| r.id == "r1").unwrap();
+        assert_eq!(existing.status, "paused");
+        assert_eq!(existing.detail, "手动备注");
+
+        // Force merge replaces list while reusing matching ID
+        merge_requirements(
+            &mut reqs,
+            vec![SynthesizedRequirement {
+                title: "API 改造".into(),
+                detail: "覆盖描述".into(),
+                status: "done".into(),
+            }],
+            "req",
+            true,
+            3,
+        );
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].id, "r1");
+        assert_eq!(reqs[0].detail, "覆盖描述");
+        assert_eq!(reqs[0].status, "done");
     }
 
     #[test]

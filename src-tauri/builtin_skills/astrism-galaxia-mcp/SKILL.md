@@ -14,6 +14,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
   - 当前阶段已定位问题或完成前置分析，需要把后续工作完整移交给更擅长的专长 Agent 接管 → 使用 `galaxia_handoff`。
   - 在委派或移交前，需要确认本机哪些 Agent 已启用、已安装以及支持的 `thinking` / `permission_mode` → 先调用 `galaxia_list_agents`。
   - 需要了解当前项目的 Git 状态、活跃需求、工作轨迹与架构缓存 → 调用 `lumen_get_state`。
+  - 在完成关键里程碑、确认新需求或总结会话目标后（且 Lumen 未设为纯模型填充模式）→ 主动调用 `lumen_update_state` 更新项目级或会话级 Lumen。
   - 需要检索跨会话的历史偏好、约定、决策或项目经验 → 调用 `mirage_search`。
   - **修改任何代码或配置文件前** → **必须先调用 `iris_edit_intent`** 上报目标文件路径、行号范围与修改原因，驱动右侧 Iris 面板实时跟随、定位并展示修改理由。
   - 需要向用户直观呈现指标卡片、对比表、进度条、柱状图/折线图、可筛选/可勾选交互面板或沙箱可视化 → 使用 `iris_render`。
@@ -28,7 +29,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
 4. **改文件前上报意图**：在编辑文件之前，务必先调用 `iris_edit_intent`（传入 `path`、`line_start`、`line_end`、`reason`）。
 5. **回收与验收**：委派或移交返回后，检查每个子任务的 `status`（`done` / `error` / `skipped`），核对代码一致性后再向用户总结。
 
-## MCP 工具速查（共 7 个）
+## MCP 工具速查（共 8 个）
 
 ### 1. `galaxia_list_agents` — 查看可用本地 Agent
 
@@ -101,7 +102,37 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
 {}
 ```
 
-### 5. `mirage_search` — Mirage 长期记忆混合检索
+### 5. `lumen_update_state` — 更新项目/会话 Lumen 状态
+
+由 Agent 主动维护项目级（`scope: "project"`）或会话级（`scope: "session"`）Lumen 状态。若用户在 Lumen 设置中选择了 `model`（指定模型自动填充）模式，工具会跳过写入并返回提示；请仅在 `agent`（默认）或 `both` 模式下写入。
+
+- 可选：
+  - `scope`：`"project"`（默认）或 `"session"`
+  - `cwd`：项目目录绝对路径（缺省继承当前会话项目目录）
+  - `session_id`：会话 ID（缺省自动读取 `X-Hub-Session-Id`）
+  - `summary`：项目或会话摘要（项目级传空字符串可恢复 Git 自动摘要）
+  - `goal`：仅 `scope: "session"` 有效，会话核心目标
+  - `requirements`：数组 `{ id?, title, detail?, status: "active" | "done" | "paused" }`（按 `id` 或标题忽略大小写匹配更新，否则新增）
+  - `trail_entry`：`{ title, detail?, files?, kind?: "git"|"edit"|"chat"|"galaxia"|"manual", actor? }`
+  - `files`：仅 `scope: "session"` 有效，追加关联文件路径
+
+```json
+{
+  "scope": "session",
+  "goal": "完成 Lumen 双模式自动填充",
+  "summary": "已实现 MCP 写入工具与模型合成接口，等待回归测试",
+  "requirements": [
+    { "title": "支持 Agent 自行更新 Lumen", "status": "done" }
+  ],
+  "trail_entry": {
+    "title": "新增 lumen_update_state 工具",
+    "files": ["src-tauri/src/mcp_bridge.rs"],
+    "kind": "edit"
+  }
+}
+```
+
+### 6. `mirage_search` — Mirage 长期记忆混合检索
 
 在 Mirage 长期记忆中进行本地零依赖混合检索（中英文混合分词 + BM25 + 时间衰减 + 置顶/置信度加权）。
 
@@ -115,7 +146,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
 }
 ```
 
-### 6. `iris_render` — 渲染 Iris 三档可视化组件
+### 7. `iris_render` — 渲染 Iris 三档可视化组件
 
 向当前对话流实时推送 Iris 可视化组件，总载荷 ≤ 64 KiB。支持三档渲染：
 - `light`（默认）：原生声明式 `<ui-*>` 轻量组件或 `ui-spec` JSON（禁止 `<script>`、`<iframe>`、`on*`、内联 `style`）
@@ -133,7 +164,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
 }
 ```
 
-### 7. `iris_edit_intent` — 修改文件前意图上报
+### 8. `iris_edit_intent` — 修改文件前意图上报
 
 **在修改任何文件之前**调用此工具上报修改目标与原因，驱动右侧 Iris 文件面板自动打开文件、跳转高亮行号并展示修改原因浮条，同时写入 Lumen 工作轨迹并标记架构缓存为 dirty。
 
