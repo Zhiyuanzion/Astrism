@@ -289,6 +289,10 @@ fn hub_set_theme(
     }
 }
 
+pub fn run_acp_sidecar() -> Option<bool> {
+    commands::herdr::acp_transport::run_sidecar()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]

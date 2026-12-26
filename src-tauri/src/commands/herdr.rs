@@ -2,6 +2,8 @@
 //! Keep subscriptions, health checks and normal requests on separate connections.
 //! Long-running commands own their transport until the result arrives.
 
+pub(crate) mod acp_transport;
+pub(crate) use super::approvals::acp::TRANSPORT as ACP_TRANSPORT;
 mod agy;
 use agy::*;
 mod streaming;
@@ -1019,7 +1021,8 @@ pub(super) async fn herdr_request(
 
 pub(crate) async fn list_terminal_facts(state: &AppState, all: bool) -> Result<Vec<Value>, String> {
     let res = herdr_request(state, "terminal.list", json!({"all": all}), Duration::from_secs(8)).await?;
-    res["terminals"].as_array().cloned().ok_or_else(|| "herdr 返回的终端列表格式无效".to_string())
+    let terminals = res["terminals"].as_array().ok_or("herdr 返回的终端列表格式无效")?;
+    Ok(terminals.iter().filter(|t| t["labels"]["panel"] != acp_transport::RELAY_PANEL).cloned().collect())
 }
 
 
@@ -1072,6 +1075,8 @@ pub struct AgentChatSession {
     /// Pre-binding versions could create a second native file on "continue".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prior_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     pub model: Option<String>,
     pub thinking: Option<String>,
     pub title: String,
@@ -1432,6 +1437,30 @@ pub(super) async fn bind_agent_session(
     Ok(())
 }
 
+/// Record an ACP session before attempting its first prompt. Never migrate an
+/// already-bound legacy session into ACP or guess a replacement native ID.
+pub(super) async fn bind_acp_session(
+    app: &AppHandle,
+    launch: &AgentChatSession,
+    native_id: &str,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    update_agent_sessions(&state, |sessions| {
+        if !attach_native_id(sessions, launch, native_id)? {
+            return Err("ACP 会话已变更或删除，未发送消息。".into());
+        }
+        let row = sessions.iter_mut().find(|row| row.id == launch.id)
+            .ok_or("ACP 会话已删除")?;
+        row.transport = Some(super::approvals::acp::TRANSPORT.into());
+        Ok(())
+    }).await?;
+    let _ = app.emit("herdr-session-bound", json!({
+        "session_id": launch.id, "agent_session_id": native_id,
+        "transport": super::approvals::acp::TRANSPORT,
+    }));
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn herdr_agent_list(state: State<'_, AppState>) -> Result<Vec<AgentChatSession>, String> {
     Ok(state.agent_sessions.read().await.clone())
@@ -1457,6 +1486,7 @@ pub async fn herdr_agent_create(
         agent: normalize_agent_key(&agent),
         agent_session_id: Some(format!("hub-{}-{now}", now % 1_000_000)),
         prior_session_id: None,
+        transport: None,
         cwd: cwd.clone(),
         model: model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         thinking: thinking.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
@@ -1501,6 +1531,9 @@ pub async fn herdr_agent_fork(
     } else {
         state.agent_sessions.read().await.iter().find(|s| s.id == session_id).cloned()
     }.ok_or("找不到原会话，请刷新列表")?;
+    if source.transport.as_deref() == Some(super::approvals::acp::TRANSPORT) {
+        return Err("ACP 会话暂不支持从这里创建原生 CLI 分支。".into());
+    }
     let native_id = super::approvals::fork::from_session(&source).await?;
     let now = now_ms();
     let session = AgentChatSession {
@@ -1539,6 +1572,7 @@ pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: 
     let deleted = update_agent_sessions(&state, |sessions| {
         Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
     }).await?;
+    super::approvals::acp::close_session(&id);
     if let Some(session) = deleted {
         crate::agent_hooks::session_event(&app, &session, false);
     }
@@ -1709,6 +1743,14 @@ async fn dispatch_chat_inner(
     let adapter = super::agents::adapter_for(&session.agent);
     let key = if custom { "custom" } else { adapter.key() };
     let input = super::attachments::prepare(app, key, prompt, attachments).await?;
+    if !custom || session.transport.as_deref() == Some(super::approvals::acp::TRANSPORT) {
+        if let Some(result) = super::approvals::acp::maybe_turn(
+            app, state, session, key, &input.prompt, model, thinking, &input.images,
+            approval_mode.as_deref(), &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(),
+        ).await? {
+            return Ok(result);
+        }
+    }
     match key {
         "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
         "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
@@ -1873,7 +1915,18 @@ fn build_native_agent_argv(session: &AgentChatSession) -> Result<Vec<String>, St
 
 /// Open the chat session's agent in a real console (pi resumes the same session).
 #[tauri::command]
-pub fn herdr_open_agent_native(session: AgentChatSession, _hc_path: Option<String>) -> Result<(), String> {
+pub fn herdr_open_agent_native(
+    state: State<'_, AppState>,
+    session: AgentChatSession,
+    _hc_path: Option<String>,
+) -> Result<(), String> {
+    let acp_bound = state.agent_sessions.try_read()
+        .map_err(|_| "会话状态正在更新，请稍后重试")?
+        .iter().any(|row| row.id == session.id
+            && row.transport.as_deref() == Some(super::approvals::acp::TRANSPORT));
+    if acp_bound || session.transport.as_deref() == Some(super::approvals::acp::TRANSPORT) {
+        return Err("此对话由 Herdr + ACP 持有，不能再启动另一个 CLI 接管。".into());
+    }
     let cwd = validate_native_cwd(&session.cwd)?;
     let argv = build_native_agent_argv(&session)?;
     #[cfg(target_os = "windows")]

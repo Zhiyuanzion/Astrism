@@ -95,6 +95,20 @@ flowchart LR
 
 ---
 
+## Herdr + ACP 对话
+
+对未绑定的新对话，Astrism 可让 Herdr Core 托管后台进程，同时用 ACP v1 处理回复、思考、工具事件与一次性审批。ACP 走代理的独立 stdin/stdout，不从终端画面抓文字。切换页面不重启代理；退出 Astrism 会释放后台进程，下次按原会话编号恢复。
+
+| 代理 | 本地启动方式 |
+| --- | --- |
+| OMP | [`omp acp`](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md)，要求安装版本实际声明 ACP v1 和恢复能力；仅默认/标准工具策略自动接入。 |
+| Antigravity | [`agy acp`](https://antigravity.google/docs/ide/extensions/acp/)，该入口从 1.5.0 提供，Windows 推荐 1.5.1 或更新版。须确认 `auto`、`plan` 或 `accept-edits`。 |
+| DSH | [`dsh --profile acp`](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)，要求安装版包含 ACP profile；使用 `session/resume` 恢复，不要求 `session/load`。 |
+| Claude / Codex / Pi | 在对应插件填写可信、已安装的 ACP 适配器绝对路径。Claude 目前支持默认询问、规划和接受编辑；Codex 仅启用可验证的只读模式；Pi 沿用默认工具策略。 |
+| 原 CLI 会话或不兼容配置 | 保留原连接，不迁移正在使用的会话。可在插件为新对话关闭 ACP 探测。 |
+
+只有探测阶段可以回退：一旦开始建立 ACP 会话或提交消息，失败会提示而不会在另一条连接重发。会话管理要求 CLI 支持 `session/load` 或 `session/resume`。显式模型、思考档位和权限模式必须由 ACP CLI 确认。需要 Astrism 的插件工具时，外部代理继续通过本地 MCP Bridge 使用原来的工具；无需安装任何新适配器即可使用原连接。
+
 ## 内置 MCP Bridge（8 工具契约）
 
 Astrism 启动本地回环 MCP 服务器（`127.0.0.1` + 256-bit 随机 Bearer Token + `Origin` 校验），自动向已接入的 Agent 提供 8 个标准工具：

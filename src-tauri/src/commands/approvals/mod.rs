@@ -2,6 +2,7 @@
 //! stdin can answer a request. UI events are invalidation signals, never grants.
 //! No stored decisions, terminal scraping, command injection, or fallback to a
 //! less restrictive transport if one of these clients cannot start.
+pub(super) mod acp;
 mod claude;
 mod codex;
 pub(super) mod fork;

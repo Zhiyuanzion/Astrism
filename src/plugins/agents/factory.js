@@ -26,6 +26,8 @@ function summarizeSettings(def, settings) {
   if (mode) parts.push(`权限 ${mode}`);
   if (thinking) parts.push(`思考 ${thinking}`);
   if (cliPath) parts.push("自定义路径");
+  if (settings?.force_legacy_connection) parts.push("原连接");
+  else if (String(settings?.acp_adapter_path || "").trim()) parts.push("本地 ACP 适配器");
   if (!parts.length) {
     if (def.thinkingEmbedded) return "已就绪 · 思考档位随模型";
     if (def.thinkingLevels?.length) return `已就绪 · ${def.permissions.length} 种权限 / ${def.thinkingLevels.length} 档思考`;
@@ -76,6 +78,21 @@ export function buildAgentManifest(def) {
         type: "text",
         default: "",
         placeholder: def.cliPlaceholder || `留空自动探测 ${def.key}`,
+      },
+      ...(["codex", "claude", "pi"].includes(def.key) ? [{
+        key: "acp_adapter_path",
+        label: "本地 ACP 适配器（可选）",
+        type: "text",
+        default: "",
+        placeholder: "可信、已安装的可执行文件绝对路径",
+        hint: "仅对未绑定的新对话尝试。不下载适配器，不改变现有会话。",
+      }] : []),
+      {
+        key: "force_legacy_connection",
+        label: "新对话使用原连接",
+        type: "checkbox",
+        default: false,
+        hint: "跳过 ACP 探测；已绑定 ACP 的对话保持原传输和原会话编号。",
       },
       {
         key: "allowed_tools",

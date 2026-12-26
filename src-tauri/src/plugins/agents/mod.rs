@@ -19,6 +19,8 @@ pub struct AgentPluginConfig {
     pub permission_mode: String,
     pub default_thinking: String,
     pub cli_path: String,
+    pub acp_adapter_path: String,
+    pub force_legacy_connection: bool,
     pub allowed_tools: String,
     pub disallowed_tools: String,
     pub extra_args: String,
@@ -30,6 +32,8 @@ impl Default for AgentPluginConfig {
             permission_mode: "inherit".to_string(),
             default_thinking: String::new(),
             cli_path: String::new(),
+            acp_adapter_path: String::new(),
+            force_legacy_connection: false,
             allowed_tools: String::new(),
             disallowed_tools: String::new(),
             extra_args: String::new(),
@@ -80,6 +84,8 @@ pub struct AgentPluginPatch {
     pub permission_mode: Option<String>,
     pub default_thinking: Option<String>,
     pub cli_path: Option<String>,
+    pub acp_adapter_path: Option<String>,
+    pub force_legacy_connection: Option<bool>,
     pub allowed_tools: Option<String>,
     pub disallowed_tools: Option<String>,
     pub extra_args: Option<String>,
@@ -245,6 +251,8 @@ pub fn settings_value(cfg: &AgentPluginConfig) -> Value {
         "permission_mode": cfg.permission_mode,
         "default_thinking": cfg.default_thinking,
         "cli_path": cfg.cli_path,
+        "acp_adapter_path": cfg.acp_adapter_path,
+        "force_legacy_connection": cfg.force_legacy_connection,
         "allowed_tools": cfg.allowed_tools,
         "disallowed_tools": cfg.disallowed_tools,
         "extra_args": cfg.extra_args,
@@ -374,6 +382,18 @@ pub fn apply_patch(
         }
         cfg.cli_path = cli_path.to_string();
     }
+    if let Some(path) = patch.acp_adapter_path {
+        let path = path.trim();
+        if !path.is_empty() && (!std::path::Path::new(path).is_absolute()
+            || path.chars().any(char::is_control))
+        {
+            return Err("ACP 适配器必须是本机文件的绝对路径".into());
+        }
+        cfg.acp_adapter_path = path.to_string();
+    }
+    if let Some(force_legacy) = patch.force_legacy_connection {
+        cfg.force_legacy_connection = force_legacy;
+    }
     if let Some(allowed) = patch.allowed_tools {
         let allowed = allowed.trim();
         let _ = csv_tools(allowed)?;
@@ -452,6 +472,8 @@ mod tests {
                 "permission_mode",
                 "default_thinking",
                 "cli_path",
+                "acp_adapter_path",
+                "force_legacy_connection",
                 "allowed_tools",
                 "disallowed_tools",
                 "extra_args",

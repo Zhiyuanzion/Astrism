@@ -350,6 +350,18 @@ impl McpBridge {
         &self.token
     }
 
+    /// ACP HTTP tool registration, written only to the authenticated agent
+    /// channel. Do not include this value in terminal arguments or UI events.
+    pub(crate) fn acp_server(&self, session_id: &str) -> Value {
+        json!({
+            "type": "http", "name": SERVER_NAME, "url": self.url,
+            "headers": [
+                {"name": "Authorization", "value": format!("Bearer {}", self.token)},
+                {"name": "X-Hub-Session-Id", "value": session_id}
+            ]
+        })
+    }
+
     /// Inject Astrism MCP connection variables into a spawned agent child process.
     /// The token is never logged or persisted in config files.
     pub fn apply_env(&self, cmd: &mut tokio::process::Command, session_id: &str) {

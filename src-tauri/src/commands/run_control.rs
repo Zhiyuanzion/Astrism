@@ -153,9 +153,22 @@ pub(crate) async fn controlled<T>(
     session_id: &str,
     task: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
+    controlled_with_cancel(app, session_id, |cancel| run(cancel, task)).await
+}
+
+/// Some wire protocols can recover a persistent conversation after a cancelled
+/// turn. Keep the registration until their stop handshake completes.
+pub(crate) async fn controlled_with_cancel<T, F>(
+    app: &AppHandle,
+    session_id: &str,
+    task: impl FnOnce(oneshot::Receiver<()>) -> F,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
     let (guard, cancel) = Registration::start(session_id)?;
     let _ = app.emit("herdr-turn-start", &guard.0);
-    let output = run(cancel, task).await;
+    let output = task(cancel).await;
     let turn = guard.0.clone();
     drop(guard);
     let _ = app.emit("herdr-turn-end", &turn);

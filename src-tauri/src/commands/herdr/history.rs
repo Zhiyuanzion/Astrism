@@ -287,6 +287,14 @@ pub async fn herdr_continue_agent_session(
     let target = crate::commands::transcripts::session_target(&path_buf)
         .ok_or_else(|| "找不到该会话的 agent 信息".to_string())?;
     validate_continue_target(&target.agent, &target.session_id, &target.cwd)?;
+    if state.agent_sessions.read().await.iter().any(|row| {
+        row.transport.as_deref() == Some(ACP_TRANSPORT)
+            && row.agent_session_id.as_deref() == Some(target.session_id.as_str())
+            && crate::plugins::agents::canonical_key(&row.agent)
+                == crate::plugins::agents::canonical_key(&target.agent)
+    }) {
+        return Err("这个会话已由 Herdr + ACP 持有，请回到原对话继续。".into());
+    }
     let effective_model = model
         .as_deref()
         .map(str::trim)
@@ -302,6 +310,7 @@ pub async fn herdr_continue_agent_session(
         agent: target.agent,
         agent_session_id: Some(target.session_id),
         prior_session_id: None,
+        transport: None,
         cwd: target.cwd,
         title: target.title,
         model: effective_model,

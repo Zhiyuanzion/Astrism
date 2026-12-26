@@ -854,7 +854,8 @@ async fn run_predict(
     }
 
     let strategy_id = strategy_for_agent(&agent, mode).0;
-    let raw_result = if agent == "agy"
+    let acp_bound = session.transport.as_deref() == Some(crate::commands::herdr::ACP_TRANSPORT);
+    let raw_result = if agent == "agy" && !acp_bound
         && session
             .agent_session_id
             .as_deref()
@@ -904,7 +905,7 @@ async fn run_predict(
         .await
     } else {
         match agent.as_str() {
-            "claude" => {
+            "claude" if !acp_bound => {
                 crate::commands::approvals::claude_sample(
                     &session,
                     &prompt,
