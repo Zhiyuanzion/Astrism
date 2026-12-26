@@ -1,4 +1,4 @@
-mod library;
+pub(crate) mod library;
 mod models;
 use crate::models::{now_ms, AppState};
 use models::*;

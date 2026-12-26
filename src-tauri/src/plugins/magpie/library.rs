@@ -1249,6 +1249,106 @@ pub async fn run_action(
     }))
 }
 
+fn write_file_if_changed(path: &Path, content: &str) -> Result<bool, String> {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if existing == content {
+            return Ok(false);
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建 Magpie Skill 目录失败（{}）：{e}", parent.display()))?;
+    }
+    crate::commands::write_atomic(path, content.as_bytes())
+        .map_err(|e| format!("写入 Magpie Skill 失败（{}）：{e}", path.display()))?;
+    Ok(true)
+}
+
+/// Register or update a built-in skill inside a Magpie config directory
+/// (`<config_dir>/library/skills/<name>/SKILL.md` + `library.json`).
+/// Returns `Ok(true)` if the skill file or `library.json` changed.
+pub(crate) fn register_builtin_skill_in_dir(
+    config_dir: &Path,
+    all: &PluginConfig,
+    name: &str,
+    skill_md: &str,
+) -> Result<bool, String> {
+    let name = validate_item_name(name, "Skill")?;
+    let lib_path = config_dir.join("library.json");
+    if !lib_path.is_file() {
+        return Ok(false);
+    }
+
+    let skill_path = config_dir
+        .join("library")
+        .join("skills")
+        .join(&name)
+        .join("SKILL.md");
+    let mut changed = write_file_if_changed(&skill_path, skill_md)?;
+
+    let raw_text = std::fs::read_to_string(&lib_path)
+        .map_err(|e| format!("读取 {} 失败：{e}", lib_path.display()))?;
+    let mut raw: Value = serde_json::from_str(&raw_text)
+        .map_err(|e| format!("解析 {} 失败：{e}", lib_path.display()))?;
+
+    let Some(root_obj) = raw.as_object_mut() else {
+        return Err(format!("{} 根节点不是 JSON 对象", lib_path.display()));
+    };
+    let skills_arr = root_obj
+        .entry("skills".to_string())
+        .or_insert_with(|| json!([]));
+    let Some(skills) = skills_arr.as_array_mut() else {
+        return Err(format!("{} 中的 skills 字段不是数组", lib_path.display()));
+    };
+
+    let exists = skills.iter().any(|item| {
+        item.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n == name)
+    });
+    if !exists {
+        let default_agents: Vec<String> = crate::plugins::agents::ALL_SPECS
+            .iter()
+            .filter(|spec| !all.is_agent_plugin_disabled(spec.agent_key))
+            .map(|spec| spec.magpie_id.to_string())
+            .collect();
+        skills.push(json!({
+            "name": name,
+            "bundle": "",
+            "source": "astrism-builtin",
+            "own": true,
+            "agents": default_agents,
+        }));
+        let mut serialized = serde_json::to_string_pretty(&raw)
+            .map_err(|e| format!("序列化 {} 失败：{e}", lib_path.display()))?;
+        serialized.push('\n');
+        crate::commands::write_atomic(&lib_path, serialized.as_bytes())
+            .map_err(|e| format!("写入 {} 失败：{e}", lib_path.display()))?;
+        changed = true;
+    }
+
+    Ok(changed)
+}
+
+/// Register a built-in skill in Magpie's library and trigger `magpie library sync`
+/// when changes are written and the Magpie CLI is available.
+pub(crate) async fn register_builtin_skill(
+    all: &PluginConfig,
+    cfg: &Config,
+    name: &str,
+    skill_md: &str,
+) -> Result<bool, String> {
+    let config_dir = resolve_config_dir(&cfg.magpie_config_dir);
+    let changed = register_builtin_skill_in_dir(&config_dir, all, name, skill_md)?;
+    if changed {
+        if let Some(cli) = resolve_cli_path(&cfg.magpie_cli_path).filter(|p| p.is_file()) {
+            let args = vec!["library".to_string(), "sync".to_string()];
+            exec_magpie_cli(&cli, &args, 30, &[]).await?;
+        }
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

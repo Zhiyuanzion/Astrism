@@ -1,3 +1,4 @@
+pub mod builtin_skills;
 pub mod commands;
 pub mod mcp_bridge;
 pub mod models;
@@ -308,6 +309,7 @@ pub fn run() {
                     None
                 }
             };
+            let builtin_plugins_cfg = initial_cfg.plugins.clone();
             let menu = plugins::menu(app.handle(), &initial_cfg.plugins)?;
             app.manage(AppState {
                 http,
@@ -381,6 +383,9 @@ pub fn run() {
             single_instance::listen(instance, app.handle().clone())?;
 
             plugins::start(app.handle());
+            tauri::async_runtime::spawn(async move {
+                builtin_skills::sync_builtin_skills(&builtin_plugins_cfg).await;
+            });
             commands::nexus::spawn_nexus_scheduler_loop(app.handle().clone());
             tauri::async_runtime::spawn(commands::herdr::activity_notify_loop(
                 app.handle().clone(),

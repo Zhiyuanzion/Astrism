@@ -1,0 +1,146 @@
+//! Built-in agent skills bundled with Astrism and registered through Magpie's
+//! shared skill library (`library/skills/<id>/SKILL.md` + `library.json` +
+//! `magpie library sync`).
+
+use crate::plugins::PluginConfig;
+
+pub struct BuiltinSkill {
+    pub id: &'static str,
+    pub content: &'static str,
+}
+
+pub const ASTRISM_SWARM_MCP_SKILL: BuiltinSkill = BuiltinSkill {
+    id: "astrism-swarm-mcp",
+    content: include_str!("../builtin_skills/astrism-swarm-mcp/SKILL.md"),
+};
+
+pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[ASTRISM_SWARM_MCP_SKILL];
+
+/// Register all bundled built-in skills into Magpie's resource library and
+/// trigger `magpie library sync` when newly registered or updated.
+pub async fn sync_builtin_skills(plugins_cfg: &PluginConfig) {
+    if plugins_cfg.is_plugin_disabled("magpie") {
+        return;
+    }
+    for skill in ALL_BUILTIN_SKILLS {
+        if let Err(err) = crate::plugins::magpie::library::register_builtin_skill(
+            plugins_cfg,
+            &plugins_cfg.magpie,
+            skill.id,
+            skill.content,
+        )
+        .await
+        {
+            eprintln!("通过 Magpie 注册内置 Skill（{}）失败：{err}", skill.id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_root() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "astrism-builtin-skills-magpie-test-{}-{}",
+            std::process::id(),
+            TEST_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn swarm_mcp_skill_documents_all_bridge_tools() {
+        let content = ASTRISM_SWARM_MCP_SKILL.content;
+        assert!(content.starts_with("---\nname: astrism-swarm-mcp\n"));
+        assert!(content.contains("description:"));
+        for tool_name in crate::mcp_bridge::TOOL_NAMES {
+            assert!(
+                content.contains(tool_name),
+                "built-in skill missing MCP tool {tool_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn registers_into_magpie_library_and_preserves_user_agent_edits() {
+        let root = temp_root();
+        let lib_path = root.join("library.json");
+        std::fs::write(
+            &lib_path,
+            serde_json::to_string_pretty(&json!({
+                "mcpHub": true,
+                "skillRouter": false,
+                "skills": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let plugins_cfg = PluginConfig::default();
+        let changed = crate::plugins::magpie::library::register_builtin_skill_in_dir(
+            &root,
+            &plugins_cfg,
+            ASTRISM_SWARM_MCP_SKILL.id,
+            ASTRISM_SWARM_MCP_SKILL.content,
+        )
+        .unwrap();
+        assert!(changed);
+
+        let skill_file = root
+            .join("library")
+            .join("skills")
+            .join("astrism-swarm-mcp")
+            .join("SKILL.md");
+        assert_eq!(
+            std::fs::read_to_string(&skill_file).unwrap(),
+            ASTRISM_SWARM_MCP_SKILL.content
+        );
+
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&lib_path).unwrap()).unwrap();
+        let (_, _, skills, _, _) =
+            crate::plugins::magpie::library::parse_library_json_value(&raw, Some(&root));
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "astrism-swarm-mcp");
+        assert_eq!(skills[0].source, "astrism-builtin");
+        assert!(skills[0].own);
+        assert!(!skills[0].description.is_empty());
+        assert!(skills[0].agents.contains(&"claude".to_string()));
+        assert!(skills[0].agents.contains(&"codex".to_string()));
+
+        // Re-running with identical content is a no-op.
+        let changed_again = crate::plugins::magpie::library::register_builtin_skill_in_dir(
+            &root,
+            &plugins_cfg,
+            ASTRISM_SWARM_MCP_SKILL.id,
+            ASTRISM_SWARM_MCP_SKILL.content,
+        )
+        .unwrap();
+        assert!(!changed_again);
+
+        // User customizes agents in library.json -> subsequent sync preserves it.
+        let mut edited = raw;
+        edited["skills"][0]["agents"] = json!(["claude"]);
+        std::fs::write(&lib_path, serde_json::to_string_pretty(&edited).unwrap()).unwrap();
+
+        let _ = crate::plugins::magpie::library::register_builtin_skill_in_dir(
+            &root,
+            &plugins_cfg,
+            ASTRISM_SWARM_MCP_SKILL.id,
+            ASTRISM_SWARM_MCP_SKILL.content,
+        )
+        .unwrap();
+        let after: Value =
+            serde_json::from_str(&std::fs::read_to_string(&lib_path).unwrap()).unwrap();
+        assert_eq!(after["skills"][0]["agents"], json!(["claude"]));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

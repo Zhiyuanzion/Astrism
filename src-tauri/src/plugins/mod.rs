@@ -3,7 +3,7 @@
 pub mod agents;
 mod aria2;
 pub mod composer_predictions;
-mod magpie;
+pub(crate) mod magpie;
 pub mod rolllog_dreaming;
 #[cfg(all(test, target_os = "windows"))]
 mod webview_test;
@@ -45,7 +45,7 @@ pub struct PluginConfig {
     // Preserve the original on-disk fields. A general config save cannot
     // overwrite these, even if made from a stale webview.
     #[serde(flatten)]
-    magpie: magpie::Config,
+    pub(crate) magpie: magpie::Config,
     #[serde(flatten)]
     aria2: aria2::Config,
     #[serde(default)]
