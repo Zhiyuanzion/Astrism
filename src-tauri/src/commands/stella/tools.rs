@@ -5,6 +5,7 @@
 //! dispatches remain gated behind explicit user approval (`nexus-plan`).
 
 mod guide;
+mod status;
 
 use crate::commands::transcripts;
 use crate::models::AppState;
@@ -235,6 +236,26 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "query_agent_status",
+                "description": "直接查询现有 Agent 实时状态：Herdr Agent 自报、面板轮次/待审批、ACP 保活、Swarm/Galaxia 调度；不读取聊天内容、不启动或询问 Agent。unknown 表示无法确认，不能推断空闲。项目按完整工作目录精确匹配。",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "kind": {"type":"string","enum":["all","panel_session","terminal","swarm_member","swarm_chief","galaxia_run","galaxia_step"],"description":"按状态来源过滤，默认 all。不同来源不是同一会话。"},
+                        "agent": {"type":"string","description":"可选 Agent 类型/别名（例如 codex、claude、native、antigravity）。"},
+                        "project": {"type":"string","description":"可选完整且精确的项目/工作树目录，不是名称或子串。"},
+                        "session_id": {"type":"string","description":"可选面板会话 ID、已知原生会话 ID、Herdr 终端地址或明确的 Galaxia 步骤 ID。"},
+                        "room_id": {"type":"string","description":"可选 Swarm/Galaxia 房间 ID，仅查询该房间。"},
+                        "member_id": {"type":"string","description":"可选精确 Swarm 成员 ID，建议配合 room_id。"},
+                        "limit": {"type":"integer","minimum":1,"maximum":50,"description":"最多返回多少条，默认 20，待用户处理和活动任务优先。"}
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "read_session",
                 "description": "只读查看指定 Agent 会话的最近若干轮对话摘要（可通过 list_sessions 获取 path 或 session_id）。",
                 "parameters": {
@@ -331,6 +352,13 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
             };
             ("查看会话".to_string(), summary)
         }
+        "query_agent_status" => {
+            let target = [str_arg("agent"),str_arg("session_id"),str_arg("room_id"),str_arg("member_id")]
+                .into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            ("查询 Agent 实时状态".into(), if target.is_empty() {
+                "只读运行状态，不向 Agent 发消息".into()
+            } else { truncate_chars(&target,48) })
+        }
         "read_session" => {
             let sid = str_arg("session_id");
             let p = str_arg("path");
@@ -375,6 +403,7 @@ pub async fn execute(
         "search_files" => exec_search_files(&args).await,
         "git_inspect" => exec_git_inspect(&args).await,
         "list_sessions" => exec_list_sessions(state, &args).await,
+        "query_agent_status" => status::query(state, &args).await,
         "read_session" => exec_read_session(&args).await,
         "inspect_hub_state" => exec_inspect_hub_state(state, &args).await,
         _ => Err(format!("未知的只读工具: {name}")),
@@ -2076,7 +2105,7 @@ mod tests {
     }
 
     #[test]
-    fn definitions_expose_all_nine_readonly_tools() {
+    fn definitions_expose_all_ten_readonly_tools() {
         let defs = definitions();
         let names: Vec<&str> = defs
             .iter()
@@ -2092,6 +2121,7 @@ mod tests {
                 "search_files",
                 "git_inspect",
                 "list_sessions",
+                "query_agent_status",
                 "read_session",
                 "inspect_hub_state",
             ]

@@ -44,6 +44,11 @@ Agent Hooks 统一生命周期联动（MCP Bridge 的「自定义 Hooks」页签
 对于未绑定的新外部对话，Herdr Core 托管后台进程，支持的 ACP v1 代理通过独立 stdin/stdout 提供回复、思考、工具事件与一次性审批；不抓取终端画面来解析 ACP。切换页面不重启代理；退出 Astrism 释放后台进程，下次按原会话编号恢复。OMP 原生 omp acp、Antigravity agy acp（支持版本才可用）、DSH 的 dsh --profile acp；Claude/Codex/Pi 需在插件配置已安装可信的 ACP 适配器绝对路径。具体能力、恢复方法、模型/思考/权限必须由代理确认；Codex ACP 当前仅支持可验证的只读模式。
 既有 CLI 对话、不兼容配置或探测失败可继续原连接，新对话也可关闭 ACP 探测。只有建立 ACP 会话或提交消息之前的探测阶段能回退；一旦开始建立会话或发送消息，错误应报告而不会从另一连接重发。需插件工具的外部 Agent 仍走 MCP，Native 与 Stella 内置工具不依赖该连接。不要从插件名称推断当前会话一定是 ACP。
 
+## agent-live-status | Stella 直接查询 Agent 实时状态
+关键词：实时状态|Agent状态|工作中|空闲|等待审批|运行中|断线|状态查询|状态上报|OSC7501
+
+问某个 Agent 在不在运行、是否等待许可或连接是否断开时，Stella 可调用 `query_agent_status`，按 Agent、准确的项目工作目录、会话 ID 或群聊房间/成员 ID 查询。不需要另给 Agent 发消息、读取会话内容或消耗额外 Agent 推理额度。Herdr 外部终端使用 Agent 的 OSC 7501 结构化状态与终端生命周期；面板会话用实际轮次控制与待审批回调，已确认完成的 ACP 会话还核对保活连接与 Herdr Relay；Native 无活跃本地轮次时为应用内空闲。不兼容 CLI、未上报状态或当前连接不可用时返回 unknown/not_connected 等，而不是凭最后一句回复猜测。Swarm/Galaxia 状态属于调度/任务记录，不等同于模型当前输出或任务实际完成；注意状态来源、观察时刻与最后已知变更时刻。查询不会启动 Agent 或重新提交消息。
+
 ## permissions | 权限、审批与安全边界
 关键词：权限|审批|确认|只读|confirm|readonly|attachment|命令|写入|MCP|Hook|安全|拒绝
 
@@ -65,5 +70,5 @@ Swarm 群聊成员、Stella 协调、Native 只读协作与 Galaxia 委派不再
 ## troubleshooting | Stella 核实与故障排查
 关键词：排查|故障|找不到|不能用|怎么用|文档|状态|修复|检查|版本|源码
 
-本指南只说明随该构建发行的产品行为。若用户问 Astrism 操作/模块区别，先按主题查指南，再参考当前界面或用户提供的截图。若问本机实际情况，用 list_projects、list_sessions、inspect_hub_state 等只读工具，必要时读取用户当前项目源码和 Git 状态；不要将说明中的入口、已安装 Agent、插件启用、模型可用、会话连接方式或文件路径当现场事实。特别是最近/文件夹视图、项目绑定或群聊创建的差异，先确认界面状态。用户仅需指导时，不要派 Agent 盲改代码或执行命令。
+本指南只说明随该构建发行的产品行为。若用户问 Astrism 操作/模块区别，先按主题查指南，再参考当前界面或用户提供的截图。若问本机实际情况，用 list_projects、list_sessions、query_agent_status、inspect_hub_state 等只读工具，必要时读取用户当前项目源码和 Git 状态；不要将说明中的入口、已安装 Agent、插件启用、模型可用、会话连接方式或文件路径当现场事实。特别是最近/文件夹视图、项目绑定或群聊创建的差异，先确认界面状态。用户仅需指导时，不要派 Agent 盲改代码或执行命令。
 若证据与本指南冲突，指出实际观察与版本差异；缺乏证据时说尚未核实。明确要求修复后再根据实际问题提出精简的执行方案、检查权限与工作树、经用户确认派发。开发切入点见仓库 README 与 AGENTS，不应要求用户机器安装源码才能查询此指南。

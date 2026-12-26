@@ -36,6 +36,14 @@ pub(crate) struct Relay {
     label: String,
 }
 
+/// Only an identity and non-consuming socket observation, never auth material
+/// or a protocol frame. Kept internal to correlate with the Herdr snapshot.
+pub(crate) struct RelayStatus {
+    pub terminal: Option<String>,
+    pub label: String,
+    pub wire: &'static str,
+}
+
 impl Relay {
     #[cfg(test)]
     pub(crate) fn fixture(stream: TcpStream) -> Self {
@@ -46,6 +54,25 @@ impl Relay {
             terminal: None,
             label: String::new(),
         }
+    }
+
+    /// Called only while the idle relay cache is locked; never competes with
+    /// the active controller for bytes. EOF is evidence of disconnect. Pending
+    /// readiness is not a ping or proof of a healthy remote model connection.
+    pub(crate) fn status_snapshot(&mut self) -> RelayStatus {
+        let wire = if !self.reader.input.buffer().is_empty() || !self.reader.frame.is_empty() {
+            "unread_data"
+        } else {
+            let mut bytes = [0u8; 1];
+            let mut buf = tokio::io::ReadBuf::new(&mut bytes);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            match self.reader.input.get_mut().poll_peek(&mut cx, &mut buf) {
+                std::task::Poll::Ready(Ok(0)) | std::task::Poll::Ready(Err(_)) => "disconnected",
+                std::task::Poll::Ready(Ok(_)) => "unread_data",
+                std::task::Poll::Pending => "no_disconnect_observed",
+            }
+        };
+        RelayStatus { terminal: self.terminal.clone(), label: self.label.clone(), wire }
     }
 
     /// The relay drops its socket only after killing/reaping the child. An
@@ -397,6 +424,29 @@ mod tests {
         assert_eq!(frames.read().await.unwrap(), json!({"b":2}));
         tx.write_all(&[b'a'; 31]).await.unwrap();
         assert!(frames.read().await.unwrap_err().contains("大小"));
+    }
+
+    #[tokio::test]
+    async fn status_peek_never_consumes_protocol_and_observes_eof() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut relay = Relay::fixture(socket);
+        assert_eq!(relay.status_snapshot().wire, "no_disconnect_observed");
+        let packet = json!({"jsonrpc":"2.0","id":12,"result":{"ok":true}});
+        write_packet(&mut peer, &packet).await.unwrap();
+        relay.reader.input.get_ref().readable().await.unwrap();
+        assert_eq!(relay.status_snapshot().wire, "unread_data");
+        assert_eq!(relay.reader.read().await.unwrap(), packet);
+        peer.shutdown().await.unwrap();
+        // Readiness can be stale after draining a frame; poll again after
+        // the FIN is delivered, without ever taking a protocol byte.
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if relay.status_snapshot().wire == "disconnected" { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
     }
 
     #[cfg(unix)]

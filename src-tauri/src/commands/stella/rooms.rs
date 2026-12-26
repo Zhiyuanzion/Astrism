@@ -13,6 +13,17 @@ const SWARM_SILENCE_RULE: &str =
 const SWARM_SILENCE_REMINDER: &str =
     "静默规则：仅在有实质进展、新发现、阻塞或明确交接时回复；否则只回复 [NO_REPLY]，勿发收尾总结、道谢或无意义 @ 接龙。子任务需并行委派时可调用 `galaxia_disperse`（分光）。";
 
+/// An exact responder lock identifies the currently owned room/member turn;
+/// a saved "working" flag alone may be stale after restart.
+pub(super) async fn responder_status_keys() -> HashSet<String> {
+    let locks = SWARM_LOCKS.lock().await;
+    locks.iter().filter_map(|(key, weak)| {
+        let lock = weak.upgrade()?;
+        let held = lock.try_lock().is_err();
+        held.then(|| key.clone())
+    }).collect()
+}
+
 fn track_swarm_task(room_id: &str, handle: tokio::task::AbortHandle) {
     if let Ok(mut map) = SWARM_ACTIVE_TASKS.lock() {
         map.retain(|_, handles| {

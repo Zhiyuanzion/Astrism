@@ -17,10 +17,10 @@ const FINISHED: &str = "这一轮已结束，请检查最新状态。";
 
 #[derive(Clone, Serialize)]
 pub struct Turn {
-    session_id: String,
-    run_id: String,
-    started_ms: u64,
-    stopping: bool,
+    pub(crate) session_id: String,
+    pub(crate) run_id: String,
+    pub(crate) started_ms: u64,
+    pub(crate) stopping: bool,
 }
 
 struct Entry {

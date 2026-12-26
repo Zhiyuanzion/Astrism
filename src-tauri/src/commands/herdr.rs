@@ -1027,6 +1027,60 @@ pub(crate) async fn list_terminal_facts(state: &AppState, all: bool) -> Result<V
     Ok(terminals.iter().filter(|t| t["labels"]["panel"] != acp_transport::RELAY_PANEL).cloned().collect())
 }
 
+/// Status inspection must never start a daemon, helper, or Agent. Reuse the
+/// current RPC connection or connect directly to an already listening core.
+/// Includes internal ACP relays solely for identity checks, not UI exposure.
+pub(crate) async fn live_status_terminal_facts(state: &AppState) -> Result<Vec<Value>, String> {
+    async fn read(state: &AppState) -> Result<Vec<Value>, String> {
+        #[cfg(test)]
+        if let Some(tx) = &state.herdr.fixture {
+            let (reply, rx) = oneshot::channel();
+            tx.send((json!({"method":"terminal.list","all":true}), reply)).map_err(|_| "fixture gone")?;
+            let result = rx.await.map_err(|_| "fixture disconnected")?;
+            return result["terminals"].as_array().cloned().ok_or("invalid terminal list".into());
+        }
+        let id = state.herdr.next_id.fetch_add(1, Ordering::Relaxed);
+        let line = json_line(&json!({"jsonrpc":"2.0","id":id,"method":"terminal.list","params":{"all":true}}));
+        // A private direct connection cannot invalidate a shared RPC worker
+        // if the status query itself times out.
+        let direct = async {
+            let path = discover_herdr_socket().ok_or("Herdr 本地连接不可用")?;
+            let mut io = open_direct(&path).await?;
+            handshake(&mut io).await?;
+            write_and_flush(&mut io.writer, &line).await?;
+            loop {
+                let packet = read_json_line(&mut io, 3).await?.ok_or("Herdr 连接已关闭")?;
+                if packet["id"].as_u64() == Some(id) {
+                    return packet["result"]["terminals"].as_array().cloned().ok_or_else(|| "Herdr 终端列表格式无效".to_string());
+                }
+            }
+        };
+        if let Ok(Ok(facts)) = tokio::time::timeout(Duration::from_secs(2), direct).await {
+            return Ok(facts);
+        }
+        // Older deployments may have an already established hc connection.
+        // Only reuse it; never spawn hc, and don't invalidate it on timeout.
+        let conn = {
+            let cached = state.herdr.rpc.lock().await;
+            cached.as_ref().filter(|c| c.alive.load(Ordering::Acquire)).cloned()
+        }.ok_or("Herdr 本地连接不可用")?;
+        struct PendingRead(PendingMap, u64);
+        impl Drop for PendingRead {
+            fn drop(&mut self) {
+                if let Ok(mut pending) = self.0.lock() { pending.remove(&self.1); }
+            }
+        }
+        let (reply, rx) = oneshot::channel();
+        conn.pending.lock().map_err(|_| "Herdr 状态不可用")?.insert(id, reply);
+        let _guard = PendingRead(conn.pending.clone(), id);
+        conn.tx.send(line).map_err(|_| "Herdr 连接已关闭")?;
+        let result = rx.await.map_err(|_| "Herdr 连接已断开")??;
+        result["terminals"].as_array().cloned().ok_or("Herdr 终端列表格式无效".into())
+    }
+    tokio::time::timeout(Duration::from_secs(5), read(state)).await
+        .map_err(|_| "Herdr 状态查询超时".to_string())?
+}
+
 
 /// Start a terminal for an agent; returns its address.
 pub(crate) async fn run_agent_terminal(

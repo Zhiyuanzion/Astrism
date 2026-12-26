@@ -134,6 +134,12 @@ async fn get_control(room_id: &str) -> Option<Arc<RunControl>> {
     ACTIVE_RUNS.lock().await.get(room_id).cloned()
 }
 
+/// Runtime registration complements the persisted run/step state. A stored
+/// running flag without this registration is not evidence that a worker lives.
+pub(super) async fn active_status_snapshot() -> HashMap<String, bool> {
+    ACTIVE_RUNS.lock().await.iter().map(|(id, ctrl)| (id.clone(), ctrl.is_cancelled())).collect()
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Assignment {
     pub agent: String,

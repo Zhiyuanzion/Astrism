@@ -67,6 +67,26 @@ pub fn herdr_approvals_pending() -> Result<Vec<Card>, String> {
     Ok(cards)
 }
 
+/// A sanitized snapshot of the outstanding permission callbacks. The Stella
+/// read-only query must never receive a Card's detail, command or callback key.
+pub(crate) struct ApprovalStatus {
+    pub session_id: String,
+    pub agent: String,
+    pub cwd: String,
+    pub created_ms: u64,
+    pub submitting: bool,
+}
+pub(crate) fn approval_status_snapshot(panel_ids: &HashSet<String>) -> Result<Vec<ApprovalStatus>, String> {
+    let guard = PENDING.lock().map_err(|_| "审批状态不可用")?;
+    Ok(guard.values().filter(|entry| panel_ids.contains(&entry.card.session_id) && !entry.tx.is_closed()).map(|entry| ApprovalStatus {
+        session_id: entry.card.session_id.clone(),
+        agent: entry.card.agent.clone(),
+        cwd: entry.card.cwd.clone(),
+        created_ms: entry.card.created_ms,
+        submitting: entry.submitting,
+    }).collect())
+}
+
 #[tauri::command]
 pub async fn herdr_approval_resolve(
     session_id: String,

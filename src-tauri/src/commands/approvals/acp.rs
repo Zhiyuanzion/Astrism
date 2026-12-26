@@ -492,6 +492,41 @@ async fn stop_or_remember(state: &AppState, sid: &str, mut relay: Relay) -> bool
     }
 }
 
+pub(in crate::commands) struct RetainedStatus {
+    pub panel_id: String,
+    pub native_id: Option<String>,
+    pub cwd: Option<String>,
+    pub last_confirmed_at_ms: Option<u64>,
+    pub stopping: bool,
+    pub relay: acp_transport::RelayStatus,
+}
+
+/// Retained connections already completed a protocol turn. Active controllers
+/// are removed from this cache while running and observed through run_control.
+/// No session/load, prompt, heartbeat RPC or read-side consumption here.
+pub(in crate::commands) fn retained_status_snapshot(panel_ids: &HashSet<String>) -> Result<Vec<RetainedStatus>, String> {
+    let mut cache = SESSIONS.lock().map_err(|_| "ACP 状态不可用")?;
+    let mut result: Vec<_> = cache.iter_mut().filter(|(id, _)| panel_ids.contains(*id)).map(|(id, conn)| RetainedStatus {
+        panel_id: id.clone(),
+        native_id: Some(conn.session.clone()),
+        cwd: Some(conn.cwd.clone()),
+        last_confirmed_at_ms: Some(now_ms().saturating_sub(conn.last_used.elapsed().as_millis().min(u64::MAX as u128) as u64)),
+        stopping: false,
+        relay: conn.relay.status_snapshot(),
+    }).collect();
+    drop(cache);
+    let mut stopping = STOPPING.lock().map_err(|_| "ACP 停止状态不可用")?;
+    result.extend(stopping.iter_mut().filter(|(id, _)| panel_ids.contains(*id)).map(|(id, relay)| RetainedStatus {
+        panel_id: id.clone(),
+        native_id: None,
+        cwd: None,
+        last_confirmed_at_ms: None,
+        stopping: true,
+        relay: relay.status_snapshot(),
+    }));
+    Ok(result)
+}
+
 fn take_connection(sid: &str) -> Option<Connection> {
     SESSIONS.lock().ok()?.remove(sid)
 }
