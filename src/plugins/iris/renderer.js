@@ -49,25 +49,32 @@ function renderBarChart(node) {
   const height = 132;
   const padX = 18;
   const padTop = 20;
-  const padBottom = 26;
+  const padBottom = data.some((d) => d.value < 0) ? 38 : 26;
   const plotW = width - padX * 2;
   const plotH = height - padTop - padBottom;
-  const maxVal = Math.max(1, ...data.map((d) => Math.max(0, d.value)));
+  // Normalize before subtracting so even extreme finite values cannot overflow the range.
+  const scale = Math.max(Number.MIN_VALUE, ...data.map((d) => Math.abs(d.value)));
+  const values = data.map((d) => d.value / scale);
+  const minVal = Math.min(0, ...values);
+  const maxVal = Math.max(0, ...values) || (minVal === 0 ? 1 : 0);
+  const span = maxVal - minVal || 1;
+  const toY = (value) => padTop + ((maxVal - value) / span) * plotH;
+  const zeroY = toY(0);
   const slot = plotW / data.length;
   const barW = Math.max(8, Math.min(38, slot * 0.62));
 
   const bars = data
     .map((d, i) => {
-      const clamped = Math.max(0, d.value);
-      const barH = Math.max(2, (clamped / maxVal) * plotH);
+      const valueY = toY(values[i]);
+      const barH = Math.abs(valueY - zeroY);
       const x = padX + i * slot + (slot - barW) / 2;
-      const y = padTop + plotH - barH;
+      const y = Math.min(valueY, zeroY);
       const valText = `${d.value}${node.unit || ""}`;
       return `<g class="iris-bar-group">
         <rect class="iris-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="4">
           <title>${escapeHtml(d.label)}: ${escapeHtml(valText)}</title>
         </rect>
-        <text class="iris-chart-val" x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 4).toFixed(1)}" text-anchor="middle">${escapeHtml(valText)}</text>
+        <text class="iris-chart-val" x="${(x + barW / 2).toFixed(1)}" y="${(d.value < 0 ? Math.min(height - padBottom + 12, valueY + 12) : Math.max(12, valueY - 4)).toFixed(1)}" text-anchor="middle">${escapeHtml(valText)}</text>
         <text class="iris-chart-lbl" x="${(x + barW / 2).toFixed(1)}" y="${(height - 8).toFixed(1)}" text-anchor="middle">${escapeHtml(d.label)}</text>
       </g>`;
     })
@@ -76,7 +83,7 @@ function renderBarChart(node) {
   return `<figure class="iris-chart${toneClass(node.tone)}">
     ${node.title ? `<figcaption class="iris-chart-title">${escapeHtml(node.title)}</figcaption>` : ""}
     <svg class="iris-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(node.title || "柱状图")}">
-      <line class="iris-chart-axis" x1="${padX}" y1="${padTop + plotH}" x2="${width - padX}" y2="${padTop + plotH}" />
+      <line class="iris-chart-axis" x1="${padX}" y1="${zeroY.toFixed(1)}" x2="${width - padX}" y2="${zeroY.toFixed(1)}" />
       ${bars}
     </svg>
   </figure>`;
