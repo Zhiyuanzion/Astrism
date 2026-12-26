@@ -4,7 +4,7 @@ import {
   STARTER_PROMPTS, renderMemberAvatarHtml, normalizeAgentKey, buildLiveContextSnapshot,
   getGatewayModelOptions, getGatewayModelDisplay, formatReasoningShort,
   getGatewayReasoningOptions, getAgentSelectOptions, applyNexusStateSnapshot,
-  sharedUiState,
+  sharedUiState, refreshNexusDocs,
 } from "./stella-shared.js";
 import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
@@ -17,6 +17,9 @@ export { renderSwarmWorkspace } from "./stella-room.js";
 
 export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, getProjectFolders, onStateChange } = {}) {
   ensureGalaxiaStarmapOverlay();
+  const chiefBusy = () => Boolean(store.nexus.thinking || sharedUiState.chiefSendPending);
+  const previousInput = paneEl.querySelector("#chief-input");
+  if (previousInput) sharedUiState.chiefDraft = previousInput.value;
   const chiefName = store.nexus.chief_name || "Stella";
   const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const starters=gateway() ? STARTER_PROMPTS.filter(p=>!p.service || getService(p.service)) : [];
@@ -32,12 +35,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   }
 
   if (!store.nexus.docs?.docs_dir) {
-    api.nexusReadDocs().then((d) => {
-      if (d) {
-        store.nexus.docs = d;
-        if (sharedUiState.chiefDrawerTab === "docs") paintDrawerBody();
-      }
-    }).catch(() => {});
+    void refreshNexusDocs();
   }
 
   paneEl.innerHTML = `
@@ -48,13 +46,14 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
           <div class="nexus-feed" id="chief-feed"></div>
           <div class="nexus-composer-wrap">
             <div class="harness-composer-card">
-              <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标、读取 Lumen 状态或发起 Galaxia 色散..." ${store.nexus.thinking ? "disabled" : ""}></textarea>
+              <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标、读取 Lumen 状态或发起 Galaxia 色散..." ${chiefBusy() ? "disabled" : ""}></textarea>
+              <div class="account-note" id="chief-input-error" role="alert" hidden></div>
               <div class="harness-composer-foot">
                 <div class="composer-foot-left" style="gap:6px;">
                   <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
                   <span class="nexus-perm-pill" title="只读工具（项目/目录/文件/Git/会话/状态）免确认自动执行；写操作、命令执行、下载与派发须经你确认">只读自动 · 变更审批</span>
                 </div>
-                <button class="send-circle-btn" id="chief-send-btn" title="发送 (Enter)" ${store.nexus.thinking ? "disabled" : ""}>
+                <button class="send-circle-btn" id="chief-send-btn" title="发送 (Enter)" ${chiefBusy() ? "disabled" : ""}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <line x1="22" y1="2" x2="11" y2="13" />
                     <polygon points="22 2 15 22 11 13 2 9 22 2" />
@@ -80,6 +79,25 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
   const feedEl = paneEl.querySelector("#chief-feed");
   const inputEl = paneEl.querySelector("#chief-input");
+  function setDraft(text) {
+    sharedUiState.chiefDraft = text;
+    const activeInput = paneEl.querySelector("#chief-input");
+    if (activeInput) activeInput.value = text;
+  }
+  function showInputError(error) {
+    sharedUiState.chiefDraftError = String(error?.message || error || "");
+    const activeError = paneEl.querySelector("#chief-input-error");
+    if (activeError) {
+      activeError.textContent = sharedUiState.chiefDraftError;
+      activeError.hidden = !activeError.textContent;
+    }
+  }
+  setDraft(sharedUiState.chiefDraft);
+  showInputError(sharedUiState.chiefDraftError);
+  inputEl.addEventListener("input", () => {
+    sharedUiState.chiefDraft = inputEl.value;
+    showInputError("");
+  });
   const sendBtn = paneEl.querySelector("#chief-send-btn");
   const drawerEl = paneEl.querySelector("#chief-drawer");
   const drawerTabsEl = paneEl.querySelector("#chief-drawer-tabs");
@@ -598,6 +616,9 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   paintDrawerBody();
 
   subscribeStore((topic) => {
+    if (topic === "nexus-docs" && sharedUiState.chiefDrawerTab === "docs" && drawerBodyEl.isConnected) {
+      paintDrawerBody();
+    }
     if (
       (topic === "plugin:mirage" || topic === "plugins") &&
       sharedUiState.chiefDrawerTab === "cloud" &&
@@ -607,15 +628,19 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
   });
 
-  async function askChief(text) {
+  async function askChief(text, { fromStarter = false } = {}) {
     if (!gateway()) return openPlugins?.();
     const clean = String(text || "").trim();
-    if (!clean || store.nexus.thinking) return;
+    if (!clean || chiefBusy()) return;
+    const draft = inputEl.value.trim() === clean ? inputEl.value : clean;
+    const preserveComposer = fromStarter && Boolean(inputEl.value);
     if (!String(store.nexus.brain_model || "").trim()) {
-      inputEl.value = clean;
+      if (!preserveComposer) setDraft(draft);
       brainHostEl?.querySelector("[data-mtp-trigger]")?.click();
       return;
     }
+    showInputError("");
+    sharedUiState.chiefSendPending = true;
     store.nexus.thinking = true;
     store.nexus.streamingText = "";
     store.nexus.streamingTools = [];
@@ -623,21 +648,26 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       ...store.nexus.messages,
       { id: `u-${Date.now()}`, role: "user", content: clean, plan: null, timestamp_ms: Date.now() },
     ];
-    inputEl.value = "";
+    if (!preserveComposer) setDraft("");
     paintFeed();
     sendBtn.disabled = true;
     inputEl.disabled = true;
+    let accepted = false;
     try {
       const res = await api.nexusAskBrain(clean, buildLiveContextSnapshot(), {
         // Local-only metadata for an explicit project lookup; not prompt context.
         knownProjects: (getProjectFolders?.() || []).filter(f => f.path).map(f => ({path:f.path,name:f.name || ""})),
       });
+      accepted = true;
       store.nexus.thinking = false;
       store.nexus.streamingText = "";
       store.nexus.streamingTools = [];
       if (res?.state) applyNexusStateSnapshot(res.state);
       else applyNexusStateSnapshot(await api.nexusLoadState());
     } catch (err) {
+      // A rejected request restores the text for an explicit user retry only.
+      // A successful request followed by a state-refresh failure must not be replayed.
+      if (!accepted && !preserveComposer && !sharedUiState.chiefDraft) setDraft(draft);
       store.nexus.thinking = false;
       store.nexus.streamingText = "";
       store.nexus.streamingTools = [];
@@ -648,6 +678,9 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         timestamp_ms: Date.now(),
       });
     } finally {
+      // Keep UI submission locked even during a post-acceptance state refresh,
+      // which may independently render a fresh composer.
+      sharedUiState.chiefSendPending = false;
       onStateChange?.();
     }
   }
@@ -656,6 +689,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const btn = e.target.closest("[data-tab]");
     if (!btn) return;
     sharedUiState.chiefDrawerTab = btn.dataset.tab;
+    if (btn.dataset.tab === "docs") void refreshNexusDocs();
     paintDrawerBody();
     if (sharedUiState.chiefDrawerTab === "cloud" && dreaming()?.isTakingOverNexus?.()) {
       void dreaming()?.refresh?.().catch(() => {});
@@ -675,7 +709,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const starter = e.target.closest("[data-starter-idx]");
     if (starter) {
       const item = starters[Number(starter.dataset.starterIdx)];
-      if (item) askChief(item.prompt);
+      if (item) askChief(item.prompt, { fromStarter: true });
       return;
     }
     const dispatchBtn = e.target.closest("[data-dispatch-plan]");
