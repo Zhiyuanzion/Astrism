@@ -459,7 +459,9 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
           if (
             field.type === "number"
               ? !Number.isInteger(value) || value < field.min || value > field.max
-              : typeof value !== "string"
+              : field.type === "checkbox"
+                ? typeof value !== "boolean"
+                : typeof value !== "string"
           )
             throw Error("设置无效 " + field.label);
           if (field.type === "url") {

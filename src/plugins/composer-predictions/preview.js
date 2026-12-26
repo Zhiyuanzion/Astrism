@@ -28,12 +28,12 @@ function save(data) {
 
 function snapshot(cfg) {
   const specs = [
-    ["codex", "Codex", "codex-thread-sample", "原生 thread/sample 临时分支（复用原线程、MCP 工具与 developer_instructions 完整前缀）"],
+    ["codex", "Codex", "codex-native-setting", "仅接管 Codex 桌面端原生设置"],
     ["claude", "Claude Code", "claude-fork-session", "原生 --resume --fork-session 临时分支（复用原会话、MCP 工具与系统提示词完整前缀）"],
-    ["pi", "Pi", "strict-prefix-replay", "严格复用主对话系统提示词与会话历史前缀，跟随主对话模型进行无痕预测"],
-    ["omp", "OMP", "strict-prefix-replay", "严格复用主对话系统提示词与会话历史前缀，跟随主对话模型进行无痕预测"],
-    ["agy", "Antigravity", "strict-prefix-replay", "严格复用主对话系统提示词与会话历史前缀，跟随主对话模型进行无痕预测"],
-    ["dsh", "DSH", "strict-prefix-replay", "严格复用主对话系统提示词与会话历史前缀，跟随主对话模型进行无痕预测"],
+    ["pi", "Pi", "gateway-replay", "Magpie 按会话模型名重放最近 16 条消息，使用网关凭据"],
+    ["omp", "OMP", "gateway-replay", "Magpie 按会话模型名重放最近 16 条消息，使用网关凭据"],
+    ["agy", "Antigravity", "gateway-replay", "Magpie 按会话模型名重放最近 16 条消息，使用网关凭据"],
+    ["dsh", "DSH", "gateway-replay", "Magpie 按会话模型名重放最近 16 条消息，使用网关凭据"],
   ];
   return {
     takeover_codex: cfg.takeover_codex,
@@ -64,8 +64,13 @@ function snapshot(cfg) {
   };
 }
 
-export async function preview(command, params = {}) {
+export function preview(command, params = {}) {
   const cfg = load();
+  for (const key of Object.keys(cfg.agent_policies)) {
+    if (typeof params["agent_" + key] === "boolean") cfg.agent_policies[key] = params["agent_" + key];
+  }
+  if (typeof params.takeover_codex === "boolean") cfg.takeover_codex = params.takeover_codex;
+  if (Number.isInteger(params.timeout_secs)) cfg.timeout_secs = params.timeout_secs;
   if (command === "state" || command === "syncCodex") {
     return snapshot(cfg);
   }
@@ -81,6 +86,7 @@ export async function preview(command, params = {}) {
     return { cancelled: true };
   }
   if (command === "sample") {
+    if (params.agent === "codex" || !cfg.agent_policies[params.agent]) return { prediction: null, skipped: true };
     return {
       prediction: "帮我跑一下测试确认没有回归",
       agent: params.agent || "codex",

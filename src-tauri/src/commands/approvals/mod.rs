@@ -834,12 +834,16 @@ pub(crate) async fn claude_sample(
     {
         claude::apply_system_prompt(&mut cmd, Some(&sys_prompt));
     }
-    cmd.arg(prompt);
-    cmd.stdin(Stdio::null());
+    cmd.stdin(Stdio::piped());
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("无法启动 Claude 预测进程：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        let _ = stdin.write_all(prompt.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
 
     let wait_future = child.wait_with_output();
     tokio::pin!(wait_future);

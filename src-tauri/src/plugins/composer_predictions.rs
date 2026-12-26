@@ -6,9 +6,7 @@
 //! - Per-agent granular enable/disable switches (`agent_policies`).
 //! - Takes over Codex's `~/.codex/config.toml` `[desktop] composer-predictions-enabled`
 //!   setting while enabled, and cleanly restores the prior value on disable.
-//! - Strictly follows the main conversation's active model (never switches model)
-//!   and preserves the exact conversation/system/tool prefix to maximize KV /
-//!   Prompt Cache hits.
+//! - Claude forks the session. Other non-Codex agents replay recent messages via Magpie.
 
 use crate::commands::{persist_config, write_atomic};
 use crate::models::AppState;
@@ -24,9 +22,6 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 pub const PLUGIN_ID: &str = "composer-predictions";
-const MAX_CACHE_ENTRIES: usize = 256;
-
-static CACHE: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Mutex::default);
 static INFLIGHT: LazyLock<Mutex<HashMap<String, watch::Sender<bool>>>> =
     LazyLock::new(Mutex::default);
 
@@ -128,10 +123,7 @@ pub fn parse_prediction_response(raw: &str) -> Option<String> {
 fn strip_code_fence(s: &str) -> &str {
     let t = s.trim();
     if let Some(rest) = t.strip_prefix("```") {
-        let after_lang = rest
-            .find('\n')
-            .map(|idx| &rest[idx + 1..])
-            .unwrap_or(rest);
+        let after_lang = rest.find('\n').map(|idx| &rest[idx + 1..]).unwrap_or(rest);
         if let Some(body) = after_lang.strip_suffix("```") {
             return body.trim();
         }
@@ -191,8 +183,8 @@ fn strategy_for_agent(agent: &str) -> (&'static str, &'static str) {
             "原生 --resume --fork-session 临时分支（复用原会话、MCP 工具与系统提示词完整前缀）",
         ),
         _ => (
-            "strict-prefix-replay",
-            "严格复用主对话系统提示词与会话历史前缀，跟随主对话模型进行无痕预测",
+            "gateway-replay",
+            "Magpie 按会话模型名重放最近 16 条消息，使用网关凭据",
         ),
     }
 }
@@ -203,82 +195,41 @@ fn strategy_for_agent(agent: &str) -> (&'static str, &'static str) {
 pub fn upsert_desktop_composer_predictions(
     content: &str,
     desired: Option<bool>,
-) -> (String, Option<bool>) {
-    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
-    let had_trailing_newline = content.ends_with('\n');
-    let mut lines: Vec<String> = if content.is_empty() {
-        Vec::new()
+) -> Result<(String, Option<bool>), String> {
+    use toml_edit::{DocumentMut, Item, Table};
+    const KEY: &str = "composer-predictions-enabled";
+    let mut doc = content
+        .parse::<DocumentMut>()
+        .map_err(|e| format!("Codex config.toml 解析失败，已保留原文件：{}", e.message()))?;
+    if !doc.contains_key("desktop") && desired.is_none() {
+        return Ok((content.into(), None));
+    }
+    let desktop = doc
+        .entry("desktop")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or("Codex desktop 必须为 TOML 表")?;
+    let prev = desktop
+        .get(KEY)
+        .map(|v| v.as_bool().ok_or("Codex 输入预测设置必须为布尔值"))
+        .transpose()?;
+    if prev == desired {
+        return Ok((content.into(), prev));
+    }
+    if let Some(flag) = desired {
+        let mut value = toml_edit::Value::from(flag);
+        if let Some(old) = desktop.get(KEY).and_then(Item::as_value) {
+            *value.decor_mut() = old.decor().clone();
+        }
+        desktop.insert(KEY, Item::Value(value));
     } else {
-        content.lines().map(str::to_string).collect()
-    };
-
-    let mut desktop_header_idx: Option<usize> = None;
-    let mut desktop_end_idx: usize = lines.len();
-    let mut key_idx: Option<usize> = None;
-    let mut prev_value: Option<bool> = None;
-    let mut in_desktop = false;
-
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && !trimmed.starts_with("[[") {
-            if in_desktop {
-                desktop_end_idx = idx;
-                break;
-            }
-            if trimmed == "[desktop]" {
-                in_desktop = true;
-                desktop_header_idx = Some(idx);
-            }
-            continue;
-        }
-        if in_desktop && !trimmed.starts_with('#') {
-            if let Some((k, v)) = trimmed.split_once('=') {
-                if k.trim() == "composer-predictions-enabled" {
-                    key_idx = Some(idx);
-                    let raw_val = v.split('#').next().unwrap_or("").trim();
-                    prev_value = match raw_val {
-                        "true" => Some(true),
-                        "false" => Some(false),
-                        _ => None,
-                    };
-                }
-            }
-        }
+        desktop.remove(KEY);
     }
-
-    match desired {
-        Some(flag) => {
-            let formatted = format!("composer-predictions-enabled = {flag}");
-            if let Some(idx) = key_idx {
-                lines[idx] = formatted;
-            } else if desktop_header_idx.is_some() {
-                let mut insert_at = desktop_end_idx;
-                while insert_at > desktop_header_idx.unwrap_or(0) + 1
-                    && lines[insert_at - 1].trim().is_empty()
-                {
-                    insert_at -= 1;
-                }
-                lines.insert(insert_at, formatted);
-            } else {
-                if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
-                    lines.push(String::new());
-                }
-                lines.push("[desktop]".to_string());
-                lines.push(formatted);
-            }
-        }
-        None => {
-            if let Some(idx) = key_idx {
-                lines.remove(idx);
-            }
-        }
+    let mut out = doc.to_string();
+    if content.contains("\r\n") {
+        out = out.replace("\r\n", "\n").replace('\n', "\r\n");
     }
-
-    let mut out = lines.join(eol);
-    if !out.is_empty() && (had_trailing_newline || desired.is_some()) {
-        out.push_str(eol);
-    }
-    (out, prev_value)
+    Ok((out, prev))
 }
 
 fn codex_config_file() -> Option<PathBuf> {
@@ -292,7 +243,7 @@ fn read_codex_setting_status(cfg: &PluginConfig) -> Value {
         .as_ref()
         .filter(|p| p.is_file())
         .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|content| upsert_desktop_composer_predictions(&content, None).1);
+        .and_then(|content| upsert_desktop_composer_predictions(&content, None).ok()?.1);
     let plugin_enabled = !cfg.is_plugin_disabled(PLUGIN_ID);
     let taking_over = plugin_enabled && cfg.composer_predictions.takeover_codex;
     let desired = taking_over.then(|| {
@@ -334,7 +285,7 @@ pub(crate) fn sync_codex_takeover(cfg: &mut PluginConfig) -> Result<(), String> 
         } else {
             String::new()
         };
-        let (updated, prev) = upsert_desktop_composer_predictions(&existing, Some(desired));
+        let (updated, prev) = upsert_desktop_composer_predictions(&existing, Some(desired))?;
         if cfg.composer_predictions.codex_original_setting.is_none() {
             cfg.composer_predictions.codex_original_setting = Some(match prev {
                 Some(true) => "true".to_string(),
@@ -358,7 +309,7 @@ pub(crate) fn sync_codex_takeover(cfg: &mut PluginConfig) -> Result<(), String> 
                 "false" => Some(false),
                 _ => None,
             };
-            let (updated, _) = upsert_desktop_composer_predictions(&existing, restore);
+            let (updated, _) = upsert_desktop_composer_predictions(&existing, restore)?;
             if updated != existing {
                 write_atomic(&path, updated.as_bytes())
                     .map_err(|e| format!("恢复 Codex config.toml 失败：{e}"))?;
@@ -394,24 +345,37 @@ fn clear_all_inflight() {
     }
 }
 
-fn cache_get(key: &str) -> Option<Option<String>> {
-    CACHE.lock().ok().and_then(|map| map.get(key).cloned())
-}
-
-fn cache_put(key: String, value: Option<String>) {
-    if let Ok(mut map) = CACHE.lock() {
-        if map.len() >= MAX_CACHE_ENTRIES {
-            map.clear();
-        }
-        map.insert(key, value);
-    }
-}
-
 struct NoopSink;
 impl DeltaSink for NoopSink {
     fn emit<'a>(&'a self, _delta: &'a str, _accumulated: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
+}
+
+// The plugin host can drop the entire future on a settings change.
+struct SampleGuard<'a> {
+    id: &'a str,
+    owner: watch::Receiver<bool>,
+}
+
+impl Drop for SampleGuard<'_> {
+    fn drop(&mut self) {
+        finish_sample(self.id, &self.owner);
+    }
+}
+
+fn finish_sample(id: &str, owner: &watch::Receiver<bool>) -> bool {
+    let Ok(mut map) = INFLIGHT.lock() else {
+        return false;
+    };
+    if map
+        .get(id)
+        .is_some_and(|tx| tx.subscribe().same_channel(owner))
+    {
+        map.remove(id);
+        return true;
+    }
+    false
 }
 
 fn build_state_payload(cfg: &PluginConfig) -> Value {
@@ -428,12 +392,11 @@ fn build_state_payload(cfg: &PluginConfig) -> Value {
                 "takeover": spec.agent_key == "codex" && c.takeover_codex,
                 "strategy_id": strategy_id,
                 "strategy_desc": strategy_desc,
-                "model_policy": "跟随主对话模型",
+                "model_policy": match spec.agent_key { "codex" => "Codex 原生", "claude" => "Claude 会话分支", _ => "Magpie 按会话模型名请求" },
                 "agent_plugin_disabled": cfg.is_agent_plugin_disabled(spec.agent_key),
             })
         })
         .collect();
-    let cache_count = CACHE.lock().map(|m| m.len()).unwrap_or(0);
     json!({
         "takeover_codex": c.takeover_codex,
         "timeout_secs": c.timeout_secs,
@@ -441,7 +404,7 @@ fn build_state_payload(cfg: &PluginConfig) -> Value {
         "agents": agents,
         "codex_takeover": read_codex_setting_status(cfg),
         "prompt_preview": build_prediction_prompt(),
-        "cache_entries": cache_count,
+        "cache_entries": 0,
     })
 }
 
@@ -450,7 +413,11 @@ fn settings_value(cfg: &PluginConfig) -> Value {
     let mut map = serde_json::Map::new();
     map.insert("takeover_codex".to_string(), json!(c.takeover_codex));
     for spec in crate::plugins::agents::ALL_SPECS {
-        let enabled = c.agent_policies.get(spec.agent_key).copied().unwrap_or(false);
+        let enabled = c
+            .agent_policies
+            .get(spec.agent_key)
+            .copied()
+            .unwrap_or(false);
         map.insert(format!("agent_{}", spec.agent_key), json!(enabled));
     }
     map.insert("timeout_secs".to_string(), json!(c.timeout_secs));
@@ -479,8 +446,8 @@ fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
     };
     let mut next = cfg.composer_predictions.clone();
     if let Some(v) = obj.get("takeover_codex") {
-        next.takeover_codex = parse_bool_field(v)
-            .ok_or_else(|| "takeover_codex 必须为 true 或 false".to_string())?;
+        next.takeover_codex =
+            parse_bool_field(v).ok_or_else(|| "takeover_codex 必须为 true 或 false".to_string())?;
     }
     if let Some(v) = obj.get("timeout_secs") {
         let secs = v
@@ -523,7 +490,6 @@ struct SampleParams {
     model: Option<String>,
     thinking: Option<String>,
     approval_mode: Option<String>,
-    turn_key: String,
     recent_messages: Vec<RecentMessage>,
 }
 
@@ -537,7 +503,6 @@ impl Default for SampleParams {
             model: None,
             thinking: None,
             approval_mode: None,
-            turn_key: String::new(),
             recent_messages: Vec::new(),
         }
     }
@@ -557,7 +522,9 @@ async fn run_sample(
     let started = Instant::now();
     let agent = canonical_agent_key(&params.agent);
     if agent.is_empty() || params.session_id.trim().is_empty() {
-        return Ok(json!({ "prediction": Value::Null, "skipped": true, "reason": "missing_session" }));
+        return Ok(
+            json!({ "prediction": Value::Null, "skipped": true, "reason": "missing_session" }),
+        );
     }
     if agent == "codex" {
         return Ok(json!({
@@ -567,23 +534,15 @@ async fn run_sample(
         }));
     }
     if !is_agent_enabled(cfg, &agent) {
-        return Ok(json!({ "prediction": Value::Null, "skipped": true, "reason": "agent_disabled" }));
+        return Ok(
+            json!({ "prediction": Value::Null, "skipped": true, "reason": "agent_disabled" }),
+        );
     }
-    let cache_key = format!("{}::{}", params.session_id.trim(), params.turn_key.trim());
-    if !params.turn_key.trim().is_empty() {
-        if let Some(cached) = cache_get(&cache_key) {
-            return Ok(json!({
-                "prediction": cached,
-                "agent": agent,
-                "model": params.model,
-                "strategy": strategy_for_agent(&agent).0,
-                "cached": true,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-            }));
-        }
-    }
-
     let cancel_rx = register_session_inflight(params.session_id.trim());
+    let guard = SampleGuard {
+        id: params.session_id.trim(),
+        owner: cancel_rx.clone(),
+    };
     let timeout_secs = cfg.composer_predictions.timeout_secs.clamp(5, 90);
     let prompt = build_prediction_prompt();
 
@@ -604,8 +563,8 @@ async fn run_sample(
         )
     };
 
-    let mut session = session_from_store.unwrap_or_else(|| {
-        crate::commands::herdr::AgentChatSession {
+    let mut session =
+        session_from_store.unwrap_or_else(|| crate::commands::herdr::AgentChatSession {
             id: params.session_id.clone(),
             agent: agent.clone(),
             cwd: params.cwd.clone().unwrap_or_default(),
@@ -613,8 +572,7 @@ async fn run_sample(
             model: params.model.clone(),
             thinking: params.thinking.clone(),
             ..Default::default()
-        }
-    });
+        });
     if session.agent_session_id.is_none() && params.agent_session_id.is_some() {
         session.agent_session_id = params.agent_session_id.clone();
     }
@@ -624,7 +582,7 @@ async fn run_sample(
         }
     }
 
-    // Strictly follow the main conversation model.
+    // Prefer the actual model reported by this turn over the saved selection.
     let main_model = params
         .model
         .as_deref()
@@ -638,6 +596,12 @@ async fn run_sample(
                 .filter(|s| !s.is_empty())
         });
 
+    if *cancel_rx.borrow() {
+        return Ok(json!({"prediction":null,"cancelled":true}));
+    }
+    if canonical_agent_key(&session.agent) != agent {
+        return Err("预测目标与会话 Agent 不一致".into());
+    }
     let raw_result = match agent.as_str() {
         "claude" => {
             crate::commands::approvals::claude_sample(
@@ -656,7 +620,7 @@ async fn run_sample(
             .await
         }
         _ => {
-            run_prefix_replay_sample(
+            run_gateway_replay_sample(
                 state,
                 &agent,
                 main_model,
@@ -671,14 +635,13 @@ async fn run_sample(
         }
     };
 
-    cancel_session_inflight(params.session_id.trim());
+    if !finish_sample(guard.id, &guard.owner) {
+        return Ok(json!({"prediction":null, "cancelled":true}));
+    }
 
     match raw_result {
         Ok(raw_text) => {
             let prediction = parse_prediction_response(&raw_text);
-            if !params.turn_key.trim().is_empty() {
-                cache_put(cache_key, prediction.clone());
-            }
             Ok(json!({
                 "prediction": prediction,
                 "agent": agent,
@@ -689,7 +652,7 @@ async fn run_sample(
             }))
         }
         Err(err) => {
-            if err.contains("已取消") {
+            if err == "预测已取消" {
                 return Ok(json!({
                     "prediction": Value::Null,
                     "cancelled": true,
@@ -697,9 +660,6 @@ async fn run_sample(
                     "model": main_model,
                     "elapsed_ms": started.elapsed().as_millis() as u64,
                 }));
-            }
-            if !params.turn_key.trim().is_empty() {
-                cache_put(cache_key, None);
             }
             Ok(json!({
                 "prediction": Value::Null,
@@ -714,12 +674,9 @@ async fn run_sample(
     }
 }
 
-/// Prefix-preserving replay for agents without native ephemeral-fork RPC
-/// (`pi`, `omp`, `agy`, `dsh`): keeps the exact system prompt prefix +
-/// conversation turns and calls the main conversation model via Magpie gateway
-/// without mutating the agent's local session history.
+/// Replay recent visible messages through Magpie without changing local history.
 #[allow(clippy::too_many_arguments)]
-async fn run_prefix_replay_sample(
+async fn run_gateway_replay_sample(
     state: &AppState,
     agent: &str,
     main_model: Option<&str>,
@@ -755,7 +712,7 @@ async fn run_prefix_replay_sample(
             messages.push(json!({ "role": role, "content": text }));
         }
     }
-    if messages.is_empty() {
+    if !messages.iter().any(|m| m["role"] != "system") {
         return Err("没有可用于预测的对话上下文".to_string());
     }
     messages.push(json!({ "role": "user", "content": prompt }));
@@ -847,20 +804,90 @@ mod tests {
         assert!(!is_agent_enabled(&cfg, "codex"));
     }
 
+    #[tokio::test]
+    async fn replay_uses_turn_model_and_current_injection_switch() {
+        use crate::plugins::{
+            invoke,
+            tests::{server, state},
+        };
+        let state = state();
+        state.dreaming_state.write().await.summary_md = "shared-fixture".into();
+        for (agent, enabled) in [
+            ("pi", true),
+            ("pi", false),
+            ("omp", true),
+            ("agy", true),
+            ("dsh", true),
+        ] {
+            let (url, request) =
+                server(json!({"choices":[{"message":{"content":"{\"prediction\":\"继续\"}"}}]}))
+                    .await;
+            {
+                let mut config = state.config.write().await;
+                let cfg = &mut config.plugins;
+                cfg.magpie.magpie_url = url;
+                cfg.rolllog_dreaming
+                    .apply_agents
+                    .insert(agent.into(), enabled);
+                PLUGIN
+                    .update(
+                        cfg,
+                        Some(true),
+                        Some(json!({format!("agent_{agent}"):true})),
+                    )
+                    .unwrap();
+            }
+            let model = if enabled { "test/a" } else { "test/b" };
+            let sample = invoke(&state, PLUGIN_ID, "sample", json!({
+                "agent":agent,"session_id":"same-session","turn_key":"same-turn","model":model,
+                "recent_messages":[{"role":"user","content":"request-fixture"},{"role":"assistant","content":"answer-fixture"}]
+            })).await.unwrap();
+            assert_eq!(sample["prediction"], "继续", "{sample}");
+            let raw = request.await.unwrap();
+            let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(raw.contains("shared-fixture"), enabled);
+            assert!(raw.contains("answer-fixture"));
+        }
+    }
+
+    #[test]
+    fn stale_completion_cannot_cancel_replacement() {
+        let id = "replacement-test";
+        let first = register_session_inflight(id);
+        let second = register_session_inflight(id);
+        assert!(*first.borrow());
+        assert!(!finish_sample(id, &first));
+        assert!(!*second.borrow());
+        assert!(finish_sample(id, &second));
+    }
+
+    #[test]
+    fn toml_handles_comments_and_array_tables() {
+        let orig = "[desktop] # user\ncomposer-predictions-enabled = false # keep\n[[projects]]\nname = 'demo'\n";
+        let (out, prev) = upsert_desktop_composer_predictions(orig, Some(true)).unwrap();
+        assert_eq!(prev, Some(false));
+        assert_eq!(out, orig.replace("false", "true"));
+        assert!(upsert_desktop_composer_predictions("[desktop", Some(true)).is_err());
+        let (out, _) =
+            upsert_desktop_composer_predictions("[desktop]\n[[projects]]\n", Some(true)).unwrap();
+        assert!(out.find("enabled").unwrap() < out.find("[[projects]]").unwrap());
+    }
+
     #[test]
     fn toml_upsert_preserves_other_sections_and_restores_cleanly() {
         let orig = "model = \"gpt-6.2-astra\"\n\n[profiles.fast]\nmodel = \"gpt-6.1-sol\"\n";
-        let (taken, prev) = upsert_desktop_composer_predictions(orig, Some(true));
+        let (taken, prev) = upsert_desktop_composer_predictions(orig, Some(true)).unwrap();
         assert_eq!(prev, None);
         assert!(taken.contains("[desktop]\ncomposer-predictions-enabled = true"));
         assert!(taken.contains("[profiles.fast]\nmodel = \"gpt-6.1-sol\""));
 
-        let (toggled, prev2) = upsert_desktop_composer_predictions(&taken, Some(false));
+        let (toggled, prev2) = upsert_desktop_composer_predictions(&taken, Some(false)).unwrap();
         assert_eq!(prev2, Some(true));
         assert!(toggled.contains("composer-predictions-enabled = false"));
         assert!(!toggled.contains("composer-predictions-enabled = true"));
 
-        let (restored, prev3) = upsert_desktop_composer_predictions(&toggled, None);
+        let (restored, prev3) = upsert_desktop_composer_predictions(&toggled, None).unwrap();
         assert_eq!(prev3, Some(false));
         assert!(!restored.contains("composer-predictions-enabled"));
     }
@@ -868,7 +895,7 @@ mod tests {
     #[test]
     fn toml_upsert_updates_existing_desktop_section_in_place() {
         let orig = "[desktop]\ntheme = \"dark\"\ncomposer-predictions-enabled = false\n\n[profiles.dev]\nmodel = \"gpt-6.1-sol\"\n";
-        let (updated, prev) = upsert_desktop_composer_predictions(orig, Some(true));
+        let (updated, prev) = upsert_desktop_composer_predictions(orig, Some(true)).unwrap();
         assert_eq!(prev, Some(false));
         assert!(updated.contains("theme = \"dark\"\ncomposer-predictions-enabled = true\n"));
         assert!(updated.contains("[profiles.dev]\nmodel = \"gpt-6.1-sol\""));

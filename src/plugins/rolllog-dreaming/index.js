@@ -48,7 +48,7 @@ export async function activate(ctx) {
     refresh: ctx.refresh,
     dreamNow: (opts) => view.runDreamNow(opts),
     isTakingOverNexus: () => Boolean(state.data.takeover_nexus),
-    isUnifiedMemory: () => Boolean(state.data.unified_memory),
+    isUnifiedMemory: () => true,
     getSnapshot: () => structuredClone(state.data),
     async upsertItem(params) {
       const next = await ctx.call("upsertItem", params);
@@ -75,7 +75,7 @@ export async function activate(ctx) {
       const stats = d.stats || {};
       const applied = stats.applied_agent_count ?? (d.agents_catalog || []).filter((a) => a.enabled).length;
       const total = stats.total_agent_count ?? (d.agents_catalog || []).length;
-      return `${d.takeover_nexus ? "RollLog-Dreaming 接管中" : "RollLog-Dreaming 就绪"}（${d.unified_memory ? "跨 Agent 统一" : "按 Agent 隔离"} · 活跃 ${stats.active_items || 0} 条 · 覆盖 ${applied}/${total}）`;
+      return `${d.takeover_nexus ? "RollLog-Dreaming 接管中" : "RollLog-Dreaming 就绪"}（共享记忆 · 活跃 ${stats.active_items || 0} 条 · 覆盖 ${applied}/${total}）`;
     },
   });
 

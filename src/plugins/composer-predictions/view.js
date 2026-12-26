@@ -120,7 +120,7 @@ export function initComposerPredictionsView(ctx, state) {
       <div class="view-header">
         <div class="view-title-group">
           <span class="view-title">输入预测</span>
-          <small>实验性 · 已启用 ${enabledCount} / ${agents.length} 个 Agent · 缓存 ${d.cache_entries || 0} 条</small>
+          <small>实验性 · 已启用 ${enabledCount} / ${agents.length} 个 Agent</small>
         </div>
         <div class="cp-head-actions">
           <button type="button" class="btn btn-sm" data-cp-refresh ${state.busy ? "disabled" : ""}>刷新</button>
@@ -131,7 +131,7 @@ export function initComposerPredictionsView(ctx, state) {
       <div class="cp-scroll">
         <div class="cp-warning-card" role="note">
           <div class="cp-warning-title">实验性功能 · Token 消耗提示</div>
-          <p>每轮对话结束后都会使用<strong>当前主对话模型</strong>额外发起一次预测采样，可能导致 Token 消耗大幅度增加。已严格保持系统提示词、MCP 工具与会话前缀一致以最大化 KV / Prompt Cache 命中率；输入框按 <code>Tab</code> 采纳为可编辑草稿，按 <code>Esc</code> 忽略。</p>
+          <p>启用预测可能增加 Token 费用。输入框按 <code>Tab</code> 采纳为可编辑草稿，按 <code>Esc</code> 忽略。</p>
         </div>
 
         ${
@@ -144,7 +144,7 @@ export function initComposerPredictionsView(ctx, state) {
           <div class="cp-card-head">
             <div>
               <h3>按 Agent 单独配置</h3>
-              <p>所有 Agent 的预测模型均严格跟随当前主对话模型，不在预测时切换模型。</p>
+              <p>Codex 使用原生设置，Claude 使用临时分支，其他 Agent 通过 Magpie 按会话模型名请求预测。</p>
             </div>
           </div>
           <div class="cp-agent-list">
@@ -211,8 +211,8 @@ export function initComposerPredictionsView(ctx, state) {
         <section class="cp-card">
           <div class="cp-card-head">
             <div>
-              <h3>前缀缓存与预测提示词</h3>
-              <p>严格保留主对话系统提示词、工具列表与历史消息前缀，仅在末尾追加以下结构化 JSON 指令。</p>
+              <h3>预测提示词</h3>
+              <p>通过 Magpie 预测时会发送最近 16 条可见消息和已启用的记忆。</p>
             </div>
           </div>
           <pre class="cp-prompt-pre">${esc(d.prompt_preview || "")}</pre>

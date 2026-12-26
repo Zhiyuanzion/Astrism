@@ -143,7 +143,7 @@ export function initDreamingView(ctx, state) {
       <div class="view-title-group">
         <span class="view-title">RollLog-Dreaming</span>
         <span class="rld-pill is-violet" data-rld-takeover-badge>已接管中枢记忆</span>
-        <span class="rld-pill is-blue" data-rld-unified-badge>跨 Agent 统一记忆</span>
+        <span class="rld-pill is-blue" data-rld-unified-badge>近期交接简报</span>
       </div>
       <div class="rld-header-actions">
         <button class="btn btn-sm btn-primary" type="button" data-rld-action="dream">立即做梦</button>
@@ -234,7 +234,7 @@ export function initDreamingView(ctx, state) {
       source_agents: next.source_agents && typeof next.source_agents === "object" ? next.source_agents : {},
     };
     state.loaded = true;
-    state.summaryDraft = null;
+    if (state.summaryDraft?.trim() === state.data.summary_md) state.summaryDraft = null;
     state.budgetDraft = null;
 
     const stats = state.data.stats;
@@ -243,7 +243,7 @@ export function initDreamingView(ctx, state) {
     ctx.metric("记忆", `${stats.active_items} 条 · ${applied}/${totalTargets}`);
     ctx.status(
       state.data.takeover_nexus ? "active" : "online",
-      `${state.data.takeover_nexus ? "已接管中枢" : "未接管中枢"} · ${state.data.unified_memory ? "跨 Agent 统一" : "按 Agent 隔离"} · ${applied}/${totalTargets} 目标`,
+      `${state.data.takeover_nexus ? "已接管中枢" : "未接管中枢"} · 共享记忆 · ${applied}/${totalTargets} 目标`,
     );
     ctx.changed();
     render();
@@ -287,7 +287,7 @@ export function initDreamingView(ctx, state) {
     }
   }
 
-  async function updateTuning(patch, label) {
+  async function updateTuning(patch) {
     if (state.busy) return;
     state.busy = true;
     try {
@@ -297,7 +297,7 @@ export function initDreamingView(ctx, state) {
         state.previewData = await ctx.call("previewPrompt", { target: state.previewTarget }).catch(() => null);
         renderBody();
       }
-      setStatus(label || "参数已更新并保存");
+      setStatus("");
     } catch (err) {
       setStatus(`保存失败：${errMsg(err)}`, true);
     } finally {
@@ -305,7 +305,7 @@ export function initDreamingView(ctx, state) {
     }
   }
 
-  async function updatePolicies(patch, label) {
+  async function updatePolicies(patch) {
     if (state.busy) return;
     state.busy = true;
     try {
@@ -315,7 +315,7 @@ export function initDreamingView(ctx, state) {
         state.previewData = await ctx.call("previewPrompt", { target: state.previewTarget }).catch(() => null);
         renderBody();
       }
-      setStatus(label || "应用策略已更新");
+      setStatus("");
     } catch (err) {
       setStatus(`策略更新失败：${errMsg(err)}`, true);
     } finally {
@@ -404,8 +404,8 @@ export function initDreamingView(ctx, state) {
     takeoverBadgeEl.textContent = d.takeover_nexus ? "已接管中枢记忆" : "原生记忆模式";
     takeoverBadgeEl.className = `rld-pill ${d.takeover_nexus ? "is-violet" : "is-muted"}`;
 
-    unifiedBadgeEl.textContent = d.unified_memory ? "跨 Agent 统一记忆" : "按 Agent 隔离";
-    unifiedBadgeEl.className = `rld-pill ${d.unified_memory ? "is-blue" : "is-warn"}`;
+    unifiedBadgeEl.textContent = "共享记忆";
+    unifiedBadgeEl.className = "rld-pill is-blue";
 
     dreamBtn.disabled = state.dreaming;
     dreamBtn.textContent = state.dreaming ? "做梦巩固中…" : "立即做梦";
@@ -418,17 +418,17 @@ export function initDreamingView(ctx, state) {
       </div>
       <div class="rld-kpi-card">
         <div class="rld-kpi-top">
-          <span class="rld-kpi-label">跨 Agent 统一记忆</span>
+          <span class="rld-kpi-label">近期交接简报</span>
           <button
             type="button"
             class="rld-switch"
             role="switch"
-            aria-label="跨 Agent 统一记忆"
+            aria-label="注入近期交接简报"
             aria-checked="${d.unified_memory ? "true" : "false"}"
             data-rld-toggle-unified
           ></button>
         </div>
-        <div class="rld-kpi-value">${d.unified_memory ? "已开启统一共享" : "按 Agent 隔离"}</div>
+        <div class="rld-kpi-value">${d.unified_memory ? "记忆与简报" : "仅共享记忆"}</div>
         <div class="rld-kpi-sub">采集源 ${sourcesCount}/${totalTargets} · 注入目标 ${applied}/${totalTargets}</div>
       </div>
       <div class="rld-kpi-card">
@@ -545,7 +545,7 @@ export function initDreamingView(ctx, state) {
           <div>
             <span class="rld-panel-title">注入上下文预览 · ${escapeHtml(p.canonical_target)}</span>
             <span class="rld-pill ${p.enabled ? "is-live" : "is-warn"}" style="margin-left:6px;">${p.enabled ? "已启用注入" : "当前目标已关闭"}</span>
-            <span class="rld-pill is-blue" style="margin-left:4px;">${state.data.unified_memory ? "统一记忆" : "隔离记忆"}</span>
+            <span class="rld-pill is-blue" style="margin-left:4px;">共享记忆</span>
             <span class="rld-pill is-muted" style="margin-left:4px;">${escapeHtml(modeLabel)} · ${p.chars} 字符</span>
           </div>
           <div style="display:flex;gap:6px;">
@@ -832,7 +832,7 @@ export function initDreamingView(ctx, state) {
             : `<div class="rld-agent-signal">近期日志：暂无扫描记录</div>`
         }
         <div class="rld-agent-meta">
-          <span class="rld-panel-sub">${agent.enabled ? (state.data.unified_memory ? "注入跨 Agent 统一记忆" : "仅注入本 Agent 隔离记忆") : "当前不注入记忆"}</span>
+          <span class="rld-panel-sub">${agent.enabled ? "注入共享记忆" : "当前不注入记忆"}</span>
           <button class="btn btn-sm" type="button" data-rld-preview-target="${escapeHtml(agent.key)}">预览注入</button>
         </div>
       </div>
@@ -848,22 +848,6 @@ export function initDreamingView(ctx, state) {
 
     return `
       ${renderPreviewPanel()}
-      <div class="rld-policy-banner">
-        <div>
-          <div class="rld-panel-title">跨 Agent 统一记忆矩阵（双向控制：采集源 × 注入目标）</div>
-          <div class="rld-panel-sub">开启「跨 Agent 统一记忆」后，所有开启「贡献 RollLog」的 Agent 会融合为共享画像与交接简报，并注入到每个开启「接收记忆注入」的 Agent</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-sm btn-primary" type="button" data-rld-preset="all">全部开启</button>
-          <button class="btn btn-sm" type="button" data-rld-preset="hub-only">仅中枢 &amp; Swarm</button>
-          <button class="btn btn-sm" type="button" data-rld-preset="none">全部关闭</button>
-          <label class="toggle-check" style="margin-left:6px;font-size:12px;">
-            <input type="checkbox" data-rld-default-custom ${d.default_for_custom ? "checked" : ""} />
-            <span>自定义 Agent 默认开启</span>
-          </label>
-        </div>
-      </div>
-
       ${
         hubs.length
           ? `<div class="rld-policy-group-title">中枢与群聊控制面</div>
@@ -1009,11 +993,7 @@ export function initDreamingView(ctx, state) {
     }
 
     if (e.target.closest("[data-rld-toggle-unified]")) {
-      const nextVal = !state.data.unified_memory;
-      await updateTuning(
-        { unified_memory: nextVal },
-        nextVal ? "已开启跨 Agent 统一记忆共享" : "已切换为按 Agent 隔离记忆模式",
-      );
+      await updateTuning({ unified_memory: !state.data.unified_memory });
       return;
     }
 
@@ -1077,7 +1057,7 @@ export function initDreamingView(ctx, state) {
       setStatus("正在保存活体记忆摘要…");
       try {
         applySnapshot(await ctx.call("saveSummary", { summary_md: editor.value }));
-        setStatus("活体记忆摘要已保存");
+        setStatus("摘要已保存，清空后可恢复自动生成");
       } catch (err) {
         setStatus(`保存失败：${errMsg(err)}`, true);
       }
@@ -1166,10 +1146,7 @@ export function initDreamingView(ctx, state) {
     if (agentToggle) {
       const key = agentToggle.dataset.rldAgentToggle;
       const cur = agentToggle.getAttribute("aria-checked") === "true";
-      await updatePolicies(
-        { apply_agents: { [key]: !cur } },
-        `${key} 已${!cur ? "开启" : "关闭"}记忆注入`,
-      );
+      await updatePolicies({ apply_agents: { [key]: !cur } });
       return;
     }
 
@@ -1177,23 +1154,7 @@ export function initDreamingView(ctx, state) {
     if (sourceToggle) {
       const key = sourceToggle.dataset.rldSourceToggle;
       const cur = sourceToggle.getAttribute("aria-checked") === "true";
-      await updatePolicies(
-        { source_agents: { [key]: !cur } },
-        `${key} 已${!cur ? "加入" : "移出"}统一记忆 RollLog 采集源`,
-      );
-      return;
-    }
-
-    const presetBtn = e.target.closest("[data-rld-preset]");
-    if (presetBtn) {
-      const preset = presetBtn.dataset.rldPreset;
-      const nextMap = {};
-      for (const a of state.data.agents_catalog || []) {
-        if (preset === "all") nextMap[a.key] = true;
-        else if (preset === "none") nextMap[a.key] = false;
-        else if (preset === "hub-only") nextMap[a.key] = a.kind === "hub";
-      }
-      await updatePolicies({ apply_agents: nextMap }, "已批量更新 Agent 记忆注入策略");
+      await updatePolicies({ source_agents: { [key]: !cur } });
       return;
     }
 
@@ -1241,7 +1202,10 @@ export function initDreamingView(ctx, state) {
     if (e.target.closest("[data-rld-reset-confirm]")) {
       state.confirmReset = false;
       try {
-        applySnapshot(await ctx.call("reset", { clear_items: true, clear_summary: true }));
+        const reset = await ctx.call("reset", { clear_items: true, clear_summary: true });
+        state.summaryDraft = null;
+        state.previewData = null;
+        applySnapshot(reset);
         setStatus("已重置 RollLog-Dreaming 记忆库");
       } catch (err) {
         setStatus(`重置失败：${errMsg(err)}`, true);
@@ -1269,12 +1233,6 @@ export function initDreamingView(ctx, state) {
       state.showExpired = Boolean(e.target.checked);
       renderBody();
       return;
-    }
-    if (e.target.matches("[data-rld-default-custom]")) {
-      await updatePolicies(
-        { default_for_custom: Boolean(e.target.checked) },
-        `自定义 Agent 默认记忆注入已${e.target.checked ? "开启" : "关闭"}`,
-      );
     }
   });
 

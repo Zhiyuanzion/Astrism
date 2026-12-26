@@ -47,7 +47,7 @@ export default {
     },
     {
       key: "unified_memory",
-      label: "统一跨 Agent 记忆（共享画像与近期交接）(true/false)",
+      label: "注入跨 Agent 近期交接简报(true/false)",
       type: "text",
       default: "true",
       placeholder: "true 或 false",

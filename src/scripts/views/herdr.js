@@ -2091,10 +2091,10 @@ export function initHerdrView(container, hooks = {}) {
     return true;
   }
 
-  async function requestComposerPrediction(sid, session, meta, turnKey) {
+  async function requestComposerPrediction(sid, session, meta) {
     const predSvc = getService("composerPredictions");
     if (!predSvc || !session || !predSvc.isAgentEnabled(session.agent)) return;
-    if (queues.has(sid) || controls.active(sid)) return;
+    if (queues.has(sid) || controls.active(sid) || drafts.get(sid) || (sid === composerSid && promptInput.value)) return;
     const seq = (predictionReqSeq.get(sid) || 0) + 1;
     predictionReqSeq.set(sid, seq);
     const detail = (sid.startsWith("past:") ? detailsBySessionId : chatHistoryDetailBySessionId).get(sid);
@@ -2102,19 +2102,23 @@ export function initHerdrView(container, hooks = {}) {
       .filter((m) => (m.role === "user" || m.role === "assistant") && m.text)
       .slice(-16)
       .map((m) => ({ role: m.role, content: String(m.text).slice(0, 4000) }));
+    const resolvedAgentSid =
+      session.agent_session_id || (sid.startsWith("past:") ? sid.slice(5) : null);
     try {
       const res = await predSvc.sample({
         session_id: sid,
         agent: session.agent,
-        agent_session_id: session.agent_session_id || null,
+        agent_session_id: resolvedAgentSid,
         cwd: session.cwd || "",
         model: meta?.model || session.model || null,
         thinking: meta?.thinking || session.thinking || null,
         approval_mode: permissionFor(session.agent),
-        turn_key: String(turnKey || Date.now()),
         recent_messages: recent,
       });
-      if (predictionReqSeq.get(sid) !== seq) return;
+      if (predictionReqSeq.get(sid) !== seq || getService("composerPredictions") !== predSvc || !predSvc.isAgentEnabled(session.agent)) return;
+      if (res?.error) {
+        console.warn("[composer-predictions]", session.agent, res.error);
+      }
       const text = typeof res?.prediction === "string" ? res.prediction.trim() : "";
       if (text && !controls.active(sid) && (!promptInput.value || sid !== composerSid)) {
         predictionsBySession.set(sid, text);
@@ -2122,7 +2126,8 @@ export function initHerdrView(container, hooks = {}) {
         predictionsBySession.delete(sid);
       }
       if (sid === composerSid) renderComposerPrediction(sid);
-    } catch {
+    } catch (err) {
+      console.warn("[composer-predictions]", session.agent, err);
       if (predictionReqSeq.get(sid) === seq) {
         predictionsBySession.delete(sid);
         if (sid === composerSid) renderComposerPrediction(sid);
@@ -2415,7 +2420,7 @@ export function initHerdrView(container, hooks = {}) {
     closeMentionMenu();
     composerSid = sid;
     promptInput.value = drafts.get(sid) || "";
-    if (prevSid) void getService("composerPredictions")?.cancel?.(prevSid);
+    if (prevSid) clearComposerPrediction(prevSid, true);
     renderComposerPrediction(sid);
   }
 
@@ -4699,7 +4704,7 @@ export function initHerdrView(container, hooks = {}) {
       }
       if (res?.mode !== "approval-denied") {
         queueMicrotask(() => {
-          void requestComposerPrediction(sid, predictionTarget, meta, completedAt);
+          void requestComposerPrediction(sid, predictionTarget, meta);
         });
       }
     } catch (err) {

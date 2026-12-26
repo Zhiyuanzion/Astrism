@@ -85,6 +85,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tokio",
  "tokio-tungstenite",
+ "toml_edit",
  "url",
  "webview2-com",
  "window-vibrancy",
@@ -4163,6 +4164,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

@@ -18,7 +18,7 @@ for (const { manifest: m } of bundled) {
     id: m.id,
     apiVersion: m.apiVersion,
     commands: m.commands,
-    enabled: old?.enabled !== false,
+    enabled: old?.enabled ?? !m.defaultDisabled,
     settings: { ...settings, ...old?.settings },
   });
 }

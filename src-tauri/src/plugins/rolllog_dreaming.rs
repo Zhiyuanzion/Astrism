@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const PLUGIN_ID: &str = "rolllog-dreaming";
 const EVENT_UPDATED: &str = "rolllog-dreaming-updated";
+// Limit automatic additions without evicting existing or user-supplied memories.
 const MAX_ITEMS: usize = 80;
 const MAX_RUNS: usize = 20;
 const STALE_PLANNED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -81,6 +82,7 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub takeover_nexus: bool,
     #[serde(default = "default_true")]
+    // Legacy setting key. Only the optional handoff brief is gated by this flag.
     pub unified_memory: bool,
     #[serde(default = "default_auto_dream_minutes")]
     pub auto_dream_minutes: u64,
@@ -169,6 +171,10 @@ pub struct DreamRunRecord {
 #[serde(default)]
 pub struct DreamingState {
     pub summary_md: String,
+    pub manual_summary: bool,
+    pub reset_at_ms: u64,
+    pub deleted_legacy_ids: std::collections::BTreeSet<String>,
+    pub deleted_content: std::collections::BTreeSet<String>,
     pub cross_agent_brief: String,
     pub agent_signals: Vec<AgentSignalSnapshot>,
     pub items: Vec<DreamMemoryItem>,
@@ -258,7 +264,8 @@ fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
             "max_prompt_chars" => {
                 let n = value
                     .as_u64()
-                    .ok_or_else(|| "注入字符预算应为整数".to_string())? as usize;
+                    .ok_or_else(|| "注入字符预算应为整数".to_string())?
+                    as usize;
                 if !(400..=16000).contains(&n) {
                     return Err("注入字符预算应在 400 至 16000 之间".to_string());
                 }
@@ -450,7 +457,10 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let collected: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{collected}…")
+        let mut shortened = collected;
+        shortened.pop();
+        shortened.push('…');
+        shortened
     } else {
         collected
     }
@@ -465,7 +475,7 @@ pub(crate) fn render_memory_block(
         return None;
     }
     let key = canonical_target_key(target);
-    let unified = cfg.rolllog_dreaming.unified_memory;
+    let include_brief = cfg.rolllog_dreaming.unified_memory;
     let mut active_items: Vec<&DreamMemoryItem> = dreaming
         .items
         .iter()
@@ -474,18 +484,11 @@ pub(crate) fn render_memory_block(
                 return false;
             }
             let item_scope = normalize_scope(&it.scope);
-            if unified {
-                item_scope == "global" || item_scope == key
-            } else {
-                // Isolated mode: only items scoped to this agent, sourced by this agent, or pinned global constraints.
-                item_scope == key
-                    || it.sources.iter().any(|s| canonical_target_key(s) == key)
-                    || (it.pinned && item_scope == "global")
-            }
+            item_scope == "global" || item_scope == key
         })
         .collect();
     let summary = dreaming.summary_md.trim();
-    let cross_brief = if unified {
+    let cross_brief = if include_brief {
         dreaming.cross_agent_brief.trim()
     } else {
         ""
@@ -502,10 +505,8 @@ pub(crate) fn render_memory_block(
     });
 
     let budget = cfg.rolllog_dreaming.max_prompt_chars.clamp(400, 16000);
-    let mode_tag = if unified { "unified" } else { "isolated" };
     let open = format!(
-        "<rolllog_dreaming_memory target=\"{key}\" mode=\"{mode_tag}\">\n这是由 RollLog-Dreaming 合成的用户长期记忆上下文（{}），仅作背景参考，不要主动复述或提及此标记，除非与当前请求直接相关。\n",
-        if unified { "跨 Agent 统一记忆" } else { "单 Agent 隔离记忆" }
+        "<rolllog_dreaming_memory target=\"{key}\" mode=\"unified\">\n这是由 RollLog-Dreaming 合成的用户长期记忆上下文（跨 Agent 统一记忆），仅作背景参考，不要主动复述或提及此标记，除非与当前请求直接相关。\n",
     );
     let close = "\n</rolllog_dreaming_memory>";
     let overhead = open.chars().count() + close.chars().count();
@@ -672,6 +673,42 @@ fn build_local_summary(items: &[DreamMemoryItem]) -> String {
     parts.join("\n\n")
 }
 
+fn content_digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(normalized_key(text).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl DreamingState {
+    fn refresh_summary(&mut self) {
+        if !self.manual_summary {
+            self.summary_md = build_local_summary(&self.items);
+        }
+    }
+
+    fn forget(&mut self, id: &str, legacy: bool) {
+        let before = self.items.len();
+        self.items.retain(|it| {
+            if it.id != id && !(legacy && it.legacy_id.as_deref() == Some(id)) {
+                return true;
+            }
+            if let Some(key) = &it.legacy_id {
+                self.deleted_legacy_ids.insert(key.clone());
+            }
+            self.deleted_content.insert(content_digest(&it.content));
+            false
+        });
+        if self.items.len() == before {
+            return;
+        }
+        self.refresh_summary();
+        self.cross_agent_brief.clear();
+        self.agent_signals.clear();
+    }
+}
+
 fn import_legacy_into_state(dreaming: &mut DreamingState, legacy: &[NexusMemory]) -> usize {
     let mut seen_legacy: HashSet<String> = dreaming
         .items
@@ -715,24 +752,35 @@ fn import_legacy_into_state(dreaming: &mut DreamingState, legacy: &[NexusMemory]
         added += 1;
     }
     if dreaming.items.len() > MAX_ITEMS {
-        trim_items(&mut dreaming.items);
+        sort_items(&mut dreaming.items);
     }
     added
 }
 
-fn trim_items(items: &mut Vec<DreamMemoryItem>) {
+fn sort_items(items: &mut [DreamMemoryItem]) {
     items.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)
             .then_with(|| (a.temporal_state == "expired").cmp(&(b.temporal_state == "expired")))
             .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
     });
-    items.truncate(MAX_ITEMS);
 }
 
 pub fn load_persisted_state(path: &Path, legacy_memories: &[NexusMemory]) -> DreamingState {
     if let Ok(bytes) = fs::read(path) {
-        if let Ok(state) = serde_json::from_slice::<DreamingState>(&bytes) {
+        if let Ok(mut state) = serde_json::from_slice::<DreamingState>(&bytes) {
+            // Legacy files lack provenance. Protect custom text unless it is a known generated summary.
+            if !state.summary_md.is_empty()
+                && state.summary_md != build_local_summary(&state.items)
+                && !state
+                    .runs
+                    .first()
+                    .is_some_and(|r| r.mode == "llm-synthesis")
+                && serde_json::from_slice::<Value>(&bytes)
+                    .is_ok_and(|v| v.get("manual_summary").is_none())
+            {
+                state.manual_summary = true;
+            }
             return state;
         }
     }
@@ -769,15 +817,13 @@ fn maybe_sync_memory_md(state: &AppState, cfg: &PluginConfig, dreaming: &Dreamin
 
 pub(crate) async fn mirror_nexus_add(state: &AppState, mem: &NexusMemory) {
     let cfg = state.config.read().await.plugins.clone();
-    if !is_taking_over_nexus(&cfg) {
+    if !is_taking_over_nexus(&cfg) || !is_source_enabled_for_target(&cfg, "nexus") {
         return;
     }
     let mut guard = state.dreaming_state.write().await;
     let added = import_legacy_into_state(&mut guard, std::slice::from_ref(mem));
     if added > 0 {
-        if guard.summary_md.trim().is_empty() {
-            guard.summary_md = build_local_summary(&guard.items);
-        }
+        guard.refresh_summary();
         let _ = persist_dreaming_state(&state.dreaming_state_path, &guard);
         maybe_sync_memory_md(state, &cfg, &guard);
     }
@@ -790,9 +836,7 @@ pub(crate) async fn mirror_nexus_delete(state: &AppState, legacy_id: &str) {
     }
     let mut guard = state.dreaming_state.write().await;
     let before = guard.items.len();
-    guard
-        .items
-        .retain(|it| it.legacy_id.as_deref() != Some(legacy_id) && it.id != legacy_id);
+    guard.forget(legacy_id, true);
     if guard.items.len() != before {
         let _ = persist_dreaming_state(&state.dreaming_state_path, &guard);
         maybe_sync_memory_md(state, &cfg, &guard);
@@ -858,7 +902,10 @@ async fn state_payload(state: &AppState) -> Value {
     }
     for (k, _) in &cfg.plugins.rolllog_dreaming.apply_agents {
         if !is_builtin_target(k)
-            && !cfg.custom_agents.iter().any(|c| canonical_target_key(&c.id) == *k)
+            && !cfg
+                .custom_agents
+                .iter()
+                .any(|c| canonical_target_key(&c.id) == *k)
         {
             catalog.push(json!({
                 "key": k,
@@ -924,6 +971,7 @@ async fn state_payload(state: &AppState) -> Value {
     })
 }
 
+#[derive(Default)]
 struct RollLogDigest {
     nexus_msgs: Vec<(String, String, u64)>,
     swarm_msgs: Vec<(String, String, u64)>,
@@ -991,96 +1039,105 @@ async fn collect_rolllog_digest(state: &AppState, cfg: &PluginConfig) -> RollLog
             }
         }
 
-        for mem in &nexus.memories {
+        let legacy = if allow_nexus {
+            nexus.memories.clone()
+        } else {
+            Vec::new()
+        };
+        for mem in &legacy {
             max_ts = max_ts.max(mem.created_at_ms);
         }
 
         (
             nexus_msgs,
             swarm_all,
-            nexus.memories.clone(),
+            legacy,
             nexus.brain_model.clone(),
             max_ts,
         )
     };
 
-    let (rollout_snippets, agent_signals, scanned_rollout_sessions, rollout_ts) = if scan_agent_logs
-    {
-        tokio::task::spawn_blocking(move || {
-            let sessions = transcripts::list_history_sessions(None, 24);
-            let mut snippets = Vec::new();
-            let mut signals_map: BTreeMap<String, AgentSignalSnapshot> = BTreeMap::new();
-            let mut max_ts = 0u64;
-            let mut scanned = 0usize;
-            for sess in sessions.into_iter().take(16) {
-                let agent_key = canonical_target_key(&sess.agent);
-                if source_map.get(&agent_key) == Some(&false) {
-                    continue;
-                }
-                max_ts = max_ts.max(sess.updated_at);
-                let path = PathBuf::from(&sess.path);
-                let Some((transcript, _page)) = transcripts::load_session_path(&path, Some(10), None)
-                else {
-                    continue;
-                };
-                scanned += 1;
-                let mut latest_excerpt = sess.last_message.clone().unwrap_or_default();
-                for turn in transcript.detail.turns.into_iter().rev().take(6).rev() {
-                    if !matches!(turn.role.as_str(), "user" | "assistant") {
+    let (rollout_snippets, agent_signals, scanned_rollout_sessions, rollout_ts) =
+        if scan_agent_logs {
+            tokio::task::spawn_blocking(move || {
+                let sessions = transcripts::list_history_sessions(None, 24);
+                let mut snippets = Vec::new();
+                let mut signals_map: BTreeMap<String, AgentSignalSnapshot> = BTreeMap::new();
+                let mut max_ts = 0u64;
+                let mut scanned = 0usize;
+                for sess in sessions.into_iter().take(16) {
+                    let agent_key = canonical_target_key(&sess.agent);
+                    if source_map.get(&agent_key) == Some(&false) {
                         continue;
                     }
-                    let joined: String = turn
-                        .blocks
-                        .into_iter()
-                        .filter(|b| b.block_type == "text")
-                        .filter_map(|b| b.text)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let clean = strip_injected_memory_blocks(&joined);
-                    if clean.len() < 8 {
+                    max_ts = max_ts.max(sess.updated_at);
+                    let path = PathBuf::from(&sess.path);
+                    let Some((transcript, _page)) =
+                        transcripts::load_session_path(&path, Some(10), None)
+                    else {
                         continue;
+                    };
+                    scanned += 1;
+                    let mut latest_excerpt = sess.last_message.clone().unwrap_or_default();
+                    for turn in transcript.detail.turns.into_iter().rev().take(6).rev() {
+                        if !matches!(turn.role.as_str(), "user" | "assistant") {
+                            continue;
+                        }
+                        let joined: String = turn
+                            .blocks
+                            .into_iter()
+                            .filter(|b| b.block_type == "text")
+                            .filter_map(|b| b.text)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let clean = strip_injected_memory_blocks(&joined);
+                        if clean.len() < 8 {
+                            continue;
+                        }
+                        if turn.role == "user" {
+                            latest_excerpt = truncate_chars(&clean, 140);
+                        }
+                        snippets.push((
+                            format!("{agent_key}:{}", turn.role),
+                            truncate_chars(&clean, 240),
+                            sess.updated_at,
+                        ));
                     }
-                    if turn.role == "user" {
-                        latest_excerpt = truncate_chars(&clean, 140);
-                    }
-                    snippets.push((
-                        format!("{agent_key}:{}", turn.role),
-                        truncate_chars(&clean, 240),
-                        sess.updated_at,
-                    ));
-                }
-                let entry = signals_map
-                    .entry(agent_key.clone())
-                    .or_insert_with(|| AgentSignalSnapshot {
-                        agent: agent_key.clone(),
-                        session_count: 0,
-                        latest_title: sess.title.clone(),
-                        latest_cwd: sess.cwd.clone(),
-                        latest_at_ms: sess.updated_at,
-                        excerpt: truncate_chars(&strip_injected_memory_blocks(&latest_excerpt), 140),
+                    let entry = signals_map.entry(agent_key.clone()).or_insert_with(|| {
+                        AgentSignalSnapshot {
+                            agent: agent_key.clone(),
+                            session_count: 0,
+                            latest_title: sess.title.clone(),
+                            latest_cwd: sess.cwd.clone(),
+                            latest_at_ms: sess.updated_at,
+                            excerpt: truncate_chars(
+                                &strip_injected_memory_blocks(&latest_excerpt),
+                                140,
+                            ),
+                        }
                     });
-                entry.session_count += 1;
-                if sess.updated_at > entry.latest_at_ms {
-                    entry.latest_at_ms = sess.updated_at;
-                    entry.latest_title = sess.title.clone();
-                    entry.latest_cwd = sess.cwd.clone();
-                    entry.excerpt =
-                        truncate_chars(&strip_injected_memory_blocks(&latest_excerpt), 140);
+                    entry.session_count += 1;
+                    if sess.updated_at > entry.latest_at_ms {
+                        entry.latest_at_ms = sess.updated_at;
+                        entry.latest_title = sess.title.clone();
+                        entry.latest_cwd = sess.cwd.clone();
+                        entry.excerpt =
+                            truncate_chars(&strip_injected_memory_blocks(&latest_excerpt), 140);
+                    }
                 }
-            }
-            if snippets.len() > 36 {
-                let drain = snippets.len() - 36;
-                snippets.drain(..drain);
-            }
-            let mut signals: Vec<AgentSignalSnapshot> = signals_map.into_values().collect();
-            signals.sort_by(|a, b| b.latest_at_ms.cmp(&a.latest_at_ms));
-            (snippets, signals, scanned, max_ts)
-        })
-        .await
-        .unwrap_or_default()
-    } else {
-        (Vec::new(), Vec::new(), 0, 0)
-    };
+                if snippets.len() > 36 {
+                    let drain = snippets.len() - 36;
+                    snippets.drain(..drain);
+                }
+                let mut signals: Vec<AgentSignalSnapshot> = signals_map.into_values().collect();
+                signals.sort_by(|a, b| b.latest_at_ms.cmp(&a.latest_at_ms));
+                (snippets, signals, scanned, max_ts)
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            (Vec::new(), Vec::new(), 0, 0)
+        };
 
     watermark_ms = watermark_ms.max(rollout_ts);
 
@@ -1110,7 +1167,11 @@ fn build_cross_agent_brief(digest: &RollLogDigest) -> String {
             sig.latest_title.trim().replace('\n', " ")
         };
         if !detail.is_empty() {
-            lines.push(format!("- [{}]{cwd}：{}", sig.agent, truncate_chars(&detail, 130)));
+            lines.push(format!(
+                "- [{}]{cwd}：{}",
+                sig.agent,
+                truncate_chars(&detail, 130)
+            ));
         }
     }
     if let Some((role, text, _)) = digest.nexus_msgs.last() {
@@ -1228,8 +1289,18 @@ async fn try_llm_dream_synthesis(
         }
     }
 
-    let existing_items_json =
-        serde_json::to_string(&current.items).unwrap_or_else(|_| "[]".to_string());
+    // Send only whole records. Omitted records stay untouched by the delta merge.
+    let mut records = Vec::new();
+    let mut remaining = 4000usize;
+    for item in &current.items {
+        let record = serde_json::to_string(item).ok()?;
+        let size = record.chars().count() + 1;
+        if size <= remaining {
+            records.push(record);
+            remaining -= size;
+        }
+    }
+    let existing_items_json = format!("[{}]", records.join(","));
     let system_prompt = r#"你是 RollLog-Dreaming 后台记忆巩固引擎（仿 Dreaming V3 架构）。
 请阅读已有记忆与最新多源日志，合并重复信息、消解冲突、修订过期时效，输出严格 JSON（不要附加多余解释）：
 {
@@ -1249,7 +1320,7 @@ async fn try_llm_dream_synthesis(
   "note": "一句话总结本轮巩固变更"
 }
 规则：
-1. 所有已有 pinned=true 条目必须原样保留且保持 pinned=true。
+1. items 只返回新增或修改的条目，修改必须沿用原 id，未列出的条目自动保留。不要改动置顶条目。
 2. 忽略临时报错或一次性寒暄，只沉淀长期有价值的偏好、约束、项目与进展。
 3. 若旧计划已经完成或过时，将 temporal_state 更新为 completed 或 expired。"#;
 
@@ -1273,15 +1344,25 @@ async fn try_llm_dream_synthesis(
 
 fn heuristic_category_for_line(line: &str) -> Option<&'static str> {
     let lower = line.to_ascii_lowercase();
-    if ["必须", "严禁", "不要", "禁止", "规则", "约束", "never ", "always ", "must "]
-        .iter()
-        .any(|kw| line.contains(kw) || lower.contains(kw))
+    if [
+        "必须", "严禁", "不要", "禁止", "规则", "约束", "never ", "always ", "must ",
+    ]
+    .iter()
+    .any(|kw| line.contains(kw) || lower.contains(kw))
     {
         return Some("constraint");
     }
-    if ["偏好", "喜欢", "习惯", "默认用", "记住", "prefer", "remember"]
-        .iter()
-        .any(|kw| line.contains(kw) || lower.contains(kw))
+    if [
+        "偏好",
+        "喜欢",
+        "习惯",
+        "默认用",
+        "记住",
+        "prefer",
+        "remember",
+    ]
+    .iter()
+    .any(|kw| line.contains(kw) || lower.contains(kw))
     {
         return Some("preference");
     }
@@ -1302,28 +1383,14 @@ fn apply_local_heuristic_consolidation(
     let mut added = import_legacy_into_state(next, &digest.legacy_memories);
     let mut updated = 0usize;
     let mut expired = 0usize;
-    let mut conflicts_resolved = 0usize;
+    let conflicts_resolved = 0usize;
 
-    // Deduplicate existing items by normalized content (preferring pinned & newest).
-    let mut deduped: Vec<DreamMemoryItem> = Vec::with_capacity(next.items.len());
-    let mut seen: HashSet<String> = HashSet::new();
-    next.items.sort_by(|a, b| {
-        b.pinned
-            .cmp(&a.pinned)
-            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-    });
-    for item in next.items.drain(..) {
-        let key = normalized_key(&item.content);
-        if key.is_empty() {
-            continue;
-        }
-        if seen.insert(key) {
-            deduped.push(item);
-        } else {
-            conflicts_resolved += 1;
-        }
-    }
-    next.items = deduped;
+    // Do not collapse explicitly scoped or pinned entries with identical wording.
+    let mut seen: HashSet<_> = next
+        .items
+        .iter()
+        .map(|it| normalized_key(&it.content))
+        .collect();
 
     // Age out stale unpinned planned items (> 30 days).
     for item in &mut next.items {
@@ -1372,7 +1439,10 @@ fn apply_local_heuristic_consolidation(
                 continue;
             };
             let norm = normalized_key(line);
-            if seen.contains(&norm) {
+            if seen.contains(&norm)
+                || next.items.len() >= MAX_ITEMS
+                || next.deleted_content.contains(&content_digest(line))
+            {
                 continue;
             }
             seen.insert(norm);
@@ -1397,9 +1467,9 @@ fn apply_local_heuristic_consolidation(
         }
     }
 
-    trim_items(&mut next.items);
+    sort_items(&mut next.items);
     let generated_summary = build_local_summary(&next.items);
-    if !generated_summary.is_empty() && generated_summary != next.summary_md {
+    if !next.manual_summary && generated_summary != next.summary_md {
         next.summary_md = generated_summary;
         updated += 1;
     }
@@ -1418,80 +1488,78 @@ fn apply_llm_output(
     llm: LlmDreamOutput,
     now: u64,
 ) -> (usize, usize, usize, usize, String) {
-    let old_by_id: BTreeMap<String, DreamMemoryItem> = next
-        .items
-        .iter()
-        .map(|it| (it.id.clone(), it.clone()))
-        .collect();
-    let pinned_existing: Vec<DreamMemoryItem> =
-        next.items.iter().filter(|it| it.pinned).cloned().collect();
-
-    let mut merged: Vec<DreamMemoryItem> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut added = 0usize;
-    let mut updated = 0usize;
-    let mut expired = 0usize;
-
-    // Preserve all pinned entries first so LLM output can never drop them.
-    for p in pinned_existing {
-        seen.insert(normalized_key(&p.content));
-        merged.push(p);
-    }
-
+    let (mut added, mut updated, mut expired) = (0, 0, 0);
+    let mut touched = HashSet::new();
     for item in llm.items {
-        let content = item.content.trim().to_string();
-        if content.is_empty() {
+        let content = item.content.trim();
+        if content.is_empty() || next.deleted_content.contains(&content_digest(content)) {
             continue;
         }
-        let norm = normalized_key(&content);
-        if seen.contains(&norm) {
+        let existing = item
+            .id
+            .as_deref()
+            .and_then(|id| next.items.iter().position(|it| it.id == id));
+        let scope = existing
+            .map(|i| next.items[i].scope.clone())
+            .unwrap_or_else(|| normalize_scope(&item.scope));
+        let norm = normalized_key(content);
+        if next.items.iter().enumerate().any(|(i, it)| {
+            Some(i) != existing
+                && normalize_scope(&it.scope) == normalize_scope(&scope)
+                && normalized_key(&it.content) == norm
+        }) {
             continue;
         }
-        seen.insert(norm);
-
-        let temporal = normalize_temporal(&item.temporal_state);
-        if temporal == "expired" {
+        let entry = if let Some(i) = existing {
+            let old = &mut next.items[i];
+            if old.pinned || !touched.insert(old.id.clone()) {
+                continue;
+            }
+            updated += 1;
+            old
+        } else {
+            if next.items.len() >= MAX_ITEMS || item.temporal_state == "expired" {
+                continue;
+            }
+            next.items.push(DreamMemoryItem {
+                id: next_id("dream"),
+                created_at_ms: now,
+                scope,
+                category: "fact".into(),
+                temporal_state: "active".into(),
+                confidence: 88,
+                sources: vec!["dreaming".into()],
+                ..Default::default()
+            });
+            added += 1;
+            next.items.last_mut().unwrap()
+        };
+        entry.content = content.into();
+        entry.updated_at_ms = now;
+        if !item.category.is_empty() {
+            entry.category = normalize_category(&item.category);
+        }
+        if !item.temporal_state.is_empty() {
+            entry.temporal_state = normalize_temporal(&item.temporal_state);
+        }
+        if entry.temporal_state == "expired" {
             expired += 1;
         }
-        let existing = item.id.as_deref().and_then(|id| old_by_id.get(id));
-        if existing.is_some() {
-            updated += 1;
-        } else {
-            added += 1;
+        if let Some(score) = item.confidence {
+            entry.confidence = score.min(100);
         }
-        merged.push(DreamMemoryItem {
-            id: existing
-                .map(|e| e.id.clone())
-                .unwrap_or_else(|| next_id("dream")),
-            category: normalize_category(&item.category),
-            content,
-            temporal_state: temporal,
-            scope: if item.scope.trim().is_empty() {
-                existing
-                    .map(|e| normalize_scope(&e.scope))
-                    .unwrap_or_else(|| "global".to_string())
-            } else {
-                normalize_scope(&item.scope)
-            },
-            pinned: item.pinned || existing.is_some_and(|e| e.pinned),
-            confidence: item.confidence.unwrap_or(88).min(100),
-            sources: if item.sources.is_empty() {
-                vec!["dreaming".to_string()]
-            } else {
-                item.sources
-            },
-            legacy_id: existing.and_then(|e| e.legacy_id.clone()),
-            created_at_ms: existing.map(|e| e.created_at_ms).unwrap_or(now),
-            updated_at_ms: now,
-        });
+        if !item.sources.is_empty() {
+            entry.sources = item.sources;
+        }
+        entry.pinned = item.pinned;
     }
-
-    trim_items(&mut merged);
-    next.items = merged;
-    if !llm.summary_md.trim().is_empty() {
-        next.summary_md = llm.summary_md.trim().to_string();
-    } else if next.summary_md.trim().is_empty() {
-        next.summary_md = build_local_summary(&next.items);
+    sort_items(&mut next.items);
+    if !next.manual_summary {
+        if !llm.summary_md.trim().is_empty() {
+            next.summary_md = llm.summary_md.trim().to_string();
+        } else if added + updated > 0 {
+            next.refresh_summary();
+        }
     }
     if !llm.cross_agent_brief.trim().is_empty() {
         next.cross_agent_brief = llm.cross_agent_brief.trim().to_string();
@@ -1515,10 +1583,27 @@ pub(crate) async fn run_dream_cycle(
     if cfg.is_plugin_disabled(PLUGIN_ID) {
         return Err(format!("插件 {PLUGIN_ID} 已停用，请在插件面板启用"));
     }
-    let digest = collect_rolllog_digest(state, &cfg).await;
     let current = state.dreaming_state.read().await.clone();
+    let mut digest = collect_rolllog_digest(state, &cfg).await;
+    let cutoff = current.reset_at_ms;
+    let allowed = |text: &str, ts: u64| {
+        (cutoff == 0 || ts > cutoff) && !current.deleted_content.contains(&content_digest(text))
+    };
+    digest.legacy_memories.retain(|m| {
+        !current.deleted_legacy_ids.contains(&m.id) && allowed(&m.content, m.created_at_ms)
+    });
+    digest.nexus_msgs.retain(|(_, text, ts)| allowed(text, *ts));
+    digest.swarm_msgs.retain(|(_, text, ts)| allowed(text, *ts));
+    digest
+        .rollout_snippets
+        .retain(|(_, text, ts)| allowed(text, *ts));
+    digest
+        .agent_signals
+        .retain(|signal| allowed(&signal.excerpt, signal.latest_at_ms));
 
-    if !force && current.last_dream_at_ms > 0 && digest.watermark_ms <= current.last_source_watermark_ms
+    if !force
+        && current.last_dream_at_ms > 0
+        && digest.watermark_ms <= current.last_source_watermark_ms
     {
         return Ok(false);
     }
@@ -1536,7 +1621,19 @@ pub(crate) async fn run_dream_cycle(
     };
 
     let finished_at_ms = now_ms();
+    // Compare under the write lock after inference. An edit or reset always wins.
+    let live = state.config.read().await;
+    if live.plugins.is_plugin_disabled(PLUGIN_ID)
+        || live.plugins.rolllog_dreaming != cfg.rolllog_dreaming
+    {
+        return Err("记忆配置已改变，已丢弃本轮旧结果".into());
+    }
+    let mut guard = state.dreaming_state.write().await;
+    if *guard != current {
+        return Err("记忆已更新，已保留最新编辑。请重新运行巩固".into());
+    }
     let mut next = current;
+    next.cross_agent_brief.clear();
     let (mode, model_used, added, updated, expired, conflicts_resolved, note) =
         if let Some(llm) = llm_result {
             let (a, u, e, c, n) = apply_llm_output(&mut next, llm, finished_at_ms);
@@ -1557,13 +1654,12 @@ pub(crate) async fn run_dream_cycle(
 
     next.agent_signals = digest.agent_signals.clone();
     let local_brief = build_cross_agent_brief(&digest);
-    if !local_brief.is_empty() && (mode != "llm-synthesis" || next.cross_agent_brief.trim().is_empty())
-    {
+    if mode != "llm-synthesis" || next.cross_agent_brief.trim().is_empty() {
         next.cross_agent_brief = local_brief;
     }
 
     next.last_dream_at_ms = finished_at_ms;
-    next.last_source_watermark_ms = digest.watermark_ms.max(finished_at_ms);
+    next.last_source_watermark_ms = digest.watermark_ms;
     next.runs.insert(
         0,
         DreamRunRecord {
@@ -1586,7 +1682,7 @@ pub(crate) async fn run_dream_cycle(
 
     persist_dreaming_state(&state.dreaming_state_path, &next)?;
     maybe_sync_memory_md(state, &cfg, &next);
-    *state.dreaming_state.write().await = next;
+    *guard = next;
     Ok(true)
 }
 
@@ -1690,6 +1786,7 @@ fn invoke<'a>(
                 let cfg = state.config.read().await.plugins.clone();
                 let mut guard = state.dreaming_state.write().await;
                 guard.summary_md = args.summary_md.trim().to_string();
+                guard.manual_summary = !guard.summary_md.is_empty();
                 persist_dreaming_state(&state.dreaming_state_path, &guard)?;
                 maybe_sync_memory_md(state, &cfg, &guard);
                 drop(guard);
@@ -1704,6 +1801,7 @@ fn invoke<'a>(
                 let now = now_ms();
                 let cfg = state.config.read().await.plugins.clone();
                 let mut guard = state.dreaming_state.write().await;
+                guard.deleted_content.remove(&content_digest(&content));
                 let target_id = args
                     .id
                     .as_deref()
@@ -1756,8 +1854,9 @@ fn invoke<'a>(
                             updated_at_ms: now,
                         },
                     );
-                    trim_items(&mut guard.items);
+                    sort_items(&mut guard.items);
                 }
+                guard.refresh_summary();
                 persist_dreaming_state(&state.dreaming_state_path, &guard)?;
                 maybe_sync_memory_md(state, &cfg, &guard);
                 drop(guard);
@@ -1767,7 +1866,7 @@ fn invoke<'a>(
                 let args: IdParams = decode(params)?;
                 let cfg = state.config.read().await.plugins.clone();
                 let mut guard = state.dreaming_state.write().await;
-                guard.items.retain(|it| it.id != args.id);
+                guard.forget(&args.id, false);
                 persist_dreaming_state(&state.dreaming_state_path, &guard)?;
                 maybe_sync_memory_md(state, &cfg, &guard);
                 drop(guard);
@@ -1921,7 +2020,10 @@ fn invoke<'a>(
                 let now = now_ms();
                 let mut guard = state.dreaming_state.write().await;
                 let added = import_legacy_into_state(&mut guard, &legacy);
-                if guard.summary_md.trim().is_empty() && !guard.items.is_empty() {
+                if !guard.manual_summary
+                    && guard.summary_md.trim().is_empty()
+                    && !guard.items.is_empty()
+                {
                     guard.summary_md = build_local_summary(&guard.items);
                 }
                 guard.takeover_migrated = true;
@@ -1955,9 +2057,17 @@ fn invoke<'a>(
                 let mut guard = state.dreaming_state.write().await;
                 if args.clear_items.unwrap_or(false) {
                     guard.items.clear();
+                    guard.reset_at_ms = now_ms();
+                    guard.last_source_watermark_ms = guard.reset_at_ms;
+                    guard.deleted_content.clear();
+                    guard.deleted_legacy_ids.clear();
+                    guard.cross_agent_brief.clear();
+                    guard.agent_signals.clear();
+                    guard.refresh_summary();
                 }
                 if args.clear_summary.unwrap_or(false) {
                     guard.summary_md.clear();
+                    guard.manual_summary = false;
                 }
                 if args.clear_runs.unwrap_or(false) {
                     guard.runs.clear();
@@ -2072,7 +2182,7 @@ mod tests {
         assert!(!rendered.contains("已过期行程条目不应注入"));
         assert!(rendered.chars().count() <= 520);
 
-        // Unified vs isolated cross-agent memory filtering.
+        // Brief visibility is independent of shared memory injection.
         let mut cross_state = dreaming.clone();
         cross_state.cross_agent_brief = "- [codex] 刚完成 Rust 插件后端测试".to_string();
         cross_state.items.push(DreamMemoryItem {
@@ -2091,15 +2201,18 @@ mod tests {
         assert!(unified_claude.contains("跨 Agent 近期交接上下文"));
         assert!(unified_claude.contains("跨 Agent 共享架构结论"));
         cfg.rolllog_dreaming.unified_memory = false;
-        let isolated_claude = render_memory_block(&cfg, &cross_state, "claude").unwrap();
-        assert!(isolated_claude.contains("mode=\"isolated\""));
-        assert!(!isolated_claude.contains("跨 Agent 近期交接上下文"));
-        assert!(!isolated_claude.contains("跨 Agent 共享架构结论"));
+        let without_brief = render_memory_block(&cfg, &cross_state, "claude").unwrap();
+        assert!(without_brief.contains("mode=\"unified\""));
+        assert!(!without_brief.contains("跨 Agent 近期交接上下文"));
+        assert!(without_brief.contains("跨 Agent 共享架构结论"));
         cfg.rolllog_dreaming.unified_memory = true;
 
         // Stripping injected block prevents RollLog feedback loops.
         let combined = prepend_prompt_memory("帮我检查 cargo test", Some(&rendered));
-        assert_eq!(strip_injected_memory_blocks(&combined), "帮我检查 cargo test");
+        assert_eq!(
+            strip_injected_memory_blocks(&combined),
+            "帮我检查 cargo test"
+        );
 
         // Disabling a single agent stops injection for that agent only.
         cfg.rolllog_dreaming
@@ -2112,6 +2225,107 @@ mod tests {
         cfg.set_plugin_disabled_for_test(PLUGIN_ID);
         assert!(!is_taking_over_nexus(&cfg));
         assert!(render_memory_block(&cfg, &dreaming, "codex").is_none());
+    }
+
+    #[test]
+    fn partial_synthesis_preserves_items_and_manual_summary() {
+        let mut data = DreamingState {
+            manual_summary: true,
+            summary_md: "手写".into(),
+            ..Default::default()
+        };
+        for i in 0..85 {
+            data.items.push(DreamMemoryItem {
+                id: i.to_string(),
+                pinned: i != 0,
+                content: format!("记忆{i}"),
+                ..Default::default()
+            });
+        }
+        for delta in [
+            json!({}),
+            json!({"summary_md":"自动","items":[{"id":"1","content":"覆盖置顶"},{"id":"0","content":"修订"}]}),
+        ] {
+            apply_llm_output(&mut data, serde_json::from_value(delta).unwrap(), 42);
+        }
+        assert_eq!(data.items.len(), 85);
+        assert!(data
+            .items
+            .iter()
+            .any(|i| i.id == "0" && i.content == "修订"));
+        assert!(data
+            .items
+            .iter()
+            .any(|i| i.id == "1" && i.content == "记忆1"));
+        apply_local_heuristic_consolidation(&mut data, &RollLogDigest::default(), 44);
+        assert_eq!(data.items.len(), 85);
+        assert_eq!(data.summary_md, "手写");
+    }
+
+    #[tokio::test]
+    async fn edit_during_scan_wins_over_stale_result() {
+        let state = test_state();
+        state
+            .config
+            .write()
+            .await
+            .plugins
+            .rolllog_dreaming
+            .scan_agent_logs = false;
+        let lock = state.nexus_state.write().await;
+        let cycle = run_dream_cycle(&state, true, false);
+        tokio::pin!(cycle);
+        assert!(futures_util::poll!(&mut cycle).is_pending());
+        state.dreaming_state.write().await.summary_md = "新编辑".into();
+        drop(lock);
+        assert!(cycle.await.unwrap_err().contains("已保留最新编辑"));
+        assert_eq!(state.dreaming_state.read().await.summary_md, "新编辑");
+    }
+
+    #[tokio::test]
+    async fn delete_and_reset_survive_another_cycle() {
+        let state = test_state();
+        state
+            .config
+            .write()
+            .await
+            .plugins
+            .rolllog_dreaming
+            .scan_agent_logs = false;
+        state.nexus_state.write().await.memories.push(NexusMemory {
+            id: "old".into(),
+            tag: "fact".into(),
+            content: "旧条目".into(),
+            pinned: false,
+            created_at_ms: 12,
+        });
+        run_dream_cycle(&state, true, false).await.unwrap();
+        let data = state.dreaming_state.read().await.clone();
+        assert_eq!(data.last_source_watermark_ms, 12);
+        assert!(data.summary_md.contains("旧条目"));
+        plugin_invoke(
+            &state,
+            PLUGIN_ID,
+            "deleteItem",
+            json!({"id":data.items[0].id}),
+        )
+        .await
+        .unwrap();
+        run_dream_cycle(&state, true, false).await.unwrap();
+        assert!(state.dreaming_state.read().await.items.is_empty());
+        assert!(state.dreaming_state.read().await.summary_md.is_empty());
+        state.dreaming_state.write().await.cross_agent_brief = "旧简报".into();
+        plugin_invoke(
+            &state,
+            PLUGIN_ID,
+            "reset",
+            json!({"clear_items":true,"clear_summary":true}),
+        )
+        .await
+        .unwrap();
+        run_dream_cycle(&state, true, false).await.unwrap();
+        let data = state.dreaming_state.read().await;
+        assert!(data.items.is_empty() && data.cross_agent_brief.is_empty());
     }
 
     #[tokio::test]
@@ -2148,8 +2362,12 @@ mod tests {
         .unwrap();
         assert_eq!(res["runs"][0]["mode"], "local-heuristic");
         let items = res["items"].as_array().unwrap();
-        assert!(items.iter().any(|it| it["content"] == "默认使用中文短句汇报" && it["pinned"] == true));
-        assert!(items.iter().any(|it| it["content"].as_str().unwrap_or("").contains("回滚逻辑")));
+        assert!(items
+            .iter()
+            .any(|it| it["content"] == "默认使用中文短句汇报" && it["pinned"] == true));
+        assert!(items
+            .iter()
+            .any(|it| it["content"].as_str().unwrap_or("").contains("回滚逻辑")));
 
         let after_policy = plugin_invoke(
             &state,
@@ -2162,9 +2380,14 @@ mod tests {
         assert_eq!(after_policy["takeover_nexus"], false);
         assert_eq!(after_policy["apply_agents"]["codex"], false);
 
-        let preview = plugin_invoke(&state, PLUGIN_ID, "previewPrompt", json!({"target": "codex"}))
-            .await
-            .unwrap();
+        let preview = plugin_invoke(
+            &state,
+            PLUGIN_ID,
+            "previewPrompt",
+            json!({"target": "codex"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(preview["enabled"], false);
         assert_eq!(preview["prompt"], "");
     }

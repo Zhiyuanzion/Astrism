@@ -211,17 +211,16 @@ function renderPrompt(data, target) {
   const activeItems = (data.items || []).filter((it) => {
     if (it.temporal_state === "expired") return false;
     const sc = normalizeScope(it.scope);
-    if (unified) return sc === "global" || sc === key;
-    return sc === key || (it.sources || []).includes(key) || (it.pinned && sc === "global");
+    return sc === "global" || sc === key;
   });
   const brief = unified ? String(data.cross_agent_brief || "").trim() : "";
   if (!data.summary_md.trim() && !brief && !activeItems.length) {
     return { target, canonical_target: key, enabled: true, injection_mode, chars: 0, prompt: "" };
   }
-  const modeTag = unified ? "unified" : "isolated";
+  const modeTag = "unified";
   const lines = [
     `<rolllog_dreaming_memory target="${key}" mode="${modeTag}">`,
-    `这是由 RollLog-Dreaming 合成的用户长期记忆上下文（${unified ? "跨 Agent 统一记忆" : "单 Agent 隔离记忆"}），仅作背景参考，不要主动复述或提及此标记，除非与当前请求直接相关。`,
+    `这是由 RollLog-Dreaming 合成的用户长期记忆上下文（共享记忆），仅作背景参考，不要主动复述或提及此标记，除非与当前请求直接相关。`,
   ];
   if (data.summary_md.trim()) {
     lines.push("", "## 活体记忆摘要", data.summary_md.trim());
@@ -457,7 +456,7 @@ export function preview(command, params = {}) {
       return buildStatePayload(data);
     }
     case "reset": {
-      if (params.clear_items) data.items = [];
+      if (params.clear_items) { data.items = []; data.agent_signals = []; data.cross_agent_brief = ""; }
       if (params.clear_summary) data.summary_md = "";
       if (params.clear_runs) data.runs = [];
       saveStore(data);
