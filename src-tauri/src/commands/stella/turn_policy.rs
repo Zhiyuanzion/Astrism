@@ -5,7 +5,8 @@
 
 const GUIDE: &[&str] = &["query_astrism_guide"];
 const MEMORY: &[&str] = &["recall_memory"];
-const STATUS: &[&str] = &["query_agent_status", "inspect_hub_state"];
+// Hub inspection can include recent messages and task results, not just status.
+const STATUS: &[&str] = &["query_agent_status"];
 const SESSIONS: &[&str] = &["list_sessions", "read_session"];
 const PROJECT: &[&str] = &["list_projects", "list_directory", "read_file", "search_files", "git_inspect"];
 const PLAN: &[&str] = &["query_agent_status", "inspect_hub_state", "query_astrism_guide", "list_projects", "list_directory", "read_file", "search_files", "git_inspect", "list_sessions"];
@@ -28,7 +29,6 @@ fn contains_any(message: &str, terms: &[&str]) -> bool {
 impl TurnPolicy {
     pub(super) fn classify(message: &str, previous_user: Option<&str>, has_project: bool, named_project: bool) -> Self {
         let m = message.trim().to_lowercase();
-        let any = |terms: &[&str]| contains_any(&m, terms);
         // Explicit continuation of a prior lookup can inherit its *read* scope.
         // Bare acknowledgements never inherit an executable plan or tool set.
         if matches!(m.as_str(), "继续查" | "再查一下" | "再看看" | "继续核实" | "再检查一下" | "check again" | "look again" | "continue checking") {
@@ -41,23 +41,46 @@ impl TurnPolicy {
                 _ => Self::Conversation,
             };
         }
-        let deny_lookup = any(&["不要查", "别查", "不用查", "无需查", "不要检索", "别检索", "不需要检索", "不要扫描", "don't check", "do not check"]);
+        // Only a separate, project-specific refusal can coexist with a
+        // positive Agent status request. Never strip a general refusal or
+        // use the remaining clause to grant file, history or plan access.
+        let project_opt_out = |clause: &str| matches!(
+            clause.trim().trim_start_matches('请'),
+            "别查项目" | "不用查项目" | "不要查项目" | "无需查项目" | "不需要查项目"
+                | "don't check the project" | "do not check the project"
+        );
+        let status_only = m.split_once(['，', ',', '；', ';', '。', '\n']).and_then(|(first, second)| {
+            if project_opt_out(first) {
+                Some(second.trim())
+            } else if project_opt_out(second) {
+                Some(first.trim())
+            } else {
+                None
+            }
+        });
+        let subject = status_only.unwrap_or(&m);
+        let any = |terms: &[&str]| contains_any(subject, terms);
+        let deny_lookup = any(&["不要查", "别查", "不用查", "无需查", "不需要查", "别看", "不要看", "不用看", "不要检索", "别检索", "不需要检索", "不要扫描", "don't check", "do not check"]);
+        if deny_lookup { return Self::Conversation; }
         let deny_changes = any(&["不要执行", "别执行", "不要修改", "别修改", "不要改", "别改", "只读", "don't run", "do not run", "do not modify", "read only", "read-only"]);
         let read = any(&["查", "看", "检查", "核实", "读取", "列", "找", "搜索", "有哪些", "多少", "在哪", "check", "look", "list", "read", "find", "search", "inspect", "show", "where"]);
         let explicit_mutation = any(&["帮我修", "帮我改", "帮我优化", "请优化", "请修", "请改", "请修改", "请重构", "并修复", "并修改", "然后修复", "之后修改", "修改一下", "改一下", "写入", "运行测试", "执行命令", "派发任务", "提交到", "推送到", "合并到", "please fix", "please edit", "and fix", "and edit", "run tests", "commit changes", "push to", "merge into"]);
         let explanation = any(&["是什么", "什么是", "什么意思", "原理", "怎么", "如何", "怎样", "为什么", "解释", "介绍", "对比", "区别", "what is", "how does", "how to use", "explain", "difference"]);
         let product = any(&["astrism", "stella", "mirage", "lumen", "galaxia", "dispersion", "swarm", "project hub", "herdr", "magpie", "iris", "spark", "群聊", "星图", "分光", "插件", "worktree"]);
         let agent = any(&["agent", "代理", "codex", "claude", "antigravity", "native", "omp", "dsh", "herdr", "成员", "终端", "群聊", "工作区"]);
-        let status = any(&["状态", "在干嘛", "在做什么", "忙不忙", "进度", "完成了吗", "结束了吗", "正在跑", "在跑", "工作中", "卡住", "等待审批", "在线", "离线", "运行中", "可用", "status", "progress", "running", "working", "idle", "connected", "available"]);
+        let status = any(&["状态", "在干嘛", "在做什么", "忙不忙", "进度", "做到哪", "进行到哪", "做完了吗", "完成了吗", "结束了吗", "正在跑", "在跑", "工作中", "卡住", "等待审批", "在线", "离线", "运行中", "可用", "status", "progress", "running", "working", "idle", "connected", "available"]);
         let memory = any(&["之前说", "以前说", "上次说", "记得", "还记", "回忆", "查记忆", "我的偏好", "remember", "recall", "last time", "previously"]);
         let local = named_project || any(&["项目", "仓库", "代码", "源码", "文件", "目录", "分支", "提交", "diff", "git", "readme", "cargo.toml", "src/", "src-tauri", ":\\", "project", "repo", "file", "folder", "directory", "branch", "commit", "source"]);
         let action = any(&["改代码", "修代码", "改一下", "修改", "修复", "优化", "改造", "实现", "添加", "更新", "构建", "重构", "删除", "写入", "创建", "新增", "运行", "执行", "派发", "委派", "安排", "下载", "安装", "定时", "计划任务", "提交", "推送", "合并", "implement", "fix", "refactor", "edit", "write", "create", "delete", "run ", "dispatch", "delegate", "download", "schedule", "push", "merge"]);
         let actionable = local || agent || any(&["安排实验", "提醒我", "下载", "安装", "定时", "派发", "委派", "分光", "跑命令", "执行命令", "command", "schedule", "download", "delegate", "dispatch"]);
-        if deny_lookup { return Self::Conversation; }
+        let live_status = agent && status && !any(&["状态是什么", "状态什么意思", "status means"]);
+        if status_only.is_some() {
+            return if live_status && !explanation { Self::Status } else { Self::Conversation };
+        }
         if explanation && product && !(agent && status && any(&["现在", "当前", "实际", "本机", "right now", "current"])) {
             return Self::Guide;
         }
-        if agent && status && !any(&["状态是什么", "状态什么意思", "status means"]) {
+        if live_status {
             return Self::Status;
         }
         if action && actionable && !explanation && !deny_changes && (!read || explicit_mutation) {
@@ -115,7 +138,9 @@ impl TurnPolicy {
     }
     pub(super) fn permits_plan(self) -> bool { self == Self::Plan }
     pub(super) fn needs_workspace(self) -> bool {
-        matches!(self, Self::Project | Self::Plan | Self::Status | Self::Sessions)
+        // Live Agent queries use the status registry directly, never Lumen
+        // project notes or an ambient workspace snapshot.
+        matches!(self, Self::Project | Self::Plan | Self::Sessions)
     }
 }
 
@@ -150,12 +175,39 @@ mod tests {
         assert!(Plan.permits_plan());
     }
     #[test]
+    fn status_requests_remain_narrow_even_when_project_access_is_declined() {
+        for message in [
+            "Codex 做到哪了",
+            "别查项目，看看 Codex 现在在干嘛",
+            "请不要查项目, Claude 进行到哪一步了？",
+            "看看 Codex 的进度；不用查项目",
+            "Don't check the project, is Codex running?",
+        ] {
+            let policy = TurnPolicy::classify(message, None, true, true);
+            assert_eq!(policy, Status, "{message}");
+            assert_eq!(policy.tools(), &["query_agent_status"]);
+            assert!(!policy.needs_workspace());
+            assert!(!policy.permits_plan());
+            assert_eq!(TurnPolicy::classify("继续查", Some(message), true, true), Status);
+        }
+        for message in [
+            "别查 Codex 做到哪了", "别查项目和 Codex 的状态",
+            "别查项目，也不用看 Codex 的进度", "别查项目，查一下历史会话",
+            "不用查项目，解释一下 BFS", "别查项目，帮我修代码",
+            "不要查，看看 Codex 的状态", "别查项目，解释 Codex 状态是什么意思",
+        ] {
+            assert!(TurnPolicy::classify(message, None, true, true).tools().is_empty(), "{message}");
+        }
+        assert_eq!(TurnPolicy::classify("Astrism 群聊怎么创建", None, true, true).tools(), &["query_astrism_guide"]);
+    }
+    #[test]
     fn aggregate_budget_rejects_unsolicited_and_excess_calls() {
         let mut left = Status.calls();
         assert!(!Status.take_call(&mut left, "list_projects"));
         assert_eq!(left, 2);
         assert!(Status.take_call(&mut left, "query_agent_status"));
-        assert!(Status.take_call(&mut left, "inspect_hub_state"));
+        assert!(!Status.take_call(&mut left, "inspect_hub_state"));
+        assert!(Status.take_call(&mut left, "query_agent_status"));
         assert!(!Status.take_call(&mut left, "query_agent_status"));
         assert_eq!(left, 0);
         assert!(!Conversation.take_call(&mut 0, "recall_memory"));
