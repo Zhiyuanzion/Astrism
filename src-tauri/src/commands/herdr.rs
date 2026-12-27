@@ -1000,22 +1000,27 @@ pub fn validate_terminal_id(terminal: &str) -> Result<&str, String> {
 pub use super::agents::normalize_agent_key;
 
 
+/// A Herdr machine can use different path separators from the desktop.
+/// Only remove executable suffixes, so e.g. "codex.backup" stays distinct.
+pub(crate) fn terminal_program_stem(raw: &str) -> &str {
+    let name = raw.trim().rsplit(['/', '\\']).next().unwrap_or_default();
+    if let Some((stem, ext)) = name.rsplit_once('.') {
+        if !stem.is_empty() && ["exe", "cmd", "bat", "ps1", "com"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        {
+            return stem;
+        }
+    }
+    name
+}
+
 fn terminal_program(term: &Value) -> String {
     term["template"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_lowercase())
-        .or_else(|| {
-            term["argv"]
-                .as_array()
-                .and_then(|argv| argv.first())
-                .and_then(Value::as_str)
-                .map(PathBuf::from)
-                .and_then(|p| {
-                    p.file_stem()
-                        .map(|s| s.to_string_lossy().to_lowercase().to_string())
-                })
-        })
+        .or_else(|| term["argv"][0].as_str())
+        .map(|raw| terminal_program_stem(raw).to_lowercase())
         .unwrap_or_default()
 }
 

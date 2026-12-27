@@ -135,11 +135,7 @@ fn label_agent(term: &Value) -> String {
     .into_iter()
     .flatten()
     {
-        let stem = candidate.rsplit(['/', '\\']).next().unwrap_or(candidate);
-        let stem = stem
-            .strip_suffix(".exe")
-            .or_else(|| stem.strip_suffix(".cmd"))
-            .unwrap_or(stem);
+        let stem = herdr::terminal_program_stem(candidate);
         if let Some(agent) = crate::plugins::agents::canonical_key(stem) {
             return agent.to_string();
         }
@@ -570,6 +566,22 @@ mod tests {
         json!({"address":"t9","state":"live","cwd":DIR,"labels":{"agent":"codex"},
             "status_ms":100,"status":status,"argv":["codex","PRIVATE_PROMPT"],
             "env":{"SECRET":"PRIVATE_ENV"},"title":"PRIVATE_TITLE"})
+    }
+
+    #[test]
+    fn status_and_herdr_recognize_the_same_remote_program_paths() {
+        for command in [r"C:\Program Files\Codex\CODEX.EXE", "/opt/bin/codex", "codex.CmD"] {
+            let term = json!({"argv":[command, "private"], "address":"t1"});
+            assert_eq!(label_agent(&term), "codex");
+            assert_eq!(herdr::session_from_terminal(&term).agent, "codex");
+        }
+        for command in ["codex.backup", "codex.exe.old", "pwsh"] {
+            let term = json!({"argv":[command, "codex"], "address":"t1"});
+            assert_eq!(label_agent(&term), "unknown");
+            assert!(!herdr::agent_matches_terminal(&term, "codex"));
+        }
+        assert_eq!(label_agent(&json!({"template":"AGY.BAT"})), "agy");
+        assert_eq!(label_agent(&json!({"labels":{"agent":"pi"},"argv":["codex"]})), "pi");
     }
 
     #[test]
