@@ -104,12 +104,17 @@ function renderSparklineChart(node) {
   const values = data.map((d) => d.value);
   const minVal = Math.min(...values);
   const maxVal = Math.max(...values);
-  const span = Math.max(1e-6, maxVal - minVal);
+  const span = maxVal - minVal;
+  // Preserve small finite differences. For a range that overflows, halve the
+  // endpoints before subtracting so extreme finite values remain plottable.
+  const overflow = !Number.isFinite(span);
+  const safeSpan = overflow ? maxVal / 2 - minVal / 2 : span;
   const stepX = data.length > 1 ? plotW / (data.length - 1) : 0;
 
   const pts = data.map((d, i) => {
     const x = data.length > 1 ? padX + i * stepX : width / 2;
-    const norm = maxVal === minVal ? 0.5 : (d.value - minVal) / span;
+    const norm = maxVal === minVal ? 0.5 :
+      (overflow ? d.value / 2 - minVal / 2 : d.value - minVal) / safeSpan;
     const y = padTop + plotH - norm * plotH;
     return { x, y, ...d };
   });
