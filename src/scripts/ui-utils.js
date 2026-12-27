@@ -436,7 +436,7 @@ function openAppDialog({
     const finish = (confirmed) => {
       if (settled) return;
       settled = true;
-      window.removeEventListener("keydown", onKeyDown, true);
+      backdrop.removeEventListener("keydown", onKeyDown, true);
       if (backdrop.open && typeof backdrop.close === "function") backdrop.close();
       backdrop.remove();
       if (previousFocus && document.contains(previousFocus)) {
@@ -481,7 +481,9 @@ function openAppDialog({
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) finish(false);
     });
-    window.addEventListener("keydown", onKeyDown, true);
+    // Scope keyboard handling to the dialog receiving focus. Covered dialogs
+    // must not react to events intended for the topmost modal.
+    backdrop.addEventListener("keydown", onKeyDown, true);
 
     const initialFocus = danger && cancelBtn ? cancelBtn : okBtn;
     initialFocus.focus({ preventScroll: true });

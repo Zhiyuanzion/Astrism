@@ -1,5 +1,5 @@
 import {api} from "../api.js";
-import {PINNED, VIEWS, SORTS, FILTERS, moveItem} from "./chat-library.js";
+import {PINNED, VIEWS, SORTS, FILTERS, moveItem, LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX} from "./chat-library.js";
 import {icon,iconButton} from "./library-groups.js";
 import {libraryDialogs} from "./library-dialogs.js";
 import {installLibraryNavigation} from "./library-navigation.js";
@@ -42,8 +42,8 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
     ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
   const grip = $("#library-grip");
-  const widthMin = 180;
-  const widthMax = () => Math.max(widthMin, Math.min(720, layout.clientWidth - 360));
+  const widthMin = LIBRARY_WIDTH_MIN;
+  const widthMax = () => Math.max(widthMin, Math.min(LIBRARY_WIDTH_MAX, layout.clientWidth - 360));
   function size() {
     const maxW = widthMax();
     layout.classList.toggle("sidebar-closed",prefs.hidden);
@@ -81,7 +81,11 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     }
   };
   grip.onlostpointercapture = () => {
-    if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+    if (dragRaf) {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = 0;
+      setWidth(dragTargetX - dragOriginLeft);
+    }
     layout.classList.remove("is-sizing");
     lib.save();
   };
@@ -368,6 +372,9 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   });
   list.addEventListener("keydown",e => {
     if (e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || !["ArrowDown","ArrowUp","Home","End","ArrowRight","ArrowLeft"].includes(e.key)) return;
+    // Alt+Left/Right belongs to the global conversation-history shortcuts.
+    // Do not consume it as local folder-tree navigation.
+    if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
     const focused = e.target.closest(".conv-row,.folder-open-btn,.folder-toggle");
     if (!focused) return;
     e.preventDefault();
