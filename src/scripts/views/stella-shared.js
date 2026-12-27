@@ -127,11 +127,11 @@ export const STARTER_PROMPTS = [
   },
   {
     title: "组建协作群聊",
-    prompt: "帮我创建一个多 Agent 协作群聊，按架构设计、编码实现、测试评审分配复数个成员并设定各自职责与头像。",
+    prompt: "帮我创建一个多 Agent 协作群聊，先和我确认项目、目标和参与成员。",
   },
   {
     title: "统筹代码任务",
-    prompt: "先检查当前项目的目录与 Git 变更，再帮我拆解下一步开发计划：核心逻辑派给 Codex，前端或校验交给 Antigravity。",
+    prompt: "先检查当前项目的目录与 Git 变更，再帮我拆解下一步开发计划。需要委派时先和我确认参与成员。",
   },
   {
     title: "下载并归档偏好",service:"downloads",
@@ -327,7 +327,7 @@ export function openMemberEditModal({ roomId, member, agentSvg = null, onSaved }
     const role = backdrop.querySelector("#sme-role").value.trim();
     const nextState = await api.swarmUpdateMember(roomId, memId, {
       displayName: displayName || member?.display_name || "",
-      role: role || member?.role || "群聊协作",
+      role: role === (member?.role || "").trim() ? null : role,
       avatar: selectedAvatar,
     });
     applyNexusStateSnapshot(nextState);

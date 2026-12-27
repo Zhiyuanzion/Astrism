@@ -205,7 +205,7 @@ export function openNewSwarmModal({
             <input class="input input-sm swarm-builder-name" type="text" data-row-name="${escapeHtml(row.uid)}" value="${escapeHtml(row.display_name)}" placeholder="成员名称（如：后端架构师）" />
             <div class="swarm-builder-model" data-row-model="${escapeHtml(row.uid)}" data-row-idx="${idx}"></div>
           </div>
-          <input class="input input-sm swarm-builder-role" type="text" data-row-role="${escapeHtml(row.uid)}" value="${escapeHtml(row.role)}" placeholder="职责描述（可选，留空使用默认职责）" />
+          <input class="input input-sm swarm-builder-role" type="text" data-row-role="${escapeHtml(row.uid)}" value="${escapeHtml(row.role)}" placeholder="成员职责（可选，留空不指定分工）" />
         </div>
         <div class="swarm-builder-acts">
           <button type="button" class="icon-mini-btn" data-row-dup="${escapeHtml(row.uid)}" title="复制该成员">⧉</button>

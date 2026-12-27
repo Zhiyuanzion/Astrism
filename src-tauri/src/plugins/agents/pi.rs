@@ -45,7 +45,6 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "pi",
     display_name: "Pi",
     full_name: "Pi",
-    default_swarm_role: "快速编码与脚本",
     lead_priority: 3,
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,

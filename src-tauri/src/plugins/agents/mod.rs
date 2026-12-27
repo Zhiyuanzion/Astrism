@@ -126,8 +126,6 @@ pub struct AgentPluginSpec {
     pub display_name: &'static str,
     /// Full descriptive name (e.g. `Claude Code`, `Antigravity`).
     pub full_name: &'static str,
-    /// Default role description when added to a Swarm room.
-    pub default_swarm_role: &'static str,
     /// Priority rank when selecting a Hive lead agent (smaller = higher priority).
     pub lead_priority: u8,
     pub permissions: &'static [PermissionOption],

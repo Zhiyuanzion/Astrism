@@ -287,9 +287,35 @@ fn swarm_prompt_isolates_chief_soul_and_memory_and_includes_models() {
     };
     let prompt = super::swarm_prompt(&room, &trigger, "Codex", "后端", "Herdr 在线", true);
     assert!(prompt.contains("gpt-6.2-sol"));
+    assert!(prompt.contains("Codex（后端）"));
     assert!(prompt.contains("D:\\code\\panel"));
     assert!(!prompt.contains("SOUL.md"));
     assert!(!prompt.contains("MEMORY.md"));
+}
+
+#[test]
+fn swarm_roles_are_optional_and_independent_of_agent_type() {
+    for key in crate::plugins::agents::ALL_SPECS.iter().map(|s| s.agent_key)
+        .chain(["custom:mybot"])
+    {
+        let member = new_swarm_member(key, None, None).unwrap();
+        assert!(member.role.is_empty(), "{key}: {}", member.role);
+        let explicit = new_swarm_member(key, Some("  资料整理  "), Some("my-model")).unwrap();
+        let saved: SwarmMember = serde_json::from_value(json!(explicit)).unwrap();
+        assert_eq!(saved.role, "资料整理");
+        assert_eq!(saved.model.as_deref(), Some("my-model"));
+    }
+    let mut member = new_swarm_member("codex", Some("   "), None).unwrap();
+    let room = SwarmRoom { members: vec![member.clone()], ..Default::default() };
+    for resumed in [false, true] {
+        member.agent_session_id = resumed.then(|| "existing".to_string());
+        let prompt = swarm_prompt_for_member(
+            &room, &SwarmMessage::default(), "Codex", &member.role, "", false, Some(&member),
+        );
+        assert!(prompt.contains("你是 Codex"));
+        assert!(!prompt.contains("负责") && !prompt.contains("（）"));
+        assert!(!prompt.contains(")：\n"));
+    }
 }
 
 #[test]

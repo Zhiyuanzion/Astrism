@@ -42,7 +42,6 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "dsh",
     display_name: "DSH",
     full_name: "DSH",
-    default_swarm_role: "深度推理与问题诊断",
     lead_priority: 6,
     permissions: PERMISSIONS,
     thinking_levels: &[],
