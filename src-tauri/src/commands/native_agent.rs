@@ -168,6 +168,13 @@ fn filter_defs(mut defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig, r
     Ok(defs)
 }
 
+// Collaboration uses the same custom read schema as the managed panel.
+fn headless_defs(cfg: &plugins::agents::AgentPluginConfig) -> Result<Vec<Value>, String> {
+    filter_defs(local_defs().into_iter().filter(|d| {
+        d["function"]["name"].as_str().is_some_and(|name| WORKTREE_READS.contains(&name) || name == "lsp_query")
+    }).collect(), cfg, true)
+}
+
 fn ensure_trusted_root(cwd: &str) -> Result<(), String> {
     let root = base_tools::validate_safe_path(cwd, false, true)?;
     if root != PathBuf::from(cwd) {
@@ -521,9 +528,7 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
     };
     if model.trim().is_empty() { return Err("请先选择 Aster 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
-    let defs = filter_defs(local_defs().into_iter().filter(|d| {
-        d["function"]["name"].as_str().is_some_and(|name| WORKTREE_READS.contains(&name) || name == "lsp_query")
-    }).collect(), &plugin_cfg, true)?;
+    let defs = headless_defs(&plugin_cfg)?;
     let mut messages = vec![json!({"role":"system","content":format!("{SYSTEM}\n当前为只读协作任务，不提供审批和写工具。read_file 返回含 revision 与行锚点的 Hashline 文本。工作目录：{}", session.cwd)}),
         json!({"role":"user","content":prompt})];
     let mut count = 0;
@@ -627,6 +632,15 @@ mod tests {
         let write = &find("write_file").unwrap()["function"]["parameters"];
         assert!(read["properties"].get("revision").is_some());
         assert!(write["properties"].get("edits").is_some() && write["required"].as_array().unwrap().contains(&json!("mode")));
+        assert!(find("lsp_query").is_some());
+        let headless = headless_defs(&plugins::agents::AgentPluginConfig::default()).unwrap();
+        let names: Vec<_> = headless.iter().map(|d|d["function"]["name"].as_str().unwrap()).collect();
+        assert_eq!(names.len(), 5);
+        for name in WORKTREE_READS.iter().copied().chain(std::iter::once("lsp_query")) {
+            assert!(names.contains(&name), "{name}");
+        }
+        assert_eq!(&headless.iter().find(|d|d["function"]["name"] == "read_file").unwrap()["function"]["parameters"], read);
+
     }
 
     #[tokio::test]

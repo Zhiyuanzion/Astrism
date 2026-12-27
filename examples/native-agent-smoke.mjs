@@ -14,6 +14,7 @@ const entry = bundled.find(p => p.manifest.id === "agent-native");
 assert(entry);
 assert.equal(entry.manifest.name, "Aster");
 assert(!entry.manifest.fields.some(f => ["cli_path","extra_args"].includes(f.key)));
+assert.equal(entry.manifest.fields.find(f => f.key === "lsp_servers")?.default, "");
 assert(agentFallbackDescriptor("native").supportsApprovals);
 assert.equal(agentFallbackDescriptor("native").name, "Aster");
 assert.equal(agentFallbackDescriptor("Aster").theme.badge, "A");

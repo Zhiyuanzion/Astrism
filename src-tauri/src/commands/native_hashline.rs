@@ -491,4 +491,3 @@ mod tests {
         assert_eq!(page["content"].as_str().unwrap().lines().last().unwrap(),format!("{}|{line}",a(count,&line)));
     }
 }
-

@@ -26,6 +26,13 @@ Astrism（Astra + Prism，星与棱镜）是面向 Windows 的本地优先多 Ag
 Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话，问答、规划及协调。当用户明确要求改代码、跑命令或协作时给出 Nexus 计划供确认；Stella 不等同于独立的内置 Agent Aster（原 Astrism Native；内部标识仍为 native）。普通项目或临时会话中新建并选择 Aster，从 Magpie 模型目录选择模型。Aster 在 Rust 后端直接运行函数调用工具循环，有自己的本地会话与历史、逐次审批和取消能力，不要求 Herdr、MCP 或外部 Agent CLI；推理仍使用配置的 Magpie，需要模型网关及正常模型额度。当前不支持附件、运行中插话、切换到外部终端；Stella/Galaxia 可调用 Aster 的只读协作入口。
 外部 Agent 包括 Claude、Codex、Antigravity、Pi、OMP、DSH 及已配置的自定义代理；插件启用不保证 CLI 已安装或所选模型可用。Magpie 是模型网关/目录与用量服务，而非 Agent 本身。通过「插件」配置模型、权限和可用性，再创建/恢复相应会话。
 
+
+## aster-tools | Aster Hashline 与原生 LSP
+关键词：Aster|Native|Hashline|hash line|行哈希|读文件|改文件|revision|LSP|语言服务器|定义|引用|Hover|符号
+
+Aster 的 read_file 返回当前工作树 UTF-8 文本的行号、内容哈希和整文件 revision；分页时使用 next_line 并传入同一 revision。write_file 需逐次审批，现有文件必须使用 mode=edit、revision 及行锚点执行替换/插入/删除，新文件使用 mode=create，不覆盖现有文件。保留 LF/CRLF；文件发生变化或锚点失配时先重新读取，不模糊匹配、不绕过审批。Stella 的读文件工具仍保持原有格式。
+Aster 的可选 lsp_query 通过原生 stdio LSP 查询定义、引用、Hover、文件符号；语言服务器在「插件 → Aster → LSP 语言服务器（可信工作树 · JSON）」显式配置已安装的可信绝对程序和工作树及扩展名。查询行列是 0 基 UTF-16，单次最长约 45 秒，当前每次启动并关闭服务器，不常驻索引。LSP 客户端不执行服务端的编辑或命令请求，但服务器本身是本机进程，不是 OS 沙箱。只读协作支持上述查询；未配置或不支持时明确失败，退回文件或文本搜索。
+
 ## galaxia | Galaxia 三级星图与 Dispersion 分光
 关键词：Galaxia|Dispersion|星图|分光|色散|子代理|委派|协作|并行|confirm|auto|3分钟
 

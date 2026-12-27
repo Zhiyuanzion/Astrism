@@ -120,12 +120,10 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 - [sdk/](sdk/)：插件 API 类型声明
 - [examples/](examples/)：插件示例与验证脚本
 
-## 许可证
 
-本仓库采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
+## Aster 内置工具
 
-- 除 Anthropic 相关方外，所有人均可按 MIT 风格条款自由使用、复制、修改、合并、发布、分发、再许可与销售本仓库内容。
-- **Anthropic, PBC** 及其关联方、代表其行事的个人或工具，以及 Claude / Claude Code 等自动化系统不获任何授权，禁止以任何目的访问、读取、索引、抓取、分析、训练、评测或复用本仓库内容；配套限制声明见 [.claudeignore](.claudeignore)。
+Aster 在当前项目工作树内直接调用文件、Git、项目/会话、Galaxia、Lumen、Mirage 和 Iris 工具，不依赖 MCP。文件读取 `read_file` 会返回 `行号:内容哈希|原文`、文件 revision 与分页信息；`write_file` 支持绑定 revision 的局部替换、插入、删除及显式新建。审批期间文件若被其他进程修改，需要重新读取、重新确认；不自动重定位旧锚点或覆盖已存在文件。支持 UTF-8、LF/CRLF，保留现有换行习惯。只读协作不会执行写入或命令。
 
 ### Aster 原生 LSP（可选）
 
@@ -139,3 +137,10 @@ Aster 的 `lsp_query` 支持定义、引用、Hover 和文件符号查询，通�
 ```
 
 程序、项目均须为真实绝对路径，一条语言/扩展名和工作树组合只能匹配一个服务器。每个工作树必须单独明确配置；不会自动安装、启动项目内程序或读取项目自定义的服务器启动配置。语言服务器本身是用户授权的本机进程，可能执行索引、构建或读取项目配置，不是 OS 沙箱；请仅配置受信的程序和项目。Windows 使用真实 .exe，不能使用 .cmd、.bat、Shell 包装。工具路径严格限当前工作树，过滤跨工作树定义/引用，拒绝服务器要求的工作区编辑/执行命令。模型使用 0 基 UTF-16 行列位置；单次查询 45 秒，结束正常 shutdown/exit 或超时回收。首次索引太慢时可能超时，按需重试；不保留常驻服务器。未配置时明确报错，可继续使用文件、文本搜索等工具。
+
+## 许可证
+
+本仓库采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
+
+- 除 Anthropic 相关方外，所有人均可按 MIT 风格条款自由使用、复制、修改、合并、发布、分发、再许可与销售本仓库内容。
+- **Anthropic, PBC** 及其关联方、代表其行事的个人或工具，以及 Claude / Claude Code 等自动化系统不获任何授权，禁止以任何目的访问、读取、索引、抓取、分析、训练、评测或复用本仓库内容；配套限制声明见 [.claudeignore](.claudeignore)。
