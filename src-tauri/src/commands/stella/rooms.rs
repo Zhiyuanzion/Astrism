@@ -68,6 +68,9 @@ pub(super) fn filter_self_mentions(
 }
 
 pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> {
+    if members.is_empty() || !text.contains('@') {
+        return Vec::new();
+    }
     let mention_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-');
     let mut mentions = Vec::new();
     let mut seen = HashSet::new();
@@ -79,12 +82,21 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         .iter()
         .map(|member| member.effective_id().to_lowercase())
         .collect();
-    for after_at in text.split('@').skip(1) {
+    let mut parts = text.split('@');
+    let mut before_at = parts.next().unwrap_or_default();
+    for after_at in parts {
+        // Ignore addresses and escaped examples, but keep "请@Codex" valid.
+        let previous = before_at.chars().next_back();
+        before_at = after_at;
+        if previous.is_some_and(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '\\')
+        }) {
+            continue;
+        }
         let after_at = after_at.to_lowercase();
         let tail = after_at.strip_prefix("custom:").unwrap_or(&after_at);
         let tail_end = tail.find(|ch| !mention_char(ch)).unwrap_or(tail.len());
         let token = &after_at[..after_at.len() - tail.len() + tail_end];
-        let all = matches!(token, "all" | "全体");
         let matched_name = names
             .iter()
             .filter(|name| {
@@ -97,7 +109,7 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         let token = matched_name
             .filter(|name| name.len() > token.len())
             .map_or(token, String::as_str);
-        if all {
+        if matches!(token, "all" | "全体") {
             for (member, id_lower) in members.iter().zip(&ids) {
                 if seen.insert(id_lower.clone()) {
                     mentions.push(member.effective_id().to_string());
@@ -123,11 +135,10 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         }
         // 2. Exact member_id match (e.g. @codex-2).
         for (member, id_lower) in members.iter().zip(&ids) {
-            if token == id_lower || id_lower.strip_prefix("custom:") == Some(token) {
-                matched_direct = true;
-                if seen.insert(id_lower.clone()) {
-                    mentions.push(member.effective_id().to_string());
-                }
+            if (token == id_lower || id_lower.strip_prefix("custom:") == Some(token))
+                && seen.insert(id_lower.clone())
+            {
+                mentions.push(member.effective_id().to_string());
             }
         }
         // 3. Fallback to agent_type / canonical alias (e.g. @codex, @cc, @agy).
@@ -136,9 +147,16 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         for (member, id_lower) in members.iter().zip(&ids) {
             let key = member.agent_type.to_lowercase();
             let is_alias = if let Some(spec) = token_spec {
-                crate::plugins::agents::canonical_key(&key) == Some(spec.agent_key)
-                    || (spec.agent_key.len() > 2 && key.contains(spec.agent_key))
-                    || (spec.dispatch_key.len() > 2 && key.contains(spec.dispatch_key))
+                match crate::plugins::agents::canonical_key(&key) {
+                    Some(known) => known == spec.agent_key,
+                    // Legacy keys such as desktop-codex and google-agy.
+                    None if !key.starts_with("custom:") => key
+                        .rsplit_once(['-', '_'])
+                        .is_some_and(|(_, suffix)| {
+                            suffix.len() > 2 && (suffix == spec.agent_key || suffix == spec.dispatch_key)
+                        }),
+                    None => false,
+                }
             } else {
                 key == token || key.strip_prefix("custom:") == Some(token)
             };
@@ -1271,6 +1289,48 @@ mod tests {
         ] {
             assert!(!is_silent_swarm_reply(raw), "expected non-silent: {raw:?}");
         }
+    }
+
+    fn mention_members() -> [SwarmMember; 5] {
+        [
+            ("codex", "Codex"),
+            ("claude", "All Hands"),
+            ("custom:omp", "Oh My Pi"),
+            ("custom:compiler", "Compiler"),
+            ("custom:my-codex-tool", "Builder"),
+        ]
+        .map(|(agent_type, display_name)| SwarmMember {
+            agent_type: agent_type.into(),
+            display_name: display_name.into(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn longer_member_names_beat_broadcast_keywords() {
+        let members = mention_members();
+        assert_eq!(parse_swarm_mentions("@All Hands 请接手", &members), ["claude"]);
+        assert_eq!(parse_swarm_mentions("@ALL 请接手", &members).len(), members.len());
+    }
+
+    #[test]
+    fn email_addresses_do_not_trigger_room_members() {
+        let members = mention_members();
+        for message in ["dev@codex.com", "a+b@all.org", "test@claude", r"\@all"] {
+            assert!(parse_swarm_mentions(message, &members).is_empty(), "{message}");
+        }
+        assert_eq!(
+            parse_swarm_mentions("请@Codex，联系 dev@all.org 再 @claude", &members),
+            ["codex", "claude"]
+        );
+    }
+
+    #[test]
+    fn built_in_aliases_do_not_match_unrelated_plugin_names() {
+        let members = mention_members();
+        assert_eq!(parse_swarm_mentions("@omp", &members), ["custom:omp"]);
+        assert_eq!(parse_swarm_mentions("@codex-cli", &members), ["codex"]);
+        assert_eq!(parse_swarm_mentions("@compiler", &members), ["custom:compiler"]);
     }
 
     #[test]
