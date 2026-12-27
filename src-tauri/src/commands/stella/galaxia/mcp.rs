@@ -8,6 +8,8 @@ pub(crate) struct McpDelegateTask {
     pub task: String,
     pub files_boundary: Vec<String>,
     pub thinking: Option<String>,
+    pub model: Option<String>,
+    pub hypernova_worker:Option<crate::commands::hypernova::WorkerScope>,
     pub permission_mode: Option<String>,
     pub cwd: Option<String>,
 }
@@ -65,7 +67,8 @@ async fn ensure_mcp_room(
     let (room_id, turn, active_agent) = update_state(state, |m| {
         if let Some(sid) = clean_sid.as_deref() {
             if let Some(room) = m.swarm_rooms.iter_mut().find(|r| {
-                r.hive.as_ref().is_some_and(|h| {
+                crate::plugins::lumen::normalize_cwd(&r.project_dir)==crate::plugins::lumen::normalize_cwd(cwd)
+                && r.hive.as_ref().is_some_and(|h| {
                     h.mode == "auto"
                         && h.source_session.as_deref() == Some(sid)
                         && h.status != "cancelled"
@@ -164,6 +167,15 @@ pub(crate) async fn delegate_via_mcp(
     app: Option<&AppHandle>,
     req: McpDelegateRequest,
 ) -> Result<Value, String> {
+    delegate_via_mcp_with_room(state,app,req,|_,_|Ok(())).await
+}
+
+/// The native Hypernova orchestrator records the exact room generation before
+/// dispatching workers, so cancellation cannot leave a hidden child run.
+pub(crate) async fn delegate_via_mcp_with_room(
+    state:&AppState,app:Option<&AppHandle>,req:McpDelegateRequest,
+    on_room:impl FnOnce(&str,u32)->Result<(),String>,
+)->Result<Value,String>{
     if req.tasks.is_empty() {
         return Err("galaxia_disperse 的 tasks 不能为空".into());
     }
@@ -196,6 +208,10 @@ pub(crate) async fn delegate_via_mcp(
         ctrl: ctrl.clone(),
     };
     let _stall_monitor = StallMonitorGuard::spawn(app, &room_id, &ctrl);
+    if let Err(err)=on_room(&room_id,turn){
+        if let Some(sid)=req.session_id.as_deref(){cancel_hypernova_room(state,app,sid,&req.cwd,&room_id,turn).await;}
+        return Err(err);
+    }
 
     if !wait_if_paused(state, &room_id, &ctrl, app).await {
         return Err("协作运行已中止".into());
@@ -251,7 +267,7 @@ pub(crate) async fn delegate_via_mcp(
                 title: Some(format!("{} · {}", t.role, t.id)),
                 parent_id: Some(plan_step_id.clone()),
                 reason: Some(goal.clone()),
-                thinking: t.thinking.clone(),
+                thinking:t.thinking.clone(),
                 permission_mode: t.permission_mode.clone(),
                 ..Default::default()
             });
@@ -389,25 +405,25 @@ pub(crate) async fn delegate_via_mcp(
             let worker_prompt =
                 build_worker_prompt(&goal, task_cwd, canonical, &task.role, &boundary_note, None);
             let meta = AgentTurnMeta {
-                model: None,
+                model: task.model.clone(),
                 thinking: task.thinking.clone(),
                 permission_mode: task.permission_mode.clone(),
             };
-            let result = execute_agent_turn_with_nudge(
-                state,
-                app,
-                &ctrl,
-                &room_id,
-                &step_id,
-                canonical,
-                &task.role,
-                task_cwd,
-                &meta,
-                &worker_prompt,
-                vec![step_id.clone()],
-                &mut EmptyTurnNudgeTracker::default(),
-            )
-            .await;
+            let result=if task.model.is_some() {
+                // Hypernova chooses a concrete Magpie model and effort. Use
+                // the same checked Galaxia headless path but preserve its
+                // actual gateway route, rather than inventing model metadata.
+                execute_agent_turn_checked_result(state,canonical,task_cwd,&meta,&worker_prompt,&ctrl,task.hypernova_worker.as_ref()).await
+                    .map(|r|(r.reply.trim().to_owned(),r.actual_model,r.actual_thinking))
+                    .map_err(|err|match err{
+                        TurnExecutionError::EmptyOutput=>"未收到有效输出".into(),
+                        TurnExecutionError::Failed(e)=>e,
+                    })
+            }else{
+                execute_agent_turn_with_nudge(state,app,&ctrl,&room_id,&step_id,canonical,&task.role,task_cwd,&meta,
+                    &worker_prompt,vec![step_id.clone()],&mut EmptyTurnNudgeTracker::default()).await
+                    .map(|reply|(reply,None,None))
+            };
             let finished = now_ms();
             ctrl.record_progress(finished).await;
             let duration = finished.saturating_sub(started);
@@ -440,7 +456,7 @@ pub(crate) async fn delegate_via_mcp(
             }
 
             let out = match result {
-                Ok(reply) => {
+                Ok((reply,actual_model,actual_thinking)) => {
                     let _ = edit_state(state, |m| {
                         let room = swarm_room_mut(m, &room_id)?;
                         set_member_status(room, canonical, "waiting");
@@ -448,6 +464,7 @@ pub(crate) async fn delegate_via_mcp(
                         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
                             s.status = "done".into();
+                            if task.model.is_some(){s.thinking=actual_thinking.clone();}
                             s.result = Some(reply.clone());
                             s.reply_id = Some(msg_id.clone());
                             s.finished_at_ms = Some(finished);
@@ -472,6 +489,10 @@ pub(crate) async fn delegate_via_mcp(
                         "agent": canonical,
                         "role": task.role,
                         "status": "done",
+                        "requested_model":task.model,
+                        "requested_thinking":task.thinking,
+                        "actual_model":actual_model,
+                        "actual_thinking":actual_thinking,
                         "reply": reply,
                         "duration_ms": duration,
                     })

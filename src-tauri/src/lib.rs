@@ -393,6 +393,7 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
                     "quit" => {
+                        commands::hypernova::wake::stop_wake_loop();
                         app.exit(0);
                     }
                     action => plugins::menu_action(app, action),
@@ -420,6 +421,7 @@ pub fn run() {
                 builtin_skills::sync_builtin_skills(&builtin_plugins_cfg).await;
             });
             commands::stella::spawn_nexus_scheduler_loop(app.handle().clone());
+            commands::hypernova::wake::wake_loop(app.handle().clone());
             tauri::async_runtime::spawn(commands::herdr::activity_notify_loop(
                 app.handle().clone(),
             ));
@@ -534,6 +536,15 @@ pub fn run() {
             herdr_agent_delete,
             herdr_agent_rename,
             herdr_agent_send,
+            commands::hypernova::hypernova_get,
+            commands::hypernova::hypernova_configure,
+            commands::hypernova::hypernova_approve,
+            commands::hypernova::hypernova_cancel,
+            commands::hypernova::hypernova_wake,
+            commands::hypernova::hypernova_list_groups,
+            commands::hypernova::hypernova_upsert_group,
+            commands::hypernova::hypernova_delete_group,
+            commands::hypernova::hypernova_report,
             herdr_stage_attachment,
             herdr_read_attachment,
             herdr_read_local_image,

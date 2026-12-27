@@ -1,4 +1,5 @@
 pub(crate) mod native_agent;
+pub(crate) mod hypernova;
 pub mod agent_engine;
 pub mod agents;
 pub mod approvals;

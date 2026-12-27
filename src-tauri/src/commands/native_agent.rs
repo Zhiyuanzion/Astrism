@@ -545,10 +545,15 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
 fn emit(app: &AppHandle, sid: &str, kind: &str, content: &str, raw: Value) {
     let _ = app.emit("herdr-log", json!({"session_id":sid,"kind":kind,"content":content,"raw":raw,"timestamp_ms":now_ms()}));
 }
-struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>, sid: &'a str, round_id: String }
+struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>, sid: &'a str, round_id: String,
+    actual_model:Mutex<Option<String>>,actual_thinking:Mutex<Option<String>> }
 impl plugins::DeltaSink for Sink<'_> {
     fn require_complete(&self)->bool {true}
-    fn request(&self,payload:&serde_json::Map<String,Value>){context::trace_request(self.trace,self.round,payload);}
+    fn request(&self,payload:&serde_json::Map<String,Value>){
+        *self.actual_model.lock().unwrap_or_else(|e|e.into_inner())=payload.get("model").and_then(Value::as_str).map(str::to_owned);
+        *self.actual_thinking.lock().unwrap_or_else(|e|e.into_inner())=payload.get("reasoning_effort").and_then(Value::as_str).map(str::to_owned);
+        context::trace_request(self.trace,self.round,payload);
+    }
 
     fn emit<'a>(&'a self, delta: &'a str, _accumulated: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
@@ -560,7 +565,9 @@ impl plugins::DeltaSink for Sink<'_> {
 }
 
 async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatSession, backend: &Backend,
-    name: &str, args: Value, readonly: bool) -> Result<String, String> {
+    name: &str, args: Value, readonly: bool, policy:&RunPolicy) -> Result<String, String> {
+    if !policy.allows(name){return Err("当前 Hypernova 阶段未启用此工具".into());}
+    policy.validate(state,session,Some(name)).await?;
     {
         let cfg = state.config.read().await;
         super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
@@ -579,6 +586,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
                     let cfg = state.config.read().await;
                     super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
                 }
+                policy.validate(state,session,Some(name)).await?;
                 match backend.native_call(name, args, true).await? {
                     NativeCall::Executed(out) => return Ok(compact(out)),
                     NativeCall::AwaitingConfirmation(_) => return Err("操作未获批准".into()),
@@ -619,6 +627,9 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
             let cfg = state.config.read().await;
             super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
         }
+        // Final check after the user confirmation and hook. Hashline commit
+        // follows synchronously, no old claim may retarget to a new branch.
+        policy.validate(state,session,Some(name)).await?;
         if let Some(prepared) = approved_file {
             // This commit runs synchronously after the final hook and approval
             // checks: no cancellation point may leave a detached writer.
@@ -629,6 +640,54 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
     base_call(state, session, name, args).await
 }
 
+// An internal sentinel distinguishes an explicitly chosen provider-default
+// effort from the ordinary agent setting fallback.
+pub(crate) const HYPERNOVA_MODEL_DEFAULT: &str="__hypernova_model_default";
+fn exact_thinking<'a>(thinking:Option<&'a str>,cfg:&'a plugins::agents::AgentPluginConfig)->Option<&'a str>{
+    if thinking==Some(HYPERNOVA_MODEL_DEFAULT){None}else{plugins::agents::resolve_thinking(thinking,cfg)}
+}
+#[derive(Clone)]
+enum RunPolicy{Normal,HypernovaWrite{network:bool,claim:String},HypernovaReport{revision:String}}
+impl RunPolicy{
+    fn allows(&self,name:&str)->bool{
+        match self{
+            Self::Normal=>true,
+            Self::HypernovaWrite{network,..}=>WORKTREE_READS.contains(&name)||name=="write_file"
+                ||(*network&&matches!(name,"run_command"|"read_command_output"|"lsp_query")),
+            Self::HypernovaReport{..}=>name=="iris_render",
+        }
+    }
+    async fn validate(&self,state:&AppState,session:&AgentChatSession,tool:Option<&str>)->Result<(),String>{
+        match self{
+            Self::Normal=>Ok(()),
+            Self::HypernovaWrite{claim,..}=>super::hypernova::validate_managed_scope(state,session,claim,tool).await,
+            Self::HypernovaReport{revision}=>super::hypernova::validate_report_scope(state,session,revision).await,
+        }
+    }
+}
+pub(crate) fn append_hypernova_turn(config:&Path,id:&str,prompt:&str,reply:&str)->Result<(),String>{
+    let mut turns=load(config,id)?;
+    let uid=format!("{id}-hypernova-{}",now_ms());
+    turns.push(turn("user",uid.clone(),vec![text_block(prompt)]));
+    turns.push(turn("assistant",format!("{uid}-assistant"),vec![text_block(reply)]));
+    save(config,id,&turns)
+}
+pub(crate) async fn run_hypernova_managed(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,
+    model:&str,thinking:Option<&str>,network:bool,claim:&str,trace:&TraceHandle)->Result<Value,String>{
+    let cfg=state.config.read().await.plugins.agent_config("native");
+    if plugins::agents::resolve_permission_mode(None,&cfg)=="readonly"{return Err("Aster 插件当前为只读，未执行修改".into());}
+    run_inner_policy(Some(app),state,session,prompt,Some(model),thinking,Some("confirm"),trace,Backend::app(app.clone()),
+        RunPolicy::HypernovaWrite{network,claim:claim.into()}).await
+}
+pub(crate) async fn run_hypernova_report(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,
+    model:&str,thinking:Option<&str>,revision:&str,trace:&TraceHandle)->Result<Value,String>{
+    {
+        let cfg=state.config.read().await;
+        if cfg.plugins.is_plugin_disabled("iris"){return Err("Iris 插件未启用".into());}
+    }
+    run_inner_policy(Some(app),state,session,prompt,Some(model),thinking,Some("readonly"),trace,Backend::app(app.clone()),
+        RunPolicy::HypernovaReport{revision:revision.into()}).await
+}
 pub(crate) async fn run(app: &AppHandle, state: &AppState, session: &AgentChatSession,
     prompt: &str, model: Option<&str>, thinking: Option<&str>, mode: Option<&str>, trace:&TraceHandle) -> Result<Value, String> {
     run_inner(Some(app), state, session, prompt, model, thinking, mode, trace, Backend::app(app.clone())).await
@@ -637,6 +696,11 @@ pub(crate) async fn run(app: &AppHandle, state: &AppState, session: &AgentChatSe
 async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentChatSession,
     prompt: &str, model: Option<&str>, thinking: Option<&str>, mode: Option<&str>,
     trace:&TraceHandle, backend: Backend) -> Result<Value, String> {
+    run_inner_policy(app,state,session,prompt,model,thinking,mode,trace,backend,RunPolicy::Normal).await
+}
+async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &AgentChatSession,
+    prompt: &str, model: Option<&str>, thinking: Option<&str>, mode: Option<&str>,
+    trace:&TraceHandle, backend: Backend, policy:RunPolicy) -> Result<Value, String> {
     plugins::require_gateway(state).await?;
     let prompt = prompt.trim();
     if prompt.is_empty() { return Err("消息不能为空".into()); }
@@ -651,12 +715,16 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
         return Err("Aster 仅支持变更审批与只读模式".into());
     }
     let readonly = effective_mode == "readonly";
-    let thinking = plugins::agents::resolve_thinking(thinking, &plugin_cfg);
+    let thinking = exact_thinking(thinking,&plugin_cfg);
     let mut defs = local_defs();
     defs.extend(native::native_definitions(&cfg));
     let mut defs = filter_defs(defs, &plugin_cfg, readonly)?;
+    defs.retain(|d|policy.allows(d["function"]["name"].as_str().unwrap_or_default()));
     if !lsp::available(&plugin_cfg.lsp_servers,&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
-    let mut catalog=context::Catalog::new(defs,&plugin_cfg);
+    // Hypernova is restricted to its phase-specific catalog, not a deferred
+    // general catalog that might later activate Iris or delegation tools.
+    let mut catalog=if matches!(policy,RunPolicy::Normal){context::Catalog::new(defs,&plugin_cfg)}
+        else{context::Catalog::restricted(defs)};
     let backend = backend.native(NativeScope::new(Some(&session.cwd), &session.id));
     let model = model.filter(|m| !m.trim().is_empty()).ok_or("请先选择模型网关中的模型")?;
     let mut turns = load(&state.config_path, &session.id)?;
@@ -669,12 +737,25 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
     turns.push(turn("assistant", assistant_id, Vec::new()));
     save(&state.config_path,&session.id,&turns)?;
     let mut calls = 0usize;
+    let mut successful_writes=0usize;
+    let mut mutation_errors=0usize;
+    let mut successful_iris=0usize;
+    let mut effective_model=None;
+    let mut effective_thinking=None;
+    let mut effort_downgraded=false;
     let mut reply = String::new();
     for round in 0usize.. {
-        let sink = Sink { trace, round, app, sid: &session.id, round_id: format!("{user_id}-{round}") };
+        policy.validate(state,session,None).await?;
+        let sink = Sink { trace, round, app, sid: &session.id, round_id: format!("{user_id}-{round}"),actual_model:Default::default(),actual_thinking:Default::default() };
         context::compact_results(&mut messages, budget.tools);
         let defs=catalog.active.clone();
         let response = plugins::chat_with_tools(state,model,thinking,messages.clone(),Some(&defs[..]),&sink).await?;
+        if !matches!(policy,RunPolicy::Normal){
+            effective_model=sink.actual_model.lock().unwrap_or_else(|e|e.into_inner()).clone();
+            effective_thinking=sink.actual_thinking.lock().unwrap_or_else(|e|e.into_inner()).clone();
+            if effective_model.as_deref()!=Some(model){return Err("网关实际模型与审核路由不同；未执行后续工具".into());}
+            effort_downgraded|=effective_thinking.as_deref()!=thinking;
+        }
         context::check_response(&response,trace)?;
         if !response.content.trim().is_empty() {
             turns.last_mut().unwrap().blocks.push(text_block(&response.content));
@@ -703,7 +784,7 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
                 Err("工具未启用".into())
             } else { match args {
                 Ok(args) if tc.name=="load_tools" => catalog.activate(&args),
-                Ok(args) if args.is_object() => execute(app,state,session,&backend,&tc.name,args,readonly).await,
+                Ok(args) if args.is_object() => execute(app,state,session,&backend,&tc.name,args,readonly,&policy).await,
                 Ok(_) => Err("工具参数必须为 JSON 对象".into()),
                 Err(e) => Err(e),
             }};
@@ -715,6 +796,9 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
                 },
                 Err(err) => (compact(json!({"error":err})),true),
             };
+            if tc.name=="write_file"&&!error{successful_writes+=1;}
+            if matches!(tc.name.as_str(),"write_file"|"run_command")&&error{mutation_errors+=1;}
+            if tc.name=="iris_render"&&!error{successful_iris+=1;}
             if tc.name=="update_plan" && !error {
                 let raw_plan = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };
                 if let Some(validated) = serde_json::from_str::<Value>(raw_plan).ok()
@@ -737,22 +821,28 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
         }
     }
     save(&state.config_path,&session.id,&turns)?;
-    Ok(json!({"reply":reply.trim(),"actual_model":model,"actual_thinking":thinking,
-        "agent_session_id":session.id,"duration_ms":started.elapsed().as_millis() as u64,"mode":"native-tools"}))
+    Ok(json!({"reply":reply.trim(),"actual_model":if matches!(policy,RunPolicy::Normal){Some(model.to_owned())}else{effective_model},
+        "actual_thinking":if matches!(policy,RunPolicy::Normal){thinking.map(str::to_owned)}else{effective_thinking},
+        "effort_downgraded":effort_downgraded,
+        "agent_session_id":session.id,"duration_ms":started.elapsed().as_millis() as u64,"mode":"native-tools",
+        "successful_writes":successful_writes,"mutation_errors":mutation_errors,"successful_iris":successful_iris}))
 }
 
 /// A Stella/Galaxia worker can use the same built-in model and read-only local
 /// tools without a panel approval card. Mutations are unavailable in headless
 /// runs; requesting them must use a managed Native conversation.
 pub(crate) async fn headless(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, trace:&TraceHandle) -> Result<AgentTurnResult,String> {
-    headless_inner(state, cwd, model, thinking, prompt, false,trace).await
+    headless_inner(state, cwd, model, thinking, prompt, false,trace,None).await
 }
 
 pub(crate) async fn headless_collaboration(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, trace:&TraceHandle) -> Result<AgentTurnResult,String> {
-    headless_inner(state, cwd, model, thinking, prompt, true,trace).await
+    headless_inner(state, cwd, model, thinking, prompt, true,trace,None).await
 }
 
-async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, collaboration: bool,trace:&TraceHandle) -> Result<AgentTurnResult,String> {
+pub(crate) async fn headless_hypernova_worker(state:&AppState,cwd:Option<&str>,model:Option<&str>,thinking:Option<&str>,prompt:&str,collaboration:bool,trace:&TraceHandle,worker:&super::hypernova::WorkerScope)->Result<AgentTurnResult,String>{
+    headless_inner(state,cwd,model,thinking,prompt,collaboration,trace,Some(worker)).await
+}
+async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, collaboration: bool,trace:&TraceHandle,worker:Option<&super::hypernova::WorkerScope>) -> Result<AgentTurnResult,String> {
     plugins::require_gateway(state).await?;
     let cfg = {
         let cfg = state.config.read().await;
@@ -760,7 +850,8 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
         cfg.plugins.clone()
     };
     let plugin_cfg=cfg.agent_config("native");
-    let thinking=plugins::agents::resolve_thinking(thinking,&plugin_cfg);
+    let hypernova_worker=worker.is_some();
+    let thinking=if hypernova_worker{thinking}else{exact_thinking(thinking,&plugin_cfg)};
     let cwd = cwd.ok_or("原生 Agent 需要工作目录")?;
     let root = base_tools::validate_safe_path(cwd,false,true)?;
     let cwd = root.to_string_lossy();
@@ -771,12 +862,16 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
     if model.trim().is_empty() { return Err("请先选择 Aster 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
     let mut defs=headless_defs(&plugin_cfg)?;
+    // Configured LSP is a local executable, not a network/OS sandbox. Keep
+    // autonomous read-only Hypernova workers to built-in reads.
+    if hypernova_worker{defs.retain(|d|d["function"]["name"]!="lsp_query");}
     if !lsp::available(&plugin_cfg.lsp_servers,&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
     let _ = plugins::magpie::ensure_context_window(&state.http, &cfg.magpie, &model).await;
     let budget = context::Budget::for_model(&cfg,&model);
     let mut messages=context::messages(state,&cfg,&session,prompt,&[],true,budget,trace).await?;
     for round in 0usize.. {
-        let sink = Sink { trace, round, app:None,sid:"",round_id:String::new() };
+        if let Some(w)=worker{super::hypernova::validate_worker_scope(state,&session.cwd,w).await?;}
+        let sink = Sink { trace, round, app:None,sid:"",round_id:String::new(),actual_model:Default::default(),actual_thinking:Default::default() };
         context::compact_results(&mut messages, budget.tools);
         let output = if collaboration {
             plugins::collaboration_chat_with_tools(state,&model,thinking,messages.clone(),Some(&defs[..]),&sink).await?
@@ -785,10 +880,14 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
         };
         context::check_response(&output,trace)?;
         if output.tool_calls.is_empty() {
-            return Ok(AgentTurnResult { reply:output.content, actual_model:Some(model), mode:"native-readonly".into(),..Default::default() });
+            return Ok(AgentTurnResult { reply:output.content,
+                actual_model:sink.actual_model.lock().unwrap_or_else(|e|e.into_inner()).clone().or_else(||Some(model)),
+                actual_thinking:sink.actual_thinking.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+                mode:"native-readonly".into(),..Default::default() });
         }
         messages.push(json!({"role":"assistant","content":if output.content.trim().is_empty() { Value::Null } else { json!(output.content) },"tool_calls":output.tool_calls.iter().map(|c|json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>() }));
         for tc in output.tool_calls {
+            if let Some(w)=worker{super::hypernova::validate_worker_scope(state,&session.cwd,w).await?;}
             let raw_args = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };
             let result = if !defs.iter().any(|d|d["function"]["name"].as_str()==Some(&tc.name)) { Err("不支持此工具".into()) }
                 else { match serde_json::from_str::<Value>(raw_args) {

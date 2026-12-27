@@ -1,3 +1,4 @@
+import { createHypernovaController, renderHypernovaPlan } from "./hypernova.js";
 import { openArchModal } from "./iris-arch.js";
 import { flyStellaAvatar } from "./stella-avatar.js";
 import { createStreamRenderer } from "./herdr-stream.js";
@@ -366,6 +367,20 @@ export function initHerdrView(container, hooks = {}) {
   const subpanelPaneEl = container.querySelector("#herdr-subpanel-pane");
   const composerWrapEl = container.querySelector("#herdr-composer-wrap");
   const pinnedPlanEl = container.querySelector("#herdr-pinned-plan");
+  let chatHypernovaPicker = null, draftHypernovaPicker = null;
+  const hypernova = createHypernovaController({
+    onUpdate: sid => {
+      if (sid == null) { draftHypernovaPicker?.refresh(); return; }
+      if (activeSubView !== "chat" || store.herdr.selectedSessionId !== sid) return;
+      chatHypernovaPicker?.refresh();
+      paintPinnedPlan(null, sid);
+    },
+    onError: (sid, message) => controls.setNotice(sid, message),
+    onContinue: sid => {
+      if (controls.active(sid) || activeStreams.has(sid)) return;
+      return sendChatMessage(sid, "继续执行已审核计划");
+    },
+  });
   let pinnedPlanCollapsed = false;
   let pinnedPlanSig = "";
   let pinnedPlanSid = "";
@@ -382,6 +397,7 @@ export function initHerdrView(container, hooks = {}) {
         <button type="button" class="herdr-pinned-plan-toggle" data-pinned-toggle>${pinnedPlanCollapsed ? "展开" : "收起"}</button>
       </div>
       <div class="herdr-pinned-plan-body"><section class="turn-plan" aria-label="任务步骤"><ul data-pinned-list></ul></section></div>
+      <div data-hypernova-plan hidden></div>
     `;
     pinnedPlanDom = {
       head: pinnedPlanEl.querySelector(".herdr-pinned-plan-head"),
@@ -390,6 +406,7 @@ export function initHerdrView(container, hooks = {}) {
       current: pinnedPlanEl.querySelector("[data-pinned-current]"),
       toggle: pinnedPlanEl.querySelector("[data-pinned-toggle]"),
       list: pinnedPlanEl.querySelector("[data-pinned-list]"),
+      hypernova: pinnedPlanEl.querySelector("[data-hypernova-plan]"),
     };
     return pinnedPlanDom;
   };
@@ -401,10 +418,10 @@ export function initHerdrView(container, hooks = {}) {
     if (dom?.toggle) dom.toggle.textContent = pinnedPlanCollapsed ? "展开" : "收起";
   };
   pinnedPlanEl?.addEventListener("click", (e) => {
-    if (e.target.closest(".herdr-pinned-plan-head")) togglePinnedPlan();
+    if (e.target.closest(".herdr-pinned-plan-head:not(.hn-plan-head)")) togglePinnedPlan();
   });
   pinnedPlanEl?.addEventListener("keydown", (e) => {
-    if ((e.key === "Enter" || e.key === " ") && e.target.closest(".herdr-pinned-plan-head")) {
+    if ((e.key === "Enter" || e.key === " ") && e.target.closest(".herdr-pinned-plan-head:not(.hn-plan-head)")) {
       e.preventDefault();
       togglePinnedPlan();
     }
@@ -464,6 +481,39 @@ export function initHerdrView(container, hooks = {}) {
 
   function paintPinnedPlan(steps, sid = store.herdr.selectedSessionId) {
     if (!pinnedPlanEl) return;
+    const hn = sid && hypernova.state(sid);
+    const hnVisible = hn?.enabled;
+    if (hnVisible && activeSubView === "chat" && sid === store.herdr.selectedSessionId) {
+      const dom = ensurePinnedPlanDom();
+      dom.head.hidden = true;
+      dom.list.closest(".herdr-pinned-plan-body").hidden = true;
+      pinnedPlanEl.classList.remove("is-collapsed");
+      pinnedPlanSig = ""; pinnedPlanSid = sid;
+      renderHypernovaPlan(dom.hypernova, hn, {
+        busy: hypernova.busy(sid) || activeStreams.has(sid),
+        cancelling: hypernova.cancelling(sid),
+        error: hypernova.error(sid), onApprove: revision => hypernova.approve(sid, revision),
+        onCancel: () => hypernova.cancel(sid), onWake: () => hypernova.wake(sid),
+        onContinue: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"继续执行已审核计划"),
+        onSettings: () => hypernova.picker(sid,true).settings(),
+        onReport: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"生成 Hypernova Iris 报告"),
+        onSwarm: async roomId => {
+          try {
+            if (!roomById(roomId)) applyNexusSnapshot(await api.nexusLoadState());
+            if (activeSubView !== "chat" || store.herdr.selectedSessionId !== sid) return;
+            if (!roomById(roomId)) throw Error("项目群聊尚未同步，请稍后重试");
+            openSwarmRoom(roomId);
+          } catch (error) { controls.setNotice(sid,String(error?.message||error)); }
+        },
+      });
+      pinnedPlanEl.hidden = false;
+      return;
+    }
+    if (pinnedPlanDom) {
+      pinnedPlanDom.hypernova.hidden = true;
+      pinnedPlanDom.head.hidden = false;
+      pinnedPlanDom.list.closest(".herdr-pinned-plan-body").hidden = false;
+    }
     const rows = normalizeTodoRows(steps);
     if (!rows.length || activeSubView !== "chat") {
       if (!pinnedPlanEl.hidden || pinnedPlanSig !== "") {
@@ -2530,6 +2580,7 @@ export function initHerdrView(container, hooks = {}) {
   function clearComposerModelPicker() {
     const modelHost = container.querySelector("#chat-model-picker");
     if (!modelHost) return;
+    chatHypernovaPicker = null;
     if (modelHost.childElementCount || chatPickerSig !== "__none__") {
       modelHost.innerHTML = "";
       chatPickerSig = "__none__";
@@ -2547,20 +2598,25 @@ export function initHerdrView(container, hooks = {}) {
     }
     // One popover holding BOTH sections; skip remount so open menus survive.
     const cap = getAgentCapabilities(session.agent);
-    const sig = `${session.id}|${session.agent}|${effectiveModel}|${effectiveThinking}|${options.length}|${cached?.configuredModel || ""}|${(cap?.thinkingLevels || []).join(",")}|${cap?.thinkingEmbedded ? 1 : 0}`;
+    const pickerSignature = (model, thinking) => JSON.stringify([session.id,session.agent,model,thinking,cached?.source,options.map(o=>o.value),catalogThinkingFor(session.agent,model).levels,cap?.thinkingEmbedded]);
+    const sig = pickerSignature(effectiveModel,effectiveThinking);
     if (sig === chatPickerSig && modelHost.childElementCount) return;
     chatPickerSig = sig;
-    mountModelThinkingPopover(modelHost, {
+    const isAster = catalogKey(session.agent) === "native";
+    const supportsNova = isAster && String(session.id).startsWith("chat-");
+    chatHypernovaPicker = mountModelThinkingPopover(modelHost, {
       options,
       agent: session.agent,
       currentModel: effectiveModel,
       currentThinking: effectiveThinking,
-      onChange: (model, think) => {
+      hypernova: isAster ? hypernova.picker(session.id,supportsNova) : null,
+      onChange: (model, think, {preservePicker=false}={}) => {
         composerChoices.set(session.id, { model, thinking: think });
-        chatPickerSig = "";
+        chatPickerSig = preservePicker ? pickerSignature(model,think) : "";
         renderConversation();
       },
     });
+    if (supportsNova) hypernova.read(session.id);
     if (!isAgentCatalogLoaded(session.agent)) {
       loadAgentCatalog(session.agent).then(() => {
         if (activeSubView !== "chat" || store.herdr.selectedSessionId !== session.id) return;
@@ -2980,11 +3036,12 @@ export function initHerdrView(container, hooks = {}) {
         const agentType = selectedNewChatAgent;
         const options = catalogModelOptions(agentType);
         const { model: effectiveModel, thinking: effectiveThinking } = deckSelection(agentType);
-        mountModelThinkingPopover(newChatPickerHost, {
+        draftHypernovaPicker = mountModelThinkingPopover(newChatPickerHost, {
           options,
           agent: agentType,
           currentModel: effectiveModel,
           currentThinking: effectiveThinking,
+          hypernova: catalogKey(agentType) === "native" ? hypernova.draftPicker() : null,
           onChange: (model, think) => {
             selectedDeckModelByAgent.set(agentType, model || null);
             selectedDeckThinkingByAgent.set(agentType, think || null);
@@ -3114,9 +3171,18 @@ export function initHerdrView(container, hooks = {}) {
           // Do not block new-chat submission on slow CLI catalog probing; warm it in background.
           if (!isAgentCatalogLoaded(agent)) void loadAgentCatalog(agent);
           const { model, thinking } = deckSelection(agent);
+          const hnDraft = catalogKey(agent) === "native" ? hypernova.draft() : null;
+          if (hnDraft?.enabled && !model) throw new Error("Hypernova 需要先选择模型");
           const targetDir = await resolveTargetWorkingDir(isTemp, folder);
           const session = await api.herdrAgentCreate(agent, targetDir || null, Array.from(text.split(/\r?\n/)[0] || files[0]?.name || "").slice(0,60).join("") || null, model, thinking);
           if (!session?.id) throw new Error("创建会话失败");
+          if (hnDraft?.enabled) {
+            // First send must not race the configuration or silently fall
+            // back to normal mode if configuration fails.
+            try { await hypernova.configureNew(session.id,hnDraft); }
+            catch (error) { registerChat(session); renderSidebar(); throw error; }
+            hypernova.clearDraft();
+          }
           if (folderIdAtSubmit) saveAgentFolderChoice(agent, folderIdAtSubmit);
           if (!isTemp && targetDir) rememberDir(targetDir);
           attachments.consume(NEW_FILES, files);
