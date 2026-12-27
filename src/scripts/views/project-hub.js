@@ -1,6 +1,6 @@
 // Project Hub View: clicking a project folder opens this 2-pane workspace:
 //   Main area  — full-canvas Galaxia Project StarMap (project at center, conversations orbiting)
-//   Right pane — docked sidebar with segmented tabs: Lumen | Worktree | 群聊
+//   Right pane — docked sidebar for Lumen / Worktree / 群聊 (tabs live in the main topbar)
 import { api } from "../api.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
@@ -9,7 +9,6 @@ import { applyNexusStateSnapshot, getPluginSwarmAgents } from "./stella-shared.j
 import { escapeHtml as esc, store, subscribeStore } from "../store.js";
 
 const WIDTH_KEY = "astrism.projectHubSideWidth";
-const COLLAPSED_KEY = "astrism.projectHubSideCollapsed";
 const MIN_SIDE_WIDTH = 280;
 const MIN_MAIN_WIDTH = 300;
 
@@ -20,8 +19,6 @@ const ICONS = {
   plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
   enter: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>`,
   msg: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg>`,
-  collapse: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`,
-  expand: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>`,
 };
 
 function normalizeProjectDir(p) {
@@ -179,6 +176,7 @@ export function renderProjectHub(
     avatar = null,
     markdown = null,
     onExit = null,
+    topbarTabsHost = null,
   } = {},
 ) {
   if (!hostEl) return { destroy() {}, refresh() {} };
@@ -189,41 +187,36 @@ export function renderProjectHub(
 
   let destroyed = false;
   let activeTab = "lumen";
-  let sideCollapsed = false;
-  try {
-    sideCollapsed = localStorage.getItem(COLLAPSED_KEY) === "1";
-  } catch {
-    sideCollapsed = false;
+
+  if (topbarTabsHost) {
+    topbarTabsHost.innerHTML = `
+      <button type="button" class="btn btn-sm project-hub-topbar-back" data-hub-exit title="返回对话" aria-label="返回对话">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.2 5.2 8 10 12.8"/><path d="M5.6 8h7.6"/></svg>
+        <span>返回对话</span>
+      </button>
+      <div class="project-hub-tabs" role="tablist" aria-label="项目视图">
+        <button type="button" class="project-hub-tab is-active" role="tab" aria-selected="true" data-hub-tab="lumen">
+          ${ICONS.lumen}<span>Lumen</span>
+        </button>
+        <button type="button" class="project-hub-tab" role="tab" aria-selected="false" data-hub-tab="worktree">
+          ${ICONS.worktree}<span>Worktree</span>
+        </button>
+        <button type="button" class="project-hub-tab" role="tab" aria-selected="false" data-hub-tab="swarm">
+          ${ICONS.swarm}<span>群聊</span>
+          <span class="project-hub-tab-count" data-hub-swarm-count hidden>0</span>
+        </button>
+      </div>
+    `;
+    topbarTabsHost.hidden = false;
   }
 
   hostEl.innerHTML = `
-    <div class="project-hub-layout${sideCollapsed ? " is-side-collapsed" : ""}">
+    <div class="project-hub-layout">
       <div class="project-hub-main">
         <div class="project-hub-starmap-host" data-hub-starmap></div>
-        <button type="button" class="project-hub-side-reopen" data-hub-expand ${sideCollapsed ? "" : "hidden"} title="展开项目侧栏 (Lumen / Worktree / 群聊)" aria-label="展开项目侧栏">
-          ${ICONS.expand}
-          <span>Lumen / Worktree / 群聊</span>
-        </button>
       </div>
-      <div class="project-hub-resizer" data-hub-resizer role="separator" aria-orientation="vertical" aria-label="调整项目侧栏宽度" tabindex="0" ${sideCollapsed ? "hidden" : ""}></div>
-      <aside class="project-hub-side" data-hub-side aria-label="${esc(label)} 侧栏" ${sideCollapsed ? "hidden" : ""}>
-        <header class="project-hub-side-head">
-          <div class="project-hub-tabs" role="tablist" aria-label="项目侧栏视图">
-            <button type="button" class="project-hub-tab is-active" role="tab" aria-selected="true" data-hub-tab="lumen">
-              ${ICONS.lumen}<span>Lumen</span>
-            </button>
-            <button type="button" class="project-hub-tab" role="tab" aria-selected="false" data-hub-tab="worktree">
-              ${ICONS.worktree}<span>Worktree</span>
-            </button>
-            <button type="button" class="project-hub-tab" role="tab" aria-selected="false" data-hub-tab="swarm">
-              ${ICONS.swarm}<span>群聊</span>
-              <span class="project-hub-tab-count" data-hub-swarm-count hidden>0</span>
-            </button>
-          </div>
-          <button type="button" class="library-icon lumen-head-icon-btn project-hub-collapse-btn" data-hub-collapse title="收起侧栏" aria-label="收起侧栏">
-            ${ICONS.collapse}
-          </button>
-        </header>
+      <div class="project-hub-resizer" data-hub-resizer role="separator" aria-orientation="vertical" aria-label="调整项目侧栏宽度" tabindex="0"></div>
+      <aside class="project-hub-side" data-hub-side aria-label="${esc(label)} 侧栏">
         <div class="project-hub-side-body">
           <div class="project-hub-tab-pane is-lumen" role="tabpanel" data-hub-pane="lumen"></div>
           <div class="project-hub-tab-pane is-worktree" role="tabpanel" data-hub-pane="worktree" hidden></div>
@@ -271,12 +264,12 @@ export function renderProjectHub(
   const starmapHost = hostEl.querySelector("[data-hub-starmap]");
   const resizerEl = hostEl.querySelector("[data-hub-resizer]");
   const sideEl = hostEl.querySelector("[data-hub-side]");
-  const expandBtn = hostEl.querySelector("[data-hub-expand]");
-  const collapseBtn = hostEl.querySelector("[data-hub-collapse]");
   const lumenPane = hostEl.querySelector('[data-hub-pane="lumen"]');
   const worktreePane = hostEl.querySelector('[data-hub-pane="worktree"]');
   const swarmPane = hostEl.querySelector('[data-hub-pane="swarm"]');
-  const swarmCountEl = hostEl.querySelector("[data-hub-swarm-count]");
+  const topbarScope = topbarTabsHost || hostEl;
+  const exitBtn = topbarScope.querySelector("[data-hub-exit]");
+  const swarmCountEl = topbarScope.querySelector("[data-hub-swarm-count]");
   const swarmBarEl = hostEl.querySelector("[data-hub-swarm-bar]");
   const swarmSummaryEl = hostEl.querySelector("[data-hub-swarm-summary]");
   const swarmToggleBtn = hostEl.querySelector("[data-hub-swarm-toggle]");
@@ -288,7 +281,7 @@ export function renderProjectHub(
   const swarmCancelBtn = hostEl.querySelector("[data-hub-swarm-cancel]");
   const swarmSubmitBtn = hostEl.querySelector("[data-hub-swarm-submit]");
   const swarmListEl = hostEl.querySelector("[data-hub-swarm-list]");
-  const tabBtns = [...hostEl.querySelectorAll("[data-hub-tab]")];
+  const tabBtns = [...topbarScope.querySelectorAll("[data-hub-tab]")];
 
   let swarmCreating = false;
   let swarmFormOpen = false;
@@ -511,6 +504,7 @@ export function renderProjectHub(
     projectName: label,
     exitLabel: "返回对话",
     enableEscape: true,
+    hideNavBar: true,
     avatar,
     markdown,
     onExit: () => {
@@ -518,7 +512,6 @@ export function renderProjectHub(
     },
     onOpenLumen: () => {
       setTab("lumen");
-      setCollapsed(false);
     },
     onOpenSession: openSession,
     onOpenRoom: openRoom,
@@ -555,32 +548,10 @@ export function renderProjectHub(
     }
   };
 
-  const setCollapsed = (nextCollapsed) => {
-    if (destroyed) return;
-    sideCollapsed = Boolean(nextCollapsed);
-    layoutEl.classList.toggle("is-side-collapsed", sideCollapsed);
-    sideEl.hidden = sideCollapsed;
-    resizerEl.hidden = sideCollapsed;
-    expandBtn.hidden = !sideCollapsed;
-    if (sideCollapsed) {
-      wtCtrl?.hide?.();
-    } else if (activeTab === "worktree") {
-      ensureWorktree();
-    } else if (activeTab === "swarm") {
-      renderSwarmPane();
-    }
-    try {
-      localStorage.setItem(COLLAPSED_KEY, sideCollapsed ? "1" : "0");
-    } catch {
-      /* ignore */
-    }
-  };
-
   for (const btn of tabBtns) {
     btn.addEventListener("click", () => setTab(btn.dataset.hubTab));
   }
-  collapseBtn?.addEventListener("click", () => setCollapsed(true));
-  expandBtn?.addEventListener("click", () => setCollapsed(false));
+  exitBtn?.addEventListener("click", () => onExit?.());
 
   renderSwarmPane();
 
@@ -593,6 +564,10 @@ export function renderProjectHub(
     starmapCtrl?.destroy?.();
     lumenCtrl?.destroy?.();
     wtCtrl?.hide?.();
+    if (topbarTabsHost) {
+      topbarTabsHost.replaceChildren();
+      topbarTabsHost.hidden = true;
+    }
     if (hostEl.contains(layoutEl)) {
       layoutEl.remove();
     }
@@ -603,7 +578,7 @@ export function renderProjectHub(
     starmapCtrl?.refresh?.();
     lumenCtrl?.refresh?.();
     renderSwarmPane();
-    if (activeTab === "worktree" && !sideCollapsed) {
+    if (activeTab === "worktree") {
       ensureWorktree();
     }
   };

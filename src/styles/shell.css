@@ -516,37 +516,6 @@ button {
   cursor: pointer;
 }
 
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  font-size: 11px;
-  font-weight: 500;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface-paper);
-  color: var(--ink-soft);
-}
-
-.status-badge.is-online {
-  border-color: rgba(22, 145, 92, 0.36);
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.status-badge.is-retrying {
-  border-color: var(--gold);
-  background: var(--gold-soft);
-  color: var(--ink-soft);
-}
-
-.status-badge.is-offline {
-  border-color: rgba(217, 70, 70, 0.36);
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
 .status-dot {
   width: 6px;
   height: 6px;

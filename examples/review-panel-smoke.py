@@ -44,7 +44,8 @@ with sync_playwright() as pw:
     page.get_by_role("button",name="审阅",exact=True).click()
     expect(page.get_by_text("要把行批注",exact=False)).to_be_visible()
     expect(page.locator("[data-compose] textarea")).to_have_count(0)
-    page.get_by_label("提交说明 / PR 标题").fill("Fixture")
+    page.get_by_role("button",name="Pull Request",exact=True).click()
+    page.get_by_label("PR 标题").fill("Fixture")
     page.get_by_role("button",name="提交 → 推送 → 开 PR",exact=True).click()
     page.get_by_role("button",name="取消",exact=True).click()
     assert page.evaluate("ctx.ops") == []
@@ -81,11 +82,15 @@ with sync_playwright() as pw:
       const {initHerdrView}=await import("/scripts/views/herdr.js");
       const sid="chat-review-exact";
       store.herdr.agentSessions=[{id:sid,cwd:"C:\\fixture\\topic",agent:"codex",title:"Review fixture",agent_session_id:"hub-fixture",created_ms:1,updated_ms:1}];
+      store.herdr.logsBySession.set(sid,[{kind:"assistant",content:"fixture review context"}]);
       const view=initHerdrView(document.getElementById("app"));
       await view.selectSession(sid);
       api.herdrAgentSend=async(id,text)=>{window.transport={id,text};return {reply:"Fixture accepted",tools:[]}};
+      const btn=document.createElement("button");
+      btn.dataset.gitReview="";
+      document.getElementById("herdr-chat-pane").appendChild(btn);
+      btn.click();
     }""")
-    page.locator("#session-git-review").click()
     page.locator(".diff-removed").click()
     page.get_by_role("textbox",name="旧 L2–2：写下修改意见").fill("请保留旧路径兼容性")
     page.get_by_role("button",name="保存批注").click()
@@ -94,5 +99,5 @@ with sync_playwright() as pw:
     page.wait_for_function("window.transport?.id==='chat-review-exact'")
     note=json.loads(page.evaluate("transport.text").split("\n",1)[1])["comments"][0]
     assert (note["side"],note["start"],note["end"],note["comment"])==("old",2,2,"请保留旧路径兼容性")
-    print("PASS: real conversation toolbar → old-line review → sendChatMessage → exact session transport.")
+    print("PASS: real conversation review entry → old-line review → sendChatMessage → exact session transport.")
     browser.close()

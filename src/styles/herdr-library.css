@@ -475,3 +475,15 @@
 .reference-body { font:13px/1.65 var(--font-sans); white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; color:var(--ink); }
 #library-reference > p { padding:10px 14px; border-top:1px solid var(--line); font:12px/1.55 var(--font-sans); color:var(--ink-muted); }
 .reference-visible .harness-breadcrumb .tag { display:none !important; }
+
+.library-icon.project-action { width:auto; padding-inline:6px; color:var(--ink); white-space:nowrap; }
+.harness-topbar { container: projectbar / inline-size; }
+@container projectbar (max-width: 605px) {
+  .project-hub-topbar-back span, .project-hub-tab svg { display:none; }
+  .project-hub-tabs .project-hub-tab { padding-inline:5px; }
+}
+@container projectbar (max-width: 460px) {
+  #library-back, #library-forward { display:none; }
+  .project-hub-topbar-slot { gap:3px; }
+  .library-icon.project-action { padding-inline:3px; }
+}

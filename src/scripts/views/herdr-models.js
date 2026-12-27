@@ -5,7 +5,7 @@ import { escapeHtml } from "../store.js";
 import { messageIcon } from "./herdr-messages.js";
 
 export const AGENT_CATALOG_CACHE = new Map();
-export const THINKING_LABELS = { off: "无", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
+export const THINKING_LABELS = { none: "关闭", off: "无", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
 const PROBLEM_LABELS = {
   missing: "CLI 未安装",
   timeout: "读取超时",

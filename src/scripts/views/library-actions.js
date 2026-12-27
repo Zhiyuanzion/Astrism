@@ -11,7 +11,7 @@ const menuItem = (label,onSelect,shortcut,disabled=false) => ({label,onSelect,sh
 const checked = value => value ? "✓" : "";
 
 export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open,refresh,rename,remove,
-  onArchive,openNew,addFolder,currentPath,controls,isVisible,expand,settings,effort,fork,reference}) {
+  onArchive,openNew,addFolder,currentPath,openLogic,openGit,controls,isVisible,expand,settings,effort,fork,reference}) {
   const dialogs = libraryDialogs(container);
   const {notify} = dialogs;
   const {prefs,owners,sections} = lib;
@@ -38,6 +38,8 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("back","后退 (Ctrl+[)","back")}
     ${iconButton("forward","前进 (Ctrl+])","forward")}</div>`);
   bar.insertAdjacentHTML("beforeend",`<div class="library-nav">
+    <button type="button" class="library-icon project-action" id="library-logic" title="项目逻辑图 · 功能与调用关系" hidden>逻辑图</button>
+    <button type="button" class="library-icon project-action" id="library-git" title="Git · Commit / Push / 开 PR" hidden>Git</button>
     ${iconButton("files","浏览项目文件 (Ctrl+Shift+E)","folder")}
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
     ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
@@ -118,6 +120,8 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   function setPref(key,value) {prefs[key] = value;commit();}
   function topState() {
     const path = currentPath();
+    $("#library-logic").hidden = !path;
+    $("#library-git").hidden = !path;
     $("#library-files").hidden = !path;
     $("#library-find").hidden = !selected();
     syncProjectFilesRoot(path);
@@ -438,6 +442,8 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   $("#library-archive").onclick = showArchive;
   $("#library-organize").onclick = e => organize(e.currentTarget);
   $("#library-toggle").onclick = toggle;
+  $("#library-logic").onclick = () => openLogic(currentPath());
+  $("#library-git").onclick = () => openGit(currentPath());
   $("#library-files").onclick = () => {if (currentPath()) openProjectFiles(currentPath());};
   $("#library-find").onclick = () => controls.openFind();
   $("#library-more").onclick = e => {

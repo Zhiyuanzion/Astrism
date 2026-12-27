@@ -1,3 +1,4 @@
+import { openArchModal } from "./iris-arch.js";
 import { flyStellaAvatar } from "./stella-avatar.js";
 import { createStreamRenderer } from "./herdr-stream.js";
 import { installComposerSuggestions } from "./herdr-suggestions.js";
@@ -13,7 +14,7 @@ import {
   agentPermissionFor, agentServiceKey,
 } from "../chat-display.js";
 import { api } from "../api.js";
-import { closeCodePreview, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
+import { openCodePreview, closeCodePreview, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
   createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
   NEW_FILES,
@@ -269,9 +270,8 @@ export function initHerdrView(container, hooks = {}) {
             <span class="tag" id="herdr-active-agent" style="display:none;"></span>
             <span class="tag" id="herdr-ws-tag">STREAM: idle</span>
           </div>
-          <span class="status-badge herdr-inline-status" id="herdr-status-badge"><span class="status-dot"></span>等待连接</span>
+          <div class="project-hub-topbar-slot" id="project-hub-topbar-slot" hidden></div>
           <button class="btn btn-sm" id="herdr-refresh-btn" hidden aria-hidden="true">刷新</button>
-          <button type="button" class="btn btn-sm" id="session-git-review" hidden title="审阅此会话工作树">审阅</button>
           <button type="button" class="btn btn-sm lumen-topbar-capsule" id="lumen-session-btn" data-session-lumen hidden title="会话级 Lumen 状态" aria-haspopup="dialog" aria-expanded="false">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
             <span>Lumen</span>
@@ -330,7 +330,6 @@ export function initHerdrView(container, hooks = {}) {
     pendingApprovals = ids;
     scheduleSidebar();
   });
-  const statusBadge = container.querySelector("#herdr-status-badge");
   const offlineBanner = container.querySelector("#herdr-offline-banner");
   const offlineMsg = container.querySelector("#herdr-offline-msg");
   const navListEl = container.querySelector("#harness-nav-list");
@@ -649,6 +648,7 @@ export function initHerdrView(container, hooks = {}) {
   });
   const sendBtn = container.querySelector("#herdr-send-btn");
   function selectedLocalProject() {
+    if (activeSubView.startsWith("project:")) return projectFolders.find(f => f.id === activeSubView.slice(8))?.path;
     if (activeSubView === "new_chat") return projectFolders.find(f => f.id === selectedNewChatFolderId)?.path;
     return projectForChanges(store.herdr.selectedSessionId);
   }
@@ -1160,7 +1160,7 @@ export function initHerdrView(container, hooks = {}) {
       switchSubView("new_chat");
     },
     openNew:id => id === undefined ? openCurrentFolderChat() : openFolderChat(id || TEMP_CHAT_FOLDER_ID),
-    addFolder:() => openAddFolderModal(),currentPath:selectedLocalProject,controls,expand:expandGroups,
+    addFolder:() => openAddFolderModal(),currentPath:selectedLocalProject,openLogic,openGit,controls,expand:expandGroups,
     settings:() => hooks.openSettings?.(),effort:chooseEffort,fork:forkConversation,
     reference:{read:readReference,quote:quoteReference,openNew:openParallel},
   });
@@ -1236,7 +1236,6 @@ export function initHerdrView(container, hooks = {}) {
     if (!lumenBtn) return;
     const isChat = activeSubView === "chat";
     const hasSid = Boolean(store.herdr.selectedSessionId);
-    container.querySelector("#session-git-review").hidden = !projectForChanges(store.herdr.selectedSessionId);
     lumenBtn.hidden = !isChat || !hasSid || !Boolean(getService("lumen"));
   }
   function syncSwarmPluginUi() {
@@ -1860,21 +1859,7 @@ export function initHerdrView(container, hooks = {}) {
   });
 
   function renderConnectionStatus() {
-    const { online, error, failedChecks, terminalError, heartbeatError, eventsError } = store.herdr;
-    const issues = [];
-    if (terminalError) issues.push("列表未更新");
-    if (eventsError) issues.push("通知重连中");
-    const label = error ? "离线" : failedChecks ? "重连中" : !online ? "连接中"
-      : ["在线", ...issues].join(" · ");
-    const state = error ? "is-offline" : failedChecks || issues.length ? "is-retrying"
-      : online ? "is-online" : "";
-    statusBadge.className = `status-badge herdr-inline-status ${state}`;
-    statusBadge.innerHTML = `<span class="status-dot"></span>${label}`;
-    statusBadge.title = [
-      terminalError && `终端列表：${terminalError}`,
-      heartbeatError && `服务心跳：${heartbeatError}`,
-      eventsError && `实时通知：${eventsError}`,
-    ].filter(Boolean).join("\n");
+    const { error } = store.herdr;
     offlineBanner.classList.toggle("is-hidden", !error);
     offlineMsg.textContent = error ? `Herdr 离线，正在自动重连。${error}` : "";
   }
@@ -2776,6 +2761,7 @@ export function initHerdrView(container, hooks = {}) {
       projectHubCtrl = renderProjectHub(subpanelPaneEl, {
         projectPath: folder.path,
         projectName: folder.name,
+        topbarTabsHost: container.querySelector("#project-hub-topbar-slot"),
         openSession: (sid) => {
           if (sid) selectSession(sid);
         },
@@ -4038,6 +4024,14 @@ export function initHerdrView(container, hooks = {}) {
             onSelect: () => openFolderChat(folder.id),
           },
           {
+            label: "项目逻辑图",
+            onSelect: () => openLogic(folder.path),
+          },
+          {
+            label: "Git · Commit / Push / 开 PR",
+            onSelect: () => openGit(folder.path),
+          },
+          {
             label: "浏览项目文件",
             onSelect: () => openProjectFiles(folder.path),
           },
@@ -5103,6 +5097,20 @@ export function initHerdrView(container, hooks = {}) {
     root.scrollIntoView({ block: "nearest" });
   }
 
+  function openLogic(cwd) {
+    if (!cwd) return;
+    closeGitReview();
+    openArchModal(cwd, { onOpenFile: (file,line) => void openCodePreview(cwd,file,{line}) });
+  }
+  function openGit(cwd) {
+    if (!cwd) return;
+    const sid = store.herdr.selectedSessionId;
+    if (projectForChanges(sid) === cwd && sessionFor(sid)) return reviewConversation(sid);
+    closeCodePreview();
+    closeLumenPopover({restoreFocus:false});
+    swarm?.close({restore:false});
+    openGitReview({host:container.querySelector(".harness-workspace"),cwd,dock:true});
+  }
   function reviewConversation(sid, initialFile="") {
     const cwd=projectForChanges(sid), session=sessionFor(sid);
     if(!cwd || !session) return;
@@ -5122,7 +5130,6 @@ export function initHerdrView(container, hooks = {}) {
       }
     }});
   }
-  container.querySelector("#session-git-review").onclick=()=>reviewConversation(store.herdr.selectedSessionId);
   for(const selector of ["#swarm-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
   chatPaneEl.addEventListener("click", async (e) => {
     const review=e.target.closest("[data-git-review]");

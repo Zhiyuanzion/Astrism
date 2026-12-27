@@ -294,6 +294,21 @@ function emitMock(eventName, payload) {
   }
 }
 
+const previewTraces = [];
+let previewId = 0;
+function recordPreview(args, session, reply) {
+  const prompt = String(args.prompt || "");
+  const now = Date.now();
+  previewTraces.unshift({
+    id: "preview-" + (++previewId), caller:"chat", agent:session?.agent || "浏览器预览",
+    transport:"浏览器模拟 · 未调用模型", status:"ok", started_at_ms:now,
+    cwd:session?.cwd, prompt_preview:prompt.slice(0,180), prompt_chars:[...prompt].length,
+    injected_chars:0, reply_chars:[...reply].length, duration_ms:0, stages:[],
+  });
+  if (previewTraces.length > 80) previewTraces.pop();
+  emitMock("hub-agent-trace-updated", {});
+}
+
 async function invokeCmd(cmd, args = {}) {
   if (isTauriEnv()) {
     return tauriGlobal().core.invoke(cmd, args);
@@ -304,8 +319,10 @@ async function invokeCmd(cmd, args = {}) {
   }
   switch (cmd) {
     case "agent_engine_list_traces":
-      return [];
+      return previewTraces.slice();
     case "agent_engine_clear_traces":
+      previewTraces.length = 0;
+      emitMock("hub-agent-trace-updated", {});
       return null;
     case "hub_mcp_info":
       return { running:false, preview:true, tools:["hub_ui_render","hub_list_agents","hub_delegate_agent","hub_handoff_agent"], recent:[] };
@@ -390,7 +407,9 @@ async function invokeCmd(cmd, args = {}) {
           raw: { agent_meta: { model: args.model || "magpie/workbuddy/minimax-m3.1-flash", thinking: args.thinking || "low", cost: 0.0002, tools: [] } },
         });
       }, 400);
-      return { reply: `[Mock] 已收到：${String(args.prompt || "").slice(0, 40)}`, actual_model: args.model || "magpie/workbuddy/minimax-m3.1-flash", actual_thinking: args.thinking || "low", cost_usd: 0.0002, tools: [], mode: "json" };
+      const reply = `[Mock] 已收到：${String(args.prompt || "").slice(0, 40)}`;
+      recordPreview(args,sess,reply);
+      return { reply, actual_model: args.model || "magpie/workbuddy/minimax-m3.1-flash", actual_thinking: args.thinking || "low", cost_usd: 0.0002, tools: [], mode: "json" };
     }
     case "herdr_agent_slash_commands": {
       const a = String(args.agent || "").toLowerCase();
@@ -510,6 +529,7 @@ async function invokeCmd(cmd, args = {}) {
     case "herdr_get_chat_transcript":
       return { available: false, reason: "mock 预览无转录" };
     case "herdr_continue_agent_session":
+      recordPreview(args,null,"mock 回复");
       return { reply: "mock 回复", agent_session_id: "mock", mode: "text" };
     case "herdr_get_conversation": {
       const term = mockState.sessions.find((s) => s.id === args.terminal) || {};

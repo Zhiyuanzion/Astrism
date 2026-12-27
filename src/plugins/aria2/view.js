@@ -102,7 +102,6 @@ export function initAria2View(ctx, state) {
     <div class="view-header">
       <div class="view-title-group">
         <span class="view-title">aria2 本地下载控制</span>
-        <span class="status-badge" id="aria2-status-badge"><span class="status-dot"></span>等待连接</span>
       </div>
       <div class="aria2-header-actions">
         <span class="aria2-global-speed" id="aria2-global-stat">↓ 0 B/s · ↑ 0 B/s</span>
@@ -317,7 +316,6 @@ export function initAria2View(ctx, state) {
     </div>
   `;
 
-  const statusBadge = container.querySelector("#aria2-status-badge");
   const globalStatEl = container.querySelector("#aria2-global-stat");
   const offlineBanner = container.querySelector("#aria2-offline-banner");
   const offlineMsg = container.querySelector("#aria2-offline-msg");
@@ -976,11 +974,8 @@ export function initAria2View(ctx, state) {
   }
 
   function render() {
-    const { online, error, stat, active, waiting, filter } = state;
+    const { error, stat, active, waiting, filter } = state;
     const { complete, error: errorTasks } = splitStopped();
-
-    statusBadge.className = `status-badge ${online ? "is-online" : error ? "is-offline" : ""}`;
-    statusBadge.innerHTML = `<span class="status-dot"></span>${online ? "在线" : error ? "离线" : "待机"}`;
 
     globalStatEl.textContent = `↓ ${formatSpeed(stat.download_speed)} · ↑ ${formatSpeed(stat.upload_speed)}`;
 

@@ -935,3 +935,32 @@ select.access-native-select[hidden] {
 .gr-note { display:grid; gap:3px; border-left:2px solid var(--blue); padding:5px 8px; margin:6px 0; }
 .gr-note button { justify-self:start; }
 .git-review textarea, .git-review input { width:100%; }
+
+.git-review [data-info] { color:var(--ink-muted); font-size:12px; margin:0 0 6px; }
+.gr-branch,.gr-submit,.gr-mode,.gr-file { display:flex; align-items:center; gap:6px; min-width:0; }
+.gr-branch { flex-wrap:wrap; padding-bottom:10px; }
+.gr-branch strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gr-branch code { color:var(--ink-muted); margin-right:auto; font-size:11px; }
+.gr-mode { border-bottom:1px solid var(--line); gap:12px; }
+.git-review :is(.gr-mode,[data-scopes],.gr-file) .btn {
+  border:0; outline:none; background:transparent; box-shadow:none; color:var(--ink-muted); padding:5px 7px;
+}
+.git-review :is(.gr-mode,[data-scopes]) .btn[aria-pressed=true] {
+  color:var(--blue); border-radius:0; box-shadow:inset 0 -2px var(--blue);
+}
+.gr-form { padding:12px 0; display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.gr-form input { min-width:0; box-sizing:border-box; }
+.gr-submit { width:100%; justify-content:space-between; }
+.gr-submit button { flex:none; min-width:84px; }
+.git-review [data-status]:empty { display:none; }
+.git-review [data-status] { font-size:12px; margin:0 0 8px; }
+.git-review [data-scopes] { border-bottom:1px solid var(--line); margin:0; }
+.git-review .gr-files { display:block; max-height:200px; }
+.gr-file { border-radius:5px; padding:1px 3px; }
+.gr-file:hover,.gr-file:has([aria-pressed=true]) { background:var(--surface-hover); }
+.git-review .gr-file .btn:first-child { flex:1; text-align:left; justify-content:flex-start; display:block; white-space:nowrap; min-width:0; color:var(--ink); }
+.git-review .gr-file .btn:nth-child(2) { padding:1px 7px; font-size:17px; color:var(--blue); }
+.git-review .gr-file .btn:nth-child(2):hover { background:var(--surface-paper); }
+.git-review :is(.gr-mode,[data-scopes],.gr-file) .btn:focus-visible { outline:2px solid var(--blue); }
+.git-review [data-scopes] .gr-stage-all { margin-left:auto; color:var(--blue); font-weight:600; }
+.git-review [data-scopes] .gr-stage-all:hover { background:var(--surface-hover); }

@@ -48,3 +48,6 @@ src/plugins/magpie/preview.js
 # Local agent instructions (not release documentation)
 [Aa][Gg][Ee][Nn][Tt].[Mm][Dd]
 [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
+
+# Python smoke test bytecode
+__pycache__/

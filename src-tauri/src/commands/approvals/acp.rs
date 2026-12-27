@@ -899,12 +899,21 @@ fn model_choices_into(choices: &Value, thinking: Option<&Value>, out: &mut Vec<V
     }
 }
 
-fn model_catalog_from_session(res: &Value) -> (Vec<Value>, Value, Value) {
-    let config = &res["configOptions"];
-    let thought_opt = config_option(config, "thought_level");
-    let levels: Vec<String> = thought_opt
+fn thought_levels(config: &Value) -> (Vec<String>, Option<String>) {
+    let opt = config_option(config, "thought_level");
+    let levels = opt
         .map(|o| option_choices(&o["options"]))
         .unwrap_or_default();
+    let current = opt
+        .and_then(|o| o["currentValue"].as_str())
+        .filter(|s| !s.trim().is_empty() && s != &"none")
+        .map(str::to_string);
+    (levels, current)
+}
+
+fn model_catalog_from_session(res: &Value) -> (Vec<Value>, Value, Value) {
+    let config = &res["configOptions"];
+    let (levels, current_thinking) = thought_levels(config);
     let levels_val = (!levels.is_empty()).then(|| json!(levels));
     let mut models = Vec::new();
     let model_opt = config_option(config, "model");
@@ -938,11 +947,7 @@ fn model_catalog_from_session(res: &Value) -> (Vec<Value>, Value, Value) {
         })
         .map(|s| json!(s))
         .unwrap_or(Value::Null);
-    let configured_thinking = thought_opt
-        .and_then(|o| o["currentValue"].as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| json!(s))
-        .unwrap_or(Value::Null);
+    let configured_thinking = current_thinking.map(|s| json!(s)).unwrap_or(Value::Null);
     (models, configured_model, configured_thinking)
 }
 
@@ -973,7 +978,77 @@ pub(in crate::commands) async fn custom_model_catalog(
         .and_then(|res| res["sessionId"].as_str().map(str::to_string));
     let out = match session {
         Ok(res) => {
-            let (models, configured_model, configured_thinking) = model_catalog_from_session(&res);
+            if let Some(id) = res["sessionId"].as_str() {
+                conn.session = id.to_string();
+            }
+            let (mut models, configured_model, mut configured_thinking) =
+                model_catalog_from_session(&res);
+            let missing_thinking = models.iter().any(|m| m.get("thinking").is_none());
+            if missing_thinking && !models.is_empty() {
+                let mut candidates: Vec<String> = Vec::new();
+                if let Some(opt) = config_option(&res["configOptions"], "model") {
+                    for c in option_choices(&opt["options"]) {
+                        if c != "auto" && !candidates.contains(&c) {
+                            candidates.push(c);
+                        }
+                    }
+                }
+                for m in models.iter().filter_map(|m| m["id"].as_str()) {
+                    if m != "auto" && !candidates.iter().any(|c| c == m) {
+                        candidates.push(m.to_string());
+                    }
+                }
+                let mut switched_any = false;
+                for probe_id in candidates.into_iter().take(6) {
+                    let sid_str = conn.session.clone();
+                    let Ok(switch) = conn
+                        .rpc_with_timeout(
+                            "session/set_config_option",
+                            json!({"sessionId": sid_str, "configId": "model", "value": probe_id}),
+                            Duration::from_secs(20),
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    switched_any = true;
+                    let mut levels_cfg = if switch["configOptions"].is_array() {
+                        switch["configOptions"].clone()
+                    } else {
+                        conn.config.clone()
+                    };
+                    let (mut levels, mut default_th) = thought_levels(&levels_cfg);
+                    if levels.is_empty() {
+                        levels_cfg = conn.config.clone();
+                        let fallback = thought_levels(&levels_cfg);
+                        levels = fallback.0;
+                        default_th = fallback.1;
+                    }
+                    if !levels.is_empty() {
+                        let lv = json!(levels);
+                        for m in models.iter_mut() {
+                            m["thinking"] = lv.clone();
+                        }
+                        if let Some(d) = default_th {
+                            configured_thinking = json!(d);
+                        }
+                        break;
+                    }
+                }
+                let orig = configured_model.as_str().map(str::to_string);
+                if switched_any {
+                    if let Some(orig) = orig {
+                        let sid_str = conn.session.clone();
+                        let _ = conn
+                            .rpc_with_timeout(
+                                "session/set_config_option",
+                                json!({"sessionId": sid_str, "configId": "model", "value": orig}),
+                                Duration::from_secs(15),
+                            )
+                            .await;
+                    }
+                }
+            }
             let empty = models.is_empty();
             Ok(json!({
                 "models": models,

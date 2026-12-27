@@ -1397,7 +1397,10 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
     root.innerHTML = `
       ${model.bannerHtml}
-      <header class="galaxia-nav-bar">
+      ${
+        opts.hideNavBar
+          ? ""
+          : `<header class="galaxia-nav-bar">
         <div class="galaxia-nav-left">
           ${
             opts.hideExit
@@ -1412,7 +1415,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         <div class="galaxia-nav-right">
           <div class="galaxia-starmap-stats">${model.statsHtml}</div>
         </div>
-      </header>
+      </header>`
+      }
       <div class="orbit-tools">
         <label class="orbit-search">${icon("find",15)}
           <input type="search" placeholder="搜索${state.level === "global" ? "项目" : state.level === "project" ? "对话" : "子代理"}" aria-label="搜索星图节点" value="${esc(state.query)}">

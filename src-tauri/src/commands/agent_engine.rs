@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_TRACES: usize = 80;
 const TRACE_EVENT: &str = "hub-agent-trace-updated";
@@ -22,7 +22,81 @@ static TRACE_APP: LazyLock<Mutex<Option<AppHandle>>> = LazyLock::new(|| Mutex::n
 static TURN_TRACES: LazyLock<Mutex<VecDeque<TurnTrace>>> =
     LazyLock::new(|| Mutex::new(VecDeque::with_capacity(MAX_TRACES)));
 
+static HISTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+// Only operational metadata crosses restarts. Never persist prompt, tool
+// arguments/results, paths, session IDs, error text or stage previews.
+fn summary(t: &TurnTrace) -> TurnTrace {
+    TurnTrace {
+        archived: true,
+        id: t.id.clone(),
+        caller: t.caller.clone(),
+        agent: t.agent.clone(),
+        canonical_agent: t.canonical_agent.clone(),
+        transport: t.transport.clone(),
+        permission_mode: t.permission_mode.clone(),
+        prompt_chars: t.prompt_chars,
+        injected_chars: t.injected_chars,
+        reply_chars: t.reply_chars,
+        status: t.status.clone(),
+        started_at_ms: t.started_at_ms,
+        finished_at_ms: t.finished_at_ms,
+        duration_ms: t.duration_ms,
+        stages: t
+            .stages
+            .iter()
+            .map(|st| TraceStage {
+                component: st.component.clone(),
+                action: if st.component.starts_with("Stella Tool ·") {
+                    String::new()
+                } else {
+                    st.action.clone()
+                },
+                status: st.status.clone(),
+                chars: st.chars,
+                at_ms: st.at_ms,
+                detail: String::new(),
+                preview: None,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn save_history() -> Result<(), String> {
+    let history = HISTORY.lock().map_err(|e| e.to_string())?;
+    let Some(path) = history.as_ref() else {
+        return Ok(());
+    };
+    let rows: Vec<_> = TURN_TRACES
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|t| t.finished_at_ms.is_some())
+        .map(summary)
+        .collect();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let data = serde_json::to_vec(&rows).map_err(|e| e.to_string())?;
+    super::write_atomic(path, &data).map_err(|e| e.to_string())
+}
+
 pub(crate) fn set_app_handle(app: AppHandle) {
+    if let Ok(dir) = app.path().app_config_dir() {
+        let path = dir.join("agent-trace-summary.json");
+        if let Some(rows) = std::fs::read(&path)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Vec<TurnTrace>>(&data).ok())
+        {
+            if let Ok(mut traces) = TURN_TRACES.lock() {
+                traces.extend(rows.iter().take(MAX_TRACES).map(summary));
+            }
+        }
+        if let Ok(mut history) = HISTORY.lock() {
+            *history = Some(path);
+        }
+    }
     if let Ok(mut guard) = TRACE_APP.lock() {
         *guard = Some(app);
     }
@@ -56,8 +130,10 @@ pub struct TraceStage {
     pub at_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TurnTrace {
+    #[serde(default)]
+    pub archived: bool,
     pub id: String,
     /// One of: "chat" | "swarm" | "galaxia_lead" | "galaxia_worker" | "galaxia_mcp" | "mission" | "stella" | "background"
     pub caller: String,
@@ -110,6 +186,7 @@ impl TraceHandle {
         let seq = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
         let id = format!("trace-{now}-{seq}");
         let trace = TurnTrace {
+            archived: false,
             id: id.clone(),
             caller: caller.to_string(),
             agent: agent.to_string(),
@@ -149,12 +226,19 @@ impl TraceHandle {
     }
 
     fn mutate(&self, f: impl FnOnce(&mut TurnTrace)) {
+        let mut finished = false;
         if let Ok(mut guard) = TURN_TRACES.lock() {
             if let Some(t) = guard.iter_mut().find(|item| item.id == self.id) {
                 f(t);
+                finished = t.finished_at_ms.is_some();
             }
         }
         emit_trace_update(&self.id);
+        if finished {
+            if let Err(err) = save_history() {
+                eprintln!("保存调用链路摘要失败 {err}");
+            }
+        }
     }
 
     pub(crate) fn set_transport(&self, transport: &str, fallback_reason: Option<String>) {
@@ -481,9 +565,17 @@ pub(crate) async fn invoke_headless(
                 ))
                 .await
             }
-            TurnLimit::Background => Box::pin(super::native_agent::headless(
-                state, req.cwd, req.model, req.thinking, req.prompt, &trace,
-            )).await,
+            TurnLimit::Background => {
+                Box::pin(super::native_agent::headless(
+                    state,
+                    req.cwd,
+                    req.model,
+                    req.thinking,
+                    req.prompt,
+                    &trace,
+                ))
+                .await
+            }
         };
         match &res {
             Ok(out) => trace.finish_ok(out.reply.chars().count()),
@@ -635,5 +727,31 @@ pub async fn agent_engine_clear_traces() -> Result<(), String> {
         guard.clear();
     }
     emit_trace_update("cleared");
-    Ok(())
+    save_history()
+}
+
+#[cfg(test)]
+#[test]
+fn history_keeps_stages_without_payloads() {
+    let trace = TurnTrace {
+        prompt_preview: "private".into(),
+        cwd: "private".into(),
+        session_id: "private".into(),
+        error: Some("private".into()),
+        stages: vec![TraceStage {
+            component: "Aster".into(),
+            action: "read_file".into(),
+            status: "active".into(),
+            chars: 42,
+            at_ms: 10,
+            detail: "private".into(),
+            preview: Some("private".into()),
+        }],
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&summary(&trace)).unwrap();
+    assert!(!json.contains("private"));
+    let restored: TurnTrace = serde_json::from_str(&json).unwrap();
+    assert!(restored.archived);
+    assert_eq!(restored.stages[0].action, "read_file");
 }

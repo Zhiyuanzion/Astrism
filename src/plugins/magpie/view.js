@@ -9,7 +9,6 @@ import {
   isQuotaResetPending,
   isStaleTimestamp,
 } from "../../scripts/ui-utils.js";
-import { matchProviderGijinka, openGijinkaCardModal } from "./gijinka-card.js";
 import { createMagpieLibraryController } from "./library.js";
 import { createMonoUsageController } from "./usage-mono.js";
 
@@ -144,7 +143,6 @@ function renderGroupedWindows(item, windows, nowMs) {
 
 const MAGPIE_PREFS_KEY = "astrism.magpiePrefs";
 const DEFAULT_MAGPIE_PREFS = Object.freeze({
-  showGijinka: false,
   showUsageStrip: true,
   defaultCollapsed: false,
   windowMode: "all",
@@ -162,7 +160,6 @@ function readMagpiePrefs() {
     const windowMode = ["all", "primary", "low"].includes(raw.windowMode) ? raw.windowMode : "all";
     const inactiveMode = ["collapse", "hide", "show"].includes(raw.inactiveMode) ? raw.inactiveMode : "collapse";
     return {
-      showGijinka: Boolean(raw.showGijinka),
       showUsageStrip: raw.showUsageStrip !== false,
       defaultCollapsed: Boolean(raw.defaultCollapsed),
       windowMode,
@@ -294,7 +291,6 @@ export function initMagpieView(ctx,state,loadModels) {
     <div class="view-header">
       <div class="view-title-group">
         <span class="view-title">Magpie 订阅额度监控</span>
-        <span class="status-badge" id="magpie-status-badge"><span class="status-dot"></span>等待连接</span>
         <span style="font-size:11px;color:var(--ink-muted);" id="magpie-updated-at"></span>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -312,13 +308,6 @@ export function initMagpieView(ctx,state,loadModels) {
 
     <div class="magpie-prefs-bar is-hidden" id="magpie-prefs-bar">
       <div class="magpie-prefs-grid">
-        <div class="magpie-pref-item">
-          <span class="magpie-pref-label">人物娘立绘</span>
-          <div class="theme-segmented" data-mpref="showGijinka">
-            <button type="button" class="theme-seg-btn" data-mpref-val="false">关闭</button>
-            <button type="button" class="theme-seg-btn" data-mpref-val="true">开启</button>
-          </div>
-        </div>
         <div class="magpie-pref-item">
           <span class="magpie-pref-label">顶部用量总览</span>
           <div class="theme-segmented" data-mpref="showUsageStrip">
@@ -412,7 +401,6 @@ export function initMagpieView(ctx,state,loadModels) {
     </div>
   `;
 
-  const statusBadge = container.querySelector("#magpie-status-badge");
   const updatedAtEl = container.querySelector("#magpie-updated-at");
   const offlineBanner = container.querySelector("#magpie-offline-banner");
   const offlineMsg = container.querySelector("#magpie-offline-msg");
@@ -431,8 +419,7 @@ export function initMagpieView(ctx,state,loadModels) {
     loadQuotaHistory: () => ctx.call("history"),
   });
   const libraryCtrl = createMagpieLibraryController(libraryViewEl, ctx);
-  let modal;
-  ctx.onDispose(()=>{monoUsage.dispose();libraryCtrl.dispose();modal?.close();});
+  ctx.onDispose(()=>{monoUsage.dispose();libraryCtrl.dispose();});
   const historyCardEl = container.querySelector("#magpie-history-card");
   const historyBodyEl = container.querySelector("#magpie-history-body");
   const historyBtn = container.querySelector("#magpie-history-btn");
@@ -615,17 +602,12 @@ export function initMagpieView(ctx,state,loadModels) {
 
         const lowWarn = grp.lowestPct !== null && grp.lowestPct <= 25;
         const allError = visibleAccounts.length > 0 && visibleAccounts.every((a) => Boolean(a.error));
-        const gijinka = prefs.showGijinka ? matchProviderGijinka(grp.provider) : null;
         const cardCls = [
           allError ? "is-error-card" : lowWarn ? "is-strong" : "",
-          gijinka ? "has-gijinka" : "",
           isCollapsed ? "is-collapsed" : "",
         ]
           .filter(Boolean)
           .join(" ");
-        const cardStyle = gijinka
-          ? `style="--provider-accent:${gijinka.color};--provider-glow:${gijinka.glow};--provider-soft:${gijinka.soft};"`
-          : "";
         const minBadge =
           grp.lowestPct !== null
             ? `<span class="tag ${grp.lowestPct <= 10 ? "btn-danger" : ""}">最低 ${grp.lowestPct.toFixed(0)}%</span>`
@@ -646,16 +628,6 @@ export function initMagpieView(ctx,state,loadModels) {
           `
             : "";
 
-        const gijinkaFooter =
-          !isCollapsed && gijinka
-            ? `
-            <button type="button" class="provider-gijinka-stage" data-open-gcard="${escapeHtml(gijinka.key)}" title="点击查看 ${escapeHtml(gijinka.title)} 3D 档案卡">
-              <img class="provider-gijinka-img" src="${gijinka.img}" alt="${escapeHtml(gijinka.title)}" loading="lazy" />
-              <span class="provider-gijinka-badge">3D 档案卡</span>
-            </button>
-          `
-            : "";
-
         const accountsHtml = isCollapsed
           ? ""
           : visibleAccounts.length
@@ -663,7 +635,7 @@ export function initMagpieView(ctx,state,loadModels) {
             : `<div class="account-note" style="padding:4px 0;">已隐藏停用/异常账号</div>`;
 
         return `
-          <div class="card provider-card ${cardCls}" draggable="true" data-provider-key="${escapeHtml(pKey)}" ${cardStyle}>
+          <div class="card provider-card ${cardCls}" draggable="true" data-provider-key="${escapeHtml(pKey)}">
             <div class="quota-card-head">
               <div>
                 <div class="quota-provider">
@@ -680,7 +652,6 @@ export function initMagpieView(ctx,state,loadModels) {
             </div>
             ${accountsHtml}
             ${moreHtml}
-            ${gijinkaFooter}
           </div>
         `;
       })
@@ -688,10 +659,8 @@ export function initMagpieView(ctx,state,loadModels) {
   }
 
   function render() {
-    const { online, error, items, fetchedAtMs, usage } = state;
+    const { error, items, fetchedAtMs, usage } = state;
     const nowMs = Date.now();
-    statusBadge.className = `status-badge ${online ? "is-online" : error ? "is-offline" : ""}`;
-    statusBadge.innerHTML = `<span class="status-dot"></span>${online ? "在线" : error ? "离线" : "待机"}`;
     updatedAtEl.textContent = fetchedAtMs ? `更新于 ${formatTime(fetchedAtMs)}` : "";
 
     if (error) {
@@ -1104,15 +1073,6 @@ export function initMagpieView(ctx,state,loadModels) {
       render();
       return;
     }
-    const stageBtn = e.target.closest("[data-open-gcard]");
-    if (!stageBtn) return;
-    modal?.close();
-    modal=openGijinkaCardModal({
-      initialKey: stageBtn.dataset.openGcard,
-      groups: currentGroups,
-      usage: state.usage,
-      onStartChat: agent=>ctx.workspace.open("newChat",agent),
-    });
   });
 
   syncPrefsBar();

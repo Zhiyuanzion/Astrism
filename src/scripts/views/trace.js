@@ -8,6 +8,7 @@ const CALLER_LABELS = {
   swarm: "群聊",
   galaxia: "分光",
   background: "后台",
+  mission: "任务",
 };
 
 const STATUS_LABELS = {
@@ -46,20 +47,25 @@ export function initTrace(root) {
   let traces = [];
   let selectedId = null;
   let filterCaller = "all";
-  let unlisten = null;
+  let listener = null;
+  let epoch = 0;
   let refreshTimer = null;
 
   async function load() {
+    const id = ++epoch;
     try {
       const data = await api.agentEngineListTraces();
-      traces = Array.isArray(data) ? data : [];
+      if (id !== epoch || !visible) return;
+      if (!Array.isArray(data)) throw Error("链路接口返回格式异常");
+      traces = data;
       if (!selectedId || !traces.some((t) => t.id === selectedId)) {
         const filtered = filteredTraces();
         selectedId = filtered[0]?.id || null;
       }
       render();
     } catch (err) {
-      root.innerHTML = `<div class="tr-empty">加载调用链路失败：${esc(String(err?.message || err))}</div>`;
+      if (id !== epoch || !visible) return;
+      root.innerHTML = `<div class="tr-empty"><button class="btn btn-sm" data-action="refresh">重试</button> 加载调用链路失败：${esc(String(err?.message || err))}</div>`;
     }
   }
 
@@ -81,7 +87,7 @@ export function initTrace(root) {
             <span class="tr-item-meta">${esc(fmtTime(trace.started_at_ms))} · Prompt ${trace.prompt_chars} 字</span>
           </div>
           <div class="tr-node-detail">
-            工作目录：<code>${esc(trace.cwd || "未绑定")}</code> · 权限模式：<code>${esc(trace.permission_mode || "inherit")}</code>
+            ${trace.archived ? "历史摘要" : "工作目录：<code>" + esc(trace.cwd || "未绑定") + "</code>"} · 权限模式：<code>${esc(trace.permission_mode || "inherit")}</code>
             ${trace.model ? ` · 模型：<code>${esc(trace.model)}</code>` : ""}
             ${trace.thinking ? ` · 思考：<code>${esc(trace.thinking)}</code>` : ""}
           </div>
@@ -145,7 +151,7 @@ export function initTrace(root) {
           <div class="tr-kv"><span>${trace.transport === "native-agent" ? "系统与历史（工具另计）" : "已记录上下文"}</span><strong>${trace.injected_chars} 字</strong></div>
           <div class="tr-kv"><span>耗时 / 状态</span><strong>${esc(fmtDur(trace.duration_ms))} · ${esc(statusLabel(trace.status))}</strong></div>
         </div>
-        <div class="tr-prompt-box">${esc(trace.prompt_preview || "（空输入）")}</div>
+        <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
       </div>
       <div class="tr-flow">
         <h3 class="tr-flow-title">调用组件与上下文流转链路</h3>
@@ -164,7 +170,7 @@ export function initTrace(root) {
     const filterHtml = Object.entries(CALLER_LABELS)
       .map(
         ([key, label]) =>
-          `<button type="button" class="tr-filter-btn ${filterCaller === key ? "is-active" : ""}" data-filter="${key}">${label}</button>`
+          `<button type="button" class="tr-filter-btn ${filterCaller === key ? "is-active" : ""}" data-filter="${key}">${label} ${key === "all" ? traces.length : traces.filter(t => t.caller === key).length}</button>`
       )
       .join("");
 
@@ -182,7 +188,7 @@ export function initTrace(root) {
                   </div>
                   <span class="tr-badge ${stCls}">${esc(statusLabel(t.status))}</span>
                 </div>
-                <div class="tr-item-prompt">${esc(t.prompt_preview || "（无预览）")}</div>
+                <div class="tr-item-prompt">${esc(t.archived ? "历史摘要 · " + new Date(t.started_at_ms).toLocaleDateString() : t.prompt_preview || "（无预览）")}</div>
                 <div class="tr-item-meta">
                   <span>${esc(t.transport)}</span>
                   <span>·</span>
@@ -196,12 +202,12 @@ export function initTrace(root) {
             `;
           })
           .join("")
-      : `<div class="tr-empty">暂无调用记录。<br/>发起一次主聊天、Stella、群聊或分光调用后，这里会实时展示每个参与组件和注入的上下文。</div>`;
+      : `<div class="tr-empty">${traces.length ? '当前分类没有记录。<button class="btn btn-sm" data-filter="all">显示全部</button>' : "暂无调用记录。"}<br/>发起一次主聊天、Stella、群聊或分光调用后，这里会实时展示每个参与组件和注入的上下文。</div>`;
 
     root.innerHTML = `
       <div class="tr-shell">
         <div class="tr-head">
-          <h2>调用链路透视 <small>统一 Agent Engine 实时追踪 · 保留最近 80 条</small></h2>
+          <h2>调用链路透视 <small>最近 ${traces.length} / 80 条 · 重启后保留摘要</small></h2>
           <div class="tr-head-actions">
             <div class="tr-filters">${filterHtml}</div>
             <button type="button" class="btn btn-sm" data-action="refresh">刷新</button>
@@ -237,10 +243,14 @@ export function initTrace(root) {
       if (act === "refresh") {
         await load();
       } else if (act === "clear") {
-        await api.agentEngineClearTraces();
-        traces = [];
-        selectedId = null;
-        render();
+        if (!window.confirm("清空所有调用记录及本地历史摘要？")) return;
+        try {
+          await api.agentEngineClearTraces();
+          selectedId = null;
+          await load();
+        } catch (err) {
+          window.alert(String(err?.message || err));
+        }
       }
     }
   });
@@ -254,22 +264,21 @@ export function initTrace(root) {
     }, 120);
   }
 
-  async function ensureListener() {
-    if (unlisten) return;
-    const listen = window.__TAURI__?.event?.listen;
-    if (typeof listen === "function") {
-      unlisten = await listen("hub-agent-trace-updated", () => scheduleReload());
-    }
-  }
-
   return {
     show() {
       visible = true;
-      ensureListener();
+      if (!listener) {
+        listener = api.listen("hub-agent-trace-updated", scheduleReload)
+          .then(() => scheduleReload())
+          .catch(() => { listener = null; });
+      }
       load();
     },
     hide() {
       visible = false;
+      ++epoch;
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
     },
   };
 }

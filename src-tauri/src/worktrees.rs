@@ -169,6 +169,7 @@ pub async fn hub_review(
     scope: Option<String>,
     file: Option<String>,
     patch_id: Option<String>,
+    paths: Option<Vec<String>>,
     message: Option<String>,
 ) -> Result<serde_json::Value, String> {
     use crate::review_git as review;
@@ -206,6 +207,17 @@ pub async fn hub_review(
         }
         let v = expected.ok_or("请先刷新审阅面板")?;
         let name = file.as_deref().unwrap_or("");
+        if matches!(action.as_str(), "stage" | "unstage" | "stage_all") {
+            return serde_json::to_value(review::update_index(
+                &c,
+                &v,
+                &action,
+                name,
+                patch_id.as_deref().unwrap_or(""),
+                paths.as_deref().unwrap_or_default(),
+            )?)
+            .map_err(|e| e.to_string());
+        }
         if action == "diff" {
             if !review::matches(&c, &b, &v)? {
                 return Err("工作树已变化，请刷新".into());

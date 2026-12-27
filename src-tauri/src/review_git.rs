@@ -108,9 +108,25 @@ fn gh_slug(url: &str) -> Option<String> {
     };
     (ok(owner) && ok(repo)).then(|| slug.to_string())
 }
-fn remote(c: &Path) -> Option<String> {
-    let first = git(c, &["remote", "get-url", "--all", "origin"]).ok()?;
-    let push = git(c, &["remote", "get-url", "--push", "--all", "origin"]).ok()?;
+fn remote(c: &Path) -> Option<(String, String)> {
+    let names = git(c, &["remote"]).ok()?;
+    let name = if names.lines().any(|s| s == "origin") {
+        "origin"
+    } else {
+        let mut iter = names.lines();
+        let only = iter.next()?;
+        if iter.next().is_some()
+            || only.starts_with('-')
+            || !only
+                .bytes()
+                .all(|x| x.is_ascii_alphanumeric() || b"._-".contains(&x))
+        {
+            return None;
+        }
+        only
+    };
+    let first = git(c, &["remote", "get-url", "--all", name]).ok()?;
+    let push = git(c, &["remote", "get-url", "--push", "--all", name]).ok()?;
     let slug = gh_slug(first.trim())?;
     if first.lines().count() != 1
         || push.lines().count() != 1
@@ -119,14 +135,22 @@ fn remote(c: &Path) -> Option<String> {
         return None;
     }
     // A mirror configuration can turn an ordinary push into a multi-ref push.
-    if git(c, &["config", "--bool", "--get", "remote.origin.mirror"])
-        .unwrap_or_default()
-        .trim()
+    if git(
+        c,
+        &[
+            "config",
+            "--bool",
+            "--get",
+            &format!("remote.{name}.mirror"),
+        ],
+    )
+    .unwrap_or_default()
+    .trim()
         == "true"
     {
         return None;
     }
-    Some(slug)
+    Some((name.to_owned(), slug))
 }
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Version {
@@ -138,6 +162,7 @@ pub struct Version {
     pub base_head: String,
     pub staged_id: String,
     pub remote: Option<String>,
+    pub remote_name: Option<String>,
 }
 #[derive(Serialize, Debug)]
 pub struct State {
@@ -154,32 +179,129 @@ fn names(c: &Path, args: &[&str]) -> R<Vec<String>> {
         .map(String::from)
         .collect())
 }
+// One porcelain snapshot supplies branch, HEAD, index identity and both file lists.
+// Never include the worktree mode or Y column in the index fingerprint.
+#[derive(Serialize)]
+pub struct IndexState {
+    branch: String,
+    head: String,
+    staged_id: String,
+    staged: Vec<String>,
+    working: Vec<String>,
+}
+
+fn index_state(c: &Path) -> R<IndexState> {
+    let raw = git(
+        c,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "--no-renames",
+            "-uall",
+            "-z",
+        ],
+    )?;
+    let mut branch = None;
+    let mut head = None;
+    let mut staged = Vec::new();
+    let mut working = Vec::new();
+    let mut identity = String::new();
+    for record in raw.split_terminator('\0') {
+        if let Some(value) = record.strip_prefix("# branch.oid ") {
+            head = Some(value.to_owned());
+        } else if let Some(value) = record.strip_prefix("# branch.head ") {
+            branch = Some(value.to_owned());
+        } else if let Some(path) = record.strip_prefix("? ") {
+            working.push(path.to_owned());
+        } else if record.starts_with("1 ") {
+            let f: Vec<_> = record.splitn(9, ' ').collect();
+            if f.len() != 9 || f[1].len() != 2 {
+                return Err("无法解析 Git 文件状态".into());
+            }
+            if !f[1].starts_with('.') {
+                staged.push(f[8].to_owned());
+                identity.push_str(&format!("{} {} {}\0", f[4], f[7], f[8]));
+            }
+            if !f[1].ends_with('.') {
+                working.push(f[8].to_owned());
+            }
+        } else if record.starts_with("u ") {
+            return Err("存在未解决的 Git 冲突，请先解决冲突".into());
+        } else if !record.starts_with("# ") {
+            return Err("未知 Git 文件状态".into());
+        }
+    }
+    staged.sort();
+    working.sort();
+    let branch = branch
+        .filter(|s| s != "(detached)")
+        .ok_or("当前为分离 HEAD")?;
+    let head = head
+        .filter(|s| s != "(initial)")
+        .ok_or("请先创建初始提交")?;
+    Ok(IndexState {
+        branch,
+        head,
+        staged,
+        working,
+        staged_id: token(&identity),
+    })
+}
+
+fn verify_index(c: &Path, v: &Version) -> R<IndexState> {
+    let idx = index_state(c)?;
+    if idx.branch != v.branch || idx.head != v.head || idx.staged_id != v.staged_id {
+        return Err("分支或暂存区已变化，请刷新再确认".into());
+    }
+    Ok(idx)
+}
+
 fn version(c: &Path, b: &Path) -> R<Version> {
+    version_for(c, b, &index_state(c)?)
+}
+fn version_for(c: &Path, b: &Path, idx: &IndexState) -> R<Version> {
+    let (remote_name, remote) = remote(c).unzip();
+    let (mut base, mut base_head) = if c == b {
+        (idx.branch.clone(), idx.head.clone())
+    } else {
+        (branch(b)?, head(b)?)
+    };
+    // On the primary worktree compare a topic branch to the local
+    // remote HEAD. Linked worktrees keep their actual merge target.
+    if c == b {
+        if let Some(name) = &remote_name {
+            let prefix = format!("refs/remotes/{name}/");
+            let reference = format!("{prefix}HEAD");
+            if let Ok(target) = git(c, &["symbolic-ref", "--quiet", &reference]) {
+                if let Some(branch) = target.trim().strip_prefix(&prefix) {
+                    if let Ok(oid) = git(c, &["rev-parse", "--verify", target.trim()]) {
+                        base = branch.to_string();
+                        base_head = oid.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
     Ok(Version {
         source_path: c.to_str().ok_or("无效工作树路径")?.into(),
         base_path: b.to_str().ok_or("无效主工作树路径")?.into(),
-        branch: branch(c)?,
-        head: head(c)?,
-        base: branch(b)?,
-        base_head: head(b)?,
-        staged_id: token(&git(
-            c,
-            &[
-                "diff",
-                "--cached",
-                "--raw",
-                "--no-renames",
-                "--abbrev=64",
-                "-z",
-                "HEAD",
-                "--",
-            ],
-        )?),
-        remote: remote(c),
+        branch: idx.branch.clone(),
+        head: idx.head.clone(),
+        base,
+        base_head,
+        staged_id: idx.staged_id.clone(),
+        remote,
+        remote_name,
     })
 }
 pub fn matches(c: &Path, b: &Path, expected: &Version) -> R<bool> {
-    Ok(version(c, b)? == *expected)
+    if expected.branch != expected.base && c != b && head(b)? != expected.base_head {
+        return Ok(false);
+    }
+    verify_index(c, expected).map(|_| true)
 }
 fn fork(c: &Path, v: &Version) -> R<String> {
     Ok(git(c, &["merge-base", &v.head, &v.base_head])?
@@ -189,10 +311,7 @@ fn fork(c: &Path, v: &Version) -> R<String> {
 fn files(c: &Path, v: &Version, scope: &str) -> R<Vec<String>> {
     let mut rows = match scope {
         "working" => {
-            let mut r = names(
-                c,
-                &["diff", "--name-only", "--no-renames", "-z", &v.head, "--"],
-            )?;
+            let mut r = names(c, &["diff", "--name-only", "--no-renames", "-z", "--"])?;
             r.extend(names(
                 c,
                 &["ls-files", "--others", "--exclude-standard", "-z"],
@@ -230,10 +349,11 @@ fn files(c: &Path, v: &Version, scope: &str) -> R<Vec<String>> {
     Ok(rows)
 }
 pub fn state(c: &Path, b: &Path) -> R<State> {
-    let v = version(c, b)?;
+    let idx = index_state(c)?;
+    let v = version_for(c, b, &idx)?;
     Ok(State {
-        working: files(c, &v, "working")?,
-        staged: files(c, &v, "staged")?,
+        working: idx.working,
+        staged: idx.staged,
         committed: files(c, &v, "committed")?,
         linked: c.canonicalize().ok() != b.canonicalize().ok(),
         version: v,
@@ -248,7 +368,11 @@ pub fn diff(c: &Path, v: &Version, scope: &str, file: &str) -> R<Patch> {
     if !safe_file(file) || !files(c, v, scope)?.iter().any(|p| p == file) {
         return Err("文件不在该差异列表，请刷新".into());
     }
-    let origin = fork(c, v)?;
+    let origin = if scope == "committed" {
+        fork(c, v)?
+    } else {
+        String::new()
+    };
     let mut a = vec![
         "--literal-pathspecs",
         "diff",
@@ -274,7 +398,7 @@ pub fn diff(c: &Path, v: &Version, scope: &str, file: &str) -> R<Patch> {
         .any(|p| p == file);
     match scope {
         "working" if untracked => a.extend(["--no-index", "--", "/dev/null", file]),
-        "working" => a.extend([v.head.as_str(), "--", file]),
+        "working" => a.extend(["--", file]),
         "staged" => a.extend(["--cached", v.head.as_str(), "--", file]),
         "committed" => a.extend([origin.as_str(), v.head.as_str(), "--", file]),
         _ => return Err("未知差异类型".into()),
@@ -308,6 +432,7 @@ fn clean(c: &Path, ignored: bool) -> R<()> {
     Ok(())
 }
 fn idle(c: &Path) -> R<()> {
+    let dir = git(c, &["rev-parse", "--absolute-git-dir"])?;
     for mark in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -317,30 +442,49 @@ fn idle(c: &Path) -> R<()> {
         "rebase-apply",
         "sequencer",
     ] {
-        let p = git(c, &["rev-parse", "--git-path", mark])?;
-        if c.join(p.trim_end()).exists() {
+        if Path::new(dir.trim_end()).join(mark).exists() {
             return Err("Git 操作尚未结束，请先处理冲突、合并或变基".into());
         }
     }
     Ok(())
 }
-pub fn apply(
+pub fn update_index(
     c: &Path,
-    b: &Path,
-    expected: &Version,
+    v: &Version,
     action: &str,
     file: &str,
     patch_id: &str,
-    message: &str,
-) -> R<String> {
-    let v = version(c, b)?;
-    if &v != expected {
-        return Err("分支、暂存区或远端已变化；请刷新再确认".into());
-    }
+    paths: &[String],
+) -> R<IndexState> {
+    use std::io::Write;
+    let idx = verify_index(c, v)?;
     idle(c)?;
-    let src = format!("refs/heads/{}", v.branch);
-    let dst = format!("refs/heads/{}", v.base);
     match action {
+        "stage_all" => {
+            if paths.is_empty() || paths != idx.working {
+                return Err("未暂存列表已变化，请刷新后再全部暂存".into());
+            }
+            // One index transaction, even beyond the Windows argv length limit.
+            let mut list = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+            for path in paths {
+                if !safe_file(path) || c.join(path).is_dir() {
+                    return Err(format!("请单独处理目录或不支持的路径 {path}"));
+                }
+                write!(list, "{path}\0").map_err(|e| e.to_string())?;
+            }
+            list.flush().map_err(|e| e.to_string())?;
+            let arg = format!(
+                "--pathspec-from-file={}",
+                list.path().to_str().ok_or("无效临时路径")?
+            );
+            git(c, &["add", "-A", "--pathspec-file-nul", &arg])?;
+        }
+        "unstage" => {
+            if !safe_file(file) || !idx.staged.iter().any(|p| p == file) {
+                return Err("文件不在暂存区，请刷新".into());
+            }
+            git(c, &["restore", "--staged", "--source", &v.head, "--", file])?;
+        }
         "stage" => {
             let patch = diff(c, &v, "working", file)?;
             if patch
@@ -351,11 +495,51 @@ pub fn apply(
             {
                 return Err("二进制或被截断的差异不可由面板暂存".into());
             }
-            if patch.id != patch_id {
+            if !patch_id.is_empty() && patch.id != patch_id {
                 return Err("文件在预览后已变化".into());
             }
             git(c, &["add", "--", file])?;
-            Ok("已暂存所选文件".into())
+        }
+        _ => return Err("未知暂存操作".into()),
+    }
+    let next = index_state(c).map_err(|e| format!("索引已更新，请刷新以核对结果。{e}"))?;
+    if next.branch != v.branch || next.head != v.head {
+        return Err("暂存期间分支已变化，请刷新".into());
+    }
+    Ok(next)
+}
+pub fn apply(
+    c: &Path,
+    b: &Path,
+    expected: &Version,
+    action: &str,
+    file: &str,
+    patch_id: &str,
+    message: &str,
+) -> R<String> {
+    if matches!(action, "stage" | "unstage") {
+        update_index(c, expected, action, file, patch_id, &[])?;
+        return Ok("暂存区已更新".into());
+    }
+    let v = version(c, b)?;
+    if &v != expected {
+        return Err("分支、暂存区或远端已变化；请刷新再确认".into());
+    }
+    idle(c)?;
+    let src = format!("refs/heads/{}", v.branch);
+    let dst = format!("refs/heads/{}", v.base);
+    match action {
+        "branch" => {
+            let name = message.trim();
+            if name.is_empty()
+                || name.starts_with('-')
+                || name.starts_with('@')
+                || git(c, &["check-ref-format", "--branch", name]).is_err()
+            {
+                return Err("请填写有效的分支名称".into());
+            }
+            git(c, &["switch", "-c", name])?;
+            Ok(format!("已切换至 {name}"))
         }
         "commit" => {
             if message.trim().is_empty() || message.len() > 4000 {
@@ -368,7 +552,8 @@ pub fn apply(
             Ok(format!("已提交 {}", head(c)?))
         }
         "publish" => {
-            let slug = v.remote.as_deref().ok_or("需要已配置 GitHub origin")?;
+            let name = v.remote_name.as_deref().ok_or("需要有效的 GitHub 远端")?;
+            let slug = v.remote.as_deref().ok_or("需要有效的 GitHub 远端")?;
             if src == dst || message.trim().is_empty() || message.len() > 256 {
                 return Err("需要功能分支和有效标题（最多 256 字节）".into());
             }
@@ -381,18 +566,14 @@ pub fn apply(
                 false,
             )
             .map_err(|_| "gh 未安装或未登录；未执行任何步骤")?;
-            git(c, &["ls-remote", "--exit-code", "--heads", "origin", &dst])
+            git(c, &["ls-remote", "--exit-code", "--heads", name, &dst])
                 .map_err(|_| "无法验证远端目标分支；未执行任何步骤")?;
-            git(c, &["diff", "--quiet", "--ignore-submodules=none", "--"])
-                .map_err(|_| "还有未暂存改动，请先审阅并暂存")?;
-            if !names(c, &["ls-files", "--others", "--exclude-standard", "-z"])?.is_empty() {
-                return Err("还有未暂存文件；未提交或推送".into());
-            }
             apply(c, b, &v, "commit", "", "", message)?;
             let next = version(c, b)?;
             if next.branch != v.branch
                 || next.base != v.base
                 || next.base_head != v.base_head
+                || next.remote_name != v.remote_name
                 || next.remote.as_deref() != Some(slug)
             {
                 return Err("已提交；目标变化，未推送或开 PR".into());
@@ -403,11 +584,13 @@ pub fn apply(
                 .map_err(|e| format!("已提交并推送；PR 未获确认，请先查看远端再重试：{e}"))
         }
         "push" | "pr" => {
+            let name = v.remote_name.as_deref().ok_or("需要有效的 GitHub 远端")?;
             let slug = v
                 .remote
                 .as_ref()
-                .ok_or("需要唯一、方向一致的 GitHub origin，且不能为镜像")?;
-            clean(c, false)?;
+                .ok_or("需要唯一、方向一致的 GitHub 远端，且不能为镜像")?;
+            // Push pins the confirmed commit. Neither push nor PR reads
+            // the worktree or includes any uncommitted index changes.
             if action == "push" {
                 git(
                     c,
@@ -417,7 +600,7 @@ pub fn apply(
                         "push",
                         "--no-force",
                         "--recurse-submodules=no",
-                        "origin",
+                        name,
                         &format!("{}:{src}", v.head),
                     ],
                 )?;
@@ -433,7 +616,7 @@ pub fn apply(
                 false,
             )
             .map_err(|_| "需要已安装且登录 github.com 的 gh；未创建 PR")?;
-            let tip = git(c, &["ls-remote", "--exit-code", "--heads", "origin", &src])?;
+            let tip = git(c, &["ls-remote", "--exit-code", "--heads", name, &src])?;
             if tip.split_whitespace().next() != Some(&v.head) {
                 return Err("请先推送当前提交；未创建 PR".into());
             }
@@ -661,6 +844,79 @@ mod tests {
         assert!(f.tree.exists());
     }
     #[test]
+    fn batch_stages_exact_visible_paths_and_preserves_ignored_files() {
+        let f = Fixture::new();
+        let c = &f.tree;
+        fs::write(c.join("ignored"), "local").unwrap();
+        fs::write(c.join("新 [file].txt"), "one").unwrap();
+        fs::remove_file(c.join("kept")).unwrap();
+        let state = f.state();
+        fs::write(c.join("late"), "two").unwrap();
+        assert!(update_index(c, &state.version, "stage_all", "", "", &state.working).is_err());
+        assert!(index_state(c).unwrap().staged.is_empty());
+        let now = f.state();
+        let next = update_index(c, &now.version, "stage_all", "", "", &now.working).unwrap();
+        assert_eq!(next.staged, now.working);
+        assert_eq!(next.staged.len(), 3);
+        assert!(next.working.is_empty());
+        assert!(verify_index(c, &now.version).is_err());
+    }
+    #[test]
+    fn primary_branch_and_unstage_keep_local_edits() {
+        let f = Fixture::new();
+        let c = &f.root;
+        git(
+            c,
+            &[
+                "remote",
+                "add",
+                "astrism",
+                "https://github.com/example/project.git",
+            ],
+        )
+        .unwrap();
+        git(c, &["update-ref", "refs/remotes/astrism/main", "HEAD"]).unwrap();
+        git(
+            c,
+            &[
+                "symbolic-ref",
+                "refs/remotes/astrism/HEAD",
+                "refs/remotes/astrism/main",
+            ],
+        )
+        .unwrap();
+        fs::write(c.join("kept"), "draft").unwrap();
+        apply(c, c, &version(c, c).unwrap(), "branch", "", "", "new-topic").unwrap();
+        let v = version(c, c).unwrap();
+        assert_eq!((&*v.branch, &*v.base), ("new-topic", "main"));
+        let patch = diff(c, &v, "working", "kept").unwrap();
+        apply(c, c, &v, "stage", "kept", &patch.id, "").unwrap();
+        assert!(state(c, c).unwrap().working.is_empty());
+        fs::write(c.join("kept"), "later").unwrap();
+        let v = version(c, c).unwrap();
+        assert!(diff(c, &v, "working", "kept")
+            .unwrap()
+            .text
+            .contains("-draft"));
+        apply(c, c, &v, "unstage", "kept", "", "").unwrap();
+        assert!(state(c, c).unwrap().staged.is_empty());
+        assert_eq!(fs::read_to_string(c.join("kept")).unwrap(), "later");
+    }
+    #[test]
+    fn sole_named_remote_and_ambiguous_targets() {
+        let f = Fixture::new();
+        let url = "https://github.com/example/project.git";
+        git(&f.root, &["remote", "add", "astrism", url]).unwrap();
+        assert_eq!(
+            remote(&f.tree),
+            Some(("astrism".into(), "example/project".into()))
+        );
+        git(&f.root, &["remote", "add", "other", url]).unwrap();
+        assert!(remote(&f.tree).is_none());
+        git(&f.root, &["remote", "add", "origin", url]).unwrap();
+        assert_eq!(remote(&f.tree).unwrap().0, "origin");
+    }
+    #[test]
     fn staged_only_and_remote_pipeline() {
         let f = Fixture::new();
         git(
@@ -688,8 +944,13 @@ mod tests {
         assert!(f.act("publish", "topic").is_err());
         assert_eq!(head(&f.tree).unwrap(), old);
         REMOTE.with(|m| m.borrow_mut().as_mut().unwrap().auth = true);
-        assert!(f.act("publish", "topic").is_err());
-        assert_eq!(head(&f.tree).unwrap(), old);
+        f.act("push", "").unwrap();
+        assert_eq!(
+            REMOTE.with(|m| m.borrow().as_ref().unwrap().tip.clone()),
+            old
+        );
+        assert_eq!(f.state().working, ["unrelated"]);
+        assert_eq!(f.state().staged, ["kept"]);
         f.act("commit", "only staged").unwrap();
         assert!(
             !names(&f.tree, &["ls-tree", "-r", "--name-only", "-z", "HEAD"])

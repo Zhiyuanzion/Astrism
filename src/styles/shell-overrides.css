@@ -388,17 +388,6 @@
   border-bottom: 1px solid var(--line-subtle);
 }
 
-.herdr-inline-status {
-  margin-left: auto;
-  margin-right: 6px;
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: transparent;
-  border: none;
-  color: var(--ink-muted);
-}
-
 #herdr-refresh-btn[hidden] {
   display: none !important;
 }
