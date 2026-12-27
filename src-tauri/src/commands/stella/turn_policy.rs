@@ -45,6 +45,26 @@ fn contains_any(message: &str, terms: &[&str]) -> bool {
     terms.iter().any(|term| contains_term(message, term))
 }
 
+pub(super) fn subject_after_project_opt_out(message: &str) -> Option<&str> {
+    // Only a separate, project-specific refusal can coexist with a
+    // positive Agent status request. Never strip a general refusal or
+    // use the remaining clause to grant file, history or plan access.
+    let project_opt_out = |clause: &str| matches!(
+        clause.trim().trim_start_matches('请'),
+        "别查项目" | "不用查项目" | "不要查项目" | "无需查项目" | "不需要查项目"
+            | "don't check the project" | "do not check the project"
+    );
+    message.split_once(['，', ',', '；', ';', '。', '\n']).and_then(|(first, second)| {
+        if project_opt_out(first) {
+            Some(second.trim())
+        } else if project_opt_out(second) {
+            Some(first.trim())
+        } else {
+            None
+        }
+    })
+}
+
 impl TurnPolicy {
     pub(super) fn classify(message: &str, previous_user: Option<&str>, has_project: bool, named_project: bool) -> Self {
         let m = message.trim().to_lowercase();
@@ -60,23 +80,7 @@ impl TurnPolicy {
                 _ => Self::Conversation,
             };
         }
-        // Only a separate, project-specific refusal can coexist with a
-        // positive Agent status request. Never strip a general refusal or
-        // use the remaining clause to grant file, history or plan access.
-        let project_opt_out = |clause: &str| matches!(
-            clause.trim().trim_start_matches('请'),
-            "别查项目" | "不用查项目" | "不要查项目" | "无需查项目" | "不需要查项目"
-                | "don't check the project" | "do not check the project"
-        );
-        let status_only = m.split_once(['，', ',', '；', ';', '。', '\n']).and_then(|(first, second)| {
-            if project_opt_out(first) {
-                Some(second.trim())
-            } else if project_opt_out(second) {
-                Some(first.trim())
-            } else {
-                None
-            }
-        });
+        let status_only = subject_after_project_opt_out(&m);
         let subject = status_only.unwrap_or(&m);
         let any = |terms: &[&str]| contains_any(subject, terms);
         let deny_lookup = any(&["不要查", "别查", "不用查", "无需查", "不需要查", "别看", "不要看", "不用看", "不要检索", "别检索", "不需要检索", "不要扫描", "don't check", "do not check"]);

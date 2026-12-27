@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn only_unambiguous_agent_progress_requests_skip_model_tool_selection() {
+    for (message, agent) in [
+        ("Codex 做到哪了", "codex"),
+        ("别查项目，看看 Codex 现在在干嘛", "codex"),
+        ("请不要查项目, Claude 进行到哪一步了？", "claude"),
+        ("请帮我查一下 @AGY 的状态", "agy"),
+        ("看看 Oh My Pi 的进度", "omp"),
+        ("Native status", "native"),
+    ] {
+        let policy = TurnPolicy::classify(message, None, true, false);
+        let call = direct_status_call(policy, message).unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(call.name, "query_agent_status");
+        assert_eq!(serde_json::from_str::<Value>(&call.arguments).unwrap(), json!({"agent":agent}));
+        assert!(policy.take_call(&mut 1, &call.name));
+    }
+    for message in [
+        "别查 Codex 的进度", "不用查项目，解释一下 BFS", "Astrism 群聊怎么创建",
+        "Codex 和 Claude 的进度", "看看 Codex 在项目 A 的状态", "当前群聊成员的状态",
+        "解释 Codex 状态是什么意思", "Codex 会话 abc 的进度", "看看 Codex-2 的状态",
+        "继续查", "看看插件 Unknown 的进度",
+    ] {
+        let policy = TurnPolicy::classify(message, Some("Codex 做到哪了"), true, true);
+        assert!(direct_status_call(policy, message).is_none(), "{message}");
+    }
+    assert!(direct_status_call(TurnPolicy::Conversation, "Codex 做到哪了").is_none());
+}
+
+#[test]
 fn stella_replaces_only_the_legacy_default_once() {
     let gemini = "assets/gijinka/agy.png";
     let mut state: NexusState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();

@@ -881,6 +881,31 @@ pub async fn nexus_clear_chat(state: State<'_, AppState>) -> Result<NexusState, 
     .await
 }
 
+/// A bare request for one known Agent has no filters left for a model to
+/// resolve. Use the regular tool dispatcher, budgets and trace events.
+fn direct_status_call(policy: TurnPolicy, message: &str) -> Option<plugins::magpie::ToolCallItem> {
+    if policy != TurnPolicy::Status {
+        return None;
+    }
+    static REQUEST: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?x)
+            ^(?:请\s*)?(?:帮我\s*)?(?:看看|查看|看一下|查一下|检查|查询)?\s*
+            @?([a-z0-9][a-z0-9\x20_:-]{0,63}?)\s*(?:的|现在|当前)?\s*
+            (?:做到哪(?:一步)?了|进行到哪(?:一步)?了|在干嘛|在做什么|忙不忙|进度|状态|status|progress)
+            呢?[?？。!！]*$
+        ").expect("valid single Agent status request")
+    });
+    let lower = message.trim().to_ascii_lowercase();
+    let subject = turn_policy::subject_after_project_opt_out(&lower).unwrap_or(&lower);
+    let captures = REQUEST.captures(subject)?;
+    let agent = plugins::agents::canonical_key(&captures[1])?;
+    Some(plugins::magpie::ToolCallItem {
+        id: nexus_id(),
+        name: "query_agent_status".into(),
+        arguments: json!({ "agent": agent }).to_string(),
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn nexus_ask_brain(
     app: AppHandle,
@@ -967,10 +992,15 @@ pub(crate) async fn nexus_ask_brain(
     api_messages.extend(history_msgs);
     api_messages.push(json!({ "role": "user", "content": message }));
 
-    let tool_defs: Vec<Value> = tools::definitions().into_iter()
-        .filter(|d| d["function"]["name"].as_str().is_some_and(|name| policy.allows(name)))
-        .collect();
-    let mut remaining_calls = policy.calls();
+    let mut direct_call = direct_status_call(policy, message);
+    let mut remaining_calls = if direct_call.is_some() { 1 } else { policy.calls() };
+    let tool_defs: Vec<Value> = if remaining_calls == 0 || direct_call.is_some() {
+        Vec::new()
+    } else {
+        tools::definitions().into_iter()
+            .filter(|d| d["function"]["name"].as_str().is_some_and(|name| policy.allows(name)))
+            .collect()
+    };
     let mut tool_traces: Vec<NexusToolTrace> = Vec::new();
     let mut raw_reply = String::new();
     let mut completed = false;
@@ -984,24 +1014,22 @@ pub(crate) async fn nexus_ask_brain(
                 json!({ "delta": "", "accumulated": "", "reset": true }),
             );
         }
-        let turn = plugins::chat_with_tools(
-            &state,
-            &snapshot.brain_model,
-            snapshot.brain_reasoning_effort.as_deref(),
-            api_messages.clone(),
-            (!tool_defs.is_empty() && remaining_calls > 0).then_some(tool_defs.as_slice()),
-            &PromptEvents::Brain(app.clone()),
-        )
-        .await?;
+        let turn = if let Some(call) = direct_call.take() {
+            plugins::ChatCompletionTurn { tool_calls: vec![call], ..Default::default() }
+        } else {
+            plugins::chat_with_tools(
+                &state,
+                &snapshot.brain_model,
+                snapshot.brain_reasoning_effort.as_deref(),
+                api_messages.clone(),
+                (!tool_defs.is_empty() && remaining_calls > 0).then_some(tool_defs.as_slice()),
+                &PromptEvents::Brain(app.clone()),
+            )
+            .await?
+        };
 
-        if turn.tool_calls.is_empty() {
-            raw_reply = turn.content;
-            completed = true;
-            break;
-        }
-
-        if tool_defs.is_empty() || remaining_calls == 0 {
-            // Be defensive even if a provider returns unsolicited tool calls.
+        // Ignore unsolicited tool calls when the turn has no tool budget.
+        if turn.tool_calls.is_empty() || remaining_calls == 0 {
             raw_reply = turn.content;
             completed = true;
             break;
