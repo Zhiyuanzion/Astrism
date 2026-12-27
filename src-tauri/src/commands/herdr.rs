@@ -5,6 +5,7 @@
 pub(crate) mod acp_transport;
 pub(crate) use super::approvals::acp::TRANSPORT as ACP_TRANSPORT;
 mod long_turn;
+pub(crate) use long_turn::Tree as LspProcessTree;
 pub(crate) use long_turn::IDLE_LIMIT as COLLABORATION_IDLE_LIMIT;
 mod onboarding;
 pub(crate) use onboarding::registry_root;

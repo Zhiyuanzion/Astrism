@@ -25,6 +25,7 @@ pub struct AgentPluginConfig {
     pub allowed_tools: String,
     pub disallowed_tools: String,
     pub extra_args: String,
+    pub lsp_servers: String,
 }
 
 impl Default for AgentPluginConfig {
@@ -38,6 +39,7 @@ impl Default for AgentPluginConfig {
             allowed_tools: String::new(),
             disallowed_tools: String::new(),
             extra_args: String::new(),
+            lsp_servers: String::new(),
         }
     }
 }
@@ -93,6 +95,7 @@ pub struct AgentPluginPatch {
     pub allowed_tools: Option<String>,
     pub disallowed_tools: Option<String>,
     pub extra_args: Option<String>,
+    pub lsp_servers: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -259,6 +262,7 @@ pub fn settings_value(cfg: &AgentPluginConfig) -> Value {
         "allowed_tools": cfg.allowed_tools,
         "disallowed_tools": cfg.disallowed_tools,
         "extra_args": cfg.extra_args,
+        "lsp_servers": cfg.lsp_servers,
     })
 }
 
@@ -406,6 +410,11 @@ pub fn apply_patch(
         let disallowed = disallowed.trim();
         let _ = csv_tools(disallowed)?;
         cfg.disallowed_tools = disallowed.to_string();
+    }
+    if let Some(raw) = patch.lsp_servers {
+        if spec.agent_key == "native" {
+            cfg.lsp_servers = crate::commands::native_agent::lsp::normalize_config(&raw)?;
+        } else if !raw.trim().is_empty() { return Err("只有 Aster 原生支持此 LSP 配置".into()); }
     }
     if let Some(extra_args) = patch.extra_args {
         let extra_args = extra_args.trim();

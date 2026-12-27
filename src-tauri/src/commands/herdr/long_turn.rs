@@ -93,12 +93,12 @@ where
 /// Process isolation mirrors Herdr's one-shot semantics: a Windows Job
 /// (kill-on-close), or a new Unix process group. No shell prompt interpolation.
 #[cfg(windows)]
-struct Tree {
+pub(crate) struct Tree {
     _handle: std::os::windows::io::OwnedHandle,
 }
 #[cfg(windows)]
 impl Tree {
-    fn attach(child: &Child) -> Result<Self, String> {
+    pub(crate) fn attach(child: &Child) -> Result<Self, String> {
         use std::os::windows::io::FromRawHandle;
         use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
         unsafe {
@@ -122,10 +122,10 @@ impl Tree {
     }
 }
 #[cfg(unix)]
-struct Tree(i32);
+pub(crate) struct Tree(i32);
 #[cfg(unix)]
 impl Tree {
-    fn attach(child: &Child) -> Result<Self, String> {
+    pub(crate) fn attach(child: &Child) -> Result<Self, String> {
         Ok(Self(child.id().ok_or("Agent 进程已退出")? as i32))
     }
 }

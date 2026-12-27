@@ -20,4 +20,12 @@ const manifest = buildAgentManifest(AGENT_DEF);
 manifest.fields = manifest.fields.filter(f => f.key !== "cli_path" && f.key !== "extra_args");
 manifest.fields[0].placeholder = "留空采用逐次变更审批";
 manifest.fields[1].placeholder = "留空跟随 Magpie 模型";
+manifest.fields.push({
+  key: "lsp_servers",
+  label: "LSP 语言服务器（可信工作树 · JSON）",
+  type: "text",
+  default: "",
+  placeholder: '[{"language":"rust","extensions":["rs"],"workspace":"D:/repo","program":"C:/Tools/rust-analyzer.exe","args":[]}]',
+  hint: "可配置多种语言；仅在明确匹配的工作树启动已安装的可信程序。服务器自身可索引/执行构建，请只对可信项目配置。留空禁用；不自动安装，不执行 LSP 写入/命令请求。",
+});
 export default manifest;

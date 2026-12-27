@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::{path::{Path, PathBuf, Component}, process::Stdio, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncRead, AsyncReadExt};
+pub(crate) mod lsp;
 
 #[path = "native_hashline.rs"]
 mod hashline;
@@ -151,6 +152,7 @@ fn local_defs() -> Vec<Value> {
         json!({"type":"function","function":{"name":"run_command","description":"在当前项目以 argv 形式执行一次本地命令，必须由用户逐次批准；不经过 shell。命令是本机进程，工作目录不是安全沙箱。",
             "parameters":{"type":"object","properties":{"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"required":["program","args"],"additionalProperties":false}}}),
     ]);
+    defs.push(lsp::definition());
     defs
 }
 
@@ -251,6 +253,14 @@ async fn command(cwd: &str, args: &Value) -> Result<Value, String> {
 async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut args: Value) -> Result<String,String> {
     // Native is bound to its current worktree; Stella performs explicitly
     // requested cross-project discovery in the global workspace.
+    if name == "lsp_query" {
+        let config = {
+            let cfg = state.config.read().await;
+            super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
+            cfg.plugins.agent_config("native").lsp_servers
+        };
+        return lsp::query(&session.cwd, &config, args).await.map(compact);
+    }
     if !native_base_tool(name) || !args.is_object() || session.cwd.trim().is_empty() {
         return Err("当前工作树不支持此工具或参数无效".into());
     }
@@ -512,7 +522,7 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
     if model.trim().is_empty() { return Err("请先选择 Aster 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
     let defs = filter_defs(local_defs().into_iter().filter(|d| {
-        d["function"]["name"].as_str().is_some_and(|name| WORKTREE_READS.contains(&name))
+        d["function"]["name"].as_str().is_some_and(|name| WORKTREE_READS.contains(&name) || name == "lsp_query")
     }).collect(), &plugin_cfg, true)?;
     let mut messages = vec![json!({"role":"system","content":format!("{SYSTEM}\n当前为只读协作任务，不提供审批和写工具。read_file 返回含 revision 与行锚点的 Hashline 文本。工作目录：{}", session.cwd)}),
         json!({"role":"user","content":prompt})];
