@@ -1016,10 +1016,31 @@ pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> Stri
     lines.join("\n")
 }
 
-/// Query only active memory visible to Stella (global and Stella scope).
-pub(crate) fn stella_recall(state:&MirageState,query:&str,limit:usize) -> Vec<MirageSearchHit> {
-    if query.trim().is_empty() { return Vec::new(); }
-    search_memories(prompt_items(state, STELLA_TARGET), query, limit.clamp(1, 3))
+/// Apply the trusted recipient's visibility before ranking, so private items
+/// cannot affect relevance or crowd out visible hits. Filters only narrow it.
+pub(crate) fn recall_for_target(
+    state: &MirageState,
+    target: &str,
+    query: &str,
+    scope: Option<&str>,
+    category: Option<&str>,
+    limit: usize,
+) -> Vec<MirageSearchHit> {
+    let target = canonical_target_key(target);
+    if target.is_empty() || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let scope = specific_filter(scope).map(normalize_scope);
+    let category = specific_filter(category).map(normalize_category);
+    let visible = prompt_items(state, &target).filter(|item| {
+        scope.as_deref().is_none_or(|s| normalize_scope(&item.scope) == s)
+            && category.as_deref().is_none_or(|c| item.category == c)
+    });
+    search_memories(visible, query, limit)
+}
+
+pub(crate) fn stella_recall(state: &MirageState, query: &str, limit: usize) -> Vec<MirageSearchHit> {
+    recall_for_target(state, STELLA_TARGET, query, None, None, limit.clamp(1, 3))
 }
 
 /// Render relevant and pinned memories for a target from its persisted Mirage state.

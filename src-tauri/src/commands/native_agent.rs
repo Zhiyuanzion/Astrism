@@ -623,6 +623,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_memory_search_respects_visibility_and_live_opt_out() {
+        use crate::plugins::mirage;
+        let dir = std::env::temp_dir().join(format!("native-recall-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, _) = native_fixture(&dir, HubConfig::default());
+        // The bridge reads the persisted copy. Native should use the active state.
+        let seeded = json!({"items":[
+            {"id":"g","scope":"global","content":"orbit shared","category":"fact"},
+            {"id":"n","scope":"native","content":"orbit local","category":"preference"},
+            {"id":"s","scope":"stella","content":"orbit private stella","pinned":true},
+            {"id":"c","scope":"codex","content":"orbit private codex","pinned":true},
+            {"id":"e","scope":"native","content":"orbit expired","temporal_state":"expired"},
+            {"id":"m","scope":"native","content":"orbit merged","merged_into":"n"}
+        ]});
+        std::fs::write(&state.mirage_state_path, seeded.to_string()).unwrap();
+        *state.mirage_state.write().await = mirage::load_persisted_state(&state.mirage_state_path, &[]);
+        let backend = Backend::test(state.clone(), Default::default())
+            .native(NativeScope::new(dir.to_str(), "chat-native"));
+        for (args, count) in [
+            (json!({"query":"orbit"}), 2),
+            (json!({"query":"orbit", "scope":"global"}), 1),
+            (json!({"query":"orbit", "scope":"native"}), 1),
+            (json!({"query":"orbit", "category":"preference"}), 1),
+            (json!({"query":"orbit", "limit":1}), 1),
+        ] {
+            let result = backend.native_call("mirage_search", args.clone(), false).await.unwrap();
+            let NativeCall::Executed(value) = result else { panic!("read requires approval") };
+            assert_eq!(value["count"], count, "{args}");
+            assert!(!value.to_string().contains("private"));
+        }
+        let query = json!({"query":"orbit"});
+        assert!(backend.native_call("mirage_search", json!({"query":"orbit","scope":"stella"}), false).await.is_err());
+        // A deleted entry must not come back from an older disk snapshot.
+        state.mirage_state.write().await.items.clear();
+        let latest = backend.native_call("mirage_search", query.clone(), false).await.unwrap();
+        let NativeCall::Executed(value) = latest else { panic!("read requires approval") };
+        assert_eq!(value["count"], 0);
+        let disabled = backend.native_call_checked("mirage_search", query.clone(), false, async {
+            state.config.write().await.plugins.mirage.apply_agents.insert("native".into(), false);
+            Ok(())
+        }).await;
+        assert!(disabled.is_err());
+        assert!(backend.native_call("mirage_search", query, false).await.is_err());
+        let defs = native::native_definitions(&state.config.read().await.plugins);
+        assert!(!defs.iter().any(|d| d["function"]["name"] == "mirage_search"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn native_gateway_loop_runs_local_plugin_tools_without_herdr_or_mcp() {
         use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpListener};
 

@@ -179,20 +179,20 @@ impl Backend {
         }
     }
 
-    fn config_path(&self) -> PathBuf {
+    fn state(&self) -> &AppState {
         match &self.source {
-            BackendSource::App(app) => app.state::<AppState>().config_path.clone(),
+            BackendSource::App(app) => app.state::<AppState>().inner(),
             #[cfg(test)]
-            BackendSource::Test { state, .. } => state.config_path.clone(),
+            BackendSource::Test { state, .. } => state,
         }
     }
 
+    fn config_path(&self) -> PathBuf {
+        self.state().config_path.clone()
+    }
+
     async fn read_config(&self) -> crate::models::HubConfig {
-        match &self.source {
-            BackendSource::App(app) => app.state::<AppState>().config.read().await.clone(),
-            #[cfg(test)]
-            BackendSource::Test { state, .. } => state.config.read().await.clone(),
-        }
+        self.state().config.read().await.clone()
     }
 
     async fn resolve_session_meta(
@@ -205,28 +205,13 @@ impl Backend {
         let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
             return (None, None, None);
         };
-        match &self.source {
-            BackendSource::App(app) => {
-                let state = app.state::<AppState>();
-                let sessions = state.agent_sessions.read().await;
-                let found = sessions.iter().find(|s| s.id == sid);
-                (
-                    found.map(|s| s.cwd.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.agent.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.title.clone()).filter(|s| !s.trim().is_empty()),
-                )
-            }
-            #[cfg(test)]
-            BackendSource::Test { state, .. } => {
-                let sessions = state.agent_sessions.read().await;
-                let found = sessions.iter().find(|s| s.id == sid);
-                (
-                    found.map(|s| s.cwd.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.agent.clone()).filter(|s| !s.trim().is_empty()),
-                    found.map(|s| s.title.clone()).filter(|s| !s.trim().is_empty()),
-                )
-            }
-        }
+        let sessions = self.state().agent_sessions.read().await;
+        let found = sessions.iter().find(|s| s.id == sid);
+        (
+            found.map(|s| s.cwd.clone()).filter(|s| !s.trim().is_empty()),
+            found.map(|s| s.agent.clone()).filter(|s| !s.trim().is_empty()),
+            found.map(|s| s.title.clone()).filter(|s| !s.trim().is_empty()),
+        )
     }
 }
 
@@ -541,15 +526,29 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
+fn native_plugin_enabled(cfg: &crate::plugins::PluginConfig, plugin: &str) -> bool {
+    if plugin == "mirage" {
+        crate::plugins::mirage::is_enabled_for_target(cfg, "native")
+    } else {
+        !cfg.is_plugin_disabled(plugin)
+    }
+}
+
 /// The transport returns shared schemas. Native function-calling gets the same
 /// argument contract, minus routing fields owned by the native conversation.
 pub(crate) fn native_definitions(cfg: &crate::plugins::PluginConfig) -> Vec<Value> {
     tool_definitions().into_iter().filter_map(|mut def| {
         let name = def["name"].as_str()?.to_owned();
-        if cfg.is_plugin_disabled(plugin_for(&name)?) {
+        if !native_plugin_enabled(cfg, plugin_for(&name)?) {
             return None;
         }
         if let Some(props) = def["inputSchema"]["properties"].as_object_mut() {
+            if name == "mirage_search" {
+                props.insert("scope".into(), json!({
+                    "type":"string", "enum":["global", "native", "all"],
+                    "description":"仅查询共享记忆与 Native 专属记忆，可进一步缩小范围。"
+                }));
+            }
             for key in ["session_id", "cwd", "agent"] {
                 // A Galaxia task's agent (as opposed to iris_edit_intent
                 // actor) remains a normal model argument.
@@ -637,6 +636,11 @@ fn normalize_native_args(scope: &NativeScope, name: &str, args: Value) -> Result
     }
     let mut obj = args.as_object().cloned().ok_or("工具参数必须是 JSON 对象")?;
     let session = &scope.session_id;
+    if name == "mirage_search" && obj.get("scope").is_some_and(|value| {
+        !matches!(value.as_str(), Some("global" | "native" | "all"))
+    }) {
+        return Err("只能检索共享记忆和 Native 专属记忆".into());
+    }
     if let Some(sid) = obj.remove("session_id") {
         if sid.as_str() != Some(session.as_str()) {
             return Err("不能指定其它会话；使用当前原生 Agent 会话".into());
@@ -733,8 +737,8 @@ impl Backend {
     ) -> Result<NativeCall, String> {
         let scope = self.native.as_ref().ok_or("缺少原生工具上下文")?;
         let plugin = plugin_for(name).ok_or("未知原生插件工具")?;
-        if self.read_config().await.plugins.is_plugin_disabled(plugin) {
-            return Err(format!("插件 {plugin} 已停用"));
+        if !native_plugin_enabled(&self.state().config.read().await.plugins, plugin) {
+            return Err(format!("当前 Native 会话未启用 {plugin} 插件"));
         }
         let normalized = normalize_native_args(scope, name, args)?;
         before.await?;
@@ -742,8 +746,8 @@ impl Backend {
             return Ok(NativeCall::AwaitingConfirmation(normalized));
         }
         // Recheck the plugin after the blocking hook (it may have been disabled).
-        if self.read_config().await.plugins.is_plugin_disabled(plugin) {
-            return Err(format!("插件 {plugin} 已停用"));
+        if !native_plugin_enabled(&self.state().config.read().await.plugins, plugin) {
+            return Err(format!("当前 Native 会话未启用 {plugin} 插件"));
         }
         dispatch_impl(self, name, normalized, Some(&scope.session_id)).await
             .map(NativeCall::Executed)
@@ -1073,14 +1077,16 @@ async fn handle_mirage_search(backend: &Backend, args: Value) -> Result<Value, T
         .and_then(Value::as_u64)
         .map(|n| n.clamp(1, 50) as usize)
         .unwrap_or(10);
-    let cfg_path = backend.config_path();
-    let hits = crate::plugins::mirage::search_from_disk(
-        &cfg_path,
-        &query,
-        scope.as_deref(),
-        category.as_deref(),
-        limit,
-    );
+    let hits = if let Some(native) = &backend.native {
+        let memory = backend.state().mirage_state.read().await;
+        crate::plugins::mirage::recall_for_target(
+            &memory, &native.agent, &query, scope.as_deref(), category.as_deref(), limit,
+        )
+    } else {
+        crate::plugins::mirage::search_from_disk(
+            &backend.config_path(), &query, scope.as_deref(), category.as_deref(), limit,
+        )
+    };
     Ok(json!({
         "ok": true,
         "query": query,
@@ -1194,18 +1200,9 @@ async fn handle_galaxia_disperse(
         tasks,
     };
 
-    let app = backend.app_handle();
-    let res = match &backend.source {
-        BackendSource::App(app_handle) => {
-            let state = app_handle.state::<AppState>();
-            crate::commands::stella::galaxia::delegate_via_mcp(&state, app, req).await
-        }
-        #[cfg(test)]
-        BackendSource::Test { state, .. } => {
-            crate::commands::stella::galaxia::delegate_via_mcp(state, app, req).await
-        }
-    };
-    res.map_err(ToolError::Execution)
+    crate::commands::stella::galaxia::delegate_via_mcp(backend.state(), backend.app_handle(), req)
+        .await
+        .map_err(ToolError::Execution)
 }
 
 async fn handle_galaxia_handoff(
@@ -1233,16 +1230,7 @@ async fn handle_galaxia_handoff(
         cwd,
     };
 
-    let app = backend.app_handle();
-    let res = match &backend.source {
-        BackendSource::App(app_handle) => {
-            let state = app_handle.state::<AppState>();
-            crate::commands::stella::galaxia::handoff_via_mcp(&state, app, req).await
-        }
-        #[cfg(test)]
-        BackendSource::Test { state, .. } => {
-            crate::commands::stella::galaxia::handoff_via_mcp(state, app, req).await
-        }
-    };
-    res.map_err(ToolError::Execution)
+    crate::commands::stella::galaxia::handoff_via_mcp(backend.state(), backend.app_handle(), req)
+        .await
+        .map_err(ToolError::Execution)
 }
