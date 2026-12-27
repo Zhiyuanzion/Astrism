@@ -36,6 +36,17 @@ pub(crate) struct McpHandoffRequest {
     pub cwd: String,
 }
 
+// A source conversation can explicitly delegate to another worktree; those
+// runs belong to different project rooms. Compare existing directories by
+// their real path (including Windows case/prefix aliases).
+fn same_project(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    a == b
+        || (!a.is_empty() && !b.is_empty()
+            && std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok())
+                .is_some_and(|(a, b)| a == b))
+}
+
 async fn ensure_mcp_room(
     state: &AppState,
     app: Option<&AppHandle>,
@@ -64,16 +75,23 @@ async fn ensure_mcp_room(
 
     let (room_id, turn, active_agent) = update_state(state, |m| {
         if let Some(sid) = clean_sid.as_deref() {
-            if let Some(room) = m.swarm_rooms.iter_mut().find(|r| {
-                r.hive.as_ref().is_some_and(|h| {
-                    h.mode == "auto"
-                        && h.source_session.as_deref() == Some(sid)
-                        && h.status != "cancelled"
-                })
-            }) {
-                if room.project_dir.trim().is_empty() && !cwd.trim().is_empty() {
-                    room.project_dir = cwd.trim().to_string();
-                }
+            let matches_room = |r: &SwarmRoom| r.hive.as_ref().is_some_and(|h| {
+                h.mode == "auto"
+                    && h.source_session.as_deref() == Some(sid)
+                    && h.status != "cancelled"
+                    && same_project(&r.project_dir, cwd)
+            });
+            if m.swarm_rooms.iter().any(|r| matches_room(r) && r.hive.as_ref().is_some_and(|h| {
+                !matches!(h.status.as_str(), "completed" | "failed")
+            })) {
+                // Do not share one RunControl between overlapping HTTP
+                // calls: a reconnect could execute edits twice, and one
+                // call's completion would unregister the other's cancel
+                // control. A single dispersion already supports parallel
+                // tasks; distinct project rooms remain independent.
+                return Err("当前会话的此项目已有协作正在执行，请等待结果或先中止该协作。并行子任务可放在同一个 tasks 数组中。".into());
+            }
+            if let Some(room) = m.swarm_rooms.iter_mut().find(|r| matches_room(r)) {
                 let run = room.hive.as_mut().unwrap();
                 run.turn = run.turn.saturating_add(1);
                 if run.max_turns != 0 && run.turn > run.max_turns {
@@ -118,14 +136,11 @@ async fn ensure_mcp_room(
     .await
     .map(|(_, val)| val)?;
 
-    let ctrl = match get_control(&room_id).await {
-        Some(existing) if !existing.is_cancelled() => existing,
-        _ => {
-            let fresh = RunControl::new();
-            register_control(&room_id, fresh.clone()).await;
-            fresh
-        }
-    };
+    // The state update above exclusively claimed this room. A previous
+    // completed call's guard may still be unwinding, so never reuse its
+    // control; ActiveRunGuard removes only its own Arc.
+    let ctrl = RunControl::new();
+    register_control(&room_id, ctrl.clone()).await;
     emit_maybe(app, state).await;
     Ok((room_id, ctrl, turn, active_agent))
 }
@@ -134,18 +149,18 @@ async fn finish_mcp_room_if_active(
     state: &AppState,
     app: Option<&AppHandle>,
     room_id: &str,
-    summary: Option<String>,
+    summary: String,
+    success: bool,
 ) {
     let _ = edit_state(state, |m| {
         if let Ok(room) = swarm_room_mut(m, room_id) {
             reset_all_members_waiting(room);
             if let Some(run) = room.hive.as_mut() {
-                if run.status == "running" {
-                    run.status = "completed".into();
+                if matches!(run.status.as_str(), "running" | "paused") {
+                    run.status = if success { "completed" } else { "failed" }.into();
                     run.paused = false;
-                }
-                if let Some(s) = summary {
-                    run.summary = Some(s);
+                    run.error = (!success).then(|| summary.clone());
+                    run.summary = Some(summary);
                 }
             }
             room.updated_at_ms = now_ms();
@@ -294,7 +309,7 @@ pub(crate) async fn delegate_via_mcp(
                 }
             };
 
-            if is_run_cancelled(state, &room_id, &ctrl).await {
+            if !wait_if_paused(state, &room_id, &ctrl, app).await {
                 let _ = edit_state(state, |m| {
                     if let Ok(room) = swarm_room_mut(m, &room_id) {
                         if let Some(run) = room.hive.as_mut() {
@@ -520,7 +535,7 @@ pub(crate) async fn delegate_via_mcp(
     let all_ok = results.iter().all(|r| r["status"] == "done");
     let done_count = results.iter().filter(|r| r["status"] == "done").count();
     let summary = format!("MCP 委派完成：{done_count}/{} 个子任务成功", results.len());
-    finish_mcp_room_if_active(state, app, &room_id, Some(summary)).await;
+    finish_mcp_room_if_active(state, app, &room_id, summary, all_ok).await;
 
     Ok(json!({
         "ok": all_ok,
@@ -704,7 +719,8 @@ pub(crate) async fn handoff_via_mcp(
                 state,
                 app,
                 &room_id,
-                Some(format!("已移交 {} 并完成执行", display_name(target_canonical))),
+                format!("已移交 {} 并完成执行", display_name(target_canonical)),
+                true,
             )
             .await;
             json!({
@@ -746,7 +762,7 @@ pub(crate) async fn handoff_via_mcp(
                 Ok(())
             })
             .await;
-            finish_mcp_room_if_active(state, app, &room_id, Some(err.clone())).await;
+            finish_mcp_room_if_active(state, app, &room_id, err.clone(), false).await;
             json!({
                 "ok": false,
                 "room_id": room_id,
