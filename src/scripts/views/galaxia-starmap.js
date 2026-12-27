@@ -1,5 +1,5 @@
 // Stella & Galaxia 3-Level Zoomable StarMap
-// Level 1: global  (Stella core + all managed projects)
+// Level 1: global  (Stella core + running projects)
 // Level 2: project (Selected project + all conversations/sessions)
 // Level 3: session (Main agent + sub-agents / Galaxia Dispersion tasks)
 import { renderOrbit } from "./galaxia-orbit.js";
@@ -335,7 +335,7 @@ function stepText(room, step) {
   return String(step?.result || step?.summary || "");
 }
 
-function collectProjects({ getProjectFolders } = {}) {
+function collectProjects({ getProjectFolders, isSessionRunning } = {}) {
   const namesMap = readLibraryFolderNames();
   const byId = new Map();
 
@@ -401,7 +401,7 @@ function collectProjects({ getProjectFolders } = {}) {
     const rawSt = String(s.status || "").toLowerCase();
     const attention = Boolean(s.attention || rawSt === "attention" || rawSt === "waiting_input");
     const busy = Boolean(
-      s.busy || s.is_busy || ACTIVE_STATES.has(rawSt)
+      isSessionRunning?.(key) || s.busy || s.is_busy || ACTIVE_STATES.has(rawSt) || rawSt === "prompting"
     );
     proj.sessions.push({
       id: key,
@@ -431,7 +431,7 @@ function collectProjects({ getProjectFolders } = {}) {
     if (!key || proj.sessionKeys.has(key)) continue;
     proj.sessionKeys.add(key);
     const rawSt = String(h.status || h.member_status || "").toLowerCase();
-    const busy = ACTIVE_STATES.has(rawSt);
+    const busy = Boolean(isSessionRunning?.(key) || ACTIVE_STATES.has(rawSt) || h.activity === "working");
     proj.sessions.push({
       id: key,
       sid: String(h.session_id || h.id || key),
@@ -459,7 +459,7 @@ function collectProjects({ getProjectFolders } = {}) {
     if (!key || proj.sessionKeys.has(key)) continue;
     proj.sessionKeys.add(key);
     const rawSt = String(s.status || "").toLowerCase();
-    const busy = ACTIVE_STATES.has(rawSt);
+    const busy = s.is_live !== false && (s.activity ? s.activity === "working" : ACTIVE_STATES.has(rawSt));
     const attention = rawSt === "attention" || rawSt === "waiting_input";
     proj.sessions.push({
       id: key,
@@ -773,7 +773,10 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
   }
 
   function resolveProjects() {
-    return collectProjects({ getProjectFolders: opts.getProjectFolders });
+    const projects = collectProjects(opts);
+    return state.level === "global"
+      ? projects.filter(p => p.activeSessions > 0 || p.runningGalaxia > 0)
+      : projects;
   }
 
   function findCurrentProject(projects) {
@@ -1018,7 +1021,14 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       ${icon("lumen")} Lumen${lumen?.dirty ? " · " + lumen.dirty + " 变更" : ""}</button>` : "";
   }
 
+  let activityKey = "";
+  function activitySignature(projects) {
+    return JSON.stringify(projects.map(p => [p.id, p.name, p.activeSessions, p.runningGalaxia,
+      p.totalSessions, p.attentionSessions, p.awaitingDisp]));
+  }
+
   function renderGlobalLevel(projects) {
+    activityKey = activitySignature(projects);
     const totalSessions = projects.reduce((n, p) => n + p.totalSessions, 0);
     const activeSessions = projects.reduce((n, p) => n + p.activeSessions, 0);
     const runningGalaxia = projects.reduce((n, p) => n + p.runningGalaxia, 0);
@@ -1104,7 +1114,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     }
 
     return {
-      entries, empty: "添加项目文件夹后，在这里查看对话与协作。",
+      entries, empty: "暂无正在运行的项目",
       core: {
         title: store.nexus?.chief_name || "Stella", detail: projects.length + " 个项目",
         html: `<button class="orbit-stella" type="button" title="打开中枢对话" aria-label="打开中枢对话">
@@ -2033,6 +2043,9 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       if (nextRoom?.id) state.roomId = nextRoom.id;
       else if (String(state.roomId || "").startsWith("native:")) state.roomId = "";
       rerenderSafe();
+    },
+    syncActivity() {
+      if (state.level === "global" && activitySignature(resolveProjects()) !== activityKey) rerenderSafe();
     },
     refresh: () => render(),
     update(patch = {}) {

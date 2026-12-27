@@ -14,7 +14,12 @@ pub const ASTRISM_GALAXIA_MCP_SKILL: BuiltinSkill = BuiltinSkill {
     content: include_str!("../builtin_skills/astrism-galaxia-mcp/SKILL.md"),
 };
 
-pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[ASTRISM_GALAXIA_MCP_SKILL];
+pub const AGENT_ADAPTER: BuiltinSkill = BuiltinSkill {
+    id: "astrism-agent-adapter",
+    content: include_str!("../builtin_skills/astrism-agent-adapter/SKILL.md"),
+};
+
+pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[ASTRISM_GALAXIA_MCP_SKILL, AGENT_ADAPTER];
 
 /// Register all bundled built-in skills into Magpie's resource library and
 /// trigger `magpie library sync` when newly registered or updated.

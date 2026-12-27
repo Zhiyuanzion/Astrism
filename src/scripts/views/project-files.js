@@ -1,12 +1,13 @@
 import { api } from "../api.js";
-import { renderDiffElement } from "./herdr-changes.js";
+import { subscribeStore } from "../store.js";
+import { getService } from "../plugins/services.js";
+import { changeRelativePath, renderDiffElement } from "./herdr-changes.js";
 import { mountIrisArch, openArchModal } from "./iris-arch.js";
 
 // Two independent IDE panels:
 // 1. #project-files-dock   — full-height right-hand project file tree + Iris architecture graph tab
 // 2. #code-preview-panel   — standalone workspace side pane (same level as #swarm-panel)
-//    with live code editor, Iris Live Edit Follow banner, live inline diff & Agent notes.
-const FOLLOW_STORAGE_KEY = "astrism.iris.followMode";
+//    with live code editor, Trail Live Edit Follow banner, live inline diff & Agent notes.
 const granted = new Map();
 const changesByRoot = new Map(); // Map<rootLower, Map<relLower, changeRec>>
 const preEditSnapshots = new Map(); // Map<`${rootLower}::${relLower}`, { text, atMs }>
@@ -15,49 +16,43 @@ const followTimers = new Map(); // Map<`${rootLower}::${relLower}`, number[]>
 const followButtons = new Set();
 let activeDock = null;
 let activePreview = null;
-let lastKnownRoot = "";
-let intentListenerBooted = false;
-
-function readFollowMode() {
-  try {
-    const raw = localStorage.getItem(FOLLOW_STORAGE_KEY);
-    if (raw === null) return true;
-    return raw !== "false" && raw !== "0";
-  } catch {
-    return true;
-  }
-}
-
-let followMode = readFollowMode();
+let intentSequence = 0;
+const following = () => !!getService("trail")?.following();
 
 function syncFollowButtons() {
+  const followMode = following();
   for (const btn of followButtons) {
-    if (!btn.isConnected) {
-      followButtons.delete(btn);
-      continue;
-    }
+    btn.hidden = !getService("trail");
     btn.classList.toggle("is-on", followMode);
     btn.setAttribute("aria-pressed", String(followMode));
-    btn.textContent = "实时跟随";
+    btn.textContent = "Trail 实时跟随";
     btn.title = followMode
-      ? "Iris 实时跟随已开启：Agent 修改文件时自动跳转并高亮原因（点击关闭）"
-      : "Iris 实时跟随已关闭（点击开启）";
+      ? "Trail 实时跟随已开启：Agent 修改文件时自动跳转并高亮原因（点击关闭）"
+      : "Trail 实时跟随已关闭（点击开启）";
   }
 }
 
-function setFollowMode(next) {
-  followMode = Boolean(next);
-  try {
-    localStorage.setItem(FOLLOW_STORAGE_KEY, String(followMode));
-  } catch {}
-  syncFollowButtons();
+subscribeStore(topic => {
+  if (topic === "plugins" || topic === "plugin:trail") syncFollowButtons();
+});
+window.addEventListener("trail:sync", syncFollowButtons);
+export function resetTrailIntents() {
+  intentSequence++;
+  for (const timers of followTimers.values()) timers.forEach(clearTimeout);
+  followTimers.clear();
+  editIntents.clear();
+  preEditSnapshots.clear();
+  activePreview?.refreshBanner();
 }
+window.addEventListener("trail:stop", () => {
+  resetTrailIntents();
+  syncFollowButtons();
+});
 
 function createFollowToggleButton() {
-  const btn = node("button", "实时跟随", "iris-follow-btn" + (followMode ? " is-on" : ""));
+  const btn = node("button", "Trail 实时跟随", "iris-follow-btn");
   btn.type = "button";
-  btn.setAttribute("aria-pressed", String(followMode));
-  btn.onclick = () => setFollowMode(!followMode);
+  btn.onclick = () => getService("trail")?.setFollow(!following());
   followButtons.add(btn);
   syncFollowButtons();
   return btn;
@@ -71,33 +66,6 @@ function formatTimeHmS(ms) {
   const d = new Date(ms || Date.now());
   const pad = (n) => String(n).padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-function splitIntentPath(rawPath, hintCwd = "") {
-  const cleanRaw = String(rawPath || "").replaceAll("/", "\\").trim();
-  if (!cleanRaw) return { root: "", rel: "" };
-  const candidateRoots = [hintCwd, activePreview?.root, activeDock?.root, lastKnownRoot]
-    .map(localPath)
-    .filter(Boolean);
-
-  const absCandidate = localPath(cleanRaw);
-  if (absCandidate) {
-    const absLower = absCandidate.toLowerCase();
-    for (const root of candidateRoots) {
-      const rLower = root.toLowerCase();
-      if (absLower.startsWith(rLower + "\\")) {
-        return { root, rel: absCandidate.slice(root.length + 1).replaceAll("\\", "/") };
-      }
-    }
-    const idx = absCandidate.lastIndexOf("\\");
-    if (idx > 2) {
-      return { root: absCandidate.slice(0, idx), rel: absCandidate.slice(idx + 1) };
-    }
-    return { root: "", rel: "" };
-  }
-
-  const rel = cleanRaw.replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/^\/+|\/+$/g, "");
-  return { root: candidateRoots[0] || "", rel };
 }
 
 // Fast bounded line-based LCS diff comparing pre-edit snapshot vs current content.
@@ -199,6 +167,8 @@ function scheduleIntentFollowReload(root, rel) {
   if (prev) prev.forEach((t) => clearTimeout(t));
   const timers = [450, 1400].map((delay) =>
     setTimeout(() => {
+      if (delay === 1400) followTimers.delete(k);
+      if (!following()) return;
       if (activePreview && activePreview.key === root.toLowerCase()) {
         if (activePreview.getCurrentFile().toLowerCase() === rel.toLowerCase()) {
           void activePreview.openFile(rel, { silent: true, preserveViewMode: true });
@@ -209,11 +179,11 @@ function scheduleIntentFollowReload(root, rel) {
   followTimers.set(k, timers);
 }
 
-async function handleIrisEditIntent(payload) {
+export async function handleTrailIntent(payload, isCurrent) {
   if (!payload || !payload.path) return;
-  const { root, rel } = splitIntentPath(payload.path, payload.cwd || "");
+  const root = localPath(payload.cwd);
+  const rel = changeRelativePath(root, payload.path);
   if (!root || !rel) return;
-  lastKnownRoot = root;
   const rKey = root.toLowerCase();
   const k = intentKey(rKey, rel);
 
@@ -233,10 +203,16 @@ async function handleIrisEditIntent(payload) {
     atMs: Number(payload.at_ms) || Date.now(),
     source: String(payload.source || "mcp"),
   };
+  const seq = ++intentSequence;
+  if (editIntents.size >= 32 && !editIntents.has(k)) {
+    const oldest = editIntents.keys().next().value;
+    editIntents.delete(oldest);
+    preEditSnapshots.delete(oldest);
+  }
   editIntents.set(k, intent);
 
   // Capture pre-edit snapshot once per intent window so we can show live inline diff.
-  if (!preEditSnapshots.has(k)) {
+  if (following() && !preEditSnapshots.has(k)) {
     const existingText =
       activePreview &&
       activePreview.key === rKey &&
@@ -249,17 +225,18 @@ async function handleIrisEditIntent(payload) {
       try {
         const token = await ensureToken(root);
         const snap = await api.projectFilesPreview(token, rel);
-        if (snap?.kind === "text" && typeof snap.text === "string" && !preEditSnapshots.has(k)) {
+        if (isCurrent() && editIntents.get(k) === intent && snap?.kind === "text" && typeof snap.text === "string" && !preEditSnapshots.has(k)) {
           preEditSnapshots.set(k, { text: snap.text, atMs: Date.now() });
         }
       } catch {
         // File might not exist yet (e.g. newly created file).
-        if (!preEditSnapshots.has(k)) preEditSnapshots.set(k, { text: "", atMs: Date.now() });
+
       }
     }
   }
 
-  if (!followMode) {
+  if (seq !== intentSequence || !isCurrent()) return;
+  if (!following()) {
     if (activePreview && activePreview.key === rKey && activePreview.getCurrentFile().toLowerCase() === rel.toLowerCase()) {
       activePreview.refreshBanner();
     }
@@ -267,20 +244,14 @@ async function handleIrisEditIntent(payload) {
   }
 
   await openCodePreview(root, rel, { fromIntent: true });
+  if (seq !== intentSequence || !isCurrent() || !following()) return;
   if (activeDock && activeDock.key === rKey) {
     void activeDock.revealInTree(rel);
   }
   scheduleIntentFollowReload(root, rel);
 }
 
-function ensureIntentListener() {
-  if (intentListenerBooted) return;
-  intentListenerBooted = true;
-  void api.listen("iris-edit-intent", (event) => {
-    void handleIrisEditIntent(event?.payload || event);
-  }).catch(() => {});
-}
-ensureIntentListener();
+
 
 function localPath(value) {
   if (typeof value !== "string") return "";
@@ -711,7 +682,6 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   const root = localPath(cwd);
   const rel = typeof relativePath === "string" ? relativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "") : "";
   if (!root || !rel) return;
-  lastKnownRoot = root;
   const key = root.toLowerCase();
 
   if (activePreview && activePreview.key === key) {
@@ -1070,20 +1040,22 @@ export function updateTurnChanges(cwd, changeList, { autoFollow = false } = {}) 
   for (const ch of changeList || []) {
     if (ch?.relPath) {
       map.set(ch.relPath.toLowerCase(), ch);
-      latestRel = ch.relPath;
+      if (ch.kind !== "删除") latestRel = ch.relPath;
     }
   }
   changesByRoot.set(rootKey, map);
   if (activeDock && activeDock.key === rootKey) activeDock.onChangesUpdated();
-  if (activePreview && activePreview.key === rootKey) {
-    activePreview.onChangesUpdated(autoFollow ? latestRel : "");
-  }
+  const preferred = typeof autoFollow === "string" ? map.get(autoFollow.toLowerCase()) : null;
+  const target = autoFollow && following()
+    ? (preferred ? (preferred.kind === "删除" ? "" : preferred.relPath) : latestRel) : "";
+  if (activePreview?.key === rootKey) activePreview.onChangesUpdated(target);
+  else if (target) void openCodePreview(root, target);
+  if (target && activeDock?.key === rootKey) void activeDock.revealInTree(target);
 }
 
 export async function openProjectFiles(cwd, relativePath = "") {
   const root = localPath(cwd);
   if (!root) return;
-  lastKnownRoot = root;
   const key = root.toLowerCase();
   const target = typeof relativePath === "string" ? relativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "") : "";
 

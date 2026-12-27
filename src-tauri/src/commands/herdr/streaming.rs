@@ -432,7 +432,7 @@ pub(super) async fn streaming_agent_turn(
                             timestamp_ms: now_ms(),
                             raw: Some(json!({
                                 "toolCallId": call_id, "toolName": tool_name,
-                                "phase": "end", "isError": is_err, "durationMs": duration,
+                                "phase": "end", "args": input_val, "isError": is_err, "durationMs": duration,
                                 "diff": result_diff,
                                 "text": result_text.chars().take(2000).collect::<String>(),
                             })),

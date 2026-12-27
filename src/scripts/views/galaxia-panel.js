@@ -318,7 +318,8 @@ export function installSwarmPanel(container, hooks) {
     const level = ctx.level || (ctx.roomId || ctx.sessionId ? "session" : ctx.projectPath ? "project" : "session");
     const nextKey = JSON.stringify([level, ctx.projectPath || "", ctx.roomId || "", ctx.sessionId || ""]);
     if (!force && starmapCtrl && starmapKey === nextKey && pane.querySelector(".galaxia-3l-root")) {
-      starmapCtrl.setRoom?.(ctx.room || null);
+      if (level === "global") starmapCtrl.syncActivity();
+      else starmapCtrl.setRoom?.(ctx.room || null);
       return;
     }
     disposeStarmap();
@@ -338,6 +339,7 @@ export function installSwarmPanel(container, hooks) {
       avatar: ctx.avatar || hooks.avatar,
       markdown: ctx.markdown || hooks.markdown,
       getProjectFolders: ctx.getProjectFolders || null,
+      isSessionRunning: hooks.isSessionRunning,
       onExit: () => close(),
       onRoomUpdate: (next) => {
         if (!next) return;

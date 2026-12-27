@@ -6,6 +6,8 @@ pub(crate) mod acp_transport;
 pub(crate) use super::approvals::acp::TRANSPORT as ACP_TRANSPORT;
 mod long_turn;
 pub(crate) use long_turn::IDLE_LIMIT as COLLABORATION_IDLE_LIMIT;
+mod onboarding;
+pub use onboarding::*;
 mod agy;
 use agy::*;
 mod streaming;
@@ -1267,6 +1269,31 @@ fn pi_cli_entry() -> Option<String> {
     super::agents::pi::cli_entry().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Use the same native entry points as direct chat, including npm installs.
+/// The process cwd and Codex's explicit project root must agree on resume.
+pub(super) fn prepare_project_argv(
+    agent: &str, cli: &str, cwd: &str, argv: &mut Vec<String>,
+) -> Result<(), String> {
+    if !matches!(agent, "codex" | "claude") {
+        return Ok(());
+    }
+    let cwd = cwd.trim();
+    if !cwd.is_empty() {
+        if !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
+            return Err(format!("项目目录不可用，请重新选择项目：{cwd}"));
+        }
+        if agent == "codex" && argv.get(1).is_some_and(|a| a == "exec") {
+            argv.splice(2..2, ["--cd".into(), cwd.into()]);
+        }
+    }
+    let cmd = super::approvals::native_command_with_path(agent, Some(cli))?;
+    let cmd = cmd.as_std();
+    let launch = std::iter::once(cmd.get_program()).chain(cmd.get_args())
+        .map(|s| s.to_string_lossy().into_owned());
+    argv.splice(0..1, launch);
+    Ok(())
+}
+
 /// Keep bounded one-shot callers unchanged; collaboration uses real pipe
 /// activity, never a whole-turn wall clock.
 #[derive(Clone, Copy)]
@@ -1353,6 +1380,26 @@ pub(crate) async fn agent_turn(
     if prompt.trim().is_empty() {
         return Err("Agent 指令不能为空".to_string());
     }
+    if let Some(custom) = onboarding::installed(state, agent).await? {
+        let session = AgentChatSession {
+            agent: custom.id.clone(),
+            cwd: cwd.unwrap_or("").to_string(),
+            agent_session_id: agent_session_id.map(str::to_owned),
+            ..Default::default()
+        };
+        let turn = onboarding::send(None, state, &custom, &session, prompt, ephemeral);
+        let value = match limit {
+            TurnLimit::Collaboration => turn.await?,
+            TurnLimit::Fixed(seconds) => tokio::time::timeout(Duration::from_secs(seconds.min(600)), turn)
+                .await.map_err(|_| "Agent 超时")??,
+        };
+        return Ok(AgentTurnResult {
+            reply: value["reply"].as_str().unwrap_or_default().to_string(),
+            agent_session_id: value["agent_session_id"].as_str().map(str::to_owned),
+            mode: custom.adapter.as_ref().unwrap().transport.clone(),
+            ..Default::default()
+        });
+    }
     let (custom_cmd, plugin_cfg, iris_prompt, memory_block) = {
         let cfg = state.config.read().await;
         let dreaming = state.mirage_state.read().await;
@@ -1379,7 +1426,7 @@ pub(crate) async fn agent_turn(
         .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"));
     let memory_block = crate::agent_hooks::dedup_session_turn_context(
         agent_session_id.unwrap_or(""),
-        is_resumed,
+        is_resumed && custom_cmd.is_none(),
         memory_block,
     );
     let effective_prompt =
@@ -1443,11 +1490,16 @@ pub(crate) async fn agent_turn(
         }
         argv
     };
+    let mut argv = argv;
+    let canonical = normalize_agent_key(agent);
+    let native_project = !custom && matches!(canonical.as_str(), "claude" | "codex");
+    if native_project {
+        prepare_project_argv(&canonical, &plugin_cfg.cli_path, cwd.unwrap_or_default(), &mut argv)?;
+    }
     let bridge = state.mcp.as_deref().filter(|_| !custom);
     let (stdout, stderr, exit, timed_out) =
-        if bridge.is_some() || matches!(limit, TurnLimit::Collaboration) {
+        if native_project || bridge.is_some() || matches!(limit, TurnLimit::Collaboration) {
             let bridge_session_id = agent_session_id.map(str::trim).unwrap_or("");
-            let mut argv = argv;
             let mut _mcp_cfg = None;
             let canonical = normalize_agent_key(agent);
             if let Some(bridge) = bridge.filter(|_| canonical == "codex") {
@@ -1541,6 +1593,12 @@ pub(crate) async fn agent_turn(
     }
     if result.agent_session_id.is_none() {
         result.agent_session_id = agent_session_id.map(str::to_string);
+    }
+    if !custom {
+        crate::agent_hooks::commit_session_turn_context(
+            result.agent_session_id.as_deref().unwrap_or(""),
+            memory_block.as_deref(),
+        );
     }
     Ok(result)
 }
@@ -1875,8 +1933,15 @@ pub(crate) fn check_agent_dispatch_allowed(
     agent: &str,
     custom: bool,
 ) -> Result<(), String> {
+    let key = normalize_agent_key(agent);
     if custom {
+        if cfg.agent_disabled.iter().any(|d| normalize_agent_key(d) == key) {
+            return Err("此 Agent 已停用，请在插件页启用".into());
+        }
         return Ok(());
+    }
+    if onboarding::is_generated_id(&key) {
+        return Err("此 Agent 插件已卸载".into());
     }
     crate::plugins::require_agent(&cfg.plugins, agent)?;
     let canonical = crate::plugins::agents::canonical_key(agent);
@@ -1900,7 +1965,13 @@ async fn dispatch_chat_turn(
     approval_mode: Option<String>,
 ) -> Result<Value, String> {
     let mut run = crate::agent_hooks::Run::begin_checked(app, session).await?;
-    let result = dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode).await;
+    let mut result = dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode).await;
+    if let Some(watch) = run.trail.take() {
+        let files = watch.finish().await;
+        if let Ok(value) = &mut result {
+            if !files.is_empty() { value["trail_files"] = json!(files); }
+        }
+    }
     run.outcome = match &result {
         Ok(value) if value["mode"] == "approval-denied" => "denied",
         Ok(_) => "success",
@@ -1929,6 +2000,13 @@ async fn dispatch_chat_inner(
         }
         let turn = super::native_agent::run(app, state, session, prompt, model, thinking, approval_mode.as_deref());
         return super::run_control::controlled(app, &session.id, turn).await;
+    }
+    if let Some(custom) = onboarding::installed(state, &session.agent).await? {
+        if attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            return Err("该 Agent 插件暂仅支持文本消息".into());
+        }
+        return super::run_control::controlled(app, &session.id,
+            onboarding::send(Some(app), state, &custom, session, prompt, false)).await;
     }
     let (custom, plugin_cfg, iris_prompt, memory_block) = {
         let cfg = state.config.read().await;
@@ -1969,7 +2047,7 @@ async fn dispatch_chat_inner(
             return Ok(result);
         }
     }
-    match key {
+    let result = match key {
         "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
         "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
         _ if !custom && adapter.streams() => {
@@ -2003,7 +2081,12 @@ async fn dispatch_chat_inner(
                 "mode": turn.mode,
             }))
         }
+    };
+    // The fallback agent_turn handles its own native session cache.
+    if result.is_ok() && !custom && (matches!(key, "codex" | "claude") || adapter.streams()) {
+        crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
     }
+    result
 }
 
 #[tauri::command]

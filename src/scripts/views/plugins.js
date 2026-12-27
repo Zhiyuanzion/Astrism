@@ -123,10 +123,14 @@ function overview(item) {
   return `<div class="plugin-health">
     <div><span class="plugin-kicker">运行状态</span><strong class="plugin-connection" data-health></strong></div>
     <div><span class="plugin-kicker">最近刷新</span><strong data-last></strong></div>
-    <div><span class="plugin-kicker">来源</span><strong>${item.def.local ? "本地导入" : "随应用安装"}</strong></div>
+    <div><span class="plugin-kicker">来源</span><strong>${item.def.agent ? "本机生成" : item.def.local ? "本地导入" : "随应用安装"}</strong></div>
     <div><span class="plugin-kicker">插件接口</span><strong>API v${m.apiVersion}</strong></div>
   </div>
   <p class="plugin-message" data-service></p>
+  ${item.def.agent ? `<details class="agent-adapter-details"><summary>查看启动配置</summary>
+    <p>程序运行在当前项目目录，以下每行代表一个独立参数。</p>
+    <pre>${esc([item.def.agent.command, ...item.def.agent.adapter.args].join("\n"))}</pre>
+    </details>` : ""}
   <div class="plugin-section-title"><h3>快捷操作</h3><small>Ctrl + K</small></div>
   <div class="plugin-command-list">
   ${
@@ -159,7 +163,7 @@ function capabilities(item) {
     ["插件命令", [...item.commands.keys()].map((c) => item.id + "." + c)],
   ];
   return `<div class="plugin-capabilities">
-    <p class="plugin-message">${item.def.local ? "此插件使用声明式清单，只能执行下列操作。" : "随应用构建的受信任代码。本机命令受后端注册表和插件状态检查。"} </p>
+    <p class="plugin-message">${item.def.agent ? "聊天时会以当前用户身份启动本机程序。仅对可信程序使用。" : item.def.local ? "此插件使用声明式清单，只能执行下列操作。" : "随应用构建的受信任代码。本机命令受后端注册表和插件状态检查。"} </p>
     ${groups
       .filter(([, values]) => values?.length)
       .map(([title, values]) => `<h3>${title}</h3><div class="plugin-tags">${tags(values)}</div>`)
@@ -172,6 +176,7 @@ export function initPluginPanel(container, host) {
   container.innerHTML = `<div class="view-header">
     <div class="view-title-group"><span class="view-title">插件</span><small data-total></small></div>
     <div class="plugin-actions">
+      <button type="button" class="btn btn-sm" data-action="connect-agent">接入 Agent</button>
       <button type="button" class="btn btn-sm" data-action="guide">开发指南</button>
       <button type="button" class="btn btn-sm btn-primary" data-action="import">＋ 导入插件</button>
       <input type="file" accept=".json,application/json" hidden data-import-file>
@@ -234,6 +239,7 @@ export function initPluginPanel(container, host) {
     }
   }
   function render(force = false) {
+    q('[data-action="connect-agent"]').disabled = host.loading;
     q('[data-action="import"]').disabled = host.loading;
     if (host.loading) {
       q("[data-total]").textContent = "正在读取插件列表…";
@@ -308,7 +314,7 @@ export function initPluginPanel(container, host) {
       <p role="alert" hidden data-error></p>
       ${tab === "overview" ? overview(active) : tab === "api" ? capabilities(active) : settingsHtml(active)}
       <div data-feedback role="status"></div>
-      ${active.def.local ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
+      ${active.def.local || active.def.agent ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
     const selectHosts = detail.querySelectorAll("[data-select-picker-for]");
@@ -393,6 +399,63 @@ export function initPluginPanel(container, host) {
     dialogAction = action;
     if (!dialog.open) dialog.showModal();
   }
+  async function connectAgent() {
+    const guideText = await api.agentAdapterGuide();
+    prompt("接入 Agent", `
+      <div class="agent-adapter-form">
+        <div class="theme-segmented" role="group" aria-label="通信协议">
+          <button type="button" class="theme-seg-btn is-active" data-transport="acp" aria-pressed="true">ACP v1</button>
+          <button type="button" class="theme-seg-btn" data-transport="cli" aria-pressed="false">CLI 单轮</button>
+        </div>
+        <p class="plugin-message" data-transport-info>启动本地 ACP 服务，使用标准输入输出进行流式对话。</p>
+        <label class="plugin-field">可执行文件
+          <input class="input" data-program autocomplete="off" spellcheck="false" placeholder="程序名或绝对路径，例如 node.exe">
+        </label>
+        <label class="plugin-field">启动参数（可选，每行一个）
+          <textarea class="input" rows="3" data-argv spellcheck="false" placeholder="例如第一行填入口脚本绝对路径，第二行填 --acp"></textarea>
+        </label>
+        <details><summary>查看将发送的内置适配指南</summary>
+          <button class="btn btn-sm" type="button" data-copy-guide>复制指南</button>
+          <pre>${esc(guideText)}</pre>
+        </details>
+        <p class="plugin-message">仅启动你信任的程序。它以当前用户身份运行，可能联网并产生模型费用。参数会明文保存，请勿填写密钥。生成时只发送指南，验证通过后自动安装并启用。</p>
+        <div role="status" aria-live="polite"></div>
+      </div>`, "发送指南并生成", async () => {
+      const program = form.querySelector("[data-program]").value.trim();
+      if (!program) throw Error("请填写程序名或路径");
+      const args = form.querySelector("[data-argv]").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const transport = form.querySelector("[data-transport].is-active").dataset.transport;
+      const status = form.querySelector("[role=status]");
+      dialog.querySelector("[role=alert]").textContent = "";
+      status.textContent = "正在向 Agent 发送指南并验证回复，最多等待 120 秒…";
+      try {
+        const generated = await host.generateAdapter(program, args, transport);
+        if (form.isConnected && dialog.open) {
+          dialog.close();
+          show(generated.id);
+          feedback("已生成插件，可从快捷操作新建对话。");
+        }
+      } finally {
+        status.textContent = "";
+      }
+    });
+    const form = dialog.querySelector(".agent-adapter-form");
+    form.querySelector("[data-copy-guide]").onclick = async e => {
+      const button = e.currentTarget;
+      try { await api.copyText(guideText); button.textContent = "已复制"; }
+      catch (e) { dialog.querySelector("[role=alert]").textContent = msg(e); }
+    };
+    for (const btn of form.querySelectorAll("[data-transport]")) btn.onclick = () => {
+      for (const option of form.querySelectorAll("[data-transport]")) {
+        option.classList.toggle("is-active", option === btn);
+        option.setAttribute("aria-pressed", String(option === btn));
+      }
+      form.querySelector("[data-transport-info]").textContent = btn.dataset.transport === "acp"
+        ? "启动本地 ACP 服务，使用标准输入输出进行流式对话。"
+        : "每轮启动一次，消息作为最后一个参数传入，可在进程参数中看到。程序须直接输出纯文本。";
+    };
+  }
+
   function review(def) {
     const m = def.manifest;
     if (host.get(m.id)) throw Error("同名插件已安装。请检查插件 ID，现有插件不会被覆盖。");
@@ -551,6 +614,9 @@ export function initPluginPanel(container, host) {
         return;
       }
       switch (action) {
+        case "connect-agent":
+          await connectAgent();
+          break;
         case "guide":
           guide();
           break;
@@ -643,10 +709,12 @@ export function initPluginPanel(container, host) {
         case "remove":
           prompt(
             "卸载 " + active.manifest.name,
-            "<p>将移除本机的插件清单、设置和便签。此操作无法撤销。</p>",
+            active.def.agent ? "<p>将移除 Agent 接入配置，保留外部程序及项目文件。</p>"
+              : "<p>将移除本机的插件清单、设置和便签。此操作无法撤销。</p>",
             "卸载",
-            () => {
-              host.uninstall(active.id);
+            async () => {
+              if (active.def.agent) await host.removeAdapter(active);
+              else host.uninstall(active.id);
               dialog.close();
               render(true);
             },

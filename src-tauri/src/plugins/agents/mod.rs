@@ -512,7 +512,7 @@ mod tests {
                 .iter()
                 .map(|s| s.agent_key)
                 .collect::<Vec<_>>(),
-            vec!["codex", "claude", "pi", "omp", "agy", "dsh"]
+            vec!["codex", "claude", "pi", "omp", "agy", "dsh", "native"]
         );
         assert_eq!(
             spec_for_magpie_id("antigravity").map(|s| s.agent_key),

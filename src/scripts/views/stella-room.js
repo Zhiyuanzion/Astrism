@@ -11,7 +11,8 @@ import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store } from "../store.js";
-import { showConfirmDialog } from "../ui-utils.js";
+import { copyWithButtonFeedback, showConfirmDialog } from "../ui-utils.js";
+import { messageButton, messageIcon } from "./herdr-messages.js";
 import { buildSwarmOverviewData } from "../galaxia-overview.js";
 
 const SWARM_MARKER_PREFIX_RE = /^\s*<!--\s*astrism:swarm-room\b[^>]*-->\s*/i;
@@ -170,8 +171,8 @@ export function renderSwarmWorkspace(
       sub: f.git_branch || f.path,
     })),
   ];
-  if (!folderOptions.length) {
-    folderOptions.push({ value: "", label: "默认工作区", sub: "" });
+  if (!room.project_dir) {
+    folderOptions.unshift({ value: "", label: "默认工作区", sub: "未指定项目目录" });
   }
 
   paneEl.innerHTML = `
@@ -248,7 +249,7 @@ export function renderSwarmWorkspace(
   const folderHost = paneEl.querySelector("#swarm-folder-picker-host");
   if (folderHost) {
     mountPopoverSelect(folderHost, {
-      value: room.project_dir || folderOptions[0]?.value || "",
+      value: room.project_dir || "",
       compact: true,
       searchable: folderOptions.length > 5,
       dropDirection: "down",
@@ -592,7 +593,7 @@ export function renderSwarmWorkspace(
     const settingsFolderHost = swarmDrawerBodyEl.querySelector("#swarm-settings-folder-host");
     if (settingsFolderHost) {
       mountPopoverSelect(settingsFolderHost, {
-        value: room.project_dir || folderOptions[0]?.value || "",
+        value: room.project_dir || "",
         compact: true,
         searchable: folderOptions.length > 5,
         dropDirection: "down",
@@ -761,14 +762,16 @@ export function renderSwarmWorkspace(
       return;
     }
 
+    const copyPayloads = [];
     const renderedMsgs = msgs
       .map((m) => {
         if (m.call) return swarmResult(m.call, renderSafeMarkdown);
         const content = sanitizeSwarmDisplayText(m.content);
         if (m.sender_type === "user") {
+          const copyIdx = copyPayloads.push(content) - 1;
           const seqText = postSeqLabel(m);
           const refsHtml = postRefsChipsHtml(m.refs);
-          return `<div class="nexus-msg-row is-user"><div class="nexus-msg-user">${escapeHtml(content)}${seqText || refsHtml ? `<div class="swarm-msg-meta-row is-on-user">${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div></div>`;
+          return `<div class="nexus-msg-row is-user" data-swarm-copy-idx="${copyIdx}"><div class="nexus-msg-col is-user"><div class="nexus-msg-user">${escapeHtml(content)}${seqText || refsHtml ? `<div class="swarm-msg-meta-row is-on-user">${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div><div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div></div></div>`;
         }
         if (m.sender_type === "system") {
           const kind = String(m.kind || "message").trim().toLowerCase();
@@ -777,6 +780,7 @@ export function renderSwarmWorkspace(
           const seqText = postSeqLabel(m);
           return `<div class="swarm-sys-note" data-post-kind="${escapeHtml(kind)}">${kindBadge}${escapeHtml(content)}${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>`;
         }
+        const copyIdx = copyPayloads.push(content) - 1;
         const memberObj = m.member_id
           ? (room.members || []).find((x) => memberKeyOf(x) === m.member_id)
           : m.agent_type
@@ -800,27 +804,31 @@ export function renderSwarmWorkspace(
           : "";
         const seqText = postSeqLabel(m);
         return `
-          <div class="nexus-msg-row is-bot">
-            <div class="nexus-msg-bot swarm-board-msg" data-post-kind="${escapeHtml(String(m.kind || "message").trim().toLowerCase())}">
-              <div class="nexus-bot-head swarm-bot-head">
-                <span class="nexus-bot-badge swarm-bot-badge">
-                  ${avatarHtml}
-                  <span>${escapeHtml(m.sender_name)}</span>
-                  ${roleText ? `<span class="account-note swarm-role-label">${escapeHtml(roleText)}</span>` : ""}
-                  ${modelTag ? `<span class="tag">${escapeHtml(modelTag)}</span>` : ""}
-                  ${memberObj?.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(memberObj.reasoning_effort))}</span>` : ""}
-                  ${m.proactive ? `<span class="tag is-proactive">主动发言</span>` : ""}
-                  ${postKindBadgeHtml(m.kind)}
-                  ${postRefsChipsHtml(m.refs)}
-                </span>
-                <span class="nexus-bot-time">${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
+          <div class="nexus-msg-row is-bot" data-swarm-copy-idx="${copyIdx}">
+            <div class="nexus-msg-col is-bot">
+              <div class="nexus-msg-bot swarm-board-msg" data-post-kind="${escapeHtml(String(m.kind || "message").trim().toLowerCase())}">
+                <div class="nexus-bot-head swarm-bot-head">
+                  <span class="nexus-bot-badge swarm-bot-badge">
+                    ${avatarHtml}
+                    <span>${escapeHtml(m.sender_name)}</span>
+                    ${roleText ? `<span class="account-note swarm-role-label">${escapeHtml(roleText)}</span>` : ""}
+                    ${modelTag ? `<span class="tag">${escapeHtml(modelTag)}</span>` : ""}
+                    ${memberObj?.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(memberObj.reasoning_effort))}</span>` : ""}
+                    ${m.proactive ? `<span class="tag is-proactive">主动发言</span>` : ""}
+                    ${postKindBadgeHtml(m.kind)}
+                    ${postRefsChipsHtml(m.refs)}
+                  </span>
+                  <span class="nexus-bot-time">${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
+                </div>
+                <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(content) : escapeHtml(content)}</div>
               </div>
-              <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(content) : escapeHtml(content)}</div>
+              <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
             </div>
           </div>
         `;
       })
       .join("");
+    feedEl.__swarmCopyPayloads = copyPayloads;
 
     const streamHtml = activeStreams
       .map(([streamKey, text]) => {
@@ -901,6 +909,21 @@ export function renderSwarmWorkspace(
   }
 
   paneEl.querySelector(".orch-shell").addEventListener("click", async (e) => {
+    const codeBtn = e.target.closest("[data-copy-code]");
+    if (codeBtn) {
+      e.__astrismCodeCopied = true;
+      const code = codeBtn.closest(".md-code-block")?.querySelector("pre code")?.textContent ?? "";
+      await copyWithButtonFeedback(codeBtn, code, messageIcon);
+      return;
+    }
+    const copyBtn = e.target.closest("[data-msg-copy]");
+    if (copyBtn) {
+      const row = copyBtn.closest(".nexus-msg-row[data-swarm-copy-idx]");
+      const idx = row ? Number(row.dataset.swarmCopyIdx) : -1;
+      const text = (idx >= 0 ? feedEl.__swarmCopyPayloads?.[idx] : null) ?? row?.querySelector(".md-body, .nexus-msg-user")?.textContent ?? "";
+      await copyWithButtonFeedback(copyBtn, text, messageIcon);
+      return;
+    }
     const saveGoalBtn = e.target.closest("[data-swarm-goal-save]");
     if (saveGoalBtn) {
       const card = saveGoalBtn.closest(".swarm-goal-card");

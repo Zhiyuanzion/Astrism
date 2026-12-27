@@ -2,6 +2,9 @@ pub mod galaxia;
 pub(crate) mod tools;
 mod turn_policy;
 use turn_policy::TurnPolicy;
+mod interruption;
+use interruption::BrainTurn;
+pub use interruption::*;
 mod rooms;
 pub use rooms::*;
 mod missions;
@@ -625,7 +628,7 @@ fn target_agent(target: &str, brain_agent: &str) -> String {
 
 #[derive(Clone)]
 enum PromptEvents {
-    Brain(AppHandle),
+    Brain(AppHandle, Arc<BrainTurn>),
     Swarm {
         chain: SwarmChain,
         member_id: Option<String>,
@@ -637,7 +640,7 @@ enum PromptEvents {
 impl PromptEvents {
     async fn is_active(&self) -> bool {
         match self {
-            Self::Brain(_) => true,
+            Self::Brain(_, _) => true,
             Self::Swarm {
                 chain, member_id, ..
             } => {
@@ -657,10 +660,11 @@ impl PromptEvents {
 
     async fn emit_delta(&self, delta: &str, accumulated: &str) {
         match self {
-            Self::Brain(app) => {
+            Self::Brain(app, turn) => {
+                turn.record(accumulated);
                 let _ = app.emit(
                     "nexus-brain-delta",
-                    json!({ "delta": delta, "accumulated": accumulated }),
+                    json!({ "turn_id": turn.id, "delta": delta, "accumulated": accumulated }),
                 );
             }
             Self::Swarm {
@@ -889,7 +893,9 @@ pub(crate) async fn nexus_ask_brain(
     live_context: Option<String>,
     cwd: Option<String>,
     known_projects: Option<Vec<tools::KnownProject>>,
+    turn_id: Option<String>,
 ) -> Result<Value, String> {
+    let (turn_state, cancel) = BrainTurn::start(turn_id.unwrap_or_else(nexus_id))?;
     plugins::require_gateway(&state).await?;
     let message = message.trim();
     if message.is_empty() {
@@ -910,7 +916,7 @@ pub(crate) async fn nexus_ask_brain(
         Ok((history_msgs, previous_user))
     }).await?;
 
-    let docs = read_orchestrator_docs(&state).await?;
+    let mut tool_traces = Vec::new();
     let live_context = live_context.as_deref().unwrap_or_default();
     let active_cwd = resolve_stella_active_cwd(cwd.as_deref());
     let known_projects = known_projects.unwrap_or_default();
@@ -922,189 +928,205 @@ pub(crate) async fn nexus_ask_brain(
         })
     });
     let policy = TurnPolicy::classify(message, previous_user.as_deref(), active_cwd.is_some(), named_project);
-    let tool_context = tools::ToolContext {
-        cwd: active_cwd.as_deref(),
-        known_projects: &known_projects,
-        allow_inventory: tools::explicit_inventory_request(message),
-    };
-    let scoped_live_context = format!("当前项目: {}\n{}",
-        active_cwd.as_deref().unwrap_or("未绑定（不要猜测）"),
-        live_context,
-    );
-    let (dreaming_override, lumen_context, agent_roster) = {
-        let cfg = state.config.read().await;
-        let memory_override = if plugins::mirage::is_taking_over_nexus(&cfg.plugins) {
-            let dreaming = state.mirage_state.read().await;
-            // No BM25 search or disk transcript scan on ordinary conversation.
-            // Relevant deep recall is an explicit, bounded tool call.
-            Some(plugins::mirage::stella_context_index(&cfg.plugins, &dreaming))
-        } else {
-            None
+    let generation = async {
+        let docs = read_orchestrator_docs(&state).await?;
+
+        let tool_context = tools::ToolContext {
+            cwd: active_cwd.as_deref(),
+            known_projects: &known_projects,
+            allow_inventory: tools::explicit_inventory_request(message),
         };
-        let lumen_ctx = if policy.needs_workspace() && !cfg.plugins.is_plugin_disabled(plugins::lumen::PLUGIN_ID) {
-            active_cwd
-                .as_deref()
-                .map(|dir| plugins::lumen::format_prompt_context(&state.config_path, dir, 1600))
-                .unwrap_or_default()
-        } else {
-            String::new()
+        let scoped_live_context = format!("当前项目: {}\n{}",
+            active_cwd.as_deref().unwrap_or("未绑定（不要猜测）"),
+            live_context,
+        );
+        let (dreaming_override, lumen_context, agent_roster) = {
+            let cfg = state.config.read().await;
+            let memory_override = if plugins::mirage::is_taking_over_nexus(&cfg.plugins) {
+                let dreaming = state.mirage_state.read().await;
+                // No BM25 search or disk transcript scan on ordinary conversation.
+                // Relevant deep recall is an explicit, bounded tool call.
+                Some(plugins::mirage::stella_context_index(&cfg.plugins, &dreaming))
+            } else {
+                None
+            };
+            let lumen_ctx = if policy.needs_workspace() && !cfg.plugins.is_plugin_disabled(plugins::lumen::PLUGIN_ID) {
+                active_cwd
+                    .as_deref()
+                    .map(|dir| plugins::lumen::format_prompt_context(&state.config_path, dir, 1600))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let roster = if policy.permits_plan() { build_enabled_agent_roster(&cfg) } else { String::new() };
+            (memory_override, lumen_ctx, roster)
         };
-        let roster = if policy.permits_plan() { build_enabled_agent_roster(&cfg) } else { String::new() };
-        (memory_override, lumen_ctx, roster)
-    };
-    let system_prompt = chief_system_prompt_for_stella(
-        &snapshot,
-        &docs,
-        if policy.needs_workspace() { &scoped_live_context } else { "" },
-        dreaming_override.as_deref(),
-        &lumen_context,
-        &agent_roster,
-        policy,
-    );
+        let system_prompt = chief_system_prompt_for_stella(
+            &snapshot,
+            &docs,
+            if policy.needs_workspace() { &scoped_live_context } else { "" },
+            dreaming_override.as_deref(),
+            &lumen_context,
+            &agent_roster,
+            policy,
+        );
 
-    let mut api_messages = Vec::with_capacity(history_msgs.len() + 2);
-    api_messages.push(json!({ "role": "system", "content": system_prompt }));
-    api_messages.extend(history_msgs);
-    api_messages.push(json!({ "role": "user", "content": message }));
+        let mut api_messages = Vec::with_capacity(history_msgs.len() + 2);
+        api_messages.push(json!({ "role": "system", "content": system_prompt }));
+        api_messages.extend(history_msgs);
+        api_messages.push(json!({ "role": "user", "content": message }));
 
-    let tool_defs: Vec<Value> = tools::definitions().into_iter()
-        .filter(|d| d["function"]["name"].as_str().is_some_and(|name| policy.allows(name)))
-        .collect();
-    let mut remaining_calls = policy.calls();
-    let mut tool_traces: Vec<NexusToolTrace> = Vec::new();
-    let mut raw_reply = String::new();
-    let mut completed = false;
+        let tool_defs: Vec<Value> = tools::definitions().into_iter()
+            .filter(|d| d["function"]["name"].as_str().is_some_and(|name| policy.allows(name)))
+            .collect();
+        let mut remaining_calls = policy.calls();
 
-    // Conversation gets exactly one tool-free model turn. Other routes
-    // may use their preselected schemas within both round and call budgets.
-    for round in 0..policy.rounds().max(1) {
-        if round > 0 {
+        let mut raw_reply = String::new();
+        let mut completed = false;
+
+        // Conversation gets exactly one tool-free model turn. Other routes
+        // may use their preselected schemas within both round and call budgets.
+        for round in 0..policy.rounds().max(1) {
+            if round > 0 {
+                turn_state.record("");
+                let _ = app.emit(
+                    "nexus-brain-delta",
+                    json!({ "turn_id": turn_state.id, "delta": "", "accumulated": "", "reset": true }),
+                );
+            }
+            let turn = plugins::chat_with_tools(
+                &state,
+                &snapshot.brain_model,
+                snapshot.brain_reasoning_effort.as_deref(),
+                api_messages.clone(),
+                (!tool_defs.is_empty() && remaining_calls > 0).then_some(tool_defs.as_slice()),
+                &PromptEvents::Brain(app.clone(), turn_state.clone()),
+            )
+            .await?;
+
+            if turn.tool_calls.is_empty() {
+                raw_reply = turn.content;
+                completed = true;
+                break;
+            }
+
+            if tool_defs.is_empty() || remaining_calls == 0 {
+                // Be defensive even if a provider returns unsolicited tool calls.
+                raw_reply = turn.content;
+                completed = true;
+                break;
+            }
+            let assistant_tool_calls: Vec<Value> = turn
+                .tool_calls
+                .iter()
+                .map(|tc| {
+                    json!({
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": tc.arguments,
+                        }
+                    })
+                })
+                .collect();
+            api_messages.push(json!({
+                "role": "assistant",
+                "content": if turn.content.trim().is_empty() { Value::Null } else { json!(turn.content) },
+                "tool_calls": assistant_tool_calls,
+            }));
+
+            for tc in &turn.tool_calls {
+                if !policy.take_call(&mut remaining_calls, &tc.name) {
+                    api_messages.push(json!({
+                        "role": "tool", "tool_call_id": tc.id,
+                        "content": json!({"error":"此工具超出本轮授权范围或调用预算，未执行"}).to_string()
+                    }));
+                    continue;
+                }
+                let (label, summary) = tools::describe_call(&tc.name, &tc.arguments);
+                let trace_id = format!("{}-{round}-{}", tc.id, tool_traces.len());
+                let _ = app.emit(
+                    "nexus-brain-tool",
+                    json!({
+                        "turn_id": turn_state.id,
+                    "id": trace_id,
+                        "name": tc.name,
+                        "label": label,
+                        "summary": summary,
+                        "status": "running",
+                    }),
+                );
+
+                let (tool_content, status, detail) =
+                    match tools::execute_scoped(&state, &tc.name, &tc.arguments, &tool_context).await {
+                        Ok((output, detail)) => (output, "done".to_string(), Some(detail)),
+                        Err(err) => (
+                            json!({ "error": err }).to_string(),
+                            "error".to_string(),
+                            Some(err),
+                        ),
+                    };
+
+                let trace = NexusToolTrace {
+                    id: trace_id,
+                    name: tc.name.clone(),
+                    label,
+                    summary,
+                    status,
+                    detail,
+                };
+                let mut event = json!(&trace);
+                event["turn_id"] = json!(turn_state.id);
+                let _ = app.emit("nexus-brain-tool", event);
+                tool_traces.push(trace);
+
+                api_messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": tool_content,
+                }));
+            }
+            if remaining_calls == 0 { break; }
+        }
+
+        if !completed || raw_reply.trim().is_empty() {
+            turn_state.record("");
             let _ = app.emit(
                 "nexus-brain-delta",
-                json!({ "delta": "", "accumulated": "", "reset": true }),
+                json!({ "turn_id": turn_state.id, "delta": "", "accumulated": "", "reset": true }),
             );
-        }
-        let turn = plugins::chat_with_tools(
-            &state,
-            &snapshot.brain_model,
-            snapshot.brain_reasoning_effort.as_deref(),
-            api_messages.clone(),
-            (!tool_defs.is_empty() && remaining_calls > 0).then_some(tool_defs.as_slice()),
-            &PromptEvents::Brain(app.clone()),
-        )
-        .await?;
-
-        if turn.tool_calls.is_empty() {
-            raw_reply = turn.content;
-            completed = true;
-            break;
-        }
-
-        if tool_defs.is_empty() || remaining_calls == 0 {
-            // Be defensive even if a provider returns unsolicited tool calls.
-            raw_reply = turn.content;
-            completed = true;
-            break;
-        }
-        let assistant_tool_calls: Vec<Value> = turn
-            .tool_calls
-            .iter()
-            .map(|tc| {
-                json!({
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.name,
-                        "arguments": tc.arguments,
-                    }
-                })
-            })
-            .collect();
-        api_messages.push(json!({
-            "role": "assistant",
-            "content": if turn.content.trim().is_empty() { Value::Null } else { json!(turn.content) },
-            "tool_calls": assistant_tool_calls,
-        }));
-
-        for tc in &turn.tool_calls {
-            if !policy.take_call(&mut remaining_calls, &tc.name) {
+            if !completed {
                 api_messages.push(json!({
-                    "role": "tool", "tool_call_id": tc.id,
-                    "content": json!({"error":"此工具超出本轮授权范围或调用预算，未执行"}).to_string()
+                    "role": "user",
+                    "content": "已达到本轮只读工具调用上限，请基于以上已获取的信息直接用简洁中文给出结论和汇总。",
                 }));
-                continue;
             }
-            let (label, summary) = tools::describe_call(&tc.name, &tc.arguments);
-            let trace_id = format!("{}-{round}-{}", tc.id, tool_traces.len());
-            let _ = app.emit(
-                "nexus-brain-tool",
-                json!({
-                    "id": trace_id,
-                    "name": tc.name,
-                    "label": label,
-                    "summary": summary,
-                    "status": "running",
-                }),
-            );
-
-            let (tool_content, status, detail) =
-                match tools::execute_scoped(&state, &tc.name, &tc.arguments, &tool_context).await {
-                    Ok((output, detail)) => (output, "done".to_string(), Some(detail)),
-                    Err(err) => (
-                        json!({ "error": err }).to_string(),
-                        "error".to_string(),
-                        Some(err),
-                    ),
-                };
-
-            let trace = NexusToolTrace {
-                id: trace_id,
-                name: tc.name.clone(),
-                label,
-                summary,
-                status,
-                detail,
-            };
-            let _ = app.emit("nexus-brain-tool", json!(&trace));
-            tool_traces.push(trace);
-
-            api_messages.push(json!({
-                "role": "tool",
-                "tool_call_id": tc.id,
-                "content": tool_content,
-            }));
+            let final_turn = plugins::chat_with_tools(
+                &state,
+                &snapshot.brain_model,
+                snapshot.brain_reasoning_effort.as_deref(),
+                api_messages,
+                None,
+                &PromptEvents::Brain(app.clone(), turn_state.clone()),
+            )
+            .await?;
+            raw_reply = final_turn.content;
         }
-        if remaining_calls == 0 { break; }
-    }
 
-    if !completed || raw_reply.trim().is_empty() {
-        let _ = app.emit(
-            "nexus-brain-delta",
-            json!({ "delta": "", "accumulated": "", "reset": true }),
-        );
-        if !completed {
-            api_messages.push(json!({
-                "role": "user",
-                "content": "已达到本轮只读工具调用上限，请基于以上已获取的信息直接用简洁中文给出结论和汇总。",
-            }));
+        if raw_reply.trim().is_empty() {
+            return Err("Magpie 未返回有效回复正文".to_string());
         }
-        let final_turn = plugins::chat_with_tools(
-            &state,
-            &snapshot.brain_model,
-            snapshot.brain_reasoning_effort.as_deref(),
-            api_messages,
-            None,
-            &PromptEvents::Brain(app.clone()),
-        )
-        .await?;
-        raw_reply = final_turn.content;
-    }
 
-    if raw_reply.trim().is_empty() {
-        return Err("Magpie 未返回有效回复正文".to_string());
-    }
+        Ok(raw_reply)
+    };
+    let result = turn_state.generate(cancel, generation).await?;
+    let interrupted = result.is_none();
+    let (content, plan) = match result {
+        Some(raw) => extract_nexus_plan(&raw),
+        None => (turn_state.interrupted_text(), None),
+    };
 
-    let (content, plan) = extract_nexus_plan(&raw_reply);
     let plan = if policy.permits_plan() { plan } else { None };
     let reply = NexusMessage {
         id: nexus_id(),
@@ -1124,7 +1146,7 @@ pub(crate) async fn nexus_ask_brain(
     })
     .await?;
     let updated = emit_update(&app, &state).await;
-    Ok(json!({ "state": updated, "message": reply }))
+    Ok(json!({ "state": updated, "message": reply, "interrupted": interrupted }))
 }
 
 #[cfg(test)]

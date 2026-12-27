@@ -308,8 +308,8 @@ impl Codex {
 fn files(changes: &Value) -> Vec<Value> {
     changes.as_array().into_iter().flatten().filter_map(|f| {
         let path = f["path"].as_str()?;
-        let kind = f["kind"]["type"].as_str()?;
-        Some(json!({"path":path, "kind":kind, "move_path":f["kind"]["move_path"], "diff":f["diff"]}))
+        let kind = f["kind"]["type"].as_str().or_else(||f["kind"].as_str()).unwrap_or("update");
+        Some(json!({"path":path, "kind":kind, "move_path":f["kind"].get("move_path").or_else(||f["kind"].get("movePath")).or_else(||f.get("movePath")), "diff":f["diff"]}))
     }).collect()
 }
 

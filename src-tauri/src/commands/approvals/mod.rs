@@ -3,6 +3,7 @@
 //! No stored decisions, terminal scraping, command injection, or fallback to a
 //! less restrictive transport if one of these clients cannot start.
 pub(super) mod acp;
+pub(crate) mod adapter_acp;
 mod claude;
 mod codex;
 pub(super) mod fork;
@@ -351,6 +352,7 @@ enum SteerAction {
 trait Protocol {
     /// Available as soon as the CLI accepts a thread, before the first reply.
     fn native_id(&self) -> &str;
+    fn answered(&mut self, _wire: &str) {}
     fn steer(&self, _text: &str, _id: u64) -> Result<SteerAction, String> {
         Err("当前代理不支持插话".into())
     }
@@ -465,6 +467,7 @@ async fn drive<F: std::future::Future<Output = Result<(), String>>>(
                 let packet = if answer.session { callback.session.as_ref().ok_or(GONE)? } else if answer.allow { callback.accept.as_ref().ok_or(GONE)? } else { &callback.decline };
                 let sent = send(&mut writer, packet).await;
                 turn.declined = sent.is_ok() && !answer.allow;
+                if sent.is_ok() { protocol.answered(&wire); }
                 turn.forget(&wire);
                 let _ = answer.receipt.send(sent.clone());
                 sent?;
@@ -529,7 +532,7 @@ fn find_codex_exe_under(dir: &std::path::Path, depth: u8) -> Option<PathBuf> {
     None
 }
 
-fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Command, String> {
+pub(super) fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Command, String> {
     let override_path = cli_path
         .map(str::trim)
         .filter(|s| !s.is_empty())

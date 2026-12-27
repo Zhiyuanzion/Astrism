@@ -124,7 +124,6 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
         // 2. Exact member_id match (e.g. @codex-2).
         for (member, id_lower) in members.iter().zip(&ids) {
             if token == id_lower || id_lower.strip_prefix("custom:") == Some(token) {
-                matched_direct = true;
                 if seen.insert(id_lower.clone()) {
                     mentions.push(member.effective_id().to_string());
                 }
@@ -660,6 +659,9 @@ pub(super) fn swarm_prompt_for_member(
             "{SWARM_PROMPT_MARKER}\n你是 {speaker}（{role}），继续在群聊「{}」中协作。{SWARM_SILENCE_REMINDER}",
             room.title
         )];
+        if !room.project_dir.trim().is_empty() {
+            sections.push(format!("共享项目目录：{}", room.project_dir.trim()));
+        }
         if let Some(m) = member {
             let delta = delta_messages_for_member(room, m, &trigger.id);
             if !delta.is_empty() {
@@ -1402,6 +1404,7 @@ mod tests {
             Some(&codex),
         );
         assert!(resumed.starts_with(SWARM_PROMPT_MARKER));
+        assert!(resumed.contains(&room.project_dir));
         assert!(resumed.contains("[NO_REPLY]"));
         assert!(resumed.contains("galaxia_disperse"));
         assert!(!resumed.contains("群聊成员与模型配置"));

@@ -1230,6 +1230,7 @@ mod tests {
         let events = ui_events.lock().await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["_event"], "iris-edit-intent");
+        assert_eq!(events[0]["payload"]["cwd"], cwd);
         assert_eq!(events[0]["payload"]["path"], "src/main.rs");
         assert_eq!(events[0]["payload"]["line_start"], 12);
         assert_eq!(events[0]["payload"]["line_end"], 34);

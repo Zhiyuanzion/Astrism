@@ -2,7 +2,7 @@ import { getService } from "../plugins/services.js";
 import { chatDisplay } from "../chat-display.js";
 import { extractDisplayMath, renderInlineMath } from "../latex-math.js";
 import { parseUserAttachments } from "./attachments.js";
-import { changeCards } from "./herdr-changes.js";
+import { withTrailFiles, changeCards } from "./herdr-changes.js";
 import { escapeHtml, formatTime } from "../store.js";
 
 function normalizeLocalLinkPath(rawTarget) {
@@ -1104,7 +1104,7 @@ export function messageIcon(icon) {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${messageIcons[icon]}</svg>`;
 }
 
-function messageButton(action, label, icon, extra = "") {
+export function messageButton(action, label, icon, extra = "") {
   return `<button type="button" class="msg-action-btn ${extra}" data-${action} title="${label}" aria-label="${label}">${messageIcon(icon)}</button>`;
 }
 
@@ -1137,11 +1137,11 @@ export function renderChatEntryHtml(entry, index, bodies, editable, options = {}
     const sid = options?.sessionId || "";
     const html = parts.map(part => partHtml(part, meta?.tools, bodies, false, sid)).join("");
     const textForEnhance = parts.filter((p) => p?.kind === "text" && p.text).map((p) => p.text).join("\n\n") || entry.content || "";
-    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(meta?.tools)}${msgActionsHtml({ meta: info, enhance: canOfferIrisEnhance(textForEnhance, parts) })}</div>`;
+    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(withTrailFiles(meta?.tools, meta?.trailFiles, meta?.trailCwd))}${msgActionsHtml({ meta: info, enhance: canOfferIrisEnhance(textForEnhance, parts) })}</div>`;
   }
   if (kind === "error" && entry.retryPrompt) {
     const cancelled = entry.content.startsWith("本轮已停止");
-    const toolCards = changeCards(entry.finishedTools?.filter(Boolean));
+    const toolCards = changeCards(withTrailFiles(entry.finishedTools?.filter(Boolean), entry.trailFiles, entry.trailCwd));
     const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies, false, options?.sessionId || "")).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";
     return `<div class="msg-error${partial || toolCards ? " herdr-has-partial" : ""}${cancelled ? " herdr-cancelled" : ""}" role="${cancelled ? "status" : "alert"}">
       <span>${escapeHtml(entry.content)}</span><button type="button" data-msg-retry>${cancelled ? "重新发送" : "重试"}</button>

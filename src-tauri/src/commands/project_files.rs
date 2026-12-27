@@ -47,6 +47,9 @@ mod local {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use local::safe_name;
+
 #[cfg(target_os = "windows")]
 mod local {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -93,7 +96,7 @@ mod local {
     }
     static GRANTS: Mutex<VecDeque<(String, Scope)>> = Mutex::new(VecDeque::new());
 
-    fn safe_name(name: &str) -> bool {
+    pub(crate) fn safe_name(name: &str) -> bool {
         if name.is_empty() || name.len() > 1020 || name.starts_with('.') || name.ends_with([' ', '.'])
             || name.chars().any(|c| c.is_control() || matches!(c,
                 '<'|'>'|':'|'"'|'/'|'\\'|'|'|'?'|'*'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))

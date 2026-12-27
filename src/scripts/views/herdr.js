@@ -13,7 +13,7 @@ import {
   agentPermissionFor, agentServiceKey,
 } from "../chat-display.js";
 import { api } from "../api.js";
-import { closeCodePreview, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
+import { closeCodePreview, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
   createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
   NEW_FILES,
@@ -24,7 +24,7 @@ import { installLibrary } from "./library-actions.js";
 import { sessionSources } from "./library-search.js";
 import { icon, libraryGroups, renderChat } from "./library-groups.js";
 import {
-  changeRelativePath, extractTurnChanges, getChangeRecordForCard,
+  withTrailFiles, changeRelativePath, extractTurnChanges, getChangeRecordForCard,
   installChangeReviewHandlers, prepareChangeButtons,
 } from "./herdr-changes.js";
 import { installSwarmPanel, nativeRun, groupRun } from "./galaxia-panel.js";
@@ -439,21 +439,26 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   function latestPlanFromRows(rows) {
+    let newerPrompt = false;
     for (let i = (rows?.length || 0) - 1; i >= 0; i--) {
       const r = rows[i];
-      if (r?.entry) {
-        const steps = latestPlanFromEntry(r.entry);
-        if (steps) return steps;
+      if (r?.entry?.kind === "prompt" || (r?.turn?.role === "user" &&
+          r.turn.blocks?.some(b => b.block_type !== "tool_result"))) {
+        newerPrompt = true;
+        continue;
       }
-      if (r?.turn?.role === "assistant" && Array.isArray(r.turn.blocks)) {
+      let steps = latestPlanFromEntry(r?.entry);
+      if (!steps && r?.turn?.role === "assistant" && Array.isArray(r.turn.blocks)) {
         for (let j = r.turn.blocks.length - 1; j >= 0; j--) {
           const b = r.turn.blocks[j];
           if (b?.block_type === "tool_use" && !b.is_error) {
-            const steps = extractPlanSteps(b.tool_name, b.input_preview);
-            if (steps) return steps;
+            steps = extractPlanSteps(b.tool_name, b.input_preview);
+            if (steps) break;
           }
         }
       }
+      // Stop at the latest snapshot so a completed plan cannot revive an older partial one.
+      if (steps) return newerPrompt && normalizeTodoRows(steps).every(row => row.done) ? null : steps;
     }
     return null;
   }
@@ -991,7 +996,7 @@ export function initHerdrView(container, hooks = {}) {
   function isAgentPluginDisabled(agentType) {
     if (!pluginHostActive) return false;
     const key = agentServiceKey(agentType);
-    return BUILTIN_AGENT_PLUGIN_SET.has(key) && !getService("agent:" + key);
+    return (BUILTIN_AGENT_PLUGIN_SET.has(key) || /^ext-\d+-\d+$/.test(key)) && !getService("agent:" + key);
   }
 
   function currentCapabilities(agent) {
@@ -1034,6 +1039,12 @@ export function initHerdrView(container, hooks = {}) {
       });
     }
 
+    // Registration can finish before the next terminal/catalog poll.
+    for (const a of store.config.custom_agents || []) {
+      if (a.adapter && getService("agent:" + a.id) && !byType.has(a.id)) {
+        byType.set(a.id, { agent_type: a.id, name: a.name, available: true, enabled: true });
+      }
+    }
     for (const g of liveGroups) {
       if (managedOff.has(String(g.agent || "").toLowerCase())) continue;
       if (isAgentPluginDisabled(g.agent)) continue;
@@ -1229,12 +1240,11 @@ export function initHerdrView(container, hooks = {}) {
     lumenBtn.hidden = !isChat || !hasSid || !Boolean(getService("lumen"));
   }
   function syncSwarmPluginUi() {
-    const isOrch = activeSubView === "chief" || activeSubView.startsWith("swarm:");
     const isProjectHub = activeSubView.startsWith("project:");
     const swarmOpenBtn = container.querySelector("#swarm-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = isOrch || isProjectHub || !canShowSwarmTopbar();
+    if (swarmOpenBtn) swarmOpenBtn.hidden = activeSubView.startsWith("swarm:") || isProjectHub || !canShowSwarmTopbar();
     syncLumenTopbarUi();
-    if (isOrch || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if (activeSubView.startsWith("swarm:") || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
     else swarm?.sync();
   }
 
@@ -1248,6 +1258,7 @@ export function initHerdrView(container, hooks = {}) {
     if (topic === "nexus") {
       scheduleSidebar();
     }
+    if (topic === "agent-catalog") void refresh();
     if (topic === "plugins" || topic === "plugin:galaxia") {
       syncSwarmPluginUi();
     }
@@ -1508,7 +1519,7 @@ export function initHerdrView(container, hooks = {}) {
         activeTitleEl.textContent = ({trees:"Git 工作树",hooks:"Agent Hooks"})[effectiveView] || navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
-      if (!isOrch && !isProjectHub && isSwarmPluginActive()) swarm?.sync();
+      if ((!isOrch || isChief) && !isProjectHub && isSwarmPluginActive()) swarm?.sync();
     } else {
       for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
         btn.classList.toggle("is-active", btn.dataset.subview === "chat");
@@ -2276,14 +2287,18 @@ export function initHerdrView(container, hooks = {}) {
     }
     const fragment = timelineFragment(parts.join(""), bodies);
     const changesCwd = projectForChanges(sid);
+    syncProjectFilesRoot(changesCwd);
     prepareChangeButtons(fragment, changesCwd);
     if (changesCwd) {
       let turnTools = null;
       let turnText = "";
       for (let i = rows.length - 1; i >= 0; i--) {
         const r = rows[i];
-        if (r?.entry?.kind === "assistant" && (r.entry.tools?.length || r.entry.raw?.agent_meta?.tools?.length)) {
-          turnTools = r.entry.raw?.agent_meta?.tools || r.entry.tools || [];
+        if (r?.entry?.kind === "prompt" || r?.turn?.role === "user") break;
+        if (r?.entry?.kind === "assistant" || r?.entry?.finishedTools) {
+          const meta = r.entry.raw?.agent_meta;
+          turnTools = withTrailFiles(meta?.tools || r.entry.tools || r.entry.finishedTools,
+            meta?.trailFiles || r.entry.trailFiles, changesCwd);
           turnText = r.entry.content || "";
           break;
         }
@@ -2788,6 +2803,7 @@ export function initHerdrView(container, hooks = {}) {
         renderSafeMarkdown,
         agentSvg: (t) => agentSvg(t, customAgentIconByType),
         agentDisplayName: (t) => agentDisplayName(t, agentsCatalog),
+        isSessionRunning: controls.active,
         openHerdrSession: (sid) => selectSession(sid),
         openSwarmRoom: (rid) => switchSubView(`swarm:${rid}`),
         openPlugins: hooks.openPlugins,
@@ -3424,7 +3440,8 @@ export function initHerdrView(container, hooks = {}) {
       logs.at(-1)?.retryPrompt === editedEntry && text === editedEntry.content && files === editedEntry.files;
     const prompt = retrying ? editedEntry : { kind: "prompt", content: text, files, timestamp_ms: Date.now() };
     const pending = { kind: "assistant", content: "", speed: "", thinking: "", tools: [], parts: [], _pending: true, timestamp_ms: Date.now() };
-    const stream = { entry: pending, staging: files.length > 0 };
+    if (projectForChanges(sid)) resetTrailIntents();
+    const stream = { entry: pending, cwd: session.cwd, staging: files.length > 0 };
     activeStreams.set(sid, stream);
     scheduleSidebar();
     controls.badges();
@@ -3464,6 +3481,15 @@ export function initHerdrView(container, hooks = {}) {
         tokens: res.tokens_out,
         tps: res.tok_per_sec,
       };
+      const diskFiles = res.trail_files || pending.trailFiles;
+      if (diskFiles?.length) {
+        meta.trailFiles = diskFiles;
+        meta.trailCwd = session.cwd;
+      }
+      if (store.activeView === "herdr" && projectForChanges(sid)) {
+        const tools = withTrailFiles(meta.tools, diskFiles, session.cwd);
+        updateTurnChanges(session.cwd, extractTurnChanges(tools, session.cwd), { autoFollow: !stream.view?.changesShown });
+      }
       meta.parts = finishParts(pending, reply, meta);
       const content = meta.parts.filter(p => p.kind === "text").map(p => p.text).join("\n\n");
       const completedAt = Date.now();
@@ -3496,6 +3522,7 @@ export function initHerdrView(container, hooks = {}) {
         kind: "error", content: String(err?.message || err), retryPrompt: prompt, timestamp_ms: Date.now(),
         partial: pending.content || "",
         parts: pending.parts.filter(p => p.kind !== "tool" || pending.tools[p.index].phase === "end"),
+        trailFiles: pending.trailFiles, trailCwd: session.cwd,
         finishedTools: pending.tools.map(t => t.phase === "end" ? t : null),
       });
     } finally {
@@ -3700,9 +3727,12 @@ export function initHerdrView(container, hooks = {}) {
       try {
         await api.sendHerdrPrompt(sid, text, false);
       } catch (err) {
-        restoreUnsentDraft(sid, original, {
-          notice: "发送失败，未送达内容已放回输入框",
-        });
+        // A terminal may execute every line. Never concatenate a failed command with a new draft.
+        const current = composerSid === sid ? promptInput.value : drafts.get(sid);
+        if (!current) setDraft(sid, original);
+        controls.setNotice(sid, current
+          ? "发送失败，已保留新草稿。原命令可从上方记录复制"
+          : "发送失败，未送达内容已放回输入框");
         appendLog(sid, {
           kind: "error",
           content: `发送失败: ${String(err?.message || err)}`,
@@ -4134,6 +4164,34 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
+  const sameRoot = (a, b) => String(a || "").replaceAll("/", "\\").toLowerCase() === String(b || "").replaceAll("/", "\\").toLowerCase();
+  function trailContext(data) {
+    if (!data || !getService("trail") || store.activeView !== "herdr") return;
+    const sid = resolveUiRenderSessionId(data.session_id) || (data.cwd && store.herdr.selectedSessionId);
+    const cwd = projectForChanges(sid);
+    if (!cwd || (data.cwd && !sameRoot(data.cwd, cwd))) return;
+    const path = changeRelativePath(cwd, data.path);
+    if (!path) return;
+    const detail = { ...data, cwd, path };
+    window.dispatchEvent(new CustomEvent("trail:highlight", { detail }));
+    return { detail, sid };
+  }
+  window.addEventListener("trail:intent", ({ detail }) => {
+    const ctx = trailContext(detail);
+    if (ctx) void handleTrailIntent(ctx.detail, () =>
+      store.activeView === "herdr" && projectForChanges(ctx.sid) === ctx.detail.cwd);
+  });
+  window.addEventListener("trail:files", ({ detail }) => {
+    if (!getService("trail") || !Array.isArray(detail?.files)) return;
+    const sid = resolveUiRenderSessionId(detail.session_id);
+    const stream = activeStreams.get(sid);
+    if (!stream || !sameRoot(stream.cwd, detail.cwd)) return;
+    stream.entry.trailFiles = detail.files;
+    const latest = detail.files.at(-1);
+    if (latest) trailContext({ ...detail, path: latest.path, reason: latest.note });
+    streamRender(sid);
+  });
+
   api.listen("herdr-log", ({ payload }) => {
     if (!payload || !payload.session_id) return;
     const sidStr = String(payload.session_id);
@@ -4413,6 +4471,10 @@ export function initHerdrView(container, hooks = {}) {
     if (activeSubView.startsWith("swarm:") && (roomById(activeSubView.slice(6))?.hive || swarmCalls(store.nexus.swarm_rooms,activeSubView).length)) {
       subpanelPaneEl.__orchPaintSwarmFeed?.(true);
     }
+    if (activeSubView === "chief" && isSwarmPluginActive()) {
+      swarm?.sync();
+      subpanelPaneEl.__stellaStarmapCtrl?.syncActivity();
+    }
     // Keep the open pane's transcript current without blocking the poll.
     if (freshTerminals && selValid && !selIsChat && !selIsPast) {
       if (activeSubView === "chat" && store.herdr.sessions.some((s) => s.id === selId && s.is_live)) {
@@ -4683,7 +4745,7 @@ export function initHerdrView(container, hooks = {}) {
   swarmListEl?.addEventListener("click", handleSwarmRowClick);
 
   api.listen("nexus-brain-delta", ({ payload }) => {
-    if (!store.nexus.thinking || !payload) return;
+    if (!store.nexus.thinking || !payload || payload.turn_id !== store.nexus.brainTurnId) return;
     if (payload.reset) {
       store.nexus.streamingText = "";
     } else if (typeof payload.accumulated === "string") {
@@ -4701,7 +4763,7 @@ export function initHerdrView(container, hooks = {}) {
   });
 
   api.listen("nexus-brain-tool", ({ payload }) => {
-    if (!store.nexus.thinking || !payload) return;
+    if (!store.nexus.thinking || !payload || payload.turn_id !== store.nexus.brainTurnId) return;
     const list = Array.isArray(store.nexus.streamingTools) ? [...store.nexus.streamingTools] : [];
     const id = String(payload.id || "");
     const item = {
@@ -5123,6 +5185,7 @@ export function initHerdrView(container, hooks = {}) {
     }
     const codeBtn = e.target.closest("[data-copy-code]");
     if (codeBtn) {
+      e.__astrismCodeCopied = true;
       await copyMessage(codeBtn, codeBtn.closest(".md-code-block")?.querySelector("pre code")?.textContent);
       return;
     }
@@ -5203,6 +5266,7 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   swarm=installSwarmPanel(container,{
+    isSessionRunning: controls.active,
     scope:swarmScope, avatar:type=>agentSvg(type,customAgentIconByType),
     markdown:renderSafeMarkdown, stamp:formatSessionStamp, showBody:showTimelineBody,
     transcript(turns) {

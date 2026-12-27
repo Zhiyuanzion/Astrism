@@ -4,7 +4,7 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 
 type Requests = mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>;
 
-fn make_state(cfg: HubConfig, room: Option<SwarmRoom>) -> (AppState, Requests) {
+fn make_state(mut cfg: HubConfig, room: Option<SwarmRoom>) -> (AppState, Requests) {
     let mut herdr = herdr::HerdClient::default();
     let (tx, rx) = mpsc::unbounded_channel();
     herdr.fixture = Some(tx);
@@ -14,14 +14,25 @@ fn make_state(cfg: HubConfig, room: Option<SwarmRoom>) -> (AppState, Requests) {
         "DO_NOT_SEND_PRIVATE".into(),
         true,
     ));
-    if let Some(r) = room {
-        insert_room(&mut nexus, r).unwrap();
-    }
     let tmp = std::env::temp_dir().join(format!(
         "hub-test-hive-{}-{}",
         std::process::id(),
         nexus_id()
     ));
+    if let Some(mut r) = room {
+        fs::create_dir_all(&tmp).unwrap();
+        if !r.project_dir.is_empty() {
+            let project = tmp.join("demo project");
+            fs::create_dir(&project).unwrap();
+            r.project_dir = project.to_string_lossy().into_owned();
+        }
+        for name in ["codex", "claude"] {
+            let bin = tmp.join(format!("{name}.exe"));
+            fs::write(&bin, []).unwrap();
+            cfg.plugins.agents.get_mut(name).unwrap().cli_path = bin.to_string_lossy().into_owned();
+        }
+        insert_room(&mut nexus, r).unwrap();
+    }
     (
         AppState {
             config: RwLock::new(cfg),
@@ -73,6 +84,13 @@ fn respond(req: (Value, oneshot::Sender<Value>), content: &str, ok: bool) -> (Ve
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
     let prompt = argv.last().unwrap().clone();
+    if params["cwd"].is_string() && (is_agent_argv(&argv, "codex") || is_agent_argv(&argv, "claude")) {
+        let cwd = params["cwd"].as_str().unwrap();
+        assert!(Path::new(cwd).is_dir());
+        if is_agent_argv(&argv, "codex") {
+            assert!(argv.windows(2).any(|pair| pair == ["--cd", cwd]));
+        }
+    }
     assert!(!prompt.contains("DO_NOT_SEND_PRIVATE"));
     assert!(!argv.iter().any(|x| x == "resume" || x == "--resume"));
     let raw = if is_agent_argv(&argv, "codex") {
@@ -96,8 +114,16 @@ fn read_room_and_cleanup(state: &AppState) -> SwarmRoom {
     let data = fs::read(&state.nexus_state_path).unwrap();
     let parsed: NexusState = serde_json::from_slice(&data).unwrap();
     let _ = fs::remove_file(&state.nexus_state_path);
-    let _ = fs::remove_dir(state.nexus_state_path.parent().unwrap());
+    cleanup_fixture(state);
     parsed.swarm_rooms.into_iter().next().unwrap()
+}
+
+fn cleanup_fixture(state: &AppState) {
+    let dir = state.nexus_state_path.parent().unwrap();
+    let _ = fs::remove_file(dir.join("codex.exe"));
+    let _ = fs::remove_file(dir.join("claude.exe"));
+    let _ = fs::remove_dir(dir.join("demo project"));
+    let _ = fs::remove_dir(dir);
 }
 
 #[test]
@@ -384,6 +410,7 @@ async fn failed_or_timed_out_turns_do_not_nudge() {
         assert!(state.nexus_state.read().await.swarm_rooms[0]
             .messages
             .is_empty());
+        cleanup_fixture(&state);
     }
 }
 
@@ -492,6 +519,7 @@ async fn manager_parallel_delegate_observe_and_complete_loop() {
             true,
         );
         assert!(is_agent_argv(&argv1, "codex"));
+        assert!(argv1.windows(2).any(|p| p[0] == "--cd" && p[1].ends_with("demo project")));
         assert!(prompt1.contains("claude") && prompt1.contains("pi"));
 
         // Receive both worker calls concurrently (up to max_concurrency=2)

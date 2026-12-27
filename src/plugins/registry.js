@@ -1,7 +1,9 @@
 // Trusted code is part of the application build. An inactive plugin contributes
 // only its manifest. Modules, service requests and CSS are loaded on activation.
+import { adapterManifest } from "./agent-adapter/manifest.js";
 import gateway from "./magpie/manifest.js";
 import downloads from "./aria2/manifest.js";
+import trail from "./trail/manifest.js";
 import iris from "./iris/manifest.js";
 import lumen from "./lumen/manifest.js";
 import mirage from "./mirage/manifest.js";
@@ -28,6 +30,7 @@ export const bundled = [
     preview: () => import("./aria2/preview.js"),
     style: new URL("./aria2/style.css", import.meta.url).href,
   },
+  { manifest: trail, load: () => import("./trail/index.js") },
   {
     manifest: iris,
     load: () => import("./iris/index.js"),
@@ -85,3 +88,14 @@ export const bundled = [
   },
   { manifest: agentNative, load: () => import("./agent-native/index.js"), preview: () => import("./agent-native/preview.js") },
 ];
+
+export function generatedAgentPlugin(agent) {
+  return {
+    manifest: adapterManifest(agent),
+    agent,
+    async load() {
+      const { activateAdapter } = await import("./agent-adapter/index.js");
+      return { activate: ctx => activateAdapter(ctx, agent) };
+    },
+  };
+}

@@ -6,8 +6,10 @@ import { escapeHtml } from "../store.js";
 const direct = new Map([
   ["write", "写入"], ["write_file", "写入"], ["write_to_file", "写入"], ["file_write", "写入"], ["create_file", "新增"],
   ["edit", "修改"], ["edit_file", "修改"], ["file_edit", "修改"], ["multiedit", "修改"], ["str_replace", "修改"],
-  ["patch", "修改"], ["replace_file_content", "修改"], ["multi_replace_file_content", "修改"],
-  ["notebookedit", "修改"],
+  ["patch_file", "修改"], ["insert_text", "修改"], ["patch", "修改"], ["replace_file_content", "修改"], ["multi_replace_file_content", "修改"],
+  ["notebookedit", "修改"], ["writefile", "写入"], ["editfile", "修改"],
+  ["multi_edit", "修改"], ["str_replace_editor", "修改"], ["delete_file", "删除"],
+  ["deletefile", "删除"], ["createfile", "新增"],
 ]);
 const patch = new Map([["add", "新增"], ["update", "修改"], ["delete", "删除"]]);
 const kindClass = new Map([["新增", "add"], ["写入", "write"], ["修改", "update"], ["删除", "delete"]]);
@@ -222,6 +224,7 @@ function card(kind, path, move, diff, note = "", snippets = []) {
   const html = `<div class="herdr-file-change is-${status}" data-review-key="${escapeHtml(key)}" data-review-status="${status}">
     <div class="herdr-change-row"><small class="herdr-change-kind is-${cls}">${kind}</small>
       <span class="herdr-change-path" dir="ltr">${escapeHtml(path)}${target ? " → " + escapeHtml(target) : ""}</span>
+      ${typeof note === "string" && note.startsWith("Trail ·") ? "<small>磁盘变化 · 来源未确认</small>" : ""}
       ${parsed ? statsBadgeHtml(parsed.added, parsed.removed) : ""}
       <button type="button" class="btn btn-sm herdr-review-btn is-${status}" data-review-toggle aria-label="${meta.aria}" aria-pressed="${status === "reviewed"}">${meta.label}</button>
       ${kind === "删除" ? "" : '<button type="button" class="btn btn-sm" data-open-change hidden>预览</button>'}
@@ -366,7 +369,60 @@ function synthesizeDirectDiff(name, args, toolDiff = "") {
 }
 
 function isMultiFileEditsTool(name, args) {
-  return /(?:^|_)apply_edits$/i.test(name) && Array.isArray(args?.edits);
+  return Array.isArray(args?.edits) && (/(?:^|_)apply_edits$/i.test(name) ||
+    (/^multi_?edit$/.test(name) && args.edits.some(e => e?.path || e?.file_path || e?.filePath)));
+}
+
+function patchFiles(input) {
+  if (typeof input !== "string") return [];
+  const files = [];
+  for (const line of input.split(/\r?\n/)) {
+    const match = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
+    if (!match) continue;
+    if (match[1] === "Move to") {
+      if (files.length) files.at(-1).move_path = match[2];
+    } else files.push({ kind: match[1].split(" ")[0].toLowerCase(), path: match[2] });
+  }
+  return files;
+}
+
+function* completedEdits(tools) {
+  for (const t of tools || []) {
+    if (!t || t.is_error || t.isError) continue;
+    const phase = t.phase || t.status;
+    if (phase ? !["end", "completed", "success", "finished"].includes(phase) :
+        t.is_error !== false && t.isError !== false) continue;
+    const name = String(t.toolName || t.name || "").trim().toLowerCase().replace(/^mcp__.+__/, "");
+    let args = t.args ?? t.input;
+    if (typeof args === "string") {
+      try { args = JSON.parse(args); } catch { args = { patch: args }; }
+    }
+    args = args && typeof args === "object" ? unwrapCompactValue(args) : {};
+    if (!args || (name === "str_replace_editor" && !["create", "str_replace", "insert", "undo_edit"].includes(args.command))) continue;
+    if (name === "apply_patch") {
+      const files = t.files?.length ? t.files : args.files?.length ? args.files : patchFiles(args.patch ?? args.input);
+      if (!Array.isArray(files)) continue;
+      args = { ...args, files: files.map(f => ({ ...f, kind: f?.kind?.type || f?.kind || "update",
+        move_path: f?.move_path || f?.movePath || f?.kind?.move_path || f?.kind?.movePath })) };
+    } else if (isMultiFileEditsTool(name, args)) {
+      args = { ...args, edits: args.edits.map(e => ({ ...e, path: e?.path || e?.file_path || e?.filePath })) };
+    }
+    const commonNote = args.explanation || args.description || args.summary || args.reason || args.note || args.comment || args.Description || "";
+    yield { t, name, args, commonNote };
+  }
+}
+
+// Keep filesystem evidence out of the agent's actual tool transcript.
+export function withTrailFiles(tools, files, cwd) {
+  if (!files?.length || !cwd) return tools || [];
+  const seen = new Set(extractTurnChanges(tools, cwd).map(c => c.relPath.toLowerCase()));
+  const extra = files.filter(file => {
+    const key = changeRelativePath(cwd, file?.path)?.toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return extra.length ? [...(tools || []), { name: "apply_patch", phase: "end", files: extra }] : tools || [];
 }
 
 export function changeCards(tools) {
@@ -376,17 +432,9 @@ export function changeCards(tools) {
   let diffCount = 0;
   let reviewedCount = 0;
   let flaggedCount = 0;
-  for (const t of tools || []) {
-    if (!t || t.is_error || t.isError || (t.phase ? t.phase !== "end" : t.is_error !== false)) continue;
-    const name = String(t.toolName || t.name || "").toLowerCase();
-    let args = t.args || t.input;
-    if (typeof args === "string") {
-      try { args = JSON.parse(args); } catch { continue; }
-    }
-    if (args && typeof args === "object") args = unwrapCompactValue(args);
-    const commonNote = args?.explanation || args?.description || args?.summary || args?.reason || args?.note || args?.comment || args?.Description || "";
+  for (const { t, name, args, commonNote } of completedEdits(tools)) {
     if (name === "apply_patch") {
-      const files = t.files || args?.files;
+      const files = args.files;
       if (!Array.isArray(files)) continue;
       for (const f of files) {
         const result = card(patch.get(f?.kind), f?.path, f?.move_path, f?.diff, f?.note || f?.description || commonNote);
@@ -419,7 +467,7 @@ export function changeCards(tools) {
         }
       }
     } else if (direct.has(name)) {
-      const rawPath = args?.file_path || args?.path || args?.Path || args?.TargetFile || args?.notebook_path;
+      const rawPath = args.file_path || args.filePath || args.path || args.Path || args.TargetFile || args.target_file || args.notebook_path || args.filename || args.file;
       const synthDiff = synthesizeDirectDiff(name, args, t.diff || "");
       const snippets = [];
       const rep = args?.replacement ?? args?.Replacement ?? args?.ReplacementContent ?? args?.new_string ?? args?.newText ?? args?.new_text ?? args?.new_str ?? args?.content ?? args?.Content ?? args?.CodeContent ?? args?.text;
@@ -620,18 +668,10 @@ export function extractTurnChanges(tools, cwd, assistantText = "") {
     }
   };
 
-  for (const t of tools || []) {
-    if (!t || t.is_error || t.isError || (t.phase ? t.phase !== "end" : t.is_error !== false)) continue;
-    const name = String(t.toolName || t.name || "").toLowerCase();
-    let args = t.args || t.input;
-    if (typeof args === "string") {
-      try { args = JSON.parse(args); } catch { continue; }
-    }
-    if (args && typeof args === "object") args = unwrapCompactValue(args);
-    const commonNote = args?.explanation || args?.description || args?.summary || args?.reason || args?.note || args?.comment || args?.Description || "";
+  for (const { t, name, args, commonNote } of completedEdits(tools)) {
 
     if (name === "apply_patch") {
-      const files = t.files || args?.files;
+      const files = args.files;
       if (!Array.isArray(files)) continue;
       for (const f of files) {
         const rec = ensure(f?.move_path || f?.path, patch.get(f?.kind) || "修改");
@@ -660,7 +700,7 @@ export function extractTurnChanges(tools, cwd, assistantText = "") {
         }
       }
     } else if (direct.has(name)) {
-      const rawPath = args?.file_path || args?.path || args?.Path || args?.TargetFile || args?.notebook_path;
+      const rawPath = args.file_path || args.filePath || args.path || args.Path || args.TargetFile || args.target_file || args.notebook_path || args.filename || args.file;
       const rec = ensure(rawPath, direct.get(name));
       if (!rec) continue;
       pushNote(rec, commonNote);

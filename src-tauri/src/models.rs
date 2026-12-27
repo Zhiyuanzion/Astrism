@@ -21,6 +21,17 @@ pub struct CustomAgent {
     pub id: String,
     pub name: String,
     pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<AgentAdapterProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAdapterProfile {
+    pub transport: String,
+    pub args: Vec<String>,
+    pub description: String,
+    pub load_session: bool,
 }
 
 impl Default for HubConfig {

@@ -1114,7 +1114,7 @@ pub(crate) fn inject_widened_path(cmd: &mut Command) {
 #[cfg(not(windows))]
 pub(crate) fn inject_widened_path(_cmd: &mut Command) {}
 
-fn command_on_path(name: &str) -> Option<String> {
+pub(super) fn command_on_path(name: &str) -> Option<String> {
     #[cfg(windows)]
     let dirs: Vec<PathBuf> = {
         let current = std::env::var("PATH").unwrap_or_default();
@@ -1247,7 +1247,8 @@ pub async fn herdr_list_agents(state: State<'_, AppState>) -> Result<Value, Stri
         };
         rows.push(json!({
             "agent_type": custom.id,
-            "plugin_id": Value::Null,
+            "plugin_id": custom.adapter.as_ref().map(|_| format!("agent-{}",custom.id)),
+            "adapter": custom.adapter,
             "name": custom.name,
             "available": executable.is_some(),
             "enabled": !is_disabled,
@@ -1302,6 +1303,7 @@ pub async fn herdr_add_custom_agent(
             id: id.clone(),
             name,
             command,
+            adapter: None,
         });
         crate::commands::persist_config(&state, &cfg)?;
     }
@@ -1320,6 +1322,7 @@ pub async fn herdr_remove_custom_agent(
         cfg.agent_disabled.retain(|d| normalize_agent_key(d) != id);
         crate::commands::persist_config(&state, &cfg)?;
     }
+    crate::commands::approvals::adapter_acp::forget(&id);
     Ok(json!({ "ok": true }))
 }
 
@@ -1352,6 +1355,7 @@ pub async fn herdr_set_agent_enabled(
         cfg.plugins.set_agent_plugin_enabled(&key, enabled);
         crate::commands::persist_config(&state, &cfg)?;
     }
+    if !enabled { crate::commands::approvals::adapter_acp::forget(&key); }
     Ok(json!({ "ok": true, "agent": key, "enabled": enabled }))
 }
 
