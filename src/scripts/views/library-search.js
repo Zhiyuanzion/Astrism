@@ -29,7 +29,22 @@ function highlight(body,phrase) {
   const text = String(body || "");
   const i = phrase ? text.toLowerCase().indexOf(phrase.toLowerCase()) : -1;
   if (i < 0) return esc(text);
-  return esc(text.slice(0,i))+"<mark>"+esc(text.slice(i,i+phrase.length))+"</mark>"+esc(text.slice(i+phrase.length));
+  // Case conversion can expand a Unicode code point (e.g. İ -> i + dot).
+  // Search the whole lowercased string, then map its UTF-16 offsets back
+  // to whole original code points. This preserves original text and casing.
+  const end = i + phrase.toLowerCase().length;
+  let original = 0, folded = 0, start = 0, stop = text.length;
+  for (const ch of text) {
+    const nextFolded = folded + ch.toLowerCase().length;
+    if (folded <= i && i < nextFolded) start = original;
+    if (folded < end && end <= nextFolded) {
+      stop = original + ch.length;
+      break;
+    }
+    original += ch.length;
+    folded = nextFolded;
+  }
+  return esc(text.slice(0,start))+"<mark>"+esc(text.slice(start,stop))+"</mark>"+esc(text.slice(stop));
 }
 function memoryMessages(sid) {
   return (store.herdr.logsBySession.get(sid) || [])
@@ -61,6 +76,7 @@ function installReader(container,modal,select) {
       <div class="library-dialog-actions"><button type="button" class="btn btn-sm" data-before>加载更早的原文</button><button type="button" class="btn btn-sm btn-primary" data-open-chat>打开对话</button></div>`;
     const body = section.querySelector(".library-reader-text");
     const more = section.querySelector("[data-before]");
+    const moreLabel = more.textContent;
     const status = section.querySelector(".reader-status");
     section.querySelector("[data-open-chat]").onclick = () => {dialog.close();select(row.sid);};
     function prepend(messages) {
@@ -90,6 +106,7 @@ function installReader(container,modal,select) {
           if (page.messages.length) break;
         }
         more.hidden = !cursor;
+        more.textContent = moreLabel;
         status.textContent = [skipped && "部分超长或损坏的记录已跳过", !body.children.length && (cursor ? "本页没有正文，可继续向前读取" : "没有可读的正文")].filter(Boolean).join(" · ");
         if (first) {
           body.scrollTop = body.scrollHeight;
