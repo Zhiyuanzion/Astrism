@@ -4,7 +4,7 @@ import {
   STARTER_PROMPTS, renderMemberAvatarHtml, normalizeAgentKey, buildLiveContextSnapshot,
   getGatewayModelOptions, getGatewayModelDisplay, formatReasoningShort,
   getGatewayReasoningOptions, getAgentSelectOptions, applyNexusStateSnapshot,
-  sharedUiState,
+  sharedUiState, refreshNexusDocs,
 } from "./stella-shared.js";
 import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
@@ -39,12 +39,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   }
 
   if (!store.nexus.docs?.docs_dir) {
-    api.nexusReadDocs().then((d) => {
-      if (d) {
-        store.nexus.docs = d;
-        if (sharedUiState.chiefDrawerTab === "docs") paintDrawerBody();
-      }
-    }).catch(() => {});
+    void refreshNexusDocs();
   }
 
   paneEl.innerHTML = `
@@ -627,6 +622,9 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   paintDrawerBody();
 
   subscribeStore((topic) => {
+    if (topic === "nexus-docs" && sharedUiState.chiefDrawerTab === "docs" && drawerBodyEl.isConnected) {
+      paintDrawerBody();
+    }
     if (
       (topic === "plugin:mirage" || topic === "plugins") &&
       sharedUiState.chiefDrawerTab === "cloud" &&
@@ -719,6 +717,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const btn = e.target.closest("[data-tab]");
     if (!btn) return;
     sharedUiState.chiefDrawerTab = btn.dataset.tab;
+    if (btn.dataset.tab === "docs") void refreshNexusDocs();
     paintDrawerBody();
     if (sharedUiState.chiefDrawerTab === "cloud" && dreaming()?.isTakingOverNexus?.()) {
       void dreaming()?.refresh?.().catch(() => {});
