@@ -22,7 +22,7 @@ assert(context.includes("活跃终端: 1"));
 for (const word of ["UnrelatedProject","OtherWorkspace","secret-terminal","list_projects","example"])
   assert(!context.includes(word),`global snapshot exposes ${word}`);
 await api.nexusAskBrain("你好",context);
-assert.deepEqual(calls.at(-1),{cmd:"nexus_ask_brain",args:{message:"你好",liveContext:context,cwd:null,knownProjects:[]}});
+assert.deepEqual(calls.at(-1),{cmd:"nexus_ask_brain",args:{message:"你好",liveContext:context,cwd:null,knownProjects:[],turnId:null}});
 const knownProjects = [{path:"D:\\Astrism",name:"Astrism"}];
 await api.nexusAskBrain("查找 Astrism",context,{knownProjects});
 assert.deepEqual(calls.at(-1).args.knownProjects,knownProjects);
