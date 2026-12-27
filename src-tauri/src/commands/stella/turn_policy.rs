@@ -22,8 +22,27 @@ pub(super) enum TurnPolicy {
     Plan,
 }
 
+// Preserve mixed-language requests ("看看Codex") without treating
+// "computer" as OMP, "report" as a repo or "digital" as Git.
+pub(super) fn contains_term(message: &str, term: &str) -> bool {
+    let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let bytes = message.as_bytes();
+    if term.is_empty() {
+        return false;
+    }
+    if !term.is_ascii() {
+        return message.contains(term);
+    }
+    let bounded_start = term.as_bytes().first().is_some_and(word);
+    let bounded_end = term.as_bytes().last().is_some_and(word);
+    message.match_indices(term).any(|(start, _)| {
+        (!bounded_start || start == 0 || !word(&bytes[start - 1]))
+            && (!bounded_end || !bytes.get(start + term.len()).is_some_and(word))
+    })
+}
+
 fn contains_any(message: &str, terms: &[&str]) -> bool {
-    terms.iter().any(|term| message.contains(term))
+    terms.iter().any(|term| contains_term(message, term))
 }
 
 impl TurnPolicy {
@@ -66,12 +85,12 @@ impl TurnPolicy {
         let read = any(&["查", "看", "检查", "核实", "读取", "列", "找", "搜索", "有哪些", "多少", "在哪", "check", "look", "list", "read", "find", "search", "inspect", "show", "where"]);
         let explicit_mutation = any(&["帮我修", "帮我改", "帮我优化", "请优化", "请修", "请改", "请修改", "请重构", "并修复", "并修改", "然后修复", "之后修改", "修改一下", "改一下", "写入", "运行测试", "执行命令", "派发任务", "提交到", "推送到", "合并到", "please fix", "please edit", "and fix", "and edit", "run tests", "commit changes", "push to", "merge into"]);
         let explanation = any(&["是什么", "什么是", "什么意思", "原理", "怎么", "如何", "怎样", "为什么", "解释", "介绍", "对比", "区别", "what is", "how does", "how to use", "explain", "difference"]);
-        let product = any(&["astrism", "stella", "mirage", "lumen", "galaxia", "dispersion", "swarm", "project hub", "herdr", "magpie", "iris", "spark", "群聊", "星图", "分光", "插件", "worktree"]);
-        let agent = any(&["agent", "代理", "codex", "claude", "antigravity", "native", "omp", "dsh", "herdr", "成员", "终端", "群聊", "工作区"]);
+        let product = any(&["astrism", "stella", "mirage", "lumen", "galaxia", "dispersion", "swarm", "project hub", "herdr", "magpie", "iris", "spark", "群聊", "星图", "分光", "插件", "worktree", "worktrees"]);
+        let agent = any(&["agent", "agents", "代理", "codex", "claude", "antigravity", "agy", "native", "omp", "pi", "dsh", "herdr", "成员", "终端", "群聊", "工作区"]);
         let status = any(&["状态", "在干嘛", "在做什么", "忙不忙", "进度", "做到哪", "进行到哪", "做完了吗", "完成了吗", "结束了吗", "正在跑", "在跑", "工作中", "卡住", "等待审批", "在线", "离线", "运行中", "可用", "status", "progress", "running", "working", "idle", "connected", "available"]);
         let memory = any(&["之前说", "以前说", "上次说", "记得", "还记", "回忆", "查记忆", "我的偏好", "remember", "recall", "last time", "previously"]);
-        let local = named_project || any(&["项目", "仓库", "代码", "源码", "文件", "目录", "分支", "提交", "diff", "git", "readme", "cargo.toml", "src/", "src-tauri", ":\\", "project", "repo", "file", "folder", "directory", "branch", "commit", "source"]);
-        let action = any(&["改代码", "修代码", "改一下", "修改", "修复", "优化", "改造", "实现", "添加", "更新", "构建", "重构", "删除", "写入", "创建", "新增", "运行", "执行", "派发", "委派", "安排", "下载", "安装", "定时", "计划任务", "提交", "推送", "合并", "implement", "fix", "refactor", "edit", "write", "create", "delete", "run ", "dispatch", "delegate", "download", "schedule", "push", "merge"]);
+        let local = named_project || any(&["项目", "仓库", "代码", "源码", "文件", "目录", "分支", "提交", "diff", "git", "readme", "cargo.toml", "src/", "src-tauri", ":\\", "project", "projects", "repo", "repos", "repository", "repositories", "file", "files", "folder", "folders", "directory", "directories", "branch", "branches", "commit", "commits", "source"]);
+        let action = any(&["改代码", "修代码", "改一下", "修改", "修复", "优化", "改造", "实现", "添加", "更新", "构建", "重构", "删除", "写入", "创建", "新增", "运行", "执行", "派发", "委派", "安排", "下载", "安装", "定时", "计划任务", "提交", "推送", "合并", "implement", "fix", "refactor", "edit", "write", "create", "delete", "run", "dispatch", "delegate", "download", "schedule", "push", "merge"]);
         let actionable = local || agent || any(&["安排实验", "提醒我", "下载", "安装", "定时", "派发", "委派", "分光", "跑命令", "执行命令", "command", "schedule", "download", "delegate", "dispatch"]);
         let live_status = agent && status && !any(&["状态是什么", "状态什么意思", "status means"]);
         if status_only.is_some() {
@@ -200,6 +219,34 @@ mod tests {
         }
         assert_eq!(TurnPolicy::classify("Astrism 群聊怎么创建", None, true, true).tools(), &["query_astrism_guide"]);
     }
+    #[test]
+    fn english_words_do_not_authorize_unrelated_tools() {
+        assert!(!super::contains_term("read the report", "repo"));
+        assert!(!super::contains_term("read the report", ""));
+        assert!(super::contains_term("查my-repo的目录", "my-repo"));
+        assert!(super::contains_term("查src/main.rs", "src/"));
+        for message in [
+            "Is my computer running?", "Compare the progress of these ideas",
+            "Check my profile", "Read the report", "Show me different ideas",
+            "Create a digital painting", "What does an idle reagent do?",
+            "How does online shopping work?", "Run a quick mental calculation",
+            "看看 codexify 的进度", "检查 gitlabber 的外观",
+        ] {
+            assert_eq!(TurnPolicy::classify(message, None, false, false), Conversation, "{message}");
+        }
+        for (message, expected) in [
+            ("看看Codex现在在干嘛", Status), ("Pi 做到哪了", Status),
+            ("AGY 还在跑吗", Status), ("Which agents are working?", Status),
+            ("list my projects", Project), ("check the repositories", Project),
+            ("show changed files", Project), ("inspect branches", Project),
+            ("read the README.md", Project), ("请查 src/main.rs", Project),
+            ("check C:\\data", Project), ("list sessions", Sessions),
+            ("please fix the project", Plan), ("check git diff", Project),
+        ] {
+            assert_eq!(TurnPolicy::classify(message, None, false, false), expected, "{message}");
+        }
+    }
+
     #[test]
     fn aggregate_budget_rejects_unsolicited_and_excess_calls() {
         let mut left = Status.calls();

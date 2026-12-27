@@ -918,7 +918,7 @@ pub(crate) async fn nexus_ask_brain(
     let named_project = known_projects.iter().any(|project| {
         [&project.name, &project.path].iter().any(|value| {
             let key = value.trim().to_lowercase();
-            key.chars().count() >= 2 && lower.contains(&key)
+            key.chars().nth(1).is_some() && turn_policy::contains_term(&lower, &key)
         })
     });
     let policy = TurnPolicy::classify(message, previous_user.as_deref(), active_cwd.is_some(), named_project);
