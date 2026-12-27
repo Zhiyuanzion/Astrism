@@ -1,10 +1,11 @@
 //! Iris project component architecture scanner.
 //!
-//! Performs fast, zero-dependency static scanning of source files and
+//! Performs syntax-based interaction analysis plus static scanning of files and
 //! import/dependency edges (`js/ts/jsx/tsx`, `rs`, `py`, `go`), groups files
 //! into logical architectural components, classifies layers, optionally enriches
 //! Chinese summaries/relations via Magpie, and caches results in Lumen.
 
+mod flow;
 use crate::models::{now_ms, AppState};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,7 @@ pub struct ProjectArchEdge {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProjectArchGraph {
+    pub flow: flow::Flow,
     pub cwd: String,
     pub nodes: Vec<ProjectArchNode>,
     pub edges: Vec<ProjectArchEdge>,
@@ -1056,7 +1058,9 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
     }
     edges.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.from.cmp(&b.from)));
 
+    let flow = flow::analyze(&scanned, &file_set);
     Ok(ProjectArchGraph {
+        flow,
         cwd: cwd.to_string_lossy().into_owned(),
         total_files: scanned.len(),
         total_loc,
@@ -1188,6 +1192,32 @@ async fn annotate_with_ai(state: &AppState, graph: &mut ProjectArchGraph) {
     }
 }
 
+// Keep the function graph out of the Lumen state that is read and rewritten
+// on ordinary workspace updates. A missing, stale or incompatible sidecar is
+// simply a cache miss.
+fn flow_path(config:&Path,cwd:&str)->Option<PathBuf>{
+    Some(config.parent()?.join("lumen").join("flows").join(format!("{}.json",crate::plugins::lumen::project_hash(cwd))))
+}
+fn cached_graph(config:&Path,cwd:&str)->Option<Value>{
+    let mut cached=crate::plugins::lumen::load_project_state(config,cwd).arch_cache?;
+    if cached["dirty"]==true || !cached["nodes"].is_array(){return None}
+    let bytes=fs::read(flow_path(config,cwd)?).ok()?;
+    let mut data:Value=serde_json::from_slice(&bytes).ok()?;
+    if data["scanned_at_ms"]!=cached["scanned_at_ms"] || data["flow"]["version"].as_u64()!=Some(flow::VERSION)
+        || !data["flow"]["points"].is_array() || !data["flow"]["links"].is_array(){return None}
+    cached["flow"]=data["flow"].take();
+    Some(cached)
+}
+fn cache_graph(config:&Path,cwd:&str,graph:&ProjectArchGraph){
+    let Some(path)=flow_path(config,cwd) else{return};
+    if fs::create_dir_all(path.parent().unwrap()).is_err(){return}
+    let Ok(bytes)=serde_json::to_vec(&json!({"scanned_at_ms":graph.scanned_at_ms,"flow":graph.flow})) else{return};
+    if crate::commands::write_atomic(&path,&bytes).is_err(){return}
+    let mut meta=serde_json::to_value(graph).unwrap_or_default();
+    if let Some(obj)=meta.as_object_mut(){obj.remove("flow");}
+    let _=crate::plugins::lumen::save_arch_cache(config,cwd,meta);
+}
+
 #[tauri::command]
 pub async fn iris_scan_project_arch(
     state: State<'_, AppState>,
@@ -1202,15 +1232,10 @@ pub async fn iris_scan_project_arch(
     let force = force_refresh.unwrap_or(false);
     let ai = use_ai.unwrap_or(false);
 
+    let config=state.config_path.clone();
     if !force && !ai {
-        let cached = crate::plugins::lumen::load_project_state(&state.config_path, &trimmed).arch_cache;
-        if let Some(val) = cached {
-            let dirty = val.get("dirty").and_then(Value::as_bool).unwrap_or(false);
-            let has_nodes = val.get("nodes").and_then(Value::as_array).is_some();
-            if !dirty && has_nodes {
-                return Ok(val);
-            }
-        }
+        let (cfg,dir)=(config.clone(),trimmed.clone());
+        if let Ok(Some(graph))=tokio::task::spawn_blocking(move||cached_graph(&cfg,&dir)).await{return Ok(graph)}
     }
 
     let scan_path = PathBuf::from(&trimmed);
@@ -1222,9 +1247,10 @@ pub async fn iris_scan_project_arch(
         annotate_with_ai(&state, &mut graph).await;
     }
 
-    let value = serde_json::to_value(&graph).map_err(|e| format!("序列化架构图失败: {e}"))?;
-    let _ = crate::plugins::lumen::save_arch_cache(&state.config_path, &trimmed, value.clone());
-    Ok(value)
+    tokio::task::spawn_blocking(move||{
+        cache_graph(&config,&trimmed,&graph);
+        serde_json::to_value(graph).map_err(|e|format!("序列化架构图失败: {e}"))
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[cfg(test)]
@@ -1373,7 +1399,13 @@ mod tests {
         assert_eq!(loaded.get("dirty").and_then(Value::as_bool), Some(false));
         assert!(loaded.get("nodes").and_then(Value::as_array).is_some());
 
+        assert!(cached_graph(&cfg_path, &cwd).is_none());
+        cache_graph(&cfg_path,&cwd,&graph);
+        let restored=cached_graph(&cfg_path,&cwd).unwrap();
+        assert_eq!(restored["flow"]["version"],flow::VERSION);
+        assert!(load_project_state(&cfg_path,&cwd).arch_cache.unwrap().get("flow").is_none());
         mark_arch_dirty(&cfg_path, &cwd);
+        assert!(cached_graph(&cfg_path,&cwd).is_none());
         let dirtied = load_project_state(&cfg_path, &cwd).arch_cache.unwrap();
         assert_eq!(dirtied.get("dirty").and_then(Value::as_bool), Some(true));
 

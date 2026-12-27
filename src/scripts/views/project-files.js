@@ -609,6 +609,7 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code", opts 
       null,
       "pf-code-line" + (isAdded ? " is-added" : "") + (isIntentTarget ? " is-intent-target" : "")
     );
+    row.dataset.sourceLine = String(lineNo);
     const gutter = node("span", String(lineNo), "pf-ln" + (isAdded ? " is-add" : ""));
     const codeCell = node("span", null, "pf-lc");
     appendHighlightedLine(codeCell, lines[i], ext);
@@ -713,7 +714,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
         '<small class="cp-size"></small>' +
       '</div>' +
       '<div class="cp-actions">' +
-        '<button type="button" class="pf-icon-btn" data-arch title="打开项目组件架构图">架构图</button>' +
+        '<button type="button" class="pf-icon-btn" data-arch title="打开项目功能与调用关系">逻辑图</button>' +
         '<button type="button" class="pf-icon-btn" data-mode title="切换完整代码 / 仅看差异" hidden>差异</button>' +
         '<button type="button" class="pf-icon-btn" data-copy title="复制相对路径" disabled>复制</button>' +
         '<button type="button" class="pf-icon-btn" data-expand title="放大查看" disabled>放大</button>' +
@@ -810,7 +811,15 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     tabsEl.replaceChildren(frag);
   }
 
-  async function openFile(relPath, { silent = false, preserveViewMode = false, fromIntent = false } = {}) {
+  async function openFile(relPath, { silent = false, preserveViewMode = false, fromIntent = false, line = 0 } = {}) {
+    const reveal = () => {
+      renderCurrent();
+      if(Number.isInteger(line) && line>0)requestAnimationFrame(()=>{
+        if(closed||req!==reading)return;
+        const row=previewEl.querySelector('[data-source-line="'+line+'"]');
+        if(row){row.classList.add("is-intent-target");row.scrollIntoView({block:"center"});}
+      });
+    };
     const clean = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
     if (!clean || closed) return;
     if (!openTabs.some(p => p.toLowerCase() === clean.toLowerCase())) {
@@ -849,7 +858,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
           viewMode = "liveDiff";
         }
       }
-      renderCurrent();
+      reveal();
     } catch (err) {
       if (closed || req !== reading) return;
       const msg = String(err?.message || err);
@@ -863,7 +872,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
           sizeEl.textContent = sizeOf(file.size);
           copyBtn.disabled = false;
           expandBtn.disabled = false;
-          renderCurrent();
+          reveal();
           return;
         } catch (err2) {
           hint(previewEl, String(err2?.message || err2));
@@ -935,7 +944,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   }
 
   $("[data-close]").onclick = close;
-  archBtn.onclick = () => openArchModal(root, { onOpenFile: (r) => void openCodePreview(root, r) });
+  archBtn.onclick = () => openArchModal(root, { onOpenFile: (r,line) => void openCodePreview(root, r,{line}) });
   reloadBtn.onclick = () => { if (currentFile) void openFile(currentFile); };
   modeBtn.onclick = () => {
     if (!currentFile || !currentData) return;
@@ -1090,7 +1099,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
       '<div class="pf-head-title">' +
         '<div class="pf-tab-switch" role="tablist" aria-label="项目面板视图">' +
           '<button type="button" class="pf-tab-btn is-active" data-tab="files" role="tab" aria-selected="true">文件</button>' +
-          '<button type="button" class="pf-tab-btn" data-tab="arch" role="tab" aria-selected="false">架构图</button>' +
+          '<button type="button" class="pf-tab-btn" data-tab="arch" role="tab" aria-selected="false">逻辑图</button>' +
         '</div>' +
       '</div>' +
       '<div class="pf-head-actions">' +
@@ -1164,8 +1173,8 @@ export async function openProjectFiles(cwd, relativePath = "") {
       if (!archCtrl) {
         archCtrl = mountIrisArch(archHost, {
           cwd: root,
-          onOpenFile: (relPath) => void openCodePreview(root, relPath),
-          onToggleExpand: () => openArchModal(root, { onOpenFile: (relPath) => void openCodePreview(root, relPath) }),
+          onOpenFile: (relPath,line) => void openCodePreview(root, relPath,{line}),
+          onToggleExpand: (initialFlow) => openArchModal(root, { initialFlow,onOpenFile: (relPath,line) => void openCodePreview(root, relPath,{line}) }),
         });
       }
     } else {

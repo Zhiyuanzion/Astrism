@@ -568,3 +568,91 @@
   min-height: 0;
   display: flex;
 }
+
+/* Source-backed interaction canvas */
+.iris-arch-root [hidden]{display:none!important}
+.if-tabs,.if-controls,.if-evidence,.if-zoom,.if-site,.if-step{display:flex;align-items:center;gap:6px}
+.if-tabs{background:var(--surface-paper);border:1px solid var(--line);padding:2px;border-radius:9px;gap:1px}
+.if-tab,.if-btn,.if-source,.if-hit,.if-step,.if-module,.if-point{
+  font:inherit;color:inherit;border:0;cursor:pointer;background:none;
+}
+.if-tab,.if-btn{white-space:nowrap;font-size:11.5px;border-radius:6px;padding:5px 9px;line-height:16px}
+.if-tab[aria-pressed=true],.if-btn.is-primary{color:var(--blue);background:var(--blue-soft);font-weight:650}
+.if-btn{border:1px solid var(--line);background:var(--surface-paper)}
+.if-btn:disabled{opacity:.4;cursor:default}
+.if-btn:hover:not(:disabled),.if-tab:hover,.if-hit:hover,.if-hit:focus-visible,.if-step:hover{background:var(--surface-hover);color:var(--blue)}
+.if-root{
+  --if-in:light-dark(#5369ca,#9dabff);--if-out:light-dark(#0b8876,#5ed2bb);
+  --if-event:light-dark(#bd741a,#e6b267);--if-muted:color-mix(in srgb,var(--ink) 10%,transparent);
+  flex:1;display:grid;min-height:0;grid-template-rows:auto minmax(0,1fr) auto clamp(110px,23%,185px);
+  container-type:inline-size;
+}
+.if-controls{padding:8px 12px;background:var(--surface-paper);border-bottom:1px solid var(--line)}
+.if-find{position:relative;flex:1;min-width:0;max-width:460px}
+.if-search{width:100%;height:30px;box-sizing:border-box;border:1px solid var(--line);background:var(--surface-subtle);border-radius:7px;color:var(--ink);font:12px var(--font-sans);padding:0 10px}
+.if-results{position:absolute;inset:34px 0 auto;z-index:12;background:var(--surface-paper);border:1px solid var(--line);border-radius:9px;max-height:min(300px,44vh);overflow:auto;box-shadow:var(--shadow-lift);padding:5px}
+.if-hit{display:grid;text-align:left;gap:3px;width:100%;padding:7px;border-radius:5px}
+.if-hit small,.if-muted,.if-legend,.if-col,.if-blank{color:var(--ink-muted);font-size:11px}
+.if-hit small,.if-hit b,.if-point b,.if-module b,.if-point code,.if-evidence b,.if-step span,.if-source{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.if-plot{overflow:hidden;position:relative;touch-action:none;cursor:grab;user-select:none;background-color:var(--surface-paper);
+ background-image:radial-gradient(circle,var(--if-muted) 1px,transparent 1px);background-size:18px 18px}
+.if-stage{position:absolute;inset:0 auto auto 0;transform-origin:0 0;width:100%;height:100%}
+.if-stage svg{position:absolute;overflow:visible;inset:0}
+.if-wire{cursor:pointer;pointer-events:stroke}
+.if-zoom{position:absolute;bottom:8px;left:9px;gap:0;border-radius:7px;box-shadow:0 1px 6px var(--if-muted)}
+.if-zoom .if-btn{padding:3px 9px}
+.if-module,.if-point{
+  position:absolute;transform:translate(-50%,-50%);box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;
+  gap:4px;background:var(--surface-paper);border:1px solid var(--line-strong);border-radius:11px;box-shadow:0 2px 5px var(--if-muted);
+}
+.if-point{height:70px;text-align:left;padding:7px 10px;--tone:var(--if-out);border-left:3px solid var(--tone)}
+.if-point[data-side=in]{--tone:var(--if-in)}
+.if-point[data-side=event]{--tone:var(--if-event)}
+.if-point small,.if-module small{font-size:10.5px;color:var(--tone,var(--ink-muted));display:flex;justify-content:space-between;line-height:13px}
+.if-point code{font:10.5px var(--font-mono);color:var(--ink-muted)}
+.if-point b,.if-module b{font:600 13px/18px var(--font-mono)}
+.if-module{width:138px;height:60px;align-items:center;padding:6px}
+.if-module b{max-width:100%}
+.if-module.is-center{width:180px;height:86px;border-radius:19px}
+.if-module.is-center b{font-size:16px}
+.if-module.is-muted{color:var(--ink-muted);box-shadow:none;border-style:dashed}
+.if-stage .is-center{--tone:var(--blue);background:color-mix(in srgb,var(--surface-paper) 89%,var(--blue));border:1.5px solid var(--blue);box-shadow:0 0 0 5px var(--blue-soft)}
+.if-stage button:hover{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft);z-index:2}
+.if-col{position:absolute;top:1px;transform:translateX(-50%);font-weight:600;background:var(--surface-paper);padding:2px 7px}
+.if-blank{height:100%;display:grid;place-content:center;padding:15px;text-align:center}
+.if-legend{padding:4px 10px;text-align:center;border-bottom:1px solid var(--line);line-height:1.4}
+.if-details{display:flex;flex-direction:column;min-height:0;background:var(--surface-paper)}
+.if-evidence{min-height:35px;flex:none;padding:3px 12px;background:var(--surface-subtle);border-bottom:1px solid var(--line)}
+.if-evidence b{font:600 12px var(--font-mono)}
+.if-evidence .if-muted{margin-left:auto;white-space:nowrap}
+.if-sites{overflow:auto;min-height:0;flex:1;overscroll-behavior:contain;padding:2px 10px}
+.if-site{justify-content:space-between;min-height:29px;border-bottom:1px solid var(--line-subtle)}
+.if-step{text-align:left;font:11.5px var(--font-mono);padding:6px 3px;min-width:0;flex:1}
+.if-step em{white-space:nowrap;color:var(--if-out);font:11px var(--font-sans)}
+.if-source{color:var(--blue);font:11px var(--font-mono);max-width:35%;padding:4px 2px}
+.if-source:hover{text-decoration:underline}
+@container (max-width:500px){
+ .if-legend{font-size:10px}
+ .if-evidence .if-muted{display:none}
+ .if-evidence{justify-content:space-between;padding:3px 8px}
+ .if-step,.if-source{font-size:10px}
+ .if-controls{padding:6px}
+ .if-sites{padding:0 5px}
+ .if-site{gap:3px}
+}
+
+.if-root{grid-template-columns:minmax(0,1fr)}
+.if-picker{height:29px;max-width:44%;border:1px solid var(--line);border-radius:7px;background:var(--surface-paper);color:var(--ink);padding:0 5px;font:12px var(--font-mono)}
+.if-note{padding:7px;color:var(--danger)}
+.if-point small{align-items:center;gap:3px;overflow:hidden;white-space:nowrap}
+.if-point small span{margin-left:auto;opacity:.85}
+.if-site,.if-step{min-width:0}
+.if-evidence,.if-sites{overflow-x:hidden}
+.if-stage .if-point b{font-size:12px}
+.if-stage .if-point code{font-size:10px}
+.if-hit small{text-align:left}
+@container (max-width:500px){
+ .if-source{flex-shrink:0;max-width:34%}
+ .if-step{font-size:10.5px}
+ .if-step em{font-size:10px}
+}

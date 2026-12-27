@@ -1,3 +1,4 @@
+import { createFlow } from "./iris-flow.js";
 import { api } from "../api.js";
 
 const LAYER_ORDER = ["ui", "plugin", "service", "backend", "data", "other"];
@@ -155,6 +156,7 @@ export function mountIrisArch(container, {
   onOpenFile = null,
   onToggleExpand = null,
   isExpanded = false,
+  initialFlow = null,
 } = {}) {
   let currentCwd = cwd;
   let graph = null;
@@ -221,12 +223,31 @@ export function mountIrisArch(container, {
     expandBtn = el("button", isExpanded ? "还原" : "全屏展开", "iris-arch-btn");
     expandBtn.type = "button";
     expandBtn.title = isExpanded ? "关闭全屏视图" : "在大窗口中展开架构图";
-    expandBtn.onclick = () => onToggleExpand();
+    expandBtn.onclick = () => onToggleExpand(flow.state());
   }
 
   actions.append(rescanBtn, aiBtn);
   if (expandBtn) actions.append(expandBtn);
-  toolbar.append(filterWrap, searchInput, actions);
+  let view=initialFlow?.mode || "flow";
+  const modes=el("div", null, "if-tabs");
+  const setView=(next)=>{
+    view=next;
+    for(const b of modes.children)b.setAttribute("aria-pressed",String(b.dataset.viewId===view));
+    const legacy=view==="deps";
+    filterWrap.hidden=searchInput.hidden=aiBtn.hidden=body.hidden=!legacy;
+    flow.root.hidden=legacy;
+    renderMeta();
+  };
+  for(const [id,title] of [["map","功能全景"],["flow","调用链"],["deps","目录依赖"]]){
+    const b=el("button",title,"if-tab");b.type="button";b.dataset.viewId=id;
+    b.onclick=()=>{
+      setView(id);
+      if(id==="deps"){renderGraph();renderInspector();fitToViewport();}
+      else flow.setMode(id);
+    };
+    modes.append(b);
+  }
+  toolbar.append(modes, filterWrap, searchInput, actions);
 
   // Meta bar
   const metaBar = el("div", null, "iris-arch-meta");
@@ -262,7 +283,11 @@ export function mountIrisArch(container, {
   inspector.hidden = true;
 
   body.append(viewport, inspector);
-  root.append(toolbar, metaBar, body);
+  const flow=createFlow({open:onOpenFile,initial:initialFlow,onState:s=>{
+    if(view!=="deps"&&view!==s.mode)setView(s.mode);
+  }});
+  root.append(toolbar, metaBar, body,flow.root);
+  setView(view);
   container.replaceChildren(root);
 
   function applyTransform() {
@@ -343,7 +368,7 @@ export function mountIrisArch(container, {
   function renderMeta() {
     metaBadges.replaceChildren();
     if (loading) {
-      metaText.textContent = aiBusy ? "正在扫描并调用 AI 生成中文语义标注…" : "正在静态扫描项目架构…";
+      metaText.textContent = aiBusy ? "正在扫描并调用 AI 生成中文语义标注…" : "正在分析源码调用关系…";
       return;
     }
     if (errorMsg) {
@@ -357,6 +382,11 @@ export function mountIrisArch(container, {
     const nCount = graph.nodes?.length || 0;
     const eCount = graph.edges?.length || 0;
     metaText.textContent = `${nCount} 组件 · ${eCount} 依赖 · ${graph.total_files || 0} 文件 · ${graph.total_loc || 0} 行`;
+    if(view!=="deps"){
+      metaText.textContent="静态分析 · "+(graph.flow?.points?.length||0)+" 个节点 · "+(graph.flow?.links?.length||0)+" 处关联";
+      metaText.title="根据源码中的函数调用、跨端命令和同名事件推导。动态绑定和实际运行分支可能不同。";
+      if(graph.flow?.partial)metaBadges.append(el("span","部分结果","iris-arch-chip"));
+    }
     if (graph.ai_annotated) {
       metaBadges.append(el("span", "AI 标注", "iris-arch-chip is-ai"));
     }
@@ -401,7 +431,7 @@ export function mountIrisArch(container, {
   }
 
   function renderInspector() {
-    if (!selectedId || !graph) {
+    if (view!=="deps"||!selectedId || !graph) {
       inspector.hidden = true;
       inspector.replaceChildren();
       return;
@@ -535,6 +565,7 @@ export function mountIrisArch(container, {
   }
 
   function renderGraph() {
+    if(view!=="deps")return;
     stage.replaceChildren();
     edgeRefs = [];
     nodeRefs = new Map();
@@ -672,6 +703,7 @@ export function mountIrisArch(container, {
     if (!graph?.nodes?.length || !rawPath) return;
     const rel = relativeToRoot(rawPath, currentCwd).toLowerCase();
     if (!rel) return;
+    flow.highlight(rel);
     let matched = null;
     for (const node of graph.nodes) {
       if ((node.files || []).some((f) => f.toLowerCase() === rel)) {
@@ -705,8 +737,10 @@ export function mountIrisArch(container, {
     applyLiveEditBadges();
   }
 
+  let generation=0;
   async function load({ forceRefresh = false, useAi = false } = {}) {
     if (!currentCwd || destroyed) return;
+    const request=++generation;
     loading = true;
     aiBusy = useAi;
     errorMsg = "";
@@ -717,8 +751,9 @@ export function mountIrisArch(container, {
 
     try {
       const data = await api.irisScanProjectArch(currentCwd, { forceRefresh, useAi });
-      if (destroyed) return;
+      if (destroyed||request!==generation) return;
       graph = data;
+      flow.setData(data);
       if (selectedId && !(data?.nodes || []).some((n) => n.id === selectedId)) {
         selectedId = "";
       }
@@ -731,14 +766,15 @@ export function mountIrisArch(container, {
         if (!destroyed) fitToViewport();
       });
     } catch (err) {
-      if (destroyed) return;
+      if (destroyed||request!==generation) return;
       loading = false;
       aiBusy = false;
       errorMsg = String(err?.message || err);
+      if(!graph)flow.setData({});
       renderMeta();
       renderGraph();
     } finally {
-      if (!destroyed) {
+      if (!destroyed&&request===generation) {
         rescanBtn.disabled = false;
         aiBtn.disabled = false;
       }
@@ -763,6 +799,8 @@ export function mountIrisArch(container, {
     },
     setCwd(nextCwd) {
       if (nextCwd === currentCwd) return;
+      generation++;
+      flow.setData(null);
       currentCwd = nextCwd;
       graph = null;
       selectedId = "";
@@ -776,6 +814,7 @@ export function mountIrisArch(container, {
     highlightPath,
     destroy() {
       destroyed = true;
+      flow.destroy();
       for (const edit of liveEdits.values()) {
         if (edit?.timer) clearTimeout(edit.timer);
       }
@@ -785,15 +824,15 @@ export function mountIrisArch(container, {
   };
 }
 
-export function openArchModal(cwd, { onOpenFile = null } = {}) {
+export function openArchModal(cwd, { onOpenFile = null, initialFlow = null } = {}) {
   const existing = document.querySelector(".iris-arch-dialog");
-  if (existing) existing.remove();
+  if (existing) existing.close();
 
   const dlg = el("dialog", null, "iris-arch-dialog");
-  dlg.setAttribute("aria-label", "项目组件架构图");
+  dlg.setAttribute("aria-label", "项目功能与调用关系");
 
   const head = el("div", null, "iris-arch-dialog-head");
-  const title = el("strong", "Iris 项目组件架构图");
+  const title = el("strong", "Iris 项目功能与调用关系");
   const pathCode = el("code", cwd);
   pathCode.dir = "ltr";
   pathCode.title = cwd;
@@ -808,10 +847,11 @@ export function openArchModal(cwd, { onOpenFile = null } = {}) {
   const controller = mountIrisArch(body, {
     cwd,
     isExpanded: true,
+    initialFlow,
     onToggleExpand: () => dlg.close(),
-    onOpenFile: (relPath) => {
+    onOpenFile: (relPath,line) => {
       dlg.close();
-      if (typeof onOpenFile === "function") onOpenFile(relPath);
+      if (typeof onOpenFile === "function") onOpenFile(relPath,line);
     },
   });
 
