@@ -126,16 +126,25 @@ export function libraryDialogs(container) {
   function projects(folders,rows,openFolder,newChat,addFolder) {
     const body = show("切换文件夹",`<input type="search" autofocus placeholder="按名称或路径搜索" aria-label="查找文件夹" />
       <div class="library-archive-head"><span class="herdr-search-summary"></span><button type="button" data-add class="btn btn-sm">添加文件夹</button></div>
-      <div class="library-projects"></div>`);
+      <div class="library-projects"></div><span class="library-project-status" role="status" aria-atomic="true"></span>`);
     const input = body.querySelector("input");
     const list = body.querySelector(".library-projects");
+    const summary = body.querySelector(".herdr-search-summary");
+    const selectionStatus = body.querySelector(".library-project-status");
     let matches=[],index=0;
+    function announceSelection() {
+      const current = matches[index];
+      selectionStatus.textContent = current
+        ? `${matches.length} 个文件夹 · 当前选择 ${current.name} · ${current.path}`
+        : "没有匹配的文件夹";
+    }
     function filter() {
       const terms = input.value.trim().toLowerCase().split(/\s+/);
       matches=folders.filter(f => terms.every(term => (f.name+" "+f.path).toLowerCase().includes(term)));
       index=0;
-      body.querySelector(".herdr-search-summary").textContent = matches.length ? matches.length+" 个文件夹" : "没有匹配的文件夹";
-      list.innerHTML = matches.map((f,i) => `<div class="${i ? "" : "is-current"}"><button type="button" data-project="${i}">
+      summary.textContent = matches.length ? matches.length+" 个文件夹" : "没有匹配的文件夹";
+      announceSelection();
+      list.innerHTML = matches.map((f,i) => `<div class="${i ? "" : "is-current"}"><button type="button" data-project="${i}"${i === index ? ' aria-current="true"' : ""}>
         <strong>${esc(f.name)}</strong><small>${esc(f.path)}</small></button>
         <span>${rows.filter(r => !r.archived && r.folder === f.id).length} 个对话</span>
         <button type="button" data-compose="${i}">新建对话</button></div>`).join("");
@@ -160,8 +169,11 @@ export function libraryDialogs(container) {
       if (!["ArrowUp","ArrowDown"].includes(e.key)) return;
       e.preventDefault();
       list.children[index].classList.remove("is-current");
+      list.children[index].querySelector("[data-project]").removeAttribute("aria-current");
       index=(index+(e.key==="ArrowDown"?1:-1)+matches.length)%matches.length;
       list.children[index].classList.add("is-current");
+      list.children[index].querySelector("[data-project]").setAttribute("aria-current","true");
+      announceSelection();
       list.children[index].scrollIntoView({block:"nearest"});
     };
     filter();
