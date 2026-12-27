@@ -8,8 +8,8 @@ const MEMORY: &[&str] = &["recall_memory"];
 // Hub inspection can include recent messages and task results, not just status.
 const STATUS: &[&str] = &["query_agent_status"];
 const SESSIONS: &[&str] = &["list_sessions", "read_session"];
-const PROJECT: &[&str] = &["list_projects", "list_directory", "read_file", "search_files", "git_inspect"];
-const PLAN: &[&str] = &["query_agent_status", "inspect_hub_state", "query_astrism_guide", "list_projects", "list_directory", "read_file", "search_files", "git_inspect", "list_sessions"];
+const PROJECT: &[&str] = &["list_projects", "list_directory", "read_file", "search_files", "git_inspect", "read_project_lumen"];
+const PLAN: &[&str] = &["query_agent_status", "inspect_hub_state", "query_astrism_guide", "list_projects", "list_directory", "read_file", "search_files", "git_inspect", "read_project_lumen", "list_sessions"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TurnPolicy {
@@ -134,31 +134,6 @@ impl TurnPolicy {
 
     pub(super) fn allows(self, name: &str) -> bool { self.tools().contains(&name) }
 
-    // Separate round and aggregate call limits: parallel batches cannot bypass
-    // the budget. One final tool-free answer is allowed after the last lookup.
-    pub(super) fn rounds(self) -> usize {
-        match self {
-            Self::Conversation => 0,
-            Self::Recall => 1,
-            Self::Guide | Self::Status | Self::Sessions => 2,
-            Self::Project => 3,
-            Self::Plan => 4,
-        }
-    }
-    pub(super) fn calls(self) -> usize {
-        match self {
-            Self::Conversation => 0,
-            Self::Recall => 1,
-            Self::Guide | Self::Status | Self::Sessions => 2,
-            Self::Project => 4,
-            Self::Plan => 6,
-        }
-    }
-    pub(super) fn take_call(self, remaining: &mut usize, name: &str) -> bool {
-        if *remaining == 0 || !self.allows(name) { return false; }
-        *remaining -= 1;
-        true
-    }
     pub(super) fn permits_plan(self) -> bool { self == Self::Plan }
     pub(super) fn needs_workspace(self) -> bool {
         // Live Agent queries use the status registry directly, never Lumen
@@ -189,7 +164,6 @@ mod tests {
         assert_eq!(TurnPolicy::classify("继续查", Some("看看 Codex 现在在干嘛"), false, false), Status);
         assert_eq!(TurnPolicy::classify("嗯", Some("列出所有项目"), false, false), Conversation);
         assert_eq!(TurnPolicy::classify("继续查", Some("请修改文件"), false, false), Conversation);
-        assert_eq!(Conversation.rounds(), 0);
         assert!(Conversation.tools().is_empty());
         assert!(!Status.allows("list_projects"));
         assert_eq!(Guide.tools(), &["query_astrism_guide"]);
@@ -252,15 +226,11 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_budget_rejects_unsolicited_and_excess_calls() {
-        let mut left = Status.calls();
-        assert!(!Status.take_call(&mut left, "list_projects"));
-        assert_eq!(left, 2);
-        assert!(Status.take_call(&mut left, "query_agent_status"));
-        assert!(!Status.take_call(&mut left, "inspect_hub_state"));
-        assert!(Status.take_call(&mut left, "query_agent_status"));
-        assert!(!Status.take_call(&mut left, "query_agent_status"));
-        assert_eq!(left, 0);
-        assert!(!Conversation.take_call(&mut 0, "recall_memory"));
+    fn repeated_calls_keep_the_same_scope() {
+        for _ in 0..32 {
+            assert!(Status.allows("query_agent_status"));
+            assert!(!Status.allows("list_projects"));
+            assert!(!Conversation.allows("recall_memory"));
+        }
     }
 }

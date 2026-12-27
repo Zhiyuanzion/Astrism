@@ -76,7 +76,7 @@ async fn ensure_mcp_room(
                 }
                 let run = room.hive.as_mut().unwrap();
                 run.turn = run.turn.saturating_add(1);
-                if run.turn > run.max_turns {
+                if run.max_turns != 0 && run.turn > run.max_turns {
                     run.max_turns = run.turn;
                 }
                 run.status = "running".into();
@@ -101,7 +101,7 @@ async fn ensure_mcp_room(
             None,
             None,
             DEFAULT_MAX_TURNS,
-            DEFAULT_MAX_CONCURRENCY,
+            default_max_concurrency(),
             clean_sid.clone(),
             clean_opt(source_title),
             clean_sid.clone().or_else(|| Some("mcp".into())),
@@ -219,10 +219,12 @@ pub(crate) async fn delegate_via_mcp(
         mcp_files,
     );
     let mut prepared = Vec::with_capacity(req.tasks.len());
+    let mut room_concurrency = 0u32;
     edit_state(state, |m| {
         let room = swarm_room_mut(m, &room_id)?;
         ensure_member(room, &active_agent, Some("主代理（MCP 委派）"));
         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+        room_concurrency = run.max_concurrency;
         run.steps.push(HiveStep {
             id: plan_step_id.clone(),
             agent: active_agent.clone(),
@@ -261,7 +263,7 @@ pub(crate) async fn delegate_via_mcp(
     .await?;
     emit_maybe(app, state).await;
 
-    let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENCY as usize));
+    let sem = Arc::new(Semaphore::new(clamp_max_concurrency(Some(room_concurrency)) as usize));
     let futs = prepared.into_iter().map(|(step_id, task)| {
         let sem = sem.clone();
         let ctrl = ctrl.clone();
@@ -375,8 +377,17 @@ pub(crate) async fn delegate_via_mcp(
             emit_maybe(app, state).await;
 
             let task_cwd = task.cwd.as_deref().unwrap_or(default_cwd.as_str());
+            let boundary_note = if task.files_boundary.is_empty() {
+                task.task.clone()
+            } else {
+                format!(
+                    "{}\n\n[写入文件边界] 仅允许修改：{}",
+                    task.task,
+                    task.files_boundary.join(", ")
+                )
+            };
             let worker_prompt =
-                build_worker_prompt(&goal, task_cwd, canonical, &task.role, &task.task, None);
+                build_worker_prompt(&goal, task_cwd, canonical, &task.role, &boundary_note, None);
             let meta = AgentTurnMeta {
                 model: None,
                 thinking: task.thinking.clone(),

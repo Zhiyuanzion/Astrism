@@ -149,7 +149,7 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
     const st = hiveStatus(current);
     const active = current.hive?.active_agent || current.hive?.lead_agent || current.members?.[0]?.agent_type;
     const chain = handoffChain(current);
-    const maxTurns = current.hive?.max_turns;
+    const maxTurns = current.hive?.max_turns || null;
     const turn = current.hive?.turn ?? 0;
 
     if (auto || active || maxTurns != null) {

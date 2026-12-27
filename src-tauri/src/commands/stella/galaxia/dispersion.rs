@@ -7,9 +7,6 @@ fn parse_dispersion_override_tasks(
     if raw_tasks.is_empty() {
         return Err("确认派发的任务列表不能为空".into());
     }
-    if raw_tasks.len() > MAX_TASKS_PER_TURN {
-        return Err(format!("单次最多支持 {MAX_TASKS_PER_TURN} 个并行子任务"));
-    }
     let mut out = Vec::with_capacity(raw_tasks.len());
     for (idx, item) in raw_tasks.iter().enumerate() {
         let obj = item

@@ -1094,39 +1094,52 @@ impl SwarmChain {
 
     fn spawn_responder(
         &self,
-        pending: &mut JoinSet<(u8, Result<Option<SwarmRelay>, String>)>,
+        pending: &mut JoinSet<(Option<String>, u8, Result<Option<SwarmRelay>, String>)>,
         target: Option<String>,
         hop: u8,
     ) {
         let chain = self.clone();
-        pending.spawn(async move { (hop, chain.respond(target, hop).await) });
+        let sender = target.clone();
+        pending.spawn(async move { (sender, hop, chain.respond(target, hop).await) });
     }
 
-    pub(super) async fn run(self, targets: Vec<Option<String>>, first_hop: u8, mut visited: HashSet<String>) {
+    pub(super) async fn run(self, targets: Vec<Option<String>>, first_hop: u8, visited: HashSet<String>) {
+        // Track directed relay edges `(from -> to)` instead of a global visited node set,
+        // so legitimate report-backs like `A -> @B -> @A` are not swallowed while
+        // duplicate ping-pong loops (`A -> @B -> @A -> @B`) remain blocked.
+        let mut visited_edges: HashSet<(String, String)> = visited
+            .into_iter()
+            .map(|k| ("__init__".to_string(), k.to_lowercase()))
+            .collect();
         let mut pending = JoinSet::new();
         for target in targets {
             if target
                 .as_ref()
-                .is_none_or(|key| visited.insert(key.to_lowercase()))
+                .is_none_or(|key| visited_edges.insert(("__init__".to_string(), key.to_lowercase())))
             {
                 self.spawn_responder(&mut pending, target, first_hop);
             }
         }
         while let Some(result) = pending.join_next().await {
             match result {
-                Ok((hop, Ok(Some(relay)))) => {
+                Ok((from_key, hop, Ok(Some(relay)))) => {
+                    let from = from_key
+                        .as_deref()
+                        .unwrap_or("stella")
+                        .to_lowercase();
                     let chain = Self {
                         trigger_id: relay.trigger_id,
                         ..self.clone()
                     };
                     for target in relay.targets {
-                        if visited.insert(target.to_lowercase()) {
+                        let to = target.to_lowercase();
+                        if from != to && visited_edges.insert((from.clone(), to)) {
                             chain.spawn_responder(&mut pending, Some(target), hop + 1);
                         }
                     }
                 }
-                Ok((_, Ok(None))) => {}
-                Ok((_, Err(err))) => eprintln!("保存 Swarm 回复失败: {err}"),
+                Ok((_, _, Ok(None))) => {}
+                Ok((_, _, Err(err))) => eprintln!("保存 Swarm 回复失败: {err}"),
                 Err(err) => eprintln!("Swarm 回复任务异常: {err}"),
             }
         }

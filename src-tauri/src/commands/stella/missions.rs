@@ -102,7 +102,7 @@ fn spawn_agent_step(
             None,
             false,
             &step.payload,
-            super::super::herdr::TurnLimit::Fixed(560),
+            super::super::herdr::TurnLimit::Background,
             None,
         )
         .await;
@@ -461,7 +461,7 @@ async fn execute_schedule(
                 None,
                 false,
                 &schedule.payload,
-                super::super::herdr::TurnLimit::Fixed(560),
+                super::super::herdr::TurnLimit::Background,
                 None,
             )
             .await?;

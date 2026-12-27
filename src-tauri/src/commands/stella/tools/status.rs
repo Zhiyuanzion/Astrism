@@ -907,9 +907,7 @@ mod tests {
         for message in ["Codex 做到哪了", "别查项目，看看 Codex 现在在干嘛"] {
             let policy = TurnPolicy::classify(message, None, false, false);
             let call = direct_status_call(policy, message).expect("direct Agent status");
-            let mut budget = 1;
-            assert!(policy.take_call(&mut budget, &call.name));
-            assert_eq!(budget, 0);
+            assert!(policy.allows(&call.name));
             let context = tools::ToolContext::default();
             let reply = async {
                 let (request, respond) = tokio::time::timeout(

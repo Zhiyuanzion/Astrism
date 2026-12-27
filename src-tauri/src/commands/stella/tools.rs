@@ -15,20 +15,14 @@ use crate::models::AppState;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 use tokio::process::Command;
 
 const MAX_DIR_ENTRIES: usize = 200;
 const MAX_READ_LINES: usize = 300;
-const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
 const MAX_DIFF_CHARS: usize = 16_000;
-const MAX_SEARCH_FILES: usize = 2_000;
-const MAX_SEARCH_FILE_BYTES: u64 = 512 * 1024;
-const MAX_SEARCH_DEPTH: usize = 8;
-const GIT_TIMEOUT_SECS: u64 = 8;
+const EXACT_LINE_COUNT_THRESHOLD: u64 = 8 * 1024 * 1024;
 
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -161,7 +155,8 @@ pub fn definitions() -> Vec<Value> {
                         "scope": {"type":"string","enum":["current","search","all"],"description":"默认 current；search 需 query，all 需用户明确提出全量清单"},
                         "query": {"type":"string","description":"search 的项目文件夹名称或路径关键词"},
                         "include_history": {"type":"boolean","description":"仅明确需要旧会话项目时开启；search/current 仅检索已索引的相关历史，all 可发现更多历史项目。默认 false"},
-                        "include_git_branch": {"type":"boolean","description":"仅明确需要分支信息时开启，最多检查五个返回项目，默认 false"}
+                        "include_git_branch": {"type":"boolean","description":"仅明确需要分支信息时开启，最多检查五个返回项目，默认 false"},
+                        "offset": {"type":"integer","minimum":0,"description":"继续翻页时传上页 next_offset。"}
                     }
                 }
             }
@@ -175,7 +170,8 @@ pub fn definitions() -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "要查看的本地目录绝对路径。" },
-                        "max_depth": { "type": "integer", "description": "遍历深度，1 或 2，默认 1。" },
+                        "max_depth": { "type":"integer", "minimum":1, "description":"遍历深度，默认 1。" },
+                        "offset": { "type":"integer", "minimum":0, "description":"继续读取时传上页 next_offset。" },
                         "include_hidden": { "type": "boolean", "description": "是否显示普通隐藏文件（敏感文件始终屏蔽），默认 false。" }
                     },
                     "required": ["path"]
@@ -186,13 +182,13 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "只读查看本地文本文件内容，支持行号范围读取。自动拦截二进制文件与密钥/环境变量等敏感文件。",
+                "description": "只读分页查看本地文本文件内容，支持任意体积大文件流式按行号读取（返回 next_line 以便继续翻页）。自动拦截二进制文件与密钥/环境变量等敏感文件。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "要读取的本地文件绝对路径。" },
-                        "start_line": { "type": "integer", "description": "起始行号（从 1 开始），默认 1。" },
-                        "end_line": { "type": "integer", "description": "结束行号（含），默认从 start_line 起读 200 行，单次最多 300 行。" }
+                        "start_line": { "type": "integer", "minimum": 1, "description": "起始行号（从 1 开始），默认 1；继续翻页时传上页 next_line。" },
+                        "end_line": { "type": "integer", "minimum": 1, "description": "结束行号（含），默认从 start_line 起读 200 行，单页最多 300 行。" }
                     },
                     "required": ["path"]
                 }
@@ -210,7 +206,8 @@ pub fn definitions() -> Vec<Value> {
                         "query": { "type": "string", "description": "要搜索的文本关键词。" },
                         "case_sensitive": { "type": "boolean", "description": "是否区分大小写，默认 false。" },
                         "file_ext": { "type": "string", "description": "可选，仅搜索指定扩展名（如 rs、js、md、json，不带点）。" },
-                        "max_results": { "type": "integer", "description": "最多返回条数（1-80），默认 40。" }
+                        "offset": { "type":"integer", "minimum":0, "description":"继续搜索时传上页 next_offset。" },
+                        "max_results": { "type":"integer", "minimum":1, "description":"每页期望条数，默认 40，按输出空间分页。" }
                     },
                     "required": ["path", "query"]
                 }
@@ -230,10 +227,24 @@ pub fn definitions() -> Vec<Value> {
                             "enum": ["status", "log", "branches", "diff_stat", "diff"],
                             "description": "只读检查动作。"
                         },
-                        "limit": { "type": "integer", "description": "仅 action=log 时有效，返回提交条数（1-30），默认 10。" },
-                        "target_ref": { "type": "string", "description": "可选，diff_stat/diff 对比目标（如 HEAD~1 或 main）。" }
+                        "limit": { "type": "integer", "description": "仅 action=log 时有效，返回提交条数（正整数），默认 10。" },
+                        "target_ref": { "type": "string", "description": "可选，diff_stat/diff 对比目标（如 HEAD~1 或 main）。" },
+                        "offset": { "type": "integer", "minimum": 0, "description": "继续翻页读取较长 Git 输出时传上页 next_offset（字符偏移）。" }
                     },
                     "required": ["path", "action"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_project_lumen",
+                "description": "按需只读读取指定项目的 Lumen 活态状态摘要（Git 变更、需求进度、文件轨迹、工作上下文）。仅在需要了解该项目状态时调用，默认不会自动注入。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "项目目录的绝对路径；省略时使用当前绑定项目。" }
+                    }
                 }
             }
         }),
@@ -248,7 +259,8 @@ pub fn definitions() -> Vec<Value> {
                         "agent": { "type": "string", "description": "可选，按 Agent 过滤（claude/codex/antigravity/pi/omp/dsh）。" },
                         "project": { "type": "string", "description": "可选，按项目路径关键词过滤；已绑定当前项目时默认仅该目录。" },
                         "include_history": {"type":"boolean","description":"是否包含匹配的已有历史索引，默认 false；不会遍历全部本地 transcript"},
-                        "limit": { "type": "integer", "description": "返回数量（1-50），默认 20。" }
+                        "offset": { "type": "integer", "minimum": 0, "description": "继续翻页时传上页 next_offset。" },
+                        "limit": { "type": "integer", "minimum": 1, "description": "每页期望返回数量，默认 20，按输出空间分页。" }
                     }
                 }
             }
@@ -364,6 +376,13 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
                 format!("{action} · {}", compact_path_label(p)),
             )
         }
+        "read_project_lumen" => {
+            let p = str_arg("path");
+            (
+                "读取项目 Lumen".to_string(),
+                if p.is_empty() { "当前绑定项目".to_string() } else { compact_path_label(p) },
+            )
+        }
         "list_sessions" => {
             let agent = str_arg("agent");
             let project = str_arg("project");
@@ -443,6 +462,7 @@ pub(crate) async fn execute_scoped(
         "read_file" => exec_read_file(&args).await,
         "search_files" => exec_search_files(&args).await,
         "git_inspect" => exec_git_inspect(&args).await,
+        "read_project_lumen" => exec_read_project_lumen(state, &args, context).await,
         "list_sessions" => exec_list_sessions(state, &args, context).await,
         "query_agent_status" => status::query(state, &args).await,
         "read_session" => exec_read_session(&args).await,
@@ -562,6 +582,11 @@ fn serialize_bounded_json_list(
         let mut obj = base.clone();
         if let Some(ck) = count_key {
             obj.insert(ck.to_string(), json!(count));
+        }
+        if let Some(offset) = base.get("offset").and_then(Value::as_u64) {
+            if truncated && count != 0 {
+                obj.insert("next_offset".into(), json!(offset.saturating_add(count as u64)));
+            }
         }
         obj.insert("truncated".to_string(), json!(truncated));
         let slice = if keep_from_end {
@@ -785,7 +810,7 @@ pub(crate) fn is_safe_git_ref(r: &str) -> bool {
         })
 }
 
-async fn run_git_readonly(cwd: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+async fn run_git_readonly(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(cwd);
     for a in args {
@@ -796,9 +821,7 @@ async fn run_git_readonly(cwd: &Path, args: &[&str], timeout_secs: u64) -> Resul
     {
         cmd.creation_flags(0x0800_0000);
     }
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
-        .await
-        .map_err(|_| format!("git 命令超时（>{timeout_secs}s）"))?
+    let output = cmd.output().await
         .map_err(|err| format!("执行 git 失败（请确认已安装 git）: {err}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim_end().to_string();
@@ -854,6 +877,48 @@ async fn exec_recall_memory(state:&AppState,args:&Value) -> Result<(String,Strin
     Ok((json!({"source":if use_mirage {"Mirage"} else {"Stella"},"query":query,"matches":snippets}).to_string(),format!("匹配记忆 {count} 条")))
 }
 
+async fn exec_read_project_lumen(
+    state: &AppState,
+    args: &Value,
+    context: &ToolContext<'_>,
+) -> Result<(String, String), String> {
+    let disabled = {
+        let cfg = state.config.read().await;
+        cfg.plugins.is_plugin_disabled(crate::plugins::lumen::PLUGIN_ID)
+    };
+    if disabled {
+        return Err("Lumen 插件已禁用".into());
+    }
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(context.cwd)
+        .ok_or("请提供项目目录路径或先绑定当前项目")?;
+    let project_dir = validate_safe_path(raw_path, false, true)?;
+    let dir_str = project_dir.to_string_lossy().to_string();
+    let config_path = state.config_path.clone();
+    let content = tokio::task::spawn_blocking(move || {
+        crate::plugins::lumen::format_prompt_context(&config_path, &dir_str, 2400)
+    })
+    .await
+    .map_err(|err| format!("读取 Lumen 状态失败: {err}"))?;
+    let summary = if content.trim().is_empty() {
+        "该项目暂无 Lumen 状态".to_string()
+    } else {
+        format!("已读取 Lumen（{} 字）", content.chars().count())
+    };
+    Ok((
+        json!({
+            "path": project_dir.to_string_lossy(),
+            "lumen": content,
+        })
+        .to_string(),
+        summary,
+    ))
+}
+
 async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContext<'_>) -> Result<(String,String),String> {
     // Parse and reject an unscoped request before touching any project state.
     let discovery = Discovery::parse(args, context)?;
@@ -895,13 +960,15 @@ async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContex
     let mut items: Vec<_> = map.into_values().collect();
     items.sort_by(|a,b| b.last_active_ms.cmp(&a.last_active_ms)
         .then_with(||b.session_count.cmp(&a.session_count)).then_with(||a.path.cmp(&b.path)));
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let total = items.len();
-    let initially_truncated = total > discovery.limit();
+    let page_limit = discovery.limit();
+    let initially_truncated = total > offset.saturating_add(page_limit);
     // Validate only bounded, matching results. Git probing is a separate,
     // explicit opt-in and never fans out past five candidates.
     let mut payload = Vec::new();
     let mut git_probes = 0;
-    for mut item in items.into_iter().take(discovery.limit()) {
+    for mut item in items.into_iter().skip(offset).take(page_limit) {
         let Ok(dir) = validate_safe_path(&item.path,false,true) else { continue; };
         let clean = display_clean_path(&dir);
         let mut is_git = None;
@@ -910,7 +977,7 @@ async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContex
             let present = dir.join(".git").exists();
             is_git = Some(present);
             if present {
-                if let Ok(branch) = run_git_readonly(&dir,&["rev-parse","--abbrev-ref","HEAD"],2).await {
+                if let Ok(branch) = run_git_readonly(&dir,&["rev-parse","--abbrev-ref","HEAD"]).await {
                     if !branch.is_empty() { item.branch = Some(branch); }
                 }
             }
@@ -923,6 +990,7 @@ async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContex
     }
     let mut base = serde_json::Map::new();
     base.insert("scope".into(),json!(discovery.name()));
+    base.insert("offset".into(),json!(offset));
     base.insert("matched_metadata".into(),json!(total));
     base.insert("history".into(),json!(if discovery.scan_history() {"explicit_history_scan"} else if discovery.include_history {"matching_cached_metadata"} else {"not_requested"}));
     base.insert("git_branch_requested".into(),json!(discovery.include_git));
@@ -940,7 +1008,8 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
         .get("max_depth")
         .and_then(Value::as_u64)
         .unwrap_or(1)
-        .clamp(1, 2) as usize;
+        .max(1) as usize;
+    let offset = args["offset"].as_u64().unwrap_or(0);
     let include_hidden = args
         .get("include_hidden")
         .and_then(Value::as_bool)
@@ -950,6 +1019,7 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
         let root = validate_safe_path(&raw_path, false, true)?;
         let mut entries = Vec::new();
         let mut truncated = false;
+        let mut skip = offset;
 
         fn walk(
             root: &Path,
@@ -958,6 +1028,7 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
             max_depth: usize,
             include_hidden: bool,
             entries: &mut Vec<Value>,
+            skip: &mut u64,
             truncated: &mut bool,
         ) {
             if depth > max_depth || *truncated {
@@ -996,11 +1067,11 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
                         .to_string_lossy()
                         .replace('\\', "/");
                     let skipped = SKIP_DIRS.contains(&lower.as_str());
-                    entries.push(json!({
+                    if *skip > 0 { *skip -= 1; } else { entries.push(json!({
                         "path": format!("{rel}/"),
                         "kind": "dir",
                         "skipped_subtree": skipped,
-                    }));
+                    })); }
                     if !skipped && depth < max_depth {
                         walk(
                             root,
@@ -1009,13 +1080,14 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
                             max_depth,
                             include_hidden,
                             entries,
-                            truncated,
+                            skip, truncated,
                         );
                     }
                 } else if ft.is_file() {
                     if is_sensitive_filename(&name) {
                         continue;
                     }
+                    if *skip > 0 { *skip -= 1; continue; }
                     let rel = entry
                         .path()
                         .strip_prefix(root)
@@ -1032,8 +1104,9 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
             }
         }
 
-        walk(&root, &root, 1, max_depth, include_hidden, &mut entries, &mut truncated);
+        walk(&root, &root, 1, max_depth, include_hidden, &mut entries, &mut skip, &mut truncated);
         let mut base = serde_json::Map::new();
+        base.insert("offset".into(),json!(offset));
         base.insert("root".to_string(), json!(display_clean_path(&root)));
         let (out, count, final_truncated) = serialize_bounded_json_list(
             base,
@@ -1067,44 +1140,39 @@ async fn exec_read_file(args: &Value) -> Result<(String, String), String> {
     let end_line_opt = args.get("end_line").and_then(Value::as_u64).map(|n| n as usize);
 
     tokio::task::spawn_blocking(move || {
+        use std::io::BufRead;
         let file_path = validate_safe_path(&raw_path, true, false)?;
         let meta = fs::metadata(&file_path).map_err(|err| format!("无法读取文件信息: {err}"))?;
-        if meta.len() > MAX_READ_BYTES {
-            return Err(format!(
-                "文件体积过大（{} 字节），超过单次只读上限 {} 字节",
-                meta.len(),
-                MAX_READ_BYTES
-            ));
-        }
+        let file_size = meta.len();
 
-        let mut f = fs::File::open(&file_path).map_err(|err| format!("打开文件失败: {err}"))?;
-        let mut bytes = Vec::with_capacity(meta.len().min(MAX_READ_BYTES) as usize);
-        f.read_to_end(&mut bytes)
+        let f = fs::File::open(&file_path).map_err(|err| format!("打开文件失败: {err}"))?;
+        let mut reader = std::io::BufReader::new(f);
+        let head = reader
+            .fill_buf()
             .map_err(|err| format!("读取文件失败: {err}"))?;
-
-        let sample_len = bytes.len().min(8192);
-        if bytes[..sample_len].contains(&0) {
+        if head[..head.len().min(8192)].contains(&0) {
             return Err("目标文件看起来是二进制文件，不支持文本读取".to_string());
         }
 
-        let text = String::from_utf8_lossy(&bytes);
-        let lines: Vec<&str> = text.lines().collect();
-        let total_lines = lines.len();
         let default_end = start_line.saturating_add(199);
         let requested_end = end_line_opt.unwrap_or(default_end).max(start_line);
-        let capped_end = requested_end
-            .min(start_line.saturating_add(MAX_READ_LINES - 1))
-            .min(total_lines.max(1));
+        let capped_end = requested_end.min(start_line.saturating_add(MAX_READ_LINES - 1));
 
         let clean_path = display_clean_path(&file_path);
         let mut shell = serde_json::Map::new();
         shell.insert("path".to_string(), json!(clean_path));
-        shell.insert("total_lines".to_string(), json!(total_lines));
+        shell.insert("file_size_bytes".to_string(), json!(file_size));
+        shell.insert("total_lines".to_string(), json!(0usize));
         shell.insert("start_line".to_string(), json!(start_line));
-        shell.insert("end_line".to_string(), json!(total_lines));
+        shell.insert("end_line".to_string(), json!(capped_end));
+        shell.insert("next_line".to_string(), json!(capped_end.saturating_add(1)));
         shell.insert("truncated".to_string(), json!(false));
         shell.insert("content".to_string(), json!(""));
-        shrink_object_strings_to_budget(&mut shell, &["content", "truncated"], MAX_TOOL_OUTPUT_CHARS.saturating_sub(64));
+        shrink_object_strings_to_budget(
+            &mut shell,
+            &["content", "truncated"],
+            MAX_TOOL_OUTPUT_CHARS.saturating_sub(96),
+        );
         let base_chars = serde_json::to_string_pretty(&Value::Object(shell.clone()))
             .unwrap_or_default()
             .chars()
@@ -1115,31 +1183,88 @@ async fn exec_read_file(args: &Value) -> Result<(String, String), String> {
         let mut body_encoded_chars = 0usize;
         let mut actual_end = start_line.saturating_sub(1);
         let mut char_truncated = false;
-        if start_line <= total_lines {
-            for (idx, line) in lines[start_line - 1..capped_end].iter().enumerate() {
-                let line_no = start_line + idx;
-                let formatted = format!("{line_no:>5} | {line}\n");
+        let mut has_more_lines = false;
+        let mut seen_lines = 0usize;
+        let count_all_lines = file_size <= EXACT_LINE_COUNT_THRESHOLD;
+        let mut raw_line = Vec::new();
+
+        loop {
+            raw_line.clear();
+            let n = reader
+                .read_until(b'\n', &mut raw_line)
+                .map_err(|err| format!("读取文件失败: {err}"))?;
+            if n == 0 {
+                break;
+            }
+            seen_lines += 1;
+            if seen_lines < start_line {
+                continue;
+            }
+            if !char_truncated && seen_lines <= capped_end {
+                let mut slice = raw_line.as_slice();
+                if slice.ends_with(b"\n") {
+                    slice = &slice[..slice.len() - 1];
+                    if slice.ends_with(b"\r") {
+                        slice = &slice[..slice.len() - 1];
+                    }
+                }
+                let line_str = String::from_utf8_lossy(slice);
+                let formatted = format!("{seen_lines:>5} | {line_str}\n");
                 let encoded_len = json_escaped_chars_len(&formatted);
                 if body_encoded_chars.saturating_add(encoded_len) > max_body_encoded_chars {
+                    if body.is_empty() && max_body_encoded_chars > 32 {
+                        let (clipped, _) = truncate_string_to_json_budget(
+                            &formatted,
+                            max_body_encoded_chars,
+                            max_body_encoded_chars,
+                        );
+                        body.push_str(&clipped);
+                        actual_end = seen_lines;
+                    }
                     char_truncated = true;
+                    has_more_lines = true;
+                    if !count_all_lines {
+                        break;
+                    }
+                } else {
+                    body.push_str(&formatted);
+                    body_encoded_chars = body_encoded_chars.saturating_add(encoded_len);
+                    actual_end = seen_lines;
+                }
+            } else {
+                has_more_lines = true;
+                if !count_all_lines {
                     break;
                 }
-                body.push_str(&formatted);
-                body_encoded_chars = body_encoded_chars.saturating_add(encoded_len);
-                actual_end = line_no;
             }
         }
 
-        let truncated = char_truncated || actual_end < total_lines;
+        let truncated = char_truncated || has_more_lines;
+        let next_line = truncated.then_some(actual_end.saturating_add(1).max(start_line));
+        if count_all_lines {
+            shell.insert("total_lines".to_string(), json!(seen_lines));
+        } else {
+            shell.remove("total_lines");
+        }
         shell.insert("end_line".to_string(), json!(actual_end));
+        if let Some(next) = next_line {
+            shell.insert("next_line".to_string(), json!(next));
+        } else {
+            shell.remove("next_line");
+        }
         shell.insert("truncated".to_string(), json!(truncated));
         shell.insert("content".to_string(), json!(body));
         let out = serde_json::to_string_pretty(&Value::Object(shell)).unwrap_or_default();
+        let total_label = if count_all_lines {
+            format!("共 {seen_lines} 行")
+        } else {
+            format!("大文件 {} 字节", file_size)
+        };
         Ok((
             out,
             format!(
-                "L{start_line}-L{actual_end} / 共 {total_lines} 行{}",
-                if truncated { "（已截断）" } else { "" }
+                "L{start_line}-L{actual_end} / {total_label}{}",
+                if truncated { "（已截断，可用 next_line 续读）" } else { "" }
             ),
         ))
     })
@@ -1175,7 +1300,8 @@ async fn exec_search_files(args: &Value) -> Result<(String, String), String> {
         .get("max_results")
         .and_then(Value::as_u64)
         .unwrap_or(40)
-        .clamp(1, 80) as usize;
+        .max(1).min(MAX_TOOL_OUTPUT_CHARS as u64) as usize;
+    let offset = args["offset"].as_u64().unwrap_or(0);
 
     tokio::task::spawn_blocking(move || {
         let root = validate_safe_path(&raw_path, false, true)?;
@@ -1189,133 +1315,58 @@ async fn exec_search_files(args: &Value) -> Result<(String, String), String> {
         let mut files_scanned = 0usize;
         let mut truncated = false;
 
-        fn scan(
-            root: &Path,
-            dir: &Path,
-            depth: usize,
-            needle: &str,
-            case_sensitive: bool,
-            file_ext: Option<&str>,
-            max_results: usize,
-            files_scanned: &mut usize,
-            matches: &mut Vec<String>,
-            truncated: &mut bool,
-        ) {
-            if depth > MAX_SEARCH_DEPTH || *truncated {
-                return;
-            }
-            let Ok(read_dir) = fs::read_dir(dir) else {
-                return;
-            };
-            let mut items: Vec<fs::DirEntry> = read_dir.flatten().collect();
-            items.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
-
+        let mut skip = offset;
+        let mut dirs = vec![root.clone()];
+        'search: while let Some(dir) = dirs.pop() {
+            let Ok(read_dir) = fs::read_dir(dir) else { continue };
+            let mut items: Vec<_> = read_dir.flatten().collect();
+            items.sort_by_key(|e| e.file_name());
+            let mut children = Vec::new();
             for entry in items {
-                if matches.len() >= max_results || *files_scanned >= MAX_SEARCH_FILES {
-                    *truncated = true;
-                    return;
-                }
+                let Ok(ft) = entry.file_type() else { continue };
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let lower = name.to_ascii_lowercase();
-                let Ok(ft) = entry.file_type() else {
-                    continue;
-                };
-                if ft.is_symlink() {
+                if ft.is_dir() {
+                    let lower = name.to_ascii_lowercase();
+                    if !name.starts_with('.') && !SKIP_DIRS.contains(&lower.as_str())
+                        && !BLOCKED_PATH_SEGMENTS.contains(&lower.as_str()) {
+                        children.push(entry.path());
+                    }
                     continue;
                 }
-                if ft.is_dir() {
-                    if SKIP_DIRS.contains(&lower.as_str())
-                        || BLOCKED_PATH_SEGMENTS.contains(&lower.as_str())
-                        || name.starts_with('.')
-                    {
-                        continue;
+                if !ft.is_file() || is_sensitive_filename(&name) { continue; }
+                let path = entry.path();
+                if let Some(ext) = &file_ext {
+                    if !path.extension().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(ext)) { continue; }
+                }
+                use std::io::BufRead;
+                let Ok(file) = fs::File::open(&path) else { continue };
+                let mut reader = std::io::BufReader::new(file);
+                if reader.fill_buf().map_or(true, |head| head.contains(&0)) { continue; }
+                files_scanned += 1;
+                let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                let mut bytes = Vec::new();
+                for line_no in 1usize.. {
+                    bytes.clear();
+                    if !matches!(reader.read_until(b'\n', &mut bytes), Ok(n) if n > 0) { break; }
+                    let line = String::from_utf8_lossy(&bytes);
+                    let hit = if case_sensitive { line.contains(&needle) } else { line.to_ascii_lowercase().contains(&needle) };
+                    if !hit { continue; }
+                    if skip > 0 { skip -= 1; continue; }
+                    if matches.len() == max_results {
+                        truncated = true;
+                        break 'search;
                     }
-                    scan(
-                        root,
-                        &entry.path(),
-                        depth + 1,
-                        needle,
-                        case_sensitive,
-                        file_ext,
-                        max_results,
-                        files_scanned,
-                        matches,
-                        truncated,
-                    );
-                } else if ft.is_file() {
-                    if is_sensitive_filename(&name) {
-                        continue;
-                    }
-                    if let Some(ext_filter) = file_ext {
-                        let ext = entry
-                            .path()
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|s| s.to_ascii_lowercase());
-                        if ext.as_deref() != Some(ext_filter) {
-                            continue;
-                        }
-                    }
-                    let Ok(meta) = entry.metadata() else {
-                        continue;
-                    };
-                    if meta.len() > MAX_SEARCH_FILE_BYTES {
-                        continue;
-                    }
-                    *files_scanned += 1;
-                    let Ok(bytes) = fs::read(entry.path()) else {
-                        continue;
-                    };
-                    if bytes[..bytes.len().min(4096)].contains(&0) {
-                        continue;
-                    }
-                    let text = String::from_utf8_lossy(&bytes);
-                    let rel = entry
-                        .path()
-                        .strip_prefix(root)
-                        .unwrap_or(&entry.path())
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    for (idx, line) in text.lines().enumerate() {
-                        let hit = if case_sensitive {
-                            line.contains(needle)
-                        } else {
-                            line.to_ascii_lowercase().contains(needle)
-                        };
-                        if hit {
-                            matches.push(format!(
-                                "{}:{}: {}",
-                                rel,
-                                idx + 1,
-                                truncate_chars(line.trim(), 180)
-                            ));
-                            if matches.len() >= max_results {
-                                *truncated = true;
-                                return;
-                            }
-                        }
-                    }
+                    matches.push(format!("{rel}:{line_no}: {}", truncate_chars(line.trim(), 180)));
                 }
             }
+            dirs.extend(children.into_iter().rev());
         }
-
-        scan(
-            &root,
-            &root,
-            0,
-            &needle,
-            case_sensitive,
-            file_ext.as_deref(),
-            max_results,
-            &mut files_scanned,
-            &mut matches,
-            &mut truncated,
-        );
 
         let match_values: Vec<Value> = matches.into_iter().map(Value::String).collect();
         let mut base = serde_json::Map::new();
         base.insert("root".to_string(), json!(display_clean_path(&root)));
         base.insert("query".to_string(), json!(query));
+        base.insert("offset".into(),json!(offset));
         base.insert("files_scanned".to_string(), json!(files_scanned));
         let (out, hit_count, final_truncated) = serialize_bounded_json_list(
             base,
@@ -1349,12 +1400,13 @@ async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(10)
-        .clamp(1, 30);
+        .max(1);
     let target_ref = args
         .get("target_ref")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
 
     let repo_dir = validate_safe_path(raw_path, false, true)?;
     if let Some(r) = target_ref {
@@ -1365,7 +1417,7 @@ async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
 
     let limit_str = limit.to_string();
     let stdout = match action {
-        "status" => run_git_readonly(&repo_dir, &["status", "--short", "--branch"], GIT_TIMEOUT_SECS).await?,
+        "status" => run_git_readonly(&repo_dir, &["status", "--short", "--branch"]).await?,
         "log" => {
             run_git_readonly(
                 &repo_dir,
@@ -1376,39 +1428,48 @@ async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
                     "--date=short",
                     "--pretty=format:%h %ad %an | %s",
                 ],
-                GIT_TIMEOUT_SECS,
             )
             .await?
         }
-        "branches" => run_git_readonly(&repo_dir, &["branch", "-vv", "--no-color"], GIT_TIMEOUT_SECS).await?,
+        "branches" => run_git_readonly(&repo_dir, &["branch", "-vv", "--no-color"]).await?,
         "diff_stat" => {
             if let Some(r) = target_ref {
-                run_git_readonly(&repo_dir, &["diff", "--stat", r], GIT_TIMEOUT_SECS).await?
+                run_git_readonly(&repo_dir, &["diff", "--stat", r]).await?
             } else {
-                run_git_readonly(&repo_dir, &["diff", "--stat"], GIT_TIMEOUT_SECS).await?
+                run_git_readonly(&repo_dir, &["diff", "--stat"]).await?
             }
         }
         "diff" => {
             if let Some(r) = target_ref {
-                run_git_readonly(&repo_dir, &["diff", "--no-color", r], GIT_TIMEOUT_SECS).await?
+                run_git_readonly(&repo_dir, &["diff", "--no-color", r]).await?
             } else {
-                run_git_readonly(&repo_dir, &["diff", "--no-color"], GIT_TIMEOUT_SECS).await?
+                run_git_readonly(&repo_dir, &["diff", "--no-color"]).await?
             }
         }
         other => return Err(format!("不支持的 git_inspect action: {other}")),
     };
 
     let line_count = stdout.lines().count();
+    let total_chars = stdout.chars().count();
+    let slice_start_byte = stdout
+        .char_indices()
+        .nth(offset)
+        .map(|(idx, _)| idx)
+        .unwrap_or(stdout.len());
+    let remaining_stdout = &stdout[slice_start_byte..];
     let mut shell = serde_json::Map::new();
     shell.insert("repo".to_string(), json!(display_clean_path(&repo_dir)));
     shell.insert("action".to_string(), json!(action));
     shell.insert("lines".to_string(), json!(line_count));
+    shell.insert("offset".to_string(), json!(offset));
+    shell.insert("total_chars".to_string(), json!(total_chars));
+    shell.insert("next_offset".to_string(), json!(total_chars));
     shell.insert("truncated".to_string(), json!(false));
     shell.insert("output".to_string(), json!(""));
     shrink_object_strings_to_budget(
         &mut shell,
         &["action", "output", "truncated"],
-        MAX_TOOL_OUTPUT_CHARS.saturating_sub(64),
+        MAX_TOOL_OUTPUT_CHARS.saturating_sub(96),
     );
     let base_chars = serde_json::to_string_pretty(&Value::Object(shell.clone()))
         .unwrap_or_default()
@@ -1420,7 +1481,19 @@ async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
     } else {
         MAX_TOOL_OUTPUT_CHARS
     };
-    let (body, truncated) = truncate_string_to_json_budget(&stdout, max_raw, max_encoded);
+    let (body, truncated) = truncate_string_to_json_budget(remaining_stdout, max_raw, max_encoded);
+    let consumed_chars = if truncated {
+        body.trim_end_matches('…').chars().count()
+    } else {
+        remaining_stdout.chars().count()
+    };
+    let next_offset = (truncated && consumed_chars > 0)
+        .then_some(offset.saturating_add(consumed_chars));
+    if let Some(next) = next_offset {
+        shell.insert("next_offset".to_string(), json!(next));
+    } else {
+        shell.remove("next_offset");
+    }
     shell.insert("truncated".to_string(), json!(truncated));
     shell.insert(
         "output".to_string(),
@@ -1429,7 +1502,7 @@ async fn exec_git_inspect(args: &Value) -> Result<(String, String), String> {
     let out = serde_json::to_string_pretty(&Value::Object(shell)).unwrap_or_default();
     Ok((
         out,
-        format!("{action} · {line_count} 行{}", if truncated { "（已截断）" } else { "" }),
+        format!("{action} · {line_count} 行{}", if truncated { "（已截断，可用 next_offset 续读）" } else { "" }),
     ))
 }
 
@@ -1445,11 +1518,13 @@ async fn exec_list_sessions(state: &AppState, args: &Value, context: &ToolContex
         .and_then(Value::as_str)
         .map(|s| s.trim().replace('\\', "/").to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(20)
-        .clamp(1, 50) as usize;
+        .max(1)
+        .min(MAX_TOOL_OUTPUT_CHARS as u64) as usize;
 
     let current = context.cwd.map(normalize_path_key);
     let matches_project = |raw: &str| {
@@ -1461,22 +1536,28 @@ async fn exec_list_sessions(state: &AppState, args: &Value, context: &ToolContex
     };
     let panel_sessions = state.agent_sessions.read().await.clone();
     let include_history = args["include_history"].as_bool().unwrap_or(false);
+    let history_fetch = offset.saturating_add(limit).saturating_add(1).max(200);
     let history = if include_history {
         transcripts::cached_history_sessions(|h| matches_project(&h.cwd) &&
-            agent_filter.as_deref().is_none_or(|a| h.agent.eq_ignore_ascii_case(a)),200)
+            agent_filter.as_deref().is_none_or(|a| h.agent.eq_ignore_ascii_case(a)), history_fetch)
     } else { Vec::new() };
 
     let mut rows: Vec<Value> = Vec::new();
     let mut seen_ids = BTreeSet::new();
+    let mut skip = offset;
     let mut has_more = false;
 
     for h in history {
         if !matches_project(&h.cwd) { continue; }
+        seen_ids.insert(h.session_id.clone());
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
         if rows.len() >= limit {
             has_more = true;
             break;
         }
-        seen_ids.insert(h.session_id.clone());
         rows.push(json!({
             "session_id": h.session_id,
             "agent": h.agent,
@@ -1502,11 +1583,15 @@ async fn exec_list_sessions(state: &AppState, args: &Value, context: &ToolContex
             if seen_ids.contains(&sid) {
                 continue;
             }
+            seen_ids.insert(sid.clone());
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
             if rows.len() >= limit {
                 has_more = true;
                 break;
             }
-            seen_ids.insert(sid.clone());
             rows.push(json!({
                 "session_id": sid,
                 "agent": s.agent,
@@ -1520,6 +1605,7 @@ async fn exec_list_sessions(state: &AppState, args: &Value, context: &ToolContex
     }
 
     let mut base = serde_json::Map::new();
+    base.insert("offset".into(), json!(offset));
     base.insert("history".into(),json!(if include_history {"matching_cached_metadata"} else {"not_requested"}));
     let (out, count, truncated) = serialize_bounded_json_list(
         base,
@@ -1951,6 +2037,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pages_reach_deep_large_files_and_late_entries() {
+        let dir = make_temp_dir("paging");
+        let deep = dir.join("a/b/c/d/e/f/g/h/i/j");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("deep.txt"),format!("{}\nneedle last\n","x".repeat(600*1024))).unwrap();
+        for i in 0..201 { fs::write(dir.join(format!("item{i:03}")), "needle").unwrap(); }
+        let mut offset = 0;
+        loop {
+            let (out,_) = exec_list_directory(&json!({"path":dir,"offset":offset})).await.unwrap();
+            let page: Value = serde_json::from_str(&out).unwrap();
+            offset += page["count"].as_u64().unwrap();
+            if page["truncated"] == false { break; }
+            assert_eq!(page["next_offset"],offset);
+        }
+        assert_eq!(offset,202);
+        let (out,_) = exec_search_files(&json!({"path":dir,"query":"needle","offset":201})).await.unwrap();
+        assert!(out.contains("deep.txt:2: needle last"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn list_directory_under_entry_cap_truncates_as_valid_json_when_over_char_budget() {
         let dir = make_temp_dir("long");
         // Use a few long-named subdirectories (depth 2) so each relative path is ~140-160 chars
@@ -2142,6 +2249,52 @@ mod tests {
         );
         let parsed: Value = serde_json::from_str(&out).expect("must be valid JSON");
         assert_eq!(parsed["truncated"], true);
+        assert!(parsed["next_line"].as_u64().is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn read_file_streams_files_larger_than_2mb_with_next_line() {
+        let dir = std::env::temp_dir().join(format!(
+            "astrism-large-stream-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.log");
+        // Write > 2.5 MiB to verify the old 2 MiB hard cap is gone.
+        let line = format!("{}\n", "a".repeat(1000));
+        let mut content = String::with_capacity(2_600_000);
+        for _ in 0..2600 {
+            content.push_str(&line);
+        }
+        fs::write(&file, &content).unwrap();
+
+        let (out1, _) = exec_read_file(&json!({
+            "path": file.to_string_lossy(),
+            "start_line": 1,
+            "end_line": 10
+        }))
+        .await
+        .unwrap();
+        let p1: Value = serde_json::from_str(&out1).unwrap();
+        assert_eq!(p1["truncated"], true);
+        let next = p1["next_line"].as_u64().unwrap();
+        assert_eq!(next, 11);
+
+        let (out2, _) = exec_read_file(&json!({
+            "path": file.to_string_lossy(),
+            "start_line": next,
+            "end_line": next + 4
+        }))
+        .await
+        .unwrap();
+        let p2: Value = serde_json::from_str(&out2).unwrap();
+        assert_eq!(p2["start_line"], 11);
+        assert_eq!(p2["end_line"], 15);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2163,6 +2316,7 @@ mod tests {
                 "read_file",
                 "search_files",
                 "git_inspect",
+                "read_project_lumen",
                 "list_sessions",
                 "query_agent_status",
                 "read_session",

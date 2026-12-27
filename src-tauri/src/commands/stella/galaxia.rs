@@ -23,14 +23,30 @@ use futures_util::future::join_all;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, Semaphore};
 
-const DEFAULT_MAX_TURNS: u32 = 8;
-const MAX_TURNS_LIMIT: u32 = 16;
-const DEFAULT_MAX_CONCURRENCY: u32 = 4;
-const MAX_CONCURRENCY_LIMIT: u32 = 8;
-const DEFAULT_MAX_HANDOFFS: u32 = 4;
-const MAX_TASKS_PER_TURN: usize = 12;
-const MAX_OBSERVATION_CHARS: usize = 1600;
-const MAX_TOTAL_HISTORY_CHARS: usize = 12000;
+// Zero means the user did not specify a turn or handoff limit.
+const DEFAULT_MAX_TURNS: u32 = 0;
+const DEFAULT_MAX_HANDOFFS: u32 = 0;
+
+pub(super) fn default_max_concurrency() -> u32 {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (cpus / 2).clamp(2, 8) as u32
+}
+
+pub(super) fn observation_budgets(
+    cfg: &HubConfig,
+    model_override: Option<&str>,
+) -> (usize, usize) {
+    let window = model_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|model| crate::plugins::magpie::context_window(&cfg.plugins.magpie.magpie_url, model));
+    let total_chars = window.unwrap_or(96_000);
+    let total_history = (total_chars / 4).max(12_000);
+    let per_entry = (total_history / 6).max(1_600);
+    (per_entry, total_history)
+}
 
 static ACTIVE_RUNS: LazyLock<Mutex<HashMap<String, Arc<RunControl>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -385,12 +401,13 @@ fn message_with_kind(mut msg: SwarmMessage, kind: &str, refs: Vec<String>) -> Sw
 }
 
 fn clamp_max_turns(val: Option<u32>) -> u32 {
-    val.unwrap_or(DEFAULT_MAX_TURNS).clamp(1, MAX_TURNS_LIMIT)
+    val.unwrap_or(DEFAULT_MAX_TURNS)
 }
 
 fn clamp_max_concurrency(val: Option<u32>) -> u32 {
-    val.unwrap_or(DEFAULT_MAX_CONCURRENCY)
-        .clamp(1, MAX_CONCURRENCY_LIMIT)
+    val.filter(|&v| v > 0)
+        .unwrap_or_else(default_max_concurrency)
+        .min(tokio::sync::Semaphore::MAX_PERMITS as u32)
 }
 
 fn clean_opt(val: Option<&str>) -> Option<String> {
@@ -690,65 +707,35 @@ async fn execute_agent_turn_checked(
     if ctrl.is_cancelled() {
         return Err(TurnExecutionError::Failed("运行已中止".into()));
     }
-    if canonical == "native" {
+    {
+        let cfg = state.config.read().await;
+        if crate::commands::herdr::onboarding::installed(state, canonical)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
         {
-            let cfg = state.config.read().await;
             check_agent_enabled(&cfg, canonical).map_err(TurnExecutionError::Failed)?;
         }
-        let task = crate::commands::native_agent::headless_collaboration(
-            state, Some(cwd), meta.model.as_deref(), meta.thinking.as_deref(), prompt,
-        );
-        let result = tokio::select! {
-            biased;
-            _ = async {
-                loop {
-                    let notified = ctrl.notify.notified();
-                    if ctrl.is_cancelled() { return; }
-                    notified.await;
-                }
-            } => return Err(TurnExecutionError::Failed("运行已中止".into())),
-            out = task => out.map_err(TurnExecutionError::Failed)?,
-        };
-        if result.reply.trim().is_empty() { return Err(TurnExecutionError::EmptyOutput); }
-        return Ok(result.reply);
     }
-    let (cfg, memory_block) = {
-        let cfg = state.config.read().await.clone();
-        let block = if crate::plugins::mirage::is_enabled_for_target(&cfg.plugins, "swarm")
-            && crate::plugins::mirage::is_enabled_for_target(&cfg.plugins, canonical)
-        {
-            let dreaming = state.mirage_state.read().await;
-            crate::plugins::mirage::render_memory_block(&cfg.plugins, &dreaming, canonical)
-        } else {
-            None
-        };
-        (cfg, block)
-    };
-    let native_sys = crate::plugins::mirage::supports_native_system_prompt(canonical);
-    let effective_prompt = if native_sys {
-        prompt.to_string()
-    } else {
-        crate::plugins::mirage::prepend_prompt_memory(prompt, memory_block.as_deref())
-    };
-    let mut argv = build_turn_argv(
-        &cfg,
-        canonical,
-        meta.model.as_deref(),
-        meta.thinking.as_deref(),
-        meta.permission_mode.as_deref(),
-        &effective_prompt,
-        if native_sys {
-            memory_block.as_deref()
-        } else {
-            None
+    let cwd_opt = Some(cwd.trim()).filter(|dir| !dir.is_empty());
+    let invoke = crate::commands::agent_engine::invoke_headless(
+        state,
+        crate::commands::agent_engine::HeadlessInvokeRequest {
+            caller: "galaxia",
+            agent: canonical,
+            cwd: cwd_opt,
+            agent_session_id: None,
+            model: meta.model.as_deref(),
+            thinking: meta.thinking.as_deref(),
+            permission_mode: meta.permission_mode.as_deref(),
+            ephemeral: true,
+            prompt,
+            limit: herdr::TurnLimit::Collaboration,
+            subagent_ext_path: None,
         },
-    )
-    .map_err(TurnExecutionError::Failed)?;
-    herdr::prepare_project_argv(
-        dispatch_key(canonical), &cfg.plugins.agent_config(canonical).cli_path, cwd, &mut argv,
-    ).map_err(TurnExecutionError::Failed)?;
-    let plugin_cfg = cfg.plugins.agent_config(canonical);
-    let (stdout, stderr, exit) = tokio::select! {
+    );
+    let result = tokio::select! {
         biased;
         _ = async {
             loop {
@@ -761,66 +748,15 @@ async fn execute_agent_turn_checked(
         } => {
             return Err(TurnExecutionError::Failed("运行已中止".into()));
         }
-        out = herdr::collaboration_command(state, &argv, dispatch_key(canonical), Some(cwd.trim()).filter(|dir| !dir.is_empty()), &plugin_cfg)
-            => out.map_err(TurnExecutionError::Failed)?,
+        out = invoke => out.map_err(TurnExecutionError::Failed)?,
     };
-
     if ctrl.is_cancelled() {
         return Err(TurnExecutionError::Failed("运行已中止".into()));
     }
-
-    let dkey = dispatch_key(canonical);
-    if dkey == "dsh"
-        && stdout
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|ev| ev["type"] == "final" && ev["reason"]["error"].is_object())
-    {
-        return Err(TurnExecutionError::Failed(
-            "DSH 未完成回复，请检查本机配置与额度".into(),
-        ));
-    }
-
-    if let Some(error) = stdout.lines().rev().find_map(|line| {
-        let ev = serde_json::from_str::<Value>(line).ok()?;
-        match ev["type"].as_str()? {
-            "turn.failed" => ev["error"]["message"].as_str(),
-            "error" => ev["message"].as_str(),
-            "message_end" => ev["message"]["errorMessage"].as_str(),
-            _ => None,
-        }.map(str::to_owned)
-    }) {
-        return Err(TurnExecutionError::Failed(format!("{} 执行失败：{}", display_name(canonical), error.chars().take(300).collect::<String>())));
-    }
-    let parsed = agents::adapter_for(dkey).parse_turn_output(
-        &stdout,
-        None,
-        &herdr::AgentTurnResult::default(),
-    );
-    let empty = EmptyTurnNudgeTracker::is_output_empty(&parsed.reply);
-    if exit == 0 && empty {
+    if EmptyTurnNudgeTracker::is_output_empty(&result.reply) {
         return Err(TurnExecutionError::EmptyOutput);
     }
-    if exit != 0 {
-        let diag = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                if exit != 0 {
-                    format!("进程退出码 {exit}")
-                } else {
-                    "未收到有效输出".into()
-                }
-            });
-        return Err(TurnExecutionError::Failed(format!(
-            "{} 执行失败：{}",
-            display_name(canonical),
-            diag.chars().take(300).collect::<String>()
-        )));
-    }
-    Ok(parsed.reply.trim().to_string())
+    Ok(result.reply.trim().to_string())
 }
 
 #[allow(clippy::too_many_arguments)]

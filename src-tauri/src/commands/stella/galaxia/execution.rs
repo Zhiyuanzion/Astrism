@@ -29,9 +29,9 @@ pub(super) async fn run_auto_loop(
         (
             room.goal.clone(),
             room.project_dir.clone(),
-            run.max_turns.clamp(1, MAX_TURNS_LIMIT),
-            run.max_concurrency.clamp(1, MAX_CONCURRENCY_LIMIT),
-            run.max_handoffs.max(1),
+            run.max_turns,
+            clamp_max_concurrency(Some(run.max_concurrency)),
+            run.max_handoffs,
             lead,
             AgentTurnMeta {
                 model: run.lead_model.clone(),
@@ -46,7 +46,7 @@ pub(super) async fn run_auto_loop(
     let mut latest_handoff_context: Option<String> = None;
     let mut nudge_tracker = EmptyTurnNudgeTracker::default();
 
-    for turn in 1..=max_turns {
+    for turn in (1u32..).take_while(|turn| max_turns == 0 || *turn <= max_turns) {
         if !wait_if_paused(state, &room_id, &ctrl, app).await {
             return Ok(());
         }
@@ -89,6 +89,7 @@ pub(super) async fn run_auto_loop(
             &goal,
             &cwd,
             &active_agent,
+            active_meta.model.as_deref(),
             turn,
             max_turns,
             handoff_count,
@@ -711,7 +712,7 @@ pub(super) async fn run_auto_loop(
                 let step_id = format!("step-{}-t{turn}-handoff", nexus_id());
                 let now = now_ms();
                 let cfg_now = state.config.read().await.clone();
-                let check = if handoff_count >= max_handoffs {
+                let check = if max_handoffs > 0 && handoff_count >= max_handoffs {
                     Err(format!("已达移交次数上限（{max_handoffs} 次），请当前主代理自行完成或委派子任务"))
                 } else {
                     check_agent_enabled(&cfg_now, &target_agent)

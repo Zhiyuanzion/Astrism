@@ -18,7 +18,7 @@ fn only_unambiguous_agent_progress_requests_skip_model_tool_selection() {
         let call = direct_status_call(policy, message).unwrap_or_else(|| panic!("{message}"));
         assert_eq!(call.name, "query_agent_status");
         assert_eq!(serde_json::from_str::<Value>(&call.arguments).unwrap(), json!({"agent":agent}));
-        assert!(policy.take_call(&mut 1, &call.name));
+        assert!(policy.allows(&call.name));
     }
     for message in [
         "别查 Codex 的进度", "不用查项目，解释一下 BFS", "Astrism 群聊怎么创建",
@@ -81,7 +81,7 @@ fn extracts_nexus_plan_block_and_cleans_markdown() {
     assert!(step.ref_id.is_none());
 
     let generic = "回复\n\n```json\n{\"steps\": []}\n```";
-    assert!(extract_nexus_plan(generic).1.is_some());
+    assert!(extract_nexus_plan(generic).1.is_none());
     let preferred = format!("{generic}\n\n{markdown}");
     let (visible, plan) = extract_nexus_plan(&preferred);
     assert!(visible.starts_with(generic));
@@ -466,7 +466,7 @@ fn stella_history_does_not_reinject_tool_traces_and_default_model_is_blank() {
         tool_traces:vec![NexusToolTrace { name:"list_projects".into(), summary:"旧调用".into(), ..Default::default() }],
         ..Default::default()
     }];
-    let history = build_stella_history(&messages);
+    let history = build_stella_history(&messages, None);
     assert_eq!(history[0]["content"], "这是上一次回答");
     assert!(!history[0]["content"].as_str().unwrap().contains("list_projects"));
     assert!(NexusState::default().brain_model.is_empty());
