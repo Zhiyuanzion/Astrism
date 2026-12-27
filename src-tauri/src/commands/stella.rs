@@ -946,10 +946,14 @@ pub(crate) async fn nexus_ask_brain(
         timestamp_ms: now_ms(),
         ..NexusMessage::default()
     };
-    let magpie_url = state.config.read().await.plugins.magpie.magpie_url.clone();
+    let (magpie_cfg, brain_model_for_window) = {
+        let cfg = state.config.read().await;
+        let model = state.nexus_state.read().await.brain_model.clone();
+        (cfg.plugins.magpie.clone(), model)
+    };
+    let model_window = plugins::magpie::ensure_context_window(&state.http, &magpie_cfg, &brain_model_for_window).await;
     let (snapshot, (history_msgs, previous_user)) = update_state(&state, |nexus| {
         if nexus.brain_model.trim().is_empty() { return Err("请先为 Stella 选择模型".into()); }
-        let model_window = plugins::magpie::context_window(&magpie_url, &nexus.brain_model);
         let history_msgs = build_stella_history(&nexus.messages, model_window);
         let previous_user = nexus.messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone());
         nexus.messages.push(user.clone());

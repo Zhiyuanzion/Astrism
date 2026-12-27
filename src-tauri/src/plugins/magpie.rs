@@ -1067,6 +1067,48 @@ pub(crate) fn context_window(base: &str, model: &str) -> Option<usize> {
     context_windows().lock().ok()?.get(&(base.trim().trim_end_matches('/').into(), model.trim().into())).copied()
 }
 
+/// Best-effort one-time warmup of model context windows per gateway base URL
+/// when a session runs before the user opens the model picker.
+pub(crate) async fn ensure_context_window(
+    http: &reqwest::Client,
+    cfg: &Config,
+    model: &str,
+) -> Option<usize> {
+    if let Some(w) = context_window(&cfg.magpie_url, model) {
+        return Some(w);
+    }
+    let clean_base = cfg.magpie_url.trim().trim_end_matches('/').to_string();
+    if cfg!(test) || clean_base.is_empty() || model.trim().is_empty() {
+        return None;
+    }
+    static PROBED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let should_probe = PROBED
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut set| set.insert(clean_base.clone()))
+        .unwrap_or(false);
+    if should_probe {
+        let url = format!("{clean_base}/v1/models");
+        let token = (!cfg.magpie_token.trim().is_empty()).then_some(cfg.magpie_token.as_str());
+        if let Ok(Ok(payload)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            get_magpie_json(http, &url, token),
+        )
+        .await
+        {
+            let models = normalize_models_payload(&payload);
+            if let Ok(mut cache) = context_windows().lock() {
+                for m in &models {
+                    if let Some(window) = m.context_length.filter(|n| *n > 0) {
+                        cache.insert((clean_base.clone(), m.id.clone()), window as usize);
+                    }
+                }
+            }
+        }
+    }
+    context_window(&clean_base, model)
+}
+
 async fn resolve_magpie_model(
     http: &reqwest::Client,
     cfg: &Config,
@@ -1642,6 +1684,9 @@ pub(super) async fn stream_chat_with_tools(
             }
             if let Some(txt) = choice["message"]["content"].as_str() {
                 accumulated = txt.to_string();
+                if !accumulated.is_empty() {
+                    delta_sink.emit(&accumulated, &accumulated).await;
+                }
             }
             if let Some(tcs) = choice["message"]["tool_calls"].as_array() {
                 acc.ingest_tool_calls(tcs);

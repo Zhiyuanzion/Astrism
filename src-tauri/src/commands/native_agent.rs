@@ -429,6 +429,22 @@ fn resolve_command_program(program: &str) -> PathBuf {
     PathBuf::from(program)
 }
 
+fn command_cwd(cwd: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        // Strip Windows extended-length prefix (\\?\C:\...) before spawning
+        // child processes: cmd.exe and .cmd shims (npm/pnpm/npx) reject \\?\
+        // working directories and fall back to C:\Windows.
+        if let Some(rest) = cwd.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    PathBuf::from(cwd)
+}
+
 async fn command(session_id: &str, cwd: &str, args: &Value) -> Result<Value, String> {
     ensure_trusted_root(cwd)?;
     let program = args["program"].as_str().filter(|s| !s.trim().is_empty() && !s.contains(char::is_control)).ok_or("缺少有效程序")?;
@@ -436,7 +452,7 @@ async fn command(session_id: &str, cwd: &str, args: &Value) -> Result<Value, Str
     let argv: Vec<&str> = argv.iter().map(|v| v.as_str().ok_or("命令参数必须为字符串")).collect::<Result<_,_>>()?;
     let resolved_program = resolve_command_program(program);
     let mut cmd = tokio::process::Command::new(&resolved_program);
-    cmd.args(argv).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.args(argv).current_dir(command_cwd(cwd)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)] { cmd.creation_flags(0x0800_0000); }
     let mut child = cmd.spawn().map_err(|e| format!("启动命令失败: {e}"))?;
     let stdout = child.stdout.take().ok_or("无法读取 stdout")?;
@@ -646,6 +662,7 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
     let mut turns = load(&state.config_path, &session.id)?;
     let user_id = format!("{}-{}", session.id, now_ms());
     let assistant_id = format!("{user_id}-assistant");
+    let _ = plugins::magpie::ensure_context_window(&state.http, &cfg.magpie, model).await;
     let budget = context::Budget::for_model(&cfg,model);
     let mut messages=context::messages(state,&cfg,session,prompt,&turns,readonly,budget,trace).await?;
     turns.push(turn("user", user_id.clone(), vec![text_block(prompt)]));
@@ -699,9 +716,16 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
                 Err(err) => (compact(json!({"error":err})),true),
             };
             if tc.name=="update_plan" && !error {
-                if let Some(block)=turns.last_mut().and_then(|t|t.blocks.last_mut()) {
-                    block.input_preview=serde_json::from_str::<Value>(&tc.arguments).ok()
-                        .and_then(|v|context::validated_plan(&v).ok()).map(|v|v.to_string());
+                let raw_plan = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };
+                if let Some(validated) = serde_json::from_str::<Value>(raw_plan).ok()
+                    .and_then(|v| context::validated_plan(&v).ok())
+                {
+                    if let Some(block) = turns.last_mut().and_then(|t| t.blocks.last_mut()) {
+                        block.input_preview = Some(validated.to_string());
+                    }
+                    if let Some(app) = app {
+                        emit(app, &session.id, "plan", "", json!({"plan": validated["steps"]}));
+                    }
                 }
             }
             trace.stage("Aster 工具",&tc.name,if error{"error"}else{"active"},text.chars().count(),if error{"调用失败"}else{"调用成功"},None);
@@ -748,6 +772,7 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
     let mut defs=headless_defs(&plugin_cfg)?;
     if !lsp::available(&plugin_cfg.lsp_servers,&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
+    let _ = plugins::magpie::ensure_context_window(&state.http, &cfg.magpie, &model).await;
     let budget = context::Budget::for_model(&cfg,&model);
     let mut messages=context::messages(state,&cfg,&session,prompt,&[],true,budget,trace).await?;
     for round in 0usize.. {
