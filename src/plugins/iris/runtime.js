@@ -132,9 +132,18 @@ export function applyAction(state, initialState, spec = {}) {
     const step = Number.isFinite(Number(spec.step)) ? Number(spec.step) : 1;
     const base = Number.isFinite(Number(state[target])) ? Number(state[target]) : 0;
     let next = base + step;
+    // Round decimal addition at the precision supplied by the operands,
+    // not at a fixed three decimals. Avoid multiplying finite large values.
+    const places = (value) => {
+      const [mantissa, exponent = "0"] = String(value).split("e");
+      return Math.max(0, (mantissa.split(".")[1]?.length || 0) - Number(exponent));
+    };
+    const precision = Math.max(places(base), places(step));
+    if (Number.isFinite(next) && precision <= 100) next = Number(next.toFixed(precision));
     if (Number.isFinite(spec.min)) next = Math.max(spec.min, next);
     if (Number.isFinite(spec.max)) next = Math.min(spec.max, next);
-    state[target] = Math.round(next * 1000) / 1000;
+    if (!Number.isFinite(next)) return { changed: false, state, message: "数值增量超出有限范围" };
+    state[target] = next;
     return { changed: true, state, message: `${target} 已更新为 ${state[target]}` };
   }
 
@@ -401,6 +410,10 @@ export function hydrateRoot(rootEl, options = {}) {
       let cmp;
       if (cellA.kind === "num" && cellB.kind === "num") {
         cmp = cellA.value - cellB.value;
+      } else if (cellA.kind !== cellB.kind) {
+        // Keep numeric and text values in distinct ordered groups. Mixing
+        // numeric and lexical comparisons creates a non-transitive sort.
+        cmp = cellA.kind === "num" ? -1 : 1;
       } else {
         cmp = String(cellA.value).localeCompare(String(cellB.value), "zh-CN");
       }
