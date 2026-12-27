@@ -24,7 +24,7 @@ const FEATURE_MODULES = [
   {
     id: "iris",
     name: "Iris 实时可视化",
-    desc: "交互式组件沙箱与项目组件架构图。",
+    desc: "交互式组件沙箱与项目功能调用图。",
   },
   {
     id: "spark",

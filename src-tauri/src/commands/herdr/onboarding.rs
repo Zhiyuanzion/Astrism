@@ -209,7 +209,7 @@ pub(super) fn is_generated_id(key: &str) -> bool {
         .is_some_and(|(time, n)| time.parse::<u64>().is_ok() && n.parse::<u64>().is_ok())
 }
 
-pub(super) async fn installed(
+pub(crate) async fn installed(
     state: &AppState,
     agent: &str,
 ) -> Result<Option<CustomAgent>, String> {
@@ -226,7 +226,7 @@ pub(super) async fn installed(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn send(
+pub(crate) async fn send(
     app: Option<&AppHandle>,
     state: &AppState,
     agent: &CustomAgent,
@@ -255,7 +255,7 @@ pub(super) async fn send(
     let (system, memory) = {
         let cfg = state.config.read().await;
         let mirage = state.mirage_state.read().await;
-        crate::agent_hooks::build_turn_context_hooks(
+        let (system, mut memory) = crate::agent_hooks::build_turn_context_hooks(
             &state.config_path,
             &cfg.plugins,
             &mirage,
@@ -263,7 +263,22 @@ pub(super) async fn send(
             &session.cwd,
             prompt,
             transport == "acp" && state.mcp.is_some(),
-        )
+        );
+        if !ephemeral && !cfg.plugins.is_plugin_disabled("lumen") && !session.id.trim().is_empty() {
+            let session_ctx = crate::plugins::lumen::format_session_prompt_context(
+                &state.config_path,
+                &session.id,
+                &session.cwd,
+                cfg.plugins.lumen.max_prompt_chars.clamp(1200, 4000),
+            );
+            if !session_ctx.trim().is_empty() {
+                memory = Some(match memory {
+                    Some(existing) if !existing.trim().is_empty() => format!("{existing}\n\n{session_ctx}"),
+                    _ => session_ctx,
+                });
+            }
+        }
+        (system, memory)
     };
     match transport {
         "acp" => {

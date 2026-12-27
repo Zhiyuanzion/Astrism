@@ -13,7 +13,6 @@ use tokio::time::{timeout, Instant as AsyncInstant};
 
 pub(crate) const TRANSPORT: &str = "herdr-acp";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
-const TURN_TIMEOUT: Duration = Duration::from_secs(900);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(6);
 const CANCELLED: &str = "本轮已停止。已执行的操作不会撤销。";
 const UNCERTAIN: &str = "ACP 本轮未确认完成，Astrism 不会自动重发。请检查会话后再继续。";
@@ -880,6 +879,127 @@ pub(in crate::commands) async fn probe_and_auth(
     out
 }
 
+fn model_choices_into(choices: &Value, thinking: Option<&Value>, out: &mut Vec<Value>) {
+    for entry in choices.as_array().into_iter().flatten() {
+        if let Some(value) = entry["value"].as_str().filter(|s| !s.trim().is_empty()) {
+            let label = entry["name"]
+                .as_str()
+                .or_else(|| entry["label"].as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(value);
+            let sub = entry["description"].as_str().unwrap_or("");
+            let mut model = json!({"id": value, "label": label, "sub": sub});
+            if let Some(levels) = thinking {
+                model["thinking"] = levels.clone();
+            }
+            out.push(model);
+        } else if entry["options"].is_array() {
+            model_choices_into(&entry["options"], thinking, out);
+        }
+    }
+}
+
+fn model_catalog_from_session(res: &Value) -> (Vec<Value>, Value, Value) {
+    let config = &res["configOptions"];
+    let thought_opt = config_option(config, "thought_level");
+    let levels: Vec<String> = thought_opt
+        .map(|o| option_choices(&o["options"]))
+        .unwrap_or_default();
+    let levels_val = (!levels.is_empty()).then(|| json!(levels));
+    let mut models = Vec::new();
+    let model_opt = config_option(config, "model");
+    if let Some(opt) = model_opt {
+        model_choices_into(&opt["options"], levels_val.as_ref(), &mut models);
+    }
+    if models.is_empty() {
+        for m in res["models"]["availableModels"].as_array().into_iter().flatten() {
+            let Some(id) = m["modelId"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let label = m["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(id);
+            let sub = m["description"].as_str().unwrap_or("");
+            let mut model = json!({"id": id, "label": label, "sub": sub});
+            if let Some(th) = &levels_val {
+                model["thinking"] = th.clone();
+            }
+            models.push(model);
+        }
+    }
+    let configured_model = model_opt
+        .and_then(|o| o["currentValue"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            res["models"]["currentModelId"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .map(|s| json!(s))
+        .unwrap_or(Value::Null);
+    let configured_thinking = thought_opt
+        .and_then(|o| o["currentValue"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| json!(s))
+        .unwrap_or(Value::Null);
+    (models, configured_model, configured_thinking)
+}
+
+/// Ephemeral ACP `session/new` probe feeding the model picker for custom ACP plugins.
+pub(in crate::commands) async fn custom_model_catalog(
+    state: &AppState,
+    custom: &crate::models::CustomAgent,
+) -> AcpResult<Value> {
+    let profile = custom.adapter.as_ref().ok_or("未配置适配器")?;
+    if profile.transport != "acp" {
+        return Err("该插件不是 ACP 传输".into());
+    }
+    let mut argv = vec![custom.command.clone()];
+    argv.extend(profile.args.iter().cloned());
+    let launch = Launch {
+        argv,
+        mode: None,
+        registry: profile.registry.clone(),
+    };
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let (mut conn, _init) = Connection::open(state, launch, &custom.id, &cwd, None, false).await?;
+    let session = conn
+        .rpc("session/new", json!({"cwd": cwd, "mcpServers": []}))
+        .await;
+    let sid = session
+        .as_ref()
+        .ok()
+        .and_then(|res| res["sessionId"].as_str().map(str::to_string));
+    let out = match session {
+        Ok(res) => {
+            let (models, configured_model, configured_thinking) = model_catalog_from_session(&res);
+            let empty = models.is_empty();
+            Ok(json!({
+                "models": models,
+                "thinking_embedded": false,
+                "configured_model": configured_model,
+                "configured_thinking": configured_thinking,
+                "source": "ACP session/new",
+                "problem": if empty { json!("empty") } else { Value::Null },
+                "warning": if empty { json!("该 ACP Agent 未在 session/new 中公开模型列表") } else { Value::Null },
+            }))
+        }
+        Err(err) => Err(err),
+    };
+    if let Some(sid) = sid {
+        let _ = conn
+            .rpc_with_timeout(
+                "session/delete",
+                json!({"sessionId": sid}),
+                Duration::from_secs(5),
+            )
+            .await;
+    }
+    let _ = conn.relay.close(state).await;
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_acp_turn(
     app: Option<&AppHandle>,
@@ -1323,7 +1443,7 @@ async fn drive_turn(
         .then(|| super::super::run_control::listen_steer(&session.id));
     let mut pending_steer: Option<(u64, super::super::run_control::Steer)> = None;
     let mut stopping = false;
-    let deadline = tokio::time::sleep_until(AsyncInstant::now() + TURN_TIMEOUT);
+    let deadline = tokio::time::sleep(CANCEL_TIMEOUT);
     tokio::pin!(deadline);
     loop {
         tokio::select! {
@@ -1342,7 +1462,7 @@ async fn drive_turn(
                     turn.forget(&wire);
                 }
             }
-            _ = &mut deadline, if stopping || turn.callbacks.is_empty() => {
+            _ = &mut deadline, if stopping => {
                 return Err(UNCERTAIN.into());
             }
             Some(decision) = decisions.recv(), if !stopping => {
@@ -1709,6 +1829,49 @@ mod tests {
             }
         );
         assert!(matches!(result, Err(e) if e == UNCERTAIN));
+    }
+
+    #[test]
+    fn model_catalog_reads_config_options_and_falls_back_to_models() {
+        let res = json!({
+            "configOptions": [
+                {
+                    "type": "select", "id": "model", "category": "model", "currentValue": "auto",
+                    "options": [
+                        {"value": "auto", "name": "Auto", "description": "Auto select"},
+                        {"group": "flagship", "options": [
+                            {"value": "qmodel_latest", "name": "Qwen Latest", "description": "flagship"}
+                        ]}
+                    ]
+                },
+                {
+                    "type": "select", "id": "reasoning_effort", "category": "thought_level", "currentValue": "medium",
+                    "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]
+                }
+            ],
+            "models": {"currentModelId": "ignored", "availableModels": [{"modelId": "fallback-only"}]}
+        });
+        let (models, configured, thinking) = model_catalog_from_session(&res);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["id"], "auto");
+        assert_eq!(models[1]["id"], "qmodel_latest");
+        assert_eq!(models[1]["label"], "Qwen Latest");
+        assert_eq!(models[1]["thinking"], json!(["low", "medium", "high"]));
+        assert_eq!(configured, json!("auto"));
+        assert_eq!(thinking, json!("medium"));
+
+        let legacy = json!({
+            "models": {
+                "currentModelId": "m1",
+                "availableModels": [{"modelId": "m1", "name": "Model One", "description": "d"}]
+            }
+        });
+        let (models, configured, thinking) = model_catalog_from_session(&legacy);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "m1");
+        assert_eq!(models[0]["label"], "Model One");
+        assert_eq!(configured, json!("m1"));
+        assert_eq!(thinking, Value::Null);
     }
 
     #[tokio::test]

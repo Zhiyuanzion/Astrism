@@ -7,7 +7,7 @@ pub(crate) use super::approvals::acp::TRANSPORT as ACP_TRANSPORT;
 mod long_turn;
 pub(crate) use long_turn::Tree as LspProcessTree;
 pub(crate) use long_turn::IDLE_LIMIT as COLLABORATION_IDLE_LIMIT;
-mod onboarding;
+pub(crate) mod onboarding;
 pub(crate) use onboarding::registry_root;
 pub use onboarding::*;
 mod agy;
@@ -625,14 +625,14 @@ impl HerdClient {
         conn: &RpcConn,
         method: &str,
         params: Value,
-        timeout: Duration,
+        timeout: impl Into<Option<Duration>>,
     ) -> Result<Value, String> {
         self.call_with_policy(conn, method, params, timeout, true).await
     }
 
     async fn call_with_policy(
         &self, conn: &RpcConn, method: &str, params: Value,
-        timeout: Duration, retire_on_timeout: bool,
+        timeout: impl Into<Option<Duration>>, retire_on_timeout: bool,
     ) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -657,6 +657,9 @@ impl HerdClient {
             conn.pending.lock().expect("pending map poisoned").remove(&id);
             return Err("herdr 连接已关闭".to_string());
         }
+        let Some(timeout) = timeout.into() else {
+            return rx.await.map_err(|_| "herdr 连接已断开".to_string())?;
+        };
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("herdr 连接已断开".to_string()),
@@ -724,7 +727,7 @@ impl HerdClient {
         configured: &str,
         method: &str,
         params: Value,
-        timeout: Duration,
+        timeout: impl Into<Option<Duration>>,
     ) -> Result<Value, String> {
         #[cfg(test)]
         if let Some(tx) = &self.fixture {
@@ -1132,7 +1135,7 @@ pub(super) async fn herdr_request(
     state: &AppState,
     method: &str,
     params: Value,
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
 ) -> Result<Value, String> {
     let configured = state.config.read().await.herdr_hc_path.clone();
     state.herdr.request(&configured, method, params, timeout).await
@@ -1307,7 +1310,7 @@ pub(super) fn prepare_project_argv(
 /// activity, never a whole-turn wall clock.
 #[derive(Clone, Copy)]
 pub(crate) enum TurnLimit {
-    Fixed(u64),
+    Background,
     Collaboration,
 }
 
@@ -1363,8 +1366,19 @@ fn local_agent_command(
     Ok(cmd)
 }
 
-/// Run one agent turn and parse the reply. Group chat uses owned local pipes,
-/// because Herdr machine.exec rejects lifetimes above 600 seconds.
+pub(crate) fn custom_agent_command_for(cfg: &crate::HubConfig, agent: &str) -> Option<String> {
+    custom_agent_command(cfg, agent)
+}
+
+pub(crate) fn check_agent_dispatch_allowed_for(
+    cfg: &crate::HubConfig,
+    agent: &str,
+    is_custom: bool,
+) -> Result<(), String> {
+    check_agent_dispatch_allowed(cfg, agent, is_custom)
+}
+
+/// Run one agent turn through the unified `agent_engine`.
 pub(crate) async fn agent_turn(
     state: &AppState,
     agent: &str,
@@ -1377,67 +1391,47 @@ pub(crate) async fn agent_turn(
     limit: TurnLimit,
     subagent_ext_path: Option<&PathBuf>,
 ) -> Result<AgentTurnResult, String> {
-    if super::native_agent::is_native(agent) {
-        return match limit {
-            TurnLimit::Collaboration => super::native_agent::headless_collaboration(state, cwd, model, thinking, prompt).await,
-            TurnLimit::Fixed(timeout_secs) => tokio::time::timeout(
-                Duration::from_secs(timeout_secs.min(600)),
-                super::native_agent::headless(state, cwd, model, thinking, prompt),
-            ).await.map_err(|_| "原生 Agent 协作任务超时".to_string())?,
-        };
-    }
-    if prompt.trim().is_empty() {
-        return Err("Agent 指令不能为空".to_string());
-    }
-    if let Some(custom) = onboarding::installed(state, agent).await? {
-        let session = AgentChatSession {
-            agent: custom.id.clone(),
-            cwd: cwd.unwrap_or("").to_string(),
-            agent_session_id: agent_session_id.map(str::to_owned),
-            ..Default::default()
-        };
-        let turn = onboarding::send(None, state, &custom, &session, prompt, model, thinking, &[], ephemeral);
-        let value = match limit {
-            TurnLimit::Collaboration => turn.await?,
-            TurnLimit::Fixed(seconds) => tokio::time::timeout(Duration::from_secs(seconds.min(600)), turn)
-                .await.map_err(|_| "Agent 超时")??,
-        };
-        return Ok(AgentTurnResult {
-            reply: value["reply"].as_str().unwrap_or_default().to_string(),
-            agent_session_id: value["agent_session_id"].as_str().map(str::to_owned),
-            mode: custom.adapter.as_ref().unwrap().transport.clone(),
-            ..Default::default()
-        });
-    }
-    let (custom_cmd, plugin_cfg, iris_prompt, memory_block) = {
-        let cfg = state.config.read().await;
-        let dreaming = state.mirage_state.read().await;
-        let custom_cmd = custom_agent_command(&cfg, agent);
-        let has_mcp = custom_cmd.is_none() && state.mcp.is_some();
-        let (iris_prompt, memory) = crate::agent_hooks::build_turn_context_hooks(
-            &state.config_path,
-            &cfg.plugins,
-            &dreaming,
+    super::agent_engine::invoke_headless(
+        state,
+        super::agent_engine::HeadlessInvokeRequest {
+            caller: match limit {
+                TurnLimit::Collaboration => "swarm",
+                TurnLimit::Background => "background",
+            },
             agent,
-            cwd.unwrap_or(""),
+            cwd,
+            agent_session_id,
+            model,
+            thinking,
+            permission_mode: None,
+            ephemeral,
             prompt,
-            has_mcp,
-        );
-        (
-            custom_cmd,
-            cfg.plugins.agent_config(agent),
-            iris_prompt,
-            memory,
-        )
-    };
-    let is_resumed = agent_session_id
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"));
-    let memory_block = crate::agent_hooks::dedup_session_turn_context(
-        agent_session_id.unwrap_or(""),
-        is_resumed && custom_cmd.is_none(),
-        memory_block,
-    );
+            limit,
+            subagent_ext_path,
+        },
+    )
+    .await
+}
+
+/// Execute a built-in or legacy custom CLI headless turn after `agent_engine::prepare_turn_context`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_prepared_headless_turn(
+    state: &AppState,
+    agent: &str,
+    cwd: Option<&str>,
+    agent_session_id: Option<&str>,
+    model: Option<&str>,
+    thinking: Option<&str>,
+    ephemeral: bool,
+    prompt: &str,
+    limit: TurnLimit,
+    subagent_ext_path: Option<&PathBuf>,
+    prepared: super::agent_engine::PreparedTurnContext,
+) -> Result<AgentTurnResult, String> {
+    let custom_cmd = prepared.custom_cmd;
+    let plugin_cfg = prepared.plugin_cfg;
+    let iris_prompt = prepared.system_prompt;
+    let memory_block = prepared.memory_block;
     let effective_prompt =
         crate::plugins::mirage::prepend_prompt_memory(prompt.trim(), memory_block.as_deref());
     let spec = super::agents::TurnSpec {
@@ -1506,8 +1500,12 @@ pub(crate) async fn agent_turn(
         prepare_project_argv(&canonical, &plugin_cfg.cli_path, cwd.unwrap_or_default(), &mut argv)?;
     }
     let bridge = state.mcp.as_deref().filter(|_| !custom);
+    #[cfg(test)]
+    let use_fixture = state.herdr.fixture.is_some();
+    #[cfg(not(test))]
+    let use_fixture = false;
     let (stdout, stderr, exit, timed_out) =
-        if native_project || bridge.is_some() || matches!(limit, TurnLimit::Collaboration) {
+        if !use_fixture && (native_project || bridge.is_some() || matches!(limit, TurnLimit::Collaboration)) {
             let bridge_session_id = agent_session_id.map(str::trim).unwrap_or("");
             let mut _mcp_cfg = None;
             let canonical = normalize_agent_key(agent);
@@ -1527,29 +1525,10 @@ pub(crate) async fn agent_turn(
             }
             let mut cmd = local_agent_command(&argv, if custom { "custom" } else { &canonical }, cwd, &plugin_cfg)?;
             if let Some(bridge) = bridge { bridge.apply_env(&mut cmd, bridge_session_id); }
-            match limit {
-                TurnLimit::Collaboration => {
-                    let out = long_turn::run(cmd).await?;
-                    (out.stdout, out.stderr, out.exit, false)
-                }
-                TurnLimit::Fixed(timeout_secs) => {
-                    let child = cmd.spawn().map_err(|e| format!("启动 {agent} 失败: {e}"))?;
-                    let timeout = Duration::from_secs(timeout_secs.min(600));
-                    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-                        Ok(Ok(output)) => (
-                            String::from_utf8_lossy(&output.stdout).into_owned(),
-                            String::from_utf8_lossy(&output.stderr).into_owned(),
-                            output.status.code().unwrap_or(0) as i64,
-                            false,
-                        ),
-                        Ok(Err(e)) => return Err(format!("等待 {agent} 输出失败: {e}")),
-                        Err(_) => (String::new(), format!("{agent} 执行超时"), -1, true),
-                    }
-                }
-            }
+            let out = long_turn::run(cmd).await?;
+            (out.stdout, out.stderr, out.exit, false)
         } else {
-            let TurnLimit::Fixed(timeout_secs) = limit else { unreachable!() };
-            let mut params = json!({ "argv": argv, "timeout": timeout_secs.min(600) });
+            let mut params = json!({ "argv": argv });
             if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
                 params["cwd"] = json!(dir);
             }
@@ -1557,7 +1536,7 @@ pub(crate) async fn agent_turn(
                 state,
                 "machine.exec",
                 params,
-                Duration::from_secs(timeout_secs.min(600) + 20),
+                None,
             )
             .await?;
             let stdout = String::from_utf8_lossy(
@@ -1597,7 +1576,15 @@ pub(crate) async fn agent_turn(
         || (result.reply.trim().is_empty() && !matches!(limit, TurnLimit::Collaboration)) {
         let diagnostic = structured_error
             .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_owned))
-            .unwrap_or_else(|| if exit != 0 { format!("进程退出码 {exit}") } else { "请检查模型和连接，或稍后重试".into() });
+            .unwrap_or_else(|| {
+                if timed_out {
+                    "Agent 无输出超时，未自动重试".into()
+                } else if exit != 0 {
+                    format!("进程退出码 {exit}")
+                } else {
+                    "请检查模型和连接，或稍后重试".into()
+                }
+            });
         return Err(format!("{agent} 未完成回复。{}", diagnostic.chars().take(400).collect::<String>()));
     }
     if result.agent_session_id.is_none() {
@@ -1977,7 +1964,7 @@ async fn dispatch_chat_turn(
     approval_mode: Option<String>,
 ) -> Result<Value, String> {
     let mut run = crate::agent_hooks::Run::begin_checked(app, session).await?;
-    let mut result = dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode).await;
+    let mut result = Box::pin(dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode)).await;
     if let Some(watch) = run.trail.take() {
         let files = watch.finish().await;
         if let Ok(value) = &mut result {
@@ -2002,31 +1989,65 @@ async fn dispatch_chat_inner(
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
 ) -> Result<Value, String> {
+    let canonical = crate::plugins::agents::canonical_key(&session.agent).unwrap_or(&session.agent);
+    let trace = super::agent_engine::TraceHandle::start(
+        "chat",
+        &session.agent,
+        canonical,
+        &session.cwd,
+        &session.id,
+        model,
+        thinking,
+        prompt,
+    );
     if super::native_agent::is_native(&session.agent) {
         {
             let cfg = state.config.read().await;
-            check_agent_dispatch_allowed(&cfg, &session.agent, false)?;
+            if let Err(err) = check_agent_dispatch_allowed(&cfg, &session.agent, false) {
+                trace.finish_err(&err);
+                return Err(err);
+            }
         }
         if attachments.as_ref().is_some_and(|items| !items.is_empty()) {
-            return Err("Aster 当前仅支持文本输入".into());
+            let err = "Aster 当前仅支持文本输入".to_string();
+            trace.finish_err(&err);
+            return Err(err);
         }
-        let turn = super::native_agent::run(app, state, session, prompt, model, thinking, approval_mode.as_deref());
-        return super::run_control::controlled(app, &session.id, turn).await;
+        trace.set_transport("native-agent", None);
+        trace.stage("Aster", "内置模型工具循环", "active", 0, "直接调用 Magpie", None);
+        let turn = Box::pin(super::native_agent::run(app, state, session, prompt, model, thinking, approval_mode.as_deref(), &trace));
+        let res = super::run_control::controlled(app, &session.id, turn).await;
+        match &res {
+            Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
+            Err(err) => trace.finish_err(err),
+        }
+        return res;
     }
     if let Some(custom) = onboarding::installed(state, &session.agent).await? {
         let is_acp = custom.adapter.as_ref().is_some_and(|a| a.transport == "acp");
+        trace.set_transport(if is_acp { "herdr-acp (custom/registry)" } else { "custom-adapter-cli" }, None);
+        trace.stage(
+            "Agent Adapter",
+            "扩展/Registry 插件调用",
+            "active",
+            0,
+            format!("插件 {} · 传输 {}", custom.id, if is_acp { "Herdr 保活 + ACP" } else { "CLI" }),
+            None,
+        );
         let input = if is_acp {
             super::attachments::prepare(app, &custom.id, prompt, attachments).await?
         } else {
             if attachments.as_ref().is_some_and(|a| !a.is_empty()) {
-                return Err("该 CLI Agent 插件暂仅支持文本消息".into());
+                let err = "该 CLI Agent 插件暂仅支持文本消息".to_string();
+                trace.finish_err(&err);
+                return Err(err);
             }
             super::attachments::Prepared {
                 prompt: prompt.to_string(),
                 images: Vec::new(),
             }
         };
-        return onboarding::send(
+        let res = Box::pin(onboarding::send(
             Some(app),
             state,
             &custom,
@@ -2036,68 +2057,97 @@ async fn dispatch_chat_inner(
             thinking,
             &input.images,
             false,
-        )
+        ))
         .await;
+        match &res {
+            Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
+            Err(err) => trace.finish_err(err),
+        }
+        return res;
     }
-    let (custom, plugin_cfg, iris_prompt, memory_block) = {
-        let cfg = state.config.read().await;
-        let dreaming = state.mirage_state.read().await;
-        let custom = custom_agent_command(&cfg, &session.agent).is_some();
-        check_agent_dispatch_allowed(&cfg, &session.agent, custom)?;
-        let (iris_prompt, memory) = crate::agent_hooks::build_turn_context_hooks(
-            &state.config_path,
-            &cfg.plugins,
-            &dreaming,
-            &session.agent,
-            &session.cwd,
-            prompt,
-            state.mcp.is_some(),
-        );
-        let is_resumed = session
-            .agent_session_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"));
-        let memory =
-            crate::agent_hooks::dedup_session_turn_context(&session.id, is_resumed, memory);
-        (
-            custom,
-            cfg.plugins.agent_config(&session.agent),
-            iris_prompt,
-            memory,
-        )
+    let prepared = match Box::pin(super::agent_engine::prepare_turn_context(
+        state,
+        &trace,
+        &session.agent,
+        &session.cwd,
+        prompt,
+        &session.id,
+        session.agent_session_id.as_deref(),
+        approval_mode.as_deref(),
+        true,
+    ))
+    .await
+    {
+        Ok(p) => p,
+        Err(err) => {
+            trace.finish_err(&err);
+            return Err(err);
+        }
     };
+    let custom = prepared.custom_cmd.is_some();
+    let plugin_cfg = prepared.plugin_cfg;
+    let iris_prompt = prepared.system_prompt;
+    let memory_block = prepared.memory_block;
     let adapter = super::agents::adapter_for(&session.agent);
     let key = if custom { "custom" } else { adapter.key() };
     let input = super::attachments::prepare(app, key, prompt, attachments).await?;
     if !custom || session.transport.as_deref() == Some(super::approvals::acp::TRANSPORT) {
-        if let Some(result) = super::approvals::acp::maybe_turn(
+        match Box::pin(super::approvals::acp::maybe_turn(
             app, state, session, key, &input.prompt, model, thinking, &input.images,
             approval_mode.as_deref(), &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(),
-        ).await? {
-            return Ok(result);
+        )).await {
+            Ok(Some(result)) => {
+                trace.set_transport("herdr-acp", None);
+                trace.stage("Herdr + ACP", "ACP 保活通道执行完成", "active", 0, "通过 Herdr Relay 保活连接完成本轮调用", None);
+                crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
+                trace.finish_ok(result["reply"].as_str().unwrap_or_default().chars().count());
+                return Ok(result);
+            }
+            Ok(None) => {
+                trace.stage("Herdr + ACP", "回退至原生 CLI 通道", "fallback", 0, "未命中 ACP 适配器或已有旧 CLI 会话绑定，降级到本地 CLI 执行", None);
+            }
+            Err(err) => {
+                trace.set_transport("herdr-acp", None);
+                trace.finish_err(&err);
+                return Err(err);
+            }
         }
     }
     let result = match key {
-        "codex" => super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
-        "claude" => super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref()).await,
+        "codex" => {
+            trace.set_transport("codex-cli", Some("回退 Codex 原生 CLI".into()));
+            Box::pin(super::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref())).await
+        }
+        "claude" => {
+            trace.set_transport("claude-cli", Some("回退 Claude 原生 CLI".into()));
+            Box::pin(super::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref())).await
+        }
         _ if !custom && adapter.streams() => {
-            let mut effective_cfg = plugin_cfg.clone();
-            if let Some(mode) = approval_mode
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "inherit")
-            {
-                effective_cfg.permission_mode = mode.to_string();
-            }
-            let turn = streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &effective_cfg, iris_prompt.as_deref(), memory_block.as_deref());
+            trace.set_transport("streaming-cli", Some("回退流式 CLI".into()));
+            let turn = Box::pin(streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref()));
             super::run_control::controlled(app, &session.id, turn).await
         },
         _ => {
-            let turn = agent_turn(
-                state, &session.agent, Some(&session.cwd), session.agent_session_id.as_deref(),
-                model, thinking, false, &input.prompt, TurnLimit::Fixed(560), Some(&state.subagent_ext_path),
-            ).await?;
+            trace.set_transport("legacy-cli", Some("回退通用无头 CLI".into()));
+            let turn = Box::pin(run_prepared_headless_turn(
+                state,
+                &session.agent,
+                Some(&session.cwd),
+                session.agent_session_id.as_deref(),
+                model,
+                thinking,
+                false,
+                &input.prompt,
+                TurnLimit::Background,
+                Some(&state.subagent_ext_path),
+                super::agent_engine::PreparedTurnContext {
+                    custom_cmd: if custom { custom_agent_command(&*state.config.read().await, &session.agent) } else { None },
+                    plugin_cfg: plugin_cfg.clone(),
+                    system_prompt: iris_prompt.clone(),
+                    memory_block: memory_block.clone(),
+                    is_resumed: prepared.is_resumed,
+                },
+            )).await?;
             Ok(json!({
                 "reply": turn.reply,
                 "actual_model": turn.actual_model,
@@ -2113,9 +2163,12 @@ async fn dispatch_chat_inner(
             }))
         }
     };
-    // The fallback agent_turn handles its own native session cache.
     if result.is_ok() && !custom && (matches!(key, "codex" | "claude") || adapter.streams()) {
         crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
+    }
+    match &result {
+        Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
+        Err(err) => trace.finish_err(err),
     }
     result
 }
@@ -2154,10 +2207,10 @@ pub async fn herdr_agent_send(
         // carry the previous model's override into the next request.
         .or_else(|| if model.is_none() { session.thinking.clone() } else { None });
 
-    let result = dispatch_chat_turn(
+    let result = Box::pin(dispatch_chat_turn(
         &app, &state, &session, &prompt, effective_model.as_deref(),
         effective_thinking.as_deref(), attachments, approval_mode,
-    ).await;
+    )).await;
 
     if let Err(err) = &result {
         let _ = app.emit(

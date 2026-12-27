@@ -149,8 +149,7 @@ pub(crate) async fn native_consent(
     }
     let guard = PendingNative { app, key: key.clone() };
     let _ = app.emit("herdr-approvals", ());
-    let decision = tokio::time::timeout(Duration::from_secs(300), rx.recv()).await
-        .map_err(|_| "原生工具审批已超时，未执行")?.ok_or(GONE)?;
+    let decision = rx.recv().await.ok_or(GONE)?;
     if decision.key != key || decision.session {
         let _ = decision.receipt.send(Err(GONE.into()));
         return Err(GONE.into());
@@ -470,9 +469,6 @@ async fn drive<F: std::future::Future<Output = Result<(), String>>>(
                 turn.forget(&wire);
                 let _ = answer.receipt.send(sent.clone());
                 sent?;
-            }
-            _ = tokio::time::sleep(Duration::from_secs(560)), if turn.callbacks.is_empty() => {
-                return Err("代理响应超时，已停止本轮。".into());
             }
         }
     }
