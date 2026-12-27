@@ -10,6 +10,9 @@ use std::{path::{Path, PathBuf, Component}, process::Stdio, time::{Duration, Ins
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+#[path = "native_hashline.rs"]
+mod hashline;
+
 const MAX_ROUNDS: usize = 8;
 const MAX_CALLS: usize = 24;
 const MAX_OUTPUT: usize = 20_000;
@@ -121,6 +124,7 @@ fn local_defs() -> Vec<Value> {
             return false;
         }
         match name {
+            "read_file" => *function = hashline::read_definition()["function"].clone(),
             "list_projects" => {
                 function["description"] = json!("只读查看当前工作树的项目资料，不枚举其他项目。");
                 if let Some(props) = function["parameters"]["properties"].as_object_mut() {
@@ -143,8 +147,7 @@ fn local_defs() -> Vec<Value> {
         true
     });
     defs.extend([
-        json!({"type":"function","function":{"name":"write_file","description":"创建或完整写入当前项目的一个 UTF-8 文本文件；仅在用户逐次确认后执行。不能写出工作区、访问凭据或修改 .git。",
-            "parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}}}),
+        hashline::write_definition(),
         json!({"type":"function","function":{"name":"run_command","description":"在当前项目以 argv 形式执行一次本地命令，必须由用户逐次批准；不经过 shell。命令是本机进程，工作目录不是安全沙箱。",
             "parameters":{"type":"object","properties":{"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"required":["program","args"],"additionalProperties":false}}}),
     ]);
@@ -189,6 +192,22 @@ fn file_for_write(cwd: &str, raw: &str) -> Result<PathBuf, String> {
     if base_tools::is_sensitive_filename(name) { return Err("禁止写入敏感文件".into()); }
     let parent = target.parent().ok_or("文件目录无效")?;
     let canonical_parent = base_tools::validate_safe_path(&parent.to_string_lossy(), false, true)?;
+    if !canonical_parent.starts_with(Path::new(cwd)) || canonical_parent.components().any(|c| match c {
+        Component::Normal(n) => n.to_string_lossy().eq_ignore_ascii_case(".git"),
+        _ => false,
+    }) { return Err("禁止写入工作树以外或 Git 内部目录".into()); }
+    // Windows aliases (alternate data streams, trailing dots/spaces,
+    // device names) can otherwise bypass filename checks for new files.
+    #[cfg(windows)]
+    {
+        let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.chars().count()==4 && stem.chars().last().is_some_and(|ch|matches!(ch,'1'..='9'|'¹'|'²'|'³')));
+        if reserved || name.ends_with('.') || name.ends_with(' ') || name.chars().any(|c| c.is_control() || matches!(c, ':'|'<'|'>'|'|'|'?'|'*'|'"')) {
+            return Err("禁止 Windows 设备名、数据流或别名路径".into());
+        }
+    }
     match std::fs::symlink_metadata(&target) {
         Ok(m) if m.file_type().is_symlink() || !m.is_file() => return Err("不允许写入链接或非普通文件".into()),
         Ok(_) => { base_tools::validate_safe_path(&target.to_string_lossy(), true, false)?; }
@@ -249,6 +268,11 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
             // No project keyword: the dispatcher matches context.cwd exactly.
             obj.remove("project");
         }
+    }
+    if name == "read_file" {
+        let cwd = session.cwd.clone();
+        return tokio::task::spawn_blocking(move || hashline::read(&cwd, args)).await
+            .map_err(|e|format!("Hashline 读取任务失败: {e}"))?;
     }
     if WORKTREE_READS.contains(&name) {
         let raw = args["path"].as_str().unwrap_or(&session.cwd);
@@ -322,14 +346,13 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         if readonly { return Err("当前对话为只读模式，工具未执行".into()); }
         // Validate before showing the exact action, then revalidate after
         // confirmation (project may have changed while waiting).
-        let mut approved_file = None;
-        let detail = if name == "write_file" {
-            let path = file_for_write(&session.cwd, args["path"].as_str().ok_or("缺少 path")?)?;
-            let text = args["content"].as_str().ok_or("缺少 content")?;
-            if text.len() > 100 * 1024 { return Err("文件内容过长，请拆分变更".into()); }
-            let detail = format!("文件: {}\n\n{}", path.display(), text);
-            approved_file = Some(path);
-            detail
+        let approved_file = if name == "write_file" {
+            let (cwd, args) = (session.cwd.clone(), args.clone());
+            Some(tokio::task::spawn_blocking(move || hashline::prepare(&cwd,&args)).await
+                .map_err(|e|format!("Hashline 校验任务失败: {e}"))??)
+        } else { None };
+        let detail = if let Some(prepared) = &approved_file {
+            prepared.detail.clone()
         } else {
             format!("工作目录: {}\n本地进程，不是沙箱。\n{}", session.cwd, serde_json::to_string_pretty(&args).unwrap_or_default())
         };
@@ -341,14 +364,10 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
             let cfg = state.config.read().await;
             super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
         }
-        if name == "write_file" {
-            let path = file_for_write(&session.cwd, args["path"].as_str().ok_or("缺少 path")?)?;
-            if approved_file.as_ref() != Some(&path) {
-                return Err("文件实际路径已变化，未执行；请重新确认".into());
-            }
-            let text = args["content"].as_str().ok_or("缺少 content")?;
-            crate::commands::write_atomic(&path, text.as_bytes()).map_err(|e| format!("写入失败: {e}"))?;
-            return Ok(compact(json!({"ok":true,"path":path,"bytes":text.len()})));
+        if let Some(prepared) = approved_file {
+            // This commit runs synchronously after the final hook and approval
+            // checks: no cancellation point may leave a detached writer.
+            return hashline::commit(&session.cwd, &args, prepared).map(compact);
         }
         return command(&session.cwd, &args).await.map(compact);
     }
@@ -386,7 +405,7 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
     let mut turns = load(&state.config_path, &session.id)?;
     let user_id = format!("{}-{}", session.id, now_ms());
     let assistant_id = format!("{user_id}-assistant");
-    let mut messages = vec![json!({"role":"system","content":format!("{SYSTEM}\n当前工作目录: {}",session.cwd)})];
+    let mut messages = vec![json!({"role":"system","content":format!("{SYSTEM}\n{}\n当前工作目录: {}",hashline::INSTRUCTION,session.cwd)})];
     // Current context and memory use existing native plugin services without
     // injecting unrelated workspaces or tool traces into every model turn.
     if !cfg.is_plugin_disabled("lumen") {
@@ -492,10 +511,10 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
     };
     if model.trim().is_empty() { return Err("请先选择 Aster 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
-    let defs = filter_defs(base_tools::definitions().into_iter().filter(|d| {
+    let defs = filter_defs(local_defs().into_iter().filter(|d| {
         d["function"]["name"].as_str().is_some_and(|name| WORKTREE_READS.contains(&name))
     }).collect(), &plugin_cfg, true)?;
-    let mut messages = vec![json!({"role":"system","content":format!("{SYSTEM}\n当前为只读协作任务，不提供审批和写工具。工作目录：{}", session.cwd)}),
+    let mut messages = vec![json!({"role":"system","content":format!("{SYSTEM}\n当前为只读协作任务，不提供审批和写工具。read_file 返回含 revision 与行锚点的 Hashline 文本。工作目录：{}", session.cwd)}),
         json!({"role":"user","content":prompt})];
     let mut count = 0;
     for round in 0..=MAX_ROUNDS {
@@ -594,6 +613,24 @@ mod tests {
         let project = &find("list_projects").unwrap()["function"]["parameters"]["properties"];
         assert!(project.get("query").is_none() && project.get("scope").is_none());
         assert!(find("read_session").is_some() && find("query_astrism_guide").is_some());
+        let read = &find("read_file").unwrap()["function"]["parameters"];
+        let write = &find("write_file").unwrap()["function"]["parameters"];
+        assert!(read["properties"].get("revision").is_some());
+        assert!(write["properties"].get("edits").is_some() && write["required"].as_array().unwrap().contains(&json!("mode")));
+    }
+
+    #[tokio::test]
+    async fn native_read_dispatch_uses_hashlines_not_stella_plain_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("fixture.txt"),b"abc\r\n\r\n").unwrap();
+        let (state, _) = native_fixture(&root, HubConfig::default());
+        let session = AgentChatSession { agent:"native".into(), cwd:root.to_string_lossy().into_owned(), ..Default::default() };
+        let response = base_call(&state,&session,"read_file",json!({"path":"fixture.txt"})).await.unwrap();
+        let read:Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(read["content"],"1:ba7816bf8f01cfea|abc\n2:e3b0c44298fc1c14|");
+        assert_eq!(read["total_lines"],2);
+        assert_eq!(read["revision"].as_str().unwrap().len(),64);
     }
 
     #[tokio::test]
@@ -707,7 +744,7 @@ mod tests {
                     json!({"choices":[{"message":{"content":"","tool_calls":[
                         {"id":"query","type":"function","function":{"name":"lumen_get_state","arguments":"{}"}},
                         {"id":"widget","type":"function","function":{"name":"iris_render","arguments":json!({"widget_id":"fixture","markup":"<ui-metric label=\"Pass\" value=\"1\"/>"}).to_string()}},
-                        {"id":"write","type":"function","function":{"name":"write_file","arguments":json!({"path":"not-created.txt","content":"never write without approval"}).to_string()}}
+                        {"id":"write","type":"function","function":{"name":"write_file","arguments":json!({"path":"not-created.txt","mode":"create","content":"never write without approval"}).to_string()}}
                     ]},"finish_reason":"tool_calls"}]})
                 } else {
                     let results: Vec<_> = payload["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="tool").collect();
