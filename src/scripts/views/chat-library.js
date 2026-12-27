@@ -2,6 +2,8 @@
 // paginated transcript and the transition from a local draft to a native ID.
 export const LIBRARY_STORAGE = "herdr.library.v1";
 export const PINNED = "pinned";
+export const LIBRARY_WIDTH_MIN = 180;
+export const LIBRARY_WIDTH_MAX = 720;
 export const VIEWS = { folders: "文件夹", recent: "最近对话", agent: "按代理", activity: "动态" };
 export const SORTS = { updated: "最近更新", created: "创建时间", title: "对话名称", manual: "手动排序" };
 export const FILTERS = { all: "全部会话", attention: "待处理", unread: "未读", busy: "进行中", draft: "有草稿" };
@@ -65,7 +67,7 @@ export function createLibrary(storage, onFailure = () => {}) {
     sort: Object.hasOwn(SORTS, raw.sort) ? raw.sort : "updated",
     pinsByTime: raw.pinsByTime === true,
     limit: [6, 12, 30, 0].includes(raw.limit) ? raw.limit : 12,
-    width: Number.isFinite(raw.width) ? Math.max(224, Math.min(480, raw.width)) : 0,
+    width: Number.isFinite(raw.width) ? Math.max(LIBRARY_WIDTH_MIN, Math.min(LIBRARY_WIDTH_MAX, raw.width)) : 0,
     hidden: raw.hidden === true,
     folders: strings(raw.folders),
     chats: strings(raw.chats),
