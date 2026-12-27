@@ -35,6 +35,14 @@ const MAX_IDENTIFIER_CHARS: usize = 80;
 const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
 const GIT_TIMEOUT_MS: u64 = 4_000;
 const BACKGROUND_POLL_SECS: u64 = 30;
+const SESSION_SUMMARY_MAX_STORE_CHARS: usize = 3_200;
+const SESSION_SUMMARY_SECTION_MAX_CHARS: usize = 640;
+const SESSION_SUMMARY_PREV_MAX_CHARS: usize = 3_600;
+const SESSION_SUMMARY_NEW_BUDGET_CHARS: usize = 24_000;
+const SESSION_SUMMARY_TURN_MAX_CHARS: usize = 1_200;
+const SESSION_SUMMARY_TAIL_TURNS: usize = 8;
+const AUTO_SESSION_SUMMARY_MIN_NEW_CHARS: usize = 12_000;
+const AUTO_SESSION_SUMMARY_MIN_NEW_TURNS: usize = 12;
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
 static IO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
@@ -190,6 +198,10 @@ pub struct SessionLumenState {
     pub cwd: String,
     pub goal: String,
     pub summary: String,
+    #[serde(default)]
+    pub manual_summary: bool,
+    #[serde(default)]
+    pub summarized_turns: usize,
     pub requirements: Vec<UserRequirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requirement_tombstones: Vec<RequirementTombstone>,
@@ -771,10 +783,18 @@ fn build_session_summary_trail_event(
     }
     let summary = session.summary.trim();
     let goal = session.goal.trim();
-    let title = if !summary.is_empty() {
+    let long_summary = summary.contains('\n') || summary.chars().count() > 80;
+    let title = if !summary.is_empty() && !long_summary {
         summary.to_string()
     } else if !goal.is_empty() {
-        goal.to_string()
+        truncate_chars(goal, 80)
+    } else if !summary.is_empty() {
+        let first_line = summary
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(summary);
+        truncate_chars(first_line.trim_start_matches('#').trim(), 60)
     } else {
         return None;
     };
@@ -1654,7 +1674,7 @@ fn merge_session_active_work(
     extra_texts: &[&str],
 ) {
     let next_action = normalize_anchor_text(incoming_next);
-    if !next_action.is_empty() && (state.active_work.next_action.trim().is_empty() || force) {
+    if !next_action.is_empty() {
         state.active_work.next_action = next_action;
     }
     let waiting_on = normalize_anchor_text(incoming_waiting);
@@ -1951,6 +1971,103 @@ pub fn format_prompt_context(config_path: &Path, cwd: &str, max_chars: usize) ->
     format_state_prompt(&state, max_chars)
 }
 
+/// Format a session's rolling summary and current anchor into a context block
+/// injected into the session's agent turns, strictly bounded by `max_chars`.
+pub fn format_session_prompt_context(
+    config_path: &Path,
+    session_id: &str,
+    cwd: &str,
+    max_chars: usize,
+) -> String {
+    let sid = session_id.trim();
+    if sid.is_empty() || max_chars < 120 {
+        return String::new();
+    }
+    let state = load_session_state(config_path, sid, cwd);
+    format_session_prompt_block(&state, max_chars)
+}
+
+fn format_session_prompt_block(state: &SessionLumenState, max_chars: usize) -> String {
+    let active_reqs: Vec<&UserRequirement> = state
+        .requirements
+        .iter()
+        .filter(|r| r.status != "done" && !r.title.trim().is_empty())
+        .collect();
+    if state.summary.trim().is_empty()
+        && state.goal.trim().is_empty()
+        && state.active_work.is_empty()
+        && active_reqs.is_empty()
+    {
+        return String::new();
+    }
+    let open = "<lumen_session_summary>\n以下是该会话较早对话的滚动压缩摘要，请结合近期未压缩消息从中断处继续工作，不要向用户复述本摘要。\n";
+    let close = "\n</lumen_session_summary>";
+    let overhead = open.chars().count() + close.chars().count();
+    if max_chars <= overhead + 40 {
+        return String::new();
+    }
+    let budget = max_chars - overhead;
+    let used = |secs: &[String]| -> usize {
+        if secs.is_empty() {
+            0
+        } else {
+            secs.iter().map(|s| s.chars().count()).sum::<usize>() + 2 * (secs.len() - 1)
+        }
+    };
+    let mut sections: Vec<String> = Vec::new();
+
+    if !state.goal.trim().is_empty() {
+        let avail = budget.saturating_sub(used(&sections) + 16);
+        if avail >= 20 {
+            sections.push(format!("## 会话目标\n{}", truncate_chars(state.goal.trim(), avail.min(240))));
+        }
+    }
+    if !state.active_work.is_empty() {
+        let remaining = budget.saturating_sub(used(&sections) + 2);
+        let aw_budget = remaining.min(400);
+        if aw_budget >= 80 {
+            let aw = format_active_work_section(
+                &state.active_work.next_action,
+                &state.active_work.waiting_on,
+                &state.active_work.key_identifiers,
+                aw_budget,
+            );
+            if !aw.trim().is_empty() {
+                sections.push(aw.trim_end().to_string());
+            }
+        }
+    }
+    if !state.summary.trim().is_empty() {
+        let header = "## 会话压缩摘要\n";
+        let remaining = budget.saturating_sub(used(&sections) + 2 + header.chars().count());
+        if remaining >= 60 {
+            sections.push(format!(
+                "{header}{}",
+                truncate_chars(state.summary.trim(), remaining)
+            ));
+        }
+    }
+    if !active_reqs.is_empty() {
+        let header = "## 会话需求";
+        let remaining = budget.saturating_sub(used(&sections) + 2 + header.chars().count());
+        if remaining >= 24 {
+            let mut sec = String::from(header);
+            for r in active_reqs.iter().take(8) {
+                let line = format!("\n- [{}] {}", r.status, truncate_chars(r.title.trim(), 60));
+                if sec.chars().count() + line.chars().count() > remaining + header.chars().count() {
+                    break;
+                }
+                sec.push_str(&line);
+            }
+            if sec.chars().count() > header.chars().count() {
+                sections.push(sec);
+            }
+        }
+    }
+    let body = sections.join("\n\n");
+    format!("{open}{body}{close}")
+}
+
 /// Mark the cached project architecture map as dirty so Iris knows to rebuild.
 pub fn mark_arch_dirty(config_path: &Path, cwd: &str) {
     let trimmed = cwd.trim();
@@ -2030,6 +2147,16 @@ struct ProjectSynthesisOutput {
 struct SessionSynthesisOutput {
     goal: String,
     summary: String,
+    #[serde(default)]
+    decisions: String,
+    #[serde(default)]
+    completed: String,
+    #[serde(default)]
+    current_progress: String,
+    #[serde(default)]
+    pending_requests: String,
+    #[serde(default)]
+    files_changed: Vec<String>,
     requirements: Vec<SynthesizedRequirement>,
     next_action: String,
     waiting_on: String,
@@ -2091,6 +2218,19 @@ fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, String> 
         .map_err(|e| format!("解析会话 Lumen 合成 JSON 失败: {e}"))?;
     parsed.goal = parsed.goal.trim().to_string();
     parsed.summary = parsed.summary.trim().to_string();
+    parsed.decisions = clean_summary_section(&parsed.decisions, SESSION_SUMMARY_SECTION_MAX_CHARS);
+    parsed.completed = clean_summary_section(&parsed.completed, SESSION_SUMMARY_SECTION_MAX_CHARS);
+    parsed.current_progress =
+        clean_summary_section(&parsed.current_progress, SESSION_SUMMARY_SECTION_MAX_CHARS);
+    parsed.pending_requests =
+        clean_summary_section(&parsed.pending_requests, SESSION_SUMMARY_SECTION_MAX_CHARS);
+    parsed.files_changed = parsed
+        .files_changed
+        .into_iter()
+        .map(|f| f.trim().replace('\\', "/"))
+        .filter(|f| !f.is_empty())
+        .take(40)
+        .collect();
     parsed.next_action = normalize_anchor_text(&parsed.next_action);
     parsed.waiting_on = normalize_anchor_text(&parsed.waiting_on);
     parsed.requirements = parsed
@@ -2108,6 +2248,126 @@ fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, String> 
         .take(20)
         .collect();
     Ok(parsed)
+}
+
+fn clean_summary_section(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if is_blank_anchor(trimmed) {
+        return String::new();
+    }
+    truncate_chars(trimmed, max_chars)
+}
+
+fn compose_session_summary(parsed: &SessionSynthesisOutput, files: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut push_section = |heading: &str, body: &str| {
+        let clean = clean_summary_section(body, SESSION_SUMMARY_SECTION_MAX_CHARS);
+        if !clean.is_empty() {
+            parts.push(format!("## {heading}\n{clean}"));
+        }
+    };
+    push_section("关键决策与约束", &parsed.decisions);
+    push_section("已完成工作与结论", &parsed.completed);
+    let mut merged_files: Vec<String> = Vec::new();
+    for f in parsed.files_changed.iter().chain(files.iter()) {
+        let f = f.trim().replace('\\', "/");
+        if !f.is_empty() && !merged_files.contains(&f) {
+            merged_files.push(f);
+        }
+        if merged_files.len() >= MAX_TRAIL_FILES {
+            break;
+        }
+    }
+    if !merged_files.is_empty() {
+        let body = merged_files
+            .iter()
+            .map(|f| format!("- {f}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        push_section("涉及文件", &body);
+    }
+    push_section("当前进度", &parsed.current_progress);
+    push_section("未处理要求", &parsed.pending_requests);
+
+    if parts.is_empty() {
+        return clean_summary_section(&parsed.summary, SESSION_SUMMARY_MAX_STORE_CHARS);
+    }
+    let composed = parts.join("\n\n");
+    if parsed.summary.trim().is_empty()
+        || parsed.summary.contains('\n')
+        || parsed.summary.chars().count() > 160
+    {
+        return truncate_chars(&composed, SESSION_SUMMARY_MAX_STORE_CHARS);
+    }
+    let with_legacy = format!("{composed}\n\n## 备注\n{}", parsed.summary.trim());
+    truncate_chars(&with_legacy, SESSION_SUMMARY_MAX_STORE_CHARS)
+}
+
+fn format_turn_for_session_summary(turn: &crate::models::HerdrTurn, max_chars: usize) -> String {
+    let role = match turn.role.trim() {
+        "user" => "user",
+        "assistant" => "assistant",
+        other if other.is_empty() => "turn",
+        other => other,
+    };
+    let mut pieces: Vec<String> = Vec::new();
+    for block in &turn.blocks {
+        if let Some(text) = block.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            pieces.push(text.to_string());
+            continue;
+        }
+        if let Some(name) = block.tool_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let input = block.input_preview.as_deref().unwrap_or("").trim();
+            if !input.is_empty() {
+                pieces.push(format!("[tool: {name}] {input}"));
+            }
+        }
+        if let Some(out) = block
+            .output_preview
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let tag = if block.is_error { "result:error" } else { "result" };
+            pieces.push(format!("[{tag}] {out}"));
+        }
+    }
+    if pieces.is_empty() {
+        return String::new();
+    }
+    let raw = format!("[{role}] {}", pieces.join("\n"));
+    truncate_chars(&raw, max_chars.max(64))
+}
+
+fn format_rolling_turns_digest(
+    turns: &[crate::models::HerdrTurn],
+    budget_chars: usize,
+) -> (String, usize) {
+    if turns.is_empty() || budget_chars == 0 {
+        return (String::new(), 0);
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for turn in turns {
+        let remaining = budget_chars.saturating_sub(used);
+        let formatted = format_turn_for_session_summary(
+            turn,
+            remaining.min(SESSION_SUMMARY_TURN_MAX_CHARS).max(64),
+        );
+        let entry = if formatted.is_empty() {
+            format!("[{}] (空/非文本块)", turn.role)
+        } else {
+            formatted
+        };
+        let cost = entry.chars().count();
+        if !out.is_empty() && (remaining < 80 || used + cost > budget_chars) {
+            break;
+        }
+        used += cost;
+        out.push(entry);
+    }
+    let consumed = out.len();
+    (out.join("\n\n"), consumed)
 }
 
 fn normalize_title_key(title: &str) -> String {
@@ -2536,6 +2796,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             }
             if let Some(summary) = args.get("summary").and_then(Value::as_str) {
                 data.summary = summary.trim().to_string();
+                data.manual_summary = !data.summary.is_empty();
                 changed = true;
             }
             if let Some(reqs) = args.get("requirements").and_then(Value::as_array) {
@@ -2617,28 +2878,6 @@ fn format_messages_digest(messages: &[Value]) -> String {
         };
         if !line.is_empty() {
             lines.push(line);
-        }
-    }
-    lines.join("\n")
-}
-
-fn format_turns_digest(turns: &[crate::models::HerdrTurn]) -> String {
-    let mut lines = Vec::new();
-    for turn in turns.iter().rev().take(24).rev() {
-        let text = turn
-            .blocks
-            .iter()
-            .filter_map(|b| b.text.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !text.is_empty() {
-            lines.push(format!(
-                "[{}] {}",
-                turn.role,
-                truncate_chars(&text.replace('\n', " "), 260)
-            ));
         }
     }
     lines.join("\n")
@@ -2823,6 +3062,8 @@ fn session_state_payload(state: &SessionLumenState) -> Value {
         "cwd": state.cwd,
         "goal": state.goal,
         "summary": state.summary,
+        "manual_summary": state.manual_summary,
+        "summarized_turns": state.summarized_turns,
         "requirements": state.requirements,
         "active_work": state.active_work,
         "trail": state.trail,
@@ -2914,6 +3155,7 @@ struct SynthesizeSessionParams {
     cwd: Option<String>,
     messages: Option<Vec<Value>>,
     force: Option<bool>,
+    auto: Option<bool>,
 }
 
 async fn resolve_synthesis_model(
@@ -3305,7 +3547,11 @@ fn invoke<'a>(
                     data.goal = goal.trim().to_string();
                 }
                 if let Some(summary) = args.summary {
-                    data.summary = summary.trim().to_string();
+                    let next_summary = summary.trim().to_string();
+                    if next_summary != data.summary.trim() {
+                        data.manual_summary = !next_summary.is_empty();
+                    }
+                    data.summary = next_summary;
                 }
                 data.updated_at_ms = now;
                 save_session_state_unlocked(&state.config_path, &data)?;
@@ -3493,7 +3739,9 @@ fn invoke<'a>(
                 let args: SynthesizeSessionParams = decode(params)?;
                 let session_id = require_session_id(&args.session_id)?;
                 let force = args.force.unwrap_or(false);
-                // Record snapshot start BEFORE reading state and calling async LLM synthesis.
+                let auto = args.auto.unwrap_or(false);
+                let explicit_msgs = args.messages.as_ref().filter(|m| !m.is_empty());
+                let use_transcript = explicit_msgs.is_none();
                 let snapshot_started_at_ms = now_ms();
                 let session_meta = {
                     let sessions = state.agent_sessions.read().await;
@@ -3509,23 +3757,89 @@ fn invoke<'a>(
                     .unwrap_or_default();
 
                 let current = load_session_state(&state.config_path, &session_id, &cwd);
-                let msg_digest = if let Some(msgs) = args.messages.as_ref().filter(|m| !m.is_empty()) {
-                    format_messages_digest(msgs)
-                } else if let Some(meta) = session_meta.clone() {
-                    tokio::task::spawn_blocking(move || {
+                let (turns, total_turns, start_idx) = if use_transcript {
+                    let cp = state.config_path.clone();
+                    let sid_load = session_id.clone();
+                    let meta_load = session_meta.clone();
+                    let turns = tokio::task::spawn_blocking(move || {
+                        let meta = meta_load?;
+                        if crate::commands::native_agent::is_native(&meta.agent) {
+                            return Some(crate::commands::native_agent::load_turns(&cp, &sid_load));
+                        }
+                        if meta.agent_session_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                            return Some(Vec::new());
+                        }
                         crate::commands::transcripts::load_chat_session_history(
                             &meta.agent,
                             &meta.cwd,
                             meta.agent_session_id.as_deref(),
                             meta.created_ms,
-                            Some(30),
+                            None,
                             None,
                         )
-                        .map(|(transcript, _)| format_turns_digest(&transcript.detail.turns))
-                        .unwrap_or_default()
+                        .map(|(transcript, _)| transcript.detail.turns)
                     })
                     .await
-                    .unwrap_or_default()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                    let total = turns.len();
+                    let start = if current.summarized_turns <= total {
+                        current.summarized_turns
+                    } else {
+                        0
+                    };
+                    (turns, total, start)
+                } else {
+                    (Vec::new(), 0, 0)
+                };
+
+                let (msg_digest, consumed) = if let Some(msgs) = explicit_msgs {
+                    (format_messages_digest(msgs), 0)
+                } else {
+                    let unsummarized = &turns[start_idx..];
+                    let new_chars: usize = unsummarized
+                        .iter()
+                        .take(64)
+                        .map(|t| {
+                            24 + t
+                                .blocks
+                                .iter()
+                                .map(|b| {
+                                    b.text
+                                        .as_deref()
+                                        .or(b.input_preview.as_deref())
+                                        .or(b.output_preview.as_deref())
+                                        .unwrap_or("")
+                                        .chars()
+                                        .count()
+                                        .min(1200)
+                                })
+                                .sum::<usize>()
+                        })
+                        .sum();
+                    if auto && !force {
+                        let manual_locked = current.manual_summary && !current.summary.trim().is_empty();
+                        let below_threshold = !current.summary.trim().is_empty()
+                            && new_chars < AUTO_SESSION_SUMMARY_MIN_NEW_CHARS
+                            && unsummarized.len() < AUTO_SESSION_SUMMARY_MIN_NEW_TURNS;
+                        if manual_locked || unsummarized.is_empty() || below_threshold {
+                            return Ok(session_state_payload(&current));
+                        }
+                    }
+                    let (digest, consumed) =
+                        format_rolling_turns_digest(unsummarized, SESSION_SUMMARY_NEW_BUDGET_CHARS);
+                    (digest, consumed)
+                };
+
+                let tail_text = if use_transcript && total_turns > 0 && start_idx + consumed == total_turns {
+                    let tail_start = total_turns.saturating_sub(SESSION_SUMMARY_TAIL_TURNS);
+                    turns[tail_start..]
+                        .iter()
+                        .map(|t| format_turn_for_session_summary(t, 800))
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 } else {
                     String::new()
                 };
@@ -3540,8 +3854,8 @@ fn invoke<'a>(
                 let trail_text = current
                     .trail
                     .iter()
-                    .take(20)
-                    .map(|t| format!("- [{}|{}] {} {}", t.kind, t.actor, t.title, truncate_chars(&t.detail, 80)))
+                    .take(12)
+                    .map(|t| format!("- [{}|{}] {}", t.kind, t.actor, truncate_chars(&t.title.replace('\n', " "), 60)))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let title_hint = session_meta
@@ -3549,33 +3863,56 @@ fn invoke<'a>(
                     .map(|s| s.title.trim())
                     .unwrap_or("");
 
-                let system_prompt = r#"你是 Lumen 会话状态合成器。请根据当前会话标题、近期消息、已有目标/摘要、需求和工作轨迹，提炼 concise 的会话状态。
-严格输出如下 JSON（不要附加任何多余解释或 Markdown 代码块）：
+                let system_prompt = r#"你是 Lumen 的长任务会话上下文压缩摘要器，作用类似编程助手的 context compaction / 任务交接摘要：当对话变长时，用结构化摘要保留继续工作所需的全部关键信息。
+输入包含：上一份摘要（若有）、自上次压缩以来尚未压缩的新增对话、以及近期消息参考。
+请把新增信息合并进上一份摘要，淘汰已被推翻的临时状态，但绝不能遗忘或篡改仍然有效的关键事实。
+
+严格输出如下 JSON（不要附加解释或 Markdown 代码块）：
 {
-  "goal": "一句话会话核心目标（<=48字）",
-  "summary": "1-2句中文进展摘要（<=160字）",
-  "next_action": "最优先的下一步具体动作（<=60字，没有可留空）",
-  "waiting_on": "当前阻塞或等待事项（<=40字，没有留空）",
+  "goal": "核心目标与验收标准（<=80字）",
+  "decisions": "关键决策、架构选择、用户明确约束与禁忌（多条用换行分隔，可用 '- ' 列表）",
+  "completed": "已完成的具体工作、验证结论与结果（含测试/编译是否通过，多条用换行分隔）",
+  "files_changed": ["本次涉及或改动的相对文件路径（只列真实提到的，没有则 []）"],
+  "current_progress": "当前进行到哪一步、正在修改或排查什么",
+  "pending_requests": "用户尚未被满足的要求、待回答问题或明确的后续事项（没有则空字符串）",
+  "summary": "一句话补充备注（可选，<=60字，没有留空）",
+  "next_action": "最优先的下一步具体动作（<=80字）",
+  "waiting_on": "当前阻塞或等待事项（<=60字，没有留空）",
   "requirements": [
     { "title": "需求标题（<=30字）", "detail": "简要说明（<=80字）", "status": "active|done|paused" }
   ]
 }
 规则：
-1. status 只能是 active、done 或 paused。
-2. 最多输出 8 条会话需求，保留未过时的已有条目。
-3. 严禁虚构不存在的结论或改动。"#;
+1. 保留具体标识符：文件路径、函数/模块名、命令行、分支/commit/PR/issue 编号、精确报错文本、模型名；不要泛泛概括成"修复了问题"。
+2. 上一份摘要中的关键决策、已完成工作、文件改动与未处理要求必须继承并更新，除非新对话明确推翻；不要从零重写导致遗忘。
+3. 严格区分"已验证完成"与"计划做/未验证"；严禁虚构结论、测试通过或文件改动。
+4. 每个字段控制在 400 字以内，精炼 bullet，不写流水账；无内容字段留空字符串或空数组。
+5. status 只能是 active、done 或 paused，requirements 最多 8 条并保留未过时的已有条目。"#;
 
+                let prev_summary = if current.summary.trim().is_empty() {
+                    String::from("（尚无摘要，请根据对话与轨迹建立第一份完整结构化摘要）")
+                } else {
+                    truncate_chars(current.summary.trim(), SESSION_SUMMARY_PREV_MAX_CHARS)
+                };
+                let new_turns_block = if msg_digest.trim().is_empty() {
+                    String::from("（本次无新增对话文本，可参考已有摘要与下方近期参考进行整理）")
+                } else {
+                    msg_digest.clone()
+                };
+                let tail_block = if tail_text.is_empty() {
+                    String::from("（无额外参考）")
+                } else {
+                    tail_text
+                };
                 let user_prompt = format!(
-                    "会话 ID: {session_id}\n会话标题: {title_hint}\n项目目录: {cwd}\n已有目标: {}\n已有摘要: {}\n已有 Active work:\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n已有需求:\n{}\n工作轨迹:\n{}\n相关文件: {}\n\n近期消息:\n{}",
+                    "会话 ID: {session_id}\n会话标题: {title_hint}\n项目目录: {cwd}\n\n【上一份压缩摘要（必须在其基础上滚动合并）】\n{prev_summary}\n\n【已有目标】\n{}\n【已有 Active work】\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n【已有需求】\n{}\n【相关工作轨迹（节选）】\n{}\n\n【尚未压缩的新增对话】\n{}\n\n【近期消息参考（校准当前进度与下一步，勿重复堆砌）】\n{tail_block}",
                     truncate_chars(&current.goal, 200),
-                    truncate_chars(&current.summary, 300),
                     truncate_chars(&current.active_work.next_action, 120),
                     truncate_chars(&current.active_work.waiting_on, 80),
                     current.active_work.key_identifiers.join(", "),
-                    truncate_chars(&existing_reqs, 1600),
-                    truncate_chars(&trail_text, 1600),
-                    current.files.join(", "),
-                    truncate_chars(&msg_digest, 4000),
+                    truncate_chars(&existing_reqs, 1200),
+                    truncate_chars(&trail_text, 1000),
+                    new_turns_block,
                 );
 
                 let llm_messages = vec![
@@ -3601,13 +3938,23 @@ fn invoke<'a>(
                 if !cwd.is_empty() {
                     data.cwd = cwd;
                 }
+                for f in &parsed.files_changed {
+                    let f = f.trim().replace('\\', "/");
+                    if !f.is_empty() && !data.files.contains(&f) && data.files.len() < MAX_TRAIL_FILES {
+                        data.files.push(f);
+                    }
+                }
+                let composed = compose_session_summary(&parsed, &data.files);
+                if !composed.trim().is_empty() && (!data.manual_summary || force) {
+                    data.summary = composed;
+                    data.manual_summary = false;
+                }
+                if use_transcript {
+                    data.summarized_turns = (start_idx + consumed).min(total_turns);
+                }
                 let goal_hint = parsed.goal.clone();
-                let summary_hint = parsed.summary.clone();
                 if (data.goal.trim().is_empty() || force) && !parsed.goal.is_empty() {
                     data.goal = parsed.goal;
-                }
-                if (data.summary.trim().is_empty() || force) && !parsed.summary.is_empty() {
-                    data.summary = parsed.summary;
                 }
                 if !parsed.requirements.is_empty() || force {
                     merge_requirements(
@@ -3624,8 +3971,8 @@ fn invoke<'a>(
                     &mut data,
                     &parsed.next_action,
                     &parsed.waiting_on,
-                    force,
-                    &[&goal_hint, &summary_hint],
+                    true,
+                    &[&goal_hint],
                 );
                 data.updated_at_ms = now;
                 let agent_hint = session_meta
@@ -3863,6 +4210,30 @@ fn handle_session_end_hook(
     .ok()?
 }
 
+static LAST_GIT_REFRESH_MS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+const GIT_REFRESH_DEBOUNCE_MS: u64 = 3_000;
+
+fn should_refresh_git(cwd: &str) -> bool {
+    let key = project_hash(cwd);
+    let now = now_ms();
+    let mut guard = LAST_GIT_REFRESH_MS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(&last) = guard.get(&key) {
+        if now.saturating_sub(last) < GIT_REFRESH_DEBOUNCE_MS {
+            return false;
+        }
+    }
+    if guard.len() >= 256 && !guard.contains_key(&key) {
+        guard.clear();
+    }
+    guard.insert(key, now);
+    true
+}
+
 /// Built-in Agent lifecycle hook handler invoked from `agent_hooks.rs`.
 /// Runs asynchronously and never blocks the agent turn or user hooks.
 pub(crate) fn on_lifecycle_hook(
@@ -3909,7 +4280,7 @@ pub(crate) fn on_lifecycle_hook(
                     })
                     .await;
                 }
-                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git {
+                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git && should_refresh_git(&cwd) {
                     let cp = config_path.clone();
                     let cwd_c = cwd.clone();
                     if let Ok(Ok(updated)) =
@@ -3939,7 +4310,7 @@ pub(crate) fn on_lifecycle_hook(
                 }
             }
             "TurnEnd" => {
-                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git {
+                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git && should_refresh_git(&cwd) {
                     let cp = config_path.clone();
                     let cwd_c = cwd.clone();
                     if let Ok(Ok(updated)) =
@@ -3963,7 +4334,7 @@ pub(crate) fn on_lifecycle_hook(
                                 &state,
                                 &plugin_cfg,
                                 "synthesizeSession",
-                                json!({ "session_id": sid, "cwd": cwd }),
+                                json!({ "session_id": sid, "cwd": cwd, "auto": true }),
                             )
                             .await
                             {
@@ -5133,5 +5504,125 @@ malformed line without delimiters\n";
         assert_eq!(sess.files, vec!["src/app.rs", "src/lib.rs"]);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rolling_summary_compose_parse_and_prompt_block() {
+        let legacy = parse_session_synthesis(
+            r#"{"goal":"修复回归","summary":"已定位","next_action":"跑单测","waiting_on":"无","requirements":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(compose_session_summary(&legacy, &[]), "已定位");
+        assert!(legacy.files_changed.is_empty());
+
+        let rich = parse_session_synthesis(
+            r#"{
+                "goal": "改造 Lumen 会话摘要",
+                "summary": "",
+                "decisions": "- 手动摘要加锁，不被后台覆盖\n- 游标只在 LLM 成功后推进",
+                "completed": "- 完成 lumen.rs 增量游标逻辑",
+                "files_changed": ["src-tauri/src/plugins/lumen.rs", "src\\scripts\\views\\lumen-popovers.js"],
+                "current_progress": "正在跑 cargo test",
+                "pending_requests": "无",
+                "next_action": "跑单测验证",
+                "waiting_on": "无"
+            }"#,
+        )
+        .unwrap();
+        assert!(rich.pending_requests.is_empty());
+        assert_eq!(
+            rich.files_changed,
+            vec![
+                "src-tauri/src/plugins/lumen.rs".to_string(),
+                "src/scripts/views/lumen-popovers.js".to_string()
+            ]
+        );
+        let composed = compose_session_summary(&rich, &["src-tauri/src/plugins/lumen.rs".to_string()]);
+        assert!(composed.contains("## 关键决策与约束"));
+        assert!(composed.contains("## 涉及文件"));
+        assert!(composed.contains("src/scripts/views/lumen-popovers.js"));
+        assert!(!composed.contains("## 未处理要求"));
+        assert!(composed.chars().count() <= SESSION_SUMMARY_MAX_STORE_CHARS);
+
+        let root = temp_dir("session-prompt-block");
+        let config_path = root.join("config.json");
+        let sess = SessionLumenState {
+            session_id: "sess-roll".into(),
+            cwd: "d:/code/panel".into(),
+            goal: "改造 Lumen 会话摘要".into(),
+            summary: composed,
+            manual_summary: true,
+            active_work: ActiveWork {
+                next_action: "跑单测验证".into(),
+                waiting_on: String::new(),
+                key_identifiers: vec!["lumen.rs".into()],
+            },
+            ..Default::default()
+        };
+        save_session_state(&config_path, &sess).unwrap();
+        let block = format_session_prompt_context(&config_path, "sess-roll", "d:/code/panel", 1200);
+        assert!(block.starts_with("<lumen_session_summary>"));
+        assert!(block.ends_with("</lumen_session_summary>"));
+        assert!(block.contains("改造 Lumen 会话摘要"));
+        assert!(block.contains("跑单测验证"));
+        assert!(block.chars().count() <= 1200);
+
+        let tight = format_session_prompt_context(&config_path, "sess-roll", "d:/code/panel", 320);
+        assert!(tight.chars().count() <= 320);
+        assert!(tight.ends_with("</lumen_session_summary>"));
+
+        assert!(format_session_prompt_context(&config_path, "missing", "d:/code/panel", 1200).is_empty());
+        assert!(format_session_prompt_context(&config_path, "", "d:/code/panel", 1200).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rolling_digest_consumes_prefix_without_gaps_and_handles_tool_blocks() {
+        let make_turn = |i: usize| crate::models::HerdrTurn {
+            id: format!("t{i}"),
+            role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
+            timestamp: None,
+            blocks: vec![crate::models::HerdrTurnBlock {
+                block_type: "tool_use".into(),
+                text: None,
+                tool_use_id: Some(format!("tu{i}")),
+                tool_name: Some("edit_file".into()),
+                input_preview: Some(format!("src/file_{i}.rs {}", "x".repeat(300))),
+                output_preview: Some("ok".into()),
+                is_error: false,
+            }],
+        };
+        let turns: Vec<_> = (0..20).map(make_turn).collect();
+        let (text, consumed) = format_rolling_turns_digest(&turns, 1500);
+        assert!(consumed >= 1 && consumed < turns.len());
+        assert!(text.contains("[tool: edit_file]"));
+        assert!(text.contains("src/file_0.rs"));
+        assert!(text.contains(&format!("src/file_{}.rs", consumed - 1)));
+        assert!(!text.contains(&format!("src/file_{}.rs", consumed)));
+
+        let (full, all_consumed) = format_rolling_turns_digest(&turns, 1_000_000);
+        assert_eq!(all_consumed, turns.len());
+        assert!(!full.is_empty());
+        assert_eq!(format_rolling_turns_digest(&[], 1000).1, 0);
+    }
+
+    #[test]
+    fn session_summary_trail_title_uses_short_title_for_multiline_summary() {
+        let sess = SessionLumenState {
+            session_id: "s-long".into(),
+            goal: "滚动压缩 Lumen 摘要".into(),
+            summary: "## 关键决策与约束\n- 第一条很长的决策说明".into(),
+            updated_at_ms: 100,
+            ..Default::default()
+        };
+        let ev = build_session_summary_trail_event("s-long", "claude", &sess).unwrap();
+        assert_eq!(ev.title, "滚动压缩 Lumen 摘要");
+
+        let sess_no_goal = SessionLumenState {
+            goal: String::new(),
+            ..sess
+        };
+        let ev2 = build_session_summary_trail_event("s-long", "claude", &sess_no_goal).unwrap();
+        assert_eq!(ev2.title, "关键决策与约束");
     }
 }

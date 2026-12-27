@@ -324,7 +324,11 @@ export function preview(command, params = {}) {
     case "setSessionGoal": {
       const s = ensureSession(store, params.session_id, params.cwd);
       if (params.goal !== undefined) s.goal = String(params.goal || "").trim();
-      if (params.summary !== undefined) s.summary = String(params.summary || "").trim();
+      if (params.summary !== undefined) {
+        const next = String(params.summary || "").trim();
+        if (next !== (s.summary || "").trim()) s.manual_summary = Boolean(next);
+        s.summary = next;
+      }
       if (params.cwd) s.cwd = String(params.cwd).trim();
       s.updated_at_ms = Date.now();
       saveStore(store);
@@ -401,7 +405,10 @@ export function preview(command, params = {}) {
       const s = ensureSession(store, params.session_id, params.cwd);
       const now = Date.now();
       if (!s.goal || params.force) s.goal = "完善 Lumen 自动填充流程（预览模拟）";
-      if (!s.summary || params.force) s.summary = "已基于当前会话记录完成模拟 AI 合成。";
+      if ((!s.summary || params.force) && (!s.manual_summary || params.force)) {
+        s.summary = "已基于当前会话记录完成模拟 AI 合成。";
+        s.manual_summary = false;
+      }
       s.updated_at_ms = now;
       saveStore(store);
       return buildSessionPayload(s);

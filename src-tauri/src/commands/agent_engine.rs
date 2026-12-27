@@ -1,0 +1,639 @@
+//! Unified Agent Invocation Engine & Turn Trace Inspector.
+//!
+//! All agent calls across Astrism (main chat, Swarm rooms, Galaxia dispersion/handoff,
+//! missions, and Stella) report into this module so context injection, permission_mode
+//! overrides, transport selection, and fallback reasons stay consistent and observable.
+
+use crate::commands::herdr::{self, AgentChatSession, AgentTurnResult, TurnLimit};
+use crate::models::{now_ms, AppState};
+use crate::plugins::agents::AgentPluginConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use tauri::{AppHandle, Emitter};
+
+const MAX_TRACES: usize = 80;
+const TRACE_EVENT: &str = "hub-agent-trace-updated";
+
+static TRACE_SEQ: AtomicU64 = AtomicU64::new(1);
+static TRACE_APP: LazyLock<Mutex<Option<AppHandle>>> = LazyLock::new(|| Mutex::new(None));
+static TURN_TRACES: LazyLock<Mutex<VecDeque<TurnTrace>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::with_capacity(MAX_TRACES)));
+
+pub(crate) fn set_app_handle(app: AppHandle) {
+    if let Ok(mut guard) = TRACE_APP.lock() {
+        *guard = Some(app);
+    }
+}
+
+fn emit_trace_update(trace_id: &str) {
+    let app = TRACE_APP.lock().ok().and_then(|g| g.clone());
+    if let Some(app) = app {
+        let _ = app.emit(TRACE_EVENT, serde_json::json!({ "id": trace_id }));
+    }
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    match trimmed.char_indices().nth(max_chars) {
+        Some((idx, _)) => format!("{}…", &trimmed[..idx]),
+        None => trimmed.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceStage {
+    pub component: String,
+    pub action: String,
+    /// One of: "injected" | "active" | "skipped" | "dedup" | "fallback" | "error"
+    pub status: String,
+    pub chars: usize,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnTrace {
+    pub id: String,
+    /// One of: "chat" | "swarm" | "galaxia_lead" | "galaxia_worker" | "galaxia_mcp" | "mission" | "stella" | "background"
+    pub caller: String,
+    pub agent: String,
+    pub canonical_agent: String,
+    pub cwd: String,
+    pub session_id: String,
+    /// e.g. "herdr-acp" | "custom-acp" | "codex-cli" | "claude-cli" | "streaming-cli" | "legacy-cli" | "native-agent" | "stella-llm"
+    pub transport: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    pub permission_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    pub prompt_preview: String,
+    pub prompt_chars: usize,
+    pub injected_chars: usize,
+    pub reply_chars: usize,
+    /// One of: "running" | "ok" | "error" | "cancelled"
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub stages: Vec<TraceStage>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TraceHandle {
+    id: String,
+}
+
+impl TraceHandle {
+    pub(crate) fn start(
+        caller: &str,
+        agent: &str,
+        canonical_agent: &str,
+        cwd: &str,
+        session_id: &str,
+        model: Option<&str>,
+        thinking: Option<&str>,
+        prompt: &str,
+    ) -> Self {
+        let now = now_ms();
+        let seq = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("trace-{now}-{seq}");
+        let trace = TurnTrace {
+            id: id.clone(),
+            caller: caller.to_string(),
+            agent: agent.to_string(),
+            canonical_agent: canonical_agent.to_string(),
+            cwd: cwd.trim().to_string(),
+            session_id: session_id.trim().to_string(),
+            transport: "resolving".to_string(),
+            fallback_reason: None,
+            permission_mode: "inherit".to_string(),
+            model: model
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            thinking: thinking
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            prompt_preview: truncate_preview(prompt, 180),
+            prompt_chars: prompt.chars().count(),
+            injected_chars: 0,
+            reply_chars: 0,
+            status: "running".to_string(),
+            error: None,
+            started_at_ms: now,
+            finished_at_ms: None,
+            duration_ms: None,
+            stages: Vec::new(),
+        };
+        if let Ok(mut guard) = TURN_TRACES.lock() {
+            if guard.len() >= MAX_TRACES {
+                guard.pop_back();
+            }
+            guard.push_front(trace);
+        }
+        emit_trace_update(&id);
+        Self { id }
+    }
+
+    fn mutate(&self, f: impl FnOnce(&mut TurnTrace)) {
+        if let Ok(mut guard) = TURN_TRACES.lock() {
+            if let Some(t) = guard.iter_mut().find(|item| item.id == self.id) {
+                f(t);
+            }
+        }
+        emit_trace_update(&self.id);
+    }
+
+    pub(crate) fn set_transport(&self, transport: &str, fallback_reason: Option<String>) {
+        let transport = transport.to_string();
+        self.mutate(|t| {
+            t.transport = transport;
+            if fallback_reason.is_some() {
+                t.fallback_reason = fallback_reason;
+            }
+        });
+    }
+
+    pub(crate) fn set_permission_mode(&self, mode: &str) {
+        let mode = mode.trim().to_string();
+        if mode.is_empty() {
+            return;
+        }
+        self.mutate(|t| t.permission_mode = mode);
+    }
+
+    pub(crate) fn stage(
+        &self,
+        component: &str,
+        action: &str,
+        status: &str,
+        chars: usize,
+        detail: impl Into<String>,
+        preview: Option<&str>,
+    ) {
+        let detail = detail.into();
+        let preview = preview
+            .map(|p| truncate_preview(p, 800))
+            .filter(|p| !p.is_empty());
+        let stage = TraceStage {
+            component: component.to_string(),
+            action: action.to_string(),
+            status: status.to_string(),
+            chars,
+            detail,
+            preview,
+            at_ms: now_ms(),
+        };
+        self.mutate(|t| {
+            if status == "injected" {
+                t.injected_chars = t.injected_chars.saturating_add(chars);
+            }
+            t.stages.push(stage);
+        });
+    }
+
+    pub(crate) fn finish_ok(&self, reply_chars: usize) {
+        let now = now_ms();
+        self.mutate(|t| {
+            t.status = "ok".to_string();
+            t.reply_chars = reply_chars;
+            t.finished_at_ms = Some(now);
+            t.duration_ms = Some(now.saturating_sub(t.started_at_ms));
+        });
+    }
+
+    pub(crate) fn finish_err(&self, err: &str) {
+        let now = now_ms();
+        let msg = truncate_preview(err, 400);
+        self.mutate(|t| {
+            t.status = "error".to_string();
+            t.error = Some(msg);
+            t.finished_at_ms = Some(now);
+            t.duration_ms = Some(now.saturating_sub(t.started_at_ms));
+        });
+    }
+
+    pub(crate) fn finish_cancelled(&self) {
+        let now = now_ms();
+        self.mutate(|t| {
+            t.status = "cancelled".to_string();
+            t.error = Some("用户已中止".to_string());
+            t.finished_at_ms = Some(now);
+            t.duration_ms = Some(now.saturating_sub(t.started_at_ms));
+        });
+    }
+}
+
+/// Prepared turn context produced by the single unified engine.
+/// Used by interactive chat (`dispatch_chat_turn`), Swarm rooms, Missions, and Galaxia.
+pub(crate) struct PreparedTurnContext {
+    pub custom_cmd: Option<String>,
+    pub plugin_cfg: AgentPluginConfig,
+    pub system_prompt: Option<String>,
+    pub memory_block: Option<String>,
+    pub is_resumed: bool,
+}
+
+/// Single unified context builder for all non-Stella Agent invocations.
+/// Guarantees:
+/// - Lumen is NEVER passively injected into Coding Agent prompts.
+/// - Mirage reads strictly from in-memory `AppState.mirage_state` and defaults to off for Coding Agents.
+/// - Per-call `permission_mode` overrides `plugin_cfg.permission_mode` consistently across all callers.
+/// - Every component participation (injected / skipped / dedup) is recorded into `TraceHandle`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prepare_turn_context(
+    state: &AppState,
+    trace: &TraceHandle,
+    agent: &str,
+    cwd: &str,
+    prompt: &str,
+    dedup_session_id: &str,
+    agent_session_id: Option<&str>,
+    permission_mode_override: Option<&str>,
+    enforce_enabled: bool,
+) -> Result<PreparedTurnContext, String> {
+    let is_resumed = agent_session_id
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"));
+
+    let (
+        custom_cmd,
+        mut plugin_cfg,
+        iris_enabled,
+        has_mcp,
+        lumen_disabled,
+        mirage_disabled,
+        mirage_enabled_for_agent,
+        system_prompt,
+        raw_memory,
+    ) = {
+        let cfg = state.config.read().await;
+        let dreaming = state.mirage_state.read().await;
+        let custom_cmd = herdr::custom_agent_command_for(&cfg, agent);
+        if enforce_enabled {
+            herdr::check_agent_dispatch_allowed_for(&cfg, agent, custom_cmd.is_some())?;
+        }
+        let has_mcp = custom_cmd.is_none() && state.mcp.is_some();
+        let iris_enabled = !cfg.plugins.is_plugin_disabled("iris");
+        let lumen_disabled = cfg.plugins.is_plugin_disabled("lumen");
+        let mirage_disabled = cfg.plugins.is_plugin_disabled("mirage");
+        let mirage_enabled_for_agent =
+            crate::plugins::mirage::is_enabled_for_target(&cfg.plugins, agent);
+
+        let (sys_prompt, mem_block) = crate::agent_hooks::build_turn_context_hooks(
+            &state.config_path,
+            &cfg.plugins,
+            &dreaming,
+            agent,
+            cwd,
+            prompt,
+            has_mcp,
+        );
+        (
+            custom_cmd,
+            cfg.plugins.agent_config(agent),
+            iris_enabled,
+            has_mcp,
+            lumen_disabled,
+            mirage_disabled,
+            mirage_enabled_for_agent,
+            sys_prompt,
+            mem_block,
+        )
+    };
+
+    // Apply per-call permission_mode override consistently (fixes Galaxia fake permission_mode).
+    if let Some(mode) = permission_mode_override
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "inherit")
+    {
+        plugin_cfg.permission_mode = mode.to_string();
+    }
+    let effective_perm = if plugin_cfg.permission_mode.trim().is_empty() {
+        "inherit"
+    } else {
+        plugin_cfg.permission_mode.trim()
+    };
+    trace.set_permission_mode(effective_perm);
+
+    // Record static system prompt (Iris + MCP Bridge)
+    if let Some(ref sys) = system_prompt {
+        let chars = sys.chars().count();
+        let label = match (iris_enabled, has_mcp) {
+            (true, true) => "Iris + MCP Bridge",
+            (true, false) => "Iris",
+            (false, true) => "MCP Bridge",
+            (false, false) => "System Prompt",
+        };
+        trace.stage(
+            label,
+            "注入静态系统提示词",
+            "injected",
+            chars,
+            format!("已注入静态提示词（{chars} 字）"),
+            Some(sys),
+        );
+    } else {
+        trace.stage(
+            "Iris / MCP Bridge",
+            "跳过静态提示词",
+            "skipped",
+            0,
+            "Iris 已禁用且未启用 MCP Bridge",
+            None,
+        );
+    }
+
+    // Explicitly record Lumen as NOT passively injected
+    trace.stage(
+        "Lumen",
+        "未被动注入",
+        "skipped",
+        0,
+        if lumen_disabled {
+            "Lumen 插件已禁用"
+        } else {
+            "按规范不向 Coding Agent 被动注入 Lumen（仅后台更新状态供 UI 与按需读取）"
+        },
+        None,
+    );
+
+    // Record Mirage + Context Dedup
+    let memory_block = if let Some(ref mem) = raw_memory {
+        let mem_chars = mem.chars().count();
+        let deduped = crate::agent_hooks::dedup_session_turn_context(
+            dedup_session_id,
+            is_resumed && custom_cmd.is_none(),
+            Some(mem.clone()),
+        );
+        if let Some(ref kept) = deduped {
+            trace.stage(
+                "Mirage",
+                "注入长期记忆（内存态检索）",
+                "injected",
+                kept.chars().count(),
+                format!("已为 {agent} 注入长期记忆（{} 字）", kept.chars().count()),
+                Some(kept),
+            );
+        } else {
+            trace.stage(
+                "Context Dedup",
+                "复聊去重跳过",
+                "dedup",
+                0,
+                format!("与本会话上一次注入的 Mirage 记忆（{mem_chars} 字）一致，已跳过重复注入"),
+                None,
+            );
+        }
+        deduped
+    } else {
+        let reason = if mirage_disabled {
+            "Mirage 插件已禁用"
+        } else if !mirage_enabled_for_agent {
+            "Mirage 默认仅对 Stella 开启，当前 Coding Agent 已关闭"
+        } else {
+            "当前无匹配或置顶的长期记忆条目"
+        };
+        trace.stage("Mirage", "未注入记忆", "skipped", 0, reason, None);
+        None
+    };
+
+    Ok(PreparedTurnContext {
+        custom_cmd,
+        plugin_cfg,
+        system_prompt,
+        memory_block,
+        is_resumed,
+    })
+}
+
+/// Request parameters for headless / non-chat-window invocations
+/// (Swarm rooms, Galaxia lead/workers/MCP, Missions, Background tasks).
+pub(crate) struct HeadlessInvokeRequest<'a> {
+    pub caller: &'a str,
+    pub agent: &'a str,
+    pub cwd: Option<&'a str>,
+    pub agent_session_id: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub thinking: Option<&'a str>,
+    pub permission_mode: Option<&'a str>,
+    pub ephemeral: bool,
+    pub prompt: &'a str,
+    pub limit: TurnLimit,
+    pub subagent_ext_path: Option<&'a PathBuf>,
+}
+
+/// Single unified headless execution engine.
+/// Routes Native Agent, Custom/Registry ACP plugins, and Built-in Agents through one
+/// consistent pipeline with full `permission_mode` support, context dedup commit, and tracing.
+pub(crate) async fn invoke_headless(
+    state: &AppState,
+    req: HeadlessInvokeRequest<'_>,
+) -> Result<AgentTurnResult, String> {
+    if req.prompt.trim().is_empty() {
+        return Err("Agent 指令不能为空".to_string());
+    }
+    let canonical = crate::plugins::agents::canonical_key(req.agent).unwrap_or(req.agent);
+    let trace = TraceHandle::start(
+        req.caller,
+        req.agent,
+        canonical,
+        req.cwd.unwrap_or(""),
+        req.agent_session_id.unwrap_or(""),
+        req.model,
+        req.thinking,
+        req.prompt,
+    );
+
+    // 1. Native Agent
+    if super::native_agent::is_native(req.agent) {
+        trace.set_transport("native-agent", None);
+        trace.stage(
+            "Aster",
+            "内置模型工具循环",
+            "active",
+            0,
+            "后台协作使用只读工具，不提供交互审批",
+            None,
+        );
+        let res = match req.limit {
+            TurnLimit::Collaboration => {
+                Box::pin(super::native_agent::headless_collaboration(
+                    state,
+                    req.cwd,
+                    req.model,
+                    req.thinking,
+                    req.prompt,
+                    &trace,
+                ))
+                .await
+            }
+            TurnLimit::Background => Box::pin(super::native_agent::headless(
+                state, req.cwd, req.model, req.thinking, req.prompt, &trace,
+            )).await,
+        };
+        match &res {
+            Ok(out) => trace.finish_ok(out.reply.chars().count()),
+            Err(err) => trace.finish_err(err),
+        }
+        return res;
+    }
+
+    // 2. Installed Custom / ACP Registry Plugin
+    if let Some(custom) = herdr::onboarding::installed(state, req.agent).await? {
+        let transport = custom
+            .adapter
+            .as_ref()
+            .map(|a| a.transport.as_str())
+            .unwrap_or("cli");
+        let transport_label = if transport == "acp" {
+            "herdr-acp (custom/registry)"
+        } else {
+            "custom-adapter-cli"
+        };
+        trace.set_transport(transport_label, None);
+        trace.stage(
+            "Agent Adapter",
+            "调用扩展/Registry 插件",
+            "active",
+            0,
+            format!("插件 {} · 传输 {}", custom.id, transport),
+            None,
+        );
+        let session = AgentChatSession {
+            agent: custom.id.clone(),
+            cwd: req.cwd.unwrap_or("").to_string(),
+            agent_session_id: req.agent_session_id.map(str::to_owned),
+            ..Default::default()
+        };
+        let turn = Box::pin(herdr::onboarding::send(
+            None,
+            state,
+            &custom,
+            &session,
+            req.prompt,
+            req.model,
+            req.thinking,
+            &[],
+            req.ephemeral,
+        ));
+        let res = turn.await;
+        return match res {
+            Ok(value) => {
+                let reply = value["reply"].as_str().unwrap_or_default().to_string();
+                trace.finish_ok(reply.chars().count());
+                Ok(AgentTurnResult {
+                    reply,
+                    agent_session_id: value["agent_session_id"].as_str().map(str::to_owned),
+                    mode: transport.to_string(),
+                    ..Default::default()
+                })
+            }
+            Err(err) => {
+                trace.finish_err(&err);
+                Err(err)
+            }
+        };
+    }
+
+    // 3. Built-in or legacy custom CLI agent
+    let prepared = match Box::pin(prepare_turn_context(
+        state,
+        &trace,
+        req.agent,
+        req.cwd.unwrap_or(""),
+        req.prompt,
+        req.agent_session_id.unwrap_or(""),
+        req.agent_session_id,
+        req.permission_mode,
+        false,
+    ))
+    .await
+    {
+        Ok(p) => p,
+        Err(err) => {
+            trace.finish_err(&err);
+            return Err(err);
+        }
+    };
+
+    let transport_label = if prepared.custom_cmd.is_some() {
+        "custom-cli"
+    } else {
+        "headless-cli"
+    };
+    trace.set_transport(
+        transport_label,
+        if prepared.custom_cmd.is_none() {
+            Some("无头协作通道（群聊/分光/任务）使用本地管道执行".to_string())
+        } else {
+            None
+        },
+    );
+    trace.stage(
+        "Execution",
+        "执行内置 Agent 回合",
+        "active",
+        0,
+        format!(
+            "传输={transport_label} · permission_mode={}",
+            if prepared.plugin_cfg.permission_mode.trim().is_empty() {
+                "inherit"
+            } else {
+                prepared.plugin_cfg.permission_mode.trim()
+            }
+        ),
+        None,
+    );
+
+    let res = Box::pin(herdr::run_prepared_headless_turn(
+        state,
+        req.agent,
+        req.cwd,
+        req.agent_session_id,
+        req.model,
+        req.thinking,
+        req.ephemeral,
+        req.prompt,
+        req.limit,
+        req.subagent_ext_path,
+        prepared,
+    ))
+    .await;
+
+    match &res {
+        Ok(out) => trace.finish_ok(out.reply.chars().count()),
+        Err(err) => trace.finish_err(err),
+    }
+    res
+}
+
+#[tauri::command]
+pub async fn agent_engine_list_traces() -> Result<Vec<TurnTrace>, String> {
+    let guard = TURN_TRACES
+        .lock()
+        .map_err(|_| "读取调用链路记录失败".to_string())?;
+    Ok(guard.iter().cloned().collect())
+}
+
+#[tauri::command]
+pub async fn agent_engine_clear_traces() -> Result<(), String> {
+    if let Ok(mut guard) = TURN_TRACES.lock() {
+        guard.clear();
+    }
+    emit_trace_update("cleared");
+    Ok(())
+}

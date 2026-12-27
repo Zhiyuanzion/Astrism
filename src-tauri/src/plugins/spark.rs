@@ -35,9 +35,6 @@ const LUMEN_CONTEXT_MAX_CHARS: usize = 1600;
 static INFLIGHT: LazyLock<Mutex<HashMap<String, watch::Sender<bool>>>> =
     LazyLock::new(Mutex::default);
 
-fn default_true() -> bool {
-    true
-}
 
 fn default_mode() -> String {
     MODE_EFFICIENT.to_string()
@@ -50,7 +47,7 @@ fn default_timeout_secs() -> u64 {
 fn default_agent_policies() -> BTreeMap<String, bool> {
     crate::plugins::agents::ALL_SPECS
         .iter()
-        .map(|spec| (spec.agent_key.to_string(), spec.agent_key == "codex"))
+        .map(|spec| (spec.agent_key.to_string(), false))
         .collect()
 }
 
@@ -75,7 +72,7 @@ pub struct Config {
     /// Global default tier: `"efficient"` (default) or `"boost"`.
     #[serde(default = "default_mode")]
     pub mode: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub takeover_codex: bool,
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
@@ -91,7 +88,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: default_mode(),
-            takeover_codex: true,
+            takeover_codex: false,
             timeout_secs: default_timeout_secs(),
             agent_policies: default_agent_policies(),
             codex_original_setting: None,
@@ -414,14 +411,17 @@ pub fn is_agent_enabled(cfg: &PluginConfig, agent: &str) -> bool {
         return false;
     }
     let key = canonical_agent_key(agent);
+    if key == "codex" {
+        return false;
+    }
     cfg.spark.agent_policies.get(&key).copied().unwrap_or(false)
 }
 
 fn strategy_for_agent(agent: &str, mode: &str) -> (&'static str, &'static str) {
     if agent == "codex" {
         return (
-            "codex-native-setting",
-            "仅接管 ~/.codex/config.toml 原生设置，使用 Codex 自带输入预测",
+            "codex-native-disabled",
+            "已禁用 Spark，直接使用 Codex 原生输入预测（不改写 ~/.codex/config.toml）",
         );
     }
     match normalize_mode(mode) {

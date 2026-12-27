@@ -307,6 +307,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
+            commands::agent_engine::set_app_handle(app.handle().clone());
             let config_dir = app
                 .path()
                 .app_config_dir()
@@ -499,6 +500,8 @@ pub fn run() {
             herdr_approvals_pending,
             herdr_approval_resolve,
             hub_copy_text,
+            commands::agent_engine::agent_engine_list_traces,
+            commands::agent_engine::agent_engine_clear_traces,
             mcp_bridge::hub_mcp_info,
             agent_hooks::hub_agent_hooks,
             worktrees::hub_worktrees,

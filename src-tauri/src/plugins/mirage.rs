@@ -73,7 +73,17 @@ fn next_id(prefix: &str) -> String {
     format!("{prefix}-{}-{seq}", now_ms())
 }
 
+static DREAM_SCHEDULE_WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
 fn default_apply_agents() -> BTreeMap<String, bool> {
+    builtin_targets()
+        .into_iter()
+        .map(|(key, _, _, _)| (key.to_string(), key == STELLA_TARGET))
+        .collect()
+}
+
+fn default_source_agents() -> BTreeMap<String, bool> {
     builtin_targets()
         .into_iter()
         .map(|(key, _, _, _)| (key.to_string(), true))
@@ -112,7 +122,7 @@ pub struct Config {
     pub default_for_custom: bool,
     #[serde(default = "default_apply_agents")]
     pub apply_agents: BTreeMap<String, bool>,
-    #[serde(default = "default_apply_agents")]
+    #[serde(default = "default_source_agents")]
     pub source_agents: BTreeMap<String, bool>,
 }
 
@@ -127,7 +137,7 @@ impl Default for Config {
             max_prompt_chars: 2000,
             default_for_custom: false,
             apply_agents: default_apply_agents(),
-            source_agents: default_apply_agents(),
+            source_agents: default_source_agents(),
         }
     }
 }
@@ -381,6 +391,7 @@ fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
                     return Err("自动做梦间隔不能超过 1440 分钟".to_string());
                 }
                 next.auto_dream_minutes = n;
+                DREAM_SCHEDULE_WAKE.notify_one();
             }
             "max_prompt_chars" => {
                 let n = value
@@ -476,8 +487,10 @@ pub(crate) fn is_enabled_for_target(cfg: &PluginConfig, target: &str) -> bool {
     if let Some(&enabled) = cfg.mirage.apply_agents.get(&key) {
         return enabled;
     }
-    if is_builtin_target(&key) {
+    if key == STELLA_TARGET {
         true
+    } else if is_builtin_target(&key) {
+        false
     } else {
         cfg.mirage.default_for_custom
     }
@@ -1034,10 +1047,10 @@ pub(crate) fn stella_recall(state: &MirageState, query: &str, limit: usize) -> V
     recall_for_target(state, STELLA_TARGET, query, None, None, limit.clamp(1, 3))
 }
 
-/// Render relevant and pinned memories for a target from its persisted Mirage state.
+/// Render relevant and pinned memories for a target directly from in-memory Mirage state.
 pub fn build_query_aware_prompt(
-    config_path: &Path,
     cfg: &PluginConfig,
+    state: &MirageState,
     target: &str,
     query: Option<&str>,
     cwd: Option<&str>,
@@ -1045,9 +1058,8 @@ pub fn build_query_aware_prompt(
     if !is_enabled_for_target(cfg, target) {
         return None;
     }
-    let state = load_persisted_state(&resolve_mirage_path(config_path), &[]);
     let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
-        return render_memory_block(cfg, &state, target);
+        return render_memory_block(cfg, state, target);
     };
 
     let key = canonical_target_key(target);
@@ -1063,8 +1075,8 @@ pub fn build_query_aware_prompt(
         Some(basename) => format!("{query} {basename}"),
         None => query.to_string(),
     };
-    let hits = search_memories(prompt_items(&state, &key), &query, DEFAULT_SEARCH_LIMIT);
-    let mut pinned: Vec<_> = prompt_items(&state, &key)
+    let hits = search_memories(prompt_items(state, &key), &query, DEFAULT_SEARCH_LIMIT);
+    let mut pinned: Vec<_> = prompt_items(state, &key)
         .filter(|item| item.pinned)
         .collect();
     pinned.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
@@ -1075,7 +1087,7 @@ pub fn build_query_aware_prompt(
         .chain(pinned.into_iter().map(|item| (item, false)))
         .filter(|(item, _)| seen.insert(item.id.as_str()))
         .collect();
-    render_prompt(cfg, &state, &key, items, true)
+    render_prompt(cfg, state, &key, items, true)
 }
 
 pub(crate) fn render_memory_block(
@@ -3538,6 +3550,7 @@ fn invoke<'a>(
                             return Err("自动做梦间隔不能超过 1440 分钟".to_string());
                         }
                         r.auto_dream_minutes = minutes;
+                        DREAM_SCHEDULE_WAKE.notify_one();
                     }
                     if let Some(chars) = args.max_prompt_chars {
                         if !(400..=16000).contains(&chars) {
@@ -3668,23 +3681,36 @@ fn invoke<'a>(
     })
 }
 
-fn background(app: AppHandle, cfg: PluginConfig) -> BoxFuture<'static, ()> {
+fn background(app: AppHandle, _cfg: PluginConfig) -> BoxFuture<'static, ()> {
     Box::pin(async move {
-        let minutes = cfg.mirage.auto_dream_minutes;
-        if minutes == 0 {
-            std::future::pending::<()>().await;
-            return;
-        }
         // Delay first background check slightly so startup stays crisp.
-        tokio::time::sleep(Duration::from_secs(90)).await;
-        let interval = Duration::from_secs(minutes.saturating_mul(60));
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(90)) => {}
+            _ = DREAM_SCHEDULE_WAKE.notified() => {}
+        }
         loop {
             let state = app.state::<AppState>();
+            let minutes = {
+                let cfg = state.config.read().await;
+                if cfg.plugins.is_plugin_disabled(PLUGIN_ID) {
+                    0
+                } else {
+                    cfg.plugins.mirage.auto_dream_minutes
+                }
+            };
+            if minutes == 0 {
+                DREAM_SCHEDULE_WAKE.notified().await;
+                continue;
+            }
             if let Ok(true) = run_consolidation_cycle(&state, false, true).await {
                 let payload = state_payload(&state).await;
                 let _ = app.emit(EVENT_UPDATED, payload);
             }
-            tokio::time::sleep(interval).await;
+            let interval = Duration::from_secs(minutes.saturating_mul(60));
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = DREAM_SCHEDULE_WAKE.notified() => {}
+            }
         }
     })
 }
@@ -3700,10 +3726,10 @@ mod tests {
         assert!(is_taking_over_nexus(&cfg));
         assert_eq!(canonical_target_key(" Stella "), "nexus");
         assert_eq!(canonical_target_key("GALAXIA"), "swarm");
-        assert!(is_enabled_for_target(&cfg, "galaxia"));
         assert!(is_enabled_for_target(&cfg, "nexus"));
-        assert!(is_enabled_for_target(&cfg, "antigravity"));
-        assert!(is_enabled_for_target(&cfg, "custom:omp"));
+        assert!(!is_enabled_for_target(&cfg, "galaxia"));
+        assert!(!is_enabled_for_target(&cfg, "antigravity"));
+        assert!(!is_enabled_for_target(&cfg, "custom:omp"));
         assert!(!is_enabled_for_target(&cfg, "my-custom-cli"));
 
         PLUGIN
@@ -3715,12 +3741,12 @@ mod tests {
                     "auto_dream_minutes": 45,
                     "max_prompt_chars": 2400,
                     "default_for_custom": "true",
-                    "apply_agents": { "antigravity": false, "custom:omp": false }
+                    "apply_agents": { "antigravity": true, "custom:omp": false }
                 })),
             )
             .unwrap();
         assert!(!is_taking_over_nexus(&cfg));
-        assert!(!is_enabled_for_target(&cfg, "agy"));
+        assert!(is_enabled_for_target(&cfg, "agy"));
         assert!(!is_enabled_for_target(&cfg, "omp"));
         assert!(is_enabled_for_target(&cfg, "my-custom-cli"));
 
@@ -3737,6 +3763,8 @@ mod tests {
     #[test]
     fn strip_and_render_respect_policies_expiry_and_budget() {
         let mut cfg = PluginConfig::default();
+        cfg.mirage.apply_agents.insert("claude".into(), true);
+        cfg.mirage.apply_agents.insert("codex".into(), true);
         cfg.mirage.max_prompt_chars = 520;
         let mirage = MirageState {
             summary_md: "用户偏好中文结论先行，前端直接写，Rust 后端注重测试覆盖。".to_string(),
@@ -4345,11 +4373,11 @@ mod tests {
             ],
             ..Default::default()
         };
-        let cfg_path = dir.0.join("config.json");
-        persist_mirage_state(&resolve_mirage_path(&cfg_path), &state).unwrap();
+        let _ = dir;
         let mut cfg = PluginConfig::default();
+        cfg.mirage.apply_agents.insert("codex".into(), true);
         let build = |cfg: &PluginConfig, query| {
-            build_query_aware_prompt(&cfg_path, cfg, "codex", query, Some(r"D:\code\Astrism\"))
+            build_query_aware_prompt(cfg, &state, "codex", query, Some(r"D:\code\Astrism\"))
         };
         let prompt = build(&cfg, Some("中文汇报")).unwrap();
         assert!(prompt.starts_with("<mirage_memory target=\"codex\" mode=\"unified\">"));
@@ -4436,7 +4464,8 @@ mod tests {
             items: vec![active_anchored],
             ..Default::default()
         };
-        let cfg = PluginConfig::default();
+        let mut cfg = PluginConfig::default();
+        cfg.mirage.apply_agents.insert("codex".into(), true);
         let rendered = render_memory_block(&cfg, &state, "codex").unwrap();
         assert!(rendered.contains("事件:2026-12-20T09:30:00+08:00"));
         assert!(rendered.contains("保存:"));
@@ -4455,16 +4484,16 @@ mod tests {
             items: vec![memory("m1", "始终先跑 cargo test 再汇报")],
             ..Default::default()
         };
-        let cfg_path = dir.0.join("config.json");
-        persist_mirage_state(&resolve_mirage_path(&cfg_path), &state).unwrap();
-        let cfg = PluginConfig::default();
+        let _ = dir;
+        let mut cfg = PluginConfig::default();
+        cfg.mirage.apply_agents.insert("claude".into(), true);
 
         let rendered = render_memory_block(&cfg, &state, "claude").unwrap();
         assert!(rendered.contains("mirage_search"));
         assert!(rendered.ends_with(&format!("{SUBSET_DISCLAIMER}\n</mirage_memory>")));
 
         let query_rendered =
-            build_query_aware_prompt(&cfg_path, &cfg, "claude", Some("cargo test"), None).unwrap();
+            build_query_aware_prompt(&cfg, &state, "claude", Some("cargo test"), None).unwrap();
         assert!(query_rendered.contains("mirage_search"));
         assert!(query_rendered.ends_with(&format!("{SUBSET_DISCLAIMER}\n</mirage_memory>")));
     }
@@ -4504,7 +4533,8 @@ mod tests {
             items,
             ..Default::default()
         };
-        let cfg = PluginConfig::default();
+        let mut cfg = PluginConfig::default();
+        cfg.mirage.apply_agents.insert("codex".into(), true);
         let block = render_memory_block(&cfg, &state, "codex").unwrap();
         let pos_new = block.find("较晚创建").unwrap();
         let pos_old = block.find("较早创建但刚编辑").unwrap();

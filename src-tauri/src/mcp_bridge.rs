@@ -891,7 +891,9 @@ mod tests {
     #[tokio::test]
     async fn native_agent_tools_work_without_any_mcp_bridge_and_gate_mutations() {
         use crate::native_plugin_tools::{native_definitions, NativeCall, NativeScope};
-        let (state, mut rx) = test_state(HubConfig::default());
+        let mut cfg = HubConfig::default();
+        cfg.plugins.mirage.apply_agents.insert("native".into(), true);
+        let (state, mut rx) = test_state(cfg);
         assert!(state.mcp.is_none());
         let root = state.config_path.parent().unwrap().join("project");
         std::fs::create_dir_all(&root).unwrap();

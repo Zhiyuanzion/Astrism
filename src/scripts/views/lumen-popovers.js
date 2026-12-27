@@ -1391,15 +1391,16 @@ export async function openSessionLumenPopover(
         <div class="lumen-meta-strip">
           <span class="lumen-badge is-accent">${activeCount} 项进行中</span>
           <span class="lumen-badge">${trail.length} 条轨迹</span>
+          ${data.manual_summary ? `<span class="lumen-badge is-neutral" title="手动保存的摘要不会被后台自动摘要覆盖；点击 AI 填充可重新生成">手动摘要已锁定</span>` : ""}
           ${files.length ? `<span class="lumen-badge is-mono">${files.length} 个关联文件</span>` : ""}
         </div>
         <div class="lumen-field-group">
           <label class="lumen-field-label" for="lumen-session-goal">会话目标</label>
           <input id="lumen-session-goal" class="lumen-input" type="text" data-goal-input placeholder="当前会话要完成的核心目标…" value="${esc(data.goal || "")}" />
-          <label class="lumen-field-label" for="lumen-session-summary">进展摘要</label>
-          <textarea id="lumen-session-summary" class="lumen-textarea" data-summary-input placeholder="当前进展、关键决定或待确认事项…">${esc(data.summary || "")}</textarea>
+          <label class="lumen-field-label" for="lumen-session-summary">会话压缩摘要（滚动更新）</label>
+          <textarea id="lumen-session-summary" class="lumen-textarea" rows="8" data-summary-input placeholder="目标与约束、关键决策、已完成工作、改动文件、当前进度、未处理要求…">${esc(data.summary || "")}</textarea>
           <div class="lumen-field-foot">
-            <span>保存后立即同步至 Agent 上下文</span>
+            <span>保存后注入当前会话上下文；后台按对话增量滚动压缩</span>
             <button type="button" class="lumen-save-btn" data-save-goal>保存</button>
           </div>
         </div>
@@ -1600,7 +1601,7 @@ export async function openSessionLumenPopover(
     try {
       const modelHint = shell.getSelectedModel();
       shell.setStatus(modelHint ? `正在调用 ${modelHint} 合成会话状态…` : "正在调用默认模型合成会话状态…");
-      data = await lumen.synthesizeSession(sid, cwdStr);
+      data = await lumen.synthesizeSession(sid, cwdStr, undefined, true);
       if (!shell.isAlive()) return;
       shell.setStatus("AI 填充已完成", "ok");
       paint();

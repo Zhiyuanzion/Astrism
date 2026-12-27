@@ -1,4 +1,5 @@
 pub(crate) mod native_agent;
+pub mod agent_engine;
 pub mod agents;
 pub mod approvals;
 pub mod attachments;

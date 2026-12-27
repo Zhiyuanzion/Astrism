@@ -1214,10 +1214,11 @@ pub fn commit_session_turn_context(session_id: &str, context: Option<&str>) {
     guard.insert(key.to_string(), hash);
 }
 
-/// Unified `TurnStart` context injection hook for Iris, Lumen, and Mirage.
-/// Returns `(static_system_prompt, dynamic_memory_and_lumen_context)`.
+/// Unified `TurnStart` context injection hook for Iris/MCP and Mirage.
+/// Lumen is intentionally NOT passively injected into agent prompts.
+/// Returns `(static_system_prompt, dynamic_memory_context)`.
 pub fn build_turn_context_hooks(
-    config_path: &Path,
+    _config_path: &Path,
     cfg: &crate::plugins::PluginConfig,
     mirage_state: &crate::plugins::mirage::MirageState,
     agent: &str,
@@ -1227,32 +1228,22 @@ pub fn build_turn_context_hooks(
 ) -> (Option<String>, Option<String>) {
     let system_tools_prompt = build_static_system_prompt(cfg, has_mcp);
 
-    let mut context_parts: Vec<String> = Vec::new();
-    if !cfg.is_plugin_disabled("lumen") && !cwd.trim().is_empty() {
-        let max_chars = cfg.lumen.max_prompt_chars.min(12_000);
-        let lumen_ctx = crate::plugins::lumen::format_prompt_context(config_path, cwd, max_chars);
-        if !lumen_ctx.trim().is_empty() {
-            context_parts.push(lumen_ctx);
-        }
-    }
-
-    if !cfg.is_plugin_disabled("mirage") {
+    let memory_ctx = if !cfg.is_plugin_disabled("mirage") {
         let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd);
-        let memory_ctx = crate::plugins::mirage::build_query_aware_prompt(
-            config_path,
+        crate::plugins::mirage::build_query_aware_prompt(
             cfg,
+            mirage_state,
             agent,
             Some(user_prompt),
             cwd_opt,
         )
-        .or_else(|| crate::plugins::mirage::render_memory_block(cfg, mirage_state, agent));
-        if let Some(mem) = memory_ctx.filter(|s| !s.trim().is_empty()) {
-            context_parts.push(mem);
-        }
-    }
+        .or_else(|| crate::plugins::mirage::render_memory_block(cfg, mirage_state, agent))
+        .filter(|s| !s.trim().is_empty())
+    } else {
+        None
+    };
 
-    let memory_and_lumen = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
-    (system_tools_prompt, memory_and_lumen)
+    (system_tools_prompt, memory_ctx)
 }
 
 /// The native agent invokes in-process tools directly, so no MCP request will run the
@@ -1742,6 +1733,7 @@ mod tests {
         std::fs::write(&mirage_path, serde_json::to_vec(&mirage_state).unwrap()).unwrap();
 
         let cfg = crate::plugins::PluginConfig::default();
+        // Default config: Lumen is never passively injected, and Mirage defaults to Stella-only.
         let (iris, ctx) = build_turn_context_hooks(
             &config_path,
             &cfg,
@@ -1755,12 +1747,26 @@ mod tests {
         assert!(iris_text.contains(crate::mcp_bridge::intelligent_ui_system_prompt(true)));
         assert!(iris_text.contains("lumen_update_state"));
         assert!(iris_text.contains("iris_edit_intent"));
-        let ctx_text = ctx.expect("expected lumen + mirage context");
-        assert!(ctx_text.contains("feat/stella-galaxia"));
-        assert!(ctx_text.contains("统一 Hook 管道"));
+        assert!(ctx.is_none());
+
+        // When codex explicitly opts into Mirage, Mirage memory is injected while Lumen stays out.
+        let mut with_mirage = cfg.clone();
+        with_mirage.mirage.apply_agents.insert("codex".into(), true);
+        let (_iris, ctx) = build_turn_context_hooks(
+            &config_path,
+            &with_mirage,
+            &mirage_state,
+            "codex",
+            &cwd,
+            "Hook 管道",
+            true,
+        );
+        let ctx_text = ctx.expect("expected mirage context when opted in");
+        assert!(!ctx_text.contains("feat/stella-galaxia"));
+        assert!(!ctx_text.contains("统一 Hook 管道\n"));
         assert!(ctx_text.contains("统一 Hook 管道上下文"));
 
-        let mut no_iris = cfg.clone();
+        let mut no_iris = with_mirage.clone();
         no_iris.set_plugin_disabled_for_test("iris");
         let (iris, ctx) = build_turn_context_hooks(
             &config_path,
@@ -1776,29 +1782,10 @@ mod tests {
         assert!(!mcp_only.contains("<ui-card"));
         assert!(mcp_only.contains("galaxia_disperse"));
         let ctx_text = ctx.unwrap();
-        assert!(ctx_text.contains("feat/stella-galaxia"));
-        assert!(ctx_text.contains("统一 Hook 管道上下文"));
-
-        let mut no_lumen = cfg.clone();
-        no_lumen.set_plugin_disabled_for_test("lumen");
-        let (iris, ctx) = build_turn_context_hooks(
-            &config_path,
-            &no_lumen,
-            &mirage_state,
-            "codex",
-            &cwd,
-            "Hook 管道",
-            false,
-        );
-        assert_eq!(
-            iris.as_deref(),
-            Some(crate::mcp_bridge::intelligent_ui_system_prompt(false))
-        );
-        let ctx_text = ctx.unwrap();
         assert!(!ctx_text.contains("feat/stella-galaxia"));
         assert!(ctx_text.contains("统一 Hook 管道上下文"));
 
-        let mut no_mirage = cfg.clone();
+        let mut no_mirage = with_mirage.clone();
         no_mirage.set_plugin_disabled_for_test("mirage");
         let (iris, ctx) = build_turn_context_hooks(
             &config_path,
@@ -1809,12 +1796,13 @@ mod tests {
             "Hook 管道",
             false,
         );
-        assert!(iris.is_some());
-        let ctx_text = ctx.unwrap();
-        assert!(ctx_text.contains("feat/stella-galaxia"));
-        assert!(!ctx_text.contains("统一 Hook 管道上下文"));
+        assert_eq!(
+            iris.as_deref(),
+            Some(crate::mcp_bridge::intelligent_ui_system_prompt(false))
+        );
+        assert!(ctx.is_none());
 
-        let mut all_off = cfg;
+        let mut all_off = with_mirage;
         all_off.set_plugin_disabled_for_test("iris");
         all_off.set_plugin_disabled_for_test("lumen");
         all_off.set_plugin_disabled_for_test("mirage");

@@ -303,6 +303,10 @@ async function invokeCmd(cmd, args = {}) {
     throw new Error("浏览器预览不能上传或读取本机附件，请使用 Panel 桌面客户端。");
   }
   switch (cmd) {
+    case "agent_engine_list_traces":
+      return [];
+    case "agent_engine_clear_traces":
+      return null;
     case "hub_mcp_info":
       return { running:false, preview:true, tools:["hub_ui_render","hub_list_agents","hub_delegate_agent","hub_handoff_agent"], recent:[] };
     case "hub_agent_hooks":
@@ -996,6 +1000,21 @@ async function invokeCmd(cmd, args = {}) {
         ai_annotated: useAi,
         dirty: false,
         truncated: false,
+        flow:{
+          version:1,
+          points:[
+            ["load","src/scripts/views/iris-arch.js",731,"fn"],
+            ["irisScanProjectArch","src/scripts/api.js",1149,"fn"],
+            ["iris_scan_project_arch","src-tauri/src/commands/project_arch.rs",1194,"command"],
+            ["load_project_state","src-tauri/src/plugins/lumen.rs",567,"fn"],
+            ["scan_project_architecture","src-tauri/src/commands/project_arch.rs",879,"fn"],
+            ["save_arch_cache","src-tauri/src/plugins/lumen.rs",2095,"fn"],
+            ["读取文件","src-tauri/src/commands/project_arch.rs",898,"read"],
+            ["walk_source_files","src-tauri/src/commands/project_arch.rs",134,"fn"],
+            ["write_atomic","src-tauri/src/commands/mod.rs",25,"fn"]
+          ].map(([name,file,line,kind])=>({name,file,line,kind})),
+          links:[[0,1,746,"call"],[1,2,1150,"ipc"],[2,3,1208,"call"],[2,4,1220,"call"],[2,5,1229,"call"],[4,6,898,"read"],[4,7,885,"call"],[5,8,2111,"call"]].map(([from,to,line,kind])=>({from,to,line,kind}))
+        },
         nodes: [
           {
             id: "src/scripts/views",
@@ -1068,6 +1087,8 @@ async function invokeCmd(cmd, args = {}) {
 
 export const api = {
   bridgeStatus: () => invokeCmd("hub_mcp_info"),
+  agentEngineListTraces: () => invokeCmd("agent_engine_list_traces"),
+  agentEngineClearTraces: () => invokeCmd("agent_engine_clear_traces"),
   agentHooks: (rules = null) => invokeCmd("hub_agent_hooks", {rules}),
   reviewGit: (cwd, action, args = {}) => invokeCmd("hub_review", {cwd, action, ...args}),
   worktrees: (cwd, action = "list", path = null, branch = null) => invokeCmd("hub_worktrees", {cwd, action, path, branch}),

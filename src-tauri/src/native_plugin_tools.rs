@@ -258,7 +258,6 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tasks": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 12,
                         "description": "并行委派的子任务列表",
                         "items": {
                             "type": "object",
@@ -1132,11 +1131,6 @@ async fn handle_galaxia_disperse(
     if raw_tasks.is_empty() {
         return Err(ToolError::Execution(
             "galaxia_disperse 的 tasks 不能为空".into(),
-        ));
-    }
-    if raw_tasks.len() > 12 {
-        return Err(ToolError::Execution(
-            "galaxia_disperse 单次最多支持 12 个并行子任务".into(),
         ));
     }
     let mut tasks = Vec::with_capacity(raw_tasks.len());
