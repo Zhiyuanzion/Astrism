@@ -368,6 +368,9 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   });
   list.addEventListener("keydown",e => {
     if (e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || !["ArrowDown","ArrowUp","Home","End","ArrowRight","ArrowLeft"].includes(e.key)) return;
+    // Alt+Left/Right belongs to the global conversation-history shortcuts.
+    // Do not consume it as local folder-tree navigation.
+    if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
     const focused = e.target.closest(".conv-row,.folder-open-btn,.folder-toggle");
     if (!focused) return;
     e.preventDefault();
