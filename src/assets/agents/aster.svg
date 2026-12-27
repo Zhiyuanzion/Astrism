@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>Aster</title>
+  <defs>
+    <linearGradient id="aster-main" x1="36" y1="24" x2="220" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="aster-sub" x1="48" y1="48" x2="208" y2="208" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="aster-facet" x1="128" y1="76" x2="128" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="100%" stop-color="#BAE6FD"/>
+    </linearGradient>
+  </defs>
+  <!-- Subtle orbital precision ring -->
+  <circle cx="128" cy="128" r="84" stroke="#3B82F6" stroke-opacity="0.34" stroke-width="4" stroke-dasharray="12 12"/>
+  <!-- Secondary 45-deg prism rays -->
+  <path d="M128 42 L145 111 L214 128 L145 145 L128 214 L111 145 L42 128 L111 111 Z" transform="rotate(45 128 128)" fill="url(#aster-sub)" fill-opacity="0.62"/>
+  <!-- Primary 4-point Aster star -->
+  <path d="M128 16 L153 103 L240 128 L153 153 L128 240 L103 153 L16 128 L103 103 Z" fill="url(#aster-main)"/>
+  <!-- Faceted inner core -->
+  <path d="M128 78 L147 128 L128 178 L109 128 Z" fill="url(#aster-facet)" fill-opacity="0.9"/>
+  <circle cx="128" cy="128" r="11" fill="#1E3A8A"/>
+  <circle cx="128" cy="128" r="4.5" fill="#E0F2FE"/>
+</svg>

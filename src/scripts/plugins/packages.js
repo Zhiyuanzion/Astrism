@@ -35,6 +35,8 @@ export const icons = {
 
 // Dedicated multi-element SVG logos for built-in non-agent plugins.
 export const customLogos = {
+  // Aster: faceted 8-point astral star emblem for Astrism's built-in agent
+  aster: `<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.15" stroke-dasharray="2.4 2.4" opacity="0.45"/><path d="M12 4.8l1.45 5.75L19.2 12l-5.75 1.45L12 19.2l-1.45-5.75L4.8 12l5.75-1.45Z" transform="rotate(45 12 12)" fill="currentColor" fill-opacity="0.22"/><path d="M12 2.8l2 7.2 7.2 2-7.2 2-2 7.2-2-7.2-7.2-2 7.2-2Z" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/>`,
   // Magpie: sleek minimal magpie silhouette with swept wing & long tail
   magpie: `<path d="M17.4 7.1 20.6 7.8 17.6 9.3" fill="currentColor"/><path d="M15.4 5.5c1.6 0 2.5 1.1 2.4 2.6-.1 2.2-1.7 4.4-4.2 5.6L4.2 19.5c-.4.2-.8-.2-.5-.6l5.4-6.3L6 6.4c-.2-.4.2-.8.6-.6l5.4 2.7c.9-1.8 2-3 3.4-3Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.1 12.6c1.8-.3 3.3-1 4.5-2.1" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/><circle cx="15.5" cy="7.6" r="0.85" fill="currentColor"/>`,
   // aria2: clean dual-chevron high-speed download mark over a pill dock

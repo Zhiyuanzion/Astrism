@@ -409,7 +409,8 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
             omp: "assets/agents/omp.png",
             claude: "assets/agents/claude.webp",
             dsh: "assets/agents/deepseek.webp",
-          }[id] || "";
+            native: "assets/agents/aster.svg",
+          }[id] || (String(name).toLowerCase().includes("qoder") ? "assets/agents/qoder.svg" : "");
         return `
           <div class="agent-manage-row" data-agent-row="${escapeHtml(id)}">
             <div class="agent-manage-main">
