@@ -1,3 +1,4 @@
+import {pendingFeature,clearFeature,mountFeatureChip} from "./iris-feature-context.js";
 import {
   gateway, enabledKnownAgents, memberKeyOf, renderMemberAvatarHtml, openAvatarPickerModal,
   openMemberEditModal, buildLiveContextSnapshot, getGatewayModelDisplay,
@@ -240,6 +241,7 @@ export function renderSwarmWorkspace(
 
   const feedEl = paneEl.querySelector("#swarm-feed");
   const inputEl = paneEl.querySelector("#swarm-input");
+  mountFeatureChip("room:"+roomId,inputEl);
   const sendBtn = paneEl.querySelector("#swarm-send-btn");
   const swarmDrawerEl = paneEl.querySelector("#swarm-drawer");
   const swarmDrawerTabsEl = paneEl.querySelector("#swarm-drawer-tabs");
@@ -896,7 +898,9 @@ export function renderSwarmWorkspace(
     }
     sendBtn.disabled=true;
     try {
-      const nextState=await api.swarmPostMessage(roomId,clean,buildLiveContextSnapshot());
+      const feature=pendingFeature("room:"+roomId);
+      const nextState=await api.swarmPostMessage(roomId,clean,feature?null:buildLiveContextSnapshot(),feature?.reference);
+      if(feature)clearFeature("room:"+roomId,feature);
       if (inputEl.value.trim()===clean) inputEl.value="";
       applyNexusStateSnapshot(nextState);
       onStateChange?.();

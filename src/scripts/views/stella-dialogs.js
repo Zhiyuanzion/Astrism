@@ -364,6 +364,9 @@ export function openNewSwarmModal({
       avatar: r.avatar.trim() || null,
       model: r.model.trim() || null,
     }));
+    if(createBtn.disabled)return;
+    createBtn.disabled=true;
+    try {
     const nextState = await api.swarmCreateRoom(
       title,
       memberSpecs.map((s) => s.agent_type),
@@ -375,6 +378,8 @@ export function openNewSwarmModal({
     applyNexusStateSnapshot(nextState);
     const createdRoom = nextState.swarm_rooms?.[0];
     close();
-    if (createdRoom) onCreated?.(createdRoom.id);
+    if (createdRoom) await onCreated?.(createdRoom.id);
+    } catch(err) {const field=backdrop.querySelector("#swm-title-input");field.setCustomValidity(String(err?.message||err));field.reportValidity();field.addEventListener("input",()=>field.setCustomValidity(""),{once:true});}
+    finally {createBtn.disabled=false;}
   });
 }

@@ -903,14 +903,20 @@ mod tests {
         let backend = Backend::test(state.clone(), ui_events.clone()).native(scope.clone());
 
         let defs = native_definitions(&state.config.read().await.plugins);
-        assert_eq!(defs.len(), TOOL_NAMES.len());
+        assert_eq!(defs.len(), TOOL_NAMES.len()+1); // includes a native-only, worktree-bound Iris query
         for def in defs {
             assert_eq!(def["type"], "function");
-            assert!(TOOL_NAMES.contains(&def["function"]["name"].as_str().unwrap()));
+            assert!(def["function"]["name"]=="iris_project_features" || TOOL_NAMES.contains(&def["function"]["name"].as_str().unwrap()));
             assert!(def["function"]["parameters"]["properties"].get("session_id").is_none());
             assert!(def["function"]["parameters"]["properties"].get("cwd").is_none());
         }
 
+        std::fs::write(root.join("README.md"),"# Fixture\n## Features\n- Inspect: Show the current workspace\n").unwrap();
+        let NativeCall::Executed(index)=backend.native_call("iris_project_features",json!({}),false).await.unwrap()else{panic!("read requested approval")};
+        let reference=index["features"][0]["reference"].clone();
+        let NativeCall::Executed(feature)=backend.native_call("iris_project_features",json!({"reference":reference}),false).await.unwrap()else{panic!("read requested approval")};
+        assert_eq!(feature["title"],"Inspect");assert_eq!(feature["evidence"][0]["line"],3);
+        assert!(backend.native_call("iris_project_features",json!({"cwd":"another-project"}),false).await.is_err());
         let read = backend.native_call("lumen_get_state", json!({}), false).await.unwrap();
         let NativeCall::Executed(read) = read else { panic!("read unexpectedly gated") };
         assert_eq!(read["cwd"], cwd);

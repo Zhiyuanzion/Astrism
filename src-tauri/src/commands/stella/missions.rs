@@ -285,6 +285,7 @@ pub async fn nexus_dispatch_plan(
                             trigger_id: anchor_id.clone(),
                             anchor_id,
                             live_context: String::new(),
+                            feature_cwd: None,
                         };
                         tauri::async_runtime::spawn(chain.run(targets, 0, HashSet::new()));
                     }

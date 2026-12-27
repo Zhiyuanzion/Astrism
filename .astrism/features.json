@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "id": "workspace",
+      "title": "项目工作台",
+      "purpose": "从一个项目进入文件、会话、工作树与相关工具。",
+      "evidence": [
+        {
+          "path": "src/scripts/views/project-hub.js",
+          "anchor": "export function renderProjectHub(",
+          "note": "组织项目入口"
+        },
+        {
+          "path": "src/scripts/views/herdr.js",
+          "anchor": "function openProject(path)",
+          "note": "在工作区打开项目"
+        }
+      ]
+    },
+    {
+      "id": "swarm",
+      "title": "多 Agent 群聊",
+      "purpose": "在同一个项目内用 @ 指定成员，让多个独立会话围绕同一目标协作。",
+      "evidence": [
+        {
+          "path": "src/scripts/views/stella-room.js",
+          "anchor": "export function renderSwarmWorkspace(",
+          "note": "呈现项目群聊"
+        },
+        {
+          "path": "src-tauri/src/commands/stella/rooms.rs",
+          "anchor": "pub async fn swarm_post_message(",
+          "note": "解析提及并启动成员轮次"
+        }
+      ]
+    },
+    {
+      "id": "stella",
+      "title": "向 Stella 询问与派发",
+      "purpose": "解释当前项目、回答问题，并由用户确认是否执行计划。",
+      "evidence": [
+        {
+          "path": "src/scripts/views/stella.js",
+          "anchor": "export function renderChiefWorkspace(",
+          "note": "Stella 对话入口"
+        },
+        {
+          "path": "src-tauri/src/commands/stella.rs",
+          "anchor": "pub(crate) async fn nexus_ask_brain(",
+          "note": "模型及工具调度"
+        }
+      ]
+    },
+    {
+      "id": "git-review",
+      "title": "Git 审阅与发布",
+      "purpose": "查看改动，选择代码行发回原会话，并暂存、提交或发布。",
+      "evidence": [
+        {
+          "path": "src/scripts/views/git-review.js",
+          "anchor": "export function openGitReview(",
+          "note": "打开审阅面板"
+        },
+        {
+          "path": "src/scripts/views/git-review.js",
+          "anchor": "export function reviewMessage(",
+          "note": "把行级批注关联到工作树与分支"
+        }
+      ]
+    },
+    {
+      "id": "aster",
+      "title": "Aster 原生编程会话",
+      "purpose": "在本地工作树内调用读写、导航和协作工具，写入操作遵守审批。",
+      "evidence": [
+        {
+          "path": "src-tauri/src/commands/native_agent.rs",
+          "anchor": "pub(crate) async fn run(",
+          "note": "原生会话入口"
+        },
+        {
+          "path": "src-tauri/src/commands/native_hashline.rs",
+          "anchor": "pub(super) fn commit(cwd:",
+          "note": "审批后再次校验行锚点并原子写入"
+        }
+      ]
+    },
+    {
+      "id": "iris",
+      "title": "项目功能地图",
+      "purpose": "从项目用途走到真实源码、Stella 对话、项目群聊和改动记录。",
+      "evidence": [
+        {
+          "path": "src/scripts/views/iris-arch.js",
+          "anchor": "export function mountIrisArch(",
+          "note": "项目逻辑图入口"
+        },
+        {
+          "path": "src-tauri/src/commands/project_arch/features.rs",
+          "anchor": "pub async fn iris_feature_catalog(",
+          "note": "项目范围和依据校验"
+        }
+      ]
+    },
+    {
+      "id": "lumen",
+      "title": "项目需求与工作轨迹",
+      "purpose": "在项目与会话账本中保存需求和实际变更。",
+      "evidence": [
+        {
+          "path": "src-tauri/src/plugins/lumen.rs",
+          "anchor": "pub fn load_project_state(",
+          "note": "读取项目账本"
+        },
+        {
+          "path": "src-tauri/src/plugins/lumen.rs",
+          "anchor": "pub fn load_session_state(",
+          "note": "读取会话账本"
+        }
+      ]
+    },
+    {
+      "id": "mirage",
+      "title": "长期记忆检索",
+      "purpose": "检索长期记忆并追溯来源；不把记忆冒充当前工作树事实。",
+      "evidence": [
+        {
+          "path": "src-tauri/src/plugins/mirage.rs",
+          "anchor": "pub fn search_items_filtered(",
+          "note": "按来源过滤检索结果"
+        }
+      ]
+    }
+  ]
+}

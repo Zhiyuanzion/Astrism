@@ -1009,6 +1009,10 @@ async function invokeCmd(cmd, args = {}) {
       }
       return structuredClone(mockState.nexus);
     }
+    case "iris_feature_catalog": {
+      if(args.operation!=="list")throw Error("浏览器演示不读取真实的项目源码。");
+      return {scope:{cwd:args.cwd,branch:"",head:"",view_id:"preview"},revision:"preview",features:[]};
+    }
     case "iris_scan_project_arch": {
       const cwd = String(args.cwd || "d:\\demo-project");
       const useAi = Boolean(args.useAi);
@@ -1181,6 +1185,7 @@ export const api = {
   projectFilesList: (token, relative) => invokeCmd("project_files_list", { token, relative }),
   projectFilesPreview: (token, relative) => invokeCmd("project_files_preview", { token, relative }),
   projectFilesRevoke: (token) => invokeCmd("project_files_revoke", { token }),
+  irisFeatureCatalog: (cwd,operation="list",request={}) => invokeCmd("iris_feature_catalog",{cwd,operation,request}),
   irisScanProjectArch: (cwd, { forceRefresh = false, useAi = false } = {}) =>
     invokeCmd("iris_scan_project_arch", { cwd, forceRefresh, useAi }),
   ensureTempChatDir: () => invokeCmd("herdr_ensure_temp_chat_dir"),
@@ -1188,8 +1193,8 @@ export const api = {
   nexusSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null) =>
     invokeCmd("nexus_set_brain", { brainModel, brainReasoningEffort, brainAgent, brainTerminalId }),
   nexusClearChat: () => invokeCmd("nexus_clear_chat"),
-  nexusAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null } = {}) =>
-    invokeCmd("nexus_ask_brain", { message, liveContext, cwd, knownProjects, turnId }),
+  nexusAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null, irisFeature = null } = {}) =>
+    invokeCmd("nexus_ask_brain", { message, liveContext, cwd, knownProjects, turnId, ...(irisFeature?{irisFeature}:{}) }),
   nexusInterruptBrain: turnId => invokeCmd("nexus_interrupt_brain", { turnId }),
   nexusDispatchPlan: (messageId, plan) =>
     invokeCmd("nexus_dispatch_plan", { messageId, plan }),
@@ -1256,8 +1261,8 @@ export const api = {
     invokeCmd("swarm_toggle_relay", { roomId, enabled }),
   swarmClearRoom: (roomId) =>
     invokeCmd("swarm_clear_room", { roomId }),
-  swarmPostMessage: (roomId, content, liveContext = null) =>
-    invokeCmd("swarm_post_message", { roomId, content, liveContext }),
+  swarmPostMessage: (roomId, content, liveContext = null, irisFeature = null) =>
+    invokeCmd("swarm_post_message", { roomId, content, liveContext, ...(irisFeature?{irisFeature}:{}) }),
   swarmProactivePing: (roomId, agentType, liveContext = null) =>
     invokeCmd("swarm_proactive_ping", { roomId, agentType, liveContext }),
 

@@ -5,11 +5,11 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 (async () => {
-  const browser = await chromium.launch({channel:"msedge", headless:true});
+  const browser = await chromium.launch({...(process.env.ASTRISM_CHROMIUM_PATH?{executablePath:process.env.ASTRISM_CHROMIUM_PATH}:{channel:"msedge"}), headless:true});
   try {
     const page = await browser.newPage({viewport: {width:1380,height:880}});
     await page.addInitScript(() => localStorage.setItem("astrism.onboardingDone", "1"));
-    page.setDefaultTimeout(4800);
+    page.setDefaultTimeout(12000);
     const errors = [];
     page.on("pageerror", err => errors.push(err.message));
     const root = path.resolve(__dirname, "../src");
@@ -17,11 +17,11 @@ const path = require("node:path");
       const url = new URL(route.request().url());
       const file = path.resolve(root, "." + url.pathname);
       return url.hostname === "panel.test" && file.startsWith(root + path.sep)
-        ? route.fulfill({path:file}) : route.abort();
+        ? (require("node:fs").existsSync(file)?route.fulfill({path:file}):route.fulfill({status:404,body:"Not found"})) : route.abort();
     });
     const a = "D:\\code\\demo-a", b = "D:\\code\\demo-b";
     await page.addInitScript(dirs => localStorage.setItem("astrism.recent-dirs", JSON.stringify(dirs)), [a,b]);
-    await page.goto("http://panel.test/index.html");
+    await page.goto("http://panel.test/index.html",{waitUntil:"domcontentloaded",timeout:60000});
     const q = selector => page.locator(selector);
     await q("[data-subview=new_chat]").click();
     await page.evaluate(async cwd=>{
@@ -38,11 +38,13 @@ const path = require("node:path");
     },a);
     await q('[data-tab="arch"]').click();
     const dock=q("#project-files-dock");
+    await dock.getByRole("heading",{name:"项目功能地图"}).waitFor();
+    await dock.getByRole("button",{name:"调用链",exact:true}).click();
     await dock.locator(".if-point.is-center").waitFor();
     await dock.getByText("全屏展开",{exact:true}).click();
     const modal=q("dialog.iris-arch-dialog");
     await modal.locator(".if-point.is-center").waitFor();
-    await modal.getByText("功能全景",{exact:true}).click();
+    await modal.getByText("模块关系",{exact:true}).click();
     assert(await modal.locator(".if-module").count()>1);
     await modal.locator(".if-module:not(.is-center)").first().click();
     await modal.getByText("目录依赖",{exact:true}).click();

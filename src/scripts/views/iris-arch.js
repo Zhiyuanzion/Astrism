@@ -1,3 +1,4 @@
+import {createFeatures} from "./iris-features.js";
 import { createFlow } from "./iris-flow.js";
 import { api } from "../api.js";
 
@@ -211,7 +212,7 @@ export function mountIrisArch(container, {
   const rescanBtn = el("button", "重新扫描", "iris-arch-btn");
   rescanBtn.type = "button";
   rescanBtn.title = "强制重新静态扫描项目目录";
-  rescanBtn.onclick = () => void load({ forceRefresh: true, useAi: false });
+  rescanBtn.onclick = () => void (view==="features"?features.load():load({ forceRefresh: true, useAi: false }));
 
   const aiBtn = el("button", "AI 语义标注", "iris-arch-btn is-primary");
   aiBtn.type = "button";
@@ -223,25 +224,28 @@ export function mountIrisArch(container, {
     expandBtn = el("button", isExpanded ? "还原" : "全屏展开", "iris-arch-btn");
     expandBtn.type = "button";
     expandBtn.title = isExpanded ? "关闭全屏视图" : "在大窗口中展开架构图";
-    expandBtn.onclick = () => onToggleExpand(flow.state());
+    expandBtn.onclick = () => onToggleExpand(view==="features"?{mode:"features"}:flow.state());
   }
 
   actions.append(rescanBtn, aiBtn);
   if (expandBtn) actions.append(expandBtn);
-  let view=initialFlow?.mode || "flow";
+  let view=initialFlow?.mode || "features";
   const modes=el("div", null, "if-tabs");
   const setView=(next)=>{
     view=next;
     for(const b of modes.children)b.setAttribute("aria-pressed",String(b.dataset.viewId===view));
     const legacy=view==="deps";
     filterWrap.hidden=searchInput.hidden=aiBtn.hidden=body.hidden=!legacy;
-    flow.root.hidden=legacy;
+    flow.root.hidden=legacy||view==="features";
+    features.root.hidden=view!=="features";
     renderMeta();
   };
-  for(const [id,title] of [["map","功能全景"],["flow","调用链"],["deps","目录依赖"]]){
+  for(const [id,title] of [["features","项目功能"],["map","模块关系"],["flow","调用链"],["deps","目录依赖"]]){
     const b=el("button",title,"if-tab");b.type="button";b.dataset.viewId=id;
     b.onclick=()=>{
       setView(id);
+      if(id==="features"){if(!features.root.childElementCount)void features.load();return;}
+      if(!graph&&!loading)void load();
       if(id==="deps"){renderGraph();renderInspector();fitToViewport();}
       else flow.setMode(id);
     };
@@ -283,10 +287,17 @@ export function mountIrisArch(container, {
   inspector.hidden = true;
 
   body.append(viewport, inspector);
-  const flow=createFlow({open:onOpenFile,initial:initialFlow,onState:s=>{
-    if(view!=="deps"&&view!==s.mode)setView(s.mode);
+  const flow=createFlow({open:onOpenFile,initial:initialFlow?.mode==="features"?null:initialFlow,onState:s=>{
+    if(view!=="features"&&view!=="deps"&&view!==s.mode)setView(s.mode);
   }});
-  root.append(toolbar, metaBar, body,flow.root);
+  const features=createFeatures({cwd:()=>currentCwd,open:onOpenFile,trace:async(file,line)=>{
+    const project=currentCwd;
+    if(!graph)await load();
+    if(destroyed||project!==currentCwd)return;
+    if(!flow.openAt(file,line))throw Error("静态调用图未收录这处依据；请直接查看源码。");
+    setView("flow");flow.draw();
+  }});
+  root.append(toolbar, metaBar, body,flow.root,features.root);
   setView(view);
   container.replaceChildren(root);
 
@@ -367,6 +378,7 @@ export function mountIrisArch(container, {
 
   function renderMeta() {
     metaBadges.replaceChildren();
+    if(view==="features"){metaText.textContent=currentCwd||"未选择项目";metaText.title=metaText.textContent;return;}
     if (loading) {
       metaText.textContent = aiBusy ? "正在扫描并调用 AI 生成中文语义标注…" : "正在分析源码调用关系…";
       return;
@@ -789,23 +801,24 @@ export function mountIrisArch(container, {
   window.addEventListener("trail:highlight", onTrail);
   unlistenIntent = () => window.removeEventListener("trail:highlight", onTrail);
 
-  if (currentCwd) void load({ forceRefresh: false, useAi: false });
+  if (currentCwd) void (view==="features"?features.load():load());
   else renderMeta();
 
   return {
     root,
     refresh(force = true) {
-      return load({ forceRefresh: force, useAi: false });
+      return view==="features"?features.load():load({ forceRefresh: force, useAi: false });
     },
     setCwd(nextCwd) {
       if (nextCwd === currentCwd) return;
       generation++;
+      features.invalidate();
       flow.setData(null);
       currentCwd = nextCwd;
       graph = null;
       selectedId = "";
       renderInspector();
-      if (currentCwd) void load({ forceRefresh: false, useAi: false });
+      if (currentCwd) void (view==="features"?features.load():load());
       else {
         renderMeta();
         renderGraph();
@@ -814,7 +827,7 @@ export function mountIrisArch(container, {
     highlightPath,
     destroy() {
       destroyed = true;
-      flow.destroy();
+      features.destroy();flow.destroy();
       for (const edit of liveEdits.values()) {
         if (edit?.timer) clearTimeout(edit.timer);
       }

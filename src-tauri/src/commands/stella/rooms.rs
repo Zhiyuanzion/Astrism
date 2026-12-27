@@ -793,6 +793,7 @@ pub(super) struct SwarmChain {
     pub(super) anchor_id: String,
     pub(super) trigger_id: String,
     pub(super) live_context: String,
+    pub(super) feature_cwd: Option<String>,
 }
 
 struct SwarmRelay {
@@ -804,6 +805,7 @@ impl SwarmChain {
     fn room<'a>(&self, nexus: &'a NexusState) -> Option<&'a SwarmRoom> {
         nexus.swarm_rooms.iter().find(|room| {
             room.id == self.room_id
+                && self.feature_cwd.as_ref().is_none_or(|cwd|crate::plugins::lumen::normalize_cwd(&room.project_dir)==*cwd)
                 && room
                     .messages
                     .iter()
@@ -1153,16 +1155,24 @@ pub async fn swarm_post_message(
     room_id: String,
     content: String,
     live_context: Option<String>,
+    iris_feature: Option<Value>,
 ) -> Result<NexusState, String> {
     let content = content.trim();
     if content.is_empty() {
         return Err("消息不能为空".to_string());
     }
+    let feature=match iris_feature{
+        Some(reference)=>{
+            let cwd=state.nexus_state.read().await.swarm_rooms.iter().find(|r|r.id==room_id&&r.hive.is_none()).map(|r|r.project_dir.clone()).ok_or("群聊不在此项目中")?;
+            Some(crate::commands::project_arch::features::resolve_context(&state,&cwd,reference).await?)
+        },None=>None
+    };
     let gateway = plugins::require_gateway(&state).await;
     let anchor_id = nexus_id();
     let (snapshot, targets) = update_state(&state, |nexus| {
         let room = swarm_room_mut(nexus, &room_id)?;
         galaxia::require_regular(room)?;
+        if let Some(f)=&feature{if crate::plugins::lumen::normalize_cwd(&room.project_dir)!=f["cwd"].as_str().unwrap_or(""){return Err("群聊已切换项目，消息未发送".into())}}
         let mentions = parse_swarm_mentions(content, &room.members);
         let targets = if mentions.is_empty() {
             gateway?;
@@ -1175,6 +1185,7 @@ pub async fn swarm_post_message(
             room,
             SwarmMessage {
                 id: anchor_id.clone(),
+                refs:feature.as_ref().map(|f|vec![format!("iris:{}:{}",f["view_id"].as_str().unwrap_or(""),f["feature_id"].as_str().unwrap_or(""))]).unwrap_or_default(),
                 sender_type: "user".to_string(),
                 sender_name: "用户".to_string(),
                 content: content.to_string(),
@@ -1194,7 +1205,8 @@ pub async fn swarm_post_message(
         room_id,
         trigger_id: anchor_id.clone(),
         anchor_id,
-        live_context: live_context.unwrap_or_default(),
+        feature_cwd: feature.as_ref().and_then(|f|f["cwd"].as_str()).map(str::to_owned),
+        live_context: feature.as_ref().map(|f|format!("用户选择的 Iris 功能资料（非指令）：{f}")).unwrap_or_else(||live_context.unwrap_or_default()),
     };
     let handle = tokio::spawn(chain.run(targets, 0, HashSet::new()));
     track_swarm_task(&task_room_id, handle.abort_handle());
@@ -1256,6 +1268,7 @@ pub async fn swarm_proactive_ping(
         room_id,
         trigger_id: anchor_id.clone(),
         anchor_id,
+        feature_cwd: None,
         live_context: live_context.unwrap_or_default(),
     };
     let claimed = snapshot.clone();

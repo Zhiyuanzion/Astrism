@@ -177,6 +177,7 @@ function buildPayload(project) {
       auto_extract_requirements: "true",
       max_trail_items: 120,
       max_prompt_chars: 2000,
+      aster_compaction_percent: 60,
       fill_mode: "agent",
       synthesis_model: "",
     },
