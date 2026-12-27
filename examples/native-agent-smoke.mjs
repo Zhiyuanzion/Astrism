@@ -22,4 +22,19 @@ assert(catalog.source.includes("Native"));
 const session = await api.herdrAgentCreate("native", "D:\\project", "native fixture", catalog.models[0].id);
 assert.equal(session.agent, "native");
 assert.equal(session.model, catalog.models[0].id);
-console.log("Native agent registry, model picker and managed conversation route: PASS (browser preview)");
+// Adding a member must not assign a specialty based on the Agent type.
+const created = await api.swarmCreateRoom("Role fixture", [], null, "D:\\project", [
+  { agent_type:"native" }, { agent_type:"codex", role:"  资料整理  " },
+]);
+const room = created.swarm_rooms[0];
+assert.equal(room.members[0].role, "");
+assert.equal(room.members[0].display_name, "Astrism Native");
+assert.equal(room.members[1].role, "资料整理");
+const added = await api.swarmAddMember(room.id, "native", "  ");
+assert.equal(added.swarm_rooms[0].members[2].id, "native-2");
+assert.equal(added.swarm_rooms[0].members[2].role, "");
+const renamed = await api.swarmUpdateMember(room.id, "codex", {displayName:"B"});
+assert.equal(renamed.swarm_rooms[0].members[1].role, "资料整理");
+const cleared = await api.swarmUpdateMember(room.id, "codex", {role:""});
+assert.equal(cleared.swarm_rooms[0].members[1].role, "");
+console.log("Native agent registry, model picker, conversations and optional Swarm roles: PASS (browser preview)");

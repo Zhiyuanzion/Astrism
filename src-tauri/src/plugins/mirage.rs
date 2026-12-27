@@ -40,8 +40,10 @@ const LEGACY_STATE_FILES: &[&str] = &[
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
 
+// Persisted scope key shared by Stella and the legacy Nexus aliases.
+const STELLA_TARGET: &str = "nexus";
 const HUB_TARGETS: &[(&str, &str, &str, &str)] = &[
-    ("nexus", "Stella 主控", "hub", "hub-system-prompt"),
+    (STELLA_TARGET, "Stella 主控", "hub", "hub-system-prompt"),
     ("swarm", "Galaxia 协作", "hub", "swarm-context"),
 ];
 
@@ -436,7 +438,7 @@ pub(crate) fn canonical_target_key(raw: &str) -> String {
         return String::new();
     }
     match trimmed.as_str() {
-        "nexus" | "stella" | "orchestrator" | "hub" => return "nexus".to_string(),
+        STELLA_TARGET | "stella" | "orchestrator" | "hub" => return STELLA_TARGET.to_string(),
         "swarm" | "galaxia" | "hive" => return "swarm".to_string(),
         _ => {}
     }
@@ -981,7 +983,7 @@ fn prompt_items<'a>(
 /// A small stable memory brief and one-line index for Stella. Use in-memory
 /// state, without BM25, cross-agent transcript loading, or full item content.
 pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> String {
-    if !is_enabled_for_target(cfg,"stella") { return String::new(); }
+    if !is_enabled_for_target(cfg, STELLA_TARGET) { return String::new(); }
     let mut budget = cfg.mirage.max_prompt_chars.min(1600);
     let mut lines = Vec::new();
     let summary = strip_injected_memory_blocks(&state.summary_md).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -990,8 +992,7 @@ pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> Stri
         budget = budget.saturating_sub(line.chars().count()+1);
         lines.push(line);
     }
-    let target = canonical_target_key("stella");
-    let mut items: Vec<_> = prompt_items(state, &target).collect();
+    let mut items: Vec<_> = prompt_items(state, STELLA_TARGET).collect();
     items.sort_by(|a,b|b.pinned.cmp(&a.pinned).then_with(||b.updated_at_ms.cmp(&a.updated_at_ms)));
     for item in items.into_iter().take(10) {
         let content = strip_injected_memory_blocks(&item.content).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1006,10 +1007,31 @@ pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> Stri
     lines.join("\n")
 }
 
-/// Query only active memory visible to Stella (global and Stella scope).
-pub(crate) fn stella_recall(state:&MirageState,query:&str,limit:usize) -> Vec<MirageSearchHit> {
-    if query.trim().is_empty() { return Vec::new(); }
-    search_memories(prompt_items(state, &canonical_target_key("stella")),query,limit.clamp(1,3))
+/// Apply the trusted recipient's visibility before ranking, so private items
+/// cannot affect relevance or crowd out visible hits. Filters only narrow it.
+pub(crate) fn recall_for_target(
+    state: &MirageState,
+    target: &str,
+    query: &str,
+    scope: Option<&str>,
+    category: Option<&str>,
+    limit: usize,
+) -> Vec<MirageSearchHit> {
+    let target = canonical_target_key(target);
+    if target.is_empty() || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let scope = specific_filter(scope).map(normalize_scope);
+    let category = specific_filter(category).map(normalize_category);
+    let visible = prompt_items(state, &target).filter(|item| {
+        scope.as_deref().is_none_or(|s| normalize_scope(&item.scope) == s)
+            && category.as_deref().is_none_or(|c| item.category == c)
+    });
+    search_memories(visible, query, limit)
+}
+
+pub(crate) fn stella_recall(state: &MirageState, query: &str, limit: usize) -> Vec<MirageSearchHit> {
+    recall_for_target(state, STELLA_TARGET, query, None, None, limit.clamp(1, 3))
 }
 
 /// Render relevant and pinned memories for a target from its persisted Mirage state.
@@ -4260,6 +4282,35 @@ mod tests {
         assert_eq!(hits.len(),1);
         assert_eq!(hits[0].item.id,"long");
         assert!(hits[0].item.content.contains("详细尾部"));
+    }
+
+    #[test]
+    fn stella_index_and_recall_share_canonical_scope_and_exclusions() {
+        let mut cfg = PluginConfig::default();
+        let mut state = MirageState::default();
+        for scope in ["global", "stella", "nexus", "hub", "orchestrator", "codex", "swarm"] {
+            state.items.push(MirageMemoryItem {
+                scope: scope.into(),
+                ..memory(scope, &format!("lookup {scope} item"))
+            });
+        }
+        state.items.push(MirageMemoryItem {
+            scope: "nexus".into(),
+            merged_into: Some("stella".into()),
+            ..memory("merged", "lookup merged item")
+        });
+        let index = stella_context_index(&cfg, &state);
+        for scope in ["global", "stella", "nexus", "hub", "orchestrator"] {
+            assert!(index.contains(&format!("lookup {scope} item")));
+            assert!(stella_recall(&state, scope, 3).iter().any(|hit| hit.item.id == scope));
+        }
+        for excluded in ["codex", "swarm", "merged"] {
+            assert!(!index.contains(excluded));
+            assert!(stella_recall(&state, excluded, 3).is_empty());
+        }
+        assert_eq!(stella_recall(&state, "lookup", 100).len(), 3);
+        cfg.mirage.apply_agents.insert("nexus".into(), false);
+        assert!(stella_context_index(&cfg, &state).is_empty());
     }
 
     #[test]

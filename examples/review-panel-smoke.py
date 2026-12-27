@@ -16,7 +16,7 @@ def serve(route):
     f = (src / path).resolve()
     if not f.is_relative_to(src) or not f.is_file():
         return route.abort()
-    route.fulfill(path=f, content_type=mimetypes.guess_type(str(f))[0] or "application/octet-stream")
+    route.fulfill(path=f, content_type="text/javascript" if f.suffix == ".js" else (mimetypes.guess_type(str(f))[0] or "application/octet-stream"))
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or which("chromium"), args=["--disable-gpu"])

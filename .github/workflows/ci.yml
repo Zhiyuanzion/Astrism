@@ -1,6 +1,10 @@
 name: CI
 
 on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
   schedule:
     # 每天构建一次（UTC 18:00 = 北京时间次日 02:00）
     - cron: "0 18 * * *"
@@ -17,6 +21,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  frontend-smoke:
+    name: Frontend regressions (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install chromium
+      - name: Run all frontend regressions
+        run: python scripts/test-ui.py
+
   windows-build:
     name: Build & Test (Windows x64)
     runs-on: windows-latest

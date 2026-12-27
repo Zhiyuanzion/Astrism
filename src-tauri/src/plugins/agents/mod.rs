@@ -126,8 +126,6 @@ pub struct AgentPluginSpec {
     pub display_name: &'static str,
     /// Full descriptive name (e.g. `Claude Code`, `Antigravity`).
     pub full_name: &'static str,
-    /// Default role description when added to a Swarm room.
-    pub default_swarm_role: &'static str,
     /// Priority rank when selecting a Hive lead agent (smaller = higher priority).
     pub lead_priority: u8,
     pub permissions: &'static [PermissionOption],
@@ -456,17 +454,12 @@ mod tests {
     use crate::plugins::PluginConfig;
 
     #[test]
-    fn all_six_agent_plugins_are_registered_and_report_capabilities() {
+    fn all_builtin_agents_are_registered_and_report_capabilities() {
         let cfg = PluginConfig::default();
-        for (agent, expected_id) in [
-            ("claude", "agent-claude"),
-            ("codex", "agent-codex"),
-            ("pi", "agent-pi"),
-            ("omp", "agent-omp"),
-            ("agy", "agent-agy"),
-            ("antigravity", "agent-agy"),
-            ("dsh", "agent-dsh"),
-        ] {
+        for spec in ALL_SPECS {
+            let agent = spec.agent_key;
+            let expected_id = spec.plugin_id;
+            assert_eq!(expected_id, format!("agent-{agent}"));
             assert_eq!(plugin_id_for(agent), Some(expected_id));
             let plugin = crate::plugins::registered(expected_id).unwrap();
             assert!(plugin.enabled(&cfg));
@@ -514,6 +507,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["codex", "claude", "pi", "omp", "agy", "dsh", "native"]
         );
+        assert_eq!(plugin_id_for("antigravity"), Some("agent-agy"));
+        assert_eq!(plugin_id_for("Astrism Native"), Some("agent-native"));
+        assert_eq!(capabilities_for("native", &cfg).unwrap()["default_permission"], "confirm");
         assert_eq!(
             spec_for_magpie_id("antigravity").map(|s| s.agent_key),
             Some("agy")

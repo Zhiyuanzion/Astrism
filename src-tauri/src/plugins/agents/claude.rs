@@ -62,7 +62,6 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "claude",
     display_name: "Claude",
     full_name: "Claude Code",
-    default_swarm_role: "复杂架构、代码审查与多文件重构",
     lead_priority: 2,
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,

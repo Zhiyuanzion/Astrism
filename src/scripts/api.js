@@ -1,3 +1,4 @@
+import { resolveAgentDef } from "../plugins/agents/shared.js";
 import { DEFAULT_CHIEF_AVATAR, readLocalConfig, writeLocalConfig } from "./store.js";
 
 const tauriGlobal = () => window.__TAURI__;
@@ -65,7 +66,7 @@ const mockState = {
       is_live: true,
       updated_at: "12-08 09:40",
       labels: { agent: "codex" },
-      read_text: "你是 Codex，负责后端。请检查认证中间件并跑通单元测试\n已完成检查：10/10 单元测试通过。auth_middleware 的 token 解析与超时逻辑均已覆盖。\n",
+      read_text: "请检查认证中间件并跑通单元测试\n已完成检查：10/10 单元测试通过。auth_middleware 的 token 解析与超时逻辑均已覆盖。\n",
     },
     {
       id: "t13",
@@ -176,7 +177,7 @@ const mockState = {
       {
         id: "mem-1",
         tag: "架构偏好",
-        content: "前端 UI 由主控直写，非 UI Rust 后端优先委托 Codex，改动后运行 cargo test 与 node --check。",
+        content: "改动后运行 cargo test 与 node --check，并记录验证范围。",
         pinned: true,
         created_at_ms: Date.now() - 3600_000,
       },
@@ -219,9 +220,9 @@ const mockState = {
         created_at_ms: Date.now() - 7200_000,
         updated_at_ms: Date.now() - 120_000,
         members: [
-          { agent_type: "antigravity", display_name: "Antigravity", role: "统筹 · UI/系统", model: "gemini-4-neon", reasoning_effort: "medium", terminal_id: null, status: "waiting" },
-          { agent_type: "codex", display_name: "Codex", role: "后端 · 逻辑/单测", model: "gpt-6.2-sol", reasoning_effort: "high", terminal_id: null, status: "waiting" },
-          { agent_type: "pi", display_name: "Pi", role: "快速脚本", model: "opencode-zen-free/seaglass-alpha-free", reasoning_effort: null, terminal_id: null, status: "waiting" },
+          { agent_type: "antigravity", display_name: "Antigravity", role: "", model: "gemini-4-neon", reasoning_effort: "medium", terminal_id: null, status: "waiting" },
+          { agent_type: "codex", display_name: "Codex", role: "", model: "gpt-6.2-sol", reasoning_effort: "high", terminal_id: null, status: "waiting" },
+          { agent_type: "pi", display_name: "Pi", role: "", model: "opencode-zen-free/seaglass-alpha-free", reasoning_effort: null, terminal_id: null, status: "waiting" },
         ],
         messages: [
           {
@@ -250,12 +251,40 @@ const mockState = {
   },
   docs: {
     soul_md: "# SOUL.md — 中枢人格与准则\n\n- **身份**: 本地全能中枢总调度（私人参谋 + 工程协调者）。\n- **表达**: 结论先行、短句为主、中文汇报、技术标识符保留英文。\n- **边界**: 只在需要并行编排或修改系统状态时产出方案供确认；日常提问直接作答。",
-    agents_md: "# AGENTS.md — 群聊与多 Agent 协作手册\n\n- **Antigravity**: UI / 前端设计 / 系统分析与全局协调。\n- **Codex (`gpt-6.2-sol`)**: Rust 后端 / 算法重构 / 单元测试。\n- **Pi**: 敏捷脚本与快速验证。\n- **OMP (`custom:omp`)**: 轻量专项代理。\n\n在 Swarm 群聊中使用 `@agent` 点名即可拉起对应成员接力回复。",
+    agents_md: "# 协作规则\n\n根据用户目标和已启用的成员安排协作。未指定职责时不按 Agent 类型分配工作。群聊中可用 @成员显示名 点名。",
     user_md: "# USER.md — 操作者档案\n\n- 偏好简洁中文汇报。\n- 下载工具: aria2 (:6800)，网关: Magpie (:3425)，控制面: Herdr。",
-    memory_md: "# MEMORY.md — 自动同步长期记忆\n\n- [架构偏好] (置顶) 前端 UI 由主控直写，非 UI Rust 后端优先委托 Codex。\n",
+    memory_md: "# MEMORY.md — 自动同步长期记忆\n\n- [架构偏好] (置顶) 改动后运行 cargo test 与 node --check，并记录验证范围。\n",
     docs_dir: "Mock:/AppData/local.astrism/orchestrator",
   },
 };
+
+// Preview creation and later additions follow the same member defaults.
+function appendPreviewSwarmMember(members, spec) {
+  const requested = String(spec.agent_type || "").trim();
+  if (!requested) return;
+  const def = resolveAgentDef(requested);
+  const type = def?.swarmAgentType || requested;
+  const base = def?.name || type;
+  let id = type;
+  for (let n = 2; members.some(m => (m.id || m.agent_type).toLowerCase() === id.toLowerCase()); n++) {
+    id = `${type}-${n}`;
+  }
+  let name = String(spec.display_name || "").trim();
+  if (!name) {
+    name = base;
+    for (let n = 2; members.some(m => m.display_name.toLowerCase() === name.toLowerCase()); n++) {
+      name = `${base} ${n}`;
+    }
+  }
+  members.push({
+    id, agent_type: type, display_name: name,
+    role: String(spec.role || "").trim(),
+    avatar: String(spec.avatar || "").trim() || null,
+    model: String(spec.model || "").trim() || null,
+    reasoning_effort: String(spec.reasoning_effort || "").trim() || null,
+    terminal_id: null, status: "waiting",
+  });
+}
 
 function emitMock(eventName, payload) {
   const set = mockEventListeners.get(eventName);
@@ -800,37 +829,12 @@ async function invokeCmd(cmd, args = {}) {
     case "galaxia_reject_dispersion":
       throw new Error("浏览器预览不执行任务，请使用桌面版面板。");
     case "swarm_create_room": {
-      const labels = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex", pi: "Pi", "custom:omp": "OMP", omp: "OMP", dsh: "DSH" };
       const modelMap = args.memberModels || {};
       const rawSpecs = Array.isArray(args.memberSpecs) && args.memberSpecs.length
         ? args.memberSpecs
         : (args.members || ["antigravity", "codex"]).map((m) => ({ agent_type: m, model: modelMap[m] || null }));
       const members = [];
-      for (const sp of rawSpecs) {
-        const at = String(sp.agent_type || "").trim();
-        if (!at) continue;
-        let mid = at;
-        let n = 2;
-        while (members.some((x) => (x.id || x.agent_type) === mid)) { mid = `${at}-${n++}`; }
-        const baseName = labels[at] || at;
-        let dname = String(sp.display_name || "").trim();
-        if (!dname) {
-          dname = baseName;
-          let k = 2;
-          while (members.some((x) => x.display_name === dname)) { dname = `${baseName} ${k++}`; }
-        }
-        members.push({
-          id: mid,
-          agent_type: at,
-          display_name: dname,
-          role: String(sp.role || "").trim() || "群聊成员",
-          avatar: String(sp.avatar || "").trim() || null,
-          model: String(sp.model || "").trim() || null,
-          reasoning_effort: String(sp.reasoning_effort || "").trim() || null,
-          terminal_id: null,
-          status: "waiting",
-        });
-      }
+      for (const spec of rawSpecs) appendPreviewSwarmMember(members, spec);
       const room = {
         id: `room-${Date.now()}`,
         title: String(args.title || "新协作群").trim(),
@@ -851,31 +855,10 @@ async function invokeCmd(cmd, args = {}) {
     }
     case "swarm_add_member": {
       const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
-      const labels = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex", pi: "Pi", "custom:omp": "OMP", omp: "OMP", dsh: "DSH" };
-      if (r) {
-        const at = String(args.agentType || "").trim();
-        let mid = at;
-        let n = 2;
-        while (r.members.some((x) => (x.id || x.agent_type) === mid)) { mid = `${at}-${n++}`; }
-        const baseName = labels[at] || at;
-        let dname = String(args.displayName || "").trim();
-        if (!dname) {
-          dname = baseName;
-          let k = 2;
-          while (r.members.some((x) => x.display_name === dname)) { dname = `${baseName} ${k++}`; }
-        }
-        r.members.push({
-          id: mid,
-          agent_type: at,
-          display_name: dname,
-          role: String(args.role || "").trim() || "群聊成员",
-          avatar: String(args.avatar || "").trim() || null,
-          model: args.model || null,
-          reasoning_effort: args.reasoningEffort || null,
-          terminal_id: null,
-          status: "waiting",
-        });
-      }
+      if (r) appendPreviewSwarmMember(r.members, {
+        agent_type: args.agentType, display_name: args.displayName, role: args.role,
+        avatar: args.avatar, model: args.model, reasoning_effort: args.reasoningEffort,
+      });
       return structuredClone(mockState.nexus);
     }
     case "swarm_update_member": {
@@ -883,7 +866,7 @@ async function invokeCmd(cmd, args = {}) {
       const m = r?.members.find((x) => (x.id || x.agent_type) === args.memberId || x.agent_type === args.memberId);
       if (m) {
         if (args.displayName != null && String(args.displayName).trim()) m.display_name = String(args.displayName).trim();
-        if (args.role != null && String(args.role).trim()) m.role = String(args.role).trim();
+        if (args.role != null) m.role = String(args.role).trim();
         if (args.avatar !== undefined) m.avatar = String(args.avatar || "").trim() || null;
       }
       return structuredClone(mockState.nexus);

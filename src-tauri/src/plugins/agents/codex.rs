@@ -50,7 +50,6 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "codex",
     display_name: "Codex",
     full_name: "Codex",
-    default_swarm_role: "后端、逻辑与测试",
     lead_priority: 1,
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,
