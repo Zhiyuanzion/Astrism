@@ -10,7 +10,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     plugin_id: "agent-native", agent_key: "native", aliases: &["astrism-native"],
     dispatch_key: "native", swarm_agent_type: "native", magpie_id: "native",
     display_name: "Native", full_name: "Astrism Native",
-    default_swarm_role: "原生项目分析与工具执行", lead_priority: 200,
+    lead_priority: 200,
     permissions: PERMISSIONS,
     thinking_levels: &["low", "medium", "high", "xhigh", "max", "ultra"],
     thinking_embedded: false, supports_approvals: true, supports_streaming: true,

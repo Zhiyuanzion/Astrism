@@ -45,7 +45,6 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "omp",
     display_name: "OMP",
     full_name: "OMP",
-    default_swarm_role: "轻量定制 Agent",
     lead_priority: 4,
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,

@@ -48,7 +48,6 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "antigravity",
     display_name: "Antigravity",
     full_name: "Antigravity",
-    default_swarm_role: "前端、全栈与系统分析",
     lead_priority: 5,
     permissions: PERMISSIONS,
     thinking_levels: &[],

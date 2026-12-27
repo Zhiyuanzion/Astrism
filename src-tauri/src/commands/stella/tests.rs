@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn only_unambiguous_agent_progress_requests_skip_model_tool_selection() {
+    for (message, agent) in [
+        ("Codex 做到哪了", "codex"),
+        ("别查项目，看看 Codex 现在在干嘛", "codex"),
+        ("请不要查项目, Claude 进行到哪一步了？", "claude"),
+        ("请帮我查一下 @AGY 的状态", "agy"),
+        ("看看 Oh My Pi 的进度", "omp"),
+        ("Native status", "native"),
+    ] {
+        let policy = TurnPolicy::classify(message, None, true, false);
+        let call = direct_status_call(policy, message).unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(call.name, "query_agent_status");
+        assert_eq!(serde_json::from_str::<Value>(&call.arguments).unwrap(), json!({"agent":agent}));
+        assert!(policy.take_call(&mut 1, &call.name));
+    }
+    for message in [
+        "别查 Codex 的进度", "不用查项目，解释一下 BFS", "Astrism 群聊怎么创建",
+        "Codex 和 Claude 的进度", "看看 Codex 在项目 A 的状态", "当前群聊成员的状态",
+        "解释 Codex 状态是什么意思", "Codex 会话 abc 的进度", "看看 Codex-2 的状态",
+        "继续查", "看看插件 Unknown 的进度",
+    ] {
+        let policy = TurnPolicy::classify(message, Some("Codex 做到哪了"), true, true);
+        assert!(direct_status_call(policy, message).is_none(), "{message}");
+    }
+    assert!(direct_status_call(TurnPolicy::Conversation, "Codex 做到哪了").is_none());
+}
+
+#[test]
 fn stella_replaces_only_the_legacy_default_once() {
     let gemini = "assets/gijinka/agy.png";
     let mut state: NexusState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();
@@ -287,9 +315,35 @@ fn swarm_prompt_isolates_chief_soul_and_memory_and_includes_models() {
     };
     let prompt = super::swarm_prompt(&room, &trigger, "Codex", "后端", "Herdr 在线", true);
     assert!(prompt.contains("gpt-6.2-sol"));
+    assert!(prompt.contains("Codex（后端）"));
     assert!(prompt.contains("D:\\code\\panel"));
     assert!(!prompt.contains("SOUL.md"));
     assert!(!prompt.contains("MEMORY.md"));
+}
+
+#[test]
+fn swarm_roles_are_optional_and_independent_of_agent_type() {
+    for key in crate::plugins::agents::ALL_SPECS.iter().map(|s| s.agent_key)
+        .chain(["custom:mybot"])
+    {
+        let member = new_swarm_member(key, None, None).unwrap();
+        assert!(member.role.is_empty(), "{key}: {}", member.role);
+        let explicit = new_swarm_member(key, Some("  资料整理  "), Some("my-model")).unwrap();
+        let saved: SwarmMember = serde_json::from_value(json!(explicit)).unwrap();
+        assert_eq!(saved.role, "资料整理");
+        assert_eq!(saved.model.as_deref(), Some("my-model"));
+    }
+    let mut member = new_swarm_member("codex", Some("   "), None).unwrap();
+    let room = SwarmRoom { members: vec![member.clone()], ..Default::default() };
+    for resumed in [false, true] {
+        member.agent_session_id = resumed.then(|| "existing".to_string());
+        let prompt = swarm_prompt_for_member(
+            &room, &SwarmMessage::default(), "Codex", &member.role, "", false, Some(&member),
+        );
+        assert!(prompt.contains("你是 Codex"));
+        assert!(!prompt.contains("负责") && !prompt.contains("（）"));
+        assert!(!prompt.contains(")：\n"));
+    }
 }
 
 #[test]
