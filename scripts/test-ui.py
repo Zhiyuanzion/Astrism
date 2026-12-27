@@ -25,17 +25,9 @@ def main():
     parser.add_argument("--unit-only", action="store_true")
     options = parser.parse_args()
     env = os.environ.copy()
-    if not options.unit_only:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as pw:
-            # Playwright installs the real browser binary; reuse it for the
-            # standalone Node browser fixtures and the review panel.
-            browser_path = pw.chromium.executable_path
-        env.setdefault("CHROME_PATH", browser_path)
-        env.setdefault("CHROMIUM_PATH", browser_path)
-        if not Path(env["CHROME_PATH"]).is_file():
-            parser.error("Chromium missing. Run python -m playwright install chromium.")
+    env["ASTRISM_TEST_PYTHON"] = sys.executable
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     cases = []
     for path in sorted(EXAMPLES.glob("*-smoke.*")):
