@@ -204,7 +204,28 @@ pub(super) fn read(cwd: &str, args: Value) -> Result<String, String> {
         page.next_line = (i + 1 < total_lines).then_some(i + 2);
         page.truncated = page.next_line.is_some();
         if serde_json::to_string(&page).map_err(|e| e.to_string())?.len() > MAX_PAGE_BYTES {
-            if before == 0 { return Err("该行超过单页输出上限，无法返回完整 Hashline".into()); }
+            if before == 0 {
+                // Single minified/blob line exceeds page budget: return a
+                // bounded preview so Aster can inspect and page past it.
+                let prefix_budget = MAX_PAGE_BYTES / 3;
+                let mut preview = String::new();
+                for ch in text.chars() {
+                    if preview.len() + ch.len_utf8() > prefix_budget {
+                        break;
+                    }
+                    preview.push(ch);
+                }
+                page.content = format!(
+                    "{}|{}… [单行过长已截断，共 {} 字节，不可直接用此行锚点 edit]",
+                    anchor(*i, text),
+                    preview,
+                    text.len()
+                );
+                page.end_line = Some(i + 1);
+                page.next_line = (i + 1 < total_lines).then_some(i + 2);
+                page.truncated = true;
+                break;
+            }
             page.content.truncate(before);
             page.end_line = Some(*i);
             page.next_line = Some(i + 1);
@@ -437,6 +458,9 @@ pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared) -> Result<Valu
         return Err("文件实际路径或内容在审批期间发生变化，未执行；请重新读取与审批".into());
     }
     let parent = approved.path.parent().ok_or("无效文件目录")?;
+    if !parent.exists() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+    }
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e|format!("创建临时文件失败: {e}"))?;
     let (exists_before, written_bytes, new_revision) = match &approved.body {
         PreparedBody::Full { before, after } => {
@@ -609,5 +633,31 @@ mod tests {
         let page: Value = serde_json::from_str(&read(cwd, json!({"path":"chunked.txt","start_line":2,"revision":rev2})).unwrap()).unwrap();
         assert_eq!(page["total_lines"], 2);
         assert_eq!(page["content"], format!("{}|chunk-2", a(2, "chunk-2")));
+    }
+
+    #[test]
+    fn create_in_missing_subdirs_and_read_minified_single_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let cwd = root.to_str().unwrap();
+
+        // Creating a file inside nested missing directories succeeds cleanly.
+        let nested = json!({"path":"a/b/c/new.txt","mode":"create","content":"hello\n"});
+        let committed = commit(cwd, &nested, prepare(cwd, &nested).unwrap()).unwrap();
+        assert_eq!(committed["ok"], true);
+        assert_eq!(fs::read_to_string(root.join("a/b/c/new.txt")).unwrap(), "hello\n");
+
+        // Still rejects escaping or .git nested paths.
+        assert!(prepare(cwd, &json!({"path":".git/sub/x","mode":"create","content":"bad"})).is_err());
+
+        // Minified >20KB single line does not error out; returns preview + next_line.
+        let minified = format!("{}\nsecond-line\n", "x".repeat(MAX_PAGE_BYTES + 2048));
+        fs::write(root.join("min.js"), minified).unwrap();
+        let p1: Value = serde_json::from_str(&read(cwd, json!({"path":"min.js","start_line":1})).unwrap()).unwrap();
+        assert_eq!(p1["end_line"], 1);
+        assert_eq!(p1["next_line"], 2);
+        assert!(p1["content"].as_str().unwrap().contains("单行过长已截断"));
+        let p2: Value = serde_json::from_str(&read(cwd, json!({"path":"min.js","start_line":2})).unwrap()).unwrap();
+        assert_eq!(p2["content"], format!("{}|second-line", a(2, "second-line")));
     }
 }

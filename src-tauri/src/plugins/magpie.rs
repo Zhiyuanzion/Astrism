@@ -1154,6 +1154,9 @@ impl StreamAccumulator {
                 if item.id.trim().is_empty() {
                     item.id = format!("call_{idx}");
                 }
+                if item.arguments.trim().is_empty() {
+                    item.arguments = "{}".to_string();
+                }
                 Some(item)
             })
             .collect()

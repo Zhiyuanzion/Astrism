@@ -312,22 +312,10 @@ fn target_path(cwd: &str, raw: &str) -> Result<PathBuf, String> {
     Ok(if p.is_absolute() { p.to_path_buf() } else { root.join(p) })
 }
 
-fn file_for_write(cwd: &str, raw: &str) -> Result<PathBuf, String> {
-    let target = target_path(cwd, raw)?;
-    if target.components().any(|c| match c {
-        Component::Normal(n) => n.to_string_lossy().eq_ignore_ascii_case(".git"),
-        _ => false,
-    }) { return Err("禁止写入 Git 内部目录".into()); }
-    let name = target.file_name().and_then(|n| n.to_str()).ok_or("文件名无效")?;
-    if base_tools::is_sensitive_filename(name) { return Err("禁止写入敏感文件".into()); }
-    let parent = target.parent().ok_or("文件目录无效")?;
-    let canonical_parent = base_tools::validate_safe_path(&parent.to_string_lossy(), false, true)?;
-    if !canonical_parent.starts_with(Path::new(cwd)) || canonical_parent.components().any(|c| match c {
-        Component::Normal(n) => n.to_string_lossy().eq_ignore_ascii_case(".git"),
-        _ => false,
-    }) { return Err("禁止写入工作树以外或 Git 内部目录".into()); }
-    // Windows aliases (alternate data streams, trailing dots/spaces,
-    // device names) can otherwise bypass filename checks for new files.
+fn validate_write_segment(name: &str) -> Result<(), String> {
+    if name.eq_ignore_ascii_case(".git") {
+        return Err("禁止写入 Git 内部目录".into());
+    }
     #[cfg(windows)]
     {
         let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -338,15 +326,57 @@ fn file_for_write(cwd: &str, raw: &str) -> Result<PathBuf, String> {
             return Err("禁止 Windows 设备名、数据流或别名路径".into());
         }
     }
+    Ok(())
+}
+
+fn file_for_write(cwd: &str, raw: &str) -> Result<PathBuf, String> {
+    let target = target_path(cwd, raw)?;
+    if target.components().any(|c| match c {
+        Component::Normal(n) => n.to_string_lossy().eq_ignore_ascii_case(".git"),
+        _ => false,
+    }) { return Err("禁止写入 Git 内部目录".into()); }
+    let name = target.file_name().and_then(|n| n.to_str()).ok_or("文件名无效")?;
+    if base_tools::is_sensitive_filename(name) { return Err("禁止写入敏感文件".into()); }
+    validate_write_segment(name)?;
+    let parent = target.parent().ok_or("文件目录无效")?;
+    // Walk up to the nearest existing ancestor so `mode="create"` can create
+    // missing subdirectories inside the worktree while still pinning the real
+    // ancestor against symlink escapes.
+    let mut existing_ancestor = parent;
+    let mut missing_dirs: Vec<String> = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(existing_ancestor) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                return Err("不允许通过链接或非目录路径写入".into());
+            }
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let seg = existing_ancestor.file_name().and_then(|n| n.to_str()).ok_or("文件目录无效")?;
+                validate_write_segment(seg)?;
+                missing_dirs.push(seg.to_string());
+                existing_ancestor = existing_ancestor.parent().ok_or("文件目录无效")?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let canonical_ancestor = base_tools::validate_safe_path(&existing_ancestor.to_string_lossy(), false, true)?;
+    if !canonical_ancestor.starts_with(Path::new(cwd)) || canonical_ancestor.components().any(|c| match c {
+        Component::Normal(n) => n.to_string_lossy().eq_ignore_ascii_case(".git"),
+        _ => false,
+    }) { return Err("禁止写入工作树以外或 Git 内部目录".into()); }
+    let mut pinned_parent = canonical_ancestor;
+    for seg in missing_dirs.into_iter().rev() {
+        pinned_parent.push(seg);
+    }
     match std::fs::symlink_metadata(&target) {
         Ok(m) if m.file_type().is_symlink() || !m.is_file() => return Err("不允许写入链接或非普通文件".into()),
         Ok(_) => { base_tools::validate_safe_path(&target.to_string_lossy(), true, false)?; }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
-    // Pin the real parent, so a symlink inside the project cannot redirect
-    // the approved filename while the confirmation dialog is open.
-    Ok(canonical_parent.join(name))
+    // Pin the real ancestor + validated relative dirs, so a symlink inside the
+    // project cannot redirect the approved filename while confirmation is open.
+    Ok(pinned_parent.join(name))
 }
 
 async fn drain(mut reader: impl AsyncRead + Unpin) -> Result<(Vec<u8>, bool), String> {
@@ -370,12 +400,42 @@ async fn drain(mut reader: impl AsyncRead + Unpin) -> Result<(Vec<u8>, bool), St
     Ok((kept, capped))
 }
 
+fn resolve_command_program(program: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let p = Path::new(program);
+        // On Windows, CreateProcessW does not resolve bare `.cmd`/`.bat` shims
+        // like `npm`, `npx`, `pnpm`, or `yarn` from PATH. Resolve via PATH + PATHEXT.
+        if !program.contains(['\\', '/']) && p.extension().is_none() {
+            if let Some(path_var) = std::env::var_os("PATH") {
+                let pathext = std::env::var("PATHEXT")
+                    .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+                let exts: Vec<String> = pathext
+                    .split(';')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| s.starts_with('.'))
+                    .collect();
+                for dir in std::env::split_paths(&path_var) {
+                    for ext in &exts {
+                        let candidate = dir.join(format!("{program}{ext}"));
+                        if candidate.is_file() {
+                            return candidate;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    PathBuf::from(program)
+}
+
 async fn command(session_id: &str, cwd: &str, args: &Value) -> Result<Value, String> {
     ensure_trusted_root(cwd)?;
     let program = args["program"].as_str().filter(|s| !s.trim().is_empty() && !s.contains(char::is_control)).ok_or("缺少有效程序")?;
     let argv = args["args"].as_array().ok_or("args 必须是数组")?;
     let argv: Vec<&str> = argv.iter().map(|v| v.as_str().ok_or("命令参数必须为字符串")).collect::<Result<_,_>>()?;
-    let mut cmd = tokio::process::Command::new(program);
+    let resolved_program = resolve_command_program(program);
+    let mut cmd = tokio::process::Command::new(&resolved_program);
     cmd.args(argv).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)] { cmd.creation_flags(0x0800_0000); }
     let mut child = cmd.spawn().map_err(|e| format!("启动命令失败: {e}"))?;
@@ -444,7 +504,7 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
             .map_err(|e|format!("Hashline 读取任务失败: {e}"))?;
     }
     if WORKTREE_READS.contains(&name) {
-        let raw = args["path"].as_str().unwrap_or(&session.cwd);
+        let raw = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&session.cwd);
         let path = target_path(&session.cwd, raw)?;
         args["path"] = json!(path.to_string_lossy());
     }
@@ -605,12 +665,13 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
             reply.push('\n');
         }
         if response.tool_calls.is_empty() { break; }
-        messages.push(json!({"role":"assistant","content":response.content,
+        messages.push(json!({"role":"assistant","content":if response.content.trim().is_empty() { Value::Null } else { json!(response.content) },
             "tool_calls":response.tool_calls.iter().map(|c|json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>() }));
         for tc in response.tool_calls {
             let id = format!("{user_id}-{round}-{calls}");
             calls += 1;
-            let args = serde_json::from_str::<Value>(&tc.arguments).map_err(|e|format!("参数解析失败: {e}"))
+            let raw_args = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };
+            let args = serde_json::from_str::<Value>(raw_args).map_err(|e|format!("参数解析失败: {e}"))
                 .and_then(|v|if tc.name=="update_plan"{context::validated_plan(&v)}else{Ok(v)});
             // Native traces persist only bounded routing/operation metadata,
             // never full file contents, command arguments, or retrieval output.
@@ -701,10 +762,11 @@ async fn headless_inner(state: &AppState, cwd: Option<&str>, model: Option<&str>
         if output.tool_calls.is_empty() {
             return Ok(AgentTurnResult { reply:output.content, actual_model:Some(model), mode:"native-readonly".into(),..Default::default() });
         }
-        messages.push(json!({"role":"assistant","content":output.content,"tool_calls":output.tool_calls.iter().map(|c|json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>() }));
+        messages.push(json!({"role":"assistant","content":if output.content.trim().is_empty() { Value::Null } else { json!(output.content) },"tool_calls":output.tool_calls.iter().map(|c|json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>() }));
         for tc in output.tool_calls {
+            let raw_args = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };
             let result = if !defs.iter().any(|d|d["function"]["name"].as_str()==Some(&tc.name)) { Err("不支持此工具".into()) }
-                else { match serde_json::from_str::<Value>(&tc.arguments) {
+                else { match serde_json::from_str::<Value>(raw_args) {
                     Ok(args) if args.is_object() => base_call(state,&session,&tc.name,args).await,
                     _ => Err("工具参数无效".into()),
                 }};

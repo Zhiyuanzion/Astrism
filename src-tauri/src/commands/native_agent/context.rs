@@ -317,14 +317,38 @@ pub(super) fn validated_plan(args: &Value) -> Result<Value, String> {
 // Compact older results within a multi-call turn. Keep protocol IDs, the
 // most recent results and their Hashline anchors intact, never cut JSON.
 pub(super) fn compact_results(messages: &mut [Value], mut remaining: usize) {
+    let mut compacted_ids = std::collections::HashSet::new();
     for m in messages.iter_mut().rev().filter(|m| m["role"] == "tool") {
         let size = m["content"].as_str().map_or(0, |s| s.chars().count());
         if size > remaining && size > 512 {
+            if let Some(id) = m["tool_call_id"].as_str() {
+                compacted_ids.insert(id.to_string());
+            }
             m["content"] = json!(
                 r#"{"omitted":true,"note":"较早的工具输出已压缩，若需原文或行锚点请重新查询。"}"#
             );
         } else {
             remaining = remaining.saturating_sub(size);
+        }
+    }
+    if compacted_ids.is_empty() {
+        return;
+    }
+    // Also compact oversized tool_call arguments from already-compacted older
+    // rounds (e.g., large write_file payloads) while keeping valid JSON.
+    for m in messages.iter_mut().filter(|m| m["role"] == "assistant") {
+        if let Some(calls) = m.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for call in calls {
+                let id_match = call["id"].as_str().is_some_and(|id| compacted_ids.contains(id));
+                if !id_match {
+                    continue;
+                }
+                if let Some(args) = call["function"]["arguments"].as_str() {
+                    if args.chars().count() > 2_000 {
+                        call["function"]["arguments"] = json!(r#"{"omitted":true}"#);
+                    }
+                }
+            }
         }
     }
 }
@@ -373,5 +397,15 @@ mod tests {
         assert_eq!(msgs[0]["tool_call_id"], 0);
         assert!(msgs[0]["content"].as_str().unwrap().contains("omitted"));
         assert_eq!(msgs[4]["content"].as_str().unwrap().len(), 20000);
+
+        // Oversized assistant tool_call arguments paired with compacted tool
+        // results are also compacted to valid JSON.
+        let mut paired = vec![
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"write_file","arguments":"{\"content\":\"".to_string() + &"a".repeat(5000) + "\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"x".repeat(20000)}),
+            json!({"role":"tool","tool_call_id":"c2","content":"y".repeat(20000)}),
+        ];
+        compact_results(&mut paired, 25_000);
+        assert_eq!(paired[0]["tool_calls"][0]["function"]["arguments"], r#"{"omitted":true}"#);
     }
 }
