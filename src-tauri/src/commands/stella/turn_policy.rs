@@ -89,8 +89,8 @@ impl TurnPolicy {
         let read = any(&["查", "看", "检查", "核实", "读取", "列", "找", "搜索", "有哪些", "多少", "在哪", "check", "look", "list", "read", "find", "search", "inspect", "show", "where"]);
         let explicit_mutation = any(&["帮我修", "帮我改", "帮我优化", "请优化", "请修", "请改", "请修改", "请重构", "并修复", "并修改", "然后修复", "之后修改", "修改一下", "改一下", "写入", "运行测试", "执行命令", "派发任务", "提交到", "推送到", "合并到", "please fix", "please edit", "and fix", "and edit", "run tests", "commit changes", "push to", "merge into"]);
         let explanation = any(&["是什么", "什么是", "什么意思", "原理", "怎么", "如何", "怎样", "为什么", "解释", "介绍", "对比", "区别", "what is", "how does", "how to use", "explain", "difference"]);
-        let product = any(&["astrism", "stella", "mirage", "lumen", "galaxia", "dispersion", "swarm", "project hub", "herdr", "magpie", "iris", "spark", "群聊", "星图", "分光", "插件", "worktree", "worktrees"]);
-        let agent = any(&["agent", "agents", "代理", "codex", "claude", "antigravity", "agy", "native", "omp", "pi", "dsh", "herdr", "成员", "终端", "群聊", "工作区"]);
+        let product = any(&["astrism", "aster", "native", "stella", "mirage", "lumen", "galaxia", "dispersion", "swarm", "project hub", "herdr", "magpie", "iris", "spark", "群聊", "星图", "分光", "插件", "worktree", "worktrees"]);
+        let agent = any(&["agent", "agents", "代理", "codex", "claude", "antigravity", "agy", "aster", "native", "omp", "pi", "dsh", "herdr", "成员", "终端", "群聊", "工作区"]);
         let status = any(&["状态", "在干嘛", "在做什么", "忙不忙", "进度", "做到哪", "进行到哪", "做完了吗", "完成了吗", "结束了吗", "正在跑", "在跑", "工作中", "卡住", "等待审批", "在线", "离线", "运行中", "可用", "status", "progress", "running", "working", "idle", "connected", "available"]);
         let memory = any(&["之前说", "以前说", "上次说", "记得", "还记", "回忆", "查记忆", "我的偏好", "remember", "recall", "last time", "previously"]);
         let local = named_project || any(&["项目", "仓库", "代码", "源码", "文件", "目录", "分支", "提交", "diff", "git", "readme", "cargo.toml", "src/", "src-tauri", ":\\", "project", "projects", "repo", "repos", "repository", "repositories", "file", "files", "folder", "folders", "directory", "directories", "branch", "branches", "commit", "commits", "source"]);

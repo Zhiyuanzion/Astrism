@@ -1171,7 +1171,7 @@ pub(crate) async fn run_agent_terminal(
     model: Option<&str>,
 ) -> Result<String, String> {
     if super::native_agent::is_native(agent_type) {
-        return Err("Astrism Native 是应用内代理，请通过新建对话使用，不启动终端".into());
+        return Err("Aster 是应用内代理，请通过新建对话使用，不启动终端".into());
     }
 
     let custom_cmd = {
@@ -2007,7 +2007,7 @@ async fn dispatch_chat_inner(
             check_agent_dispatch_allowed(&cfg, &session.agent, false)?;
         }
         if attachments.as_ref().is_some_and(|items| !items.is_empty()) {
-            return Err("Astrism Native 当前仅支持文本输入".into());
+            return Err("Aster 当前仅支持文本输入".into());
         }
         let turn = super::native_agent::run(app, state, session, prompt, model, thinking, approval_mode.as_deref());
         return super::run_control::controlled(app, &session.id, turn).await;
@@ -2225,7 +2225,7 @@ fn validate_native_cwd(cwd: &str) -> Result<PathBuf, String> {
 
 fn build_native_agent_argv(session: &AgentChatSession) -> Result<Vec<String>, String> {
     if super::native_agent::is_native(&session.agent) {
-        return Err("Astrism Native 在 Astrism 内运行，没有外部 CLI".into());
+        return Err("Aster 在 Astrism 内运行，没有外部 CLI".into());
     }
     let key = normalize_agent_key(&session.agent);
     let agent = validate_native_cli_token(&key, "代理名称")?;

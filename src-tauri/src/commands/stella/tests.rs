@@ -9,6 +9,10 @@ fn only_unambiguous_agent_progress_requests_skip_model_tool_selection() {
         ("请帮我查一下 @AGY 的状态", "agy"),
         ("看看 Oh My Pi 的进度", "omp"),
         ("Native status", "native"),
+        ("Aster status", "native"),
+        ("Astrism Native status", "native"),
+        ("看看 Aster 的进度", "native"),
+        ("astrism-aster status", "native"),
     ] {
         let policy = TurnPolicy::classify(message, None, true, false);
         let call = direct_status_call(policy, message).unwrap_or_else(|| panic!("{message}"));

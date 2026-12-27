@@ -3939,7 +3939,7 @@ export function initHerdrView(container, hooks = {}) {
       } else {
         if (row.session?.agent === "native" && !(await showConfirmDialog({
           title: "删除原生对话记录",
-          message: "Native 对话由 Astrism 本地保存，删除此会话将删除其记录。确定继续吗？",
+          message: "Aster 对话由 Astrism 本地保存，删除此会话将删除其记录。确定继续吗？",
           confirmLabel: "删除记录",
           danger: true,
         }))) return;

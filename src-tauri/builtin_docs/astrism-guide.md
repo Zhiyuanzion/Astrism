@@ -5,8 +5,8 @@
 ## overview | 产品介绍与设计目的
 关键词：Astrism|Astra|Prism|介绍|是什么|定位|本地优先|Windows|架构|项目|harness|产品
 
-Astrism（Astra + Prism，星与棱镜）是面向 Windows 的本地优先多 Agent 桌面工作区（harness），以项目为协作边界，将已经安装的外部 Agent、内置 Native Agent 与 Stella 总控统一组织到一个界面。它不是新训练的大模型，也不是购买后自动附赠各家 Agent 额度的服务。旨在减少反复切终端、复制上下文和手工派发的成本，通过局部状态、按需记忆及独立会话节约上下文，实际费用取决于用户配置的外部 Agent 和模型供应商。主要数据和项目操作在本地；配置外部模型或网关时仍会向相关服务发送必要的请求，并不意味着完全离线。
-技术架构为 Tauri 2 / Rust 后端 / 原生 ES Modules 前端。项目工作台 Project Hub、Stella 与 Galaxia 负责组织协作，Herdr 承载外部 Agent，Native 原生调用 Magpie；插件公共服务提供状态、记忆、可视化与输入辅助。详见其他主题。
+Astrism（Astra + Prism，星与棱镜）是面向 Windows 的本地优先多 Agent 桌面工作区（harness），以项目为协作边界，将已经安装的外部 Agent、内置 Aster Agent 与 Stella 总控统一组织到一个界面。它不是新训练的大模型，也不是购买后自动附赠各家 Agent 额度的服务。旨在减少反复切终端、复制上下文和手工派发的成本，通过局部状态、按需记忆及独立会话节约上下文，实际费用取决于用户配置的外部 Agent 和模型供应商。主要数据和项目操作在本地；配置外部模型或网关时仍会向相关服务发送必要的请求，并不意味着完全离线。
+技术架构为 Tauri 2 / Rust 后端 / 原生 ES Modules 前端。项目工作台 Project Hub、Stella 与 Galaxia 负责组织协作，Herdr 承载外部 Agent，Aster 原生调用 Magpie；插件公共服务提供状态、记忆、可视化与输入辅助。详见其他主题。
 
 ## project-chat | 项目绑定与统筹群聊入口
 关键词：群聊|蜂巢|项目绑定|项目文件夹|文件夹|最近|侧栏|Project Hub|新建|统筹群聊|看不到|入口|worktree
@@ -20,10 +20,10 @@ Astrism（Astra + Prism，星与棱镜）是面向 Windows 的本地优先多 Ag
 在群聊发言时用 @成员显示名 或 @all 精准指定响应对象；开启「主动 @ 接力回复」后成员的有效 @ 可触发后续接力（有轮次/循环控制），关闭接力不妨碍用户主动 @。未点名时由 Stella 协调判断；模型网关禁用时应直接 @ 群成员。成员独立会话只接收协作所需的上下文，续轮基于增量看板，不自动把全量历史同步给所有人。群聊内部转录不污染普通会话侧栏。成员完成无需客套回应时可用 [NO_REPLY]；失速监控、空回复一次补充与真实执行超时不是同一机制。如果是单纯问界面怎么用，不必为了回答另派代理。明确需要并行执行时再使用 Galaxia/Dispersion。
 群聊删除或清空会取消在途运行，但不撤销已完成的磁盘改动。开始并行写之前确认实际工作树与成员职责。
 
-## agents | Stella、Native 与外部 Agent 的区别
-关键词：Stella|Native|Agent|总控|内置|原生|Alma|CLI|Magpie|模型|附件|切换|调度
+## agents | Stella、Aster 与外部 Agent 的区别
+关键词：Stella|Aster|Native|Astrism Native|Agent|总控|内置|原生|Alma|CLI|Magpie|模型|附件|切换|调度
 
-Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话，问答、规划及协调。当用户明确要求改代码、跑命令或协作时给出 Nexus 计划供确认；Stella 不等同于负责写代码的独立 Native Agent。普通项目或临时会话中新建并选择 Native，从 Magpie 模型目录选择模型。Native 在 Rust 后端直接运行函数调用工具循环，有自己的本地会话与历史、逐次审批和取消能力，不要求 Herdr、MCP 或外部 Agent CLI；推理仍使用配置的 Magpie，需要模型网关及正常模型额度。当前不支持附件、运行中插话、切换到外部终端；Stella/Galaxia 可调用 Native 的只读协作入口。
+Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话，问答、规划及协调。当用户明确要求改代码、跑命令或协作时给出 Nexus 计划供确认；Stella 不等同于独立的内置 Agent Aster（原 Astrism Native；内部标识仍为 native）。普通项目或临时会话中新建并选择 Aster，从 Magpie 模型目录选择模型。Aster 在 Rust 后端直接运行函数调用工具循环，有自己的本地会话与历史、逐次审批和取消能力，不要求 Herdr、MCP 或外部 Agent CLI；推理仍使用配置的 Magpie，需要模型网关及正常模型额度。当前不支持附件、运行中插话、切换到外部终端；Stella/Galaxia 可调用 Aster 的只读协作入口。
 外部 Agent 包括 Claude、Codex、Antigravity、Pi、OMP、DSH 及已配置的自定义代理；插件启用不保证 CLI 已安装或所选模型可用。Magpie 是模型网关/目录与用量服务，而非 Agent 本身。通过「插件」配置模型、权限和可用性，再创建/恢复相应会话。
 
 ## galaxia | Galaxia 三级星图与 Dispersion 分光
@@ -36,23 +36,23 @@ Galaxia 的失速监控与任务轨迹用于发现工作停滞；3 分钟监控�
 关键词：插件|Lumen|Mirage|Spark|Iris|Hook|MCP|记忆|状态|输入预测|可视化|账本|工具
 
 Lumen 是项目级 + 会话级双层状态账本，记录需求、当前状态、工作轨迹及架构缓存；项目工作台和对话侧栏可查，实时上下文按配置填充。Mirage 是长期记忆和中英文混合 BM25 检索，并有睡眠整理、预览及溯源；不要把长期记忆当作当前项目事实。Spark 辅助下一句输入预测，Efficient 基于 Lumen 和精简结果，Boost 使用更完整上下文。Iris 支持 Light/Standard/Boost 三档可视化沙箱、实时编辑跟随与项目组件架构图。各能力须看插件开关与模型配置。
-Agent Hooks 统一生命周期联动（MCP Bridge 的「自定义 Hooks」页签）；支持按规则拦截工具或命令，不把 prompt 和工具入参传给外部 Hook。外部 Agent 可经本地 MCP Bridge 使用 8 项插件工具：Galaxia 列表/分光/交接，Lumen 读取/更新，Mirage 检索，Iris 渲染/编辑意图；Native 直接复用同一插件工具实现而不经 MCP HTTP。文档查阅本身是内置只读工具，与插件记忆无关。
+Agent Hooks 统一生命周期联动（MCP Bridge 的「自定义 Hooks」页签）；支持按规则拦截工具或命令，不把 prompt 和工具入参传给外部 Hook。外部 Agent 可经本地 MCP Bridge 使用 8 项插件工具：Galaxia 列表/分光/交接，Lumen 读取/更新，Mirage 检索，Iris 渲染/编辑意图；Aster 直接复用同一插件工具实现而不经 MCP HTTP。文档查阅本身是内置只读工具，与插件记忆无关。
 
 ## connections | Herdr 保活、ACP 解析与兼容回退
 关键词：Herdr|ACP|连接|保活|终端|解析|OMP|DSH|Antigravity|Claude|Codex|Pi|fallback|恢复|适配器
 
 对于未绑定的新外部对话，Herdr Core 托管后台进程，支持的 ACP v1 代理通过独立 stdin/stdout 提供回复、思考、工具事件与一次性审批；不抓取终端画面来解析 ACP。切换页面不重启代理；退出 Astrism 释放后台进程，下次按原会话编号恢复。OMP 原生 omp acp、Antigravity agy acp（支持版本才可用）、DSH 的 dsh --profile acp；Claude/Codex/Pi 需在插件配置已安装可信的 ACP 适配器绝对路径。具体能力、恢复方法、模型/思考/权限必须由代理确认；Codex ACP 当前仅支持可验证的只读模式。
-既有 CLI 对话、不兼容配置或探测失败可继续原连接，新对话也可关闭 ACP 探测。只有建立 ACP 会话或提交消息之前的探测阶段能回退；一旦开始建立会话或发送消息，错误应报告而不会从另一连接重发。需插件工具的外部 Agent 仍走 MCP，Native 与 Stella 内置工具不依赖该连接。不要从插件名称推断当前会话一定是 ACP。Herdr 的常规请求、ACP 保活、事件订阅、原生终端与被动状态查询统一使用连接目标选择规则：显式 hc 路径优先，HC_SOCKET 优先于旧 socket 变量，HC_SESSION 优先于旧 session 变量；明确指定的 socket 不跨目标回退。状态查询仅复用同目标的现有连接，或直连该目标已监听的 socket，不启动 hc；未连接时返回未知状态。
+既有 CLI 对话、不兼容配置或探测失败可继续原连接，新对话也可关闭 ACP 探测。只有建立 ACP 会话或提交消息之前的探测阶段能回退；一旦开始建立会话或发送消息，错误应报告而不会从另一连接重发。需插件工具的外部 Agent 仍走 MCP，Aster 与 Stella 内置工具不依赖该连接。不要从插件名称推断当前会话一定是 ACP。Herdr 的常规请求、ACP 保活、事件订阅、原生终端与被动状态查询统一使用连接目标选择规则：显式 hc 路径优先，HC_SOCKET 优先于旧 socket 变量，HC_SESSION 优先于旧 session 变量；明确指定的 socket 不跨目标回退。状态查询仅复用同目标的现有连接，或直连该目标已监听的 socket，不启动 hc；未连接时返回未知状态。
 
 ## agent-live-status | Stella 直接查询 Agent 实时状态
 关键词：实时状态|Agent状态|工作中|空闲|等待审批|运行中|断线|状态查询|状态上报|OSC7501
 
-问某个 Agent 在不在运行、是否等待许可或连接是否断开时，Stella 可调用 `query_agent_status`，按 Agent、准确的项目工作目录、会话 ID 或群聊房间/成员 ID 查询。不需要另给 Agent 发消息、读取会话内容或消耗额外 Agent 推理额度。Herdr 外部终端使用 Agent 的 OSC 7501 结构化状态与终端生命周期；面板会话用实际轮次控制与待审批回调，已确认完成的 ACP 会话还核对保活连接与 Herdr Relay；Native 无活跃本地轮次时为应用内空闲。不兼容 CLI、未上报状态或当前连接不可用时返回 unknown/not_connected 等，而不是凭最后一句回复猜测。Swarm/Galaxia 状态属于调度/任务记录，不等同于模型当前输出或任务实际完成；注意状态来源、观察时刻与最后已知变更时刻。查询不会启动 Agent 或重新提交消息。
+问某个 Agent 在不在运行、是否等待许可或连接是否断开时，Stella 可调用 `query_agent_status`，按 Agent、准确的项目工作目录、会话 ID 或群聊房间/成员 ID 查询。不需要另给 Agent 发消息、读取会话内容或消耗额外 Agent 推理额度。Herdr 外部终端使用 Agent 的 OSC 7501 结构化状态与终端生命周期；面板会话用实际轮次控制与待审批回调，已确认完成的 ACP 会话还核对保活连接与 Herdr Relay；Aster 无活跃本地轮次时为应用内空闲。不兼容 CLI、未上报状态或当前连接不可用时返回 unknown/not_connected 等，而不是凭最后一句回复猜测。Swarm/Galaxia 状态属于调度/任务记录，不等同于模型当前输出或任务实际完成；注意状态来源、观察时刻与最后已知变更时刻。查询不会启动 Agent 或重新提交消息。
 
 ## permissions | 权限、审批与安全边界
 关键词：权限|审批|确认|只读|confirm|readonly|attachment|命令|写入|MCP|Hook|安全|拒绝
 
-不同外部 Agent 的权限档位不完全相同，使用插件/会话当前显示且实际被供应商或适配器确认的方式；ACP 的审批通过代理事件进入现有审批 UI。Native 的 confirm/inherit 写入、本地命令、状态变更及实际委派需要逐次审批；readonly 不允许这些变更。Native 文件写入校验当前项目真实路径与敏感文件，命令以 argv 执行，但仅指定工作目录不是操作系统沙箱。Native 不会因为有模型提供的标记就自动授权操作。Native 无用户审批界面的协作调用只能只读。
+不同外部 Agent 的权限档位不完全相同，使用插件/会话当前显示且实际被供应商或适配器确认的方式；ACP 的审批通过代理事件进入现有审批 UI。Aster 的 confirm/inherit 写入、本地命令、状态变更及实际委派需要逐次审批；readonly 不允许这些变更。Aster 文件写入校验当前项目真实路径与敏感文件，命令以 argv 执行，但仅指定工作目录不是操作系统沙箱。Aster 不会因为有模型提供的标记就自动授权操作。Aster 无用户审批界面的协作调用只能只读。
 用户批准 Stella 的计划、工具的具体审批和第三方发布是不同环节。用户取消或拒绝后不要自动重发。检查实际工作树、命令、目标和影响再批准；自定义 Hooks 拒绝时不得绕过。项目共享目录和 Git worktree 都不是权限隔离或沙箱。查询和说明无需先发起执行任务。
 
 ## git-review | Git Worktree 与代码审阅工作流
@@ -64,7 +64,7 @@ Project Hub 的 Worktree 页签可查看与管理仓库工作树；需要独立�
 ## execution-timeout | 长任务等待、取消与失败语义
 关键词：超时|等待|保活|空闲|idle|180秒|600秒|20分钟|30秒|取消|中止|重试|长任务|卡住
 
-Swarm 群聊成员、Stella 协调、Native 只读协作与 Galaxia 委派不再用 180 秒或 600 秒整轮截止。Herdr Core machine.exec 本身最多支持 600 秒，长协作改为 Astrism 持有本地 CLI 子进程及独立输出管道；普通对话的 Herdr/ACP 保活链路保持原样。CLI 连续 20 分钟 stdout/stderr 无数据，或模型网关连续 20 分钟无读取进展，才触发空闲保护；连接建立仍有独立的 30 秒上限。持续输出的任务可跨过旧时限，完全静默的工具调用或推理最多等待 20 分钟。非协作定时任务和旧短请求原超时不变。
+Swarm 群聊成员、Stella 协调、Aster 只读协作与 Galaxia 委派不再用 180 秒或 600 秒整轮截止。Herdr Core machine.exec 本身最多支持 600 秒，长协作改为 Astrism 持有本地 CLI 子进程及独立输出管道；普通对话的 Herdr/ACP 保活链路保持原样。CLI 连续 20 分钟 stdout/stderr 无数据，或模型网关连续 20 分钟无读取进展，才触发空闲保护；连接建立仍有独立的 30 秒上限。持续输出的任务可跨过旧时限，完全静默的工具调用或推理最多等待 20 分钟。非协作定时任务和旧短请求原超时不变。
 清空/删除群聊或中止相应 Galaxia 运行会取消其持有任务与进程（Windows Job / Unix 进程组），但不会回滚已完成的磁盘修改。超时、断线及未完整结束的模型流不得当作空回复自动重发；仅正常结束无可用回复的轮次保留一次补充请求。不要根据进程存在就认为有进展；先核查当前状态和错误再处理。
 
 ## troubleshooting | Stella 核实与故障排查

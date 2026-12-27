@@ -513,7 +513,11 @@ fn build_enabled_agent_roster(cfg: &crate::models::HubConfig) -> String {
         } else {
             "✗"
         };
-        parts.push(format!("{}{mark}", spec.agent_key));
+        if spec.agent_key == "native" {
+            parts.push(format!("{} (native){mark}", spec.display_name));
+        } else {
+            parts.push(format!("{}{mark}", spec.agent_key));
+        }
     }
     parts.join(" ")
 }

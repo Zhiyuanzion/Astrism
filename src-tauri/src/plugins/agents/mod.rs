@@ -508,7 +508,11 @@ mod tests {
             vec!["codex", "claude", "pi", "omp", "agy", "dsh", "native"]
         );
         assert_eq!(plugin_id_for("antigravity"), Some("agent-agy"));
-        assert_eq!(plugin_id_for("Astrism Native"), Some("agent-native"));
+        for alias in ["native", "Astrism Native", "astrism-native", "Aster", "Astrism Aster", "astrism-aster"] {
+            assert_eq!(canonical_key(alias), Some("native"));
+            assert_eq!(plugin_id_for(alias), Some("agent-native"));
+            assert_eq!(spec_for(alias).unwrap().display_name, "Aster");
+        }
         assert_eq!(capabilities_for("native", &cfg).unwrap()["default_permission"], "confirm");
         assert_eq!(
             spec_for_magpie_id("antigravity").map(|s| s.agent_key),

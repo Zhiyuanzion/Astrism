@@ -200,7 +200,7 @@ impl Backend {
         session_id: Option<&str>,
     ) -> (Option<String>, Option<String>, Option<String>) {
         if let Some(scope) = &self.native {
-            return (scope.cwd.clone(), Some(scope.agent.clone()), Some("Astrism Native".into()));
+            return (scope.cwd.clone(), Some(scope.agent.clone()), Some("Aster".into()));
         }
         let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
             return (None, None, None);
@@ -546,7 +546,7 @@ pub(crate) fn native_definitions(cfg: &crate::plugins::PluginConfig) -> Vec<Valu
             if name == "mirage_search" {
                 props.insert("scope".into(), json!({
                     "type":"string", "enum":["global", "native", "all"],
-                    "description":"仅查询共享记忆与 Native 专属记忆，可进一步缩小范围。"
+                    "description":"仅查询共享记忆与 Aster 专属记忆，可进一步缩小范围。"
                 }));
             }
             for key in ["session_id", "cwd", "agent"] {
@@ -639,7 +639,7 @@ fn normalize_native_args(scope: &NativeScope, name: &str, args: Value) -> Result
     if name == "mirage_search" && obj.get("scope").is_some_and(|value| {
         !matches!(value.as_str(), Some("global" | "native" | "all"))
     }) {
-        return Err("只能检索共享记忆和 Native 专属记忆".into());
+        return Err("只能检索共享记忆和 Aster 专属记忆".into());
     }
     if let Some(sid) = obj.remove("session_id") {
         if sid.as_str() != Some(session.as_str()) {
@@ -738,7 +738,7 @@ impl Backend {
         let scope = self.native.as_ref().ok_or("缺少原生工具上下文")?;
         let plugin = plugin_for(name).ok_or("未知原生插件工具")?;
         if !native_plugin_enabled(&self.state().config.read().await.plugins, plugin) {
-            return Err(format!("当前 Native 会话未启用 {plugin} 插件"));
+            return Err(format!("当前 Aster 会话未启用 {plugin} 插件"));
         }
         let normalized = normalize_native_args(scope, name, args)?;
         before.await?;
@@ -747,7 +747,7 @@ impl Backend {
         }
         // Recheck the plugin after the blocking hook (it may have been disabled).
         if !native_plugin_enabled(&self.state().config.read().await.plugins, plugin) {
-            return Err(format!("当前 Native 会话未启用 {plugin} 插件"));
+            return Err(format!("当前 Aster 会话未启用 {plugin} 插件"));
         }
         dispatch_impl(self, name, normalized, Some(&scope.session_id)).await
             .map(NativeCall::Executed)

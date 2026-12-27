@@ -587,7 +587,7 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
                 &state, cfg.magpie.magpie_url.clone(), Some(cfg.magpie.magpie_token.clone()).filter(|x|!x.is_empty())
             ).await?;
             let configured = models.first().map(|m|m.id.clone());
-            Ok(json!({"source":"Magpie · Astrism Native","configured_model":configured,
+            Ok(json!({"source":"Magpie · Aster","configured_model":configured,
                 "configured_thinking":cfg.agent_config("native").default_thinking,
                 "thinking_embedded":false,
                 "models":models.iter().map(|m|json!({"id":m.id,"label":m.display_name,

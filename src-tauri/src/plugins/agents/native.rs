@@ -7,9 +7,9 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption { value: "readonly", label: "只读", hint: "仅查询和展示，不执行变更或派发", danger: false },
 ];
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
-    plugin_id: "agent-native", agent_key: "native", aliases: &["astrism-native"],
+    plugin_id: "agent-native", agent_key: "native", aliases: &["aster", "astrism-aster", "astrism aster", "astrism-native", "astrism native"],
     dispatch_key: "native", swarm_agent_type: "native", magpie_id: "native",
-    display_name: "Native", full_name: "Astrism Native",
+    display_name: "Aster", full_name: "Aster",
     lead_priority: 200,
     permissions: PERMISSIONS,
     thinking_levels: &["low", "medium", "high", "xhigh", "max", "ultra"],
