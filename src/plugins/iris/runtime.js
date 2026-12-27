@@ -401,6 +401,10 @@ export function hydrateRoot(rootEl, options = {}) {
       let cmp;
       if (cellA.kind === "num" && cellB.kind === "num") {
         cmp = cellA.value - cellB.value;
+      } else if (cellA.kind !== cellB.kind) {
+        // Keep numeric and text values in distinct ordered groups. Mixing
+        // numeric and lexical comparisons creates a non-transitive sort.
+        cmp = cellA.kind === "num" ? -1 : 1;
       } else {
         cmp = String(cellA.value).localeCompare(String(cellB.value), "zh-CN");
       }
