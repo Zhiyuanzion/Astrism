@@ -296,6 +296,8 @@ pub(crate) async fn download(state: &AppState, url: &str) -> Result<String, Stri
 }
 
 pub(crate) trait DeltaSink: Sync {
+    fn request(&self, _payload: &serde_json::Map<String, Value>) {}
+    fn require_complete(&self) -> bool { false }
     fn emit<'a>(&'a self, delta: &'a str, accumulated: &'a str) -> BoxFuture<'a, ()>;
 }
 
@@ -312,7 +314,7 @@ pub(crate) async fn chat(
     tokio::select! {
         biased;
         _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
-        response=magpie::stream_chat(&state.http,&cfg.magpie,model,effort,messages,Some(180),sink)=>response,
+        response=magpie::stream_chat(&state.http,&cfg.magpie,model,effort,messages,None,sink)=>response,
     }
 }
 
@@ -328,7 +330,7 @@ pub(crate) async fn chat_with_tools(
     tokio::select! {
         biased;
         _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
-        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,Some(180),sink)=>response,
+        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,None,sink)=>response,
     }
 }
 

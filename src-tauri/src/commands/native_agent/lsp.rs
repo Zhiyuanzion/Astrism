@@ -7,11 +7,10 @@ use std::{path::{Path, PathBuf}, process::Stdio, time::Duration};
 use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader}, process::Command, time::timeout};
 use url::Url;
 
-const MAX_DOCUMENT: usize = 512 * 1024;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_HEADER: usize = 8192;
 const MAX_ITEMS: usize = 80;
-const QUERY_TIMEOUT: Duration = Duration::from_secs(45);
+const IO_IDLE: Duration = crate::commands::herdr::COLLABORATION_IDLE_LIMIT;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +108,13 @@ fn position(text: &str, args: &Value) -> Result<Value, String> {
     if units != ch { return Err("character 超出本行或位于 UTF-16 代理对中间".into()); }
     Ok(json!({"line":line,"character":ch}))
 }
+pub(super) fn available(raw:&str, cwd:&str)->bool {
+    servers(raw).is_ok_and(|entries|entries.iter().any(|s| {
+        std::fs::canonicalize(&s.workspace).is_ok_and(|root| root == Path::new(cwd))
+            && checked_executable(&s.program, Path::new(cwd)).is_ok()
+    }))
+}
+
 fn configured_server(raw: &str, cwd: &str, file: &Path) -> Result<Server, String> {
     let ext = file.extension().and_then(|s| s.to_str()).unwrap_or("");
     let mut choices = servers(raw)?.into_iter().filter(|s| {
@@ -157,10 +163,12 @@ async fn read_packet(reader: &mut (impl AsyncRead + Unpin)) -> Result<Value,Stri
 async fn send_packet(writer: &mut (impl AsyncWrite + Unpin), packet: Value) -> Result<(),String> {
     let raw = serde_json::to_vec(&packet).map_err(|_| "LSP JSON 编码失败")?;
     if raw.len() > MAX_FRAME { return Err("LSP 请求过大".into()); }
+    timeout(IO_IDLE, async {
     writer.write_all(format!("Content-Length: {}\r\n\r\n",raw.len()).as_bytes()).await
         .map_err(|_| "LSP 写入失败")?;
     writer.write_all(&raw).await.map_err(|_| "LSP 写入失败")?;
-    writer.flush().await.map_err(|_| "LSP 刷新失败".into())
+    writer.flush().await.map_err(|_| "LSP 刷新失败".to_string())
+    }).await.map_err(|_| "LSP 写入空闲超时")?
 }
 
 struct Client<R,W> { reader: R, writer: W, next_id: u64, root_uri: String }
@@ -172,10 +180,10 @@ impl<R: AsyncRead+Unpin, W: AsyncWrite+Unpin> Client<R,W> {
         self.next_id += 1;
         let id = self.next_id;
         send_packet(&mut self.writer,json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await?;
-        // Server notifications may interleave with responses. A bounded count
-        // and outer wall timeout prevent unlimited unsolicited data.
-        for _ in 0..1024 {
-            let p = read_packet(&mut self.reader).await?;
+        // Indexing may take arbitrarily many progress notifications.
+        loop {
+            let p = timeout(IO_IDLE, read_packet(&mut self.reader)).await
+                .map_err(|_| "LSP 等待服务器响应空闲超时")??;
             if p["jsonrpc"] != "2.0" { return Err("无效的 LSP JSON-RPC 版本".into()); }
             if let Some(method) = p["method"].as_str() {
                 if let Some(server_id) = p.get("id").filter(|v| v.is_string() || v.is_i64()) {
@@ -204,7 +212,6 @@ impl<R: AsyncRead+Unpin, W: AsyncWrite+Unpin> Client<R,W> {
                 return p.get("result").cloned().ok_or("LSP 响应缺少 result".into());
             }
         }
-        Err("LSP 未在允许的消息数内确认请求".into())
     }
 }
 
@@ -318,10 +325,10 @@ pub(super) async fn query(cwd:&str, config:&str,args:Value)->Result<Value,String
     ensure_trusted_root(cwd)?;
     let path=document(cwd,args["path"].as_str().ok_or("缺少 path")?)?;
     let server=configured_server(config,cwd,&path)?;
-    let mut file=tokio::fs::File::open(&path).await.map_err(|_|"无法读取 LSP 文档")?.take((MAX_DOCUMENT+1) as u64);
+    let mut file=tokio::fs::File::open(&path).await.map_err(|_|"无法读取 LSP 文档")?.take((MAX_FRAME+1) as u64);
     let mut bytes=Vec::new();
     file.read_to_end(&mut bytes).await.map_err(|_|"无法读取 LSP 文档")?;
-    if bytes.len()>MAX_DOCUMENT {return Err("LSP 文档超过 512 KiB".into());}
+    if bytes.len()>MAX_FRAME {return Err("LSP 文档超过协议帧大小".into());}
     let text=String::from_utf8(bytes).map_err(|_|"LSP 文档必须是 UTF-8")?;
     let pos=if op=="document_symbols" {None}else{Some(position(&text,&args)?)};
     let root_uri=file_uri(Path::new(cwd))?;
@@ -339,8 +346,7 @@ pub(super) async fn query(cwd:&str, config:&str,args:Value)->Result<Value,String
     let stdin=child.stdin.take().ok_or("LSP 缺少 stdin")?;
     let stdout=child.stdout.take().ok_or("LSP 缺少 stdout")?;
     let mut client=Client{reader:BufReader::new(stdout),writer:stdin,next_id:0,root_uri};
-    let res=timeout(QUERY_TIMEOUT,protocol(&mut client,&server,&uri,&text,op,pos)).await
-        .map_err(|_|"LSP 查询超时，已关闭服务器；未自动重试")?;
+    let res=protocol(&mut client,&server,&uri,&text,op,pos).await;
     drop(client);
     if timeout(Duration::from_secs(2),child.wait()).await.is_err() { let _=child.start_kill(); }
     Ok(result_value(cwd,&path,op,res?))
@@ -413,7 +419,8 @@ mod tests {
         let (r,w)=tokio::io::split(io);
         let mut c=Client{reader:r,writer:w,next_id:0,root_uri:"file:///fixture".into()};
         let server=Server{language:"rust".into(),extensions:vec!["rs".into()],workspace:String::new(),program:String::new(),args:vec![]};
-        assert!(timeout(QUERY_TIMEOUT,protocol(&mut c,&server,"file:///fixture/a.rs","abc","hover",Some(json!({"line":0,"character":0})))).await.is_err());
+        let err=protocol(&mut c,&server,"file:///fixture/a.rs","abc","hover",Some(json!({"line":0,"character":0}))).await.unwrap_err();
+        assert!(err.contains("空闲超时"));
     }
 
     #[tokio::test]

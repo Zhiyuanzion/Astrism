@@ -31,6 +31,8 @@ Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话�
 关键词：Aster|Native|Hashline|hash line|行哈希|读文件|改文件|revision|LSP|语言服务器|定义|引用|Hover|符号
 
 Aster 的 read_file 返回当前工作树 UTF-8 文本的行号、内容哈希和整文件 revision；分页时使用 next_line 并传入同一 revision。write_file 需逐次审批，现有文件必须使用 mode=edit、revision 及行锚点执行替换/插入/删除，新文件使用 mode=create，不覆盖现有文件。保留 LF/CRLF；文件发生变化或锚点失配时先重新读取，不模糊匹配、不绕过审批。Stella 的读文件工具仍保持原有格式。
+Aster 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天默认常驻文件、Git 和命令工具，通过 `load_tools` 加载计划更新、项目会话和插件工具。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aster 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
+
 Aster 的可选 lsp_query 通过原生 stdio LSP 查询定义、引用、Hover、文件符号；语言服务器在「插件 → Aster → LSP 语言服务器（可信工作树 · JSON）」显式配置已安装的可信绝对程序和工作树及扩展名。查询行列是 0 基 UTF-16，单次最长约 45 秒，当前每次启动并关闭服务器，不常驻索引。LSP 客户端不执行服务端的编辑或命令请求，但服务器本身是本机进程，不是 OS 沙箱。只读协作支持上述查询；未配置或不支持时明确失败，退回文件或文本搜索。
 
 ## galaxia | Galaxia 三级星图与 Dispersion 分光
@@ -42,7 +44,7 @@ Galaxia 的失速监控与任务轨迹用于发现工作停滞；3 分钟监控�
 ## plugins | Lumen、Mirage、Spark、Iris 与 Hooks
 关键词：插件|Lumen|Mirage|Spark|Iris|Hook|MCP|记忆|状态|输入预测|可视化|账本|工具
 
-Lumen 是项目级 + 会话级双层状态账本，记录需求、当前状态、工作轨迹及架构缓存；项目工作台和对话侧栏可查，实时上下文按配置填充。Mirage 是长期记忆和中英文混合 BM25 检索，并有睡眠整理、预览及溯源；不要把长期记忆当作当前项目事实。Spark 辅助下一句输入预测，Efficient 基于 Lumen 和精简结果，Boost 使用更完整上下文。Iris 支持 Light/Standard/Boost 三档可视化沙箱、实时编辑跟随与项目组件架构图。各能力须看插件开关与模型配置。
+Lumen 是项目级 + 会话级双层状态账本，记录需求、当前状态、工作轨迹及架构缓存；项目工作台和对话侧栏可查，实时上下文按配置填充。Mirage 是长期记忆和中英文混合 BM25 检索，并有睡眠整理、预览及溯源；不要把长期记忆当作当前项目事实。Spark 辅助下一句输入预测，Efficient 基于 Lumen 和精简结果，Boost 使用更完整上下文。Iris 支持 Light/Standard/Boost 三档可视化沙箱、实时编辑跟随与项目逻辑图。项目文件 → 逻辑图可切换功能全景、调用链和目录依赖。选择起点后用「追到…」定位下游目标，点文件行号查看调用现场。调用链来自静态源码分析，动态绑定、条件分支与运行时顺序需另行核实。各能力须看插件开关与模型配置。
 Agent Hooks 统一生命周期联动（MCP Bridge 的「自定义 Hooks」页签）；支持按规则拦截工具或命令，不把 prompt 和工具入参传给外部 Hook。外部 Agent 可经本地 MCP Bridge 使用 8 项插件工具：Galaxia 列表/分光/交接，Lumen 读取/更新，Mirage 检索，Iris 渲染/编辑意图；Aster 直接复用同一插件工具实现而不经 MCP HTTP。文档查阅本身是内置只读工具，与插件记忆无关。
 
 ## connections | Herdr 保活、ACP 解析与兼容回退

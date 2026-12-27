@@ -1044,7 +1044,27 @@ pub async fn magpie_list_models(
     let effective_token = token;
     let url = format!("{clean_base}/v1/models");
     let payload = get_magpie_json(&state.http, &url, effective_token.as_deref()).await?;
-    Ok(normalize_models_payload(&payload))
+    let models = normalize_models_payload(&payload);
+    if let Ok(mut cache) = context_windows().lock() {
+        cache.retain(|(base,_),_| base != clean_base);
+        for model in &models {
+            if let Some(n) = model.context_length.filter(|n| *n > 0) {
+                cache.insert((clean_base.to_owned(), model.id.clone()), n as usize);
+            }
+        }
+    }
+    Ok(models)
+}
+
+// Reuse model metadata already fetched by the picker. Never probe a gateway on each turn.
+type Windows = Mutex<HashMap<(String, String), usize>>;
+fn context_windows() -> &'static Windows {
+    static CACHE: OnceLock<Windows> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+pub(crate) fn context_window(base: &str, model: &str) -> Option<usize> {
+    context_windows().lock().ok()?.get(&(base.trim().trim_end_matches('/').into(), model.trim().into())).copied()
 }
 
 async fn resolve_magpie_model(
@@ -1523,6 +1543,7 @@ pub(super) async fn stream_chat_with_tools(
             payload.get("tool_choice").and_then(Value::as_str) == Some("auto");
         let sent_tools = payload.contains_key("tools");
 
+        delta_sink.request(&payload);
         let mut req = http.post(&url).json(&Value::Object(payload));
         if let Some(timeout_secs) = timeout_secs {
             req = req.timeout(Duration::from_secs(timeout_secs));
@@ -1600,12 +1621,10 @@ pub(super) async fn stream_chat_with_tools(
             accumulated.push_str(&delta);
             delta_sink.emit(&delta, &accumulated).await;
         }
-        if collaboration {
-            if let Some(error) = &acc.stream_error {
-                return Err(format!("Magpie 模型流失败：{}；未自动重试", super::service_message(error, &cfg.magpie_token)));
-            }
+        if let Some(error) = &acc.stream_error {
+            return Err(format!("Magpie 模型流失败：{}；未自动重试", super::service_message(error, &cfg.magpie_token)));
         }
-        if chunk.is_none() || (collaboration && acc.done) {
+        if chunk.is_none() || acc.done {
             break;
         }
     }
@@ -1615,7 +1634,7 @@ pub(super) async fn stream_chat_with_tools(
         if let Ok(parsed) = serde_json::from_slice::<Value>(&raw_buf) {
             let choice = &parsed["choices"][0];
             complete_json_response = choice["message"].is_object();
-            if collaboration && parsed.get("error").is_some_and(|e| !e.is_null()) {
+            if parsed.get("error").is_some_and(|e| !e.is_null()) {
                 return Err("Magpie 模型接口报告错误；未自动重试".into());
             }
             if let Some(txt) = choice["message"]["content"].as_str() {
@@ -1630,8 +1649,11 @@ pub(super) async fn stream_chat_with_tools(
         }
     }
 
-    if collaboration && !acc.done && acc.finish_reason.is_none() && !complete_json_response {
+    if (collaboration || delta_sink.require_complete()) && !acc.done && acc.finish_reason.is_none() && !complete_json_response {
         return Err("Magpie 连接结束，但未收到完整轮次结束标记；未自动重试".into());
+    }
+    if matches!(acc.finish_reason.as_deref(), Some("error" | "failed" | "cancelled" | "content_filter")) {
+        return Err(format!("Magpie 模型未完成响应（{}）", acc.finish_reason.as_deref().unwrap_or_default()));
     }
     let finish_reason = acc.finish_reason.clone();
     let tool_calls = acc.finish();
