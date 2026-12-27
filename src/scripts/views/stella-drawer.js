@@ -1,8 +1,42 @@
-import { downloads, dreaming, STEP_STATUS_MAP, formatAge, applyNexusStateSnapshot } from "./stella-shared.js";
+import { downloads, dreaming, STEP_STATUS_MAP, formatAge, applyNexusStateSnapshot, docsSnapshotGate } from "./stella-shared.js";
 import { api } from "../api.js";
 import { renderMemoryCloudSvg } from "../memory-cloud.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { escapeHtml, store } from "../store.js";
+
+// Document edits are session-local and keyed by filename. Only an explicit
+// save writes to disk; redraws and switching tabs must not discard drafts.
+const DOC_KEYS = {
+  "SOUL.md": "soul_md",
+  "AGENTS.md": "agents_md",
+  "USER.md": "user_md",
+  "MEMORY.md": "memory_md",
+};
+
+function getDocumentEditor(uiState) {
+  return uiState.documentEditor ??= {
+    drafts: new Map(),
+    pending: new Set(),
+    tips: new Map(),
+  };
+}
+
+function savedDocumentText(name) {
+  return String((store.nexus.docs || {})[DOC_KEYS[name]] ?? "");
+}
+
+function documentText(uiState, name) {
+  const editor = getDocumentEditor(uiState);
+  return editor.drafts.has(name)
+    ? editor.drafts.get(name)
+    : savedDocumentText(name);
+}
+
+function documentStatus(uiState, name) {
+  const editor = getDocumentEditor(uiState);
+  if (editor.pending.has(name)) return `正在保存 ${name}…`;
+  return editor.tips.get(name) || (editor.drafts.has(name) ? "有未保存的修改" : "自动注入总控与群聊提示词");
+}
 
 const DREAMING_CATEGORY_LABELS = {
   profile: "画像",
@@ -237,18 +271,13 @@ export function renderDrawerBodyHtml(tab, uiState) {
 
   if (tab === "docs") {
     const docs = store.nexus.docs || {};
-    const docKeyMap = {
-      "SOUL.md": "soul_md",
-      "AGENTS.md": "agents_md",
-      "USER.md": "user_md",
-      "MEMORY.md": "memory_md",
-    };
     const activeDoc = uiState.activeDoc || "SOUL.md";
-    const docContent = docs[docKeyMap[activeDoc]] ?? "";
+    const editor = getDocumentEditor(uiState);
+    const docContent = documentText(uiState, activeDoc);
     return `
       <div class="doc-editor-wrap">
         <div class="doc-editor-tabs">
-          ${Object.keys(docKeyMap)
+          ${Object.keys(DOC_KEYS)
             .map(
               (name) =>
                 `<button class="tab-btn ${activeDoc === name ? "is-active" : ""}" type="button" data-orch-doc-tab="${name}">${name}</button>`
@@ -259,10 +288,11 @@ export function renderDrawerBodyHtml(tab, uiState) {
           docs.docs_dir || "本地 Markdown 身份与规则档案"
         )}</div>
         ${activeDoc !== "MEMORY.md" && docs.default_profile_revision ? `<div class="account-note">${(docs.differing_defaults || []).includes(activeDoc) ? `当前档案与内置默认 v${escapeHtml(String(docs.default_profile_revision))} 不同；保留原内容，不自动覆盖。` : `内置默认 v${escapeHtml(String(docs.default_profile_revision))}`}</div>` : ""}
-        <textarea class="input input-mono doc-textarea" id="orch-doc-textarea" rows="13">${escapeHtml(docContent)}</textarea>
+        <textarea class="input input-mono doc-textarea" id="orch-doc-textarea" data-orch-doc-name="${activeDoc}" rows="13">
+${escapeHtml(docContent)}</textarea>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <span class="account-note" id="orch-doc-tip">${escapeHtml(uiState.docTip || "自动注入总控与群聊提示词")}</span>
-          <button class="btn btn-sm btn-primary" type="button" data-orch-doc-save="${activeDoc}">保存 ${activeDoc}</button>
+          <span class="account-note" id="orch-doc-tip">${escapeHtml(documentStatus(uiState, activeDoc))}</span>
+          <button class="btn btn-sm btn-primary" type="button" data-orch-doc-save="${activeDoc}"${editor.pending.has(activeDoc) ? " disabled" : ""}>保存 ${activeDoc}</button>
         </div>
       </div>
     `;
@@ -331,10 +361,31 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
     });
   }
 
+  const textarea = drawerBodyEl.querySelector("#orch-doc-textarea");
+  if (textarea) {
+    const name = textarea.dataset.orchDocName;
+    // Setting value explicitly preserves leading newlines and exact Unicode
+    // text independently of HTML textarea parsing.
+    textarea.value = documentText(uiState, name);
+    textarea.addEventListener("input", () => {
+      const editor = getDocumentEditor(uiState);
+      // While a write is pending, the old saved text may no longer be the
+      // eventual saved version. Preserve the user's latest intent until it settles.
+      if (!editor.pending.has(name) && textarea.value === savedDocumentText(name)) {
+        editor.drafts.delete(name);
+      } else {
+        editor.drafts.set(name, textarea.value);
+      }
+      editor.tips.delete(name);
+      const tip = drawerBodyEl.querySelector("#orch-doc-tip");
+      if (tip) tip.textContent = documentStatus(uiState, name);
+    });
+  }
+
   drawerBodyEl.onclick = async (e) => {
     if (e.target.closest("[data-orch-dream-now]")) {
       await dreaming()?.dreamNow?.({ force: true, prefer_llm: true });
-      store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
+      await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
       return;
     }
@@ -374,8 +425,9 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
 
     const docTab = e.target.closest("[data-orch-doc-tab]");
     if (docTab) {
-      uiState.activeDoc = docTab.dataset.orchDocTab;
-      uiState.docTip = "";
+      const nextDoc = docTab.dataset.orchDocTab;
+      if (!Object.hasOwn(DOC_KEYS, nextDoc) || nextDoc === (uiState.activeDoc || "SOUL.md")) return;
+      uiState.activeDoc = nextDoc;
       rerenderDrawer();
       return;
     }
@@ -383,16 +435,55 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
     const docSave = e.target.closest("[data-orch-doc-save]");
     if (docSave) {
       const docName = docSave.dataset.orchDocSave;
-      const content = drawerBodyEl.querySelector("#orch-doc-textarea")?.value ?? "";
+      const field = drawerBodyEl.querySelector("#orch-doc-textarea");
+      const editor = getDocumentEditor(uiState);
+      if (!Object.hasOwn(DOC_KEYS, docName) || editor.pending.has(docName) ||
+          field?.dataset.orchDocName !== docName) return;
+      const content = field.value;
+      editor.drafts.set(docName, content);
+      editor.pending.add(docName);
+      editor.tips.delete(docName);
       docSave.disabled = true;
+      const initialTip = drawerBodyEl.querySelector("#orch-doc-tip");
+      if (initialTip) initialTip.textContent = documentStatus(uiState, docName);
       try {
-        store.nexus.docs = await api.nexusWriteDoc(docName, content);
-        uiState.docTip = `已保存 ${docName}`;
+        const { accepted } = await docsSnapshotGate.write(docName, content);
+        if (!accepted) throw new Error("Document save not accepted");
+        if (editor.drafts.get(docName) === content ||
+            editor.drafts.get(docName) === savedDocumentText(docName)) {
+          editor.drafts.delete(docName);
+          editor.tips.set(docName, `已保存 ${docName}`);
+        } else {
+          editor.tips.set(docName, "已保存之前的版本，仍有未保存的修改");
+        }
       } catch (err) {
-        uiState.docTip = `保存失败: ${String(err?.message || err)}`;
+        // A failed write leaves the saved version unchanged. If the user
+        // reverted to that version while waiting, it is no longer a draft.
+        if (editor.drafts.get(docName) === savedDocumentText(docName)) {
+          editor.drafts.delete(docName);
+        }
+        editor.tips.set(docName, `保存失败: ${String(err?.message || err)}`);
       } finally {
-        docSave.disabled = false;
-        rerenderDrawer();
+        editor.pending.delete(docName);
+        // The user may have switched tabs or continued typing during await.
+        // Refresh the live field only if its draft is resolved. This also
+        // reflects a normalized backend return without erasing a newer edit.
+        const current = drawerBodyEl.querySelector("#orch-doc-textarea");
+        if (current?.dataset.orchDocName === docName) {
+          if (!editor.drafts.has(docName) && current.value !== savedDocumentText(docName)) {
+            current.value = savedDocumentText(docName);
+          }
+          const tip = drawerBodyEl.querySelector("#orch-doc-tip");
+          if (tip) tip.textContent = documentStatus(uiState, docName);
+          const button = drawerBodyEl.querySelector("[data-orch-doc-save]");
+          if (button) button.disabled = false;
+        }
+        // A background read may have been suppressed during this write.
+        // Refresh after the final queued write; dirty drafts survive redraw.
+        if (!docsSnapshotGate.pendingWrites) {
+          const refreshed = await docsSnapshotGate.read().catch(() => null);
+          if (refreshed?.accepted) rerenderDrawer();
+        }
       }
       return;
     }
@@ -412,7 +503,7 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
         const next = await api.nexusToggleMemoryPin(memPin.dataset.orchMemPin);
         applyNexusStateSnapshot(next);
       }
-      store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
+      await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
       return;
     }
@@ -426,7 +517,7 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
         const next = await api.nexusDeleteMemory(memDel.dataset.orchMemDel);
         applyNexusStateSnapshot(next);
       }
-      store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
+      await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
       return;
     }
@@ -476,7 +567,7 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
       } else {
         applyNexusStateSnapshot(await api.nexusAddMemory(tag, content, pinned));
       }
-      store.nexus.docs = await api.nexusReadDocs().catch(() => store.nexus.docs);
+      await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
     } else if (formType === "schedule") {
       const fd = new FormData(e.target);

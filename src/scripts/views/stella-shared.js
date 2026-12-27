@@ -2,7 +2,32 @@ import { getService, listServices } from "../plugins/services.js";
 import { BUILTIN_AGENT_DEFS, BUILTIN_AGENT_KEYS, agentSwarmType } from "../../plugins/agents/shared.js";
 import { agentServiceKey } from "../chat-display.js";
 import { api } from "../api.js";
+import { createDocsSnapshotGate } from "./docs-snapshot-gate.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, notifyStore, store } from "../store.js";
+
+export const docsSnapshotGate = createDocsSnapshotGate({
+  readDocs: () => api.nexusReadDocs(),
+  writeDoc: (name, content) => api.nexusWriteDoc(name, content),
+  onAccepted: (snapshot, source) => {
+    store.nexus.docs = snapshot;
+    if (source === "read") notifyStore("nexus-docs");
+  },
+});
+
+let docsRefreshInFlight = null;
+let docsRefreshQueued = false;
+export function refreshNexusDocs() {
+  if (docsRefreshInFlight) { docsRefreshQueued = true; return docsRefreshInFlight; }
+  docsRefreshInFlight = (async () => {
+    let result;
+    do {
+      docsRefreshQueued = false;
+      result = await docsSnapshotGate.read().catch(() => null);
+    } while (docsRefreshQueued && !docsSnapshotGate.pendingWrites);
+    return result;
+  })().finally(() => { docsRefreshInFlight = null; });
+  return docsRefreshInFlight;
+}
 
 export const gateway=()=>getService("modelGateway");
 export const downloads=()=>getService("downloads");
@@ -497,7 +522,9 @@ export function applyNexusStateSnapshot(next, { mergeRooms, notify = true } = {}
   const rooms = Array.isArray(next.swarm_rooms) ? next.swarm_rooms : [];
   if (mergeRooms) mergeRooms(rooms);
   else store.nexus.swarm_rooms = rooms;
-  if (next.docs) store.nexus.docs = next.docs;
+  // Document snapshots are published only through docsSnapshotGate.
+  // Never trust an unversioned state payload; refresh from the authoritative read.
+  if (next.docs) void refreshNexusDocs();
   for (const r of store.nexus.swarm_rooms) {
     const map = store.nexus.swarmStreaming?.[r.id];
     if (!map) continue;
