@@ -1,22 +1,30 @@
 //! Herdr owns the lifetime of the relay terminal; ACP never traverses the PTY.
-//! The current Astrism instance supplies a single-use authenticated loopback
-//! endpoint. The relay forwards only the agent's private stdout/stdin; it exits
-//! on owner disconnect to avoid leaving an unreviewed turn running.
+//! Each keep-alive relay binds its own loopback listener inside Herdr and keeps
+//! the ACP child process alive across Astrism disconnects/restarts until
+//! explicitly shut down or the child exits.
 use super::{herdr_request, hide_console, inject_proxy_env, inject_widened_path, AppState};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{
     hmac,
     rand::{SecureRandom, SystemRandom},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::{
         tcp::{OwnedReadHalf, OwnedWriteHalf},
         TcpListener, TcpStream,
     },
-    process::Command,
+    process::{Child, ChildStdin, ChildStdout, Command},
     time::{timeout, Instant},
 };
 
@@ -26,14 +34,39 @@ const AUTH: Duration = Duration::from_secs(2);
 pub(crate) const RELAY_PANEL: &str = "astrism-acp";
 pub(crate) const MAX_FRAME: usize = 30 * 1024 * 1024;
 const MAX_HANDSHAKE: usize = 64 * 1024;
+static REGISTRY_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 
 pub(crate) type Reader = Frames<BufReader<OwnedReadHalf>>;
 
 pub(crate) struct Relay {
     pub(crate) reader: Reader,
     pub(crate) writer: OwnedWriteHalf,
-    terminal: Option<String>,
-    label: String,
+    pub(crate) port: u16,
+    pub(crate) secret: [u8; 32],
+    pub(crate) terminal: Option<String>,
+    pub(crate) label: String,
+    pub(crate) keep_alive: bool,
+}
+
+/// Persisted keep-alive relay metadata stored locally (never inside Herdr labels)
+/// so Astrism can reattach to a live Herdr-managed ACP process after restart.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct RelayRecord {
+    pub panel_id: String,
+    pub agent: String,
+    pub cwd: String,
+    pub argv: Vec<String>,
+    pub port: u16,
+    pub secret: String,
+    pub terminal: Option<String>,
+    pub label: String,
+    pub native_session: String,
+    pub next_id: u64,
+    pub caps: Value,
+    pub config: Value,
+    pub modes: Value,
+    pub steering: bool,
+    pub system_sent: Option<String>,
 }
 
 /// Only an identity and non-consuming socket observation, never auth material
@@ -44,6 +77,13 @@ pub(crate) struct RelayStatus {
     pub wire: &'static str,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LaunchMeta<'a> {
+    pub session_id: Option<&'a str>,
+    pub agent: Option<&'a str>,
+    pub keep_alive: bool,
+}
+
 impl Relay {
     #[cfg(test)]
     pub(crate) fn fixture(stream: TcpStream) -> Self {
@@ -51,8 +91,11 @@ impl Relay {
         Self {
             reader: Frames::new(BufReader::new(reader), MAX_FRAME),
             writer,
+            port: 0,
+            secret: [0; 32],
             terminal: None,
             label: String::new(),
+            keep_alive: false,
         }
     }
 
@@ -72,14 +115,23 @@ impl Relay {
                 std::task::Poll::Pending => "no_disconnect_observed",
             }
         };
-        RelayStatus { terminal: self.terminal.clone(), label: self.label.clone(), wire }
+        RelayStatus {
+            terminal: self.terminal.clone(),
+            label: self.label.clone(),
+            wire,
+        }
     }
 
-    /// The relay drops its socket only after killing/reaping the child. An
-    /// orderly half-close lets it finish that cleanup before the next turn.
+    /// Explicitly terminate the relay and its child process. Unlike simply
+    /// dropping the socket (which leaves a keep-alive relay running in Herdr),
+    /// this sends an authenticated shutdown command and falls back to Herdr
+    /// `terminal.rm` if the socket is unreachable.
     pub(crate) async fn close(&mut self, state: &AppState) -> bool {
+        if self.keep_alive && self.port != 0 {
+            let _ = send_shutdown(self.port, &self.secret).await;
+        }
         let closed = timeout(Duration::from_secs(3), async {
-            self.writer.shutdown().await?;
+            let _ = self.writer.shutdown().await;
             io_copy(&mut self.reader.input, &mut tokio::io::sink()).await
         })
         .await
@@ -87,32 +139,125 @@ impl Relay {
         if closed {
             return true;
         }
-        let Some(address) = self.terminal.as_ref() else {
-            return false;
-        };
-        let params = json!({"terminal":address});
-        let info = match herdr_request(state, "terminal.get", params.clone(), AUTH).await {
-            Ok(info) => info,
-            Err(_) => {
-                return herdr_request(state, "terminal.list", json!({"all": true}), AUTH)
-                    .await
-                    .ok()
-                    .and_then(|value| {
-                        value["terminals"].as_array().map(|entries| {
-                            !entries.iter().any(|t| t["labels"]["relay"] == self.label)
-                        })
-                    })
-                    .unwrap_or(false)
-            }
-        };
-        if info["labels"]["panel"] != RELAY_PANEL || info["labels"]["relay"] != self.label {
-            return false; // address can be reused after a Herdr restart
-        }
-        info["state"] == "finished"
-            || herdr_request(state, "terminal.rm", params, AUTH)
-                .await
-                .is_ok()
+        remove_herdr_terminal(state, self.terminal.as_deref(), &self.label).await
     }
+}
+
+async fn remove_herdr_terminal(state: &AppState, address: Option<&str>, label: &str) -> bool {
+    let Some(address) = address else {
+        return false;
+    };
+    let params = json!({"terminal": address});
+    let info = match herdr_request(state, "terminal.get", params.clone(), AUTH).await {
+        Ok(info) => info,
+        Err(_) => {
+            return herdr_request(state, "terminal.list", json!({"all": true}), AUTH)
+                .await
+                .ok()
+                .and_then(|value| {
+                    value["terminals"].as_array().map(|entries| {
+                        !entries.iter().any(|t| t["labels"]["relay"] == label)
+                    })
+                })
+                .unwrap_or(false);
+        }
+    };
+    if info["labels"]["panel"] != RELAY_PANEL || info["labels"]["relay"] != label {
+        return false; // address can be reused after a Herdr restart
+    }
+    info["state"] == "finished"
+        || herdr_request(state, "terminal.rm", params, AUTH)
+            .await
+            .is_ok()
+}
+
+pub(crate) async fn shutdown_record(state: &AppState, record: &RelayRecord) -> bool {
+    if let Ok(secret) = decode_secret(&record.secret) {
+        if record.port != 0 && send_shutdown(record.port, &secret).await.is_ok() {
+            return true;
+        }
+    }
+    remove_herdr_terminal(state, record.terminal.as_deref(), &record.label).await
+}
+
+fn registry_path(state: &AppState) -> PathBuf {
+    state.agent_sessions_path.with_file_name("acp-relays.json")
+}
+
+fn read_registry(path: &Path) -> HashMap<String, RelayRecord> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn write_registry(path: &Path, map: &HashMap<String, RelayRecord>) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(map) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::write(path, &bytes);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+pub(crate) fn save_record(state: &AppState, record: RelayRecord) {
+    let path = registry_path(state);
+    let Ok(_guard) = REGISTRY_LOCK.lock() else {
+        return;
+    };
+    let mut map = read_registry(&path);
+    map.insert(record.panel_id.clone(), record);
+    write_registry(&path, &map);
+}
+
+pub(crate) fn load_record(state: &AppState, panel_id: &str) -> Option<RelayRecord> {
+    let path = registry_path(state);
+    let Ok(_guard) = REGISTRY_LOCK.lock() else {
+        return None;
+    };
+    read_registry(&path).remove(panel_id)
+}
+
+pub(crate) fn take_record(state: &AppState, panel_id: &str) -> Option<RelayRecord> {
+    let path = registry_path(state);
+    let Ok(_guard) = REGISTRY_LOCK.lock() else {
+        return None;
+    };
+    let mut map = read_registry(&path);
+    let removed = map.remove(panel_id);
+    if removed.is_some() {
+        write_registry(&path, &map);
+    }
+    removed
+}
+
+pub(crate) fn take_records_for_agent(state: &AppState, agent: &str) -> Vec<RelayRecord> {
+    let path = registry_path(state);
+    let Ok(_guard) = REGISTRY_LOCK.lock() else {
+        return Vec::new();
+    };
+    let mut map = read_registry(&path);
+    let keys: Vec<String> = map
+        .iter()
+        .filter(|(_, rec)| rec.agent == agent)
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut removed = Vec::with_capacity(keys.len());
+    for k in keys {
+        if let Some(rec) = map.remove(&k) {
+            removed.push(rec);
+        }
+    }
+    if !removed.is_empty() {
+        write_registry(&path, &map);
+    }
+    removed
 }
 
 /// A cancellation-safe, bounded newline-delimited JSON reader. A partially
@@ -171,7 +316,7 @@ fn random() -> Result<[u8; 32], String> {
 
 fn proof_data(role: &[u8], client_nonce: &[u8], relay_nonce: &[u8]) -> Vec<u8> {
     [
-        b"Astrism ACP relay v1\0".as_slice(),
+        b"Astrism ACP relay v2\0".as_slice(),
         role,
         client_nonce,
         relay_nonce,
@@ -196,12 +341,16 @@ fn check_proof(
     hmac::verify(&key, &proof_data(role, a, b), &proof).map_err(|_| "ACP 本地认证失败".into())
 }
 
-fn decode_secret(text: &str) -> Result<[u8; 32], String> {
+pub(crate) fn decode_secret(text: &str) -> Result<[u8; 32], String> {
     STANDARD
         .decode(text)
         .ok()
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| "ACP 本地认证失败".into())
+}
+
+pub(crate) fn encode_secret(secret: &[u8; 32]) -> String {
+    STANDARD.encode(secret)
 }
 
 pub(crate) async fn write_packet(
@@ -222,7 +371,13 @@ pub(crate) async fn write_packet(
     .map_err(|_| "ACP 请求未确认送达".to_string())
 }
 
-async fn auth_relay(stream: TcpStream, secret: &[u8], argv: &[String]) -> Result<Relay, String> {
+async fn auth_bootstrap(
+    stream: TcpStream,
+    secret: &[u8; 32],
+    argv: &[String],
+    env: Option<&BTreeMap<String, String>>,
+    keep_alive: bool,
+) -> Result<Relay, String> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = Frames::new(BufReader::new(reader), MAX_HANDSHAKE);
     let client_nonce = random()?;
@@ -239,25 +394,114 @@ async fn auth_relay(stream: TcpStream, secret: &[u8], argv: &[String]) -> Result
         &json!({
             "proof": make_proof(secret, b"client", &client_nonce, &relay_nonce),
             "argv": argv,
+            "env": env,
+            "keep_alive": keep_alive,
         }),
     )
     .await?;
-    // Ignore unauthenticated connections in launch(). Once authenticated the
-    // relay owns an ACP process only, no prompt has been sent yet.
     let ready = reader.read().await?;
     if ready["ready"] != true {
         return Err("无法启动 ACP CLI".into());
     }
+    let port = ready["port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(0);
     reader.limit = MAX_FRAME;
     Ok(Relay {
         reader,
         writer,
+        port,
+        secret: *secret,
         terminal: None,
         label: String::new(),
+        keep_alive,
     })
 }
 
-pub(crate) async fn launch(state: &AppState, cwd: &str, argv: &[String]) -> Result<Relay, String> {
+async fn client_handshake(
+    port: u16,
+    secret: &[u8; 32],
+    action: &str,
+) -> Result<(Reader, OwnedWriteHalf), String> {
+    let stream = timeout(AUTH, TcpStream::connect(("127.0.0.1", port)))
+        .await
+        .map_err(|_| "ACP 保活通道连接超时")?
+        .map_err(|_| "ACP 保活通道不可达")?;
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = Frames::new(BufReader::new(reader), MAX_HANDSHAKE);
+    let client_nonce = random()?;
+    write_packet(
+        &mut writer,
+        &json!({"nonce": STANDARD.encode(client_nonce)}),
+    )
+    .await?;
+    let res = timeout(AUTH, reader.read())
+        .await
+        .map_err(|_| "ACP 保活认证超时")??;
+    let relay_nonce = decode_secret(res["nonce"].as_str().unwrap_or_default())?;
+    check_proof(secret, b"relay", &client_nonce, &relay_nonce, &res["proof"])?;
+    write_packet(
+        &mut writer,
+        &json!({
+            "proof": make_proof(secret, b"client", &client_nonce, &relay_nonce),
+            "action": action,
+        }),
+    )
+    .await?;
+    let reply = timeout(AUTH, reader.read())
+        .await
+        .map_err(|_| "ACP 保活响应超时")??;
+    if reply["ready"] != true && reply["ok"] != true {
+        return Err("ACP 保活通道拒绝连接".into());
+    }
+    reader.limit = MAX_FRAME;
+    Ok((reader, writer))
+}
+
+async fn send_shutdown(port: u16, secret: &[u8; 32]) -> Result<(), String> {
+    let _ = client_handshake(port, secret, "shutdown").await?;
+    Ok(())
+}
+
+/// Reattach to an existing keep-alive relay running inside Herdr.
+pub(crate) async fn reattach(state: &AppState, record: &RelayRecord) -> Result<Relay, String> {
+    if record.port == 0 {
+        return Err("ACP 保活端口无效".into());
+    }
+    // Verify the Herdr terminal is still alive and owned by this relay before
+    // connecting, so a recycled ephemeral port can never be mistaken for it.
+    if let Some(address) = record.terminal.as_deref() {
+        let info = herdr_request(state, "terminal.get", json!({"terminal": address}), AUTH)
+            .await
+            .map_err(|_| "Herdr 保活终端已不存在")?;
+        if info["state"] != "live"
+            || info["labels"]["panel"] != RELAY_PANEL
+            || info["labels"]["relay"] != record.label
+        {
+            return Err("Herdr 保活终端已结束".into());
+        }
+    }
+    let secret = decode_secret(&record.secret)?;
+    let (reader, writer) = client_handshake(record.port, &secret, "attach").await?;
+    Ok(Relay {
+        reader,
+        writer,
+        port: record.port,
+        secret,
+        terminal: record.terminal.clone(),
+        label: record.label.clone(),
+        keep_alive: true,
+    })
+}
+
+pub(crate) async fn launch(
+    state: &AppState,
+    cwd: &str,
+    argv: &[String],
+    registry: Option<&crate::models::RegistryInstall>,
+    meta: LaunchMeta<'_>,
+) -> Result<Relay, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|_| "无法创建 ACP 本地通道")?;
@@ -269,12 +513,32 @@ pub(crate) async fn launch(state: &AppState, cwd: &str, argv: &[String]) -> Resu
     let label = STANDARD.encode(random()?);
     let exe = std::env::current_exe().map_err(|_| "无法定位 Astrism 程序")?;
     let exe = exe.to_str().ok_or("Astrism 程序路径无法编码")?;
+    let package_dir;
+    let launch_cwd = if let Some(reg) = registry.filter(|reg| reg.distribution != "binary") {
+        package_dir = super::registry_root()?.join(&reg.directory);
+        package_dir.to_str().ok_or("ACP 安装路径无法编码")?
+    } else {
+        cwd
+    };
+    let mut labels = json!({
+        "panel": RELAY_PANEL,
+        "relay": label,
+    });
+    if let Some(sid) = meta.session_id {
+        labels["session"] = json!(sid);
+    }
+    if let Some(agent) = meta.agent {
+        labels["agent"] = json!(agent);
+    }
     let params = json!({
         "argv": [exe, "--astrism-acp-relay", &port.to_string()],
-        "cwd": cwd,
+        "cwd": launch_cwd,
         "env": { (TOKEN_ENV): STANDARD.encode(secret) },
-        "labels": { "panel": RELAY_PANEL, "relay": label },
-        "keep": true, "rm": true, "no_parent": true, "no_notify": true,
+        "labels": labels,
+        "keep": true,
+        "rm": true,
+        "no_parent": true,
+        "no_notify": true,
     });
     let terminal = herdr_request(state, "terminal.run", params, BOOT)
         .await
@@ -290,7 +554,18 @@ pub(crate) async fn launch(state: &AppState, cwd: &str, argv: &[String]) -> Resu
         if !addr.ip().is_loopback() {
             continue;
         }
-        match timeout(remaining.min(AUTH), auth_relay(stream, &secret, argv)).await {
+        match timeout(
+            remaining.min(AUTH),
+            auth_bootstrap(
+                stream,
+                &secret,
+                argv,
+                registry.map(|r| &r.env),
+                meta.keep_alive,
+            ),
+        )
+        .await
+        {
             Ok(Ok(mut relay)) => {
                 relay.terminal = address;
                 relay.label = label;
@@ -303,7 +578,200 @@ pub(crate) async fn launch(state: &AppState, cwd: &str, argv: &[String]) -> Resu
     }
 }
 
+enum ClientAction {
+    Attach(BufReader<OwnedReadHalf>, OwnedWriteHalf),
+    Shutdown,
+}
+
+async fn accept_client(stream: TcpStream, secret: &[u8; 32]) -> Result<ClientAction, String> {
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = Frames::new(BufReader::new(reader), MAX_HANDSHAKE);
+    let request = timeout(AUTH, reader.read())
+        .await
+        .map_err(|_| "ACP 重连认证超时")??;
+    let client_nonce = decode_secret(request["nonce"].as_str().unwrap_or_default())?;
+    let relay_nonce = random()?;
+    write_packet(
+        &mut writer,
+        &json!({
+            "nonce": STANDARD.encode(relay_nonce),
+            "proof": make_proof(secret, b"relay", &client_nonce, &relay_nonce),
+        }),
+    )
+    .await?;
+    let reply = timeout(AUTH, reader.read())
+        .await
+        .map_err(|_| "ACP 重连认证超时")??;
+    check_proof(secret, b"client", &client_nonce, &relay_nonce, &reply["proof"])?;
+    match reply["action"].as_str() {
+        Some("shutdown") => {
+            let _ = write_packet(&mut writer, &json!({"ok": true})).await;
+            Ok(ClientAction::Shutdown)
+        }
+        Some("attach") => {
+            write_packet(&mut writer, &json!({"ready": true, "attached": true})).await?;
+            Ok(ClientAction::Attach(reader.input, writer))
+        }
+        _ => Err("无效的 ACP 保活操作".into()),
+    }
+}
+
+/// Read one newline-delimited line up to `MAX_FRAME` bytes. Returns `Ok(0)` on EOF.
+async fn read_bounded_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    buf: &mut Vec<u8>,
+) -> io::Result<usize> {
+    buf.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(buf.len());
+        }
+        let newline = available.iter().position(|b| *b == b'\n');
+        let n = newline.map_or(available.len(), |pos| pos + 1);
+        if buf.len().saturating_add(n) > MAX_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "frame exceeds MAX_FRAME",
+            ));
+        }
+        buf.extend_from_slice(&available[..n]);
+        reader.consume(n);
+        if newline.is_some() {
+            return Ok(buf.len());
+        }
+    }
+}
+
+async fn pump_relay(
+    listener: TcpListener,
+    secret: [u8; 32],
+    keep_alive: bool,
+    mut child: Child,
+    mut child_in: ChildStdin,
+    child_out: ChildStdout,
+    initial_client: (BufReader<OwnedReadHalf>, OwnedWriteHalf),
+) -> Result<(), String> {
+    let mut child_out = BufReader::new(child_out);
+    let mut active: Option<(BufReader<OwnedReadHalf>, OwnedWriteHalf)> = Some(initial_client);
+    let mut c2p_buf = Vec::with_capacity(4096);
+    let mut p2c_buf = Vec::with_capacity(4096);
+
+    loop {
+        if let Some((mut client_r, mut client_w)) = active.take() {
+            let mut keep_running = true;
+            let mut next_client: Option<(BufReader<OwnedReadHalf>, OwnedWriteHalf)> = None;
+            loop {
+                tokio::select! {
+                    biased;
+                    res = read_bounded_line(&mut client_r, &mut c2p_buf) => {
+                        match res {
+                            Ok(0) | Err(_) => {
+                                // Client disconnected.
+                                if !keep_alive {
+                                    keep_running = false;
+                                }
+                                break;
+                            }
+                            Ok(_) => {
+                                if child_in.write_all(&c2p_buf).await.is_err()
+                                    || child_in.flush().await.is_err()
+                                {
+                                    keep_running = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    res = read_bounded_line(&mut child_out, &mut p2c_buf) => {
+                        match res {
+                            Ok(0) | Err(_) => {
+                                // Child exited.
+                                keep_running = false;
+                                break;
+                            }
+                            Ok(_) => {
+                                if client_w.write_all(&p2c_buf).await.is_err()
+                                    || client_w.flush().await.is_err()
+                                {
+                                    if !keep_alive {
+                                        keep_running = false;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    accepted = listener.accept(), if keep_alive => {
+                        if let Ok((stream, addr)) = accepted {
+                            if addr.ip().is_loopback() {
+                                match timeout(AUTH, accept_client(stream, &secret)).await {
+                                    Ok(Ok(ClientAction::Shutdown)) => {
+                                        keep_running = false;
+                                        break;
+                                    }
+                                    Ok(Ok(ClientAction::Attach(r, w))) => {
+                                        next_client = Some((r, w));
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !keep_running {
+                break;
+            }
+            active = next_client;
+        } else {
+            // Detached keep-alive mode: child stays alive inside Herdr while
+            // waiting for Astrism to reconnect or send shutdown.
+            tokio::select! {
+                biased;
+                _ = child.wait() => {
+                    break;
+                }
+                res = read_bounded_line(&mut child_out, &mut p2c_buf) => {
+                    if matches!(res, Ok(0) | Err(_)) {
+                        break;
+                    }
+                    // Drain any idle/unsolicited stdout so the child pipe never blocks.
+                }
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((stream, addr)) if addr.ip().is_loopback() => {
+                            match timeout(AUTH, accept_client(stream, &secret)).await {
+                                Ok(Ok(ClientAction::Shutdown)) => break,
+                                Ok(Ok(ClientAction::Attach(r, w))) => {
+                                    active = Some((r, w));
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    Ok(())
+}
+
 async fn relay(port: u16, secret: [u8; 32]) -> Result<(), String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|_| "无法创建 ACP 保活监听端口")?;
+    let listen_port = listener
+        .local_addr()
+        .map_err(|_| "无法获取 ACP 保活监听端口")?
+        .port();
+
     let stream = timeout(AUTH, TcpStream::connect(("127.0.0.1", port)))
         .await
         .map_err(|_| "ACP 本地连接超时")?
@@ -335,12 +803,18 @@ async fn relay(port: u16, secret: [u8; 32]) -> Result<(), String> {
     )?;
     let argv: Vec<String> =
         serde_json::from_value(launch["argv"].clone()).map_err(|_| "ACP 启动参数无效")?;
+    let keep_alive = launch["keep_alive"].as_bool().unwrap_or(false);
     let (program, args) = argv.split_first().ok_or("ACP 启动命令为空")?;
     if !Path::new(program).is_absolute() || !Path::new(program).is_file() {
         return Err("ACP 需要可验证的本地可执行文件".into());
     }
 
+    let env: Option<BTreeMap<String, String>> =
+        serde_json::from_value(launch["env"].clone()).map_err(|_| "ACP 环境配置无效")?;
     let mut cmd = Command::new(program);
+    if let Some(env) = env {
+        cmd.envs(env);
+    }
     cmd.args(args)
         .env_remove(TOKEN_ENV)
         .stdin(Stdio::piped())
@@ -357,20 +831,20 @@ async fn relay(port: u16, secret: [u8; 32]) -> Result<(), String> {
             return Err("无法启动 ACP CLI".into());
         }
     };
-    let mut input = child.stdin.take().ok_or("无法写入 ACP CLI")?;
-    let mut output = child.stdout.take().ok_or("无法读取 ACP CLI")?;
-    write_packet(&mut writer, &json!({"ready": true})).await?;
+    let input = child.stdin.take().ok_or("无法写入 ACP CLI")?;
+    let output = child.stdout.take().ok_or("无法读取 ACP CLI")?;
+    write_packet(&mut writer, &json!({"ready": true, "port": listen_port})).await?;
 
-    // Both streams can carry requests. The Herdr terminal never receives ACP
-    // traffic, authentication data, model prompts, or tool arguments.
-    tokio::select! {
-        _ = io_copy(&mut reader.input, &mut input) => {},
-        _ = io_copy(&mut output, &mut writer) => {},
-        _ = child.wait() => {},
-    }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    Ok(())
+    pump_relay(
+        listener,
+        secret,
+        keep_alive,
+        child,
+        input,
+        output,
+        (reader.input, writer),
+    )
+    .await
 }
 
 async fn io_copy(
@@ -411,6 +885,7 @@ pub(crate) fn run_sidecar() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[tokio::test]
     async fn bounded_frames_keep_partial_messages_and_handle_crlf() {
         let (mut tx, rx) = tokio::io::duplex(128);
@@ -429,7 +904,9 @@ mod tests {
     #[tokio::test]
     async fn status_peek_never_consumes_protocol_and_observes_eof() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
         let (socket, _) = listener.accept().await.unwrap();
         let mut relay = Relay::fixture(socket);
         assert_eq!(relay.status_snapshot().wire, "no_disconnect_observed");
@@ -439,35 +916,55 @@ mod tests {
         assert_eq!(relay.status_snapshot().wire, "unread_data");
         assert_eq!(relay.reader.read().await.unwrap(), packet);
         peer.shutdown().await.unwrap();
-        // Readiness can be stale after draining a frame; poll again after
-        // the FIN is delivered, without ever taking a protocol byte.
         timeout(Duration::from_secs(2), async {
             loop {
-                if relay.status_snapshot().wire == "disconnected" { break; }
+                if relay.status_snapshot().wire == "disconnected" {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
-    #[cfg(unix)]
     #[tokio::test]
-    async fn real_relay_preserves_child_stdio_and_exits_on_owner_shutdown() {
+    async fn keep_alive_relay_survives_client_disconnect_and_reattaches() {
+        let node = crate::commands::herdr::catalog::command_on_path("node")
+            .expect("node required for relay keep-alive test");
+        let script = "process.stdin.setEncoding('utf8');let buf='';process.stdin.on('data',c=>{buf+=c;let i;while((i=buf.indexOf('\\n'))>=0){const l=buf.slice(0,i);buf=buf.slice(i+1);if(l.trim())process.stdout.write(l+'\\n');}});";
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let secret = [8; 32];
+        let secret = [7; 32];
         let task = tokio::spawn(relay(port, secret));
         let (stream, _) = listener.accept().await.unwrap();
-        let argv = vec![
-            "/bin/sh".into(), "-c".into(),
-            "while IFS= read -r line; do printf 'stderr noise\\n' >&2; printf '%s\\n' \"$line\"; done".into(),
-        ];
-        let mut conn = auth_relay(stream, &secret, &argv).await.unwrap();
-        for id in [1, 2] {
-            let packet = json!({"jsonrpc":"2.0","id":id,"method":"test","params":{"text":"a\nb"}});
-            write_packet(&mut conn.writer, &packet).await.unwrap();
-            assert_eq!(conn.reader.read().await.unwrap(), packet);
-        }
-        conn.writer.shutdown().await.unwrap();
+        let argv = vec![node, "-e".into(), script.into()];
+        let mut conn = auth_bootstrap(stream, &secret, &argv, None, true)
+            .await
+            .unwrap();
+        assert_ne!(conn.port, 0);
+        let listen_port = conn.port;
+
+        // Round 1 over initial connection
+        let p1 = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+        write_packet(&mut conn.writer, &p1).await.unwrap();
+        assert_eq!(conn.reader.read().await.unwrap(), p1);
+
+        // Simulate Astrism restart: drop the connection without shutdown.
+        drop(conn);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!task.is_finished(), "keep-alive relay must stay alive after disconnect");
+
+        // Reattach to the same live child process!
+        let (mut r2, mut w2) = client_handshake(listen_port, &secret, "attach")
+            .await
+            .unwrap();
+        let p2 = json!({"jsonrpc":"2.0","id":2,"method":"ping2"});
+        write_packet(&mut w2, &p2).await.unwrap();
+        assert_eq!(r2.read().await.unwrap(), p2);
+
+        // Explicit shutdown terminates the relay and child cleanly.
+        send_shutdown(listen_port, &secret).await.unwrap();
         timeout(Duration::from_secs(3), task)
             .await
             .unwrap()

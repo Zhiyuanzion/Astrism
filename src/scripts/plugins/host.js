@@ -73,6 +73,8 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
       manifest,
       def,
       native: trusted,
+      get connection() { return def.agent ?? (trusted ? store.config.agent_connections?.[id] : null); },
+      get registryId() { return this.connection?.adapter?.registry?.id ?? (trusted ? store.config.agent_registry_ids?.[id] : null); },
       enabled:
         typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled,
       settings: { ...defaults, ...saved?.settings },
@@ -122,17 +124,45 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
     item.enabled = !store.config.agent_disabled?.includes(agent.id);
     return item;
   }
-  async function generateAdapter(command, args, transport) {
-    const agent = await api.generateAgentAdapter(command, args, transport);
+  async function generateAdapter(manifest) {
+    const agent = await api.generateAgentAdapter(manifest);
+    return activateAdapter(agent);
+  }
+  async function installRegistryAgent(id, version) {
+    const { agent, methods, pluginId } = await api.acpRegistryInstall(id, version);
+    if (pluginId) {
+      const item = lookup(pluginId);
+      (store.config.agent_connections ??= {})[pluginId] = agent;
+      changed(item, true);
+      notifyStore("agent-catalog");
+      return { item, methods };
+    }
+    const previous = entries.get("agent-" + agent.id);
+    if (previous) {
+      dispose(previous, true);
+      entries.delete(previous.id);
+    }
+    return { item: await activateAdapter(agent), methods };
+  }
+  async function activateAdapter(agent) {
     const item = registerAdapter(agent);
-    (store.config.custom_agents ??= []).push(agent);
+    const agents = store.config.custom_agents ??= [];
+    const pos = agents.findIndex(a => a.id === agent.id);
+    if (pos < 0) agents.push(agent);
+    else agents[pos] = agent;
     await activate(item);
     notifyStore("agent-catalog");
     return item;
   }
   async function removeAdapter(item) {
-    if (!item.def.agent || item.busy) throw Error("当前插件不可卸载");
-    await api.removeCustomAgent(item.def.agent.id);
+    if (!item.connection || item.busy) throw Error("当前连接不可移除");
+    await api.removeCustomAgent(item.connection.id);
+    if (item.native) {
+      delete store.config.agent_connections[item.id];
+      changed(item, true);
+      notifyStore("agent-catalog");
+      return;
+    }
     dispose(item);
     entries.delete(item.id);
     store.config.custom_agents = store.config.custom_agents.filter(a => a.id !== item.def.agent.id);
@@ -650,6 +680,7 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
     open,
     install,
     generateAdapter,
+    installRegistryAgent,
     removeAdapter,
     uninstall,
     configure,

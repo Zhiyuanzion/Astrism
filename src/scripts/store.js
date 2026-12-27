@@ -5,6 +5,8 @@ export const DEFAULT_CONFIG = {
   herdr_hc_path: "",
   agent_disabled: [],
   custom_agents: [],
+  agent_connections: {},
+  agent_registry_ids: {},
   theme: "auto",
 };
 

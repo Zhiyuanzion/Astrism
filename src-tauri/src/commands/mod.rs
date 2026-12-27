@@ -42,7 +42,10 @@ pub(crate) fn persist_config(state: &AppState, cfg: &HubConfig) -> Result<(), St
 fn public_config(cfg: &HubConfig) -> serde_json::Value {
     serde_json::json!({
         "herdr_hc_path":cfg.herdr_hc_path, "theme":cfg.theme,
-        "agent_disabled":cfg.agent_disabled, "custom_agents":cfg.custom_agents
+        "agent_disabled":cfg.agent_disabled,
+        "custom_agents":cfg.custom_agents.iter().filter(|a| a.registry_plugin().is_none()).collect::<Vec<_>>(),
+        "agent_registry_ids":crate::models::AGENT_REGISTRY_IDS.iter().copied().collect::<std::collections::BTreeMap<_,_>>(),
+        "agent_connections":cfg.custom_agents.iter().filter_map(|a| a.registry_plugin().map(|id| (id,a))).collect::<std::collections::BTreeMap<_,_>>()
     })
 }
 

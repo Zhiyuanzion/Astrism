@@ -1574,6 +1574,7 @@ async fn state_payload(state: &AppState) -> Value {
         }));
     }
     for custom in &cfg.custom_agents {
+        if custom.registry_plugin().is_some() { continue; }
         let key = canonical_target_key(&custom.id);
         if key.is_empty() || is_builtin_target(&key) {
             continue;

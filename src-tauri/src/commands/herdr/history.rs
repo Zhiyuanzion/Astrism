@@ -311,6 +311,7 @@ pub async fn herdr_continue_agent_session(
         agent_session_id: Some(target.session_id),
         prior_session_id: None,
         transport: None,
+        registry_id: None,
         cwd: target.cwd,
         title: target.title,
         model: effective_model,

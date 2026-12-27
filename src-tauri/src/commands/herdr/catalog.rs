@@ -1203,7 +1203,9 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
     let plugin_cfg = cfg.plugins.agent_config(id);
     let builtin = crate::commands::native_agent::is_native(id);
     let executable = if builtin { None } else { find_agent_executable_with_plugin(id, &plugin_cfg) };
-    let available = if builtin { !cfg.plugins.is_plugin_disabled("magpie") } else { executable.is_some() };
+    let registry = cfg.registry_connection(id).filter(|a| !plugin_cfg.force_legacy_connection
+        && plugin_cfg.acp_adapter_path.is_empty() && Path::new(&a.command).is_file());
+    let available = if builtin { !cfg.plugins.is_plugin_disabled("magpie") } else { executable.is_some() || registry.is_some() };
     let legacy_disabled = cfg
         .agent_disabled
         .iter()
@@ -1216,7 +1218,7 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
         "plugin_id": plugin_id,
         "name": label,
         "available": available,
-        "transport": if builtin { "builtin" } else { "cli" },
+        "transport": if builtin { "builtin" } else if registry.is_some() { "acp" } else { "cli" },
         "enabled": !legacy_disabled && !plugin_disabled,
         "executable": executable,
         "configured_model": configured_model,
@@ -1236,6 +1238,7 @@ pub async fn herdr_list_agents(state: State<'_, AppState>) -> Result<Value, Stri
     }
     let disabled = &cfg.agent_disabled;
     for custom in &cfg.custom_agents {
+        if custom.registry_plugin().is_some() { continue; }
         let is_disabled = disabled
             .iter()
             .any(|d| normalize_agent_key(d) == custom.id);
@@ -1316,13 +1319,20 @@ pub async fn herdr_remove_custom_agent(
     agent: String,
 ) -> Result<Value, String> {
     let id = normalize_agent_key(&agent);
-    {
+    let removed = {
         let mut cfg = state.config.write().await;
-        cfg.custom_agents.retain(|c| c.id != id);
-        cfg.agent_disabled.retain(|d| normalize_agent_key(d) != id);
-        crate::commands::persist_config(&state, &cfg)?;
+        let mut updated = cfg.clone();
+        let old = updated.custom_agents.iter().find(|c| c.id == id).cloned();
+        updated.custom_agents.retain(|c| c.id != id);
+        updated.agent_disabled.retain(|d| normalize_agent_key(d) != id);
+        crate::commands::persist_config(&state, &updated)?;
+        *cfg = updated;
+        old
+    };
+    crate::commands::approvals::acp::forget_agent(&state, &id).await;
+    if let Some(old) = removed {
+        super::onboarding::cleanup_registry(&old);
     }
-    crate::commands::approvals::adapter_acp::forget(&id);
     Ok(json!({ "ok": true }))
 }
 
@@ -1355,7 +1365,9 @@ pub async fn herdr_set_agent_enabled(
         cfg.plugins.set_agent_plugin_enabled(&key, enabled);
         crate::commands::persist_config(&state, &cfg)?;
     }
-    if !enabled { crate::commands::approvals::adapter_acp::forget(&key); }
+    if !enabled {
+        crate::commands::approvals::acp::forget_agent(&state, &key).await;
+    }
     Ok(json!({ "ok": true, "agent": key, "enabled": enabled }))
 }
 

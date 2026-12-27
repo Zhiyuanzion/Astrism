@@ -32,6 +32,40 @@ pub struct AgentAdapterProfile {
     pub args: Vec<String>,
     pub description: String,
     pub load_session: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<RegistryInstall>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RegistryInstall {
+    pub id: String,
+    pub version: String,
+    pub distribution: String,
+    pub directory: String,
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+/// Official distributions that provide a connection for an existing plugin.
+pub const AGENT_REGISTRY_IDS: &[(&str, &str)] = &[
+    ("agent-codex", "codex-acp"),
+    ("agent-claude", "claude-acp"),
+    ("agent-pi", "pi-acp"),
+    ("agent-agy", "antigravity-acp"),
+];
+
+impl CustomAgent {
+    pub fn registry_plugin(&self) -> Option<&'static str> {
+        let registration = self.adapter.as_ref()?.registry.as_ref()?;
+        AGENT_REGISTRY_IDS.iter().find(|(_, id)| *id == registration.id).map(|(plugin, _)| *plugin)
+    }
+}
+
+impl HubConfig {
+    pub fn registry_connection(&self, key: &str) -> Option<&CustomAgent> {
+        let plugin = crate::plugins::agents::plugin_id_for(key)?;
+        self.custom_agents.iter().find(|a| a.registry_plugin() == Some(plugin)
+            && !self.agent_disabled.contains(&a.id))
+    }
 }
 
 impl Default for HubConfig {

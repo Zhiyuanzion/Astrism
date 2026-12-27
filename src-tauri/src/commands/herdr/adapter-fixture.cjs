@@ -1,10 +1,8 @@
 // Local protocol peer used only by the Rust integration tests.
 const assert = require("node:assert/strict");
-const intro = JSON.stringify({ apiVersion: 1, name: "Fixture", description: "Offline test" });
 const mode = process.argv[2];
 if (mode === "cli") {
-  assert.match(process.argv[3], /astrism-agent-adapter/);
-  console.log(intro);
+  console.log(process.argv[3]);
   process.exit(0);
 }
 let current = 0;
@@ -32,15 +30,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
     assert.equal(params.sessionId,"s1");
     current = id;
     const text = params.prompt[0].text;
-    if (text.includes("astrism-agent-adapter")) {
-      chunk(intro);
-      reply(id,{stopReason:"end_turn"});
-    } else {
-      assert.equal(text,"round "+(++rounds));
-      chunk("foreign","other");
-      console.log(JSON.stringify({jsonrpc:"2.0",id:90,method:"session/request_permission",
-        params:{sessionId:"s1",toolCall:{title:"test"},options:[{kind:"reject_once",optionId:"no"}]}}));
-    }
+    assert.equal(text,"round "+(++rounds));
+    chunk("foreign","other");
+    console.log(JSON.stringify({jsonrpc:"2.0",id:90,method:"session/request_permission",
+      params:{sessionId:"s1",toolCall:{title:"test"},options:[{kind:"reject_once",optionId:"no"}]}}));
   } else {
     assert.equal(id,90);
     assert.equal(result.outcome.optionId,"no");

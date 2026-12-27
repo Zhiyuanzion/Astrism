@@ -7,6 +7,7 @@ pub(crate) use super::approvals::acp::TRANSPORT as ACP_TRANSPORT;
 mod long_turn;
 pub(crate) use long_turn::IDLE_LIMIT as COLLABORATION_IDLE_LIMIT;
 mod onboarding;
+pub(crate) use onboarding::registry_root;
 pub use onboarding::*;
 mod agy;
 use agy::*;
@@ -1192,6 +1193,8 @@ pub struct AgentChatSession {
     pub prior_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_id: Option<String>,
     pub model: Option<String>,
     pub thinking: Option<String>,
     pub title: String,
@@ -1367,7 +1370,7 @@ pub(crate) async fn agent_turn(
             agent_session_id: agent_session_id.map(str::to_owned),
             ..Default::default()
         };
-        let turn = onboarding::send(None, state, &custom, &session, prompt, ephemeral);
+        let turn = onboarding::send(None, state, &custom, &session, prompt, model, thinking, &[], ephemeral);
         let value = match limit {
             TurnLimit::Collaboration => turn.await?,
             TurnLimit::Fixed(seconds) => tokio::time::timeout(Duration::from_secs(seconds.min(600)), turn)
@@ -1669,6 +1672,7 @@ pub(super) async fn bind_acp_session(
     app: &AppHandle,
     launch: &AgentChatSession,
     native_id: &str,
+    registry_id: Option<&str>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     update_agent_sessions(&state, |sessions| {
@@ -1678,6 +1682,7 @@ pub(super) async fn bind_acp_session(
         let row = sessions.iter_mut().find(|row| row.id == launch.id)
             .ok_or("ACP 会话已删除")?;
         row.transport = Some(super::approvals::acp::TRANSPORT.into());
+        row.registry_id = registry_id.map(str::to_owned);
         Ok(())
     }).await?;
     let _ = app.emit("herdr-session-bound", json!({
@@ -1726,6 +1731,7 @@ pub async fn herdr_agent_create(
         agent_session_id: Some(if native { id } else { format!("hub-{}-{now}", now % 1_000_000) }),
         prior_session_id: None,
         transport: None,
+        registry_id: None,
         cwd: cwd.clone(),
         model: model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         thinking: thinking.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
@@ -1817,7 +1823,7 @@ pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: 
     let deleted = update_agent_sessions(&state, |sessions| {
         Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
     }).await?;
-    super::approvals::acp::close_session(&id);
+    super::approvals::acp::close_session(&state, &id).await;
     if let Some(session) = deleted {
         crate::agent_hooks::session_event(&app, &session, false);
     }
@@ -1982,11 +1988,30 @@ async fn dispatch_chat_inner(
         return super::run_control::controlled(app, &session.id, turn).await;
     }
     if let Some(custom) = onboarding::installed(state, &session.agent).await? {
-        if attachments.as_ref().is_some_and(|a| !a.is_empty()) {
-            return Err("该 Agent 插件暂仅支持文本消息".into());
-        }
-        return super::run_control::controlled(app, &session.id,
-            onboarding::send(Some(app), state, &custom, session, prompt, false)).await;
+        let is_acp = custom.adapter.as_ref().is_some_and(|a| a.transport == "acp");
+        let input = if is_acp {
+            super::attachments::prepare(app, &custom.id, prompt, attachments).await?
+        } else {
+            if attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+                return Err("该 CLI Agent 插件暂仅支持文本消息".into());
+            }
+            super::attachments::Prepared {
+                prompt: prompt.to_string(),
+                images: Vec::new(),
+            }
+        };
+        return onboarding::send(
+            Some(app),
+            state,
+            &custom,
+            session,
+            &input.prompt,
+            model,
+            thinking,
+            &input.images,
+            false,
+        )
+        .await;
     }
     let (custom, plugin_cfg, iris_prompt, memory_block) = {
         let cfg = state.config.read().await;
@@ -2352,6 +2377,26 @@ pub fn create_project_dir(
 
 #[cfg(target_os = "windows")]
 pub(super) fn pick_folder_windows(default_dir: Option<String>, title: &'static str) -> Result<Option<String>, String> {
+    pick_path_windows(default_dir, title, true)
+}
+
+#[tauri::command]
+pub async fn agent_adapter_pick() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let path = tokio::task::spawn_blocking(|| pick_path_windows(None, "选择本机 ACP 服务", false))
+            .await.map_err(|e| e.to_string())??;
+        if path.as_ref().is_some_and(|p| !Path::new(p).extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))) {
+            return Err("请选择 ACP 服务的 .exe 程序。需要脚本或参数时，请让目标 Agent 编写插件。".into());
+        }
+        Ok(path)
+    }
+    #[cfg(not(windows))]
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn pick_path_windows(default_dir: Option<String>, title: &'static str, folder: bool) -> Result<Option<String>, String> {
     use windows::{
         core::{HSTRING, PWSTR},
         Win32::{
@@ -2362,7 +2407,7 @@ pub(super) fn pick_folder_windows(default_dir: Option<String>, title: &'static s
             },
             UI::Shell::{
                 FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
-                FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+                FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FOS_FILEMUSTEXIST, SIGDN_FILESYSPATH,
             },
         },
     };
@@ -2381,7 +2426,7 @@ pub(super) fn pick_folder_windows(default_dir: Option<String>, title: &'static s
                 .GetOptions()
                 .map_err(|e| format!("读取对话框选项失败: {e}"))?;
             dialog
-                .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+                .SetOptions(opts | (if folder { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST }) | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
                 .map_err(|e| format!("设置文件夹选择模式失败: {e}"))?;
             dialog
                 .SetTitle(&HSTRING::from(title))

@@ -1,15 +1,26 @@
-//! Generate data-only Agent plugins. The executable and argv come exclusively from the user.
+//! Discover local Agent plugins without executing them. All ACP plugins run
+//! through the unified Herdr keep-alive + ACP transport engine.
 use super::*;
-use crate::commands::approvals::adapter_acp as acp;
+use crate::commands::approvals::acp;
 use crate::models::{AgentAdapterProfile, CustomAgent};
 use std::process::Stdio;
+mod registry;
+pub(crate) use registry::root as registry_root;
+pub use registry::*;
 
 #[tauri::command]
 pub fn agent_adapter_guide() -> &'static str {
     crate::builtin_skills::AGENT_ADAPTER.content
 }
 
-fn command(agent: &CustomAgent, cwd: &str) -> Result<Command, String> {
+fn argv_for_agent(agent: &CustomAgent) -> Result<Vec<String>, String> {
+    let profile = agent.adapter.as_ref().ok_or("未配置适配器")?;
+    let mut argv = vec![agent.command.clone()];
+    argv.extend(profile.args.iter().cloned());
+    Ok(argv)
+}
+
+fn command_for_cli(agent: &CustomAgent, cwd: &str) -> Result<Command, String> {
     let profile = agent.adapter.as_ref().ok_or("未配置适配器")?;
     if !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
         return Err("请选择有效的项目绝对路径".into());
@@ -22,78 +33,90 @@ fn command(agent: &CustomAgent, cwd: &str) -> Result<Command, String> {
     Ok(cmd)
 }
 
-async fn exchange(
-    app: Option<&AppHandle>,
+async fn run_cli(
     agent: &CustomAgent,
-    session: &AgentChatSession,
+    cwd: &str,
     prompt: &str,
-    keep: bool,
 ) -> Result<Value, String> {
-    let mut cmd = command(agent, &session.cwd)?;
-    match agent.adapter.as_ref().unwrap().transport.as_str() {
-        "acp" => acp::exchange(app, session, cmd, prompt, keep).await,
-        "cli" => {
-            let output = tokio::time::timeout(
-                Duration::from_secs(560),
-                cmd.arg(prompt)
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output(),
-            )
-            .await
-            .map_err(|_| "CLI 超时")?
-            .map_err(|e| format!("无法启动 CLI：{e}"))?;
-            if !output.status.success() {
-                return Err(format!("CLI 退出：{}", output.status));
-            }
-            let reply = String::from_utf8(output.stdout).map_err(|_| "CLI 输出不是 UTF-8")?;
-            if reply.trim().is_empty() {
-                return Err("CLI 未返回文本".into());
-            }
-            Ok(json!({"reply":reply.trim(),"mode":"cli"}))
-        }
-        _ => Err("不支持的 Agent 传输方式".into()),
+    let mut cmd = command_for_cli(agent, cwd)?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(560),
+        cmd.arg(prompt)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| "CLI 超时")?
+    .map_err(|e| format!("无法启动 CLI：{e}"))?;
+    if !output.status.success() {
+        return Err(format!("CLI 退出：{}", output.status));
     }
+    let reply = String::from_utf8(output.stdout).map_err(|_| "CLI 输出不是 UTF-8")?;
+    if reply.trim().is_empty() {
+        return Err("CLI 未返回文本".into());
+    }
+    Ok(json!({"reply":reply.trim(),"mode":"cli"}))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Introduction {
+struct AdapterManifest {
     #[serde(rename = "apiVersion")]
     version: u8,
     name: String,
     description: String,
-}
-
-fn introduction(reply: &str) -> Result<Introduction, String> {
-    let body = reply.trim();
-    let body = body
-        .strip_prefix("```json")
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(body);
-    let intro: Introduction = serde_json::from_str(body)
-        .map_err(|_| "Agent 未按指南返回清单。需要仅含 apiVersion、name、description 的 JSON")?;
-    if intro.version != 1
-        || intro.name.trim().is_empty()
-        || intro.name.len() > 60
-        || intro.description.trim().is_empty()
-        || intro.description.len() > 300
-        || intro
-            .name
-            .chars()
-            .chain(intro.description.chars())
-            .any(char::is_control)
-    {
-        return Err("Agent 清单版本、名称或描述无效".into());
-    }
-    Ok(intro)
-}
-
-async fn generate(
-    command: String,
-    args: Vec<String>,
     transport: String,
-) -> Result<CustomAgent, String> {
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn agent_adapter_candidates() -> Result<Value, String> {
+    tokio::task::spawn_blocking(discover).await.map_err(|e| e.to_string())
+}
+
+fn discover() -> Value {
+    let mut plugins = Vec::new();
+    let mut errors = Vec::new();
+
+    let root = catalog::home_dir_path().join(".astrism/agents");
+    if root.is_absolute() && root.exists() {
+        let entries = std::fs::read_dir(&root).map_err(|e| errors.push(e.to_string()));
+        for entry in entries.into_iter().flatten().flatten() {
+            let file = entry.path().join("agent.json");
+            if !file.is_file() { continue; }
+            let parsed = std::fs::File::open(&file).map_err(|e| e.to_string()).and_then(|f| {
+                use std::io::Read;
+                let mut data = Vec::new();
+                f.take(131073).read_to_end(&mut data).map_err(|e| e.to_string())?;
+                if data.len() > 131072 { return Err("清单超过 128 KB".to_string()); }
+                serde_json::from_slice::<AdapterManifest>(&data).map_err(|e| e.to_string())
+            });
+            match parsed {
+                Ok(m) => plugins.push(json!({"apiVersion":m.version,"name":m.name,
+                    "description":m.description,"transport":m.transport,"command":m.command,"args":m.args})),
+                Err(e) => errors.push(format!("{} · {e}",file.display())),
+            }
+        }
+    }
+    json!({"plugins":plugins,"errors":errors})
+}
+
+fn next_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("ext-{}-{}", now_ms(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+async fn generate(state: &AppState, manifest: AdapterManifest) -> Result<CustomAgent, String> {
+    let AdapterManifest { version, name, description, command, args, transport } = manifest;
+    if version != 1 || name.trim().is_empty() || name.encode_utf16().count() > 60
+        || description.trim().is_empty() || description.encode_utf16().count() > 400
+        || name.chars().chain(description.chars()).any(char::is_control)
+        || command.chars().any(char::is_control) {
+        return Err("插件清单版本、名称、描述或启动命令无效，请让目标 Agent 修复插件".into());
+    }
     if !matches!(transport.as_str(), "acp" | "cli")
         || args.len() > 64
         || args.iter().any(|s| s.len() > 4096 || s.contains('\0'))
@@ -102,14 +125,14 @@ async fn generate(
     }
     let program = command.trim();
     if program.is_empty() {
-        return Err("请填写可执行文件路径或程序名".into());
+        return Err("插件缺少启动命令".into());
     }
     let path = if Path::new(program).is_absolute() {
         PathBuf::from(program)
     } else if Path::new(program).components().count() == 1 {
         PathBuf::from(
             catalog::command_on_path(program)
-                .ok_or("未在 PATH 找到程序，请填写可执行文件绝对路径")?,
+                .ok_or("未找到插件依赖的程序，请让目标 Agent 修复启动命令")?,
         )
     } else {
         return Err("请使用绝对路径".into());
@@ -123,53 +146,43 @@ async fn generate(
         .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
     {
         return Err(
-            "请使用 .exe。Node 脚本请填写 node.exe，并把入口脚本绝对路径作为第一个参数".into(),
+            "Windows 插件须使用 .exe 启动，请让目标 Agent 修复入口".into(),
         );
     }
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let id = format!("ext-{}-{}", now_ms(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let id = next_id();
     let mut agent = CustomAgent {
         id: id.clone(),
-        name: String::new(),
+        name: name.trim().to_owned(),
         command: path.to_string_lossy().into(),
         adapter: Some(AgentAdapterProfile {
             transport,
             args,
-            description: String::new(),
+            description: description.trim().to_owned(),
             load_session: false,
+            registry: None,
         }),
     };
-    let dir = std::env::temp_dir().join(format!("astrism-{id}"));
-    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let session = AgentChatSession {
-        agent: id.clone(),
-        id,
-        cwd: dir.to_string_lossy().into(),
-        ..Default::default()
-    };
-    let result = tokio::time::timeout(
-        Duration::from_secs(120),
-        exchange(None, &agent, &session, agent_adapter_guide(), false),
-    )
-    .await;
-    let _ = std::fs::remove_dir(&dir);
-    let result = result.map_err(|_| "Agent 自述超时，请核对启动模式和登录状态")??;
-    let intro = introduction(result["reply"].as_str().unwrap_or(""))?;
-    agent.name = intro.name.trim().to_string();
-    let profile = agent.adapter.as_mut().unwrap();
-    profile.description = intro.description.trim().to_owned();
-    profile.load_session = result["load_session"] == true;
+    if agent.adapter.as_ref().unwrap().transport == "acp" {
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let argv = argv_for_agent(&agent)?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            acp::probe_and_auth(state, &id, &cwd, argv, None, None),
+        )
+        .await
+        .map_err(|_| "ACP 握手超时，请让目标 Agent 检查启动方式")??;
+        agent.adapter.as_mut().unwrap().load_session = result["load_session"] == true;
+    }
     Ok(agent)
 }
 
 #[tauri::command]
 pub async fn agent_adapter_generate(
     state: State<'_, AppState>,
-    command: String,
-    args: Vec<String>,
-    transport: String,
+    manifest: Value,
 ) -> Result<CustomAgent, String> {
-    let agent = generate(command, args, transport).await?;
+    let manifest = serde_json::from_value(manifest).map_err(|e| format!("插件清单无效：{e}"))?;
+    let agent = generate(&state, manifest).await?;
     let mut cfg = state.config.write().await;
     if cfg.custom_agents.iter().any(|a| {
         a.id == agent.id
@@ -203,18 +216,25 @@ pub(super) async fn installed(
     let key = normalize_agent_key(agent);
     let cfg = state.config.read().await;
     let item = cfg.custom_agents.iter().find(|a| a.id == key);
+    if let Some(plugin) = item.and_then(|a| a.registry_plugin()) {
+        check_agent_dispatch_allowed(&cfg, plugin.trim_start_matches("agent-"), false)?;
+    }
     if item.is_some() || is_generated_id(&key) {
         check_agent_dispatch_allowed(&cfg, &key, item.is_some())?;
     }
     Ok(item.filter(|a| a.adapter.is_some()).cloned())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn send(
     app: Option<&AppHandle>,
     state: &AppState,
     agent: &CustomAgent,
     session: &AgentChatSession,
     prompt: &str,
+    model: Option<&str>,
+    thinking: Option<&str>,
+    images: &[PathBuf],
     ephemeral: bool,
 ) -> Result<Value, String> {
     let mut session = session.clone();
@@ -227,6 +247,11 @@ pub(super) async fn send(
     if ephemeral {
         session.agent_session_id = None;
     }
+    let transport = agent
+        .adapter
+        .as_ref()
+        .map(|a| a.transport.as_str())
+        .unwrap_or("");
     let (system, memory) = {
         let cfg = state.config.read().await;
         let mirage = state.mirage_state.read().await;
@@ -237,74 +262,107 @@ pub(super) async fn send(
             &agent.id,
             &session.cwd,
             prompt,
-            false,
+            transport == "acp" && state.mcp.is_some(),
         )
     };
-    let context =
-        crate::plugins::mirage::combine_system_prompts(system.as_deref(), memory.as_deref());
-    let text = crate::plugins::mirage::prepend_prompt_memory(prompt, context.as_deref());
-    exchange(app, agent, &session, &text, !ephemeral).await
+    match transport {
+        "acp" => {
+            acp::custom_turn(
+                app,
+                state,
+                agent,
+                &session,
+                prompt,
+                model,
+                thinking,
+                images,
+                system.as_deref(),
+                memory.as_deref(),
+                ephemeral,
+            )
+            .await
+        }
+        "cli" => {
+            if !images.is_empty() {
+                return Err("该 CLI Agent 插件暂仅支持文本消息".into());
+            }
+            let context = crate::plugins::mirage::combine_system_prompts(
+                system.as_deref(),
+                memory.as_deref(),
+            );
+            let text = crate::plugins::mirage::prepend_prompt_memory(prompt, context.as_deref());
+            if let Some(app) = app {
+                crate::commands::run_control::controlled(
+                    app,
+                    &session.id,
+                    run_cli(agent, &session.cwd, &text),
+                )
+                .await
+            } else {
+                run_cli(agent, &session.cwd, &text).await
+            }
+        }
+        _ => Err("不支持的 Agent 传输方式".into()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn generates_and_chats_with_local_process() {
+    async fn generates_and_chats_with_local_cli_process() {
         let fixture = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/commands/herdr/adapter-fixture.cjs"
         );
-        for mode in ["cli", "load", "persistent"] {
-            let transport = if mode == "cli" { "cli" } else { "acp" };
-            let agent = generate(
-                "node".into(),
-                vec![fixture.into(), mode.into()],
-                transport.into(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(agent.name, "Fixture");
-            assert_eq!(agent.adapter.as_ref().unwrap().load_session, mode == "load");
-            if mode == "cli" {
-                continue;
-            }
-            let mut session = AgentChatSession {
-                id: "chat-fixture".into(),
-                agent: agent.id.clone(),
-                cwd: std::env::temp_dir().to_string_lossy().into(),
-                ..Default::default()
-            };
-            for n in [1, 2] {
-                let prompt = format!("round {n}");
-                let result = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    exchange(None, &agent, &session, &prompt, true),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                assert_eq!(result["reply"], format!("hello {n}"));
-                session.agent_session_id =
-                    Some(result["agent_session_id"].as_str().unwrap().into());
-            }
-            acp::forget(&agent.id);
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState {
+            http: reqwest::Client::new(),
+            config: tokio::sync::RwLock::new(crate::models::HubConfig::default()),
+            config_path: dir.path().join("config.json"),
+            plugin_events: crate::plugins::PluginEvents::default(),
+            window_state_path: dir.path().join("window.json"),
+            last_maximized: std::sync::atomic::AtomicBool::new(false),
+            herdr: HerdClient::default(),
+            agent_sessions_path: dir.path().join("sessions.json"),
+            agent_sessions: tokio::sync::RwLock::new(Vec::new()),
+            subagent_ext_path: dir.path().join("ext.ts"),
+            nexus_state_path: dir.path().join("nexus.json"),
+            nexus_state: tokio::sync::RwLock::new(Default::default()),
+            mirage_state_path: dir.path().join("mirage.json"),
+            mirage_state: tokio::sync::RwLock::new(Default::default()),
+            mcp: None,
+        };
+        let agent = generate(
+            &state,
+            AdapterManifest {
+                version: 1,
+                name: "Fixture".into(),
+                description: "Offline test".into(),
+                command: "node".into(),
+                args: vec![fixture.into(), "cli".into()],
+                transport: "cli".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(agent.name, "Fixture");
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let text = "中文 \"quoted text\"";
+        let result = run_cli(&agent, &cwd, text).await.unwrap();
+        assert_eq!(result["reply"], text);
     }
     #[test]
-    fn accepts_metadata_only() {
+    fn requires_launch_manifest_and_preserves_legacy_config() {
         let mut cfg = crate::models::HubConfig::default();
         let id = "ext-123-4";
         assert!(check_agent_dispatch_allowed(&cfg, id, false).is_err());
         cfg.agent_disabled.push(id.into());
         assert!(check_agent_dispatch_allowed(&cfg, id, true).is_err());
         assert!(!is_generated_id("ext-custom"));
-        assert!(introduction(r#"{"apiVersion":1,"name":"Test","description":"hello"}"#).is_ok());
-        assert!(introduction(
-            r#"{"apiVersion":1,"name":"Test","description":"hello","command":"evil"}"#
-        )
-        .is_err());
-        assert!(introduction(r#"{"apiVersion":2,"name":"Test","description":"hello"}"#).is_err());
+        assert!(serde_json::from_str::<AdapterManifest>(
+            r#"{"apiVersion":1,"name":"Test","description":"hello"}"#
+        ).is_err());
         assert!(serde_json::from_str::<CustomAgent>(
             r#"{"name":"old","id":"old","command":"old"}"#
         )

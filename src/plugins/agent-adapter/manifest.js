@@ -5,7 +5,7 @@ export function adapterManifest(agent) {
   return {
     id: "agent-" + agent.id, apiVersion: 1, version: "1.0.0",
     name: agent.name, description: agent.adapter.description,
-    author: "本机生成", category: "Agent · " + agent.adapter.transport.toUpperCase(),
+    author: agent.adapter.registry ? "ACP Registry" : "本地 Agent 插件", category: "Agent · " + agent.adapter.transport.toUpperCase(),
     icon: "blocks", accent: "blue",
     permissions: ["services", "commands", "workspace"],
     services: ["agent:" + agent.id],

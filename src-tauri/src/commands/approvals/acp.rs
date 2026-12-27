@@ -27,6 +27,7 @@ type AcpResult<T> = Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Launch {
+    registry: Option<crate::models::RegistryInstall>,
     argv: Vec<String>,
     /// Only set modes which map to a known restriction in this ACP adapter.
     mode: Option<&'static str>,
@@ -92,6 +93,7 @@ fn select_launch(
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("exe")))
                 .then(|| Launch {
+                    registry: None,
                     argv: vec![
                         node.to_string_lossy().into_owned(),
                         entry.to_string_lossy().into_owned(),
@@ -147,7 +149,7 @@ fn select_launch(
     if native {
         argv.push("acp".into());
     }
-    Some(Launch { argv, mode })
+    Some(Launch { argv, mode, registry: None })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +206,7 @@ fn api_error(packet: &Value) -> Option<String> {
 struct Connection {
     relay: Relay,
     launch: Launch,
+    agent: String,
     cwd: String,
     next_id: u64,
     caps: Value,
@@ -216,11 +219,30 @@ struct Connection {
 }
 
 impl Connection {
-    async fn open(state: &AppState, launch: Launch, cwd: &str) -> AcpResult<Self> {
-        let relay = acp_transport::launch(state, cwd, &launch.argv).await?;
+    async fn open(
+        state: &AppState,
+        launch: Launch,
+        agent: &str,
+        cwd: &str,
+        panel_session_id: Option<&str>,
+        keep_alive: bool,
+    ) -> AcpResult<(Self, Value)> {
+        let relay = acp_transport::launch(
+            state,
+            cwd,
+            &launch.argv,
+            launch.registry.as_ref(),
+            acp_transport::LaunchMeta {
+                session_id: panel_session_id,
+                agent: Some(agent),
+                keep_alive,
+            },
+        )
+        .await?;
         let mut conn = Self {
             relay,
             launch,
+            agent: agent.to_string(),
             cwd: cwd.to_string(),
             next_id: 0,
             caps: Value::Null,
@@ -231,17 +253,90 @@ impl Connection {
             system_sent: None,
             last_used: Instant::now(),
         };
-        let init = conn.rpc("initialize", json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-            "clientInfo": { "name":"astrism", "title":"Astrism", "version":env!("CARGO_PKG_VERSION") },
-        })).await?;
+        let init = conn
+            .rpc(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": { "name":"astrism", "title":"Astrism", "version":env!("CARGO_PKG_VERSION") },
+                }),
+            )
+            .await?;
         if init["protocolVersion"] != 1 {
+            let _ = conn.relay.close(state).await;
             return Err("本地 CLI 未提供兼容的 ACP v1 协议".into());
         }
         conn.caps = init["agentCapabilities"].clone();
         conn.steering = init["_meta"]["steering"]["supported"] == true;
-        Ok(conn)
+        Ok((conn, init))
+    }
+
+    async fn try_reattach(
+        state: &AppState,
+        panel_id: &str,
+        launch: &Launch,
+        agent: &str,
+        cwd: &str,
+        expected_native: Option<&str>,
+    ) -> Option<Self> {
+        let record = acp_transport::load_record(state, panel_id)?;
+        let matches = record.agent == agent
+            && record.cwd == cwd
+            && record.argv == launch.argv
+            && expected_native.map_or(true, |id| id == record.native_session);
+        if !matches {
+            if let Some(old) = acp_transport::take_record(state, panel_id) {
+                let _ = acp_transport::shutdown_record(state, &old).await;
+            }
+            return None;
+        }
+        match acp_transport::reattach(state, &record).await {
+            Ok(relay) => Some(Self {
+                relay,
+                launch: launch.clone(),
+                agent: record.agent,
+                cwd: record.cwd,
+                next_id: record.next_id,
+                caps: record.caps,
+                session: record.native_session,
+                config: record.config,
+                modes: record.modes,
+                steering: record.steering,
+                system_sent: record.system_sent,
+                last_used: Instant::now(),
+            }),
+            Err(_) => {
+                acp_transport::take_record(state, panel_id);
+                None
+            }
+        }
+    }
+
+    fn persist(&self, state: &AppState, panel_id: &str) {
+        if !self.relay.keep_alive || self.relay.port == 0 || self.session.is_empty() {
+            return;
+        }
+        acp_transport::save_record(
+            state,
+            acp_transport::RelayRecord {
+                panel_id: panel_id.to_string(),
+                agent: self.agent.clone(),
+                cwd: self.cwd.clone(),
+                argv: self.launch.argv.clone(),
+                port: self.relay.port,
+                secret: acp_transport::encode_secret(&self.relay.secret),
+                terminal: self.relay.terminal.clone(),
+                label: self.relay.label.clone(),
+                native_session: self.session.clone(),
+                next_id: self.next_id,
+                caps: self.caps.clone(),
+                config: self.config.clone(),
+                modes: self.modes.clone(),
+                steering: self.steering,
+                system_sent: self.system_sent.clone(),
+            },
+        );
     }
 
     async fn request(&mut self, method: &str, params: Value) -> AcpResult<u64> {
@@ -270,8 +365,17 @@ impl Connection {
     }
 
     async fn rpc(&mut self, method: &str, params: Value) -> AcpResult<Value> {
+        self.rpc_with_timeout(method, params, REQUEST_TIMEOUT).await
+    }
+
+    async fn rpc_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> AcpResult<Value> {
         let id = self.request(method, params).await?;
-        timeout(REQUEST_TIMEOUT, async {
+        timeout(limit, async {
             loop {
                 let packet = self.relay.reader.read().await?;
                 if packet["jsonrpc"] != "2.0" {
@@ -327,6 +431,7 @@ impl Connection {
         let mcp = state
             .mcp
             .as_deref()
+            .filter(|_| self.caps["mcpCapabilities"]["http"] == true)
             .map(|bridge| bridge.acp_server(panel_id));
         let mut params = json!({"cwd":self.cwd, "mcpServers":mcp.into_iter().collect::<Vec<_>>()});
         let method = if let Some(native) = native {
@@ -472,16 +577,42 @@ fn match_choice(choices: &[String], wanted: &str, allow_model_suffix: bool) -> O
     matches.next().is_none().then(|| first.clone())
 }
 
-pub(in crate::commands) fn close_session(sid: &str) {
-    if let Ok(mut cache) = SESSIONS.lock() {
-        cache.remove(sid);
+pub(in crate::commands) async fn close_session(state: &AppState, sid: &str) {
+    let cached = SESSIONS.lock().ok().and_then(|mut c| c.remove(sid));
+    let stopping = STOPPING.lock().ok().and_then(|mut s| s.remove(sid));
+    let record = acp_transport::take_record(state, sid);
+    if let Some(mut conn) = cached {
+        let _ = conn.relay.close(state).await;
+    } else if let Some(mut relay) = stopping {
+        let _ = relay.close(state).await;
+    } else if let Some(rec) = record {
+        let _ = acp_transport::shutdown_record(state, &rec).await;
     }
-    if let Ok(mut stopping) = STOPPING.lock() {
-        stopping.remove(sid);
+}
+
+pub(in crate::commands) async fn forget_agent(state: &AppState, agent: &str) {
+    let cached: Vec<Connection> = SESSIONS
+        .lock()
+        .ok()
+        .map(|mut cache| {
+            let keys: Vec<String> = cache
+                .iter()
+                .filter(|(_, conn)| conn.agent == agent)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| cache.remove(&k)).collect()
+        })
+        .unwrap_or_default();
+    for mut conn in cached {
+        let _ = conn.relay.close(state).await;
+    }
+    for rec in acp_transport::take_records_for_agent(state, agent) {
+        let _ = acp_transport::shutdown_record(state, &rec).await;
     }
 }
 
 async fn stop_or_remember(state: &AppState, sid: &str, mut relay: Relay) -> bool {
+    acp_transport::take_record(state, sid);
     if relay.close(state).await {
         true
     } else {
@@ -588,14 +719,52 @@ pub(in crate::commands) async fn maybe_turn(
     system_prompt: Option<&str>,
     memory_prompt: Option<&str>,
 ) -> AcpResult<Option<Value>> {
-    let route = route(session, key, plugin_cfg);
+    let mut route = route(session, key, plugin_cfg);
+    // Only unbound chats opt in. Existing sessions keep their original provider.
+    let may_start = session.id.starts_with("chat-") && route != Route::Resume
+        && resume_id(session).is_none() && !plugin_cfg.force_legacy_connection
+        && plugin_cfg.acp_adapter_path.trim().is_empty();
+    let connection = if may_start || session.registry_id.is_some() {
+        let cfg = state.config.read().await;
+        cfg.registry_connection(key).cloned()
+    } else { None };
+    let registry = connection.as_ref().and_then(|a| a.adapter.as_ref())
+        .and_then(|p| p.registry.as_ref());
+    if let Some(bound) = &session.registry_id {
+        if registry.map(|r| &r.id) != Some(bound) {
+            return Err("此会话绑定的 ACP 连接已移除或停用，请在 Agent 插件中恢复连接。".into());
+        }
+    }
+    if may_start && registry.is_some() { route = Route::Start; }
     if route == Route::Legacy {
         if built_in_acp(key) || !plugin_cfg.acp_adapter_path.is_empty() {
             transport_status(app, session, "使用原会话连接");
         }
         return Ok(None);
     }
-    let Some(launch) = select_launch(key, plugin_cfg, approval_mode) else {
+    let selected = if let (Some(agent), Some(reg)) = (connection.as_ref(), registry) {
+        let mode = crate::plugins::agents::resolve_permission_mode(approval_mode, plugin_cfg);
+        let mapped = match (key, mode) {
+            (_, "inherit") | ("pi", "standard") => Some(None),
+            ("codex", "readonly") => Some(Some("read-only")),
+            ("claude", "default") => Some(Some("default")),
+            ("claude", "acceptEdits") => Some(Some("acceptEdits")),
+            ("claude", "plan") | ("agy", "plan" | "readonly") => Some(Some("plan")),
+            ("agy", "auto" | "standard") => Some(Some("auto")),
+            ("agy", "accept-edits") => Some(Some("accept-edits")),
+            _ => None,
+        };
+        let compatible = [&plugin_cfg.allowed_tools, &plugin_cfg.disallowed_tools,
+            &plugin_cfg.extra_args].iter().all(|s| s.trim().is_empty());
+        mapped.filter(|_| compatible).map(|mode| {
+            let mut argv = vec![agent.command.clone()];
+            argv.extend(agent.adapter.as_ref().unwrap().args.iter().cloned());
+            Launch { argv, mode, registry: Some(reg.clone()) }
+        })
+    } else {
+        select_launch(key, plugin_cfg, approval_mode)
+    };
+    let Some(launch) = selected else {
         if route == Route::Resume {
             return Err(
                 "当前 CLI 或工具/权限配置不兼容现有 ACP 会话。未改用其他连接或重发。".into(),
@@ -604,30 +773,154 @@ pub(in crate::commands) async fn maybe_turn(
         transport_status(app, session, "当前 CLI 或权限配置不支持 ACP，使用原连接");
         return Ok(None);
     };
+    let thinking_resolved = crate::plugins::agents::resolve_thinking(thinking, plugin_cfg);
+    let allow_legacy_fallback = route == Route::Start && registry.is_none();
+    run_acp_turn(
+        Some(app),
+        state,
+        session,
+        key,
+        launch,
+        route == Route::Resume,
+        allow_legacy_fallback,
+        false,
+        prompt,
+        model,
+        thinking_resolved.as_deref(),
+        images,
+        system_prompt,
+        memory_prompt,
+        false,
+    )
+    .await
+}
+
+/// Unified Herdr + ACP turn for installed custom or standalone ACP Registry plugins.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::commands) async fn custom_turn(
+    app: Option<&AppHandle>,
+    state: &AppState,
+    custom: &crate::models::CustomAgent,
+    session: &AgentChatSession,
+    prompt: &str,
+    model: Option<&str>,
+    thinking: Option<&str>,
+    images: &[PathBuf],
+    system_prompt: Option<&str>,
+    memory_prompt: Option<&str>,
+    ephemeral: bool,
+) -> AcpResult<Value> {
+    let profile = custom.adapter.as_ref().ok_or("未配置 ACP 适配器")?;
+    let mut argv = vec![custom.command.clone()];
+    argv.extend(profile.args.iter().cloned());
+    let launch = Launch {
+        argv,
+        mode: None,
+        registry: profile.registry.clone(),
+    };
+    let is_resume = !ephemeral && resume_id(session).is_some();
+    let result = run_acp_turn(
+        app,
+        state,
+        session,
+        &custom.id,
+        launch,
+        is_resume,
+        false,
+        true,
+        prompt,
+        model,
+        thinking,
+        images,
+        system_prompt,
+        memory_prompt,
+        ephemeral,
+    )
+    .await?;
+    result.ok_or_else(|| "ACP 连接未能建立".into())
+}
+
+/// Ephemeral Herdr + ACP probe and authentication used by plugin onboarding & ACP Market.
+pub(in crate::commands) async fn probe_and_auth(
+    state: &AppState,
+    agent_id: &str,
+    cwd: &str,
+    argv: Vec<String>,
+    registry: Option<crate::models::RegistryInstall>,
+    auth_method: Option<String>,
+) -> AcpResult<Value> {
+    let launch = Launch {
+        argv,
+        mode: None,
+        registry,
+    };
+    let (mut conn, init) = Connection::open(state, launch, agent_id, cwd, None, false).await?;
+    let out = if let Some(method) = auth_method.as_deref() {
+        let offered = init["authMethods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|m| m["id"] == method));
+        if !offered {
+            Err("此 Agent 未提供所选登录方式".into())
+        } else {
+            conn.rpc_with_timeout(
+                "authenticate",
+                json!({"methodId": method}),
+                Duration::from_secs(300),
+            )
+            .await
+            .map(|_| json!({"authenticated": true}))
+        }
+    } else {
+        Ok(json!({
+            "load_session": conn.resume_method().is_some(),
+            "methods": init["authMethods"],
+        }))
+    };
+    let _ = conn.relay.close(state).await;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_acp_turn(
+    app: Option<&AppHandle>,
+    state: &AppState,
+    session: &AgentChatSession,
+    agent_key: &str,
+    launch: Launch,
+    is_resume: bool,
+    allow_legacy_fallback: bool,
+    is_custom: bool,
+    prompt: &str,
+    model: Option<&str>,
+    thinking: Option<&str>,
+    images: &[PathBuf],
+    system_prompt: Option<&str>,
+    memory_prompt: Option<&str>,
+    ephemeral: bool,
+) -> AcpResult<Option<Value>> {
     let cwd = Path::new(&session.cwd);
     if !cwd.is_absolute() || !cwd.is_dir() {
         return Err("ACP 工作目录必须是存在的绝对路径".into());
     }
-
-    super::super::run_control::controlled_with_cancel(
-        app,
-        &session.id,
-        |mut cancellation| async move {
-            let native = if route == Route::Resume {
-                Some(resume_id(session).ok_or("ACP 会话编号缺失，未创建重复会话")?)
-            } else {
-                None
-            };
-            let pending_stop = STOPPING
-                .lock()
-                .ok()
-                .and_then(|mut entries| entries.remove(&session.id));
-            if let Some(relay) = pending_stop {
-                if !stop_or_remember(state, &session.id, relay).await {
-                    return Err("上一轮 ACP 的后台进程未确认停止，未开启新轮次。".into());
-                }
+    let run_body = |mut cancellation: oneshot::Receiver<()>| async move {
+        let native = if is_resume {
+            Some(resume_id(session).ok_or("ACP 会话编号缺失，未创建重复会话")?)
+        } else {
+            None
+        };
+        let pending_stop = STOPPING
+            .lock()
+            .ok()
+            .and_then(|mut entries| entries.remove(&session.id));
+        if let Some(relay) = pending_stop {
+            if !stop_or_remember(state, &session.id, relay).await {
+                return Err("上一轮 ACP 的后台进程未确认停止，未开启新轮次。".into());
             }
-            let existing = match take_connection(&session.id) {
+        }
+        let existing = if ephemeral {
+            None
+        } else {
+            match take_connection(&session.id) {
                 Some(conn)
                     if conn.launch == launch
                         && conn.cwd == session.cwd
@@ -642,115 +935,163 @@ pub(in crate::commands) async fn maybe_turn(
                     None
                 }
                 None => None,
-            };
-            let mut conn = if let Some(conn) = existing {
-                conn
-            } else {
-                let opened = tokio::select! {
-                    biased;
-                    _ = &mut cancellation => return Err(CANCELLED.into()),
-                    opening = Connection::open(state, launch, &session.cwd) => opening,
-                };
-                let mut conn = match opened {
-                    Ok(conn) => conn,
-                    Err(_) if route == Route::Start => {
-                        transport_status(app, session, "未能建立 ACP v1 通道，使用原连接");
-                        return Ok(None); // no session and no prompt have been sent
-                    }
-                    Err(err) => return Err(err),
-                };
-                let capability_missing = (state.mcp.is_some()
-                    && conn.caps["mcpCapabilities"]["http"] != true)
-                    || (!images.is_empty() && conn.caps["promptCapabilities"]["image"] != true)
-                    || conn.resume_method().is_none();
-                if capability_missing {
-                    if route == Route::Start {
-                        transport_status(app, session, "ACP 缺少所需能力，使用原连接");
-                        return Ok(None);
-                    }
-                    return Err("ACP CLI 不支持本会话所需的恢复、附件或工具能力。".into());
-                }
-                // Once we try session/new or session/load, fail rather than falling
-                // through to a different connection or creating another session.
-                conn.session_setup(state, &session.id, native).await?;
-                if native.is_none() {
-                    super::super::herdr::bind_acp_session(app, session, &conn.session).await?;
-                }
-                conn
-            };
-            let configured = async {
-                if !images.is_empty() && conn.caps["promptCapabilities"]["image"] != true {
-                    return Err("当前 ACP 会话不支持图片附件，未发送消息".into());
-                }
-                conn.apply_mode().await?;
-                if let Some(model) = model {
-                    conn.select_config("model", model).await?;
-                }
-                if let Some(thinking) =
-                    crate::plugins::agents::resolve_thinking(thinking, plugin_cfg)
-                {
-                    conn.select_config("thought_level", thinking).await?;
-                }
-                Ok::<(), String>(())
-            };
-            tokio::select! {
+            }
+        };
+        // If not in the in-memory cache (e.g. after Astrism restarted), try to
+        // reattach to the live keep-alive relay still running inside Herdr.
+        let existing = if existing.is_some() || ephemeral {
+            existing
+        } else {
+            Connection::try_reattach(state, &session.id, &launch, agent_key, &session.cwd, native)
+                .await
+        };
+        let mut conn = if let Some(conn) = existing {
+            conn
+        } else {
+            let keep_alive = !ephemeral;
+            let opened = tokio::select! {
                 biased;
                 _ = &mut cancellation => return Err(CANCELLED.into()),
-                result = configured => result?,
+                opening = Connection::open(
+                    state,
+                    launch.clone(),
+                    agent_key,
+                    &session.cwd,
+                    keep_alive.then_some(session.id.as_str()),
+                    keep_alive,
+                ) => opening,
             };
-            let mut effective_prompt =
-                crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
-            let system_prompt = system_prompt.filter(|s| !s.trim().is_empty());
-            if let Some(context) = system_prompt.filter(|s| Some(*s) != conn.system_sent.as_deref())
-            {
-                // ACP v1 has no generic system-prompt field. Inject app context
-                // once per connection (or when it changes) rather than every turn.
-                effective_prompt = format!(
-                    "<astrism_context>\n{context}\n</astrism_context>\n\n{effective_prompt}"
-                );
-            }
-            let blocks = prompt_blocks(&effective_prompt, images).await?;
-            if cancellation.try_recv().is_ok() {
-                return Err(CANCELLED.into());
-            }
-            let turn_id = match conn
-                .request(
-                    "session/prompt",
-                    json!({"sessionId":conn.session,"prompt":blocks}),
-                )
-                .await
-            {
-                Ok(id) => id,
-                Err(_) => {
-                    stop_or_remember(state, &session.id, conn.relay).await;
-                    return Err(UNCERTAIN.into());
+            let (mut conn, _) = match opened {
+                Ok(pair) => pair,
+                Err(_) if allow_legacy_fallback => {
+                    if let Some(app) = app {
+                        transport_status(app, session, "未能建立 ACP v1 通道，使用原连接");
+                    }
+                    return Ok(None); // no session and no prompt have been sent
                 }
+                Err(err) => return Err(err),
             };
-            transport_status(app, session, "Herdr + ACP");
-            let finished = drive_turn(Some(app), session, &mut conn, turn_id, cancellation).await;
-            match finished {
-                Ok(Outcome::Complete(result)) => {
-                    conn.system_sent = system_prompt.map(str::to_string);
+            let registry_id = launch.registry.as_ref().map(|r| r.id.as_str());
+            let capability_missing = if is_custom {
+                (!images.is_empty() && conn.caps["promptCapabilities"]["image"] != true)
+                    || (native.is_some() && conn.resume_method().is_none())
+            } else {
+                (registry_id.is_none()
+                    && state.mcp.is_some()
+                    && conn.caps["mcpCapabilities"]["http"] != true)
+                    || (!images.is_empty() && conn.caps["promptCapabilities"]["image"] != true)
+                    || ((registry_id.is_none() || native.is_some())
+                        && conn.resume_method().is_none())
+            };
+            if capability_missing {
+                let _ = conn.relay.close(state).await;
+                if allow_legacy_fallback {
+                    if let Some(app) = app {
+                        transport_status(app, session, "ACP 缺少所需能力，使用原连接");
+                    }
+                    return Ok(None);
+                }
+                return Err("ACP CLI 不支持本会话所需的恢复、附件或工具能力。".into());
+            }
+            // Once we try session/new or session/load, fail rather than falling
+            // through to a different connection or creating another session.
+            if let Err(err) = conn.session_setup(state, &session.id, native).await {
+                let _ = conn.relay.close(state).await;
+                return Err(err);
+            }
+            if native.is_none() && !ephemeral {
+                if let Some(app) = app {
+                    super::super::herdr::bind_acp_session(app, session, &conn.session, registry_id)
+                        .await?;
+                }
+            }
+            conn
+        };
+        let configured = async {
+            if !images.is_empty() && conn.caps["promptCapabilities"]["image"] != true {
+                return Err("当前 ACP 会话不支持图片附件，未发送消息".into());
+            }
+            conn.apply_mode().await?;
+            if let Some(model) = model {
+                if !is_custom || config_option(&conn.config, "model").is_some() {
+                    conn.select_config("model", model).await?;
+                }
+            }
+            if let Some(thinking) = thinking {
+                if !is_custom || config_option(&conn.config, "thought_level").is_some() {
+                    conn.select_config("thought_level", thinking).await?;
+                }
+            }
+            Ok::<(), String>(())
+        };
+        tokio::select! {
+            biased;
+            _ = &mut cancellation => return Err(CANCELLED.into()),
+            result = configured => result?,
+        };
+        let mut effective_prompt =
+            crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
+        let system_prompt = system_prompt.filter(|s| !s.trim().is_empty());
+        if let Some(context) = system_prompt.filter(|s| Some(*s) != conn.system_sent.as_deref()) {
+            // ACP v1 has no generic system-prompt field. Inject app context
+            // once per connection (or when it changes) rather than every turn.
+            effective_prompt = format!(
+                "<astrism_context>\n{context}\n</astrism_context>\n\n{effective_prompt}"
+            );
+        }
+        let blocks = prompt_blocks(&effective_prompt, images).await?;
+        if cancellation.try_recv().is_ok() {
+            return Err(CANCELLED.into());
+        }
+        let turn_id = match conn
+            .request(
+                "session/prompt",
+                json!({"sessionId":conn.session,"prompt":blocks}),
+            )
+            .await
+        {
+            Ok(id) => id,
+            Err(_) => {
+                stop_or_remember(state, &session.id, conn.relay).await;
+                return Err(UNCERTAIN.into());
+            }
+        };
+        if let Some(app) = app {
+            transport_status(app, session, "Herdr 保活 · ACP");
+        }
+        let finished = drive_turn(app, session, &mut conn, turn_id, cancellation).await;
+        match finished {
+            Ok(Outcome::Complete(result)) => {
+                conn.system_sent = system_prompt.map(str::to_string);
+                if ephemeral {
+                    let _ = conn.relay.close(state).await;
+                } else {
                     let sessions = state.agent_sessions.read().await;
                     if sessions.iter().any(|row| row.id == session.id) {
+                        conn.persist(state, &session.id);
                         store_connection(session.id.clone(), conn);
+                    } else {
+                        let _ = conn.relay.close(state).await;
                     }
-                    Ok(Some(result))
                 }
-                Ok(Outcome::Cancelled) => {
-                    // Some CLIs retire the session after an abort; reload the
-                    // known native ID before the next prompt.
-                    stop_or_remember(state, &session.id, conn.relay).await;
-                    Err(CANCELLED.into())
-                }
-                Err(err) => {
-                    stop_or_remember(state, &session.id, conn.relay).await;
-                    Err(err)
-                }
+                Ok(Some(result))
             }
-        },
-    )
-    .await
+            Ok(Outcome::Cancelled) => {
+                stop_or_remember(state, &session.id, conn.relay).await;
+                Err(CANCELLED.into())
+            }
+            Err(err) => {
+                stop_or_remember(state, &session.id, conn.relay).await;
+                Err(err)
+            }
+        }
+    };
+    if let Some(app) = app {
+        super::super::run_control::controlled_with_cancel(app, &session.id, run_body).await
+    } else {
+        let (_tx, rx) = oneshot::channel();
+        run_body(rx).await
+    }
 }
 
 enum Outcome {
@@ -1139,9 +1480,11 @@ mod tests {
         let conn = Connection {
             relay: Relay::fixture(stream),
             launch: Launch {
+                registry: None,
                 argv: Vec::new(),
                 mode: None,
             },
+            agent: "omp".into(),
             cwd: "/fixture".into(),
             next_id: 0,
             caps: Value::Null,
