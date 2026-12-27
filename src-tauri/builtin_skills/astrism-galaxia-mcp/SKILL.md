@@ -1,6 +1,6 @@
 ---
 name: astrism-galaxia-mcp
-description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 Agent 并行色散委派（Dispersion）、专长移交（Handoff）、Lumen 项目状态查询、Mirage 混合记忆检索、Iris 三档可视化渲染与改文件意图实时追踪。
+description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 Agent 并行色散委派（Dispersion）、专长移交（Handoff）、Lumen 项目状态查询、Mirage 混合记忆检索、Iris 三档可视化渲染与 Trail 文件修改实时追踪。
 ---
 
 # Astrism Galaxia & MCP 协作指南
@@ -16,7 +16,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
   - 需要了解当前项目的 Git 状态、活跃需求、工作轨迹与架构缓存 → 调用 `lumen_get_state`。
   - 在完成关键里程碑、确认新需求或总结会话目标后（且 Lumen 未设为纯模型填充模式）→ 主动调用 `lumen_update_state` 更新项目级或会话级 Lumen。
   - 需要检索跨会话的历史偏好、约定、决策或项目经验 → 调用 `mirage_search`。
-  - **修改任何代码或配置文件前** → **必须先调用 `iris_edit_intent`** 上报目标文件路径、行号范围与修改原因，驱动右侧 Iris 面板实时跟随、定位并展示修改理由。
+  - **修改任何代码或配置文件前** → **必须先调用 `iris_edit_intent`** 上报目标文件路径、行号范围与修改原因，驱动 Trail 在右侧面板实时跟随、定位并展示修改理由。
   - 需要向用户直观呈现指标卡片、对比表、进度条、柱状图/折线图、可筛选/可勾选交互面板或沙箱可视化 → 使用 `iris_render`。
 - **不要过度使用**：
   - 单文件小改动、简单问答或一步即可完成的排查，直接自行完成，不要为了调用 Galaxia 而拆分任务。
@@ -166,7 +166,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
 
 ### 8. `iris_edit_intent` — 修改文件前意图上报
 
-**在修改任何文件之前**调用此工具上报修改目标与原因，驱动右侧 Iris 文件面板自动打开文件、跳转高亮行号并展示修改原因浮条，同时写入 Lumen 工作轨迹并标记架构缓存为 dirty。
+**在修改任何文件之前**调用此工具上报修改目标与原因，驱动 Trail 在右侧文件面板自动打开文件、跳转高亮行号并展示修改原因浮条，同时写入 Lumen 工作轨迹并标记架构缓存为 dirty。
 
 - 必填：`path`（目标文件路径）
 - 可选：`line_start`、`line_end`（1-based 行号）、`reason`（简要说明为何修改）、`agent`、`session_id`、`cwd`

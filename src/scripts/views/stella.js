@@ -10,12 +10,19 @@ import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-star
 import { api } from "../api.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store, subscribeStore } from "../store.js";
+import { copyWithButtonFeedback } from "../ui-utils.js";
+import { messageButton, messageIcon } from "./herdr-messages.js";
 import { renderDrawerBodyHtml, wireDrawerInteractions } from "./stella-drawer.js";
 export { normalizeAgentKey, buildLiveContextSnapshot } from "./stella-shared.js";
 export { openProfileModal, openNewSwarmModal } from "./stella-dialogs.js";
 export { renderSwarmWorkspace } from "./stella-room.js";
 
-export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, openHerdrSession, openSwarmRoom, openPlugins, getProjectFolders, onStateChange } = {}) {
+// The workspace can be rebuilt while a turn is streaming.
+let chiefTurn = null;
+let chiefDraft = "";
+const newChiefId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+
+export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, isSessionRunning, openHerdrSession, openSwarmRoom, openPlugins, getProjectFolders, onStateChange } = {}) {
   ensureGalaxiaStarmapOverlay();
   const chiefName = store.nexus.chief_name || "Stella";
   const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
@@ -48,18 +55,21 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
           <div class="nexus-feed" id="chief-feed"></div>
           <div class="nexus-composer-wrap">
             <div class="harness-composer-card">
-              <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标、读取 Lumen 状态或发起 Galaxia 色散..." ${store.nexus.thinking ? "disabled" : ""}></textarea>
+              <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标、读取 Lumen 状态或发起 Galaxia 色散..."></textarea>
               <div class="harness-composer-foot">
                 <div class="composer-foot-left" style="gap:6px;">
                   <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
                   <span class="nexus-perm-pill" title="只读工具（项目/目录/文件/Git/会话/状态）免确认自动执行；写操作、命令执行、下载与派发须经你确认">只读自动 · 变更审批</span>
                 </div>
-                <button class="send-circle-btn" id="chief-send-btn" title="发送 (Enter)" ${store.nexus.thinking ? "disabled" : ""}>
+                <div class="chief-send-actions">
+                <button class="btn btn-sm" type="button" id="chief-stop-btn" title="停止回复 (Esc)" hidden>停止</button>
+                <button class="send-circle-btn" id="chief-send-btn" title="发送 (Enter)">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <line x1="22" y1="2" x2="11" y2="13" />
                     <polygon points="22 2 15 22 11 13 2 9 22 2" />
                   </svg>
                 </button>
+                </div>
               </div>
             </div>
           </div>
@@ -81,6 +91,22 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const feedEl = paneEl.querySelector("#chief-feed");
   const inputEl = paneEl.querySelector("#chief-input");
   const sendBtn = paneEl.querySelector("#chief-send-btn");
+  const stopBtn = paneEl.querySelector("#chief-stop-btn");
+  const defaultHint = inputEl.placeholder;
+  inputEl.value = chiefDraft;
+  inputEl.addEventListener("input", () => { chiefDraft = inputEl.value; });
+  function syncChiefControls() {
+    const busy = !!chiefTurn;
+    const stopping = !!chiefTurn?.stopping;
+    stopBtn.hidden = !busy;
+    stopBtn.disabled = stopping;
+    stopBtn.textContent = stopping ? "打断中…" : "停止";
+    sendBtn.disabled = !gateway() || stopping;
+    sendBtn.title = busy ? "插话并打断当前回复 (Enter)" : "发送 (Enter)";
+    sendBtn.setAttribute("aria-label", sendBtn.title);
+    if (gateway()) inputEl.placeholder = busy ? "输入补充内容，Enter 插话，Esc 停止回复" : defaultHint;
+  }
+  syncChiefControls();
   const drawerEl = paneEl.querySelector("#chief-drawer");
   const drawerTabsEl = paneEl.querySelector("#chief-drawer-tabs");
   const drawerBodyEl = paneEl.querySelector("#chief-drawer-body");
@@ -136,6 +162,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
     paneEl.__stellaStarmapCtrl = mountGalaxiaStarmap(starmapHostEl, {
       level: "global",
+      isSessionRunning,
       exitLabel: "退出星图",
       enableEscape: true,
       avatar: agentSvg,
@@ -398,16 +425,17 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
 
     const bodyHtml = msgs
-      .map((msg) => {
+      .map((msg, idx) => {
         if (msg.role === "user") {
           return `
-            <div class="nexus-msg-row is-user">
+            <div class="nexus-msg-row is-user" data-msg-idx="${idx}">
               <div class="nexus-msg-col is-user">
                 <div class="nexus-msg-meta is-user">
                   <span class="nexus-msg-name">你</span>
                   ${msg.timestamp_ms ? `<span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>` : ""}
                 </div>
                 <div class="nexus-msg-user">${escapeHtml(msg.content)}</div>
+                <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
               </div>
             </div>`;
         }
@@ -416,7 +444,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         const tracesHtml = buildToolTracesHtml(msg.tool_traces, { live: false });
         const modelLabel = getGatewayModelDisplay(msg.model || store.nexus.brain_model || curBrainModel);
         return `
-          <div class="nexus-msg-row is-bot">
+          <div class="nexus-msg-row is-bot" data-msg-idx="${idx}">
             <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
             <div class="nexus-msg-col is-bot">
               <div class="nexus-msg-meta">
@@ -430,6 +458,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
                 <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
                 ${planHtml}
               </div>
+              <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
             </div>
           </div>
         `;
@@ -607,48 +636,82 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
   });
 
-  async function askChief(text) {
+  async function interruptChief(next = "") {
+    const turn = chiefTurn;
+    if (!turn || turn.stopping) return;
+    turn.stopping = true;
+    turn.next = next;
+    if (next) inputEl.value = chiefDraft = "";
+    syncChiefControls();
+    try {
+      // An immediate Esc can arrive before the async command registers.
+      for (const delay of [0, 40, 120]) {
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+        if (chiefTurn !== turn || await api.nexusInterruptBrain(turn.id)) return;
+      }
+      if (chiefTurn === turn) throw Error("未能打断，请重试");
+    } catch (err) {
+      if (chiefTurn !== turn) return;
+      turn.stopping = false;
+      turn.next = "";
+      if (next) chiefDraft = [next, chiefDraft].filter(Boolean).join("\n");
+      store.nexus.messages.push({ id: newChiefId(), role: "nexus",
+        content: String(err?.message || err), timestamp_ms: Date.now() });
+      onStateChange?.();
+    }
+  }
+
+  function askChief(text) {
     if (!gateway()) return openPlugins?.();
     const clean = String(text || "").trim();
-    if (!clean || store.nexus.thinking) return;
+    if (!clean) return;
+    if (chiefTurn) return interruptChief(clean);
     if (!String(store.nexus.brain_model || "").trim()) {
       inputEl.value = clean;
       brainHostEl?.querySelector("[data-mtp-trigger]")?.click();
       return;
     }
+    inputEl.value = chiefDraft = "";
+    return runChief(clean);
+  }
+
+  async function runChief(clean) {
+    const turn = { id: newChiefId(), stopping: false, next: "" };
+    chiefTurn = turn;
+    store.nexus.brainTurnId = turn.id;
     store.nexus.thinking = true;
     store.nexus.streamingText = "";
     store.nexus.streamingTools = [];
-    store.nexus.messages = [
-      ...store.nexus.messages,
-      { id: `u-${Date.now()}`, role: "user", content: clean, plan: null, timestamp_ms: Date.now() },
-    ];
-    inputEl.value = "";
-    paintFeed();
-    sendBtn.disabled = true;
-    inputEl.disabled = true;
+    store.nexus.messages.push({ id: turn.id, role: "user", content: clean, plan: null, timestamp_ms: Date.now() });
+    if (inputEl.isConnected) {
+      syncChiefControls();
+      paintFeed();
+    } else onStateChange?.();
     try {
       const res = await api.nexusAskBrain(clean, buildLiveContextSnapshot(), {
+        turnId: turn.id,
         // Local-only metadata for an explicit project lookup; not prompt context.
         knownProjects: (getProjectFolders?.() || []).filter(f => f.path).map(f => ({path:f.path,name:f.name || ""})),
       });
-      store.nexus.thinking = false;
-      store.nexus.streamingText = "";
-      store.nexus.streamingTools = [];
-      if (res?.state) applyNexusStateSnapshot(res.state);
-      else applyNexusStateSnapshot(await api.nexusLoadState());
+      applyNexusStateSnapshot(res?.state || await api.nexusLoadState());
     } catch (err) {
-      store.nexus.thinking = false;
-      store.nexus.streamingText = "";
-      store.nexus.streamingTools = [];
       store.nexus.messages.push({
-        id: `err-${Date.now()}`,
-        role: "nexus",
-        content: `调用失败: ${String(err?.message || err)}`,
-        timestamp_ms: Date.now(),
+        id: "err-" + turn.id, role: "nexus",
+        content: "调用失败 " + String(err?.message || err), timestamp_ms: Date.now(),
       });
     } finally {
-      onStateChange?.();
+      chiefTurn = null;
+      store.nexus.brainTurnId = null;
+      store.nexus.thinking = false;
+      store.nexus.streamingText = "";
+      store.nexus.streamingTools = [];
+      if (turn.next) {
+        void runChief(turn.next);
+      } else {
+        const focused = paneEl.querySelector("#chief-input") === document.activeElement;
+        onStateChange?.();
+        if (focused) paneEl.querySelector("#chief-input")?.focus();
+      }
     }
   }
 
@@ -662,9 +725,16 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
   });
 
+  stopBtn.addEventListener("click", () => interruptChief());
   sendBtn.addEventListener("click", () => askChief(inputEl.value));
   inputEl.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape" && chiefTurn) {
+      e.preventDefault();
+      e.stopPropagation();
+      void interruptChief();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       askChief(inputEl.value);
@@ -672,6 +742,22 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   });
 
   feedEl.addEventListener("click", async (e) => {
+    const codeBtn = e.target.closest("[data-copy-code]");
+    if (codeBtn) {
+      e.__astrismCodeCopied = true;
+      const code = codeBtn.closest(".md-code-block")?.querySelector("pre code")?.textContent ?? "";
+      await copyWithButtonFeedback(codeBtn, code, messageIcon);
+      return;
+    }
+    const copyBtn = e.target.closest("[data-msg-copy]");
+    if (copyBtn) {
+      const row = copyBtn.closest(".nexus-msg-row[data-msg-idx]");
+      const idx = row ? Number(row.dataset.msgIdx) : -1;
+      const msg = idx >= 0 ? (store.nexus.messages || [])[idx] : null;
+      const text = msg?.content ?? row?.querySelector(".md-body, .nexus-msg-user")?.textContent ?? "";
+      await copyWithButtonFeedback(copyBtn, text, messageIcon);
+      return;
+    }
     const starter = e.target.closest("[data-starter-idx]");
     if (starter) {
       const item = starters[Number(starter.dataset.starterIdx)];

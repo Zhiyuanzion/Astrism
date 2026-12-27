@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { store, notifyStore } from "../store.js";
-import { bundled } from "../../plugins/registry.js";
+import { bundled, generatedAgentPlugin } from "../../plugins/registry.js";
 import { getService, provideService } from "./services.js";
 import { API_VERSION, glyph, parsePackage, validateManifest, targets } from "./packages.js";
 
@@ -116,6 +116,28 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
     changed(item);
     if (item.enabled) await activate(item);
     return item;
+  }
+  function registerAdapter(agent) {
+    const item = register(generatedAgentPlugin(agent));
+    item.enabled = !store.config.agent_disabled?.includes(agent.id);
+    return item;
+  }
+  async function generateAdapter(command, args, transport) {
+    const agent = await api.generateAgentAdapter(command, args, transport);
+    const item = registerAdapter(agent);
+    (store.config.custom_agents ??= []).push(agent);
+    await activate(item);
+    notifyStore("agent-catalog");
+    return item;
+  }
+  async function removeAdapter(item) {
+    if (!item.def.agent || item.busy) throw Error("当前插件不可卸载");
+    await api.removeCustomAgent(item.def.agent.id);
+    dispose(item);
+    entries.delete(item.id);
+    store.config.custom_agents = store.config.custom_agents.filter(a => a.id !== item.def.agent.id);
+    changed(item, true);
+    notifyStore("agent-catalog");
   }
   function uninstall(id) {
     const item = lookup(id);
@@ -475,7 +497,16 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
         }
       }
       let saved;
-      if (item.native) saved = await api.pluginConfigure(id, { enabled, settings });
+      if (item.def.agent) {
+        const key = item.def.agent.id;
+        await api.setAgentEnabled(key, enabled);
+        const disabled = new Set(store.config.agent_disabled);
+        if (enabled) disabled.delete(key);
+        else disabled.add(key);
+        store.config.agent_disabled = [...disabled];
+        saved = { enabled, settings: {} };
+        notifyStore("agent-catalog");
+      } else if (item.native) saved = await api.pluginConfigure(id, { enabled, settings });
       else {
         saved = { enabled: enabled ?? item.enabled, settings: { ...item.settings, ...settings } };
         localStorage.setItem(prefix(id) + "settings", JSON.stringify(saved));
@@ -541,6 +572,11 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
       } catch (e) {
         console.error("插件注册失败", e);
       }
+    }
+    for (const agent of store.config.custom_agents || []) {
+      if (!agent.adapter) continue;
+      try { registerAdapter(agent); }
+      catch (e) { console.warn("Agent 插件注册失败", e); }
     }
     const packages = loadJSON(LOCAL, []);
     if (Array.isArray(packages))
@@ -613,6 +649,8 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
     start,
     open,
     install,
+    generateAdapter,
+    removeAdapter,
     uninstall,
     configure,
     execute,

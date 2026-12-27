@@ -9,7 +9,7 @@ const tools = {
   lumen_update_state: "更新项目/会话状态（Lumen）",
   mirage_search: "检索长期记忆（Mirage）",
   iris_render: "渲染可视化组件（Iris）",
-  iris_edit_intent: "上报改文件意图与原因（Iris）",
+  iris_edit_intent: "上报改文件意图与原因（Trail）",
 };
 const HOOK_EVENTS = [
   ["SessionStart", "创建会话"],
@@ -73,7 +73,7 @@ function ruleRowHtml(key, label, rule, idx) {
 
 function hooksView(data, draftRules) {
   const builtinHtml = `<section style="margin-bottom:14px"><h3>内置生命周期 Hooks <small>自动随插件生效</small></h3>
-    <div class="br-row"><div><b>Iris 实时跟随与上下文注入</b><code>TurnStart · ToolCall</code></div><span class="br-ok">已接入</span></div>
+    <div class="br-row"><div><b>Trail 实时跟随与 Iris 上下文注入</b><code>TurnStart · ToolCall</code></div><span class="br-ok">已接入</span></div>
     <div class="br-row"><div><b>Lumen 状态同步与自动填充</b><code>SessionStart · ToolCall · TurnEnd · SessionEnd</code></div><span class="br-ok">已接入</span></div>
     <div class="br-row"><div><b>Mirage 按问检索记忆注入</b><code>TurnStart</code></div><span class="br-ok">已接入</span></div>
   </section>`;

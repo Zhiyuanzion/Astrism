@@ -6,6 +6,7 @@ pub mod lumen;
 pub(crate) mod magpie;
 pub mod mirage;
 pub mod spark;
+pub mod trail;
 #[cfg(all(test, target_os = "windows"))]
 mod webview_test;
 
@@ -29,6 +30,7 @@ const PLUGINS: &[Plugin] = &[
     lumen::PLUGIN,
     mirage::PLUGIN,
     spark::PLUGIN,
+    trail::PLUGIN,
     agents::claude::PLUGIN,
     agents::codex::PLUGIN,
     agents::pi::PLUGIN,
@@ -59,6 +61,7 @@ pub struct PluginConfig {
     pub mirage: mirage::Config,
     #[serde(default, alias = "composer_predictions")]
     pub spark: spark::Config,
+    pub(crate) trail_watch_disk: Option<bool>,
     #[serde(default)]
     pub(crate) enabled_plugins: BTreeSet<String>,
     #[serde(default)]

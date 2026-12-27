@@ -499,7 +499,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "iris_edit_intent",
-            "description": "Agent 修改文件前必须调用此工具上报目标文件路径、行号范围与修改原因，驱动右侧 Iris 面板实时打开文件、跳转高亮行并显示修改理由，同时写入 Lumen 工作轨迹并标记架构缓存为 dirty。",
+            "description": "Agent 修改文件前必须调用此工具上报目标文件路径、行号范围与修改原因，驱动 Trail 在右侧实时打开文件、跳转高亮行并显示修改理由，同时写入 Lumen 工作轨迹并标记架构缓存为 dirty。",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
@@ -928,6 +928,7 @@ async fn handle_iris_edit_intent(
         "path": path,
         "line_start": line_start,
         "line_end": line_end,
+        "cwd": cwd,
         "reason": reason,
         "agent": agent,
         "session_id": session_id,

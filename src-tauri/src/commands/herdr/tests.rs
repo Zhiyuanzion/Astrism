@@ -758,3 +758,25 @@ async fn passive_read_timeout_and_cancellation_keep_shared_rpc_healthy() {
     assert!(conn.alive.load(Ordering::Acquire));
     assert!(conn.pending.lock().unwrap().is_empty());
 }
+
+#[test]
+fn group_resume_uses_explicit_project_and_native_launcher() {
+    let cwd = std::env::current_dir().unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let bin = std::env::current_exe().unwrap();
+    let bin = bin.to_str().unwrap();
+    for agent in ["codex", "claude"] {
+        let mut argv = if agent == "codex" {
+            vec!["codex", "exec", "resume", "--", "thread", "prompt"]
+        } else {
+            vec!["claude", "-p", "--resume", "thread", "prompt"]
+        }.into_iter().map(str::to_owned).collect();
+        super::prepare_project_argv(agent, bin, cwd, &mut argv).unwrap();
+        assert_eq!(argv[0], bin);
+        if agent == "codex" {
+            assert_eq!(&argv[1..5], ["exec", "--cd", cwd, "resume"]);
+        }
+        assert_eq!(&argv[argv.len()-2..], ["thread","prompt"]);
+        assert!(super::prepare_project_argv(agent, bin, "../missing", &mut argv).is_err());
+    }
+}

@@ -576,3 +576,20 @@ dialog.plugin-dialog::backdrop {
     display: none;
   }
 }
+
+.agent-adapter-form {
+  display: grid;
+  gap: 12px;
+  color: var(--ink);
+}
+.agent-adapter-form .theme-segmented { justify-self: start; }
+.agent-adapter-form textarea.input {
+  min-height: 76px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+.agent-adapter-details pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.agent-adapter-details summary,
+.agent-adapter-form summary { cursor: pointer; color: var(--blue); }
+.agent-adapter-form [role=status] { color: var(--ink-muted); }
+.agent-adapter-form [role=status]:empty { display: none; }

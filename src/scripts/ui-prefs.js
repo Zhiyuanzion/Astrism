@@ -8,20 +8,25 @@ export const DEFAULT_UI_PREFS = {
   showQuotaDock: true,
   showTopbarMetrics: true,
   density: "comfortable", // comfortable | compact
-  chatFontSize: 14,       // 13 | 14 | 15 | 16
+  chatFontSize: 14,
+  composerFontSize: 14,
 };
 
 const VALID_VIBRANCY = new Set(["off", "acrylic-light", "acrylic", "acrylic-strong", "mica"]);
 const VALID_ICON_THEME = new Set(["auto", "dark", "light"]);
 const VALID_DENSITY = new Set(["comfortable", "compact"]);
-const VALID_FONT_SIZES = new Set([13, 14, 15, 16]);
+export const FONT_MIN = 12;
+export const FONT_MAX = 24;
+function fontSize(value, fallback) {
+  const px = Number(value);
+  return Number.isInteger(px) && px >= FONT_MIN && px <= FONT_MAX ? px : fallback;
+}
 
 export function readUiPrefs() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const p = JSON.parse(raw);
-      const fs = Number(p?.chatFontSize);
       return {
         vibrancy: VALID_VIBRANCY.has(p?.vibrancy) ? p.vibrancy : DEFAULT_UI_PREFS.vibrancy,
         iconTheme: VALID_ICON_THEME.has(p?.iconTheme) ? p.iconTheme : DEFAULT_UI_PREFS.iconTheme,
@@ -30,7 +35,8 @@ export function readUiPrefs() {
         showQuotaDock: typeof p?.showQuotaDock === "boolean" ? p.showQuotaDock : DEFAULT_UI_PREFS.showQuotaDock,
         showTopbarMetrics: typeof p?.showTopbarMetrics === "boolean" ? p.showTopbarMetrics : DEFAULT_UI_PREFS.showTopbarMetrics,
         density: VALID_DENSITY.has(p?.density) ? p.density : DEFAULT_UI_PREFS.density,
-        chatFontSize: VALID_FONT_SIZES.has(fs) ? fs : DEFAULT_UI_PREFS.chatFontSize,
+        chatFontSize: fontSize(p?.chatFontSize, DEFAULT_UI_PREFS.chatFontSize),
+        composerFontSize: fontSize(p?.composerFontSize, DEFAULT_UI_PREFS.composerFontSize),
       };
     }
   } catch {}
@@ -46,6 +52,7 @@ export function applyUiPrefsToDocument(prefs = readUiPrefs()) {
   root.dataset.hideChief = prefs.showChief ? "false" : "true";
   root.dataset.hideSwarmSidebar = prefs.showSwarmSidebar ? "false" : "true";
   root.dataset.hideQuotaDock = prefs.showQuotaDock ? "false" : "true";
+  root.style.setProperty("--composer-font-size", `${prefs.composerFontSize || 14}px`);
   root.style.setProperty("--chat-font-size", `${prefs.chatFontSize || 14}px`);
 }
 
@@ -54,8 +61,9 @@ export function updateUiPrefs(patch) {
   if (!VALID_VIBRANCY.has(next.vibrancy)) next.vibrancy = DEFAULT_UI_PREFS.vibrancy;
   if (!VALID_ICON_THEME.has(next.iconTheme)) next.iconTheme = DEFAULT_UI_PREFS.iconTheme;
   if (!VALID_DENSITY.has(next.density)) next.density = DEFAULT_UI_PREFS.density;
-  if (!VALID_FONT_SIZES.has(Number(next.chatFontSize))) next.chatFontSize = DEFAULT_UI_PREFS.chatFontSize;
-  else next.chatFontSize = Number(next.chatFontSize);
+  for (const key of ["chatFontSize", "composerFontSize"]) {
+    next[key] = fontSize(next[key], DEFAULT_UI_PREFS[key]);
+  }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {}

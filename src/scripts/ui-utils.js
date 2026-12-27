@@ -505,3 +505,62 @@ export function showAlertDialog({
 } = {}) {
   return openAppDialog({ title, message, confirmLabel: okLabel, danger: false, alertOnly: true });
 }
+
+export async function copyTextToClipboard(text) {
+  const value = String(text ?? "");
+  if (!value) return false;
+  try {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      await invoke("hub_copy_text", { text: value });
+      return true;
+    }
+  } catch {
+    // fall through to browser clipboard
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // fall through to execCommand
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+const copyBtnFeedback = new WeakMap();
+
+export async function copyWithButtonFeedback(btn, text, renderIcon) {
+  if (!btn) return false;
+  const state = copyBtnFeedback.get(btn) || { title: btn.title || "复制" };
+  copyBtnFeedback.set(btn, state);
+  const ok = await copyTextToClipboard(text);
+  if (!btn.isConnected) return ok;
+  clearTimeout(state.timer);
+  const status = ok ? "done" : "failed";
+  btn.dataset.feedback = status;
+  btn.title = ok ? "已复制" : "复制失败";
+  btn.setAttribute("aria-label", btn.title);
+  if (typeof renderIcon === "function") btn.innerHTML = renderIcon(status);
+  state.timer = setTimeout(() => {
+    delete btn.dataset.feedback;
+    btn.title = state.title;
+    btn.setAttribute("aria-label", btn.title);
+    if (typeof renderIcon === "function") btn.innerHTML = renderIcon("copy");
+  }, 1400);
+  return ok;
+}

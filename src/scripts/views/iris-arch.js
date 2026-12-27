@@ -745,18 +745,13 @@ export function mountIrisArch(container, {
     }
   }
 
-  void api.listen("iris-edit-intent", (event) => {
-    if (destroyed) return;
-    const payload = event?.payload || event || {};
-    if (!payload.path) return;
-    highlightPath(payload.path, payload.reason, payload.agent);
-  }).then((unlisten) => {
-    if (destroyed) {
-      if (typeof unlisten === "function") unlisten();
-    } else {
-      unlistenIntent = unlisten;
+  const onTrail = ({ detail }) => {
+    if (!destroyed && detail?.path && detail.cwd === currentCwd) {
+      highlightPath(detail.path, detail.reason, detail.agent);
     }
-  }).catch(() => {});
+  };
+  window.addEventListener("trail:highlight", onTrail);
+  unlistenIntent = () => window.removeEventListener("trail:highlight", onTrail);
 
   if (currentCwd) void load({ forceRefresh: false, useAi: false });
   else renderMeta();

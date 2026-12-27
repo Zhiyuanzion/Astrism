@@ -730,7 +730,7 @@ async fn execute_agent_turn_checked(
     } else {
         crate::plugins::mirage::prepend_prompt_memory(prompt, memory_block.as_deref())
     };
-    let argv = build_turn_argv(
+    let mut argv = build_turn_argv(
         &cfg,
         canonical,
         meta.model.as_deref(),
@@ -744,6 +744,9 @@ async fn execute_agent_turn_checked(
         },
     )
     .map_err(TurnExecutionError::Failed)?;
+    herdr::prepare_project_argv(
+        dispatch_key(canonical), &cfg.plugins.agent_config(canonical).cli_path, cwd, &mut argv,
+    ).map_err(TurnExecutionError::Failed)?;
     let plugin_cfg = cfg.plugins.agent_config(canonical);
     let (stdout, stderr, exit) = tokio::select! {
         biased;
@@ -758,7 +761,7 @@ async fn execute_agent_turn_checked(
         } => {
             return Err(TurnExecutionError::Failed("运行已中止".into()));
         }
-        out = herdr::collaboration_command(state, &argv, dispatch_key(canonical), Some(cwd), &plugin_cfg)
+        out = herdr::collaboration_command(state, &argv, dispatch_key(canonical), Some(cwd.trim()).filter(|dir| !dir.is_empty()), &plugin_cfg)
             => out.map_err(TurnExecutionError::Failed)?,
     };
 

@@ -1,5 +1,5 @@
 import { updateTurnChanges } from "./project-files.js";
-import { changeCards, extractTurnChanges, prepareChangeButtons } from "./herdr-changes.js";
+import { withTrailFiles, changeCards, extractTurnChanges, prepareChangeButtons } from "./herdr-changes.js";
 import { store } from "../store.js";
 import {
   timelineFragment, groupToolSteps, updateToolGroupSummary, groupCommand,
@@ -25,7 +25,9 @@ export function createStreamRenderer({
       return;
     }
     const id = String(raw.toolCallId || "");
-    const phase = raw.phase === "end" ? "end" : raw.phase === "update" ? "update" : "start";
+    const status = raw.phase || raw.status;
+    const phase = ["end", "completed", "success", "finished", "failed"].includes(status)
+      ? "end" : status === "update" ? "update" : "start";
     const index = id ? entry.tools.findIndex((t) => t.toolCallId === id) : -1;
     let tool = index < 0 ? null : { ...entry.tools[index] };
     if (!tool) {
@@ -42,12 +44,12 @@ export function createStreamRenderer({
       entry.tools[index] = tool;
     }
     tool.phase = phase;
-    if (raw.args != null) tool.args = raw.args;
-    if (Array.isArray(raw.files)) tool.files = raw.files;
+    if (raw.args != null && (!tool.args || Object.keys(raw.args).length)) tool.args = raw.args;
+    if (Array.isArray(raw.files) && raw.files.length) tool.files = raw.files;
     if (raw.toolName) tool.toolName = String(raw.toolName);
     if (phase !== "start") tool.text = String(payload.content ?? raw.text ?? tool.text);
     if (raw.durationMs != null) tool.durationMs = Number(raw.durationMs) || 0;
-    if (raw.isError != null) tool.is_error = Boolean(raw.isError);
+    if (phase === "end") tool.is_error = status === "failed" || Boolean(raw.isError || raw.is_error);
     if (typeof raw.diff === "string" && raw.diff) tool.diff = raw.diff;
   }
 
@@ -64,7 +66,10 @@ export function createStreamRenderer({
     }
     const view = stream.view;
     view.body.hidden = !!entry.parts.length;
-    let changesUpdated = false;
+    const diskChanged = view.trailFiles !== entry.trailFiles;
+    let changesUpdated = diskChanged;
+    const completed = [];
+    view.trailFiles = entry.trailFiles;
     const groups = new Set();
     entry.parts.forEach((part, i) => {
       const value = part.kind === "tool"
@@ -98,7 +103,10 @@ export function createStreamRenderer({
       const command = part.kind === "tool" && node.querySelector(".tl-command");
       if (command) groupCommand(command, groups);
       view.nodes[i] = {value, node};
-      if (part.kind === "tool" && value.phase === "end") changesUpdated = true;
+      if (part.kind === "tool" && value.phase === "end") {
+        changesUpdated = true;
+        completed.push(value);
+      }
     });
     groups.forEach(updateCommandSummary);
     const toolGroups = new Set();
@@ -108,9 +116,16 @@ export function createStreamRenderer({
     if (changesUpdated) {
       const changes = bubble.querySelector(".herdr-stream-changes");
       const cwd = projectForChanges(state.feed?.sid);
-      changes.innerHTML = changeCards(entry.tools);
+      const tools = withTrailFiles(entry.tools, entry.trailFiles, cwd);
+      changes.innerHTML = changeCards(tools);
       prepareChangeButtons(changes, cwd);
-      if (cwd) updateTurnChanges(cwd, extractTurnChanges(entry.tools, cwd, entry.content || ""), { autoFollow: true });
+      if (cwd) {
+        const list = extractTurnChanges(tools, cwd, entry.content || "");
+        const target = (diskChanged && entry.trailFiles?.at(-1)?.path)
+          || extractTurnChanges(completed, cwd).at(-1)?.relPath;
+        if (target) view.changesShown = true;
+        updateTurnChanges(cwd, list, { autoFollow: target || false });
+      }
     }
     const livePlan = latestPlanFromEntry(entry);
     if (livePlan) paintPinnedPlan(livePlan, state.feed?.sid || store.herdr.selectedSessionId);

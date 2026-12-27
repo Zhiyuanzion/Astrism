@@ -10,10 +10,11 @@ import {
   subscribeStore,
   writeLocalConfig,
 } from "./store.js";
-import { applyUiPrefsToDocument, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
-import { renderHighlightedMatch } from "./ui-utils.js";
+import { FONT_MIN, FONT_MAX, applyUiPrefsToDocument, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
+import { copyWithButtonFeedback, renderHighlightedMatch } from "./ui-utils.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
+import { messageIcon } from "./views/herdr-messages.js";
 import { initPluginPanel } from "./views/plugins.js";
 import { hasCompletedOnboarding, openOnboardingWizard } from "./views/onboarding.js";
 
@@ -45,6 +46,16 @@ document.addEventListener(
   },
   true
 );
+
+// Fallback handler so rendered Markdown code-block copy buttons work in every view.
+document.addEventListener("click", async (e) => {
+  if (e.__astrismCodeCopied || !(e.target instanceof Element)) return;
+  const codeBtn = e.target.closest("[data-copy-code]");
+  if (!codeBtn) return;
+  e.__astrismCodeCopied = true;
+  const code = codeBtn.closest(".md-code-block")?.querySelector("pre code")?.textContent ?? "";
+  await copyWithButtonFeedback(codeBtn, code, messageIcon);
+});
 
 function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onOpenOnboarding) {
   container.innerHTML = `
@@ -142,18 +153,18 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
             </div>
           </div>
 
-          <div class="dsh-row">
-            <div class="dsh-row-meta">
-              <div class="dsh-row-title">字号大小</div>
-              <div class="dsh-row-desc">影响会话内容的阅读字号</div>
-            </div>
-            <div class="theme-segmented" data-uipref-group="chatFontSize" role="group" aria-label="字号大小">
-              <button type="button" class="theme-seg-btn" data-uipref-val="13">13px</button>
-              <button type="button" class="theme-seg-btn" data-uipref-val="14">14px</button>
-              <button type="button" class="theme-seg-btn" data-uipref-val="15">15px</button>
-              <button type="button" class="theme-seg-btn" data-uipref-val="16">16px</button>
-            </div>
-          </div>
+          ${[["chatFontSize", "对话正文", "消息和回复的阅读字号"], ["composerFontSize", "输入框", "撰写和编辑消息的字号"]].map(([key, label, desc]) => `
+            <div class="dsh-row">
+              <div class="dsh-row-meta">
+                <div class="dsh-row-title">${label}字号</div>
+                <div class="dsh-row-desc">${desc}</div>
+              </div>
+              <div class="theme-segmented" data-font-pref="${key}" role="group" aria-label="${label}字号">
+                <button type="button" class="theme-seg-btn" data-step="-1" aria-label="减小${label}字号">−</button>
+                <output aria-live="polite"></output>
+                <button type="button" class="theme-seg-btn" data-step="1" aria-label="增大${label}字号">＋</button>
+              </div>
+            </div>`).join("")}
 
           <div class="dsh-row">
             <div class="dsh-row-meta">
@@ -291,11 +302,16 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       sw.setAttribute("aria-checked", String(Boolean(checked)));
     }
 
+    for (const host of container.querySelectorAll("[data-font-pref]")) {
+      const size = prefs[host.dataset.fontPref];
+      host.querySelector("output").textContent = size + " px";
+      host.querySelector('[data-step="-1"]').disabled = size <= FONT_MIN;
+      host.querySelector('[data-step="1"]').disabled = size >= FONT_MAX;
+    }
     const segMap = {
       vibrancyMode: isVibOn ? prefs.vibrancy : lastEnabledVibrancy,
       iconTheme: prefs.iconTheme || "auto",
       density: prefs.density,
-      chatFontSize: String(prefs.chatFontSize || 14),
     };
     for (const [group, activeVal] of Object.entries(segMap)) {
       const host = container.querySelector(`[data-uipref-group="${group}"]`);
@@ -324,6 +340,15 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     });
   }
 
+  for (const host of container.querySelectorAll("[data-font-pref]")) {
+    host.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-step]");
+      if (!button || button.disabled) return;
+      const key = host.dataset.fontPref;
+      syncUiPrefControls(updateUiPrefs({ [key]: readUiPrefs()[key] + Number(button.dataset.step) }));
+    });
+  }
+
   for (const host of container.querySelectorAll("[data-uipref-group]")) {
     host.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-uipref-val]");
@@ -338,8 +363,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       } else if (group === "iconTheme") {
         next = updateUiPrefs({ iconTheme: val });
         onVibrancyChange?.(next.vibrancy);
-      } else if (group === "chatFontSize") {
-        next = updateUiPrefs({ chatFontSize: Number(val) });
       } else {
         next = updateUiPrefs({ [group]: val });
       }

@@ -866,6 +866,13 @@ fn is_file_edit_tool(name: &str) -> bool {
         "edit"
             | "write"
             | "multiedit"
+            | "multi_edit"
+            | "file_edit"
+            | "file_write"
+            | "notebookedit"
+            | "writefile"
+            | "editfile"
+            | "patch"
             | "edit_file"
             | "write_file"
             | "apply_patch"
@@ -941,6 +948,9 @@ fn extract_edit_intent(
             "Path",
             "TargetFile",
             "target_file",
+            "notebook_path",
+            "move_path",
+            "movePath",
             "file",
             "filename",
         ],
@@ -986,19 +996,39 @@ fn extract_edit_intent(
     Some((path, line_start, line_end, reason))
 }
 
+fn edit_intents(name: &str, args: &Value, cwd: &str) -> Vec<(String, Option<u64>, Option<u64>, String)> {
+    let mut intents = Vec::new();
+    let mut collect = |value:&Value| {
+        if let Some(intent) = extract_edit_intent(name, value, cwd) {
+            if !intents.iter().any(|(path, ..): &(String, Option<u64>, Option<u64>, String)| path.eq_ignore_ascii_case(&intent.0)) {
+                intents.push(intent);
+            }
+        }
+    };
+    for item in ["files","edits"].iter().filter_map(|k| args.get(*k)?.as_array()).flatten().take(256) {
+        if let Some(path) = item.as_str().or_else(|| item["move_path"].as_str()).or_else(||item["movePath"].as_str()) {
+            collect(&json!({"path":path}));
+        } else { collect(item); }
+    }
+    if intents.is_empty() {
+        return extract_edit_intent(name, args, cwd).into_iter().collect();
+    }
+    intents
+}
+
 fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
-    let edit_intent = extract_edit_intent(name, args, &session.cwd);
-    let iris_disabled = app
+    let intents = edit_intents(name, args, &session.cwd);
+    let trail_disabled = app
         .try_state::<crate::models::AppState>()
         .and_then(|st| {
             st.config
                 .try_read()
                 .ok()
-                .map(|c| c.plugins.is_plugin_disabled("iris"))
+                .map(|c| c.plugins.is_plugin_disabled("trail"))
         })
         .unwrap_or(false);
-    if !iris_disabled {
-        if let Some((path, line_start, line_end, reason)) = edit_intent.as_ref() {
+    if !trail_disabled {
+        for (path, line_start, line_end, reason) in &intents {
             let _ = app.emit(
                 "iris-edit-intent",
                 json!({
@@ -1016,8 +1046,7 @@ fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &st
             );
         }
     }
-    let edited_path = edit_intent
-        .as_ref()
+    let edited_path = intents.first()
         .map(|(p, ..)| p.as_str())
         .unwrap_or("");
     crate::plugins::lumen::on_lifecycle_hook(
@@ -1034,7 +1063,7 @@ fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &st
 /// Async blocking-capable `ToolCall` hook:
 /// 1. Evaluates opt-in external hooks synchronously (never leaking prompt or tool args).
 ///    Returns `Err(reason)` if a hook returns `{"block": true, "reason": "..."}`.
-/// 2. Runs the built-in Iris Live-Edit Hook (emits `"iris-edit-intent"`).
+/// 2. Runs the Trail live-edit hook (emits `"iris-edit-intent"`).
 /// 3. Triggers the built-in Lumen lifecycle hook (marks arch cache dirty + records trail).
 pub async fn tool_with_args_checked(
     app: &AppHandle,
@@ -1159,17 +1188,30 @@ pub fn dedup_session_turn_context(
         return Some(text);
     }
     let hash = fnv1a_64(&text);
-    let mut guard = LAST_INJECTED_CONTEXT_HASH
+    let guard = LAST_INJECTED_CONTEXT_HASH
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if is_resumed && guard.get(key).copied() == Some(hash) {
         return None;
     }
+    Some(text)
+}
+
+/// Failed or cancelled turns must leave their context available for retry.
+pub fn commit_session_turn_context(session_id: &str, context: Option<&str>) {
+    let key = session_id.trim();
+    let Some(text) = context.map(str::trim).filter(|s| !s.is_empty()) else { return };
+    if key.is_empty() {
+        return;
+    }
+    let hash = fnv1a_64(text);
+    let mut guard = LAST_INJECTED_CONTEXT_HASH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if guard.len() >= 512 && !guard.contains_key(key) {
         guard.clear();
     }
     guard.insert(key.to_string(), hash);
-    Some(text)
 }
 
 /// Unified `TurnStart` context injection hook for Iris, Lumen, and Mirage.
@@ -1187,7 +1229,7 @@ pub fn build_turn_context_hooks(
 
     let mut context_parts: Vec<String> = Vec::new();
     if !cfg.is_plugin_disabled("lumen") && !cwd.trim().is_empty() {
-        let max_chars = cfg.lumen.max_prompt_chars.min(1500);
+        let max_chars = cfg.lumen.max_prompt_chars.min(12_000);
         let lumen_ctx = crate::plugins::lumen::format_prompt_context(config_path, cwd, max_chars);
         if !lumen_ctx.trim().is_empty() {
             context_parts.push(lumen_ctx);
@@ -1243,6 +1285,7 @@ pub struct Run<'a> {
     app: &'a AppHandle,
     session: &'a AgentChatSession,
     pub outcome: &'static str,
+    pub(crate) trail: Option<crate::plugins::trail::TurnWatch>,
 }
 
 impl<'a> Run<'a> {
@@ -1261,6 +1304,7 @@ impl<'a> Run<'a> {
             app,
             session,
             outcome: "cancelled",
+            trail: crate::plugins::trail::TurnWatch::start(app,session).await,
         })
     }
 
@@ -1278,6 +1322,7 @@ impl<'a> Run<'a> {
             app,
             session,
             outcome: "cancelled",
+            trail: None,
         }
     }
 }
@@ -1789,6 +1834,16 @@ mod tests {
     }
 
     #[test]
+    fn trail_handles_multiple_edits_and_renames() {
+        let records = edit_intents("apply_patch", &json!({"files":[
+            {"path":"first.rs"},{"path":"before.rs","move_path":"after.rs"},{"path":"first.rs"}
+        ]}), "");
+        assert_eq!(records.len(),2);
+        assert_eq!(records[1].0,"after.rs");
+        assert_eq!(edit_intents("apply_edits",&json!({"edits":[{"path":"a"},{"path":"b"}]}),"").len(),2);
+    }
+
+    #[test]
     fn extract_edit_intent_resolves_relative_paths_and_ignores_reads() {
         let cwd = if cfg!(windows) {
             r"D:\code\panel"
@@ -1839,6 +1894,8 @@ mod tests {
         let first = dedup_session_turn_context(sid, false, Some("<lumen_state>v1</lumen_state>".into()));
         assert_eq!(first.as_deref(), Some("<lumen_state>v1</lumen_state>"));
 
+        assert_eq!(dedup_session_turn_context(sid, true, first.clone()), first);
+        commit_session_turn_context(sid, first.as_deref());
         let same_resumed = dedup_session_turn_context(sid, true, Some("<lumen_state>v1</lumen_state>".into()));
         assert!(same_resumed.is_none(), "identical context on resumed turn must be skipped");
 

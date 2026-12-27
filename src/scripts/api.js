@@ -610,6 +610,7 @@ async function invokeCmd(cmd, args = {}) {
     case "nexus_clear_chat":
       mockState.nexus.messages = [];
       return structuredClone(mockState.nexus);
+    case "nexus_interrupt_brain": return false;
     case "nexus_ask_brain": {
       const userMsg = {
         id: `m-u-${Date.now()}`,
@@ -1100,6 +1101,8 @@ export const api = {
   herdrAgentFork: (sessionId, title) => invokeCmd("herdr_agent_fork", { sessionId, title }),
   listAgents: () => invokeCmd("herdr_list_agents"),
   setAgentEnabled: (agent, enabled) => invokeCmd("herdr_set_agent_enabled", { agent, enabled }),
+  agentAdapterGuide: () => invokeCmd("agent_adapter_guide"),
+  generateAgentAdapter: (command, args, transport) => invokeCmd("agent_adapter_generate", { command, args, transport }),
   addCustomAgent: (name, command) => invokeCmd("herdr_add_custom_agent", { name, command }),
   removeCustomAgent: (agent) => invokeCmd("herdr_remove_custom_agent", { agent }),
   herdrAgentCreate: (agent, cwd, title = null, model = null, thinking = null) =>
@@ -1156,8 +1159,9 @@ export const api = {
   nexusSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null) =>
     invokeCmd("nexus_set_brain", { brainModel, brainReasoningEffort, brainAgent, brainTerminalId }),
   nexusClearChat: () => invokeCmd("nexus_clear_chat"),
-  nexusAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [] } = {}) =>
-    invokeCmd("nexus_ask_brain", { message, liveContext, cwd, knownProjects }),
+  nexusAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null } = {}) =>
+    invokeCmd("nexus_ask_brain", { message, liveContext, cwd, knownProjects, turnId }),
+  nexusInterruptBrain: turnId => invokeCmd("nexus_interrupt_brain", { turnId }),
   nexusDispatchPlan: (messageId, plan) =>
     invokeCmd("nexus_dispatch_plan", { messageId, plan }),
   nexusCancelPlan: (messageId) =>

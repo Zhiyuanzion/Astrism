@@ -842,9 +842,31 @@
   }
 }
 
+.turn-user-body,
 .msg-body,
 .chat-bubble-body,
 .md-body {
   font-size: var(--chat-font-size, 14px);
 }
 
+
+[data-font-pref] output {
+  min-width: 5em;
+  text-align: center;
+  align-self: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+[data-font-pref] button:disabled {
+  color: var(--ink-muted);
+  opacity: .5;
+  cursor: default;
+}
+
+textarea.harness-textarea,
+.new-chat-stage textarea.harness-textarea,
+textarea.msg-edit-input,
+.herdr-prediction-ghost {
+  font-size: var(--composer-font-size, 14px);
+}

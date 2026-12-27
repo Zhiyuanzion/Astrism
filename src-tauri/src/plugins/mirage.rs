@@ -622,44 +622,35 @@ fn normalize_scope(raw: &str) -> String {
     }
 }
 
+const CONTEXT_START: &str = "<astrism_context source=\"turn\">\n";
+const CONTEXT_END: &str = "\n</astrism_context>";
+
 pub(crate) fn strip_injected_memory_blocks(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut keep_from = 0;
-    let mut closing_tags: Vec<&str> = Vec::new();
-    for (offset, _) in text.match_indices('<') {
-        let tail = &text[offset..];
-        if let Some(close) = closing_tags.last().copied() {
-            if tail.starts_with(close) {
-                closing_tags.pop();
-                if closing_tags.is_empty() {
-                    keep_from = offset + close.len();
-                }
-                continue;
-            }
+    let mut rest = text.trim_start();
+    if let Some(body) = rest.strip_prefix(CONTEXT_START) {
+        if let Some((_, prompt)) = body.split_once(CONTEXT_END) {
+            return prompt.trim().to_owned();
         }
-        for (open, close) in [
-            ("<mirage_memory", "</mirage_memory>"),
-            ("<rolllog_dreaming_memory", "</rolllog_dreaming_memory>"),
-            ("<lumen_state", "</lumen_state>"),
-            ("<astrism_context", "</astrism_context>"),
-        ] {
-            if tail
-                .strip_prefix(open)
-                .is_some_and(|rest| rest.starts_with('>') || rest.starts_with(char::is_whitespace))
-            {
-                if closing_tags.is_empty() {
-                    out.push_str(&text[keep_from..offset]);
+        return text.to_owned();
+    }
+    // Older clients emitted consecutive tagged prefixes without an envelope.
+    // Never scan inside the user's request or discard an unterminated example.
+    for (open, close) in [
+        ("<lumen_state cwd=\"", "</lumen_state>"),
+        ("<rolllog_dreaming_memory target=\"", "</rolllog_dreaming_memory>"),
+        ("<mirage_memory target=\"", "</mirage_memory>"),
+    ] {
+        if let Some(body) = rest.strip_prefix(open) {
+            if let Some((_, tail)) = body.split_once(close) {
+                if tail.is_empty() || tail.starts_with('\n') || tail.starts_with("\r\n")
+                    || tail.starts_with("<mirage_memory target=\"")
+                {
+                    rest = tail.trim_start();
                 }
-                closing_tags.push(close);
-                break;
             }
         }
     }
-    // Drop the remainder of an unclosed injected block.
-    if closing_tags.is_empty() {
-        out.push_str(&text[keep_from..]);
-    }
-    out.trim().to_string()
+    rest.trim_end().to_owned()
 }
 
 fn normalize_category(raw: &str) -> String {
@@ -999,7 +990,8 @@ pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> Stri
         budget = budget.saturating_sub(line.chars().count()+1);
         lines.push(line);
     }
-    let mut items: Vec<_> = prompt_items(state,"stella").collect();
+    let target = canonical_target_key("stella");
+    let mut items: Vec<_> = prompt_items(state, &target).collect();
     items.sort_by(|a,b|b.pinned.cmp(&a.pinned).then_with(||b.updated_at_ms.cmp(&a.updated_at_ms)));
     for item in items.into_iter().take(10) {
         let content = strip_injected_memory_blocks(&item.content).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1017,7 +1009,7 @@ pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> Stri
 /// Query only active memory visible to Stella (global and Stella scope).
 pub(crate) fn stella_recall(state:&MirageState,query:&str,limit:usize) -> Vec<MirageSearchHit> {
     if query.trim().is_empty() { return Vec::new(); }
-    search_memories(prompt_items(state,"stella"),query,limit.clamp(1,3))
+    search_memories(prompt_items(state, &canonical_target_key("stella")),query,limit.clamp(1,3))
 }
 
 /// Render relevant and pinned memories for a target from its persisted Mirage state.
@@ -1231,7 +1223,7 @@ pub(crate) fn combine_system_prompts(iui: Option<&str>, memory: Option<&str>) ->
 
 pub(crate) fn prepend_prompt_memory(prompt: &str, memory: Option<&str>) -> String {
     match memory.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(block) => format!("{block}\n\n{prompt}"),
+        Some(block) => format!("{CONTEXT_START}{block}{CONTEXT_END}\n\n{prompt}"),
         None => prompt.to_string(),
     }
 }
@@ -3794,8 +3786,12 @@ mod tests {
         );
         assert_eq!(
             strip_injected_memory_blocks(&format!("保留<mirage_memory>{legacy}未闭合")),
-            "保留"
+            format!("保留<mirage_memory>{legacy}未闭合")
         );
+        for user in ["请解释 <lumen_state> 的作用", "代码 <mirage_memory>示例</mirage_memory>", "<lumen_state cwd=\"x\">未闭合"] {
+            assert_eq!(strip_injected_memory_blocks(user), user);
+            assert_eq!(strip_injected_memory_blocks(&prepend_prompt_memory(user, Some(&rendered))), user);
+        }
 
         // Disabling a single agent stops injection for that agent only.
         cfg.mirage.apply_agents.insert("claude".into(), false);

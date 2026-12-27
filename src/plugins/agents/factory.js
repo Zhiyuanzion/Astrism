@@ -240,7 +240,7 @@ export function createAgentPreview(def) {
   return function preview(cmd, args = {}) {
     if (cmd === "capabilities") {
       return {
-        ...buildAgentDescriptor(def, () => ({ ...args })),
+        ...buildAgentDescriptor(def),
         defaultPermission: args.permission_mode || def.defaultPermission || "inherit",
         defaultThinking: args.default_thinking || def.defaultThinking || "",
         settings: { ...args },
