@@ -118,7 +118,7 @@ export function libraryDialogs(container) {
     };
     q.oninput = refresh;
     q.onkeydown = e => {
-      if (e.key === "Escape" && !e.isComposing) {e.preventDefault();dialog.close();}
+      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {e.preventDefault();dialog.close();}
     };
     refresh();
     q.focus();
@@ -153,7 +153,7 @@ export function libraryDialogs(container) {
     body.querySelector("[data-add]").onclick = () => {dialog.close();addFolder();};
     input.oninput = filter;
     input.onkeydown = e => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {e.preventDefault();dialog.close();return;}
       if (!matches.length) return;
       if (e.key === "Enter") {e.preventDefault();choose(matches[index],e.shiftKey);return;}
