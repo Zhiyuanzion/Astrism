@@ -35,64 +35,53 @@ pub(super) fn normalize_path_key(raw: &str) -> String {
 /// lookups never rely on brittle natural-language classification. A vague or
 /// negated request must not widen the scope selected by the tool call.
 pub(crate) fn explicit_inventory_request(message: &str) -> bool {
-    let m = message.to_lowercase();
+    let m = message.to_ascii_lowercase();
     if [
         "不要",
         "不想",
         "不需要",
+        "不用",
         "无需",
         "不必",
         "禁止",
+        "停止",
         "别检索",
         "别扫描",
         "别查",
-        "停止",
+        "别列",
+        "别看",
+        "别搜索",
+        "别遍历",
         "为什么",
         "动不动",
-        "not list",
-        "don't list",
-        "do not list",
-        "why",
+        "not ",
+        "don't ",
+        "don’t ",
+        "without ",
+        "no need",
+        "why ",
     ]
     .iter()
     .any(|w| m.contains(w))
     {
         return false;
     }
-    let project = m.contains("项目")
-        || m.contains("project")
-        || m.contains("工作区")
-        || m.contains("workspace")
-        || m.contains("仓库")
-        || m.contains("repos");
-    let inventory = [
-        "所有",
-        "全部",
-        "全量",
-        "有哪些",
-        "都有哪些",
-        "都有什么",
-        "有多少",
-        "项目列表",
-        "列出项目",
-        "列一下项目",
-        "列出我的项目",
-        "列一下我的项目",
-        "仓库列表",
-        "list repos",
-        "all repos",
-        "all project",
-        "list project",
-        "list my project",
-        "list all",
-        "what project",
-        "which project",
-        "project list",
-        "all workspace",
-    ]
-    .iter()
-    .any(|w| m.contains(w));
-    project && inventory
+
+    // The quantifier must refer to the projects themselves. In particular,
+    // "项目有哪些文件" and "list all files in my project" stay targeted.
+    static INVENTORY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?x)
+            (?:
+                (?:所有|全部|全量|各个?|有哪些|都有什么|有多少个?)的? \s* (?:项目|仓库|工作区)
+                    (?:列表|清单)? \s* (?:$|[，。？！、,.;!?；的中里下和及并])
+              | (?:列出|列一下)(?:我|本机|当前)?的? \s* (?:项目|仓库|工作区)
+                    \s* (?:$|[，。？！、,.;!?；])
+              | (?:项目|仓库|工作区) (?:列表|清单|都?有哪些|有多少个?) \s* (?:$|[，。？！、,.;!?；])
+              | \b(?:all|which|what|list|how\s+many)\s+(?:(?:my|our|the)\s+)?(?:projects|repos|repositories|workspaces)\b
+              | \b(?:project|repository|repo|workspace)\s+list\b
+            )").expect("valid project inventory pattern")
+    });
+    INVENTORY.is_match(&m)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -223,6 +212,48 @@ mod tests {
         assert!(cached.include_history && !cached.scan_history());
         assert!(Discovery::parse(&json!({"scope":"search","query":"/"}), &context).is_err());
         assert!(Discovery::parse(&json!({"scope":"search"}), &context).is_err());
+    }
+
+    #[test]
+    fn an_inventory_must_quantify_projects_not_files_or_branches() {
+        let all = json!({"scope":"all", "include_history":true, "include_git_branch":true});
+        for message in [
+            "看看这个项目有哪些文件",
+            "列出项目的所有分支",
+            "查看仓库里有多少个目录",
+            "列出项目文件",
+            "列出项目 目录",
+            "找一下 Astrism 项目里的全部测试",
+            "不用列出所有项目，只看 Astrism",
+            "别列出全部仓库",
+            "别遍历所有项目",
+            "项目列表组件在哪里",
+            "list all files in this project",
+            "list project files",
+            "check all project branches",
+            "without listing all projects, check the current repo",
+            "don't scan all repositories",
+        ] {
+            let context = ToolContext {
+                allow_inventory: explicit_inventory_request(message),
+                ..Default::default()
+            };
+            assert!(Discovery::parse(&all, &context).is_err(), "{message}");
+        }
+        for message in [
+            "列出项目",
+            "列出我的项目",
+            "我有哪些项目？",
+            "列出本机所有的项目",
+            "查看仓库列表",
+            "看看我有多少个工作区",
+            "盘点当前各项目的目录和 Git 分支",
+            "list my projects",
+            "show all repositories",
+            "which workspaces do I have?",
+        ] {
+            assert!(explicit_inventory_request(message), "{message}");
+        }
     }
 
     #[test]

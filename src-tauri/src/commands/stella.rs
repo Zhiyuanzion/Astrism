@@ -925,7 +925,7 @@ pub(crate) async fn nexus_ask_brain(
     let tool_context = tools::ToolContext {
         cwd: active_cwd.as_deref(),
         known_projects: &known_projects,
-        allow_inventory: tools::explicit_inventory_request(message),
+        allow_inventory: policy.allows("list_projects") && tools::explicit_inventory_request(message),
     };
     let scoped_live_context = format!("当前项目: {}\n{}",
         active_cwd.as_deref().unwrap_or("未绑定（不要猜测）"),
