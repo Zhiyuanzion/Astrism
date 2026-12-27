@@ -240,6 +240,7 @@ function renderNode(node, ctx) {
       const tabs = (node.children || []).filter((c) => c.type === "tab");
       if (!tabs.length) return "";
       const tabsKey = node.id || `tabs-${ctx.tabsSeq++}`;
+      const tabsDomKey = `${ctx.instanceId}-${ctx.tabsDomSeq++}`;
 
       if (!isStandard) {
         return `<div class="iris-tabs is-static${node.pending ? " is-pending" : ""}">
@@ -265,7 +266,7 @@ function renderNode(node, ctx) {
         .map((tab, idx) => {
           const tabId = tab.id || `${tabsKey}-${idx}`;
           const selected = idx === activeIdx;
-          return `<button type="button" role="tab" class="iris-tab-btn" id="iris-tab-btn-${escapeHtml(ctx.instanceId)}-${escapeHtml(tabId)}" aria-controls="iris-tab-panel-${escapeHtml(ctx.instanceId)}-${escapeHtml(tabId)}" aria-selected="${selected ? "true" : "false"}" tabindex="${selected ? "0" : "-1"}" data-iris-tab-btn="${escapeHtml(tabId)}">${escapeHtml(tab.title)}</button>`;
+          return `<button type="button" role="tab" class="iris-tab-btn" id="iris-tab-btn-${escapeHtml(tabsDomKey)}-${idx}" aria-controls="iris-tab-panel-${escapeHtml(tabsDomKey)}-${idx}" aria-selected="${selected ? "true" : "false"}" tabindex="${selected ? "0" : "-1"}" data-iris-tab-btn="${escapeHtml(tabId)}">${escapeHtml(tab.title)}</button>`;
         })
         .join("");
 
@@ -273,7 +274,7 @@ function renderNode(node, ctx) {
         .map((tab, idx) => {
           const tabId = tab.id || `${tabsKey}-${idx}`;
           const selected = idx === activeIdx;
-          return `<div role="tabpanel" class="iris-tab-panel" id="iris-tab-panel-${escapeHtml(ctx.instanceId)}-${escapeHtml(tabId)}" aria-labelledby="iris-tab-btn-${escapeHtml(ctx.instanceId)}-${escapeHtml(tabId)}" data-iris-tab-panel="${escapeHtml(tabId)}"${selected ? "" : " hidden"}>${(tab.children || []).map((c) => renderNode(c, ctx)).join("")}</div>`;
+          return `<div role="tabpanel" class="iris-tab-panel" id="iris-tab-panel-${escapeHtml(tabsDomKey)}-${idx}" aria-labelledby="iris-tab-btn-${escapeHtml(tabsDomKey)}-${idx}" data-iris-tab-panel="${escapeHtml(tabId)}"${selected ? "" : " hidden"}>${(tab.children || []).map((c) => renderNode(c, ctx)).join("")}</div>`;
         })
         .join("");
 
@@ -421,6 +422,7 @@ export function renderAstRoot(compiled, options = {}) {
     instanceId,
     tableSeq: 0,
     tabsSeq: 0,
+    tabsDomSeq: 0,
     checkSeq: 0,
   };
   const body = (compiled.nodes || []).map((n) => renderNode(n, ctx)).join("");
