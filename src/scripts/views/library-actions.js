@@ -81,7 +81,11 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     }
   };
   grip.onlostpointercapture = () => {
-    if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+    if (dragRaf) {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = 0;
+      setWidth(dragTargetX - dragOriginLeft);
+    }
     layout.classList.remove("is-sizing");
     lib.save();
   };
