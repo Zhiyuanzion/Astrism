@@ -1,0 +1,64 @@
+import { createServer } from "node:http";
+import { readFile, mkdtemp } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+const root=fileURLToPath(new URL("../",import.meta.url));
+const page=String.raw`<!doctype html><div id="root"></div><pre id="result">RUNNING</pre><script type="module">
+const check=(ok,reason)=>{if(!ok)throw Error(reason)};
+const eq=(a,b,reason)=>check(a===b,reason+": "+JSON.stringify(a));
+const result=document.querySelector("#result");
+try {
+ const {store}=await import("/src/scripts/store.js");
+ const {api}=await import("/src/scripts/api.js");
+ const {provideService}=await import("/src/scripts/plugins/services.js");
+ const {sharedUiState}=await import("/src/scripts/views/stella-shared.js");
+ const {renderChiefWorkspace}=await import("/src/scripts/views/stella.js");
+ const panel=document.querySelector("#root"), messages=[], errors=[];
+ window.addEventListener("unhandledrejection",e=>{errors.push(e.reason);e.preventDefault()});
+ sharedUiState.chiefDrawerTab="missions"; store.nexus.docs.docs_dir="fixture";
+ provideService({id:"fixture",phase:"active"},"modelGateway",{models:[{id:"fixture",display_name:"Fixture"}],summary:()=>""});
+ let askFails=false, refreshFails=false;
+ api.nexusSetBrain=async model=>{return {brain_model:model,messages:[],swarm_rooms:[]}};
+ api.nexusAskBrain=async text=>{messages.push(text);if(askFails)throw Error("fixture ask error");if(refreshFails)return {};return {state:{brain_model:"fixture",messages:[],swarm_rooms:[]}}};
+ api.nexusLoadState=async()=>{throw Error("fixture refresh error")};
+ const render=()=>renderChiefWorkspace(panel,{onStateChange:render});
+ const input=()=>panel.querySelector("#chief-input");
+ const enterText=v=>{input().value=v; input().dispatchEvent(new Event("input",{bubbles:true}))};
+ const click=s=>{const btn=panel.querySelector(s);check(btn,s);btn.click()};
+ const settle=()=>new Promise(r=>setTimeout(r,0));
+ const draft="  \u4f60\u597d\uff0c\u65ad\u884c\uff01\n\u7b2c\u4e8c\u884c \u{1f31f}\n\u672b\u5c3e\u7a7a\u683c  ";
+ render(); enterText(draft); click("#chief-send-btn");
+ eq(messages.length,0,"guard did not send");
+ click('[data-mtp-model-val="fixture"]'); await settle();
+ eq(input().value,draft,"draft survives configuration re-render");
+ render(); eq(input().value,draft,"draft survives independent re-render");
+ askFails=true;
+ click("#chief-send-btn"); click("#chief-send-btn"); await settle();
+ eq(messages.length,1,"single request while in flight");
+ eq(input().value,draft,"draft survives submission failure");
+ render(); eq(input().value,draft,"failed draft survives later re-render");
+ askFails=false; click("#chief-send-btn"); await settle();
+ eq(messages.length,2,"one deliberate retry only");
+ eq(input().value,"","successful submission clears draft");
+ eq(messages[1],draft.trim(),"multiline content submitted once");
+ enterText(draft); panel.replaceChildren(); render();
+ eq(input().value,draft,"draft survives switching away and back");
+ enterText(""); render(); eq(input().value,"","explicitly cleared draft stays empty");
+ enterText(draft); refreshFails=true; click("#chief-send-btn"); await settle();
+ eq(messages.length,3,"accepted send occurred once before refresh failed");
+ eq(input().value,"","accepted message is not restored for replay after refresh failure");
+ result.textContent="PASS all assertions";
+}catch(err){result.textContent="FAIL "+(err.stack||err)}
+</script>`;
+const profile=await mkdtemp(join(tmpdir(),"astrism-draft-smoke-"));
+const server=createServer(async(req,res)=>{try{const pathname=new URL(req.url,"http://127.0.0.1").pathname;if(pathname==="/"){res.writeHead(200,{"Content-Type":"text/html; charset=utf-8"});res.end(page);return}const file=resolve(root,"."+pathname); if(!file.startsWith(resolve(root)+"/")&&!file.startsWith(resolve(root)+"\\"))throw Error("invalid path");const content=await readFile(file);res.writeHead(200,{"Content-Type":file.endsWith(".js")?"text/javascript; charset=utf-8":"application/octet-stream"});res.end(content)}catch{res.writeHead(404);res.end()}});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+try{
+ const chrome=process.env.CHROME_PATH||"C:/Program Files/Google/Chrome/Application/chrome.exe";
+ const child=spawn(chrome,["--headless=new","--disable-gpu","--no-first-run","--disable-background-networking","--user-data-dir="+profile,"--virtual-time-budget=3000","--dump-dom","http://127.0.0.1:"+server.address().port],{windowsHide:true});let out="";
+ child.stdout.on("data",x=>out+=x); const code=await new Promise((r,j)=>{child.on("error",j);child.on("exit",r)});
+ const match=out.match(/<pre id="result">([\s\S]*?)<\/pre>/);console.log(match?.[1]||"missing fixture exit "+code);assert(match?.[1].startsWith("PASS"),"Browser smoke failed");
+}finally{server.close()}
