@@ -528,10 +528,13 @@ export function applyNexusStateSnapshot(next, { mergeRooms, notify = true } = {}
   for (const r of store.nexus.swarm_rooms) {
     const map = store.nexus.swarmStreaming?.[r.id];
     if (!map) continue;
+    const members = r.members || [];
     for (const key of Object.keys(map)) {
-      const stillWorking = (r.members || []).some(
-        (m) => m.agent_type === key && m.status === "working"
-      );
+      // New emitters send effective_id, older ones only send agent_type.
+      // Prefer an exact ID when multiple members use the same provider.
+      const member = members.find(m => memberKeyOf(m) === key);
+      const stillWorking = member ? member.status === "working"
+        : members.some(m => m.agent_type === key && m.status === "working");
       if (!stillWorking) delete map[key];
     }
   }

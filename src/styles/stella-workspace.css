@@ -485,8 +485,10 @@
 #stella-chat-layout #chief-feed.has-history {
   padding-top: calc(var(--stella-clearance) + 18px);
 }
-.harness-main:has(#stella-starmap-host:not([hidden])) .chief-title-button { display: none; }
-.harness-main:has(#stella-starmap-host:not([hidden])) .harness-topbar { height: 44px; }
+/* Keep the query inside the bar. A :has() on the whole workspace also
+   invalidates transcript styles when streaming rows change. */
+.harness-topbar .chief-title-button.is-starmap { display: none; }
+.harness-main .harness-topbar:has(.chief-title-button.is-starmap) { height: 44px; }
 
 @media (prefers-reduced-motion: no-preference) {
   .chief-title-button { transition: transform .28s var(--ease); }
@@ -893,7 +895,7 @@ img[src="assets/gijinka/stella.png"] {
   margin-top: 0;
 }
 
-.nexus-chat-col:has(#chief-feed) {
+#stella-chat-layout > .nexus-chat-col {
   container: stella-chat / inline-size;
 }
 

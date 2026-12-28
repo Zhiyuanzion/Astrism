@@ -85,7 +85,6 @@ dialog.hive-modal {
 .hive-modes .btn { flex: 1; }
 .hive-modes .btn[aria-pressed=true] { color: var(--blue); background: var(--blue-soft); border-color: var(--blue); font-weight: 700; transition: none; }
 .hive-modes .btn[aria-pressed=true]::before { content: "✓"; margin-right: 5px; }
-.harness-main:has(#herdr-subpanel-pane:not(.is-hidden) .hive-shell) #herdr-ws-tag { display: none; }
 .hive-assignments { display: grid; gap: 9px; }
 .hive-assignment { display: grid; grid-template-columns: 66px minmax(98px, 130px) minmax(92px, 1fr) 20px; gap: 8px; align-items: center; }
 .hive-assignment .input { min-width: 0; width: 100%; }

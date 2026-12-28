@@ -656,3 +656,27 @@
  .if-step{font-size:10.5px}
  .if-step em{font-size:10px}
 }
+
+/* Feature overview is a reading surface; diagrams are deliberate drill-downs. */
+.iris-features { flex:1; min-height:0; overflow:auto; padding:clamp(12px,3vw,32px); display:grid; align-content:start; gap:12px; }
+.iris-features[hidden],.iris-arch-root [hidden] {display:none!important}
+.iris-features h2,.iris-features h3,.iris-features h4,.iris-features p {margin:0}
+.iris-f-head {display:grid;gap:4px}
+.iris-f-head h2 {font-size:clamp(20px,3vw,30px);line-height:1.2}
+.iris-features small,.iris-f-head p {color:var(--ink-soft)}
+.iris-f-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:10px}
+.iris-f-card,.iris-f-proof,.iris-f-group {display:grid;align-content:start;gap:7px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-subtle);color:var(--ink);text-align:left}
+.iris-f-card {cursor:pointer;font:inherit}
+.iris-f-card:hover,.iris-f-card:focus-visible {border-color:var(--blue);background:var(--surface-hover)}
+.iris-f-card strong {font-size:16px}.iris-f-card>small:last-child {color:var(--blue)}
+.iris-f-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.iris-f-proof code {overflow-wrap:anywhere}.iris-f-error{color:var(--red);padding:10px;border:1px solid currentColor}
+.iris-features details>input,.iris-features details>textarea {display:block;width:min(100%,620px);margin:8px 0;padding:6px}
+.iris-feature-chip {display:block;border:1px solid var(--line);background:var(--blue-soft);color:var(--ink);border-radius:20px;padding:4px 10px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+
+.iris-f-understand {display:flex;align-items:center;flex-wrap:wrap;gap:8px}.iris-f-understand details {flex-basis:100%}.iris-f-understand pre {max-height:220px;overflow:auto;border:1px solid var(--line);padding:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.iris-features {background:var(--surface-input-focus);color:var(--ink)}
+.iris-f-head {border-inline-start:3px solid var(--gold);padding-inline-start:12px}
+.iris-f-card {background:var(--surface-canvas);border-color:var(--line-strong)}
+.iris-f-card>span {color:var(--ink-soft)}
+.iris-f-error {color:var(--danger)}

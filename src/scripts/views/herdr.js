@@ -1,4 +1,5 @@
 import { createHypernovaController, renderHypernovaPlan } from "./hypernova.js";
+import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
 import { openArchModal } from "./iris-arch.js";
 import { flyStellaAvatar } from "./stella-avatar.js";
 import { createStreamRenderer } from "./herdr-stream.js";
@@ -15,7 +16,7 @@ import {
   agentPermissionFor, agentServiceKey,
 } from "../chat-display.js";
 import { api } from "../api.js";
-import { openCodePreview, closeCodePreview, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
+import { openCodePreview, closeCodePreview, closeProjectFiles, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
   createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
   NEW_FILES,
@@ -1749,7 +1750,6 @@ export function initHerdrView(container, hooks = {}) {
     return list;
   }
 
-  const seenHiveBusy = new Map();
   function mergeHiveRoomsSnapshot(rooms) {
     if (!Array.isArray(rooms)) return;
     const priorHive = new Map((store.nexus.swarm_rooms || []).filter((r) => r.hive).map((r) => [r.id, r]));
@@ -1763,20 +1763,12 @@ export function initHerdrView(container, hooks = {}) {
     });
   }
 
-  function highlightActiveHiveFromUpdate() {
-    for (const r of store.nexus.swarm_rooms || []) {
-      if (!r?.hive) continue;
-      seenHiveBusy.set(r.id, hiveBusy(r));
-    }
-    swarm?.sync();
-  }
-
-  function applyNexusSnapshot(next) {
+  function applyNexusSnapshot(next, {syncPanel = true} = {}) {
     if (!next) return;
     applyNexusStateSnapshot(next, { mergeRooms: mergeHiveRoomsSnapshot, notify: false });
     store.nexus.online = true;
     store.nexus.error = "";
-    swarm?.sync();
+    if (syncPanel) swarm?.sync();
   }
 
   function regularSwarmRooms() {
@@ -2850,9 +2842,9 @@ export function initHerdrView(container, hooks = {}) {
         openSwarmRoom: (rid) => switchSubView(`swarm:${rid}`),
         openPlugins: hooks.openPlugins,
         getProjectFolders: () => projectFolders,
-        onStateChange: () => {
+        onStateChange: ({feedUpdated = false} = {}) => {
           renderOrchestratorSidebar();
-          if (activeSubView === "chief") {
+          if (activeSubView === "chief" && !feedUpdated) {
             showChiefTitle();
             renderSubpanel("chief");
           }
@@ -4090,7 +4082,7 @@ export function initHerdrView(container, hooks = {}) {
             onSelect: () => openFolderChat(folder.id),
           },
           {
-            label: "项目逻辑图",
+            label: "Iris 功能地图",
             onSelect: () => openLogic(folder.path),
           },
           {
@@ -4759,14 +4751,40 @@ export function initHerdrView(container, hooks = {}) {
     });
   }
 
-  function openCreateSwarmDialog() {
+  registerFeatureNavigation(async (action,d,id)=>{
+    const cwd=d.scope.cwd;
+    if(action==="stella"&&store.nexus.brainTurnId)throw Error("Stella 正在回复，请在这轮结束后再添加功能。");
+    if(action==="room"&&!d.rooms.some(r=>r.id===id&&d.links.rooms.includes(id)))throw Error("此群聊已不在项目内");
+    if(action==="session"&&!d.sessions.some(r=>r.id===id&&d.links.sessions.includes(id)))throw Error("会话已不在项目内");
+    let created=null;
+    if(action==="aster"){
+      created=await api.herdrAgentCreate("native",cwd,"Iris · "+d.title,null,null);
+      if(!created?.id)throw Error("Aster 会话未创建");
+      registerChat(created);
+      try{await api.irisFeatureCatalog(cwd,"link",{...refOf(d),kind:"session",target:created.id});}
+      catch(e){throw Error("Aster 空会话已创建，但功能未关联："+String(e?.message||e));}
+      setDraft(created.id,"请用 iris_project_features 查看本会话关联的功能「"+d.title+"」，说明其实现依据。");
+    }
+    document.querySelector("dialog.iris-arch-dialog")?.close();closeProjectFiles();
+    if(created)return openById(created.id,true);
+    if(action==="git")return openGit(cwd);
+    if(action==="session")return openById(id,true);
+    if(action==="create")return openCreateSwarmDialog(d);
+    if(action==="stella"){stageFeature("stella",d);openChief();const input=subpanelPaneEl.querySelector("#chief-input");if(input)mountFeatureChip("stella",input);return;}
+    if(action==="room"){stageFeature("room:"+id,d);openSwarmRoom(id);}
+  });
+  function openCreateSwarmDialog(feature=null) {
     openNewSwarmModal({
       agentSvgFn: (t) => agentSvg(t, customAgentIconByType),
-      projectFolders,
+      projectFolders: feature?.scope ? [{path:feature.scope.cwd}] : projectFolders,
       getAgentModelOptions: (agentType) => catalogModelOptions(agentType),
       ensureAgentCatalog: (agentType) => ensureAgentCatalog(agentType),
       isAgentCatalogLoaded: (agentType) => isAgentCatalogLoaded(agentType),
-      onCreated: (roomId) => {
+      onCreated: async (roomId) => {
+        if(feature?.scope&&roomId){
+          try{const d=await api.irisFeatureCatalog(feature.scope.cwd,"link",{...refOf(feature),kind:"room",target:roomId});stageFeature("room:"+roomId,d);}
+          catch(e){await showAlertDialog({title:"已创建群聊，但功能未关联",message:String(e?.message||e)});return;}
+        }
         sidebarSig = "";
         renderSidebar();
         if (roomId) openSwarmRoom(roomId);
@@ -4813,13 +4831,7 @@ export function initHerdrView(container, hooks = {}) {
     } else if (typeof payload.delta === "string") {
       store.nexus.streamingText += payload.delta;
     }
-    if (activeSubView === "chief") {
-      if (typeof subpanelPaneEl.__orchPaintFeed === "function") {
-        subpanelPaneEl.__orchPaintFeed();
-      } else {
-        renderSubpanel("chief");
-      }
-    }
+    if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
   });
 
   api.listen("nexus-brain-tool", ({ payload }) => {
@@ -4838,13 +4850,7 @@ export function initHerdrView(container, hooks = {}) {
     if (idx >= 0) list[idx] = item;
     else list.push(item);
     store.nexus.streamingTools = list;
-    if (activeSubView === "chief") {
-      if (typeof subpanelPaneEl.__orchPaintFeed === "function") {
-        subpanelPaneEl.__orchPaintFeed();
-      } else {
-        renderSubpanel("chief");
-      }
-    }
+    if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
   });
 
   api.listen("swarm-delta", ({ payload }) => {
@@ -4860,31 +4866,8 @@ export function initHerdrView(container, hooks = {}) {
     } else if (typeof payload.delta === "string") {
       store.nexus.swarmStreaming[rid][key] = (store.nexus.swarmStreaming[rid][key] || "") + payload.delta;
     }
-    if (activeSubView === `swarm:${rid}`) {
-      // Deltas arrive per token burst; repainting the whole feed each time
-      // starves the main thread during long turns. Cap at ~4 fps.
-      const now = Date.now();
-      if (now - (swarmFeedLastPaint || 0) < 250) {
-        clearTimeout(swarmFeedPaintTimer);
-        swarmFeedPaintTimer = setTimeout(() => {
-          swarmFeedPaintTimer = null;
-          if (activeSubView === `swarm:${rid}` && typeof subpanelPaneEl.__orchPaintSwarmFeed === "function") {
-            subpanelPaneEl.__orchPaintSwarmFeed();
-          }
-        }, 260);
-      } else {
-        swarmFeedLastPaint = now;
-        if (typeof subpanelPaneEl.__orchPaintSwarmFeed === "function") {
-          subpanelPaneEl.__orchPaintSwarmFeed();
-        } else {
-          renderSubpanel(activeSubView);
-        }
-      }
-    }
+    if (activeSubView === `swarm:${rid}`) subpanelPaneEl.__orchPaintSwarmFeed?.schedule?.();
   });
-
-  let swarmFeedLastPaint = 0;
-  let swarmFeedPaintTimer = null;
 
   function upsertDelegateFeed(payload) {
     if (!Array.isArray(store.nexus.delegateFeed)) store.nexus.delegateFeed = [];
@@ -4930,14 +4913,9 @@ export function initHerdrView(container, hooks = {}) {
   api.listen("hub-delegate", ({ payload }) => {
     if (!payload || !payload.agent) return;
     upsertDelegateFeed(payload);
-    notifyStore("nexus");
-    if (activeSubView.startsWith("swarm:")) {
-      if (typeof subpanelPaneEl.__orchPaintSwarmFeed === "function") {
-        subpanelPaneEl.__orchPaintSwarmFeed();
-      } else {
-        renderSubpanel(activeSubView);
-      }
-    }
+    // Only Swarm's delegation card consumes these excerpts. Other Nexus
+    // subscribers (including the starmap) have no changed data to paint.
+    if (activeSubView.startsWith("swarm:")) subpanelPaneEl.__orchPaintSwarmFeed?.schedule?.({delegates: true});
   });
 
   api.listen("hub-ui-render", ({ payload }) => {
@@ -5018,16 +4996,13 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
-  api.listen("hub-nexus-updated", ({ payload }) => {
-    if (!payload) return;
-    if (!store.nexus.thinking) {
-      applyNexusSnapshot(payload);
-      renderOrchestratorSidebar();
-    } else if (Array.isArray(payload.swarm_rooms)) {
-      mergeHiveRoomsSnapshot(payload.swarm_rooms);
-    }
-    highlightActiveHiveFromUpdate();
-    scheduleSidebar();
+  let nexusFrame = null;
+  function paintNexusSnapshot() {
+    nexusFrame = null;
+    swarm?.sync();
+    // Nexus subscribers include the sidebar, project hub and open starmaps.
+    notifyStore("nexus");
+    if (!store.nexus.thinking) renderOrchestratorSidebar();
     if (activeSubView === "chat") renderConversation();
     if (!store.nexus.thinking && (activeSubView === "chief" || activeSubView.startsWith("swarm:"))) {
       const hasOpenPopover = Boolean(
@@ -5048,7 +5023,18 @@ export function initHerdrView(container, hooks = {}) {
         renderSubpanel(activeSubView);
       }
     }
-    notifyStore("nexus");
+  }
+
+  api.listen("hub-nexus-updated", ({ payload }) => {
+    if (!payload) return;
+    // Merge every packet in order. In particular, a later stale hive must
+    // not displace newer steps just because both arrived in one frame.
+    if (!store.nexus.thinking) {
+      applyNexusSnapshot(payload, {syncPanel: false});
+    } else if (Array.isArray(payload.swarm_rooms)) {
+      mergeHiveRoomsSnapshot(payload.swarm_rooms);
+    }
+    if (nexusFrame === null) nexusFrame = requestAnimationFrame(paintNexusSnapshot);
   });
 
   async function copyTextToClipboard(text) {

@@ -536,7 +536,8 @@ fn native_plugin_enabled(cfg: &crate::plugins::PluginConfig, plugin: &str) -> bo
 /// The transport returns shared schemas. Native function-calling gets the same
 /// argument contract, minus routing fields owned by the native conversation.
 pub(crate) fn native_definitions(cfg: &crate::plugins::PluginConfig) -> Vec<Value> {
-    tool_definitions().into_iter().filter_map(|mut def| {
+    let feature=json!({"name":"iris_project_features","description":"查询当前工作树的 Iris 功能、用途和源码依据。不传 reference 返回可分页目录；再用返回的 reference 展开一个功能、与其文件匹配的 Lumen 记录及当前会话关联。不会调用模型或执行项目代码。","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"reference":{"type":"object","description":"目录条目随附的 reference 原样传入"}},"additionalProperties":false}});
+    tool_definitions().into_iter().chain([feature]).filter_map(|mut def| {
         let name = def["name"].as_str()?.to_owned();
         if !native_plugin_enabled(cfg, plugin_for(&name)?) {
             return None;
@@ -576,7 +577,7 @@ pub(crate) fn plugin_for(name: &str) -> Option<&'static str> {
         "galaxia_list_agents" | "galaxia_disperse" | "galaxia_handoff" => "galaxia",
         "lumen_get_state" | "lumen_update_state" => "lumen",
         "mirage_search" => "mirage",
-        "iris_render" | "iris_edit_intent" => "iris",
+        "iris_render" | "iris_edit_intent" | "iris_project_features" => "iris",
         _ => return None,
     })
 }
@@ -645,7 +646,7 @@ fn normalize_native_args(scope: &NativeScope, name: &str, args: Value) -> Result
             return Err("不能指定其它会话；使用当前原生 Agent 会话".into());
         }
     }
-    let project_tool = matches!(name, "galaxia_disperse" | "galaxia_handoff" | "lumen_get_state" | "lumen_update_state" | "iris_edit_intent");
+    let project_tool = matches!(name, "galaxia_disperse" | "galaxia_handoff" | "lumen_get_state" | "lumen_update_state" | "iris_edit_intent" | "iris_project_features");
     if let Some(dir) = obj.remove("cwd") {
         if dir.as_str() != scope.cwd.as_deref() {
             return Err("不能指定其它项目目录；使用当前原生 Agent 项目".into());
@@ -781,6 +782,14 @@ async fn dispatch_impl(
         "lumen_get_state" => handle_lumen_get_state(backend, args, header_session_id).await,
         "lumen_update_state" => handle_lumen_update_state(backend, args, header_session_id).await,
         "mirage_search" => handle_mirage_search(backend, args).await,
+        "iris_project_features" if backend.native.is_some()=> {
+            let cwd=args["cwd"].as_str().ok_or_else(||ToolError::Execution("未绑定项目".into()))?.to_owned();
+            let state=backend.state();
+            let with_lumen=!state.config.read().await.plugins.is_plugin_disabled("lumen");
+            let config=backend.config_path();
+            let result=tokio::task::spawn_blocking(move||crate::commands::project_arch::features::native_query(&config,&cwd,&args,with_lumen)).await.map_err(|e|ToolError::Execution(e.to_string()))?.map_err(ToolError::Execution)?;
+            Ok(result)
+        }
         "iris_render" => handle_iris_render(backend, args, header_session_id).await,
         "iris_edit_intent" => handle_iris_edit_intent(backend, args, header_session_id).await,
         other => Err(ToolError::Protocol(
@@ -988,9 +997,11 @@ async fn handle_lumen_get_state(
     let cfg_path = backend.config_path();
     let state = crate::plugins::lumen::load_project_state(&cfg_path, &cwd);
     let summary = crate::plugins::lumen::format_prompt_context(&cfg_path, &cwd, 1600);
-    let session_state = backend.native.as_ref().map(|scope|
-        crate::plugins::lumen::load_session_state(&cfg_path, &scope.session_id, &cwd)
-    );
+    let session_state = if let Some(native) = backend.native.as_ref() {
+        let scope=crate::commands::project_arch::features::scope(Path::new(&cwd));
+        Some(crate::plugins::lumen::aster::checked_state(&cfg_path,&native.session_id,&scope)
+            .map_err(ToolError::Execution)?)
+    } else { None };
     let mut result = json!({"ok":true,"cwd":cwd,"state":state,"summary":summary});
     if let Some(session) = session_state { result["session_state"] = json!(session); }
     Ok(result)
@@ -1056,6 +1067,11 @@ async fn handle_lumen_update_state(
     }
 
     let cfg_path = backend.config_path();
+    if let Some(native)=backend.native.as_ref() {
+        let scope=crate::commands::project_arch::features::scope(Path::new(cwd.as_deref().unwrap_or_default()));
+        crate::plugins::lumen::aster::checked_state(&cfg_path,&native.session_id,&scope)
+            .map_err(ToolError::Execution)?;
+    }
     let updated = crate::plugins::lumen::apply_agent_update(&cfg_path, &Value::Object(enriched))
         .map_err(ToolError::Execution)?;
     let _ = backend

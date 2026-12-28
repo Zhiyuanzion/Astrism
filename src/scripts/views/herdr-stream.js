@@ -4,7 +4,7 @@ import { store } from "../store.js";
 import {
   timelineFragment, groupToolSteps, updateToolGroupSummary, groupCommand,
   updateCommandSummary, showTimelineBody, hydrateIris, normalizeTodoRows, extractPlanSteps,
-  partHtml,
+  partHtml, paintPlainStreamPart,
 } from "./herdr-messages.js";
 
 export function createStreamRenderer({
@@ -65,12 +65,14 @@ export function createStreamRenderer({
       };
     }
     const view = stream.view;
-    view.body.hidden = !!entry.parts.length;
+    if (view.body.hidden !== !!entry.parts.length) view.body.hidden = !!entry.parts.length;
     const diskChanged = view.trailFiles !== entry.trailFiles;
     let changesUpdated = diskChanged;
     const completed = [];
     view.trailFiles = entry.trailFiles;
     const groups = new Set();
+    let toolsChanged = false;
+    let planChanged = false;
     entry.parts.forEach((part, i) => {
       const value = part.kind === "tool"
         ? entry.tools[part.index]
@@ -80,7 +82,21 @@ export function createStreamRenderer({
             ? JSON.stringify(normalizeTodoRows(part.steps))
             : part.text ?? part.steps;
       const old = view.nodes[i];
-      if (old?.value === value) return;
+      if (old?.kind === part.kind && old.value === value) return;
+      if (part.kind === "tool" || old?.kind === "tool") toolsChanged = true;
+      if (part.kind === "plan" || old?.kind === "plan") planChanged = true;
+      if (part.kind === "text") {
+        const node = old?.plain ? old.node : document.createElement("div");
+        if (paintPlainStreamPart(node, part.text)) {
+          if (!old?.plain) {
+            node.className = "md-body";
+            if (old) old.node.replaceWith(node);
+            else view.parts.append(node);
+          }
+          view.nodes[i] = {kind: part.kind, value, node, plain: true};
+          return;
+        }
+      }
       const bodies = [];
       const html = partHtml(part, entry.tools, bodies, true, sid);
       const fragment = timelineFragment(html || "<div></div>", bodies);
@@ -102,17 +118,19 @@ export function createStreamRenderer({
       hydrateIris(node, makeIrisHydrateOptions(sid));
       const command = part.kind === "tool" && node.querySelector(".tl-command");
       if (command) groupCommand(command, groups);
-      view.nodes[i] = {value, node};
+      view.nodes[i] = {kind: part.kind, value, node};
       if (part.kind === "tool" && value.phase === "end") {
         changesUpdated = true;
         completed.push(value);
       }
     });
-    groups.forEach(updateCommandSummary);
-    const toolGroups = new Set();
-    groupToolSteps(view.parts, toolGroups);
-    view.parts.querySelectorAll(".tl-tool-group").forEach(g => toolGroups.add(g));
-    toolGroups.forEach(updateToolGroupSummary);
+    if (toolsChanged) {
+      groups.forEach(updateCommandSummary);
+      const toolGroups = new Set();
+      groupToolSteps(view.parts, toolGroups);
+      view.parts.querySelectorAll(".tl-tool-group").forEach(g => toolGroups.add(g));
+      toolGroups.forEach(updateToolGroupSummary);
+    }
     if (changesUpdated) {
       const changes = bubble.querySelector(".herdr-stream-changes");
       const cwd = projectForChanges(state.feed?.sid);
@@ -127,8 +145,10 @@ export function createStreamRenderer({
         updateTurnChanges(cwd, list, { autoFollow: target || false });
       }
     }
-    const livePlan = latestPlanFromEntry(entry);
-    if (livePlan) paintPinnedPlan(livePlan, state.feed?.sid || store.herdr.selectedSessionId);
+    if (planChanged || toolsChanged) {
+      const livePlan = latestPlanFromEntry(entry);
+      if (livePlan) paintPinnedPlan(livePlan, state.feed?.sid || store.herdr.selectedSessionId);
+    }
     if (view.speed.textContent !== entry.speed) view.speed.textContent = entry.speed;
   }
 
@@ -150,7 +170,7 @@ export function createStreamRenderer({
         if (!current.startsWith("chat-")) renderConversation();
         return;
       }
-      const bubble = state.feed.rows.find((row) => row.entry === stream.entry)?.el;
+      const bubble = state.feed.rows.findLast((row) => row.entry === stream.entry)?.el;
       if (!bubble) return;
       const follow = nearBottom();
       paintStream(stream, bubble, current);

@@ -20,11 +20,14 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+pub(crate) mod aster;
+
 pub const PLUGIN_ID: &str = "lumen";
 pub const EVENT_UPDATED: &str = "lumen-updated";
 
 const DEFAULT_MAX_TRAIL_ITEMS: usize = 120;
 const DEFAULT_MAX_PROMPT_CHARS: usize = 1500;
+const DEFAULT_ASTER_COMPACTION_PERCENT: usize = 60;
 const MAX_DIRTY_FILES: usize = 60;
 const MAX_RECENT_COMMITS: usize = 5;
 const MAX_COMMIT_TRAIL_ITEMS: usize = 30;
@@ -72,6 +75,8 @@ fn default_trail_kind() -> String {
     "manual".to_string()
 }
 
+fn default_aster_compaction_percent() -> usize { DEFAULT_ASTER_COMPACTION_PERCENT }
+
 fn default_fill_mode() -> String {
     "agent".to_string()
 }
@@ -96,6 +101,8 @@ pub struct Config {
     pub max_trail_items: usize,
     #[serde(default = "default_max_prompt_chars")]
     pub max_prompt_chars: usize,
+    #[serde(default = "default_aster_compaction_percent")]
+    pub aster_compaction_percent: usize,
     #[serde(default = "default_fill_mode")]
     pub fill_mode: String,
     #[serde(default)]
@@ -109,6 +116,7 @@ impl Default for Config {
             auto_extract_requirements: true,
             max_trail_items: DEFAULT_MAX_TRAIL_ITEMS,
             max_prompt_chars: DEFAULT_MAX_PROMPT_CHARS,
+            aster_compaction_percent: DEFAULT_ASTER_COMPACTION_PERCENT,
             fill_mode: default_fill_mode(),
             synthesis_model: String::new(),
         }
@@ -209,6 +217,9 @@ pub struct SessionLumenState {
     pub active_work: ActiveWork,
     pub trail: Vec<WorkTrailEvent>,
     pub files: Vec<String>,
+    /// Runtime evidence maintained by the native Aster turn, not a model summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aster_checkpoint: Option<aster::Checkpoint>,
     pub updated_at_ms: u64,
 }
 
@@ -269,6 +280,7 @@ fn settings(cfg: &PluginConfig) -> Value {
         "auto_extract_requirements": bool_str(c.auto_extract_requirements),
         "max_trail_items": c.max_trail_items,
         "max_prompt_chars": c.max_prompt_chars,
+        "aster_compaction_percent": c.aster_compaction_percent,
         "fill_mode": normalize_fill_mode(&c.fill_mode).unwrap_or_else(|_| default_fill_mode()),
         "synthesis_model": c.synthesis_model,
     })
@@ -304,6 +316,11 @@ fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
                     return Err("上下文字符预算应在 200 至 12000 之间".to_string());
                 }
                 next.max_prompt_chars = n;
+            }
+            "aster_compaction_percent" => {
+                let n=value.as_u64().filter(|n| (10..=95).contains(n))
+                    .ok_or("Aster 自动压缩触发比例应为 10 至 95 的整数百分比")?;
+                next.aster_compaction_percent=n as usize;
             }
             "fill_mode" => {
                 let raw = value
@@ -628,7 +645,18 @@ pub fn save_session_state(
     state: &SessionLumenState,
 ) -> Result<(), String> {
     let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    save_session_state_unlocked(config_path, state)
+    let mut merged = state.clone();
+    let latest = load_session_state_unlocked(config_path, &state.session_id, &state.cwd);
+    // Public writers of manual/auto Lumen state may have loaded an older copy.
+    if latest.aster_checkpoint.is_some() {
+        if latest.aster_checkpoint != merged.aster_checkpoint {
+            for path in latest.files {
+                if !merged.files.contains(&path) {merged.files.push(path);}
+            }
+        }
+        merged.aster_checkpoint = latest.aster_checkpoint;
+    }
+    save_session_state_unlocked(config_path, &merged)
 }
 
 fn run_git_with_timeout(cwd: &str, args: &[&str], timeout: Duration) -> Option<String> {
@@ -3068,6 +3096,7 @@ fn session_state_payload(state: &SessionLumenState) -> Value {
         "active_work": state.active_work,
         "trail": state.trail,
         "files": state.files,
+        "aster_checkpoint": state.aster_checkpoint,
         "updated_at_ms": state.updated_at_ms,
         "stats": {
             "active_requirements": active_requirements,
@@ -4291,6 +4320,8 @@ pub(crate) fn on_lifecycle_hook(
                 }
             }
             "ToolCall" => {
+                // Aster records completed operations itself, after approval and execution.
+                if agent == "native" { return; }
                 if (!cwd.is_empty() || !sid.is_empty())
                     && (is_file_edit_tool(&tool) || !result.is_empty())
                 {
@@ -4402,6 +4433,7 @@ mod tests {
         assert!(cfg.lumen.auto_extract_requirements);
         assert_eq!(cfg.lumen.max_trail_items, 120);
         assert_eq!(cfg.lumen.max_prompt_chars, 1500);
+        assert_eq!(cfg.lumen.aster_compaction_percent,60);
         assert_eq!(cfg.lumen.fill_mode, "agent");
         assert_eq!(cfg.lumen.synthesis_model, "");
 
@@ -4414,6 +4446,7 @@ mod tests {
                     "auto_extract_requirements": false,
                     "max_trail_items": 80,
                     "max_prompt_chars": 1500,
+                    "aster_compaction_percent":75,
                     "fill_mode": "both",
                     "synthesis_model": " gemini-flash "
                 })),
@@ -4423,6 +4456,7 @@ mod tests {
         assert!(!cfg.lumen.auto_extract_requirements);
         assert_eq!(cfg.lumen.max_trail_items, 80);
         assert_eq!(cfg.lumen.max_prompt_chars, 1500);
+        assert_eq!(cfg.lumen.aster_compaction_percent,75);
         assert_eq!(cfg.lumen.fill_mode, "both");
         assert_eq!(cfg.lumen.synthesis_model, "gemini-flash");
 
@@ -4435,6 +4469,8 @@ mod tests {
             json!({ "max_trail_items": 5 }),
             json!({ "max_trail_items": 999 }),
             json!({ "max_prompt_chars": 50 }),
+            json!({"aster_compaction_percent":0}),
+            json!({"aster_compaction_percent":100}),
             json!({ "auto_track_git": "maybe" }),
             json!({ "fill_mode": "invalid" }),
             json!({ "fill_mode": 123 }),

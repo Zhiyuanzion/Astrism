@@ -251,6 +251,8 @@
 
 /* swarm workspace: delegate feed card */
 .orch-delegate-card {
+  /* Do not collapse to the border when the history fills the flex column. */
+  flex-shrink: 0;
   margin-bottom: 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);

@@ -187,6 +187,8 @@ impl Default for NexusPlan {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NexusMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_feature_key: Option<String>,
     pub id: String,
     pub role: String,
     pub content: String,
@@ -200,6 +202,7 @@ pub struct NexusMessage {
 impl Default for NexusMessage {
     fn default() -> Self {
         Self {
+            iris_feature_key: None,
             id: String::new(),
             role: "system".to_string(),
             content: String::new(),
