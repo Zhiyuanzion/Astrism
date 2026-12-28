@@ -135,7 +135,7 @@ export function installSideChat(container, { capture, send, cancel, selection, q
     const chat = current();
     if (chat) chat.open = false;
     paint();
-    button.focus();
+    (button.offsetHeight ? button : container.querySelector("#library-more"))?.focus();
   });
   restart.addEventListener("click", () => {
     if (selected && !current()?.busy && !current()?.loading) void start(selected);

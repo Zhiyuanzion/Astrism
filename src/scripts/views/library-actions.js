@@ -43,6 +43,30 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("files","浏览项目文件 (Ctrl+Shift+E)","folder")}
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
     ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
+  // Keep the original controls as the single source of availability, state
+  // and click behavior. Expose them from the existing overflow menu instead
+  // of rendering individual toolbar buttons.
+  const topbarActions = [
+    ["#herdr-sidechat-open", "旁聊"],
+    ["#lumen-session-btn", "Lumen"],
+    ["#galaxia-open", "Galaxia"],
+    ["#chief-starmap-open", "星图"],
+    ["#chief-drawer-open", "Stella 面板"],
+    ["#library-logic", "功能地图"],
+    ["#library-git", "Git"],
+    ["#library-files", "浏览项目文件", "Ctrl+Shift+E"],
+    ["#library-find", "查找对话内容", "Ctrl+F"],
+  ];
+  for (const [selector] of topbarActions) $(selector)?.classList.add("topbar-overflow-action");
+  function overflowItems() {
+    return topbarActions.flatMap(([selector, label, shortcut]) => {
+      const button = $(selector);
+      if (!button || button.hidden) return [];
+      const state = button.getAttribute("aria-expanded") === "true" ? "✓" :
+        button.dataset.busy === "1" ? "进行中" : shortcut;
+      return [menuItem(label, () => button.click(), state, button.disabled)];
+    });
+  }
   const grip = $("#library-grip");
   const widthMin = LIBRARY_WIDTH_MIN;
   const widthMax = () => Math.max(widthMin, Math.min(LIBRARY_WIDTH_MAX, layout.clientWidth - 360));
@@ -448,8 +472,12 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   $("#library-find").onclick = () => controls.openFind();
   $("#library-more").onclick = e => {
     const row = active();
-    const items = row ? [...chatItems(row,false),menuItem("会话信息",controls.openInfo),split] : [];
+    const actions = overflowItems();
+    const items = row ? [...chatItems(row,false).filter(item =>
+      item.label !== "浏览项目文件" || !actions.some(a => a.label === "浏览项目文件")),
+      menuItem("会话信息",controls.openInfo),split] : [];
     popup(e.currentTarget,row?.session.title || "工作区",[
+      ...actions,...(actions.length ? [split] : []),
       ...items,menuItem("查找会话",() => controls.openSearch(),"Ctrl+Shift+F"),
       menuItem("键盘快捷键",navigation.help,"Ctrl+/"),
     ]);

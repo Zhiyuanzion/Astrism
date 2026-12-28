@@ -470,7 +470,8 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
     panel.remove();
     if (restoreFocus && anchorEl?.isConnected && typeof anchorEl.focus === "function") {
       try {
-        anchorEl.focus({ preventScroll: true });
+        const target = anchorEl.offsetHeight ? anchorEl : anchorEl.closest(".harness-topbar")?.querySelector("#library-more");
+        target?.focus({ preventScroll: true });
       } catch {
         /* ignore */
       }

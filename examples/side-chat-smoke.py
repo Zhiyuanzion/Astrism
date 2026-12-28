@@ -52,11 +52,14 @@ with sync_playwright() as pw:
       window.view=initHerdrView(document.getElementById("app"));
       await view.selectSession("chat-main");
     }""")
+    expect(page.locator("#herdr-sidechat-open")).to_be_hidden()
+    expect(page.locator("#library-more")).to_be_visible()
     main=page.locator("#herdr-prompt-input")
     main.fill("main work")
     page.locator("#herdr-send-btn").click()
     page.wait_for_function("mainCalls.length===1")
-    page.locator("#herdr-sidechat-open").click()
+    page.locator("#library-more").click()
+    page.get_by_role("menuitem",name="旁聊",exact=True).click()
     panel=page.locator("#herdr-sidechat")
     expect(panel).to_be_visible()
     side=panel.get_by_role("textbox",name="旁聊消息")
@@ -69,7 +72,8 @@ with sync_playwright() as pw:
     # Close/reopen; the pending side request survives without a main send.
     panel.get_by_role("button",name="关闭旁聊").click()
     expect(panel).to_be_hidden()
-    page.locator("#herdr-sidechat-open").click()
+    page.locator("#library-more").click()
+    page.get_by_role("menuitem",name="旁聊",exact=True).click()
     expect(panel).to_be_visible()
     panel.get_by_role("button",name="停止旁聊").click()
     expect(panel.get_by_role("status")).to_contain_text("旁聊已停止")
