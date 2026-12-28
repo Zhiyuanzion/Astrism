@@ -217,7 +217,7 @@ pub struct SessionLumenState {
     pub active_work: ActiveWork,
     pub trail: Vec<WorkTrailEvent>,
     pub files: Vec<String>,
-    /// Runtime evidence maintained by the native Aster turn, not a model summary.
+    /// Runtime evidence maintained by the native Aureole turn, not a model summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aster_checkpoint: Option<aster::Checkpoint>,
     pub updated_at_ms: u64,
@@ -319,7 +319,7 @@ fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
             }
             "aster_compaction_percent" => {
                 let n=value.as_u64().filter(|n| (10..=95).contains(n))
-                    .ok_or("Aster 自动压缩触发比例应为 10 至 95 的整数百分比")?;
+                    .ok_or("Aureole 自动压缩触发比例应为 10 至 95 的整数百分比")?;
                 next.aster_compaction_percent=n as usize;
             }
             "fill_mode" => {
@@ -4320,7 +4320,7 @@ pub(crate) fn on_lifecycle_hook(
                 }
             }
             "ToolCall" => {
-                // Aster records completed operations itself, after approval and execution.
+                // Aureole records completed operations itself, after approval and execution.
                 if agent == "native" { return; }
                 if (!cwd.is_empty() || !sid.is_empty())
                     && (is_file_edit_tool(&tool) || !result.is_empty())

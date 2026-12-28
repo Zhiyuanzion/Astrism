@@ -414,7 +414,7 @@ pub fn apply_patch(
     if let Some(raw) = patch.lsp_servers {
         if spec.agent_key == "native" {
             cfg.lsp_servers = crate::commands::native_agent::lsp::normalize_config(&raw)?;
-        } else if !raw.trim().is_empty() { return Err("只有 Aster 原生支持此 LSP 配置".into()); }
+        } else if !raw.trim().is_empty() { return Err("只有 Aureole 原生支持此 LSP 配置".into()); }
     }
     if let Some(extra_args) = patch.extra_args {
         let extra_args = extra_args.trim();
@@ -517,10 +517,10 @@ mod tests {
             vec!["codex", "claude", "pi", "omp", "agy", "dsh", "native"]
         );
         assert_eq!(plugin_id_for("antigravity"), Some("agent-agy"));
-        for alias in ["native", "Astrism Native", "astrism-native", "Aster", "Astrism Aster", "astrism-aster"] {
+        for alias in ["native", "Astrism Native", "astrism-native", "Aureole", "Astrism Aureole", "astrism-aureole", "Aster", "Astrism Aster", "astrism-aster"] {
             assert_eq!(canonical_key(alias), Some("native"));
             assert_eq!(plugin_id_for(alias), Some("agent-native"));
-            assert_eq!(spec_for(alias).unwrap().display_name, "Aster");
+            assert_eq!(spec_for(alias).unwrap().display_name, "Aureole");
         }
         assert_eq!(capabilities_for("native", &cfg).unwrap()["default_permission"], "confirm");
         assert_eq!(

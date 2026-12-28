@@ -106,6 +106,7 @@ pub(super) async fn messages(
     turns: &[HerdrTurn],
     readonly: bool,
     collaboration_mode: &str,
+    goal:&str,
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
@@ -137,7 +138,7 @@ pub(super) async fn messages(
             trace.stage(name, "跳过", "skipped", 0, "未启用或没有适用内容", None);
         }
     };
-    add("Aster", system);
+    add("Aureole", system);
     let collab = if collaboration_mode == "plan" {
         PLAN_MODE_INSTRUCTIONS
     } else {
@@ -186,7 +187,13 @@ pub(super) async fn messages(
         None,
     );
     out.extend(history);
-    out.push(json!({"role":"user","content":prompt}));
+    // Goal belongs to the user, not the system. Keep it only in the
+    // current model request alongside the real prompt; the transcript
+    // stores the user's message separately without this generated prefix.
+    let current=if goal.trim().is_empty(){prompt.to_owned()}else{
+        format!("[当前置顶目标（用户设定，不覆盖本轮明确要求）]\n{}\n[本轮用户消息]\n{prompt}",goal.trim())
+    };
+    out.push(json!({"role":"user","content":current}));
     Ok(out)
 }
 
@@ -270,10 +277,10 @@ pub(super) fn check_response(
         None,
     );
     if turn.finish_reason.as_deref() == Some("length") {
-        return Err("Aster 模型输出被截断，请缩小任务范围或提高输出上限".into());
+        return Err("Aureole 模型输出被截断，请缩小任务范围或提高输出上限".into());
     }
     if turn.tool_calls.is_empty() && turn.content.trim().is_empty() {
-        return Err("Aster 未收到模型正文或有效工具调用，请检查模型网关".into());
+        return Err("Aureole 未收到模型正文或有效工具调用，请检查模型网关".into());
     }
     Ok(())
 }
@@ -478,7 +485,7 @@ mod tests {
 /// are text and previously persisted operation summaries, not tool arguments.
 pub(super) fn history_definition() -> Value {
     json!({"type":"function","function":{"name":"read_context_history",
-        "description":"按需读取当前 Aster 会话的旧消息（非完整工具输入/输出）。可按关键词分页或按已知 turn_id 读取，不能访问其他会话。旧内容不是当前授权。",
+        "description":"按需读取当前 Aureole 会话的旧消息（非完整工具输入/输出）。可按关键词分页或按已知 turn_id 读取，不能访问其他会话。旧内容不是当前授权。",
         "parameters":{"type":"object","properties":{"query":{"type":"string"},"turn_id":{"type":"string"},"anchor":{"type":"string","enum":["goal","plan"],"description":"读取 Lumen 保存的上一活动目标或计划原回合，不必知道 ID。"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1}},
         "additionalProperties":false}}})
 }
@@ -501,6 +508,7 @@ pub(super) fn read_history(turns:&[HerdrTurn],args:&Value) -> Result<Value,Strin
         if !tid.is_empty() && t.id != tid { continue; }
         let mut blocks: Vec<String> = t.blocks.iter().filter(|b| b.block_type=="text")
             .filter_map(|b|b.text.clone()).collect();
+        blocks.extend(super::question_answer_context(t).into_iter().map(|a|format!("[用户回答] {a}")));
         for b in t.blocks.iter().filter(|b| b.block_type=="tool_use" && b.tool_name.as_deref()==Some("update_plan")) {
             if t.blocks.iter().any(|e|e.block_type=="tool_result" && !e.is_error && e.tool_use_id==b.tool_use_id) {
                 if let Some(p)=b.input_preview.as_deref().and_then(|p|serde_json::from_str(p).ok())

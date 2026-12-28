@@ -507,7 +507,7 @@ export function initHerdrView(container, hooks = {}) {
     if (!targetSid || !String(targetSid).startsWith("chat-")) return;
     const sess = sessionFor(targetSid);
     if (catalogKey(sess?.agent) !== "native") return;
-    const inPlan = hypernova.state(targetSid)?.collaboration_mode === "plan";
+    const inPlan = hypernova.state(targetSid)?.aster?.collaboration_mode === "plan";
     hypernova.setMode(targetSid, inPlan ? "default" : "plan");
   });
   function syncCollabModeButton(sid = store.herdr.selectedSessionId) {
@@ -519,11 +519,11 @@ export function initHerdrView(container, hooks = {}) {
       return;
     }
     const hn = hypernova.state(sid);
-    const inPlan = hn?.collaboration_mode === "plan";
+    const inPlan = hn?.aster?.collaboration_mode === "plan";
     collabModeBtn.hidden = false;
     collabModeBtn.textContent = inPlan ? "Plan · 只读" : "Default";
     collabModeBtn.classList.toggle("btn-primary", inPlan);
-    collabModeBtn.disabled = Boolean(hypernova.busy(sid));
+    collabModeBtn.disabled = Boolean(hn?.enabled || hypernova.busy(sid) || controls.active(sid) || activeStreams.has(sid));
   }
   function paintPinnedPlan(steps, sid = store.herdr.selectedSessionId) {
     syncCollabModeButton(sid);
@@ -531,14 +531,14 @@ export function initHerdrView(container, hooks = {}) {
     const hn = sid && hypernova.state(sid);
     const sameChat = activeSubView === "chat" && sid === store.herdr.selectedSessionId;
     if (hnTopEl) {
-      if (sameChat && hn?.goal?.trim()) {
+      if (sameChat && (hn?.enabled ? hn.goal : hn?.aster?.goal)?.trim()) {
         renderHypernovaGoal(hnTopEl, hn, {
           busy: hypernova.busy(sid) || activeStreams.has(sid),
           onClearGoal: () => hypernova.setGoal(sid, ""),
           onPlan: async () => {
             const next = await hypernova.setMode(sid, "plan");
-            if (next?.collaboration_mode === "plan" && hn.goal?.trim() && !controls.active(sid) && !activeStreams.has(sid)) {
-              await sendChatMessage(sid, hn.goal.trim());
+            if (next?.aster?.collaboration_mode === "plan" && next?.aster?.goal?.trim() && store.herdr.selectedSessionId === sid && !controls.active(sid) && !activeStreams.has(sid)) {
+              await sendChatMessage(sid, next.aster.goal.trim());
             }
           },
         });
@@ -549,9 +549,11 @@ export function initHerdrView(container, hooks = {}) {
     }
     const activePrompt = sameChat ? pendingUserInputs.find(p => p.session_id === sid) || null : null;
     const hnHasPanel = Boolean(
-      hn && (hn.enabled || hn.collaboration_mode === "plan" || hn.proposed_plan || hn.question_items?.length || hn.questions?.length || hn.plan?.length || hn.notes?.length)
+      hn && (hn.enabled || hn.aster?.collaboration_mode === "plan" || controls.active(sid) || activeStreams.has(sid))
     );
-    if ((activePrompt || hnHasPanel) && sameChat) {
+    const rows = normalizeTodoRows(steps);
+    const auxiliary = (activePrompt || hnHasPanel) && sameChat;
+    if (auxiliary) {
       const dom = ensurePinnedPlanDom();
       dom.head.hidden = true;
       dom.list.closest(".herdr-pinned-plan-body").hidden = true;
@@ -559,44 +561,44 @@ export function initHerdrView(container, hooks = {}) {
       pinnedPlanSig = ""; pinnedPlanSid = sid;
       if (activePrompt) {
         renderAsterUserInput(dom.userInput, activePrompt, {
-          onSubmit: (callId, answers) => api.asterUserInputResolve(callId, answers, false).catch(e => controls.setNotice(sid, String(e?.message || e))),
+          onSubmit: (callId, answers) => api.asterUserInputResolve(callId, answers, false).catch(e => {controls.setNotice(sid, String(e?.message || e)); return false;}),
           onCancel: (callId) => api.asterUserInputResolve(callId, null, true).catch(e => controls.setNotice(sid, String(e?.message || e))),
         });
       } else {
-        dom.userInput.hidden = true;
-        dom.userInput.dataset.signature = "";
+        renderAsterUserInput(dom.userInput,null);
       }
       if (hnHasPanel) {
         renderHypernovaPlan(dom.hypernova, hn, {
-          busy: hypernova.busy(sid) || activeStreams.has(sid),
+          busy: hypernova.busy(sid) || controls.active(sid) || activeStreams.has(sid),
+          turnActive: controls.active(sid) || activeStreams.has(sid),
           cancelling: hypernova.cancelling(sid),
           error: hypernova.error(sid), onApprove: revision => hypernova.approve(sid, revision),
           onCancel: () => hypernova.cancel(sid), onWake: () => hypernova.wake(sid),
           onContinue: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"继续执行已审核计划"),
           onExitPlan: () => hypernova.setMode(sid, "default"),
-          onExecutePlan: async () => {
-            if (controls.active(sid) || activeStreams.has(sid)) return;
-            const next = await hypernova.setMode(sid, "default");
-            if (next?.collaboration_mode === "default") {
-              await sendChatMessage(sid, "按上述计划开始执行");
-            }
+          onExecutePlan: async revision => {
+            if (controls.active(sid) || activeStreams.has(sid) || store.herdr.selectedSessionId !== sid) return;
+            const proposal = hypernova.state(sid)?.aster?.proposed_plan;
+            if (!proposal || proposal.revision !== revision) return;
+            await sendChatMessage(sid, `请执行以下已确认的实施计划：\n\n${proposal.markdown}`, null,
+              {planAcceptance:{source_session_id:sid,revision}});
           },
-          onExecutePlanFresh: async () => {
-            if (controls.active(sid) || activeStreams.has(sid)) return;
+          onExecutePlanFresh: async revision => {
+            if (controls.active(sid) || activeStreams.has(sid) || store.herdr.selectedSessionId !== sid) return;
             const sess = sessionFor(sid);
-            const planText = String(hn?.proposed_plan || "").trim();
-            if (!sess?.cwd || !planText) return;
+            const proposal = hypernova.state(sid)?.aster?.proposed_plan;
+            if (!sess?.cwd || !proposal || proposal.revision !== revision) return;
             try {
               const { model, thinking } = composerSelection(sess);
+              const approvalMode = permissionFor(sess.agent);
               const fresh = await api.herdrAgentCreate("native", sess.cwd, null, model, thinking);
               if (!fresh?.id) throw new Error("创建新会话失败");
               registerChat(fresh);
-              if (hn?.goal?.trim()) {
-                await api.hypernovaSetGoal(fresh.id, hn.goal.trim()).catch(() => {});
-              }
-              await hypernova.setMode(sid, "default");
+              if (store.herdr.selectedSessionId !== sid || hypernova.state(sid)?.aster?.proposed_plan?.revision !== revision) return;
               await selectSession(fresh.id);
-              await sendChatMessage(fresh.id, `请按以下已确认的实施计划开始执行：\n\n${planText}`);
+              if (store.herdr.selectedSessionId !== fresh.id) return;
+              await sendChatMessage(fresh.id, `请执行以下已确认的实施计划：\n\n${proposal.markdown}`, null,
+                {selection:{model,thinking},approvalMode,planAcceptance:{source_session_id:sid,revision}});
             } catch (err) {
               controls.setNotice(sid, String(err?.message || err));
             }
@@ -623,16 +625,16 @@ export function initHerdrView(container, hooks = {}) {
         dom.hypernova.dataset.signature = "";
       }
       pinnedPlanEl.hidden = false;
-      return;
+      if (hn?.enabled || !rows.length) return;
+      dom.head.hidden = false;
+      dom.list.closest(".herdr-pinned-plan-body").hidden = false;
     }
-    if (pinnedPlanDom) {
-      pinnedPlanDom.userInput.hidden = true;
-      pinnedPlanDom.userInput.dataset.signature = "";
+    if (pinnedPlanDom && !auxiliary) {
+      renderAsterUserInput(pinnedPlanDom.userInput,null);
       pinnedPlanDom.hypernova.hidden = true;
       pinnedPlanDom.head.hidden = false;
       pinnedPlanDom.list.closest(".herdr-pinned-plan-body").hidden = false;
     }
-    const rows = normalizeTodoRows(steps);
     if (!rows.length || activeSubView !== "chat") {
       if (!pinnedPlanEl.hidden || pinnedPlanSig !== "") {
         pinnedPlanSig = "";
@@ -3769,8 +3771,8 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   // One in-flight turn per conversation, including non-streaming adapters.
-  async function sendChatMessage(sid, text, editedEntry = null, { checked = false, onAccepted, selection, approvalMode, files = editedEntry?.files || [] } = {}) {
-    if (controls.active(sid) || (!text.trim() && !files.length)) return;
+  async function sendChatMessage(sid, text, editedEntry = null, { checked = false, onAccepted, selection, approvalMode, planAcceptance, files = editedEntry?.files || [] } = {}) {
+    if (controls.active(sid) || activeStreams.has(sid) || (!text.trim() && !files.length)) return false;
     if (!text.trim()) text = "请查看附件。";
     const past = sid.startsWith("past:");
     const session = past ? historySessions.find((h) => `past:${h.id}` === sid)
@@ -3809,7 +3811,8 @@ export function initHerdrView(container, hooks = {}) {
       if (stream.cancelled) throw new Error("本轮已停止。附件准备已取消，未向代理发送消息。");
       if (files.length) controls.paint();
       const res = past ? await api.continueAgentSession(session.path, text, model, thinking, ...extra)
-        : await api.herdrAgentSend(sid, text, model, thinking, ...extra);
+        : planAcceptance ? await api.herdrAgentSend(sid, text, model, thinking, null, approvalMode, planAcceptance)
+          : await api.herdrAgentSend(sid, text, model, thinking, ...extra);
       if (res?.mode === "approval-denied" && queues.has(sid)) paused.add(sid);
       const reply = String(res?.reply ?? "");
       if (!reply.trim()) throw new Error("没有收到回复，请检查模型和连接后重试。");
@@ -3861,16 +3864,18 @@ export function initHerdrView(container, hooks = {}) {
           void requestComposerPrediction(sid, predictionTarget, meta);
         });
       }
+      return true;
     } catch (err) {
       if (queues.has(sid)) paused.add(sid);
       removePendingEntry(sid, pending);
       appendLog(sid, {
-        kind: "error", content: String(err?.message || err), retryPrompt: prompt, timestamp_ms: Date.now(),
+        kind: "error", content: String(err?.message || err), retryPrompt: planAcceptance ? undefined : prompt, timestamp_ms: Date.now(),
         partial: pending.content || "",
         parts: pending.parts.filter(p => p.kind !== "tool" || pending.tools[p.index].phase === "end"),
         trailFiles: pending.trailFiles, trailCwd: session.cwd,
         finishedTools: pending.tools.map(t => t.phase === "end" ? t : null),
       });
+      return false;
     } finally {
       activeStreams.delete(sid);
       queueMicrotask(() => drainQueue(sid));
@@ -4294,7 +4299,7 @@ export function initHerdrView(container, hooks = {}) {
       } else {
         if (row.session?.agent === "native" && !(await showConfirmDialog({
           title: "删除原生对话记录",
-          message: "Aster 对话由 Astrism 本地保存，删除此会话将删除其记录。确定继续吗？",
+          message: "Aureole 对话由 Astrism 本地保存，删除此会话将删除其记录。确定继续吗？",
           confirmLabel: "删除记录",
           danger: true,
         }))) return;
@@ -4461,12 +4466,12 @@ export function initHerdrView(container, hooks = {}) {
     const targetSid = sid || composerSid;
     const trimmed = String(arg || "").trim();
     if (!targetSid || !String(targetSid).startsWith("chat-")) {
-      controls.setNotice(targetSid, "请先在 Aster 会话中使用 /goal");
+      controls.setNotice(targetSid, "请先在 Aureole 会话中使用 /goal");
       return;
     }
     const sess = sessionFor(targetSid);
     if (catalogKey(sess?.agent) !== "native") {
-      controls.setNotice(targetSid, "/goal 当前仅支持 Aster 原生会话");
+      controls.setNotice(targetSid, "/goal 当前仅支持 Aureole 原生会话");
       return;
     }
     if (!trimmed) {
@@ -4481,12 +4486,12 @@ export function initHerdrView(container, hooks = {}) {
     const targetSid = sid || composerSid;
     const trimmed = String(arg || "").trim();
     if (!targetSid || !String(targetSid).startsWith("chat-")) {
-      controls.setNotice(targetSid, "请先在 Aster 会话中使用 /plan");
+      controls.setNotice(targetSid, "请先在 Aureole 会话中使用 /plan");
       return;
     }
     const sess = sessionFor(targetSid);
     if (catalogKey(sess?.agent) !== "native") {
-      controls.setNotice(targetSid, "/plan 规划模式当前仅支持 Aster 原生会话");
+      controls.setNotice(targetSid, "/plan 规划模式当前仅支持 Aureole 原生会话");
       return;
     }
     const current = hypernova.state(targetSid);
@@ -4494,12 +4499,12 @@ export function initHerdrView(container, hooks = {}) {
       await hypernova.setMode(targetSid, "default");
       return;
     }
-    if (!trimmed && current?.collaboration_mode === "plan") {
+    if (!trimmed && current?.aster?.collaboration_mode === "plan") {
       await hypernova.setMode(targetSid, "default");
       return;
     }
     const next = await hypernova.setMode(targetSid, "plan");
-    if (next?.collaboration_mode !== "plan") return;
+    if (next?.aster?.collaboration_mode !== "plan") return;
     const promptText = trimmed || "";
     if (promptText && !controls.active(targetSid) && !activeStreams.has(targetSid)) {
       await sendChatMessage(targetSid, promptText);
@@ -4533,7 +4538,7 @@ export function initHerdrView(container, hooks = {}) {
       const sess = targetSid && sessionFor(targetSid);
       if (targetSid && String(targetSid).startsWith("chat-") && catalogKey(sess?.agent) === "native") {
         e.preventDefault();
-        const inPlan = hypernova.state(targetSid)?.collaboration_mode === "plan";
+        const inPlan = hypernova.state(targetSid)?.aster?.collaboration_mode === "plan";
         hypernova.setMode(targetSid, inPlan ? "default" : "plan");
         return;
       }
@@ -5138,10 +5143,10 @@ export function initHerdrView(container, hooks = {}) {
     let created=null;
     if(action==="aster"){
       created=await api.herdrAgentCreate("native",cwd,"Iris · "+d.title,null,null);
-      if(!created?.id)throw Error("Aster 会话未创建");
+      if(!created?.id)throw Error("Aureole 会话未创建");
       registerChat(created);
       try{await api.irisFeatureCatalog(cwd,"link",{...refOf(d),kind:"session",target:created.id});}
-      catch(e){throw Error("Aster 空会话已创建，但功能未关联："+String(e?.message||e));}
+      catch(e){throw Error("Aureole 空会话已创建，但功能未关联："+String(e?.message||e));}
       setDraft(created.id,"请用 iris_project_features 查看本会话关联的功能「"+d.title+"」，说明其实现依据。");
     }
     document.querySelector("dialog.iris-arch-dialog")?.close();closeProjectFiles();

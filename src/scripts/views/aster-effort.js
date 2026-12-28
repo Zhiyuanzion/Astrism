@@ -1,4 +1,4 @@
-// Aster-only discrete orbit; provider capabilities, not the artwork, determine
+// Aureole-only discrete orbit; provider capabilities, not the artwork, determine
 // which exact wire values can be selected.
 const STEPS = [
   {
@@ -77,7 +77,7 @@ export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
   host.innerHTML = `
     <div class="aster-effort-head"><span>思考强度</span><span data-orbit-label></span></div>
     <div class="aster-orbit-row">
-      <div class="aster-orbit" role="radiogroup" aria-label="Aster 思考强度">
+      <div class="aster-orbit" role="radiogroup" aria-label="Aureole 思考强度">
         <div class="aster-orbit-track" aria-hidden="true"><i></i></div>
         ${STEPS.map((step, idx) => `<button type="button" role="radio" aria-checked="false" data-orbit-index="${idx}" class="aster-orbit-stop"><i></i>${svg(step.shape)}</button>`).join("")}
       </div>
@@ -127,7 +127,10 @@ export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
     orbit.style.setProperty("--orbit-progress", hypernova ? "100%" : progressFor(savedSelected, visible));
     buttons.forEach((button, idx) => {
       const supported = levels.includes(STEPS[idx].value);
+      // The moving thumb is a visual preview only. The radio semantics
+      // and tab stop describe the committed provider effort until pointerup.
       const active = selected === idx && !hypernova;
+      const checked = savedSelected === idx && !hypernova;
       const pos = visible.indexOf(idx);
       let passed = false;
       if (!hypernova && supported) {
@@ -139,7 +142,7 @@ export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
       }
       button.hidden = !supported;
       button.disabled = hypernova || !supported;
-      button.setAttribute("aria-checked", String(active));
+      button.setAttribute("aria-checked", String(checked));
       button.classList.toggle("is-selected", active);
       button.classList.toggle("is-passed", passed);
       if (active && dragX !== null && trackW > 0) {
@@ -151,7 +154,7 @@ export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
       const desc = STEPS[idx].name + " · " + (supported ? LABELS[STEPS[idx].value] : LABELS[STEPS[idx].value] + "（当前模型不支持）");
       button.setAttribute("aria-label", desc);
       button.title = desc;
-      button.tabIndex = active || (selected < 0 && visible[0] === idx) ? 0 : -1;
+      button.tabIndex = !button.disabled && (checked || (savedSelected < 0 && visible[0] === idx)) ? 0 : -1;
     });
     const additional = extraLevels(levels);
     const exactSig = JSON.stringify(additional);
@@ -175,8 +178,16 @@ export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
   };
 
   const paint = (next) => {
-    state = { ...state, ...next };
-    renderState();
+    const nextState = { ...state, ...next };
+    // Never commit a drag against a changed capability set or newer mode.
+    if (drag && (nextState.effort !== state.effort ||
+        nextState.hypernova !== state.hypernova ||
+        JSON.stringify(nextState.levels) !== JSON.stringify(state.levels))) {
+      finishDrag();
+    }
+    state = nextState;
+    if (drag?.moved && drag.hit) renderState(drag.hit.idx, drag.hit.x, drag.hit.w);
+    else renderState();
   };
 
   const choose = (idx) => {
@@ -216,7 +227,7 @@ export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
     if (start?.disabled || start?.hidden) return;
     const hit = resolvePointer(e.clientX);
     if (hit.idx < 0) return;
-    drag = { id: e.pointerId, startX: e.clientX, initial: start ? Number(start.dataset.orbitIndex) : hit.idx, next: hit.idx, moved: false };
+    drag = { id: e.pointerId, startX: e.clientX, initial: start ? Number(start.dataset.orbitIndex) : hit.idx, moved: false };
     orbit.setPointerCapture(e.pointerId);
   });
   orbit.addEventListener("pointermove", e => {
@@ -228,7 +239,7 @@ export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
     }
     const hit = resolvePointer(e.clientX);
     if (hit.idx < 0) return;
-    drag.next = hit.idx;
+    drag.hit = hit;
     orbit.style.setProperty("--orbit-preview", `${(hit.x + 8).toFixed(2)}px`);
     renderState(hit.idx, hit.x, hit.w);
   });

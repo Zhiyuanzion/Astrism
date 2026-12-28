@@ -547,7 +547,7 @@ pub(crate) async fn invoke_headless(
     if super::native_agent::is_native(req.agent) {
         trace.set_transport("native-agent", None);
         trace.stage(
-            "Aster",
+            "Aureole",
             "内置模型工具循环",
             "active",
             0,
@@ -743,7 +743,7 @@ fn history_keeps_stages_without_payloads() {
         session_id: "private".into(),
         error: Some("private".into()),
         stages: vec![TraceStage {
-            component: "Aster".into(),
+            component: "Aureole".into(),
             action: "read_file".into(),
             status: "active".into(),
             chars: 42,

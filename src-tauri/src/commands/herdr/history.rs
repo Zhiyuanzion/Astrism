@@ -297,7 +297,7 @@ pub async fn herdr_continue_agent_session(
     };
     dispatch_chat_turn(
         &app, &state, &session, &prompt, session.model.as_deref(),
-        session.thinking.as_deref(), attachments, approval_mode,
+        session.thinking.as_deref(), attachments, approval_mode, None,
     ).await
 }
 

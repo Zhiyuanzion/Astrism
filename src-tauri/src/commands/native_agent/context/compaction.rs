@@ -140,7 +140,7 @@ impl Compactor {
         }
         let after=self.estimate(messages,tools,model,thinking);
         self.last_no_gain=if self.reached(after){Some((after,messages.len(),tools.len()))}else{None};
-        trace.stage("Lumen · Aster 自动压缩","占用触发","active",0,
+        trace.stage("Lumen · Aureole 自动压缩","占用触发","active",0,
             format!("估算输入 token {before} → {after}；{}窗口 {}；触发 {}%；移除 {removed} 条旧消息、截短 {abbreviated} 条；{}{}",
                 if self.known_window {"模型"}else{"未知模型，备用估算"},self.capacity,self.percent,
                 if self.calibration.is_some() {"已使用网关上轮实际 prompt_tokens 校准"}else{"无网关 token 用量，UTF-8 JSON 字节估算"},

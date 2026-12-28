@@ -486,7 +486,7 @@ async function invokeCmd(cmd, args = {}) {
           { id: "magpie/doubao-glm-5-3", label: "glm-5-3", sub: "magpie · 300K", thinking: lv.slice(3) },
         ],
         thinking_embedded: false,
-        source: args.agent === "native" ? "Magpie · Aster (mock)" : "pi --list-models (mock)",
+        source: args.agent === "native" ? "Magpie · Aureole (mock)" : "pi --list-models (mock)",
       };
     }
     case "herdr_open_agent_native":
@@ -521,7 +521,7 @@ async function invokeCmd(cmd, args = {}) {
         { agent_type: "omp", name: "OMP", available: true, enabled: true, executable: "omp", configured_model: "magpie/workbuddy/glm-5.3-flash", configured_thinking: "high" },
         { agent_type: "claude", name: "Claude", available: true, enabled: true, executable: "claude", configured_model: null, configured_thinking: null },
         { agent_type: "dsh", name: "DSH", available: true, enabled: true, executable: "dsh", configured_model: null, configured_thinking: null },
-        { agent_type: "native", name: "Aster", available: true, enabled: true, executable: null, transport: "builtin", configured_model: "magpie/workbuddy/deepseek-v4.1-flash", configured_thinking: null },
+        { agent_type: "native", name: "Aureole", available: true, enabled: true, executable: null, transport: "builtin", configured_model: "magpie/workbuddy/deepseek-v4.1-flash", configured_thinking: null },
       ];
     case "herdr_set_agent_enabled":
       return { ok: true, agent: args.agent, enabled: args.enabled };
@@ -1158,8 +1158,8 @@ export const api = {
   readLocalImage: (path) => invokeCmd("herdr_read_local_image", { path }),
   saveAttachment: (id) => invokeCmd("herdr_save_attachment", { id }),
   putAttachment: (terminal, id, instanceId) => invokeCmd("herdr_put_attachment", { terminal, id, instanceId }),
-  herdrAgentSend: (sessionId, prompt, model = null, thinking = null, attachments = null, approvalMode = null) =>
-    invokeCmd("herdr_agent_send", { sessionId, prompt, model, thinking, attachments, approvalMode }),
+  herdrAgentSend: (sessionId, prompt, model = null, thinking = null, attachments = null, approvalMode = null, planAcceptance = null) =>
+    invokeCmd("herdr_agent_send", { sessionId, prompt, model, thinking, attachments, approvalMode, ...(planAcceptance ? {planAcceptance} : {}) }),
   herdrAgentCatalog: (agent) => invokeCmd("herdr_agent_catalog", { agent }),
   hypernovaGet: (sessionId) => invokeCmd("hypernova_get", { sessionId }),
   hypernovaConfigure: (sessionId, patch) => invokeCmd("hypernova_configure", { sessionId, patch }),

@@ -135,7 +135,7 @@ pub(crate) async fn native_consent(
     let card = Card {
         key: key.clone(), session_id: session.id.clone(), agent: session.agent.clone(),
         title: session.title.clone(), cwd: session.cwd.clone(), action: action.into(),
-        detail: detail.into(), reason: "Aster 请求执行此项变更".into(),
+        detail: detail.into(), reason: "Aureole 请求执行此项变更".into(),
         scope: "once", can_allow: true, can_session: false, created_ms: now,
     };
     PENDING.lock().map_err(|_| "审批状态不可用")?
