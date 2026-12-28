@@ -154,11 +154,10 @@ impl McpBridge {
                 let expected = expected_token.clone();
                 let metrics = activity.clone();
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(600),
-                        handle_connection(stream, backend, expected, metrics),
-                    )
-                    .await;
+                    // Timeouts apply to HTTP wire I/O only, not the authenticated
+                    // tool execution. A collaboration can outlive a short RPC
+                    // timeout; dropping its future would abandon the room.
+                    let _ = handle_connection(stream, backend, expected, metrics).await;
                 });
             }
         });
@@ -413,11 +412,16 @@ async fn write_response(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(header.as_bytes()).await?;
-    if !body.is_empty() {
-        stream.write_all(body).await?;
-    }
-    stream.flush().await
+    // A peer that stopped reading must not hold an HTTP connection forever.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        stream.write_all(header.as_bytes()).await?;
+        if !body.is_empty() {
+            stream.write_all(body).await?;
+        }
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "response write timeout"))?
 }
 
 async fn write_json(stream: &mut TcpStream, status: &str, value: &Value) -> std::io::Result<()> {
@@ -581,7 +585,12 @@ async fn handle_connection(
     metrics: Metrics,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
-    let (method, path, headers, body) = match read_http_request(&mut reader).await {
+    // Limit the aggregate request-header/body ingestion time as well as the
+    // per-read limits; do not include authenticated dispatch in this budget.
+    let request = tokio::time::timeout(Duration::from_secs(60), read_http_request(&mut reader))
+        .await
+        .unwrap_or(Err(("408 Request Timeout", "request timeout")));
+    let (method, path, headers, body) = match request {
         Ok(req) => req,
         Err((status, msg)) => {
             let mut stream = reader.into_inner();
@@ -760,9 +769,15 @@ async fn handle_connection(
                             }),
                         ),
                     };
-                    call.ok = response["result"]["isError"] == false;
+                    // A disconnected client cannot receive the result. Do not
+                    // redispatch or claim a successful RPC write in that case;
+                    // the actual steps remain recorded in Galaxia.
+                    let delivered = write_json(&mut stream, "200 OK", &response).await;
+                    call.ok = delivered.is_ok()
+                        && response["result"]["isError"] == false
+                        && response["result"]["structuredContent"]["ok"] != false;
                     drop(call);
-                    write_json(&mut stream, "200 OK", &response).await
+                    delivered
                 }
                 other => {
                     write_json(
@@ -803,18 +818,21 @@ mod tests {
     use crate::native_plugin_tools::persist_ui_widget;
     use crate::commands::herdr::HerdClient;
     use crate::models::{HubConfig, NexusState};
-    use base64::Engine as _;
     use tokio::sync::{mpsc, oneshot, RwLock};
 
     fn test_state(cfg: HubConfig) -> (Arc<AppState>, mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>) {
-        let mut herdr = HerdClient::default();
-        let (tx, rx) = mpsc::unbounded_channel();
-        herdr.fixture = Some(tx);
         let tmp = std::env::temp_dir().join(format!(
             "hub-test-mcp-{}-{}",
             std::process::id(),
             NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed)
         ));
+        test_state_at(cfg, tmp)
+    }
+
+    fn test_state_at(cfg: HubConfig, tmp: PathBuf) -> (Arc<AppState>, mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>) {
+        let mut herdr = HerdClient::default();
+        let (tx, rx) = mpsc::unbounded_channel();
+        herdr.fixture = Some(tx);
         let state = Arc::new(AppState {
             http: reqwest::Client::new(),
             config: RwLock::new(cfg),
@@ -1271,7 +1289,37 @@ mod tests {
 
     #[tokio::test]
     async fn disperse_and_handoff_record_galaxia_steps_and_return_results() {
-        let (state, mut rx) = test_state(HubConfig::default());
+        // The old machine.exec mock never reached native executable discovery.
+        // Configuring a genuine offline executable makes this exercise the
+        // real headless CLI path on a clean runner with neither agent installed.
+        let fixture = tempfile::tempdir().unwrap();
+        let project = fixture.path().join("project with spaces");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("fixture-project"), "galaxia-test").unwrap();
+        let worker = fixture.path().join(format!("worker{}", std::env::consts::EXE_SUFFIX));
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/galaxia_worker.rs");
+        let compiler = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let compile = std::process::Command::new(compiler)
+            .arg("--edition=2021")
+            .arg(&source)
+            .arg("-o")
+            .arg(&worker)
+            .output()
+            .expect("compile offline worker fixture");
+        assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
+        let mut cfg = HubConfig::default();
+        cfg.plugins.agents.codex.cli_path = worker.to_string_lossy().into_owned();
+        cfg.plugins.agents.claude.cli_path = cfg.plugins.agents.codex.cli_path.clone();
+        let (mut state, mut rx) = test_state_at(cfg, fixture.path().join("state"));
+        Arc::get_mut(&mut state).unwrap().herdr.fixture = None;
+        let cwd = project.to_string_lossy().into_owned();
+        state.agent_sessions.write().await.push(crate::commands::herdr::AgentChatSession {
+            id: "chat-swarm-1".into(),
+            agent: "codex".into(),
+            title: "fixture project".into(),
+            cwd: cwd.clone(),
+            ..Default::default()
+        });
         let (bridge, _ui) = McpBridge::start_for_test(state.clone()).await.unwrap();
 
         // preview_only validates without invoking workers
@@ -1291,32 +1339,9 @@ mod tests {
         assert_eq!(prev_res["result"]["structuredContent"]["preview_only"], true);
         assert_eq!(prev_res["result"]["structuredContent"]["tasks"][0]["files_boundary"], json!(["src/a.rs"]));
 
-        let responder = tokio::spawn(async move {
-            let mut count = 0usize;
-            while let Some((params, tx)) = rx.recv().await {
-                count += 1;
-                let argv: Vec<String> = params["argv"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_str().unwrap().to_string())
-                    .collect();
-                let stdout_raw = if argv.iter().take(2).any(|s| s.contains("claude")) {
-                    json!({"type":"result","result":"Claude 完成审查","session_id":"c-1"}).to_string()
-                } else if argv.iter().take(2).any(|s| s.contains("codex")) {
-                    json!({"type":"item.completed","item":{"type":"agent_message","text":"Codex 完成实现"}}).to_string()
-                } else {
-                    "子代理完成".to_string()
-                };
-                let _ = tx.send(json!({
-                    "exit_code": 0,
-                    "stdout": base64::engine::general_purpose::STANDARD.encode(stdout_raw),
-                }));
-                if count >= 2 {
-                    break;
-                }
-            }
-        });
+        assert_eq!(prev_res["result"]["structuredContent"]["cwd"], cwd);
+        assert_eq!(prev_res["result"]["structuredContent"]["session_id"], "chat-swarm-1");
+        assert!(!project.join("dispatch.log").exists());
 
         let (_, del_res) = mcp_call(
             &bridge,
@@ -1324,14 +1349,16 @@ mod tests {
             json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
                 "goal":"完成特性与检查",
                 "tasks":[
-                    {"id":"t1","agent":"codex","role":"实现","task":"编写后端接口","files_boundary":["src/a.rs"],"thinking":"high"}
+                    {"id":"t1","agent":"codex","role":"实现","task":"编写后端接口","files_boundary":["src/a.rs"],"thinking":"high","permission_mode":"readonly"}
                 ]
             }}}),
         )
         .await;
         assert_eq!(del_res["result"]["isError"], false);
         let del_body = &del_res["result"]["structuredContent"];
-        assert_eq!(del_body["ok"], true);
+        assert_eq!(del_body["ok"], true, "{del_res:#}");
+        assert_eq!(del_body["session_id"], "chat-swarm-1");
+        assert_eq!(del_body["results"][0]["id"], "t1");
         assert_eq!(del_body["results"][0]["status"], "done");
         assert_eq!(del_body["results"][0]["reply"], "Codex 完成实现");
         let room_id = del_body["room_id"].as_str().unwrap().to_string();
@@ -1349,20 +1376,200 @@ mod tests {
         .await;
         assert_eq!(hand_res["result"]["isError"], false);
         let hand_body = &hand_res["result"]["structuredContent"];
-        assert_eq!(hand_body["ok"], true);
+        assert_eq!(hand_body["ok"], true, "{hand_res:#}");
+        assert_eq!(hand_body["session_id"], "chat-swarm-1");
         assert_eq!(hand_body["room_id"], room_id);
         assert_eq!(hand_body["reply"], "Claude 完成审查");
         assert_eq!(hand_body["handoff_chain"], json!(["codex", "claude"]));
 
+        {
+            let nexus = state.nexus_state.read().await;
+            let room = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap();
+            assert_eq!(room.project_dir, cwd);
+            let hive = room.hive.as_ref().unwrap();
+            assert_eq!(hive.origin.as_deref(), Some("chat-swarm-1"));
+            assert_eq!(hive.source_session.as_deref(), Some("chat-swarm-1"));
+            assert_eq!(hive.mode, "auto");
+            assert_eq!(hive.status, "completed");
+            let delegates: Vec<_> = hive.steps.iter().filter(|s| s.kind == "delegate").collect();
+            assert_eq!(delegates.len(), 1);
+            assert_eq!(delegates[0].status, "done");
+            assert_eq!(delegates[0].result.as_deref(), Some("Codex 完成实现"));
+            let handoffs: Vec<_> = hive.steps.iter().filter(|s| s.kind == "handoff").collect();
+            assert_eq!(handoffs.len(), 1);
+            assert_eq!(handoffs[0].status, "done");
+            assert_eq!(handoffs[0].result.as_deref(), Some("Claude 完成审查"));
+        }
+        let dispatches = || std::fs::read_to_string(project.join("dispatch.log")).unwrap();
+        assert_eq!(dispatches(), "codex:delegate\nclaude:handoff\n");
+
+        // The server used to drop the entire HTTP handler at 600 seconds,
+        // even though the owned CLI permits legitimate longer collaboration.
+        // Wait for a real worker first, advance Tokio's clock without waiting
+        // ten wall-clock minutes, then release that same process.
+        let bridge_for_long = bridge.clone();
+        let long_call = tokio::spawn(async move {
+            mcp_call(
+                &bridge_for_long,
+                Some("chat-swarm-1"),
+                json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
+                    "tasks":[{"id":"long","agent":"codex","task":"[fixture:wait]"}]
+                }}}),
+            ).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !project.join("worker-started").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("long worker actually dispatched");
+        // A retry while this room is executing must not run the same task a
+        // second time or steal the running call's cancellation control.
+        let (_, duplicate) = mcp_call(
+            &bridge,
+            Some("chat-swarm-1"),
+            json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
+                "cwd": project.join("."),
+                "tasks":[{"id":"long","agent":"codex","task":"[fixture:wait]"}]
+            }}}),
+        ).await;
+        assert_eq!(duplicate["result"]["isError"], true, "{duplicate:#}");
+        assert!(duplicate["result"]["content"][0]["text"].as_str().unwrap().contains("已有协作正在执行"));
+        assert_eq!(dispatches(), "codex:delegate\nclaude:handoff\ncodex:wait\n");
+
+        // Explicitly targeting another project/worktree is not a duplicate:
+        // it gets its own room and can finish while the first worker is active.
+        let other = fixture.path().join("other project");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("fixture-project"), "galaxia-test").unwrap();
+        let (_, other_res) = mcp_call(
+            &bridge,
+            Some("chat-swarm-1"),
+            json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
+                "cwd": other,
+                "tasks":[{"id":"other","agent":"claude","task":"[fixture:other]"}]
+            }}}),
+        ).await;
+        let other_body = &other_res["result"]["structuredContent"];
+        assert_eq!(other_body["ok"], true, "{other_res:#}");
+        assert_ne!(other_body["room_id"], room_id);
+        assert_eq!(std::fs::read_to_string(other.join("dispatch.log")).unwrap(), "claude:other\n");
+        {
+            let nexus = state.nexus_state.read().await;
+            let active = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap();
+            assert_eq!(active.hive.as_ref().unwrap().status, "running");
+            let separate = nexus.swarm_rooms.iter().find(|r| Some(r.id.as_str()) == other_body["room_id"].as_str()).unwrap();
+            assert_eq!(Path::new(&separate.project_dir), other);
+        }
+        // Pause stops future dispatch, not an in-flight CLI's own execution.
+        // If the last worker finishes while paused, the room must still
+        // become terminal instead of remaining permanently blocked.
+        let (paused, _) = crate::commands::stella::galaxia::apply_intervention(
+            &state, &room_id, None, "", Some("pause"),
+        ).await.unwrap();
+        assert_eq!(paused.hive.unwrap().status, "paused");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(601)).await;
+        tokio::task::yield_now().await;
+        tokio::time::resume();
+        std::fs::write(project.join("release-worker"), "").unwrap();
+        let (_, long_res) = tokio::time::timeout(Duration::from_secs(10), long_call)
+            .await.expect("long worker returned").unwrap();
+        let long_body = &long_res["result"]["structuredContent"];
+        assert_eq!(long_body["ok"], true, "{long_res:#}");
+        assert_eq!(long_body["room_id"], room_id);
+        assert_eq!(long_body["results"][0]["reply"], "Codex 完成实现");
+        {
+            let nexus = state.nexus_state.read().await;
+            let run = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap().hive.as_ref().unwrap();
+            assert_eq!(run.status, "completed");
+            assert!(!run.paused);
+        }
+        assert_eq!(dispatches(), "codex:delegate\nclaude:handoff\ncodex:wait\n");
+        for marker in ["worker-started", "worker-finished", "release-worker"] {
+            std::fs::remove_file(project.join(marker)).unwrap();
+        }
+
+        // A valid-looking result on stdout followed by nonzero exit must be
+        // recorded as a failure and never dispatched again.
+        let (_, fail_res) = mcp_call(
+            &bridge,
+            Some("chat-swarm-1"),
+            json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
+                "tasks":[{"id":"fail","agent":"codex","task":"[fixture:fail]"}]
+            }}}),
+        ).await;
+        let failed = &fail_res["result"]["structuredContent"];
+        assert_eq!(failed["ok"], false, "{fail_res:#}");
+        assert_eq!(failed["room_id"], room_id);
+        assert_eq!(failed["results"][0]["status"], "error");
+        assert!(failed["results"][0]["error"].as_str().unwrap().contains("fixture exit failure"));
+        assert_eq!(dispatches(), "codex:delegate\nclaude:handoff\ncodex:wait\ncodex:fail\n");
+        {
+            let nexus = state.nexus_state.read().await;
+            let hive = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap().hive.as_ref().unwrap();
+            assert_eq!(hive.status, "failed");
+        }
+
+        // Use the same intervention handler as the Panel's hive_message
+        // command once the subprocess is definitely running. One queued
+        // task must also be skipped without ever launching a process.
+        {
+            let mut nexus = state.nexus_state.write().await;
+            let room = nexus.swarm_rooms.iter_mut().find(|r| r.id == room_id).unwrap();
+            room.hive.as_mut().unwrap().max_concurrency = 1;
+        }
+        let cancel = mcp_call(
+            &bridge,
+            Some("chat-swarm-1"),
+            json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"galaxia_disperse","arguments":{
+                "tasks":[
+                    {"id":"cancel","agent":"codex","task":"[fixture:cancel]"},
+                    {"id":"queued","agent":"claude","task":"[fixture:other]"}
+                ]
+            }}}),
+        );
+        let intervene = async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !project.join("worker-started").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.expect("worker actually dispatched");
+            let (room, _) = crate::commands::stella::galaxia::apply_intervention(
+                &state, &room_id, None, "", Some("cancel"),
+            ).await.unwrap();
+            assert_eq!(room.hive.unwrap().status, "cancelled");
+        };
+        let ((_, cancel_res), _) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(cancel, intervene)
+        }).await.expect("cancelled worker returns to caller");
+        let cancelled = &cancel_res["result"]["structuredContent"];
+        assert_eq!(cancelled["ok"], false, "{cancel_res:#}");
+        assert_eq!(cancelled["room_id"], room_id);
+        assert_eq!(cancelled["results"][0]["status"], "skipped");
+        assert_eq!(cancelled["results"][1]["id"], "queued");
+        assert_eq!(cancelled["results"][1]["status"], "skipped");
+        std::fs::write(project.join("release-worker"), "").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!project.join("worker-finished").exists(), "cancelled worker remained alive");
+        assert_eq!(dispatches(), "codex:delegate\nclaude:handoff\ncodex:wait\ncodex:fail\ncodex:cancel\n");
+        assert!(rx.try_recv().is_err(), "unexpected Herdr fixture request");
+        {
+            let metrics = bridge.metrics.lock().unwrap();
+            assert_eq!(metrics.active, 0);
+            assert_eq!(metrics.failed, 3, "duplicate, failed worker and cancelled worker");
+        }
         let nexus = state.nexus_state.read().await;
-        let room = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap();
-        let hive = room.hive.as_ref().unwrap();
-        assert_eq!(hive.origin.as_deref(), Some("chat-swarm-1"));
-        assert_eq!(hive.mode, "auto");
-        assert!(hive.steps.iter().any(|s| s.kind == "delegate" && s.status == "done"));
-        assert!(hive.steps.iter().any(|s| s.kind == "handoff" && s.status == "done"));
-        drop(nexus);
-        responder.await.unwrap();
+        let hive = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap().hive.as_ref().unwrap();
+        assert_eq!(hive.status, "cancelled");
+        let delegate_steps: Vec<_> = hive.steps.iter().filter(|s| s.kind == "delegate").collect();
+        assert_eq!(delegate_steps.len(), 5);
+        assert_eq!(delegate_steps[1].status, "done");
+        assert_eq!(delegate_steps[2].status, "error");
+        assert!(delegate_steps[2].result.is_none());
+        for step in &delegate_steps[3..] {
+            assert_eq!(step.status, "skipped");
+            assert!(step.result.is_none());
+        }
     }
 
     #[test]

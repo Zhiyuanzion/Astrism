@@ -948,7 +948,7 @@ fn spawn_auto_loop(
     });
 }
 
-async fn apply_intervention(
+pub(crate) async fn apply_intervention(
     state: &AppState,
     room_id: &str,
     request_id: Option<&str>,
