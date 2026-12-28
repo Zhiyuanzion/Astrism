@@ -6,7 +6,7 @@
 
 mod guide;
 mod discovery;
-pub(crate) use discovery::{explicit_inventory_request, KnownProject, ToolContext};
+pub(crate) use discovery::{KnownProject, ToolContext};
 use discovery::{normalize_path_key, Discovery};
 mod status;
 
@@ -148,14 +148,14 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "list_projects",
-                "description": "按需查找本机项目。默认 current 仅明确绑定的当前项目；search 按名称或路径匹配面板项目，all 仅用户明确要求全部项目时可用。默认不遍历历史或执行 Git，其他问题不要调用。",
+                "description": "查看工作区和面板中已知的本机项目。未传 scope 且无绑定项目时默认返回全部已知项目（all）；传 query 时按名称或路径搜索（search）。默认不遍历历史或执行 Git。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "scope": {"type":"string","enum":["current","search","all"],"description":"默认 current；search 需 query，all 需用户明确提出全量清单"},
+                        "scope": {"type":"string","enum":["all","search","current"],"description":"all 列出全部已知项目，search 按 query 搜索，current 仅查当前项目（未指定时自动回退为 all）"},
                         "query": {"type":"string","description":"search 的项目文件夹名称或路径关键词"},
-                        "include_history": {"type":"boolean","description":"仅明确需要旧会话项目时开启；search/current 仅检索已索引的相关历史，all 可发现更多历史项目。默认 false"},
-                        "include_git_branch": {"type":"boolean","description":"仅明确需要分支信息时开启，最多检查五个返回项目，默认 false"},
+                        "include_history": {"type":"boolean","description":"是否包含旧会话历史项目，默认 false"},
+                        "include_git_branch": {"type":"boolean","description":"是否探测 Git 分支信息，最多检查五个返回项目，默认 false"},
                         "offset": {"type":"integer","minimum":0,"description":"继续翻页时传上页 next_offset。"}
                     }
                 }
@@ -1926,7 +1926,9 @@ mod tests {
         };
         let known=vec![KnownProject{path:target.clone(),name:"星群工程".into()}];
         let context=ToolContext{known_projects:&known,..Default::default()};
-        assert!(execute_scoped(&state,"list_projects","{}",&context).await.is_err());
+        let (raw,_)=execute_scoped(&state,"list_projects","{}",&context).await.unwrap();
+        let result:Value=serde_json::from_str(&raw).unwrap();
+        assert_eq!(result["returned_projects"],2);
         let (raw,_)=execute_scoped(&state,"list_projects",r#"{"scope":"search","query":"星群工程"}"#,&context).await.unwrap();
         let result:Value=serde_json::from_str(&raw).unwrap();
         assert_eq!(result["returned_projects"],1);
@@ -1935,8 +1937,7 @@ mod tests {
         assert!(result["projects"][0]["is_git"].is_null());
         assert!(result["projects"][0]["path"].as_str().unwrap().contains("Astrism"));
         assert!(!raw.contains("Unrelated"));
-        let all=ToolContext{allow_inventory:true,known_projects:&known,..Default::default()};
-        let (raw,_)=execute_scoped(&state,"list_projects",r#"{"scope":"all"}"#,&all).await.unwrap();
+        let (raw,_)=execute_scoped(&state,"list_projects",r#"{"scope":"all"}"#,&context).await.unwrap();
         let result:Value=serde_json::from_str(&raw).unwrap();
         assert_eq!(result["returned_projects"],2);
         assert_eq!(result["history"],"not_requested");

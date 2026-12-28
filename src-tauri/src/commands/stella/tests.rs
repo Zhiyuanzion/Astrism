@@ -1,38 +1,17 @@
 use super::*;
 
 #[test]
-fn only_unambiguous_agent_progress_requests_skip_model_tool_selection() {
-    for (message, agent) in [
-        ("Codex 做到哪了", "codex"),
-        ("别查项目，看看 Codex 现在在干嘛", "codex"),
-        ("请不要查项目, Claude 进行到哪一步了？", "claude"),
-        ("请帮我查一下 @AGY 的状态", "agy"),
-        ("看看 Oh My Pi 的进度", "omp"),
-        ("Native status", "native"),
-        ("Aster status", "native"),
-        ("Aureole status", "native"),
-        ("看看 Aureole 的进度", "native"),
-        ("astrism-aureole status", "native"),
-        ("Astrism Native status", "native"),
-        ("看看 Aster 的进度", "native"),
-        ("astrism-aster status", "native"),
-    ] {
-        let policy = TurnPolicy::classify(message, None, true, false);
-        let call = direct_status_call(policy, message).unwrap_or_else(|| panic!("{message}"));
-        assert_eq!(call.name, "query_agent_status");
-        assert_eq!(serde_json::from_str::<Value>(&call.arguments).unwrap(), json!({"agent":agent}));
-        assert!(policy.allows(&call.name));
-    }
-    for message in [
-        "别查 Codex 的进度", "不用查项目，解释一下 BFS", "Astrism 群聊怎么创建",
-        "Codex 和 Claude 的进度", "看看 Codex 在项目 A 的状态", "当前群聊成员的状态",
-        "解释 Codex 状态是什么意思", "Codex 会话 abc 的进度", "看看 Codex-2 的状态",
-        "继续查", "看看插件 Unknown 的进度",
-    ] {
-        let policy = TurnPolicy::classify(message, Some("Codex 做到哪了"), true, true);
-        assert!(direct_status_call(policy, message).is_none(), "{message}");
-    }
-    assert!(direct_status_call(TurnPolicy::Conversation, "Codex 做到哪了").is_none());
+fn mode_entry_exposes_chat_and_work_only() {
+    let def = mode_entry_definition();
+    assert_eq!(def["function"]["name"], SELECT_MODE_TOOL);
+    assert_eq!(
+        def["function"]["parameters"]["properties"]["mode"]["enum"],
+        json!(["chat", "work"])
+    );
+    assert_eq!(parse_mode_choice(r#"{"mode":"chat"}"#).unwrap(), StellaMode::Chat);
+    assert_eq!(parse_mode_choice(r#"{"mode":"work"}"#).unwrap(), StellaMode::Work);
+    assert!(parse_mode_choice(r#"{"mode":"other"}"#).is_err());
+    assert!(parse_mode_choice("{}").is_err());
 }
 
 #[test]
@@ -154,12 +133,11 @@ fn builds_prompt_with_memories_and_live_context() {
     assert!(prompt.find("<persona>").unwrap() < prompt.find("stella-plan").unwrap());
     let chat = build_stella_brain_prompt("你好", &state, &docs, "");
     assert!(!chat.contains("stella-plan"));
-    assert!(!chat.contains("list_projects"));
+    assert!(chat.contains("select_mode"));
     assert!(chat.contains("足够就直接回答"));
     assert!(prompt.contains("足够就直接回答"));
     assert!(prompt.contains("不默认标题或列表"));
     assert!(prompt.contains("不同意见"));
-    assert!(prompt.contains("不把最近会话当当前项目"));
     assert!(!prompt.contains("项目绑定与统筹群聊入口"));
     assert!(prompt.ends_with("请安排实验"));
 }

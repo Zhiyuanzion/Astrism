@@ -902,39 +902,34 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_codex_progress_queries_use_only_matching_live_facts() {
-        use crate::commands::stella::{direct_status_call, tools, TurnPolicy};
+        use crate::commands::stella::tools;
         let (state, mut rx) = live_fixture();
-        for message in ["Codex 做到哪了", "别查项目，看看 Codex 现在在干嘛"] {
-            let policy = TurnPolicy::classify(message, None, false, false);
-            let call = direct_status_call(policy, message).expect("direct Agent status");
-            assert!(policy.allows(&call.name));
-            let context = tools::ToolContext::default();
-            let reply = async {
-                let (request, respond) = tokio::time::timeout(
-                    std::time::Duration::from_secs(2), rx.recv(),
-                ).await.unwrap().unwrap();
-                assert_eq!(request, json!({"method":"terminal.list","all":true}));
-                let mut unrelated = terminal(json!({"state":"idle"}));
-                unrelated["labels"]["agent"] = json!("claude");
-                unrelated["address"] = json!("other-terminal");
-                unrelated["cwd"] = json!(OTHER);
-                respond.send(json!({
-                    "terminals":[unrelated, terminal(json!({"state":"working"}))]
-                })).unwrap();
-            };
-            let (result, ()) = tokio::join!(
-                tools::execute_scoped(&state, &call.name, &call.arguments, &context),
-                reply,
-            );
-            let (raw, _) = result.unwrap();
-            let out: Value = serde_json::from_str(&raw).unwrap();
-            assert_eq!(out["matched_count"], 1);
-            assert_eq!(out["agents"][0]["agent"], "codex");
-            assert_eq!(out["agents"][0]["status"], "working");
-            assert!(!raw.contains("PRIVATE_") && !raw.contains("other-terminal"));
-            assert!(!raw.contains(OTHER));
-            assert!(rx.try_recv().is_err());
-        }
+        let context = tools::ToolContext::default();
+        let reply = async {
+            let (request, respond) = tokio::time::timeout(
+                std::time::Duration::from_secs(2), rx.recv(),
+            ).await.unwrap().unwrap();
+            assert_eq!(request, json!({"method":"terminal.list","all":true}));
+            let mut unrelated = terminal(json!({"state":"idle"}));
+            unrelated["labels"]["agent"] = json!("claude");
+            unrelated["address"] = json!("other-terminal");
+            unrelated["cwd"] = json!(OTHER);
+            respond.send(json!({
+                "terminals":[unrelated, terminal(json!({"state":"working"}))]
+            })).unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            tools::execute_scoped(&state, "query_agent_status", r#"{"agent":"codex"}"#, &context),
+            reply,
+        );
+        let (raw, _) = result.unwrap();
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(out["matched_count"], 1);
+        assert_eq!(out["agents"][0]["agent"], "codex");
+        assert_eq!(out["agents"][0]["status"], "working");
+        assert!(!raw.contains("PRIVATE_") && !raw.contains("other-terminal"));
+        assert!(!raw.contains(OTHER));
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

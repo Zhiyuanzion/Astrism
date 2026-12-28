@@ -1,7 +1,7 @@
-//! Pure project discovery policy; no filesystem, history reads or Git calls.
+//! Project discovery policy for Stella's `list_projects` tool.
 use serde_json::Value;
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct KnownProject {
     pub path: String,
     #[serde(default)]
@@ -12,7 +12,6 @@ pub(crate) struct KnownProject {
 pub(crate) struct ToolContext<'a> {
     pub cwd: Option<&'a str>,
     pub known_projects: &'a [KnownProject],
-    pub allow_inventory: bool,
 }
 
 pub(super) fn normalize_path_key(raw: &str) -> String {
@@ -29,59 +28,6 @@ pub(super) fn normalize_path_key(raw: &str) -> String {
     {
         trimmed.to_string()
     }
-}
-
-/// The only extra authorization gate is a full inventory; ordinary targeted
-/// lookups never rely on brittle natural-language classification. A vague or
-/// negated request must not widen the scope selected by the tool call.
-pub(crate) fn explicit_inventory_request(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    if [
-        "不要",
-        "不想",
-        "不需要",
-        "不用",
-        "无需",
-        "不必",
-        "禁止",
-        "停止",
-        "别检索",
-        "别扫描",
-        "别查",
-        "别列",
-        "别看",
-        "别搜索",
-        "别遍历",
-        "为什么",
-        "动不动",
-        "not ",
-        "don't ",
-        "don’t ",
-        "without ",
-        "no need",
-        "why ",
-    ]
-    .iter()
-    .any(|w| m.contains(w))
-    {
-        return false;
-    }
-
-    // The quantifier must refer to the projects themselves. In particular,
-    // "项目有哪些文件" and "list all files in my project" stay targeted.
-    static INVENTORY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?x)
-            (?:
-                (?:所有|全部|全量|各个?|有哪些|都有什么|有多少个?)的? \s* (?:项目|仓库|工作区)
-                    (?:列表|清单)? \s* (?:$|[，。？！、,.;!?；的中里下和及并])
-              | (?:列出|列一下)(?:我|本机|当前)?的? \s* (?:项目|仓库|工作区)
-                    \s* (?:$|[，。？！、,.;!?；])
-              | (?:项目|仓库|工作区) (?:列表|清单|都?有哪些|有多少个?) \s* (?:$|[，。？！、,.;!?；])
-              | \b(?:all|which|what|list|how\s+many)\s+(?:(?:my|our|the)\s+)?(?:projects|repos|repositories|workspaces)\b
-              | \b(?:project|repository|repo|workspace)\s+list\b
-            )").expect("valid project inventory pattern")
-    });
-    INVENTORY.is_match(&m)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,15 +50,18 @@ impl Discovery {
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let scope =
-            args["scope"]
-                .as_str()
-                .unwrap_or(if query.is_some() { "search" } else { "current" });
+        let scope = args["scope"].as_str().unwrap_or(if query.is_some() {
+            "search"
+        } else if context.cwd.is_some() {
+            "current"
+        } else {
+            "all"
+        });
         let scope = match scope {
-            "current" => {
-                let cwd = context.cwd.ok_or("当前没有绑定项目。请提供明确的项目名称/路径，或在用户要求查看全部项目时选择 all")?;
-                DiscoveryScope::Current(normalize_path_key(cwd))
-            }
+            "current" => match context.cwd {
+                Some(cwd) => DiscoveryScope::Current(normalize_path_key(cwd)),
+                None => DiscoveryScope::All,
+            },
             "search" => {
                 let q = query.ok_or("search 需要具体项目名称或路径")?;
                 if q.chars().count() > 256 {
@@ -124,12 +73,7 @@ impl Discovery {
                 }
                 DiscoveryScope::Search(q)
             }
-            "all" if context.allow_inventory => DiscoveryScope::All,
-            "all" => {
-                return Err(
-                    "只有用户明确要求查看所有项目时才可使用 all；针对具体项目请选择 search".into(),
-                )
-            }
+            "all" => DiscoveryScope::All,
             _ => return Err("未知项目查找范围".into()),
         };
         Ok(Self {
@@ -178,25 +122,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn unqualified_request_has_no_discovery_and_never_scans_or_probes_git() {
-        assert!(Discovery::parse(&json!({}), &ToolContext::default()).is_err());
-        assert!(Discovery::parse(
-            &json!({"include_history":true,"include_git_branch":true}),
-            &ToolContext::default()
-        )
-        .is_err());
+    fn defaults_to_all_when_no_cwd_and_current_when_cwd_is_present() {
+        let fallback = Discovery::parse(&json!({}), &ToolContext::default()).unwrap();
+        assert_eq!(fallback.name(), "all");
+        assert!(fallback.matches("/projects/any"));
+        assert!(!fallback.include_history && !fallback.scan_history() && !fallback.include_git);
+
         let context = ToolContext {
             cwd: Some("/projects/Astrism"),
             ..Default::default()
         };
         let current = Discovery::parse(&json!({}), &context).unwrap();
+        assert_eq!(current.name(), "current");
         assert!(current.matches("/projects/Astrism"));
         assert!(!current.matches("/projects/other"));
         assert!(!current.include_history && !current.scan_history() && !current.include_git);
     }
 
     #[test]
-    fn specific_search_matches_path_or_display_name_before_inspection() {
+    fn specific_search_matches_path_or_display_name() {
         let context = ToolContext::default();
         let direct =
             Discovery::parse(&json!({"scope":"search","query":"Astrism"}), &context).unwrap();
@@ -215,65 +159,12 @@ mod tests {
     }
 
     #[test]
-    fn an_inventory_must_quantify_projects_not_files_or_branches() {
-        let all = json!({"scope":"all", "include_history":true, "include_git_branch":true});
-        for message in [
-            "看看这个项目有哪些文件",
-            "列出项目的所有分支",
-            "查看仓库里有多少个目录",
-            "列出项目文件",
-            "列出项目 目录",
-            "找一下 Astrism 项目里的全部测试",
-            "不用列出所有项目，只看 Astrism",
-            "别列出全部仓库",
-            "别遍历所有项目",
-            "项目列表组件在哪里",
-            "list all files in this project",
-            "list project files",
-            "check all project branches",
-            "without listing all projects, check the current repo",
-            "don't scan all repositories",
-        ] {
-            let context = ToolContext {
-                allow_inventory: explicit_inventory_request(message),
-                ..Default::default()
-            };
-            assert!(Discovery::parse(&all, &context).is_err(), "{message}");
-        }
-        for message in [
-            "列出项目",
-            "列出我的项目",
-            "我有哪些项目？",
-            "列出本机所有的项目",
-            "查看仓库列表",
-            "看看我有多少个工作区",
-            "盘点当前各项目的目录和 Git 分支",
-            "list my projects",
-            "show all repositories",
-            "which workspaces do I have?",
-        ] {
-            assert!(explicit_inventory_request(message), "{message}");
-        }
-    }
-
-    #[test]
-    fn all_requires_explicit_user_inventory_and_optional_history_git_flags() {
-        assert!(!explicit_inventory_request("你好"));
-        assert!(!explicit_inventory_request("为什么动不动检索所有项目"));
-        assert!(!explicit_inventory_request("不要列出所有项目"));
-        assert!(explicit_inventory_request("列出所有项目"));
-        assert!(explicit_inventory_request("我有哪些项目"));
-        assert!(explicit_inventory_request("list my projects"));
-        assert!(Discovery::parse(&json!({"scope":"all"}), &ToolContext::default()).is_err());
-        let inventory = ToolContext {
-            allow_inventory: true,
-            ..Default::default()
-        };
-        let all = Discovery::parse(&json!({"scope":"all"}), &inventory).unwrap();
+    fn all_scope_is_always_allowed() {
+        let all = Discovery::parse(&json!({"scope":"all"}), &ToolContext::default()).unwrap();
         assert!(all.matches("/projects/other") && !all.scan_history() && !all.include_git);
         let expanded = Discovery::parse(
             &json!({"scope":"all","include_history":true,"include_git_branch":true}),
-            &inventory,
+            &ToolContext::default(),
         )
         .unwrap();
         assert!(expanded.scan_history() && expanded.include_git);
