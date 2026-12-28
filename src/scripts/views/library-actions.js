@@ -49,6 +49,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   const topbarActions = [
     ["#herdr-sidechat-open", "旁聊"],
     ["#dev-browser-open", "开发浏览器"],
+    ["#project-terminal-open", "项目终端"],
     ["#lumen-session-btn", "Lumen"],
     ["#galaxia-open", "Galaxia"],
     ["#chief-starmap-open", "星图"],

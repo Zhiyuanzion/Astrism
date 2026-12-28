@@ -1,0 +1,18 @@
+#project-terminal-panel {
+  display:flex;flex:1 0 40%;min-width:240px;min-height:0;flex-direction:column;
+  margin-left:8px;border:1px solid var(--line);border-radius:10px;overflow:hidden;
+  background:#101720;color:#e2e8f1;
+}
+#project-terminal-panel[hidden]{display:none}
+#project-terminal-panel header {
+  display:flex;gap:6px;align-items:center;padding:6px 8px;
+  border-bottom:1px solid var(--line);background:var(--surface-paper);color:var(--ink);
+}
+#project-terminal-panel header strong{flex:1;font-size:13px}
+#project-terminal-panel [data-terminal-cwd],#project-terminal-panel [data-terminal-status]{
+  color:#9aaabc;font-size:11px;padding:4px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+#project-terminal-panel [data-terminal-screen]{flex:1;min-height:0;overflow:hidden;padding:4px 6px}
+#project-terminal-panel [data-terminal-screen] .xterm{height:100%}
+#project-terminal-panel .project-terminal-instance{width:100%;height:100%}
+#project-terminal-panel .project-terminal-instance[hidden]{display:none}

@@ -62,7 +62,7 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build release binary
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism --bin aureole
 
       - name: Stage artifact & checksum
         shell: pwsh
@@ -70,8 +70,12 @@ jobs:
           $dist = "dist"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item "src-tauri/target/release/astrism.exe" "$dist/astrism-windows-x64.exe"
-          $hash = (Get-FileHash "$dist/astrism-windows-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  astrism-windows-x64.exe" | Set-Content -Path "$dist/SHA256SUMS.txt" -Encoding ascii
+          Copy-Item "src-tauri/target/release/aureole.exe" "$dist/aureole.exe"
+          $lines = Get-ChildItem "$dist/*.exe" | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -Path "$dist/SHA256SUMS.txt" -Encoding ascii
 
       - name: Upload Windows binary artifact
         uses: actions/upload-artifact@v4

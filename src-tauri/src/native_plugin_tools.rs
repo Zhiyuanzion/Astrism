@@ -5,7 +5,6 @@ use crate::models::{now_ms, AppState};
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(test)]
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 pub const MAX_UI_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -88,6 +87,7 @@ pub(crate) fn persist_ui_widget(config_path: &Path, payload: &Value) {
 
 enum BackendSource {
     App(AppHandle),
+    Terminal(Arc<AppState>, Arc<crate::agent_hooks::Hooks>),
     #[cfg(test)]
     Test {
         state: Arc<AppState>,
@@ -127,6 +127,14 @@ impl Backend {
         Self { source: BackendSource::App(app), native: None }
     }
 
+    pub(crate) fn terminal(state: Arc<AppState>, hooks: Arc<crate::agent_hooks::Hooks>) -> Self {
+        Self { source: BackendSource::Terminal(state, hooks), native: None }
+    }
+
+    pub(crate) fn is_terminal(&self) -> bool {
+        matches!(&self.source, BackendSource::Terminal(..))
+    }
+
     #[cfg(test)]
     pub(crate) fn test(state: Arc<AppState>, ui_events: Arc<tokio::sync::Mutex<Vec<Value>>>) -> Self {
         Self { source: BackendSource::Test { state, ui_events }, native: None }
@@ -137,9 +145,17 @@ impl Backend {
         self
     }
 
+    pub(crate) async fn terminal_tool_checked(&self, sid: &str, cwd: &str, name: &str) -> Result<(), String> {
+        if let BackendSource::Terminal(_, hooks) = &self.source {
+            hooks.eval_event_async("ToolCall", sid, "native", cwd, name, "").await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn app_handle(&self) -> Option<&AppHandle> {
         match &self.source {
             BackendSource::App(app) => Some(app),
+            BackendSource::Terminal(..) => None,
             #[cfg(test)]
             BackendSource::Test { .. } => None,
         }
@@ -154,6 +170,7 @@ impl Backend {
                 app.emit("hub-ui-render", payload)
                     .map_err(|e| format!("推送 Iris 渲染事件失败：{e}"))
             }
+            BackendSource::Terminal(..) => Err("Iris 可视化需要桌面应用".into()),
             #[cfg(test)]
             BackendSource::Test { state, ui_events } => {
                 persist_ui_widget(&state.config_path, &payload);
@@ -168,6 +185,7 @@ impl Backend {
             BackendSource::App(app) => app
                 .emit(event, payload)
                 .map_err(|e| format!("推送事件 {event} 失败：{e}")),
+            BackendSource::Terminal(..) => Ok(()),
             #[cfg(test)]
             BackendSource::Test { ui_events, .. } => {
                 ui_events
@@ -182,6 +200,7 @@ impl Backend {
     fn state(&self) -> &AppState {
         match &self.source {
             BackendSource::App(app) => app.state::<AppState>().inner(),
+            BackendSource::Terminal(state, _) => state,
             #[cfg(test)]
             BackendSource::Test { state, .. } => state,
         }
@@ -727,7 +746,7 @@ impl Backend {
                     app, &scope.session_id, scope.cwd.as_deref().unwrap_or(""), &scope.agent, name,
                 ).await?;
             }
-            Ok(())
+            self.terminal_tool_checked(&scope.session_id, scope.cwd.as_deref().unwrap_or(""), name).await
         }).await
     }
 

@@ -1,3 +1,4 @@
+import { installProjectTerminal } from "./project-terminal.js";
 import { installDevBrowser } from "./dev-browser.js";
 import { installSideChat } from "./side-chat.js";
 import { createHypernovaController, renderAureoleUserInput, renderHypernovaGoal, renderHypernovaPlan, renderHypernovaQuestions } from "./hypernova.js";
@@ -280,6 +281,7 @@ export function initHerdrView(container, hooks = {}) {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
             <span>Lumen</span>
           </button>
+          <button type="button" class="btn btn-sm" id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false">项目终端</button>
           <button type="button" class="btn btn-sm" id="dev-browser-open" hidden aria-controls="dev-browser-panel" aria-expanded="false">开发浏览器</button>
           <button type="button" class="btn btn-sm" id="herdr-sidechat-open" hidden aria-controls="herdr-sidechat" aria-expanded="false" title="打开独立旁聊">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8M8 11h5"/></svg><span>旁聊</span>
@@ -338,6 +340,12 @@ export function initHerdrView(container, hooks = {}) {
       </div>
       <div class="galaxia-resizer" id="galaxia-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
       <aside id="galaxia-panel" hidden aria-label="Galaxia 实时协作"></aside>
+      <aside id="project-terminal-panel" hidden aria-label="项目终端">
+        <header><strong>项目终端</strong><button type="button" class="btn btn-sm" data-terminal-interrupt disabled title="向当前程序发送 Ctrl+C">中断</button>
+          <button type="button" class="btn btn-sm" data-terminal-restart hidden>新终端</button>
+          <button type="button" class="icon-mini-btn" data-terminal-close title="关闭并结束终端" aria-label="关闭并结束终端">×</button></header>
+        <div data-terminal-cwd></div><div data-terminal-status role="status"></div><div data-terminal-screen></div>
+      </aside>
       <aside id="dev-browser-panel" hidden aria-label="开发浏览器">
         <header><strong>开发浏览器</strong><button class="icon-mini-btn" data-browser-close aria-label="关闭浏览器">×</button></header>
         <form><button type="button" class="icon-mini-btn" data-browser-nav="back" title="后退" aria-label="后退">‹</button>
@@ -1371,6 +1379,7 @@ export function initHerdrView(container, hooks = {}) {
     }
     return visibleMessages(sid,detail);
   }
+  const projectTerminal = installProjectTerminal(container);
   const devBrowser = installDevBrowser(container);
   window.addEventListener("dev-browser-error",e=>library.notify(e.detail));
   const sideChat = installSideChat(container, {
@@ -1712,7 +1721,7 @@ export function initHerdrView(container, hooks = {}) {
     const effectiveView = viewName === "temp_chat" ? "new_chat" : viewName;
     disposeProjectHub();
     activeSubView = effectiveView;
-    if (effectiveView !== "chat") {sideChat.sync(null);devBrowser.sync(null);}
+    if (effectiveView !== "chat") {sideChat.sync(null);devBrowser.sync(null);projectTerminal.sync(null);}
     library.topState();
     const isChat = effectiveView === "chat";
     const isChief = effectiveView === "chief";
@@ -2787,6 +2796,7 @@ export function initHerdrView(container, hooks = {}) {
     const chatSession = isChatSid ? store.herdr.agentSessions.find((s) => s.id === sid) : null;
     sideChat.sync(chatSession && catalogKey(chatSession.agent) === "native" ? chatSession : null);
     devBrowser.sync(chatSession?.id || null);
+    projectTerminal.sync(chatSession?.cwd ? chatSession.id : null);
     const termSession = !isChatSid && !isPastSid ? store.herdr.sessions.find((s) => s.id === sid) : null;
     const pastEntry = isPastSid ? historySessions.find((h) => `past:${h.id}` === sid) : null;
 

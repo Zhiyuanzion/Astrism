@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncRead, AsyncReadExt};
 pub(crate) mod lsp;
 mod context;
+pub(crate) mod tui;
 pub(crate) mod user_input;
 use super::agent_engine::TraceHandle;
 
@@ -574,7 +575,7 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
 fn emit(app: &AppHandle, sid: &str, kind: &str, content: &str, raw: Value) {
     let _ = app.emit("herdr-log", json!({"session_id":sid,"kind":kind,"content":content,"raw":raw,"timestamp_ms":now_ms()}));
 }
-struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>, sid: &'a str, round_id: String, stream_assistant:bool,
+struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>, sid: &'a str, round_id: String, stream_assistant:bool, terminal:bool,
     actual_model:Mutex<Option<String>>,actual_thinking:Mutex<Option<String>>,estimated_request:AtomicUsize }
 impl plugins::DeltaSink for Sink<'_> {
     fn require_complete(&self)->bool {true}
@@ -587,6 +588,7 @@ impl plugins::DeltaSink for Sink<'_> {
 
     fn emit<'a>(&'a self, delta: &'a str, _accumulated: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
+            if self.terminal && self.stream_assistant { tui::write_output(delta); }
             if let Some(app) = self.app.filter(|_|self.stream_assistant) {
                 emit(app, self.sid, "assistant", delta, json!({"delta":true,"itemId":self.round_id}));
             }
@@ -611,6 +613,15 @@ async fn verify_lumen_scope(cwd:&str,scope:Option<&super::project_arch::features
         return Err("工作树或分支已变化；为避免沿用旧上下文，请开启新的 Aureole 会话".into());
     }
     Ok(())
+}
+
+async fn confirm_tool(app: Option<&AppHandle>, backend: &Backend, session: &AgentChatSession,
+    name: &str, detail: &str) -> Result<bool, String> {
+    if backend.is_terminal() {
+        return tui::confirm(name, detail).await;
+    }
+    let app = app.ok_or("没有可用的用户审批界面，工具未执行")?;
+    super::approvals::native_consent(app, session, name, detail).await
 }
 
 async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatSession, backend: &Backend,
@@ -642,8 +653,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
                 if readonly { return Err("当前对话为只读模式，工具未执行".into()); }
                 if !auto_approve {
                     let detail = serde_json::to_string_pretty(&args).map_err(|e| e.to_string())?;
-                    let app = app.ok_or("没有可用的用户审批界面，工具未执行")?;
-                    if !super::approvals::native_consent(app, session, name, &detail).await? {
+                    if !confirm_tool(app, backend, session, name, &detail).await? {
                         return Err("用户拒绝此操作；未执行".into());
                     }
                 }
@@ -662,6 +672,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
     if let Some(app) = app {
         crate::agent_hooks::native_tool_checked(app, &session.id, &session.cwd, "native", name).await?;
     }
+    backend.terminal_tool_checked(&session.id, &session.cwd, name).await?;
     if name == "read_command_output" {
         return read_command_output(&session.id, &args).map(compact);
     }
@@ -699,19 +710,19 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         } else { None };
         let skip_consent = auto_approve || (effective_mode == "acceptEdits" && name == "write_file");
         if !skip_consent {
-            let app = app.ok_or("没有可用的用户审批界面，工具未执行")?;
             let detail = if let Some(prepared) = &approved_file {
                 prepared.detail.clone()
             } else {
                 format!("工作目录: {}\n本地进程，不是沙箱。\n{}", session.cwd, serde_json::to_string_pretty(&args).unwrap_or_default())
             };
-            if !super::approvals::native_consent(app, session, name, &detail).await? {
+            if !confirm_tool(app, backend, session, name, &detail).await? {
                 return Err("用户拒绝此操作；未执行".into());
             }
         }
         if let Some(app) = app {
             crate::agent_hooks::native_tool_checked(app, &session.id, &session.cwd, "native", name).await?;
         }
+        backend.terminal_tool_checked(&session.id, &session.cwd, name).await?;
         verify_lumen_scope(&session.cwd,lumen_scope).await?;
         let record_lumen={
             let cfg = state.config.read().await;
@@ -826,6 +837,12 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
     let mut defs = local_defs();
     if cfg!(target_os="windows") && app.is_some() && matches!(policy,RunPolicy::Normal) {defs.push(super::webdev::definition());}
     defs.extend(native::native_definitions(&cfg));
+    if backend.is_terminal() {
+        // These tools require a running Astrism desktop/panels; don't offer
+        // a capability the terminal cannot actually fulfill.
+        defs.retain(|d| !matches!(d["function"]["name"].as_str().unwrap_or_default(),
+            "iris_render" | "iris_edit_intent" | "galaxia_disperse" | "galaxia_handoff"));
+    }
     if !cfg.is_plugin_disabled("lumen") { defs.push(context::history_definition()); }
     let mut defs = filter_defs(defs, &plugin_cfg, readonly)?;
     defs.retain(|d|policy.allows(d["function"]["name"].as_str().unwrap_or_default()));
@@ -851,6 +868,9 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
         plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
     let mut messages=context::messages(state,&cfg,session,prompt,&turns,readonly,collaboration_mode,goal,hypernova_exec,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
+    if backend.is_terminal() {
+        messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
+    }
     turns.push(turn("user", user_id.clone(), vec![text_block(prompt)]));
     turns.push(turn("assistant", assistant_id, Vec::new()));
     save(&state.config_path,&session.id,&turns)?;
@@ -899,7 +919,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             turns.push(turn("assistant",format!("{note_id}-assistant"),Vec::new()));
             save(&state.config_path,&session.id,&turns)?;
         }
-        let sink = Sink { trace, round, app, sid: &session.id, round_id: format!("{user_id}-{round}"),stream_assistant:true,actual_model:Default::default(),actual_thinking:Default::default(),estimated_request:AtomicUsize::new(0) };
+        let sink = Sink { trace, round, app, sid: &session.id, round_id: format!("{user_id}-{round}"),stream_assistant:true,terminal:backend.is_terminal(),actual_model:Default::default(),actual_thinking:Default::default(),estimated_request:AtomicUsize::new(0) };
         if compactor.is_some() && state.config.read().await.plugins.is_plugin_disabled("lumen") {
             compactor=None;
             catalog.disable_lumen();
@@ -968,6 +988,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
                 }
             }
             if let Some(app) = app { emit(app,&session.id,"tool",&tc.name,json!({"phase":"start","toolCallId":id,"toolName":tc.name,"args":if tc.name=="request_user_input"{args.as_ref().ok().and_then(|a|serde_json::from_str::<Value>(&user_input::format_questions_preview(a)).ok())}else{args.as_ref().ok().cloned()}})); }
+            if backend.is_terminal() { tui::write_output(&format!("\n[tool] {}\n", tc.name)); }
             let ui_args = (tc.name == "request_user_input").then(|| args.as_ref().ok().cloned()).flatten();
             let result = if user_input::has_live_notes(&session.id) {
                 Err("用户已补充条件，未执行旧工具调用；先处理新条件".into())
@@ -978,6 +999,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
                 Ok(args) if tc.name=="load_tools" => catalog.activate(&args),
                 Ok(args) if tc.name=="request_user_input" => match app {
                     Some(app) => user_input::ask(app, &session.id, &id, &args).await,
+                    None if backend.is_terminal() => tui::ask(&args).await,
                     None => Err("没有可用的用户提问界面，无法调用 request_user_input".into()),
                 },
                 Ok(args) if args.is_object() => execute(app,state,session,&backend,&tc.name,args,readonly,effective_mode,&policy,lumen_scope.as_ref().filter(|_|checkpoint.is_some())).await,
@@ -1006,10 +1028,16 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
                     if let Some(app) = app {
                         emit(app, &session.id, "plan", "", json!({"plan": validated["steps"]}));
                     }
+                    if backend.is_terminal() {
+                        tui::show_plan(&validated);
+                    }
                 }
             }
             trace.stage("Aureole 工具",&tc.name,if error{"error"}else{"active"},text.chars().count(),if error{"调用失败"}else{"调用成功"},None);
             if let Some(app) = app { emit(app,&session.id,"tool",&text,json!({"phase":"end","toolCallId":id,"toolName":tc.name,"isError":error})); }
+            if backend.is_terminal() {
+                tui::tool_result(&tc.name, &text, error);
+            }
             let result_preview = if error {
                 "工具未执行或执行失败（详情见本轮回复）".into()
             } else if tc.name == "request_user_input" {
@@ -1143,7 +1171,7 @@ async fn headless_inner(
         } else {
             format!("hn-{}-{round}", now_ms())
         };
-        let sink = Sink { trace, round, app: stream_app, sid: stream_sid, round_id, stream_assistant:false, actual_model:Default::default(), actual_thinking:Default::default(), estimated_request:AtomicUsize::new(0) };
+        let sink = Sink { trace, round, app: stream_app, sid: stream_sid, round_id, stream_assistant:false, terminal:false, actual_model:Default::default(), actual_thinking:Default::default(), estimated_request:AtomicUsize::new(0) };
         if let Some(c)=&mut compactor {
             if c.should_compact(&messages,&defs,&model,thinking) {c.compact(&mut messages,&defs,&model,thinking,trace);}
         }else{context::compact_results(&mut messages,budget.tools);}

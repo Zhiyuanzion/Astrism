@@ -44,6 +44,9 @@ jobs:
         working-directory: src-tauri
         run: cargo tauri build -- --locked
 
+      - name: Build Aureole console executable
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
+
       - name: Collect release assets & SHA256SUMS
         shell: pwsh
         run: |
@@ -54,6 +57,8 @@ jobs:
           if (Test-Path $exe) {
             Copy-Item $exe "$out/astrism-windows-x64-portable.exe"
           }
+
+          Copy-Item "src-tauri/target/release/aureole.exe" "$out/aureole.exe"
 
           $msiFiles = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
           foreach ($f in $msiFiles) { Copy-Item $f.FullName $out }

@@ -320,6 +320,9 @@ async function invokeCmd(cmd, args = {}) {
     throw new Error("浏览器预览不能上传或读取本机附件，请使用 Panel 桌面客户端。");
   }
   switch (cmd) {
+    case "project_terminal_open":
+    case "project_terminal_action":
+      throw new Error("浏览器预览无法使用本机终端，请在 Astrism 桌面应用打开。");
     case "agent_engine_list_traces":
       return previewTraces.slice();
     case "agent_engine_clear_traces":
@@ -1122,6 +1125,8 @@ async function invokeCmd(cmd, args = {}) {
 }
 
 export const api = {
+  projectTerminalOpen: (sessionId, rows, cols) => invokeCmd("project_terminal_open", {sessionId, rows, cols}),
+  projectTerminalAction: (sessionId, terminalId, action, extra={}) => invokeCmd("project_terminal_action", {sessionId, terminalId, action, ...extra}),
   browserPanel: (sessionId, action, extra={}) => invokeCmd("browser_panel",{sessionId,action,...extra}),
   bridgeStatus: () => invokeCmd("hub_mcp_info"),
   agentEngineListTraces: () => invokeCmd("agent_engine_list_traces"),
