@@ -446,9 +446,12 @@ mod tests {
         fs::write(root.join(".gitignore"), "dirty").unwrap();
         fs::write(root.join("secret"), "private").unwrap();
         tree.setup(&cwd).await.unwrap();
-        assert_eq!(
-            fs::read_to_string(target.join(".gitignore")).unwrap(),
-            "ignored\n"
+        // Git may materialize CRLF for text files (e.g. core.autocrlf=true
+        // on Windows). Accept only the two exact checkout representations.
+        let checked_out = fs::read(target.join(".gitignore")).unwrap();
+        assert!(
+            matches!(checked_out.as_slice(), b"ignored\n" | b"ignored\r\n"),
+            "pinned checkout has unexpected .gitignore bytes: {checked_out:?}"
         );
         assert!(!target.join("secret").exists());
         assert_eq!(
