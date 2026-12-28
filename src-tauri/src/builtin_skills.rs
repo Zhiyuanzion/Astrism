@@ -49,6 +49,16 @@ pub const GRILL_WITH_DOCS_SKILL: BuiltinSkill = BuiltinSkill {
     content: include_str!("../builtin_skills/grill-with-docs/SKILL.md"),
 };
 
+pub const GALAXIA_COLLABORATION_SKILL: BuiltinSkill = BuiltinSkill {
+    id: "galaxia-collaboration",
+    content: include_str!("../builtin_skills/galaxia-collaboration/SKILL.md"),
+};
+
+pub const IRIS_VISUALIZATION_SKILL: BuiltinSkill = BuiltinSkill {
+    id: "iris-visualization",
+    content: include_str!("../builtin_skills/iris-visualization/SKILL.md"),
+};
+
 /// Optional, self-contained skills exposed in Aureole’s native tool catalog.
 pub const AUREOLE_SKILLS: &[BuiltinSkill] = &[
     GRILL_ME_SKILL,
@@ -57,6 +67,8 @@ pub const AUREOLE_SKILLS: &[BuiltinSkill] = &[
     IMPROVE_CODEBASE_ARCHITECTURE_SKILL,
     HANDOFF_SKILL,
     GRILL_WITH_DOCS_SKILL,
+    GALAXIA_COLLABORATION_SKILL,
+    IRIS_VISUALIZATION_SKILL,
 ];
 
 impl BuiltinSkill {
@@ -78,6 +90,8 @@ pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[
     IMPROVE_CODEBASE_ARCHITECTURE_SKILL,
     HANDOFF_SKILL,
     GRILL_WITH_DOCS_SKILL,
+    GALAXIA_COLLABORATION_SKILL,
+    IRIS_VISUALIZATION_SKILL,
 ];
 
 /// Register all bundled built-in skills into Magpie's resource library and

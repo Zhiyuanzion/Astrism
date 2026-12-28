@@ -45,7 +45,7 @@ Aureole 的可选 lsp_query 通过原生 stdio LSP 查询定义、引用、Hover
 ## aureole-skills-webdev | 内置 Skills 与开发浏览器
 关键词：Aureole|Skill|技能|grill-me|grill-with-docs|diagnosing-bugs|code-review|handoff|improve-codebase-architecture|旁聊|浏览器|WebDev|localhost|DOM|控制台|网络|截图
 
-普通 Aureole 会话可在输入框用 /技能名，或让模型根据任务选择内置 Skill。read_skill 只加载选中的指导全文，不会自动扩大工具权限。内置 grill-me 用于对齐，grill-with-docs 用于领域术语与决策，diagnosing-bugs 用于复现定位，code-review 用于审查，improve-codebase-architecture 用于发现架构改进点，handoff 用于交接精简上下文。这些都是可选工作方法，不强制用于所有轮次。
+普通 Aureole 会话可在输入框用 /技能名，或让模型根据任务选择内置 Skill。read_skill 只加载选中的指导全文，不会自动扩大工具权限。内置 grill-me 用于对齐，grill-with-docs 用于领域术语与决策，diagnosing-bugs 用于复现定位，code-review 用于审查，improve-codebase-architecture 用于发现架构改进点，handoff 用于交接精简上下文，galaxia-collaboration 指导实际委派与协作，iris-visualization 指导功能地图、轻量组件与 Boost 报告。这些都是可选工作方法，不强制用于所有轮次。
 
 Windows 会话右上角「··· → 开发浏览器」打开独立 WebView2 面板，可手动浏览 HTTP(S) 页面、返回、前进和刷新。Aureole 原生 webdev 工具可在同一会话打开的本机开发页面使用 navigate、snapshot、inspect、diagnostics、click、type、reload、screenshot；普通导航和读取无需额外审批，点击与输入沿用当前会话权限。diagnostics 提供控制台与网络状态，截图保存真实 PNG 路径（不自动作为模型视觉输入）。浏览器不继承用户系统浏览器的登录数据；外部页面不能调用主应用 IPC。首版仅本机开发页面可由 Agent 操作。
 
