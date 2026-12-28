@@ -222,9 +222,13 @@ pub(super) async fn run_auto_loop(
                         .unwrap_or_else(|| "confirm".into())
                 };
                 if dispersion_mode == "confirm" {
+                    let source = crate::worktrees::task_source(&cwd).await.ok();
                     let pending_tasks: Vec<PendingDispersionTask> = tasks
                         .iter()
                         .map(|t| PendingDispersionTask {
+                            worktree: source.as_ref().and_then(|base| {
+                                crate::worktrees::TaskTree::candidate(base, &nexus_id())
+                            }),
                             id: t.id.clone(),
                             agent: t.agent.clone(),
                             role: t.role.clone(),
@@ -242,7 +246,11 @@ pub(super) async fn run_auto_loop(
                     edit_state(state, |m| {
                         let room = swarm_room_mut(m, &room_id)?;
                         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                        if ctrl.is_cancelled() || run.status == "cancelled" || room.project_dir != cwd {
+                            return Err("任务已中止或项目已变化".into());
+                        }
                         run.pending_dispersion = Some(PendingDispersion {
+                            id: nexus_id(),
                             plan: plan.clone(),
                             tasks: pending_tasks,
                             created_at_ms: now_ms(),
@@ -307,6 +315,7 @@ pub(super) async fn run_auto_loop(
                                 tasks = edited
                                     .into_iter()
                                     .map(|t| DelegateTask {
+                                        worktree: t.worktree,
                                         id: t.id,
                                         agent: t.agent,
                                         role: t.role,
@@ -405,6 +414,11 @@ pub(super) async fn run_auto_loop(
                             id: step_id.clone(),
                             agent: t.agent.clone(),
                             kind: "delegate".into(),
+                            task_id: Some(t.id.clone()),
+                            task: Some(t.task.clone()),
+                            files_boundary: t.files_boundary.clone(),
+                            worktree: t.worktree.clone(),
+                            worktree_state: t.worktree.as_ref().map(|_| "planned".to_owned()),
                             status: "pending".into(),
                             turn,
                             role: Some(t.role.clone()),
@@ -537,9 +551,10 @@ pub(super) async fn run_auto_loop(
                                 task.files_boundary.join(", ")
                             )
                         };
+                        let worker_cwd = task.worktree.as_ref().map_or(cwd.as_str(), |tree| tree.path.as_str());
                         let worker_prompt = build_worker_prompt(
                             &goal,
-                            &cwd,
+                            worker_cwd,
                             canonical,
                             &task.role,
                             &boundary_note,
@@ -550,21 +565,28 @@ pub(super) async fn run_auto_loop(
                             thinking: task.thinking.clone(),
                             permission_mode: task.permission_mode.clone(),
                         };
-                        let result = execute_agent_turn_with_nudge(
-                            state,
-                            app,
-                            &ctrl,
-                            &room_id,
-                            &step_id,
-                            canonical,
-                            &task.role,
-                            &cwd,
-                            &worker_meta,
-                            &worker_prompt,
-                            vec![plan_ref.clone(), step_id.clone()],
-                            &mut EmptyTurnNudgeTracker::default(),
-                        )
-                        .await;
+                        let result = if let Some(tree) = &task.worktree {
+                            execute_isolated_worker(
+                                state, app, &ctrl, &room_id, &step_id, canonical,
+                                &cwd, tree, &worker_meta, &worker_prompt,
+                            ).await
+                        } else {
+                            execute_agent_turn_with_nudge(
+                                state,
+                                app,
+                                &ctrl,
+                                &room_id,
+                                &step_id,
+                                canonical,
+                                &task.role,
+                                &cwd,
+                                &worker_meta,
+                                &worker_prompt,
+                                vec![plan_ref.clone(), step_id.clone()],
+                                &mut EmptyTurnNudgeTracker::default(),
+                            )
+                            .await
+                        };
                         let finished = now_ms();
                         ctrl.record_progress(finished).await;
                         let duration = finished.saturating_sub(started);
@@ -622,7 +644,7 @@ pub(super) async fn run_auto_loop(
                                 .await;
                                 record_galaxia_trail(
                                     state,
-                                    &cwd,
+                                    worker_cwd,
                                     "galaxia",
                                     canonical,
                                     &format!("子任务完成 · {}", task.role),
@@ -635,7 +657,10 @@ pub(super) async fn run_auto_loop(
                                     agent: canonical.to_string(),
                                     role: task.role,
                                     status: "done".into(),
-                                    detail: output,
+                                    detail: match &task.worktree {
+                                        Some(tree) => format!("工作树 {} · {}\n{output}", tree.branch, tree.path),
+                                        None => output,
+                                    },
                                 }
                             }
                             Err(err) => {
@@ -671,7 +696,7 @@ pub(super) async fn run_auto_loop(
                                 .await;
                                 record_galaxia_trail(
                                     state,
-                                    &cwd,
+                                    worker_cwd,
                                     "galaxia",
                                     canonical,
                                     &format!("子任务失败 · {}", task.role),
@@ -923,4 +948,79 @@ pub(super) async fn run_auto_loop(
     );
     emit_maybe(app, state).await;
     Ok(())
+}
+
+async fn save_worktree_state(
+    state: &AppState,
+    room_id: &str,
+    step_id: &str,
+    project: &str,
+    tree: &crate::worktrees::TaskTree,
+    phase: &str,
+) -> Result<(), String> {
+    edit_state(state, |m| {
+        let room = swarm_room_mut(m, room_id)?;
+        if room.project_dir != project {
+            return Err("任务所属项目已变化".into());
+        }
+        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+        let step = find_step_mut(run, step_id).ok_or("找不到独立任务")?;
+        if step.worktree.as_ref() != Some(tree) {
+            return Err("任务工作树已变化".into());
+        }
+        if matches!(phase, "preparing" | "ready") && step.status != "running" {
+            return Err("任务已停止".into());
+        }
+        step.worktree_state = Some(phase.to_owned());
+        room.updated_at_ms = now_ms();
+        Ok(())
+    }).await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_isolated_worker(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    ctrl: &RunControl,
+    room_id: &str,
+    step_id: &str,
+    agent: &str,
+    project: &str,
+    tree: &crate::worktrees::TaskTree,
+    meta: &AgentTurnMeta,
+    prompt: &str,
+) -> Result<String, String> {
+    let save = |phase| save_worktree_state(state, room_id, step_id, project, tree, phase);
+    save("preparing").await?;
+    emit_maybe(app, state).await;
+    let setup = tokio::select! {
+        biased;
+        _ = async {
+            loop {
+                let notified = ctrl.notify.notified();
+                if ctrl.is_cancelled() { return; }
+                notified.await;
+            }
+        } => Err("已中止工作树准备，可能有部分文件，请先检查".to_owned()),
+        result = tree.setup(project) => result,
+    };
+    if let Err(err) = setup {
+        let _ = save("setup_failed").await;
+        return Err(format!("独立工作树准备失败，未启动执行代理（{}）：{err}", tree.path));
+    }
+
+    // A write may already have succeeded even when the CLI returns no output.
+    // Keep one invocation and leave the checkout available for inspection.
+    let result = async {
+        save("ready").await?;
+        emit_maybe(app, state).await;
+        if is_run_cancelled(state, room_id, ctrl).await {
+            return Err("任务已中止".to_owned());
+        }
+        execute_agent_turn(state, agent, &tree.path, meta, prompt, ctrl).await
+    }.await;
+    let phase = if tree.release(project).await.is_ok() { "retained" } else { "check_lock" };
+    let _ = save(phase).await;
+    result
 }

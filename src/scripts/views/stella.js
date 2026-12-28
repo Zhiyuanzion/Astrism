@@ -9,6 +9,7 @@ import {
 } from "./stella-shared.js";
 import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
+import { getPendingDispersion } from "./galaxia-dispersion.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store, subscribeStore } from "../store.js";
 import { copyWithButtonFeedback } from "../ui-utils.js";
@@ -32,7 +33,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const curBrainModel = store.nexus.brain_model || "";
   const galaxiaRooms = store.nexus.swarm_rooms || [];
   const hasLiveGalaxia = galaxiaRooms.some((r) => ["planning", "running", "working"].includes(r.hive?.status));
-  const awaitingDispersion = galaxiaRooms.some((r) => r.hive?.pending_dispersion?.status === "awaiting_confirm");
+  const awaitingDispersion = galaxiaRooms.some((r) => getPendingDispersion(r)?.status === "awaiting_confirm");
   const stellaStarIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.4L14.35 9.65L21.6 12L14.35 14.35L12 21.6L9.65 14.35L2.4 12L9.65 9.65L12 2.4Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>`;
 
   if (paneEl.__stellaStarmapCtrl) {

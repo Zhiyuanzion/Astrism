@@ -32,13 +32,14 @@ fn bind_once_without_replacing_live_chat_or_resurrecting_deleted_rows() {
     assert!(!super::attach_native_id(&mut [],&launch,"thread-a").unwrap());
 }
 
-fn rpc_pair() -> (super::RpcConn, tokio::io::DuplexStream) {
+pub(super) fn rpc_pair() -> (super::RpcConn, tokio::io::DuplexStream) {
     rpc_pair_target(super::HerdrTarget::current(""))
 }
 fn rpc_pair_target(target: super::HerdrTarget) -> (super::RpcConn, tokio::io::DuplexStream) {
     let (client, server) = tokio::io::duplex(4096);
     let (reader, writer) = tokio::io::split(client);
     let conn = super::HerdClient::start_rpc(super::HerdrIo {
+        core_id: Some("core-a".into()),
         reader: tokio::io::BufReader::new(Box::new(reader)),
         writer: Box::new(writer),
         child: None,
@@ -159,6 +160,14 @@ fn maps_terminal_facts_to_sessions() {
     assert!(!s.is_live);
     assert_eq!(s.status, "finished (exited)");
     assert_eq!(s.title, "job");
+    assert_eq!(s.exit_code, None);
+    let mut exit = fin;
+    for code in [0, 17, -1] {
+        exit["exit_code"] = json!(code);
+        assert_eq!(session_from_terminal(&exit).exit_code, Some(code));
+    }
+    exit["state"] = json!("live");
+    assert_eq!(session_from_terminal(&exit).exit_code, None);
 }
 
 #[test]
@@ -818,6 +827,7 @@ fn subscription_pair() -> (super::HerdrIo, tokio::io::DuplexStream) {
     let (io, server) = tokio::io::duplex(4096);
     let (reader, writer) = tokio::io::split(io);
     let io = super::HerdrIo {
+        core_id: Some("core-a".into()),
         reader: tokio::io::BufReader::new(Box::new(reader)),
         writer: Box::new(writer),
         child: None,
@@ -899,7 +909,7 @@ async fn rpc_audit_subscription_write_backpressure_is_bounded() {
     // retains its endpoint without reading, so write_all remains pending.
     let (io, server) = tokio::io::duplex(1);
     let (reader, writer) = tokio::io::split(io);
-    let io = super::HerdrIo { reader: tokio::io::BufReader::new(Box::new(reader)), writer: Box::new(writer), child: None };
+    let io = super::HerdrIo { core_id: None, reader: tokio::io::BufReader::new(Box::new(reader)), writer: Box::new(writer), child: None };
     let budget = Duration::from_millis(250);
     let start = Instant::now();
     let result = tokio::time::timeout(Duration::from_secs(2), super::subscribe_events(io, budget)).await;

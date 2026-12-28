@@ -2,13 +2,14 @@
 // Level 1: global  (Stella core + running projects)
 // Level 2: project (Selected project + all conversations/sessions)
 // Level 3: session (Main agent + sub-agents / Galaxia Dispersion tasks)
+import { taskWorktreeHtml } from "./galaxia-shared.js";
 import { renderOrbit } from "./galaxia-orbit.js";
 import { icon } from "./library-groups.js";
 import { api } from "../api.js";
-import { getService, listServices } from "../plugins/services.js";
+import { getPendingDispersion, normalizeScopeList, renderDispersionOverlayHtml, submitDispersion, syncDispersionDraft } from "./galaxia-dispersion.js";
+import { getService } from "../plugins/services.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml as esc, store, subscribeStore } from "../store.js";
 import {
-  BUILTIN_AGENT_DEFS,
   agentShortName,
   agentToneFor,
   canonicalAgentKey,
@@ -30,6 +31,7 @@ const STATUS_LABELS = {
   working: "运行中",
   busy: "运行中",
   attention: "待处理",
+  awaiting_confirm: "待确认",
   paused: "已暂停",
   completed: "已完成",
   done: "已完成",
@@ -160,20 +162,6 @@ function formatDurationMs(ms) {
   return rem ? `${mins}m ${rem}s` : `${mins}m`;
 }
 
-function normalizeScopeList(item) {
-  const raw = item?.files || item?.write_scope || item?.write_files || item?.scope || item?.file_boundaries || [];
-  if (Array.isArray(raw)) {
-    return raw.map((x) => String(x || "").trim()).filter(Boolean);
-  }
-  if (typeof raw === "string" && raw.trim()) {
-    return raw
-      .split(/[,;\n]+/)
-      .map((x) => x.trim())
-      .filter(Boolean);
-  }
-  return [];
-}
-
 function readLibraryFolderNames() {
   try {
     const raw = JSON.parse(localStorage.getItem(LIBRARY_STORAGE) || "null");
@@ -191,11 +179,6 @@ function getRoomDispersionMode(room) {
     room?.hive?.dispersion_mode || room?.dispersion_mode || getGlobalDispersionMode()
   ).toLowerCase();
   return raw === "auto" ? "auto" : "confirm";
-}
-
-function getPendingDispersion(room) {
-  const pd = room?.hive?.pending_dispersion || room?.pending_dispersion || null;
-  return pd && typeof pd === "object" ? pd : null;
 }
 
 function roomStatus(room) {
@@ -221,27 +204,6 @@ function roomStatus(room) {
 function isRoomBusy(room) {
   const st = roomStatus(room);
   return st === "planning" || st === "running" || st === "working";
-}
-
-function getDispersionAgentOptions(room) {
-  const byId = new Map();
-  for (const svc of listServices("agent:")) {
-    const d = svc.value || {};
-    const id = String(d.swarmAgentType || d.agentType || d.id || "").trim();
-    if (!id || byId.has(id)) continue;
-    byId.set(id, String(d.name || d.shortName || agentShortName(id) || id));
-  }
-  for (const m of room?.members || []) {
-    const id = String(m.agent_type || "").trim();
-    if (id && !byId.has(id)) byId.set(id, m.display_name || agentShortName(id) || id);
-  }
-  if (!byId.size) {
-    for (const d of BUILTIN_AGENT_DEFS) {
-      const id = d.swarmAgentType || d.key;
-      if (id && !byId.has(id)) byId.set(id, d.name || d.shortName || id);
-    }
-  }
-  return [...byId.entries()].map(([id, label]) => ({ id, label }));
 }
 
 function ensureLumenProject(cwd, onReady) {
@@ -568,6 +530,8 @@ function buildLevel3Nodes({ room, sessionRecord }) {
         task,
         output: rawText || "",
         files: normalizeScopeList(s),
+        worktree: s.worktree,
+        worktree_state: s.worktree_state,
         error: s.error || "",
         elapsed: formatDurationMs(elapsedMs),
       });
@@ -865,29 +829,6 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     return null;
   }
 
-  function syncDispersionDraft(room) {
-    const pd = getPendingDispersion(room);
-    if (!pd || pd.status !== "awaiting_confirm") {
-      state.dispKey = "";
-      state.dispDraft = [];
-      state.dispError = "";
-      return;
-    }
-    const nextKey = String(pd.id || pd.created_at_ms || JSON.stringify((pd.tasks || []).map((t) => [t.agent, t.role, t.task])));
-    if (state.dispKey !== nextKey) {
-      state.dispKey = nextKey;
-      state.dispOpen = true;
-      state.dispError = "";
-      state.dispDraft = (Array.isArray(pd.tasks) ? pd.tasks : []).map((t) => ({
-        ...t,
-        agent: t.agent || t.agent_type || "codex",
-        role: t.role || "",
-        task: t.task || t.description || t.brief || "",
-        files: normalizeScopeList(t),
-      }));
-    }
-  }
-
   function lazyFetchAgentSessions() {
     if (state.loadedSessionsOnce) return;
     if ((store.herdr?.historySessions || []).length > 0) {
@@ -937,69 +878,6 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       parts.push(`<span class="galaxia-crumb is-current" title="${esc(sessLabel)}">${esc(cleanPreview(sessLabel, 36))}</span>`);
     }
     return `<nav class="galaxia-breadcrumb" aria-label="星图层级导航">${parts.join("")}</nav>`;
-  }
-
-  function renderDispersionOverlay(room) {
-    const pd = getPendingDispersion(room);
-    if (!pd || pd.status !== "awaiting_confirm" || !state.dispOpen) return "";
-    const agents = getDispersionAgentOptions(room);
-    const draft = state.dispDraft || [];
-    const dis = state.dispBusy ? "disabled" : "";
-    const cardsHtml = draft.length
-      ? draft
-          .map((task, idx) => {
-            const scopes = normalizeScopeList(task);
-            const agentOpts = agents
-              .map((a) => `<option value="${esc(a.id)}" ${a.id === task.agent ? "selected" : ""}>${esc(a.label)}</option>`)
-              .join("");
-            const hasCur = agents.some((a) => a.id === task.agent);
-            const extraOpt = !hasCur && task.agent ? `<option value="${esc(task.agent)}" selected>${esc(task.agent)}</option>` : "";
-            const scopeChips = scopes
-              .map(
-                (f, fi) =>
-                  `<span class="galaxia-scope-chip" title="${esc(f)}">${esc(f)}<button type="button" data-disp-scope-del="${idx}:${fi}" aria-label="移除边界" ${dis}>×</button></span>`
-              )
-              .join("");
-            return `<article class="galaxia-disp-card" data-disp-card="${idx}">
-              <div class="galaxia-disp-card-top">
-                <span class="galaxia-disp-index">${idx + 1}</span>
-                <select class="input galaxia-disp-agent-select" data-disp-field="agent" data-disp-idx="${idx}" aria-label="指派 Agent" ${dis}>${agentOpts}${extraOpt}</select>
-                <input class="input galaxia-disp-role-input" type="text" data-disp-field="role" data-disp-idx="${idx}" value="${esc(task.role || "")}" placeholder="角色标签（如 后端 / 前端 / 复核）" ${dis} />
-                <button type="button" class="btn btn-sm" data-disp-remove="${idx}" ${dis}>移除</button>
-              </div>
-              <textarea class="input galaxia-disp-task" data-disp-field="task" data-disp-idx="${idx}" rows="2" placeholder="描述该子代理的具体任务与完成标准…" ${dis}>${esc(task.task || task.description || "")}</textarea>
-              <div class="galaxia-disp-scopes">
-                <span class="account-note" style="font-size:10.5px;">写入边界：</span>
-                ${scopeChips || `<span class="account-note" style="font-size:10.5px;">未限定（建议填写）</span>`}
-                <input class="input galaxia-scope-add" type="text" data-disp-scope-input="${idx}" placeholder="+ 添加文件/目录后回车" ${dis} />
-              </div>
-            </article>`;
-          })
-          .join("")
-      : `<p class="hive-caption" style="text-align:center;">已移除全部子任务，可退回重拆。</p>`;
-
-    return `<div class="galaxia-dispersion-overlay" role="dialog" aria-modal="false" aria-label="Dispersion 色散预览确认">
-      <div class="galaxia-dispersion-panel">
-        <header class="galaxia-disp-head">
-          <div>
-            <h3><span class="stella-emblem" style="width:20px;height:20px;">${stellaStarSvg(13)}</span><span>Dispersion 色散拆解预览</span><span class="galaxia-disp-pill" data-state="awaiting_confirm">待确认 · ${draft.length} 项</span></h3>
-            <p>${esc(pd.summary || "Stella 已拆解出以下并行子任务。你可以调整指派 Agent、编辑说明与文件写入边界，确认后派发执行。")}</p>
-          </div>
-          <button type="button" class="btn btn-sm" data-disp-minimize ${dis}>先看星图</button>
-        </header>
-        <div class="galaxia-disp-list">${cardsHtml}</div>
-        ${state.dispError ? `<div class="galaxia-drawer-error" style="margin:0 16px 8px;">${esc(state.dispError)}</div>` : ""}
-        <footer class="galaxia-disp-foot">
-          <div class="galaxia-disp-reject-row">
-            <input class="input" type="text" data-disp-reject-reason value="${esc(state.dispRejectReason || "")}" placeholder="退回重拆意见（可选）…" ${dis} />
-            <button type="button" class="btn btn-sm" data-disp-reject ${dis}>退回重拆</button>
-          </div>
-          <div class="galaxia-disp-cta">
-            <button type="button" class="btn btn-sm btn-primary" data-disp-confirm ${state.dispBusy || !draft.length ? "disabled" : ""}>${state.dispBusy ? "派发中…" : "确认色散派发"}</button>
-          </div>
-        </footer>
-      </div>
-    </div>`;
   }
 
   let currentModel;
@@ -1213,7 +1091,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
   }
 
   function renderSessionLevel(proj, room, sessionRec) {
-    if (room) syncDispersionDraft(room);
+    syncDispersionDraft(room, state);
     const nodes = buildLevel3Nodes({ room, sessionRecord: sessionRec });
     const isGroupRoom = Boolean(room && (!room.hive || room.hive.mode === "group"));
     const projected = !room || !room.hive || room.hive.mode === "native" || room.hive.mode === "group";
@@ -1285,6 +1163,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
             <span class="tag">${esc(selectedAgentLabel)}</span>
           </div>
           ${selectedNode.task ? `<section class="galaxia-drawer-section"><h4>当前任务</h4><div class="galaxia-drawer-output">${esc(selectedNode.task)}</div></section>` : ""}
+          ${taskWorktreeHtml(selectedNode)}
           <section class="galaxia-drawer-section"><h4>文件边界 / 改动</h4>${filesHtml}</section>
           ${selectedNode.error ? `<div class="galaxia-drawer-error">${esc(selectedNode.error)}</div>` : ""}
           <section class="galaxia-drawer-section">
@@ -1309,7 +1188,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
                           : ""
                     }
                     ${
-                      st === "planning" || st === "running" || st === "working" || st === "paused"
+                      st === "planning" || st === "running" || st === "working" || st === "paused" || st === "awaiting_confirm"
                         ? `<button type="button" class="btn btn-sm" data-starmap-action="cancel" ${dis}>中止</button>`
                         : ""
                     }
@@ -1346,7 +1225,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       statsHtml: `<strong>${nodes.length}</strong><span>${projected ? "子代理" : "步骤"}</span><span class="hive-map-sep">·</span><strong class="${workingCount > 0 ? "is-running" : ""}">${workingCount}</strong><span>运行中</span>${failCount > 0 ? `<span class="hive-map-sep">·</span><strong class="is-warn">${failCount}</strong><span>失败</span>` : ""}`,
       drawerOpen: Boolean(selectedNode),
       drawerHtml,
-      overlayHtml: room ? renderDispersionOverlay(room) : "",
+      overlayHtml: room ? renderDispersionOverlayHtml(room, state) : "",
       bannerHtml,
     };
   }
@@ -1608,7 +1487,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     if (el.matches("[data-disp-field]")) {
       const idx = Number(el.dataset.dispIdx);
       const field = el.dataset.dispField;
-      if (state.dispDraft[idx]) state.dispDraft[idx][field] = el.value;
+      if (state.dispDraft[idx]) state.dispDraft[idx][field] = field === "isolate" ? el.checked : el.value;
     }
   });
 
@@ -1858,50 +1737,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       render();
       return;
     }
-    if (t.closest("[data-disp-confirm]") && !state.dispBusy) {
-      const room = findRoom();
-      if (!room) return;
-      state.dispBusy = true;
-      state.dispError = "";
-      render();
-      try {
-        const tasks = state.dispDraft.map((d) => ({
-          ...d,
-          agent: d.agent,
-          role: d.role,
-          task: d.task,
-          files: normalizeScopeList(d),
-          write_scope: normalizeScopeList(d),
-        }));
-        const next = await api.galaxiaConfirmDispersion(room.id, tasks);
-        state.dispKey = "";
-        state.dispOpen = false;
-        if (next?.hive || next?.id) opts.onRoomUpdate?.(next);
-      } catch (err) {
-        state.dispError = String(err?.message || err);
-      } finally {
-        state.dispBusy = false;
-        render();
-      }
-      return;
-    }
-    if (t.closest("[data-disp-reject]") && !state.dispBusy) {
-      const room = findRoom();
-      if (!room) return;
-      state.dispBusy = true;
-      state.dispError = "";
-      render();
-      try {
-        const next = await api.galaxiaRejectDispersion(room.id, String(state.dispRejectReason || "").trim());
-        state.dispRejectReason = "";
-        state.dispKey = "";
-        if (next?.hive || next?.id) opts.onRoomUpdate?.(next);
-      } catch (err) {
-        state.dispError = String(err?.message || err);
-      } finally {
-        state.dispBusy = false;
-        render();
-      }
+    if (t.closest("[data-disp-confirm], [data-disp-reject]")) {
+      await submitDispersion(findRoom(), state, !!t.closest("[data-disp-reject]"), render, opts.onRoomUpdate);
       return;
     }
 

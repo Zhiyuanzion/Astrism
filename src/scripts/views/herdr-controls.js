@@ -189,7 +189,7 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
   const retry = strip.querySelector("#herdr-reconnect-btn");
   const runs = new Map();
   const notices = new Map();
-  const pendingInterrupt = new Set();
+  const pendingInterrupt = new Map();
   let state = {}, revision = 0, interval;
   function setNotice(sid, message) {
     notices.set(sid, message);
@@ -223,10 +223,10 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
     const entry = stream?.entry;
     const staging = !!stream?.staging;
     const busy = active(sid);
-    const live = !!term?.is_live;
+    const live = !!(term?.is_live && term.instance_id);
     const disconn = live && ["error", "reconnecting"].includes(connection);
     const notice = notices.get(sid);
-    strip.hidden = !(sid && (busy || live || notice));
+    strip.hidden = !(sid && (busy || term || notice));
     updateAction({...state, busy, live, run, staging, stopping: !!(stream?.cancelled || run?.stopping || pendingInterrupt.has(sid))});
     retry.hidden = !disconn;
     const start = Number(run?.started_ms || entry?.timestamp_ms);
@@ -236,8 +236,15 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
     if (strip.hidden) return;
     let status = "";
     if (live) {
-      const phase = {needs_input:"等待输入", working:"工作中", done:"已完成"}[term.activity] || "已连接终端";
+      const phase = {needs_input:"等待输入", working:"工作中", prompting:"等待输入", done:"本轮结束"}[term.activity || term.status] ||
+        (connection==="live" ? "已连接终端" : "正在连接终端");
       status = disconn ? "终端事件流已断开" : phase === "工作中" ? "工作中 · 可向终端补充消息" : phase;
+    } else if (term?.is_live) {
+      status = "无法验证终端实例，请刷新后核对项目";
+    } else if (term) {
+      const code = Number.isInteger(term.exit_code) ? "退出码 "+term.exit_code : "未提供退出码";
+      const reason = term.raw?.reason;
+      status = term.raw?.state === "finished" || Number.isInteger(term.exit_code) ? "终端已结束 · "+code+(reason ? " · "+reason : "") : "终端不可用 · "+(term.status || "状态未知");
     } else if (staging) {
       status = stream.cancelled ? "正在取消发送" : "正在准备附件";
     } else if (busy) {
@@ -248,7 +255,7 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
     const message = notice || status;
     if (label.textContent !== message) label.textContent = message;
     label.title = message;
-    strip.classList.toggle("has-warning", !!notice || disconn);
+    strip.classList.toggle("has-warning", !!notice || disconn || (!live && Number.isInteger(term?.exit_code) && term.exit_code!==0));
   }
   function refresh() {
     badges();
@@ -305,23 +312,26 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
           sync();
         }
       }
-    } else if (!turn && term?.is_live && !pendingInterrupt.has(sid)) {
-      pendingInterrupt.add(sid);
+    } else if (!turn && term?.is_live && term.instance_id && !pendingInterrupt.has(sid)) {
+      const ticket = {};
+      pendingInterrupt.set(sid, ticket);
       paint();
       try {
-        await api.interruptHerdr(sid);
+        await api.interruptHerdr(sid,term.instance_id);
+        if (pendingInterrupt.get(sid) !== ticket) return;
         setNotice(sid, "已发送中断信号，请查看终端响应");
       } catch (err) {
-        setNotice(sid, "无法中断：" + String(err?.message || err));
+        if (pendingInterrupt.get(sid) !== ticket) return;
+        setNotice(sid, (err?.attempted===false ? "未发出中断：" : "中断结果未确认，请核对终端响应：") + String(err?.message || err));
       } finally {
-        pendingInterrupt.delete(sid);
+        if (pendingInterrupt.get(sid) === ticket) pendingInterrupt.delete(sid);
         paint();
       }
     }
   }
   retry.onclick = async () => {
     const {sid, term} = state;
-    if (!term?.is_live || retry.disabled) return;
+    if (!term?.is_live || !term.instance_id || retry.disabled) return;
     retry.disabled = true;
     try { await reconnect(sid); }
     catch (err) { setNotice(sid, String(err?.message || err)); }
@@ -350,6 +360,7 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
     else if (state.sid) { e.preventDefault(); find.open(); }
   });
   return {
+    clearTerminal(sid) { notices.delete(sid); pendingInterrupt.delete(sid); },
     active, badges, sync, paint, stop, setNotice, openInfo, openFind: find.open, openSearch, openReader, run: sid => runs.get(sid),
     hide() {
       state = {};

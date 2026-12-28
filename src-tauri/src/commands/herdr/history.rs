@@ -22,31 +22,31 @@ pub async fn herdr_list_terminals(
     state: State<'_, AppState>,
     all: Option<bool>,
 ) -> Result<Vec<HerdrSession>, String> {
-    let include_finished = all.unwrap_or(false);
-    let facts = list_terminal_facts(&state, include_finished).await?;
-    Ok(facts.iter().map(session_from_terminal).collect())
+    list_sessions(&state, all.unwrap_or(false)).await
+}
+
+async fn list_sessions(state: &AppState, include_finished: bool) -> Result<Vec<HerdrSession>, String> {
+    let configured = state.config.read().await.herdr_hc_path.clone();
+    let target = HerdrTarget::current(&configured);
+    let params = json!({"all":include_finished});
+    let conn = state.herdr.connection(&target, "terminal.list", &params).await?;
+    let res = state.herdr.call(&conn, "terminal.list", params, Duration::from_secs(8)).await?;
+    let facts = res["terminals"].as_array().ok_or("herdr 返回的终端列表格式无效")?;
+    Ok(facts.iter().filter(|term| term["labels"]["panel"] != acp_transport::RELAY_PANEL)
+        .map(|term| {
+            let mut row = session_from_terminal(term);
+            row.instance_id = terminal::instance(&conn, term, &res["machines"]);
+            row
+        }).collect())
 }
 
 #[tauri::command]
 pub async fn herdr_get_conversation(
     state: State<'_, AppState>,
     terminal: String,
+    instance_id: String,
 ) -> Result<HerdrConversationDetail, String> {
-    let tid = validate_terminal_id(&terminal)?;
-    let res = herdr_request(
-        &state,
-        "terminal.read",
-        json!({"terminal": tid, "lines": 500}),
-        Duration::from_secs(15),
-    )
-    .await?;
-    let text = res["text"].as_str().unwrap_or_default().to_string();
-    let terminals = list_terminal_facts(&state, true).await?;
-    let term = terminals
-        .iter()
-        .find(|t| t["address"].as_str() == Some(tid))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let (term, text) = terminal::screen(&state, &terminal, &instance_id, WATCH_READ_LINES).await?;
     let session = session_from_terminal(&term);
     Ok(HerdrConversationDetail {
         id: session.id.clone(),
@@ -79,26 +79,12 @@ pub async fn herdr_get_conversation(
 pub async fn herdr_get_transcript(
     state: State<'_, AppState>,
     terminal: String,
+    instance_id: String,
 ) -> Result<Value, String> {
-    let tid = validate_terminal_id(&terminal)?;
-    let term = herdr_request(
-        &state,
-        "terminal.get",
-        json!({"terminal": tid}),
-        Duration::from_secs(10),
-    )
-    .await?;
+    let term = terminal::facts(&state, &terminal, &instance_id).await?;
     let session = session_from_terminal(&term);
     let agent = crate::commands::transcripts::agent_key_for_terminal(&term);
-    let created_ms = term["created_ms"].as_u64().unwrap_or_else(now_ms);
-    let state_word = term["status"]["state"].as_str();
-    match crate::commands::transcripts::load_detail(
-        &agent,
-        &session.project,
-        created_ms,
-        &session.title,
-        state_word,
-    ) {
+    match crate::commands::transcripts::panes::load_detail(&agent, &term, &session.title) {
         Some(transcript) => Ok(json!({
             "available": true,
             "source": transcript.source,
@@ -114,7 +100,7 @@ pub async fn herdr_get_transcript(
             "reason": if agent.is_empty() {
                 "该终端不是可识别的 agent"
             } else {
-                "未找到该 agent 的转录文件"
+                "无法验证此终端的转录归属，显示终端输出"
             },
         })),
     }
@@ -123,24 +109,19 @@ pub async fn herdr_get_transcript(
 /// Activity for every live agent pane: needs_input / working / done.
 #[tauri::command]
 pub async fn herdr_activity_scan(state: State<'_, AppState>) -> Result<Value, String> {
-    let facts = list_terminal_facts(&state, false).await?;
+    let facts = list_sessions(&state, false).await?;
     let mut rows = Vec::new();
-    for term in facts {
-        let agent = crate::commands::transcripts::agent_key_for_terminal(&term);
+    for session in facts {
+        let Some(instance_id) = session.instance_id.as_deref() else { continue };
+        let term = &session.raw;
+        let agent = crate::commands::transcripts::agent_key_for_terminal(term);
         if agent.is_empty() {
             continue;
         }
-        let session = session_from_terminal(&term);
-        let created_ms = term["created_ms"].as_u64().unwrap_or_else(now_ms);
-        let state_word = term["status"]["state"].as_str();
-        if let Some((activity, session_id)) = crate::commands::transcripts::load_activity(
-            &agent,
-            &session.project,
-            created_ms,
-            state_word,
-        ) {
+        if let Some((activity, session_id)) = crate::commands::transcripts::panes::load_activity(&agent, term) {
             rows.push(json!({
                 "terminal": session.id,
+                "instance_id": instance_id,
                 "agent": agent,
                 "activity": activity,
                 "session_id": session_id,
@@ -159,26 +140,21 @@ pub async fn activity_notify_loop(app: AppHandle) {
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         let state = app.state::<AppState>();
-        let Ok(facts) = list_terminal_facts(&state, false).await else {
+        let Ok(facts) = list_sessions(&state, false).await else {
             continue;
         };
-        for term in facts {
-            let agent = crate::commands::transcripts::agent_key_for_terminal(&term);
+        last.retain(|key, _| facts.iter().any(|s| s.instance_id.as_ref() == Some(key)));
+        for session in facts {
+            let Some(instance_id) = session.instance_id.as_deref() else { continue };
+            let term = &session.raw;
+            let agent = crate::commands::transcripts::agent_key_for_terminal(term);
             if agent.is_empty() {
                 continue;
             }
-            let session = session_from_terminal(&term);
-            let created_ms = term["created_ms"].as_u64().unwrap_or_else(now_ms);
-            let state_word = term["status"]["state"].as_str();
-            let Some((activity, _)) = crate::commands::transcripts::load_activity(
-                &agent,
-                &session.project,
-                created_ms,
-                state_word,
-            ) else {
+            let Some((activity, _)) = crate::commands::transcripts::panes::load_activity(&agent, term) else {
                 continue;
             };
-            let previous = last.insert(session.id.clone(), activity.clone());
+            let previous = last.insert(instance_id.to_owned(), activity.clone());
             if previous.as_deref() == Some(activity.as_str()) {
                 continue;
             }
@@ -191,7 +167,7 @@ pub async fn activity_notify_loop(app: AppHandle) {
             let _ = app.notification().builder().title(title).body(body).show();
             let _ = app.emit(
                 "herdr-activity",
-                json!({"terminal": session.id, "activity": activity}),
+                json!({"terminal": session.id, "instance_id": instance_id, "activity": activity}),
             );
         }
     }
@@ -362,18 +338,19 @@ pub async fn herdr_send_prompt(
     prompt: String,
     wait: Option<bool>,
     timeout_secs: Option<u64>,
-) -> Result<Value, String> {
+    instance_id: Option<String>,
+) -> Result<Value, terminal::TerminalError> {
     let tid = validate_terminal_id(&terminal)?;
     let text = prompt.trim();
     if text.is_empty() {
-        return Err("指令内容不能为空".to_string());
+        return Err("指令内容不能为空".to_string().into());
     }
     let mut params = json!({"terminal": tid, "text": text, "caller": "astrism"});
     if wait.unwrap_or(false) {
         params["wait"] = json!(true);
         params["timeout"] = json!(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
     }
-    herdr_request(&state, "terminal.send", params, Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS) + 15)).await
+    terminal::action(&state, instance_id, "terminal.send", params, Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS).saturating_add(15))).await
 }
 
 #[tauri::command]
@@ -398,15 +375,15 @@ pub async fn herdr_run_agent(
 }
 
 #[tauri::command]
-pub async fn herdr_interrupt(state: State<'_, AppState>, terminal: String) -> Result<Value, String> {
+pub async fn herdr_interrupt(state: State<'_, AppState>, terminal: String, instance_id: Option<String>) -> Result<Value, terminal::TerminalError> {
     let tid = validate_terminal_id(&terminal)?;
-    herdr_request(&state, "terminal.interrupt", json!({"terminal": tid}), Duration::from_secs(10)).await
+    terminal::action(&state, instance_id, "terminal.interrupt", json!({"terminal": tid}), Duration::from_secs(10)).await
 }
 
 #[tauri::command]
-pub async fn herdr_kill(state: State<'_, AppState>, terminal: String) -> Result<Value, String> {
+pub async fn herdr_kill(state: State<'_, AppState>, terminal: String, instance_id: Option<String>) -> Result<Value, terminal::TerminalError> {
     let tid = validate_terminal_id(&terminal)?;
-    herdr_request(&state, "terminal.kill", json!({"terminal": tid}), Duration::from_secs(10)).await
+    terminal::action(&state, instance_id, "terminal.kill", json!({"terminal": tid}), Duration::from_secs(10)).await
 }
 
 #[tauri::command]
@@ -474,15 +451,18 @@ pub async fn herdr_subscribe_stream(
     app: AppHandle,
     state: State<'_, AppState>,
     terminal: String,
+    instance_id: String,
+    watch_id: String,
 ) -> Result<(), String> {
-    let tid = validate_terminal_id(&terminal)?.to_string();
+    let tid = validate_terminal_id(&terminal)?.to_owned();
+    if watch_id.is_empty() || instance_id.is_empty() { return Err("缺少终端订阅标识".into()); }
     state.herdr.ensure_events_loop(app.clone()).await;
-    state.herdr.start_watch(app, tid).await;
+    state.herdr.start_watch(app, tid, instance_id, watch_id).await;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn herdr_unsubscribe_stream(state: State<'_, AppState>) -> Result<(), String> {
-    state.herdr.stop_watch().await;
+pub async fn herdr_unsubscribe_stream(state: State<'_, AppState>, watch_id: String) -> Result<(), String> {
+    state.herdr.stop_watch(Some(&watch_id)).await;
     Ok(())
 }

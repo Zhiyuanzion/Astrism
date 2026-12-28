@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { showConfirmDialog } from "../ui-utils.js";
-import { renderDiffElement, sanitizeVisibleText } from "./herdr-changes.js";
+import { parseUnifiedDiff, renderDiffElement, sanitizeVisibleText } from "./herdr-changes.js";
 
 const scopes = { working: "未暂存", staged: "已暂存", committed: "已提交" };
 const labels = { stage_all: "全部暂存", stage: "暂存文件", unstage: "取消暂存", branch: "新建分支", commit: "Commit", push: "Push", pr: "开 PR", publish: "提交 → 推送 → 开 PR", merge: "快进合并", cleanup: "清理工作树" };
@@ -25,6 +25,29 @@ export function reviewRange(rows, a, b) {
   const side = span.some(r=>!r.new) ? "old" : "new";
   if (span.some((r,i)=>!r[side] || i && Number(r[side]) !== Number(span[i-1][side])+1)) return null;
   return { side, start:Number(span[0][side]), end:Number(span.at(-1)[side]), context:span.map(r=>r.text).join("\n").slice(0,2400) };
+}
+
+// Use complete raw diff lines, including +/- prefixes, for identity. Visible
+// text is escaped and the message excerpt is bounded, so neither is a key.
+function locate(raw, side, exact) {
+  if(!exact?.length)return null;
+  const parsed=parseUnifiedDiff(raw,96000);
+  if(parsed.truncated||!parsed.hasHunks)return null;
+  const source=raw.split("\n");
+  const rows=parsed.lines.map(line=>({old:line.oldNum,new:line.newNum,text:line.text}));
+  let match=null;
+  for(let i=0;i<=rows.length-exact.length;i++){
+    if(!rows[i][side]||!exact.every((text,j)=>text===source[i+j]))continue;
+    const range=reviewRange(rows,i,i+exact.length-1);
+    if(range?.side!==side)continue;
+    if(match)return null;
+    match={...range,index:i};
+  }
+  return match;
+}
+
+function sourceKey(v){
+  return JSON.stringify([v.source_path,v.base_path,v.branch,v.base,v.remote]);
 }
 
 export function reviewMessage(cwd, branch, drafts) {
@@ -59,22 +82,59 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
   q("[data-refresh]").onclick=()=>{if(!busy)void refresh()};
   const invoke=(action,args={})=>api.reviewGit(cwd,action,{expected:state?.version,...args});
   function resetDiff(){++epoch;patch=null;selection=null;anchor=null;q("[data-patch]").replaceChildren();q("[data-compose]").replaceChildren()}
+  let replacing=null;
+  function relocate(n){
+    return guarded(async()=>{
+      if(!target.same())throw Error("原会话已切换，批注已保留");
+      const next=await api.reviewGit(cwd,"state");
+      if(closed||!target.same())return;
+      if(sourceKey(next.version)!==n.source||!next[n.scope]?.includes(n.file)){
+        throw Error("来源、分支或文件范围已变化，已保留原批注");
+      }
+      const diff=await invoke("diff",{expected:next.version,file:n.file,scope:n.scope});
+      if(closed||!target.same()||!notes.includes(n))return;
+      const range=locate(diff.text,n.side,n.exact);
+      state=next;file=n.file;scope=n.scope;
+      replacing=range?null:n;
+      if(range){
+        Object.assign(n,{start:range.start,end:range.end,context:range.context,
+          patchId:diff.id,head:next.version.head});
+      }
+      await load(diff);
+      if(closed)return;
+      if(!range){
+        status("没有唯一匹配。请在当前差异重新选行并保存，原批注仍保留。",true);
+        return;
+      }
+      const lines=q("[data-patch]").querySelectorAll(".diff-line");
+      for(let i=0;i<n.exact.length;i++)lines[range.index+i]?.classList.add("gr-selected");
+      lines[range.index]?.scrollIntoView({block:"nearest"});
+      status(`已定位至 L${n.start}–${n.end}，请核对后再发送`);
+    });
+  }
   function paintNotes(){
     const slot=q("[data-drafts]");slot.replaceChildren();
     if(!target){slot.append(el("small","要把行批注发回特定 Agent，请从该对话的「审阅」入口打开。"));return}
     slot.append(el("h4",`行批注 · ${target.label}`));
     for (const n of notes) {
-      const item=el("div",null,"gr-note");item.append(el("code",`${n.file} · ${n.side==="old"?"旧":"新"} L${n.start}–${n.end}`),el("span",n.comment),btn("移除",()=>{notes.splice(notes.indexOf(n),1);paintNotes()}));slot.append(item);
+      const item=el("div",null,"gr-note");
+      item.append(el("code",`${sanitizeVisibleText(n.file)} · ${n.side==="old"?"旧":"新"} L${n.start}–${n.end}`),el("span",n.comment),
+        replacing===n ? btn("取消改选",()=>{replacing=null;q("[data-compose]").replaceChildren();paintNotes();status()})
+          : btn("重新定位",()=>void relocate(n)),
+        btn("移除",()=>{if(replacing===n){replacing=null;q("[data-compose]").replaceChildren()}notes.splice(notes.indexOf(n),1);paintNotes()}));
+      slot.append(item);
     }
     if(!notes.length){slot.append(el("small","点击一行，Shift 点击结束行，或直接拖选一段，再填写批注。"));return}
     const send=btn(`发送 ${notes.length} 条到原会话`,()=>void guarded(async()=>{
+      if(replacing)throw Error("请先保存改选或取消改选");
       if(!target.valid())throw Error("原会话已切换、忙碌或只读；批注已保留，不会改发其他会话");
       if(!await showConfirmDialog({title:"发送审阅批注",message:`${target.label}\n${cwd}\n将以上 ${notes.length} 条批注及对应代码发回这个会话。`,confirmLabel:"发送到原会话"}))return;
       const seen=new Map();
       for(const n of notes){
         const k=JSON.stringify([n.scope,n.file]);
         if(!seen.has(k))seen.set(k,(await invoke("diff",{scope:n.scope,file:n.file})).id);
-        if(seen.get(k)!==n.patchId || n.branch!==state.version.branch) throw Error("批注对应的差异已变化，请刷新、移除旧批注后重新选行");
+        if(seen.get(k)!==n.patchId || n.head!==state.version.head || n.source!==sourceKey(state.version))
+          throw Error("批注对应的差异已变化，请使用「重新定位」并核对");
       }
       if(closed || !target.valid())throw Error("原会话不可用；批注已保留");
       await target.send(reviewMessage(cwd,state.version.branch,notes));
@@ -136,6 +196,40 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
         if(!closed)await refresh(result);
     });
   }
+  function prLookup(box){
+    const slot=el("div",null,"gr-checks");
+    slot.setAttribute("role","status");
+    const lookup=btn("查询 PR / CI",async()=>{
+      if(lookup.disabled||closed||!slot.isConnected)return;
+      const same=()=>!closed && slot.isConnected && (!target||target.same());
+      if(!same()){slot.textContent="原会话已切换，请重新打开";return}
+      lookup.disabled=true;
+      slot.textContent="正在查询 GitHub…";
+      try{
+        const {pr,more}=await invoke("pr_status");
+        if(!same())return;
+        slot.replaceChildren();
+        if(!pr){
+          slot.append(el("small",more?"最近结果未匹配到同仓库 PR，仍有更早记录":"未找到同仓库的开放 PR 或与当前提交匹配的历史 PR"));
+          return;
+        }
+        const phase=({OPEN:"开放",MERGED:"已合并",CLOSED:"已关闭"})[pr.state]||"状态未知";
+        slot.append(el("strong",`#${pr.number} · ${phase}${pr.draft?" · 草稿":""} · ${pr.head.slice(0,12)}`));
+        if(!pr.current)slot.append(el("small","远端提交与本地 HEAD 不同，以下检查仅属于远端提交","br-bad"));
+        const summary=["CI "+(pr.ci||"未报告"),pr.review,pr.merge].filter(Boolean).join(" · ");
+        const bad=s=>["FAILURE","ERROR","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"].includes(s);
+        slot.append(el("span",sanitizeVisibleText(summary),bad(pr.ci)?"br-bad":""));
+        for(const check of pr.checks){
+          slot.append(el("small",sanitizeVisibleText(check.name+" · "+check.state),bad(check.state)?"br-bad":""));
+        }
+        if(pr.total>pr.checks.length)slot.append(el("small",`已显示 ${pr.checks.length}/${pr.total} 项，完整列表见 GitHub`));
+        slot.append(el("code",pr.url));
+      }catch(e){
+        if(same())slot.replaceChildren(el("small",sanitizeVisibleText(String(e?.message||e)),"br-bad"));
+      }finally{lookup.disabled=false}
+    });
+    box.append(lookup,slot);
+  }
   function actions(){
     const host=q("[data-actions]");
     host.replaceChildren();
@@ -176,6 +270,7 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
         return;
       }
       box.append(el("small",v.remote+"  ·  "+v.branch+" → "+v.base));
+      prLookup(box);
     }
     const field=el("input",null,"input");
     field.placeholder={branch:"新分支名，例如 feature/sidebar",commit:"提交说明",pr:"PR 标题"}[mode];
@@ -231,12 +326,13 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
     if(!state[scope].length)files.append(el("small",{working:"没有未暂存的改动",staged:"暂无已暂存文件",committed:"与基准分支没有差异"}[scope]));
     paintNotes();actions();
   }
-  async function load(){
+  async function load(knownDiff=null){
     resetDiff();const id=epoch;
     if(!state[scope].includes(file))file=state[scope][0]||"";
+    if(replacing && (replacing.file!==file||replacing.scope!==scope||replacing.source!==sourceKey(state.version)))replacing=null;
     paintState();if(!file)return;
     try{
-      const result=await invoke("diff",{scope,file});
+      const result=knownDiff||await invoke("diff",{scope,file});
       if(id!==epoch||closed)return;
       patch=result;const view=renderDiffElement(patch.text,{maxChars:96000,ariaLabel:file+" 的 Git 差异"});
       q("[data-patch]").replaceChildren(el("h4",sanitizeVisibleText(file)),view);
@@ -248,8 +344,19 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
         const box=q("[data-compose]");box.replaceChildren();
         if(!selection){status("请选择同一差异块、同一侧连续的 1–40 行",true);return}
         const note=el("textarea",null,"input");note.rows=2;note.maxLength=1200;note.placeholder=`${selection.side==="old"?"旧":"新"} L${selection.start}–${selection.end}：写下修改意见`;note.setAttribute("aria-label",note.placeholder);
-        box.append(note,btn("保存批注",()=>{if(!note.value.trim())return note.focus();if(notes.length>=24){status("每次最多发送 24 条批注",true);return}
-          notes.push({...selection,file,scope,head:state.version.head,branch:state.version.branch,patchId:patch.id,comment:note.value.trim()});
+        const previous=replacing;
+        if(previous)note.value=previous.comment;
+        box.append(note,btn(previous?"保存改选":"保存批注",()=>{
+          if(!note.value.trim())return note.focus();
+          if(!previous&&notes.length>=24){status("每次最多发送 24 条批注",true);return}
+          const raw=patch.text.split("\n").slice(Math.min(a,b),Math.max(a,b)+1);
+          const original=locate(patch.text,selection.side,raw);
+          const draft={...selection,file,scope,head:state.version.head,source:sourceKey(state.version),
+            exact:original?.index===Math.min(a,b)?raw:null,patchId:patch.id,comment:note.value.trim()};
+          if(previous){
+            if(previous!==replacing||!notes.includes(previous))return;
+            Object.assign(previous,draft);replacing=null;
+          }else notes.push(draft);
           box.replaceChildren();paintNotes();status("已保存草稿，尚未发送");
         }));status("");
       }

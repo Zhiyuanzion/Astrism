@@ -7,45 +7,50 @@ fn parse_dispersion_override_tasks(
     if raw_tasks.is_empty() {
         return Err("确认派发的任务列表不能为空".into());
     }
+    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(raw_tasks.len());
     for (idx, item) in raw_tasks.iter().enumerate() {
         let obj = item
             .as_object()
             .ok_or_else(|| format!("tasks[{idx}] 必须是 JSON 对象"))?;
-        let raw_id = json_string(obj, &["id"]);
-        let base = raw_id
-            .as_deref()
-            .and_then(|id| existing.iter().find(|e| e.id == id))
-            .or_else(|| existing.get(idx));
-        let id = raw_id
-            .or_else(|| base.map(|b| b.id.clone()))
-            .unwrap_or_else(|| format!("t{}", idx + 1));
-        let agent = json_string(obj, &["agent", "target_agent"])
-            .or_else(|| base.map(|b| b.agent.clone()))
-            .ok_or_else(|| format!("tasks[{idx}] 缺少 agent"))?;
-        let role = json_string(obj, &["role", "title"])
-            .or_else(|| base.map(|b| b.role.clone()))
-            .unwrap_or_else(|| "子任务执行".into());
+        // A user can remove or reorder tasks, so position is never identity.
+        let id = json_string(obj, &["id"]).ok_or_else(|| format!("tasks[{idx}] 缺少 id"))?;
+        let mut matches = existing.iter().filter(|e| e.id == id);
+        let base = matches.next().ok_or_else(|| format!("未知任务：{id}"))?;
+        if matches.next().is_some() || !seen.insert(id.clone()) {
+            return Err(format!("重复的任务标识：{id}"));
+        }
+        let agent =
+            json_string(obj, &["agent", "target_agent"]).unwrap_or_else(|| base.agent.clone());
+        let role = json_string(obj, &["role", "title"]).unwrap_or_else(|| base.role.clone());
         let task = json_string(obj, &["task", "prompt", "brief", "instruction"])
-            .or_else(|| base.map(|b| b.task.clone()))
-            .ok_or_else(|| format!("tasks[{idx}] 缺少 task"))?;
-        let files_boundary = if obj.contains_key("files_boundary") || obj.contains_key("filesBoundary")
+            .unwrap_or_else(|| base.task.clone());
+        let files_boundary = match obj
+            .get("files_boundary")
+            .or_else(|| obj.get("filesBoundary"))
         {
-            json_string_list(obj, &["files_boundary", "filesBoundary"])
-        } else {
-            base.map(|b| b.files_boundary.clone()).unwrap_or_default()
+            None => base.files_boundary.clone(),
+            Some(Value::Array(v))
+                if v.iter()
+                    .all(|f| f.as_str().is_some_and(|s| !s.trim().is_empty())) =>
+            {
+                json_string_list(obj, &["files_boundary", "filesBoundary"])
+            }
+            Some(_) => return Err(format!("任务 {id} 的写入边界无效")),
         };
-        let thinking = if obj.contains_key("thinking") {
-            json_string(obj, &["thinking"])
-        } else {
-            base.and_then(|b| b.thinking.clone())
-        };
-        let permission_mode = if obj.contains_key("permission_mode") {
-            json_string(obj, &["permission_mode"])
-        } else {
-            base.and_then(|b| b.permission_mode.clone())
+        let thinking = base.thinking.clone();
+        let permission_mode = base.permission_mode.clone();
+        let worktree = match obj.get("isolate") {
+            None | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(
+                base.worktree
+                    .clone()
+                    .ok_or("当前项目没有可确认的工作树基线")?,
+            ),
+            _ => return Err("无效的独立工作树选项".into()),
         };
         out.push(PendingDispersionTask {
+            worktree,
             id,
             agent,
             role,
@@ -79,9 +84,38 @@ async fn set_dispersion_mode_inner(
         .ok_or_else(|| "协作房间已删除".into())
 }
 
+fn take_plan(
+    room: &mut SwarmRoom,
+    ctrl: &RunControl,
+    project_dir: &str,
+    plan_id: &str,
+) -> Result<PendingDispersion, String> {
+    let run = room.hive.as_mut().ok_or("不是 Galaxia 协作房间")?;
+    if ctrl.is_cancelled()
+        || room.project_dir != project_dir
+        || run.status != "awaiting_confirm"
+        || plan_id.is_empty()
+        || !run
+            .pending_dispersion
+            .as_ref()
+            .is_some_and(|p| p.id == plan_id)
+    {
+        return Err("项目或待确认方案已变化，请重新查看".into());
+    }
+    let pending = run
+        .pending_dispersion
+        .take()
+        .ok_or("当前没有等待确认的色散计划")?;
+    run.status = "running".into();
+    run.paused = false;
+    Ok(pending)
+}
+
 pub(super) async fn confirm_dispersion_inner(
     state: &AppState,
     room_id: &str,
+    project_dir: &str,
+    plan_id: &str,
     tasks: Option<Vec<Value>>,
 ) -> Result<SwarmRoom, String> {
     let ctrl = get_control(room_id)
@@ -89,27 +123,18 @@ pub(super) async fn confirm_dispersion_inner(
         .ok_or("当前协作已不在运行中，无法继续确认")?;
     let (snapshot, edited_tasks) = update_state(state, |m| {
         let room = swarm_room_mut(m, room_id)?;
-        let run = room.hive.as_mut().ok_or("不是 Galaxia 协作房间")?;
-        let pending = run
-            .pending_dispersion
-            .take()
-            .ok_or("当前没有等待确认的色散计划")?;
+        let pending = take_plan(room, &ctrl, project_dir, plan_id)?;
         let edited = match tasks {
             Some(raw) => Some(parse_dispersion_override_tasks(&pending.tasks, raw)?),
             None => None,
         };
-        run.status = "running".into();
-        run.paused = false;
         room.messages.push(message(
             nexus_id(),
             "system",
             "Dispersion",
             &format!(
                 "已确认派发 {} 个子任务。",
-                edited
-                    .as_ref()
-                    .map(Vec::len)
-                    .unwrap_or(pending.tasks.len())
+                edited.as_ref().map(Vec::len).unwrap_or(pending.tasks.len())
             ),
             None,
             vec![],
@@ -130,6 +155,8 @@ pub(super) async fn confirm_dispersion_inner(
 pub(super) async fn reject_dispersion_inner(
     state: &AppState,
     room_id: &str,
+    project_dir: &str,
+    plan_id: &str,
     reason: Option<String>,
 ) -> Result<SwarmRoom, String> {
     let ctrl = get_control(room_id)
@@ -143,13 +170,7 @@ pub(super) async fn reject_dispersion_inner(
         .to_string();
     let (snapshot, ()) = update_state(state, |m| {
         let room = swarm_room_mut(m, room_id)?;
-        let run = room.hive.as_mut().ok_or("不是 Galaxia 协作房间")?;
-        if run.pending_dispersion.is_none() {
-            return Err("当前没有等待确认的色散计划".into());
-        }
-        run.pending_dispersion = None;
-        run.status = "running".into();
-        run.paused = false;
+        take_plan(room, &ctrl, project_dir, plan_id)?;
         room.updated_at_ms = now_ms();
         Ok(())
     })
@@ -180,9 +201,11 @@ pub async fn galaxia_confirm_dispersion(
     app: AppHandle,
     state: State<'_, AppState>,
     room_id: String,
+    project_dir: String,
+    plan_id: String,
     tasks: Option<Vec<Value>>,
 ) -> Result<SwarmRoom, String> {
-    let room = confirm_dispersion_inner(&state, &room_id, tasks).await?;
+    let room = confirm_dispersion_inner(&state, &room_id, &project_dir, &plan_id, tasks).await?;
     emit_update(&app, &state).await;
     Ok(room)
 }
@@ -192,9 +215,11 @@ pub async fn galaxia_reject_dispersion(
     app: AppHandle,
     state: State<'_, AppState>,
     room_id: String,
+    project_dir: String,
+    plan_id: String,
     reason: Option<String>,
 ) -> Result<SwarmRoom, String> {
-    let room = reject_dispersion_inner(&state, &room_id, reason).await?;
+    let room = reject_dispersion_inner(&state, &room_id, &project_dir, &plan_id, reason).await?;
     emit_update(&app, &state).await;
     Ok(room)
 }

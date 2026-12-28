@@ -1,6 +1,7 @@
 // One Swarm host for CLI children, group members and autonomous /swarm runs.
 // Native records are projections. They never enter the persisted room list.
 import { api } from "../api.js";
+import { getPendingDispersion } from "./galaxia-dispersion.js";
 import { escapeHtml as esc } from "../store.js";
 import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./galaxia.js";
 import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
@@ -10,6 +11,7 @@ const HEAD_STATUS = {
   planning: { text: "规划中", tone: "running" },
   running: { text: "进行中", tone: "running" },
   working: { text: "进行中", tone: "running" },
+  awaiting_confirm: { text: "待确认", tone: "paused" },
   paused: { text: "已暂停", tone: "paused" },
   completed: { text: "已完成", tone: "done" },
   done: { text: "已完成", tone: "done" },
@@ -388,7 +390,7 @@ export function installSwarmPanel(container, hooks) {
         steps.filter((s) => ["working", "running", "planning"].includes(s.status)).length
       : 0;
     const totalCount = run ? members.length || steps.length : allRuns.reduce((n, r) => n + (r.members?.length || 0), 0);
-    const pendingDisp = run?.hive?.pending_dispersion || run?.pending_dispersion;
+    const pendingDisp = getPendingDispersion(run);
     const awaiting = pendingDisp && pendingDisp.status === "awaiting_confirm";
     const dispMode = run?.hive?.dispersion_mode || run?.dispersion_mode || "confirm";
     const st = run ? hiveStatus(run) : "idle";
