@@ -186,6 +186,68 @@ export function renderSafeMarkdown(raw) {
   return out.join("");
 }
 
+// A blank line ends a paragraph/list/table, but not a fence or display math.
+// Skip entire closed fences. Keep ambiguous input in the reparsed tail so a
+// later closing delimiter can still change how the original parser reads it.
+function stableMarkdownEnd(text) {
+  let end = 0;
+  for (const match of text.matchAll(/```[^\n]*\n[\s\S]*?```|```|\$\$|\\\[|\n\n/g)) {
+    if (match[0] === "\n\n") end = match.index + 2;
+    else if (!match[0].includes("\n")) break;
+  }
+  return end;
+}
+
+const liveMarkdown = new WeakMap();
+
+// Only the unfinished suffix belongs to this update. Leave stable nodes (and
+// the reader's selection, code-copy feedback and horizontal scroll) alone.
+export function paintStreamingMarkdown(body, raw, render = renderSafeMarkdown) {
+  const text = String(raw ?? "").replace(/\r\n/g, "\n");
+  // Custom renderers and literal placeholder characters require full context.
+  if (render !== renderSafeMarkdown || /[\u0000\u0002]/.test(text)) {
+    liveMarkdown.delete(body);
+    body.innerHTML = render(text);
+    return;
+  }
+  const previous = liveMarkdown.get(body);
+  const reuse = previous && text.startsWith(previous.prefix);
+  const offset = reuse ? previous.prefix.length : 0;
+  const rest = text.slice(offset);
+  const end = stableMarkdownEnd(rest);
+  let last = reuse ? previous.last : null;
+  const template = document.createElement("template");
+  template.innerHTML = render(end ? rest.slice(0, end) : rest);
+  let current = last ? last.nextSibling : body.firstChild;
+  while (current && template.content.firstChild) {
+    const next = template.content.firstChild;
+    if (!current.isEqualNode(next)) {
+      // The common case is another token in an ordinary paragraph. Appending
+      // to the Text preserves ranges already selected in that paragraph.
+      const oldText = current.firstChild;
+      const newText = next.firstChild;
+      if (current.nodeName !== "P" || next.nodeName !== "P" || current.hasAttributes() ||
+          current.childNodes.length !== 1 || next.childNodes.length !== 1 ||
+          oldText.nodeType !== Node.TEXT_NODE || newText.nodeType !== Node.TEXT_NODE ||
+          !newText.data.startsWith(oldText.data)) break;
+      oldText.appendData(newText.data.slice(oldText.length));
+    }
+    current = current.nextSibling;
+    next.remove();
+  }
+  while (current) {
+    const next = current.nextSibling;
+    current.remove();
+    current = next;
+  }
+  body.append(template.content);
+  if (end) {
+    last = body.lastChild;
+    if (end < rest.length) body.insertAdjacentHTML("beforeend", render(rest.slice(end)));
+  }
+  liveMarkdown.set(body, {prefix: text.slice(0, offset + end), last});
+}
+
 const TIMELINE_ICONS = {
   think: '<path d="M9 17c0-3-4-4-4-9a7 7 0 0 1 14 0c0 5-4 6-4 9zM10 21h4M12 17v-6l-2-2m2 2 2-2"/>',
   terminal: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/>',
@@ -473,10 +535,23 @@ export function assistantContent(raw, streaming = false) {
   return {text:body.trimEnd(), entries};
 }
 
+function chatIris(text) {
+  const iris = getService("iris");
+  return iris?.isChatEnabled?.() && iris.hasMarkup?.(text) ? iris : null;
+}
+
+// Iris and completed citations need the full renderer and its hydration pass.
+export function paintPlainStreamPart(body, raw) {
+  const {text, entries} = assistantContent(raw, true);
+  if (entries?.length || chatIris(text)) return false;
+  paintStreamingMarkdown(body, text);
+  return true;
+}
+
 function assistantHtml(raw, streaming = false, sessionId = "") {
   const {text, entries} = assistantContent(raw, streaming);
-  const iris = getService("iris");
-  const html = iris?.isChatEnabled?.() && iris.hasMarkup?.(text)
+  const iris = chatIris(text);
+  const html = iris
     ? iris.renderMarkdown(text, { streaming, renderMarkdown: renderSafeMarkdown, sessionId })
     : renderSafeMarkdown(text);
   if (!entries?.length) return html;

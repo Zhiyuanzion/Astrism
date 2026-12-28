@@ -12,7 +12,8 @@ import { api } from "../api.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store } from "../store.js";
 import { copyWithButtonFeedback, showConfirmDialog } from "../ui-utils.js";
-import { messageButton, messageIcon } from "./herdr-messages.js";
+import { messageButton, messageIcon, paintStreamingMarkdown } from "./herdr-messages.js";
+import { createFeedHistory, createFeedPainter } from "./stella-feed.js";
 import { buildSwarmOverviewData } from "../galaxia-overview.js";
 
 const SWARM_MARKER_PREFIX_RE = /^\s*<!--\s*astrism:swarm-room\b[^>]*-->\s*/i;
@@ -719,168 +720,230 @@ export function renderSwarmWorkspace(
     toggleDrawerBtn.textContent = sharedUiState.swarmDrawerCollapsed ? "展开侧栏" : "收起侧栏";
   });
 
-  function renderDelegateFeedHtml() {
-    const feed = Array.isArray(store.nexus.delegateFeed) ? store.nexus.delegateFeed : [];
-    if (!feed.length) return "";
-    const rows = feed
-      .map((d) => {
-        const running = d.phase !== "end";
-        const taskShort = String(d.task || "").slice(0, 80);
-        const badge = running ? `<span class="tag">运行中</span>` : `<span class="tag">完成</span>`;
-        const head = `<span class="orch-delegate-dot${running ? " is-run" : ""}"></span><span class="orch-delegate-agent">委派 → ${escapeHtml(d.agent)}</span><span class="orch-delegate-task">${escapeHtml(taskShort)}</span>${badge}`;
-        const tailText = String(d.text || "").slice(-220);
-        if (running) {
-          return `<div class="orch-delegate-row is-run">${head}${
-            tailText ? `<div class="orch-delegate-tail">${escapeHtml(tailText)}</div>` : ""
-          }</div>`;
-        }
-        return `<details class="orch-delegate-row"><summary>${head}</summary>${
-          tailText ? `<div class="orch-delegate-tail">${escapeHtml(tailText)}</div>` : ""
-        }</details>`;
-      })
-      .join("");
-    return `<div class="orch-delegate-card"><div class="orch-delegate-title">委派动态</div>${rows}</div>`;
-  }
-
-  let callsSignature;
-  function paintSwarmFeed(onlyCalls = false) {
-    const calls = swarmCalls(store.nexus.swarm_rooms, "swarm:" + roomId);
-    const signature = JSON.stringify(calls.map(c => [c.id, c.updated_at_ms, (c.messages || []).length, c.hive.status, c.hive.active_agent, c.hive.turn, c.hive.steps]));
-    if (onlyCalls === true && signature === callsSignature) return;
-    callsSignature = signature;
-    const msgs = [...(room.messages || []), ...calls.map(call => ({call, timestamp_ms:call.created_at_ms}))];
-    if (calls.length) msgs.sort((a,b) => a.timestamp_ms - b.timestamp_ms);
-    const curStreamMap = store.nexus.swarmStreaming?.[roomId] || {};
-    const activeStreams = Object.entries(curStreamMap).filter(([, txt]) => Boolean(txt));
-    const delegateHtml = renderDelegateFeedHtml();
-    if (!msgs.length && !activeStreams.length) {
-      feedEl.innerHTML = delegateHtml + `
-        <div class="empty-state" style="margin:auto;max-width:480px;">
-          群聊消息板已就绪！各成员保持独立对话上下文，共用项目目录 <code>${escapeHtml(room.project_dir || "默认工作区")}</code>。可在上方为每个 Agent 切换模型，或用 <strong>@all</strong> / <strong>@成员</strong> 发起协作。
-        </div>
-      `;
+  // Delegate updates have their own lifecycle. Only the newest excerpt and
+  // ordering change while an agent reports progress.
+  const delegates = new Map();
+  let delegateCard;
+  function paintDelegates() {
+    const entries = store.nexus.delegateFeed || [];
+    if (!entries.length) {
+      delegateCard?.remove();
+      delegateCard = null;
+      delegates.clear();
       return;
     }
-
-    const copyPayloads = [];
-    const renderedMsgs = msgs
-      .map((m) => {
-        if (m.call) return swarmResult(m.call, renderSafeMarkdown);
-        const content = sanitizeSwarmDisplayText(m.content);
-        if (m.sender_type === "user") {
-          const copyIdx = copyPayloads.push(content) - 1;
-          const seqText = postSeqLabel(m);
-          const refsHtml = postRefsChipsHtml(m.refs);
-          return `<div class="nexus-msg-row is-user" data-swarm-copy-idx="${copyIdx}"><div class="nexus-msg-col is-user"><div class="nexus-msg-user">${escapeHtml(content)}${seqText || refsHtml ? `<div class="swarm-msg-meta-row is-on-user">${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div><div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div></div></div>`;
-        }
-        if (m.sender_type === "system") {
-          const kind = String(m.kind || "message").trim().toLowerCase();
-          const kindBadge = postKindBadgeHtml(kind);
-          const refsHtml = postRefsChipsHtml(m.refs);
-          const seqText = postSeqLabel(m);
-          return `<div class="swarm-sys-note" data-post-kind="${escapeHtml(kind)}">${kindBadge}${escapeHtml(content)}${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>`;
-        }
-        const copyIdx = copyPayloads.push(content) - 1;
-        const memberObj = m.member_id
-          ? (room.members || []).find((x) => memberKeyOf(x) === m.member_id)
-          : m.agent_type
-          ? (room.members || []).find((x) => x.agent_type === m.agent_type && x.display_name === m.sender_name) ||
-            (room.members || []).find((x) => x.agent_type === m.agent_type)
-          : null;
-        const avatarHtml =
-          m.sender_type === "chief"
-            ? `<img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />`
-            : memberObj
-            ? renderMemberAvatarHtml(memberObj, agentSvg, "is-xs")
-            : agentSvg
-            ? agentSvg(m.agent_type || m.sender_name)
-            : "";
-        const modelTag =
-          m.sender_type === "chief"
-            ? getGatewayModelDisplay(store.nexus.brain_model)
-            : memberObj?.model || "";
-        const roleText = memberObj?.role && memberObj.role.trim().toLowerCase() !== String(m.sender_name || "").trim().toLowerCase()
-          ? memberObj.role.trim()
-          : "";
-        const seqText = postSeqLabel(m);
-        return `
-          <div class="nexus-msg-row is-bot" data-swarm-copy-idx="${copyIdx}">
-            <div class="nexus-msg-col is-bot">
-              <div class="nexus-msg-bot swarm-board-msg" data-post-kind="${escapeHtml(String(m.kind || "message").trim().toLowerCase())}">
-                <div class="nexus-bot-head swarm-bot-head">
-                  <span class="nexus-bot-badge swarm-bot-badge">
-                    ${avatarHtml}
-                    <span>${escapeHtml(m.sender_name)}</span>
-                    ${roleText ? `<span class="account-note swarm-role-label">${escapeHtml(roleText)}</span>` : ""}
-                    ${modelTag ? `<span class="tag">${escapeHtml(modelTag)}</span>` : ""}
-                    ${memberObj?.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(memberObj.reasoning_effort))}</span>` : ""}
-                    ${m.proactive ? `<span class="tag is-proactive">主动发言</span>` : ""}
-                    ${postKindBadgeHtml(m.kind)}
-                    ${postRefsChipsHtml(m.refs)}
-                  </span>
-                  <span class="nexus-bot-time">${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
-                </div>
-                <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(content) : escapeHtml(content)}</div>
-              </div>
-              <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-    feedEl.__swarmCopyPayloads = copyPayloads;
-
-    const streamHtml = activeStreams
-      .map(([streamKey, text]) => {
-        const memberObj =
-          streamKey === "chief"
-            ? null
-            : (room.members || []).find((x) => memberKeyOf(x) === streamKey) ||
-              (room.members || []).find((x) => x.agent_type === streamKey);
-        const sAvatar =
-          streamKey === "chief"
-            ? `<img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />`
-            : memberObj
-            ? renderMemberAvatarHtml(memberObj, agentSvg, "is-xs")
-            : agentSvg
-            ? agentSvg(streamKey)
-            : "";
-        const sName =
-          streamKey === "chief"
-            ? chiefName
-            : memberObj?.display_name || streamKey;
-        const sModel =
-          streamKey === "chief"
-            ? getGatewayModelDisplay(store.nexus.brain_model)
-            : memberObj?.model || "";
-        return `
-        <div class="nexus-msg-row is-bot">
-          <div class="nexus-msg-bot is-streaming swarm-board-msg">
-            <div class="nexus-bot-head swarm-bot-head">
-              <span class="nexus-bot-badge swarm-bot-badge">
-                ${sAvatar}
-                <span>${escapeHtml(sName)}</span>
-                ${sModel ? `<span class="tag">${escapeHtml(sModel)}</span>` : ""}
-                <span class="swarm-streaming-pill"><span class="swarm-state-dot is-working" aria-hidden="true"></span>正在输入...</span>
-              </span>
-            </div>
-            <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(sanitizeSwarmDisplayText(text)) : escapeHtml(sanitizeSwarmDisplayText(text))}</div>
-          </div>
-        </div>
-      `;
-      })
-      .join("");
-
-    const opened = new Map([...feedEl.querySelectorAll("[data-swarm-call]")].map(el =>
-      [el.dataset.swarmCall, [...el.querySelectorAll("details")].map(d => d.open)]));
-    feedEl.innerHTML = delegateHtml + renderedMsgs + streamHtml;
-    for (const el of feedEl.querySelectorAll("[data-swarm-call]")) {
-      const flags = opened.get(el.dataset.swarmCall);
-      if (flags) el.querySelectorAll("details").forEach((d,i) => d.open = !!flags[i]);
+    if (!delegateCard) {
+      delegateCard = document.createElement("div");
+      delegateCard.className = "orch-delegate-card";
+      delegateCard.innerHTML = '<div class="orch-delegate-title">委派动态</div>';
+      feedEl.prepend(delegateCard);
     }
-    feedEl.scrollTop = feedEl.scrollHeight;
+    const keys = new Set(entries.map(d => d.key));
+    for (const [key, row] of delegates) {
+      if (keys.has(key)) continue;
+      row.node.remove();
+      delegates.delete(key);
+    }
+    entries.forEach((d, index) => {
+      const running = d.phase !== "end";
+      const task = String(d.task || "").slice(0, 80);
+      let row = delegates.get(d.key);
+      if (!row || row.running !== running || row.task !== task) {
+        const node = document.createElement(running ? "div" : "details");
+        node.className = "orch-delegate-row" + (running ? " is-run" : "");
+        const head = `<span class="orch-delegate-dot${running ? " is-run" : ""}"></span><span class="orch-delegate-agent">委派 → ${escapeHtml(d.agent)}</span><span class="orch-delegate-task">${escapeHtml(task)}</span><span class="tag">${running ? "运行中" : "完成"}</span>`;
+        node.innerHTML = running ? head : `<summary>${head}</summary>`;
+        if (!running && row?.node.open) node.open = true;
+        row?.node.remove();
+        row = {node, running, task};
+        delegates.set(d.key, row);
+      }
+      const tail = String(d.text || "").slice(-220);
+      if (tail !== row.text) {
+        row.text = tail;
+        if (!tail) row.tail?.remove();
+        else {
+          if (!row.tail) {
+            row.tail = document.createElement("div");
+            row.tail.className = "orch-delegate-tail";
+          }
+          if (!row.tail.parentNode) row.node.append(row.tail);
+          const text = row.tail.firstChild;
+          if (text && tail.startsWith(text.data)) text.appendData(tail.slice(text.length));
+          else row.tail.textContent = tail;
+        }
+      }
+      const at = delegateCard.children[index + 1];
+      if (at !== row.node) delegateCard.insertBefore(row.node, at || null);
+    });
   }
 
+  function messageHtml(m, copyIdx, content) {
+    if (m.call) return swarmResult(m.call, renderSafeMarkdown);
+    if (m.sender_type === "user") {
+      const seqText = postSeqLabel(m);
+      const refsHtml = postRefsChipsHtml(m.refs);
+      return `<div class="nexus-msg-row is-user" data-swarm-copy-idx="${copyIdx}"><div class="nexus-msg-col is-user"><div class="nexus-msg-user">${escapeHtml(content)}${seqText || refsHtml ? `<div class="swarm-msg-meta-row is-on-user">${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div><div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div></div></div>`;
+    }
+    if (m.sender_type === "system") {
+      const kind = String(m.kind || "message").trim().toLowerCase();
+      const kindBadge = postKindBadgeHtml(kind);
+      const refsHtml = postRefsChipsHtml(m.refs);
+      const seqText = postSeqLabel(m);
+      return `<div class="swarm-sys-note" data-post-kind="${escapeHtml(kind)}">${kindBadge}${escapeHtml(content)}${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>`;
+    }
+    const memberObj = m.member_id
+      ? (room.members || []).find((x) => memberKeyOf(x) === m.member_id)
+      : m.agent_type
+      ? (room.members || []).find((x) => x.agent_type === m.agent_type && x.display_name === m.sender_name) ||
+        (room.members || []).find((x) => x.agent_type === m.agent_type)
+      : null;
+    const avatarHtml =
+      m.sender_type === "chief"
+        ? `<img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />`
+        : memberObj
+        ? renderMemberAvatarHtml(memberObj, agentSvg, "is-xs")
+        : agentSvg
+        ? agentSvg(m.agent_type || m.sender_name)
+        : "";
+    const modelTag =
+      m.sender_type === "chief"
+        ? getGatewayModelDisplay(store.nexus.brain_model)
+        : memberObj?.model || "";
+    const roleText = memberObj?.role && memberObj.role.trim().toLowerCase() !== String(m.sender_name || "").trim().toLowerCase()
+      ? memberObj.role.trim()
+      : "";
+    const seqText = postSeqLabel(m);
+    return `
+      <div class="nexus-msg-row is-bot" data-swarm-copy-idx="${copyIdx}">
+        <div class="nexus-msg-col is-bot">
+          <div class="nexus-msg-bot swarm-board-msg" data-post-kind="${escapeHtml(String(m.kind || "message").trim().toLowerCase())}">
+            <div class="nexus-bot-head swarm-bot-head">
+              <span class="nexus-bot-badge swarm-bot-badge">
+                ${avatarHtml}
+                <span>${escapeHtml(m.sender_name)}</span>
+                ${roleText ? `<span class="account-note swarm-role-label">${escapeHtml(roleText)}</span>` : ""}
+                ${modelTag ? `<span class="tag">${escapeHtml(modelTag)}</span>` : ""}
+                ${memberObj?.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(memberObj.reasoning_effort))}</span>` : ""}
+                ${m.proactive ? `<span class="tag is-proactive">主动发言</span>` : ""}
+                ${postKindBadgeHtml(m.kind)}
+                ${postRefsChipsHtml(m.refs)}
+              </span>
+              <span class="nexus-bot-time">${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
+            </div>
+            <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(content) : escapeHtml(content)}</div>
+          </div>
+          <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function streamHtml(streamKey) {
+    const memberObj =
+      streamKey === "chief"
+        ? null
+        : (room.members || []).find((x) => memberKeyOf(x) === streamKey) ||
+          (room.members || []).find((x) => x.agent_type === streamKey);
+    const sAvatar =
+      streamKey === "chief"
+        ? `<img class="agent-avatar-img" src="${escapeHtml(chiefAvatar)}" alt="" />`
+        : memberObj
+        ? renderMemberAvatarHtml(memberObj, agentSvg, "is-xs")
+        : agentSvg
+        ? agentSvg(streamKey)
+        : "";
+    const sName =
+      streamKey === "chief"
+        ? chiefName
+        : memberObj?.display_name || streamKey;
+    const sModel =
+      streamKey === "chief"
+        ? getGatewayModelDisplay(store.nexus.brain_model)
+        : memberObj?.model || "";
+    return `
+    <div class="nexus-msg-row is-bot">
+      <div class="nexus-msg-bot is-streaming swarm-board-msg">
+        <div class="nexus-bot-head swarm-bot-head">
+          <span class="nexus-bot-badge swarm-bot-badge">
+            ${sAvatar}
+            <span>${escapeHtml(sName)}</span>
+            ${sModel ? `<span class="tag">${escapeHtml(sModel)}</span>` : ""}
+            <span class="swarm-streaming-pill"><span class="swarm-state-dot is-working" aria-hidden="true"></span>正在输入...</span>
+          </span>
+        </div>
+        <div class="md-body"></div>
+      </div>
+    </div>
+  `;
+  }
+
+  const streams = new Map();
+  const syncHistory = createFeedHistory(feedEl);
+  let callsSignature;
+  let messageCount = 0;
+  let empty;
+  let delegatesChanged = false;
+  const {update, schedule} = createFeedPainter(feedEl, (history) => {
+    if (history) {
+      const calls = swarmCalls(store.nexus.swarm_rooms, "swarm:" + roomId);
+      callsSignature = JSON.stringify(calls);
+      const msgs = [...(room.messages || []), ...calls.map(call => ({call, timestamp_ms:call.created_at_ms}))];
+      if (calls.length) msgs.sort((a,b) => a.timestamp_ms - b.timestamp_ms);
+      messageCount = msgs.length;
+      const payloads = msgs.map(m => m.call ? null : sanitizeSwarmDisplayText(m.content));
+      feedEl.__swarmCopyPayloads = payloads;
+      const opened = new Map([...feedEl.querySelectorAll("[data-swarm-call]")].map(el =>
+        [el.dataset.swarmCall, [...el.querySelectorAll("details")].map(d => d.open)]));
+      const keys = msgs.map(m => JSON.stringify(m));
+      const changed = syncHistory(keys, i => messageHtml(msgs[i], i, payloads[i]),
+        streams.values().next().value?.row ?? null);
+      for (const el of changed) {
+        const flags = opened.get(el.dataset.swarmCall);
+        if (flags) el.querySelectorAll("details").forEach((d,i) => d.open = !!flags[i]);
+      }
+    }
+    if (history || delegatesChanged) paintDelegates();
+    delegatesChanged = false;
+    const active = store.nexus.swarmStreaming?.[roomId] || {};
+    for (const [key, stream] of streams) {
+      if (active[key]) continue;
+      stream.row.remove();
+      streams.delete(key);
+    }
+    for (const [key, text] of Object.entries(active)) {
+      if (!text) continue;
+      let stream = streams.get(key);
+      if (!stream) {
+        feedEl.insertAdjacentHTML("beforeend", streamHtml(key).trim());
+        const row = feedEl.lastElementChild;
+        stream = {row, body: row.querySelector(".md-body")};
+        streams.set(key, stream);
+      }
+      if (text === stream.text) continue;
+      stream.text = text;
+      paintStreamingMarkdown(stream.body, sanitizeSwarmDisplayText(text), renderSafeMarkdown || escapeHtml);
+    }
+    if (messageCount || streams.size) {
+      empty?.remove();
+      empty = null;
+    } else if (!empty) {
+      feedEl.insertAdjacentHTML("beforeend", `
+        <div class="empty-state" style="margin:auto;max-width:480px;">
+          群聊消息板已就绪！各成员保持独立对话上下文，共用项目目录 <code>${escapeHtml(room.project_dir || "默认工作区")}</code>。可在上方为每个 Agent 切换模型，或用 <strong>@all</strong> / <strong>@成员</strong> 发起协作。
+        </div>`.trim());
+      empty = feedEl.lastElementChild;
+    }
+  });
+
+  function paintSwarmFeed(onlyCalls = false) {
+    if (onlyCalls === true && callsSignature === JSON.stringify(swarmCalls(store.nexus.swarm_rooms, "swarm:" + roomId))) return;
+    update();
+  }
+  paintSwarmFeed.schedule = ({delegates = false} = {}) => {
+    delegatesChanged ||= delegates;
+    schedule();
+  };
   paintSwarmFeed();
   paneEl.__orchPaintSwarmFeed = paintSwarmFeed;
 

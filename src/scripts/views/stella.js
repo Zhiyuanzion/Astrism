@@ -11,7 +11,8 @@ import { api } from "../api.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store, subscribeStore } from "../store.js";
 import { copyWithButtonFeedback } from "../ui-utils.js";
-import { messageButton, messageIcon } from "./herdr-messages.js";
+import { messageButton, messageIcon, paintStreamingMarkdown } from "./herdr-messages.js";
+import { createFeedHistory, createFeedPainter } from "./stella-feed.js";
 import { renderDrawerBodyHtml, wireDrawerInteractions } from "./stella-drawer.js";
 export { normalizeAgentKey, buildLiveContextSnapshot } from "./stella-shared.js";
 export { openProfileModal, openNewSwarmModal } from "./stella-dialogs.js";
@@ -124,6 +125,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   centerPortrait();
 
   function syncTopbarStarmapBtn() {
+    title?.querySelector(".chief-title-button")?.classList.toggle("is-starmap", sharedUiState.stellaStarmapOpen);
     const btn = document.querySelector("#chief-starmap-open");
     if (!btn) return;
     btn.setAttribute("aria-expanded", sharedUiState.stellaStarmapOpen ? "true" : "false");
@@ -397,100 +399,47 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     `;
   }
 
-  function paintFeed() {
-    const msgs = store.nexus.messages || [];
-    feedEl.classList.toggle("has-history", Boolean(msgs.length || store.nexus.thinking));
-    if (!msgs.length && !store.nexus.thinking) {
-      feedEl.innerHTML = `
-        <div class="nexus-welcome">
-          <p>${gateway() ? "主 Bot 已接入 Lumen 状态与 Galaxia 集群：只读查询自动核实本地项目，Dispersion 拆解默认预览确认后派发。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
-          <div class="nexus-starter-grid">
-            ${starters.map(
-              (item, idx) => `
-              <button class="nexus-starter-card" type="button" data-starter-idx="${idx}" title="${escapeHtml(item.prompt)}">
-                <strong>${escapeHtml(item.title)}</strong>
-                <span>${escapeHtml(item.prompt)}</span>
-              </button>
-            `
-            ).join("")}
+  function messageHtml(msg, idx) {
+    if (msg.role === "user") {
+      return `
+        <div class="nexus-msg-row is-user" data-msg-idx="${idx}">
+          <div class="nexus-msg-col is-user">
+            <div class="nexus-msg-meta is-user">
+              <span class="nexus-msg-name">你</span>
+              ${msg.timestamp_ms ? `<span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>` : ""}
+            </div>
+            <div class="nexus-msg-user">${escapeHtml(msg.content)}</div>
+            <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
           </div>
-        </div>
-      `;
-      return;
+        </div>`;
     }
-
-    const bodyHtml = msgs
-      .map((msg, idx) => {
-        if (msg.role === "user") {
-          return `
-            <div class="nexus-msg-row is-user" data-msg-idx="${idx}">
-              <div class="nexus-msg-col is-user">
-                <div class="nexus-msg-meta is-user">
-                  <span class="nexus-msg-name">你</span>
-                  ${msg.timestamp_ms ? `<span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>` : ""}
-                </div>
-                <div class="nexus-msg-user">${escapeHtml(msg.content)}</div>
-                <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
-              </div>
-            </div>`;
-        }
-        const plan = msg.plan;
-        const planHtml = plan ? buildPlanCardHtml(msg, plan) : "";
-        const tracesHtml = buildToolTracesHtml(msg.tool_traces, { live: false });
-        const modelLabel = getGatewayModelDisplay(msg.model || store.nexus.brain_model || curBrainModel);
-        return `
-          <div class="nexus-msg-row is-bot" data-msg-idx="${idx}">
-            <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
-            <div class="nexus-msg-col is-bot">
-              <div class="nexus-msg-meta">
-                <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
-                <span class="nexus-msg-model">${escapeHtml(modelLabel)}</span>
-                ${store.nexus.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.nexus.brain_reasoning_effort))}</span>` : ""}
-                <span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
-              </div>
-              <div class="nexus-msg-bot">
-                ${tracesHtml}
-                <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
-                ${planHtml}
-              </div>
-              <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
-            </div>
+    const plan = msg.plan;
+    const planHtml = plan ? buildPlanCardHtml(msg, plan) : "";
+    const tracesHtml = buildToolTracesHtml(msg.tool_traces, { live: false });
+    const modelLabel = getGatewayModelDisplay(msg.model || store.nexus.brain_model || curBrainModel);
+    return `
+      <div class="nexus-msg-row is-bot" data-msg-idx="${idx}">
+        <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+        <div class="nexus-msg-col is-bot">
+          <div class="nexus-msg-meta">
+            <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
+            <span class="nexus-msg-model">${escapeHtml(modelLabel)}</span>
+            ${store.nexus.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.nexus.brain_reasoning_effort))}</span>` : ""}
+            <span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
           </div>
-        `;
-      })
-      .join("");
-
-    const liveToolsHtml = buildToolTracesHtml(store.nexus.streamingTools, { live: true });
-    const streamHtml = store.nexus.thinking
-      ? `
-        <div class="nexus-msg-row is-bot">
-          <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
-          <div class="nexus-msg-col is-bot">
-            <div class="nexus-msg-meta">
-              <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
-              <span class="nexus-msg-model">${escapeHtml(getGatewayModelDisplay(store.nexus.brain_model || curBrainModel))}</span>
-              <span class="nexus-bot-time">${store.nexus.streamingTools?.length ? "只读核实中..." : "思考中..."}</span>
-            </div>
-            <div class="nexus-msg-bot is-streaming">
-              ${liveToolsHtml}
-              <div class="md-body">${
-                store.nexus.streamingText
-                  ? renderSafeMarkdown
-                    ? renderSafeMarkdown(store.nexus.streamingText)
-                    : escapeHtml(store.nexus.streamingText)
-                  : store.nexus.streamingTools?.length
-                  ? `<p style="color:var(--ink-muted);">正在汇总只读检查结果...</p>`
-                  : `<p style="color:var(--ink-muted);">正在思考...</p>`
-              }</div>
-            </div>
+          <div class="nexus-msg-bot">
+            ${tracesHtml}
+            <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
+            ${planHtml}
           </div>
+          <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
         </div>
-      `
-      : "";
+      </div>
+    `;
+  }
 
-    feedEl.innerHTML = bodyHtml + streamHtml;
-
-    for (const host of feedEl.querySelectorAll("[data-step-agent-host]")) {
+  function mountPlanPickers(row) {
+    for (const host of row.querySelectorAll("[data-step-agent-host]")) {
       const msgId = host.dataset.msgId;
       const stepIdx = Number(host.dataset.stepIdx);
       const isDraft = host.dataset.draft === "1";
@@ -503,14 +452,88 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         disabled: !isDraft,
         options: getAgentSelectOptions(agentSvg, agentDisplayName),
         onChange: (val) => {
-          step.target = val;
+          const current = store.nexus.messages.find((m) => m.id === msgId)?.plan?.steps?.[stepIdx];
+          if (current) current.target = val;
         },
       });
     }
-
-    feedEl.scrollTop = feedEl.scrollHeight;
   }
+
+  const syncHistory = createFeedHistory(feedEl);
+  let live = null;
+  const {update: paintFeed, schedule: scheduleStream} = createFeedPainter(feedEl, (history) => {
+    const {messages: msgs, thinking, brainTurnId, streamingText, streamingTools} = store.nexus;
+    if (live && (!thinking || live.id !== brainTurnId)) {
+      live.row.remove();
+      live = null;
+    }
+    if (history) {
+      feedEl.classList.toggle("has-history", Boolean(msgs.length || thinking));
+      const keys = msgs.map(msg => JSON.stringify([
+        msg, store.nexus.brain_model, store.nexus.brain_reasoning_effort, sharedUiState.dispatchingMsgId === msg.id,
+      ]));
+      const changed = syncHistory(keys, i => messageHtml(msgs[i], i), live?.row);
+      for (const row of changed) mountPlanPickers(row);
+      if (!msgs.length && !thinking) {
+        feedEl.innerHTML = `
+          <div class="nexus-welcome">
+            <p>${gateway() ? "主 Bot 已接入 Lumen 状态与 Galaxia 集群：只读查询自动核实本地项目，Dispersion 拆解默认预览确认后派发。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
+            <div class="nexus-starter-grid">
+              ${starters.map(
+                (item, idx) => `
+                <button class="nexus-starter-card" type="button" data-starter-idx="${idx}" title="${escapeHtml(item.prompt)}">
+                  <strong>${escapeHtml(item.title)}</strong>
+                  <span>${escapeHtml(item.prompt)}</span>
+                </button>
+              `
+              ).join("")}
+            </div>
+          </div>
+        `;
+        return;
+      }
+      feedEl.querySelector(".nexus-welcome")?.remove();
+    }
+    if (!thinking) return;
+    if (!live) {
+      feedEl.insertAdjacentHTML("beforeend", `
+        <div class="nexus-msg-row is-bot">
+          <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+          <div class="nexus-msg-col is-bot">
+            <div class="nexus-msg-meta">
+              <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
+              <span class="nexus-msg-model">${escapeHtml(getGatewayModelDisplay(store.nexus.brain_model || curBrainModel))}</span>
+              <span class="nexus-bot-time">${store.nexus.streamingTools?.length ? "只读核实中..." : "思考中..."}</span>
+            </div>
+            <div class="nexus-msg-bot is-streaming">
+              <div class="md-body"></div>
+            </div>
+          </div>
+        </div>`.trim());
+      const row = feedEl.lastElementChild;
+      live = {id: brainTurnId, row, body: row.querySelector(".md-body")};
+    }
+    const toolsChanged = live.tools !== streamingTools;
+    if (toolsChanged) {
+      live.tools = streamingTools;
+      live.row.querySelector(".nexus-bot-time").textContent = streamingTools.length ? "只读核实中..." : "思考中...";
+      live.row.querySelector(".nexus-tool-live")?.remove();
+      if (streamingTools.length) {
+        live.body.insertAdjacentHTML("beforebegin", buildToolTracesHtml(streamingTools, {live: true}).trim());
+      }
+    }
+    if (live.text !== streamingText || (!streamingText && toolsChanged)) {
+      live.text = streamingText;
+      paintStreamingMarkdown(live.body, streamingText, renderSafeMarkdown || escapeHtml);
+      if (!streamingText) {
+        live.body.innerHTML = streamingTools.length
+          ? '<p style="color:var(--ink-muted);">正在汇总只读检查结果...</p>'
+          : '<p style="color:var(--ink-muted);">正在思考...</p>';
+      }
+    }
+  });
   paneEl.__orchPaintFeed = paintFeed;
+  paneEl.__orchStreamChief = scheduleStream;
 
   function buildPlanCardHtml(msg, plan) {
     const isDraft = plan.status === "draft";
@@ -706,9 +729,21 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       if (turn.next) {
         void runChief(turn.next);
       } else {
-        const focused = paneEl.querySelector("#chief-input") === document.activeElement;
-        onStateChange?.();
-        if (focused) paneEl.querySelector("#chief-input")?.focus();
+        // A normal completion should not remount the composer or the history.
+        if (inputEl.isConnected && chiefName === (store.nexus.chief_name || "Stella") &&
+            chiefAvatar === (store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR) &&
+            curBrainModel === store.nexus.brain_model) {
+          syncChiefControls();
+          paintFeed();
+          const editing = drawerBodyEl.contains(document.activeElement) ||
+            [...drawerBodyEl.querySelectorAll("textarea, input")].some(el => el.value !== el.defaultValue);
+          if (!editing) paintDrawerBody();
+          onStateChange?.({feedUpdated: true});
+        } else {
+          const focused = paneEl.querySelector("#chief-input") === document.activeElement;
+          onStateChange?.();
+          if (focused) paneEl.querySelector("#chief-input")?.focus();
+        }
       }
     }
   }
