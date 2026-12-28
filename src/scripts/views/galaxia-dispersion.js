@@ -1,3 +1,4 @@
+import { api } from "../api.js";
 import { getService, listServices } from "../plugins/services.js";
 import { escapeHtml as esc } from "../store.js";
 import { BUILTIN_AGENT_DEFS, agentShortName } from "../../plugins/agents/shared.js";
@@ -22,7 +23,59 @@ function stellaStarSvg(size = 15) {
 export function getPendingDispersion(room) {
   const pd = room?.hive?.pending_dispersion || room?.pending_dispersion || null;
   if (!pd || typeof pd !== "object") return null;
-  return pd;
+  return { ...pd, status: room.hive?.status ?? pd.status };
+}
+
+function dispersionKey(room, pd) {
+  return JSON.stringify([room.id, room.project_dir, pd.id, pd.created_at_ms, pd.plan, pd.tasks]);
+}
+
+export function syncDispersionDraft(room, ui) {
+  const pd = getPendingDispersion(room);
+  const waiting = pd?.status === "awaiting_confirm";
+  const key = waiting ? dispersionKey(room, pd) : "";
+  if (key === ui.dispKey) return;
+  ui.dispKey = key;
+  ui.dispOpen = waiting;
+  ui.dispRejectReason = "";
+  ui.dispError = "";
+  ui.dispDraft = (waiting && Array.isArray(pd.tasks) ? pd.tasks : []).map((t) => ({
+    ...t,
+    agent: t.agent || t.agent_type || "codex",
+    role: t.role || "",
+    task: t.task || t.description || t.brief || "",
+    files: normalizeScopeList(t),
+    isolate: false,
+  }));
+}
+
+export async function submitDispersion(room, ui, reject, render, onUpdate) {
+  if (ui.dispBusy) return;
+  const pd = getPendingDispersion(room);
+  if (pd?.status !== "awaiting_confirm" || !pd.id || ui.dispKey !== dispersionKey(room, pd)) {
+    render();
+    return;
+  }
+  const key = ui.dispKey;
+  const tasks = ui.dispDraft.map((d) => ({
+    id: d.id, agent: d.agent, role: d.role, task: d.task, files_boundary: normalizeScopeList(d),
+    isolate: Boolean(d.worktree && d.isolate === true),
+  }));
+  const reason = String(ui.dispRejectReason || "").trim();
+  ui.dispBusy = true;
+  ui.dispError = "";
+  render();
+  try {
+    const next = reject
+      ? await api.galaxiaRejectDispersion(room.id, room.project_dir, pd.id, reason)
+      : await api.galaxiaConfirmDispersion(room.id, room.project_dir, pd.id, tasks);
+    if (ui.dispKey === key && next?.id === room.id) onUpdate?.(next);
+  } catch (err) {
+    if (ui.dispKey === key) ui.dispError = String(err?.message || err);
+  } finally {
+    ui.dispBusy = false;
+    render();
+  }
 }
 
 export function getDispersionMode(room) {
@@ -31,7 +84,7 @@ export function getDispersionMode(room) {
 }
 
 export function normalizeScopeList(item) {
-  const raw = item?.files || item?.write_scope || item?.write_files || item?.scope || item?.file_boundaries || [];
+  const raw = item?.files || item?.files_boundary || item?.write_scope || item?.write_files || item?.scope || item?.file_boundaries || [];
   if (Array.isArray(raw)) {
     return raw.map((x) => String(x || "").trim()).filter(Boolean);
   }
@@ -185,18 +238,25 @@ function buildStarmapNodes(room) {
   return nodes;
 }
 
-function renderDispersionOverlayHtml(room, ui) {
+export function renderDispersionOverlayHtml(room, ui) {
   const pd = getPendingDispersion(room);
   if (!pd || pd.status !== "awaiting_confirm" || !ui.dispOpen) return "";
   const agents = getDispersionAgentOptions(room);
   const draft = ui.dispDraft || [];
-  const busy = Boolean(ui.dispBusy);
+  const busy = Boolean(ui.dispBusy || !pd.id);
   const dis = busy ? "disabled" : "";
 
   const cardsHtml = draft.length
     ? draft
         .map((task, idx) => {
           const scopes = normalizeScopeList(task);
+          const tree = task.worktree;
+          const isolation = tree ? `<label class="galaxia-task-tree account-note">
+            <span><input type="checkbox" data-disp-field="isolate" data-disp-idx="${idx}" ${task.isolate ? "checked" : ""} ${dis} /> 在独立工作树执行</span>
+            <code title="${esc(tree.base.head)}">${esc(tree.base.branch)} @ ${esc(tree.base.head.slice(0,12))} → ${esc(tree.branch)}</code>
+            <code>${esc(tree.path)}</code>
+            <span>仅检出已提交内容。结束或取消后保留目录和分支。</span>
+          </label>` : "";
           const opts = agents
             .map(
               (a) =>
@@ -226,6 +286,7 @@ function renderDispersionOverlayHtml(room, ui) {
               ${scopeChips || `<span class="account-note" style="font-size:10.5px;">未限定（建议填写）</span>`}
               <input class="input galaxia-scope-add" type="text" data-disp-scope-input="${idx}" placeholder="+ 添加文件/目录后回车" ${dis} />
             </div>
+            ${isolation}
           </article>`;
         })
         .join("")
@@ -236,7 +297,7 @@ function renderDispersionOverlayHtml(room, ui) {
       <header class="galaxia-disp-head">
         <div>
           <h3><span class="stella-emblem" style="width:20px;height:20px;">${stellaStarSvg(13)}</span><span>Dispersion 色散拆解预览</span><span class="galaxia-disp-pill" data-state="awaiting_confirm">待确认 · ${draft.length} 项</span></h3>
-          <p>${esc(pd.summary || "Stella 已拆解出以下并行子任务。你可以调整指派 Agent、编辑说明与文件写入边界，确认后派发执行。")}</p>
+          <p>${esc(pd.plan || pd.summary || "Stella 已拆解出以下并行子任务。你可以调整指派 Agent、编辑说明与文件写入边界，确认后派发执行。")}</p>
         </div>
         <button type="button" class="btn btn-sm" data-disp-minimize ${dis}>先看星图</button>
       </header>
@@ -301,7 +362,7 @@ function renderStarmapDrawerHtml(room, node, avatar, markdown, ui, projected) {
                       : ""
                 }
                 ${
-                  st === "planning" || st === "running" || st === "paused"
+                  st === "planning" || st === "running" || st === "paused" || st === "awaiting_confirm"
                     ? `<button type="button" class="btn btn-sm" data-starmap-action="cancel" ${dis}>中止</button>`
                     : ""
                 }

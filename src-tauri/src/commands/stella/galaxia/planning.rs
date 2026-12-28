@@ -298,6 +298,7 @@ fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> 
                 let thinking = json_string(t_obj, &["thinking", "reasoning_effort"]);
                 let permission_mode = json_string(t_obj, &["permission_mode", "permissionMode"]);
                 tasks.push(DelegateTask {
+                    worktree: None, // Model output is never approval to create a checkout.
                     id,
                     agent,
                     role,

@@ -1,5 +1,7 @@
 //! Git review actions. Caller resolves both paths from Git's worktree registry.
 //! Inputs are argv, never shell commands. No implicit add, push, PR or cleanup.
+mod pr_status;
+pub use pr_status::pr_status;
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -252,6 +254,11 @@ fn index_state(c: &Path) -> R<IndexState> {
 }
 
 fn verify_index(c: &Path, v: &Version) -> R<IndexState> {
+    // These paths are Git registry entries. Two independent checkouts can
+    // have identical HEAD, branch name, and staged contents.
+    if c.to_str() != Some(v.source_path.as_str()) {
+        return Err("审阅来源工作树已变化，请重新打开".into());
+    }
     let idx = index_state(c)?;
     if idx.branch != v.branch || idx.head != v.head || idx.staged_id != v.staged_id {
         return Err("分支或暂存区已变化，请刷新再确认".into());
@@ -298,7 +305,9 @@ fn version_for(c: &Path, b: &Path, idx: &IndexState) -> R<Version> {
     })
 }
 pub fn matches(c: &Path, b: &Path, expected: &Version) -> R<bool> {
-    if expected.branch != expected.base && c != b && head(b)? != expected.base_head {
+    if b.to_str() != Some(expected.base_path.as_str())
+        || (c != b && (head(b)? != expected.base_head || branch(b)? != expected.base))
+    {
         return Ok(false);
     }
     verify_index(c, expected).map(|_| true)
@@ -431,7 +440,7 @@ fn clean(c: &Path, ignored: bool) -> R<()> {
     }
     Ok(())
 }
-fn idle(c: &Path) -> R<()> {
+pub(crate) fn idle(c: &Path) -> R<()> {
     let dir = git(c, &["rev-parse", "--absolute-git-dir"])?;
     for mark in [
         "MERGE_HEAD",
@@ -448,6 +457,48 @@ fn idle(c: &Path) -> R<()> {
     }
     Ok(())
 }
+/// Both removal entry points use the same guards. Resolve the two live
+/// checkouts once more after the (potentially slow) cleanliness check.
+pub(crate) fn remove_linked(
+    c: &Path,
+    b: &Path,
+    source_branch: &str,
+    source_head: &str,
+    base_branch: &str,
+    base_head: &str,
+) -> R<()> {
+    if source_branch.is_empty()
+        || base_branch.is_empty()
+        || source_branch == base_branch
+        || c.canonicalize().map_err(|e| e.to_string())?
+            == b.canonicalize().map_err(|e| e.to_string())?
+    {
+        return Err("需要独立且有分支的工作树".into());
+    }
+    idle(c)?;
+    idle(b)?;
+    git(b, &["merge-base", "--is-ancestor", source_head, base_head])
+        .map_err(|_| "分支尚未合并；工作树已保留")?;
+    clean(c, true)?;
+    if branch(c)? != source_branch
+        || head(c)? != source_head
+        || branch(b)? != base_branch
+        || head(b)? != base_head
+    {
+        return Err("工作树或合并目标已变化，请刷新再确认".into());
+    }
+    git(
+        b,
+        &[
+            "worktree",
+            "remove",
+            "--",
+            c.to_str().ok_or("无效工作树路径")?,
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn update_index(
     c: &Path,
     v: &Version,
@@ -651,24 +702,14 @@ pub fn apply(
             {
                 return Err("需要独立的功能工作树".into());
             }
-            idle(b)?;
-            clean(c, action == "cleanup")?;
             clean(b, false)?;
             if action == "merge" {
+                idle(b)?;
+                clean(c, false)?;
                 git(b, &["merge", "--ff-only", "--no-overwrite-ignore", &v.head])?;
                 return Ok(format!("已快进合并 {} → {}", v.branch, v.base));
             }
-            git(b, &["merge-base", "--is-ancestor", &v.head, &v.base_head])
-                .map_err(|_| "分支尚未合并；工作树已保留")?;
-            git(
-                b,
-                &[
-                    "worktree",
-                    "remove",
-                    "--",
-                    c.to_str().ok_or("无效工作树路径")?,
-                ],
-            )?;
+            remove_linked(c, b, &v.branch, &v.head, &v.base, &v.base_head)?;
             Ok(format!("已移除工作树；保留分支 {}", v.branch))
         }
         _ => Err("未知 Git 操作".into()),
@@ -689,6 +730,7 @@ mod tests {
         push: bool,
         calls: Vec<Vec<String>>,
         tip: String,
+        status: Option<R<String>>,
     }
     thread_local! {static REMOTE:RefCell<Option<Fake>>= const { RefCell::new(None) };}
     pub(super) fn intercept(program: &str, args: &[&str]) -> Option<R<String>> {
@@ -699,6 +741,24 @@ mod tests {
             let mut s = m.borrow_mut();
             let f = s.as_mut().ok_or("fixture rejects any network command")?;
             f.calls.push(args.iter().map(|a| a.to_string()).collect());
+            if program == "gh" && args.first() == Some(&"api") {
+                assert_eq!(&args[..4], &["api", "graphql", "--hostname", "github.com"]);
+                assert!(args[5].starts_with("query=query AstrismReview("));
+                assert_eq!(
+                    &args[6..],
+                    &[
+                        "-f",
+                        "owner=example",
+                        "-f",
+                        "name=project",
+                        "-f",
+                        "head=topic",
+                        "-f",
+                        "base=main"
+                    ]
+                );
+                return f.status.take().expect("unexpected lookup or retry");
+            }
             if args.contains(&"push") {
                 if !f.push {
                     return Err("fake push rejected".into());
@@ -937,6 +997,7 @@ mod tests {
                 auth: false,
                 push: true,
                 tip: "seed".into(),
+                status: None,
                 calls: vec![],
             })
         });
@@ -985,5 +1046,91 @@ mod tests {
         )
         .unwrap();
         assert!(f.act("push", "").is_err());
+    }
+
+    #[test]
+    fn status_scopes_pr_and_checks_to_real_remote_branch_and_commit() {
+        use serde_json::json;
+        let f = Fixture::new();
+        git(
+            &f.root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/project.git",
+            ],
+        )
+        .unwrap();
+        let v = f.state().version;
+        let seed = |status| {
+            REMOTE.with(|m| {
+                *m.borrow_mut() = Some(Fake {
+                    auth: false,
+                    push: false,
+                    calls: vec![],
+                    tip: String::new(),
+                    status: Some(status),
+                })
+            })
+        };
+        let query = |nodes: serde_json::Value| {
+            seed(Ok(
+                json!({"data":{"repository":{"nameWithOwner":"Example/project",
+                "pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":nodes}}}})
+                .to_string(),
+            ));
+            let result = pr_status(&f.tree, &f.root, &v);
+            REMOTE.with(|m| assert_eq!(m.borrow().as_ref().unwrap().calls.len(), 1));
+            result
+        };
+        let mut pr = json!({"number":42,"state":"OPEN","isDraft":true,"reviewDecision":"CHANGES_REQUESTED",
+            "mergeStateStatus":"BLOCKED","headRefName":"topic","baseRefName":"main","headRefOid":v.head,
+            "headRepository":{"nameWithOwner":"example/project"},
+            "commits":{"nodes":[{"commit":{"oid":v.head,"statusCheckRollup":{
+                "state":"FAILURE","contexts":{"totalCount":4,"nodes":[
+                    {"name":"Windows","status":"COMPLETED","conclusion":"FAILURE"},
+                    {"name":"Linux","status":"IN_PROGRESS","conclusion":null},
+                    {"context":"lint","state":"SUCCESS"}]}}}}]}});
+        let mut fork = pr.clone();
+        fork["headRepository"]["nameWithOwner"] = json!("other/project");
+        assert!(query(json!([fork])).unwrap()["pr"].is_null());
+        let actual = query(json!([fork, pr])).unwrap();
+        let p = &actual["pr"];
+        assert_eq!(p["number"], 42);
+        assert_eq!(p["current"], true);
+        assert_eq!(p["ci"], "FAILURE");
+        assert_eq!(p["total"], 4);
+        assert_eq!(p["checks"][0]["state"], "FAILURE");
+        assert_eq!(p["checks"][1]["state"], "IN_PROGRESS");
+        assert_eq!(p["checks"][2]["name"], "lint");
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = serde_json::Value::Null;
+        pr["state"] = json!("MERGED");
+        let merged = query(json!([pr])).unwrap();
+        assert_eq!(merged["pr"]["state"], "MERGED");
+        assert!(merged["pr"]["ci"].is_null());
+        pr["state"] = json!("OPEN");
+        pr["headRefOid"] = json!("b".repeat(40));
+        assert!(query(json!([pr])).is_err());
+        pr["commits"]["nodes"][0]["commit"]["oid"] = pr["headRefOid"].clone();
+        assert_eq!(query(json!([pr])).unwrap()["pr"]["current"], false);
+        seed(Err("offline".into()));
+        assert!(pr_status(&f.tree, &f.root, &v)
+            .unwrap_err()
+            .contains("offline"));
+        git(
+            &f.root,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/example/other.git",
+            ],
+        )
+        .unwrap();
+        assert!(pr_status(&f.tree, &f.root, &v).is_err());
+        REMOTE.with(|m| assert_eq!(m.borrow().as_ref().unwrap().calls.len(), 1));
+        assert_eq!(head(&f.tree).unwrap(), v.head);
+        assert!(git(&f.tree, &["status", "--porcelain"]).unwrap().is_empty());
     }
 }

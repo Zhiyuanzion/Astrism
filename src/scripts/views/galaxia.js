@@ -10,7 +10,7 @@ import {
   overviewHtml, nativeBoardHtml, autonomousBoardHtml, legacyBoardHtml, membersHtml,
 } from "./galaxia-boards.js";
 import { renderHiveMap } from "./galaxia-topology.js";
-import { getPendingDispersion, getDispersionMode, normalizeScopeList } from "./galaxia-dispersion.js";
+import { getPendingDispersion, getDispersionMode, normalizeScopeList, submitDispersion, syncDispersionDraft } from "./galaxia-dispersion.js";
 export { memberDisplayMeta, agentName, isAutonomousHive, hiveStatus, hiveBusy, hiveProgress, handoffChain, startAutonomousHive, openHive, swarmCalls, swarmResult } from "./galaxia-shared.js";
 export { mountHiveTopology } from "./galaxia-topology.js";
 
@@ -170,6 +170,10 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
       controlsBar.innerHTML = `<span class="hive-controls-label">${esc(STATUS[st])} · 可随时干预</span>
         <button type="button" class="btn btn-sm" data-hive-action="pause" ${dis}>暂停</button>
         <button type="button" class="btn btn-sm" data-hive-action="cancel" ${dis}>中止</button>`;
+    } else if (st === "awaiting_confirm") {
+      controlsBar.hidden = false;
+      controlsBar.innerHTML = '<span class="hive-controls-label">请在星图确认或退回方案</span>' +
+        '<button type="button" class="btn btn-sm" data-hive-action="cancel" ' + dis + '>中止</button>';
     } else if (st === "paused") {
       controlsBar.hidden = false;
       controlsBar.innerHTML = `<span class="hive-controls-label">已暂停 · 可继续或插话引导</span>
@@ -183,33 +187,10 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
     }
   }
 
-  function syncDispersionDraft() {
-    const pd = getPendingDispersion(current);
-    if (!pd || pd.status !== "awaiting_confirm") {
-      ui.dispKey = "";
-      ui.dispDraft = [];
-      ui.dispError = "";
-      return;
-    }
-    const nextKey = String(pd.id || pd.created_at_ms || JSON.stringify((pd.tasks || []).map((t) => [t.agent, t.role, t.task])));
-    if (ui.dispKey !== nextKey) {
-      ui.dispKey = nextKey;
-      ui.dispOpen = true;
-      ui.dispError = "";
-      ui.dispDraft = (Array.isArray(pd.tasks) ? pd.tasks : []).map((t) => ({
-        ...t,
-        agent: t.agent || t.agent_type || "codex",
-        role: t.role || "",
-        task: t.task || t.description || t.brief || "",
-        files: normalizeScopeList(t),
-      }));
-    }
-  }
-
   function paint() {
     if (!feed.isConnected) return;
     current = onUpdate() || current;
-    syncDispersionDraft();
+    syncDispersionDraft(current, ui);
     const steps = current.hive.steps || [];
     const st = hiveStatus(current);
     const metrics = countMetrics(current);
@@ -238,7 +219,7 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
       current.hive.max_turns,
       (current.messages || []).length,
       current.messages?.at(-1)?.id,
-      steps.map((s) => [s.id, s.kind, s.status, s.agent, s.from_agent, s.to_agent, s.target_agent, s.role, s.task, s.title, s.error, s.reply_id, s.result, s.summary, s.reason]),
+      steps.map((s) => [s.id, s.kind, s.status, s.agent, s.from_agent, s.to_agent, s.target_agent, s.role, s.task, s.worktree_state, s.title, s.error, s.reply_id, s.result, s.summary, s.reason]),
       (current.members || []).map((m) => [m.key, m.display_name, m.role, m.status, m.model, m.parent, m.depth, m.record?.updated_at, m.record?.last_message]),
     ]);
     paintControls();
@@ -531,7 +512,7 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
       if (el.matches("[data-disp-field]")) {
         const idx = Number(el.dataset.dispIdx);
         const field = el.dataset.dispField;
-        if (ui.dispDraft[idx]) ui.dispDraft[idx][field] = el.value;
+        if (ui.dispDraft[idx]) ui.dispDraft[idx][field] = field === "isolate" ? el.checked : el.value;
       }
     });
     wrap.addEventListener("change", (e) => {
@@ -622,50 +603,8 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
         paint();
         return;
       }
-      if (t.closest("[data-disp-confirm]") && !ui.dispBusy) {
-        ui.dispBusy = true;
-        ui.dispError = "";
-        previous = "";
-        paint();
-        try {
-          const tasks = ui.dispDraft.map((d) => ({
-            ...d,
-            agent: d.agent,
-            role: d.role,
-            task: d.task,
-            files: normalizeScopeList(d),
-            write_scope: normalizeScopeList(d),
-          }));
-          const next = await api.galaxiaConfirmDispersion(current.id, tasks);
-          ui.dispKey = "";
-          ui.dispOpen = false;
-          if (next?.hive || next?.id) onUpdate(next);
-        } catch (err) {
-          ui.dispError = String(err?.message || err);
-        } finally {
-          ui.dispBusy = false;
-          previous = "";
-          paint();
-        }
-        return;
-      }
-      if (t.closest("[data-disp-reject]") && !ui.dispBusy) {
-        ui.dispBusy = true;
-        ui.dispError = "";
-        previous = "";
-        paint();
-        try {
-          const next = await api.galaxiaRejectDispersion(current.id, String(ui.dispRejectReason || "").trim());
-          ui.dispRejectReason = "";
-          ui.dispKey = "";
-          if (next?.hive || next?.id) onUpdate(next);
-        } catch (err) {
-          ui.dispError = String(err?.message || err);
-        } finally {
-          ui.dispBusy = false;
-          previous = "";
-          paint();
-        }
+      if (t.closest("[data-disp-confirm], [data-disp-reject]")) {
+        await submitDispersion(onUpdate() || current, ui, !!t.closest("[data-disp-reject]"), paint, onUpdate);
         return;
       }
       if (t.closest("[data-starmap-drawer-close]")) {

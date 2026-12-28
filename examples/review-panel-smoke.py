@@ -31,7 +31,16 @@ with sync_playwright() as pw:
       api.worktrees=async()=>[{path:cwd,branch:"topic",head:"abcdef",primary:false,current:true}];
       api.reviewGit=async (cwd,op,args={})=>{
         if(op==="state")return {version:{branch:"topic",head:"0123456789",base:"main",base_head:"abc",staged_id:"s",remote:"example/project"},linked:true,working:[file],staged:[file],committed:[]};
-        if(op==="diff")return {id:ctx.id,text:"@@ -1,2 +1,3 @@\n x\n-old\n+new\n+++ example\n"};
+        if(op==="diff")return {id:ctx.id,text:ctx.diff||"@@ -1,2 +1,3 @@\n x\n-old\n+new\n+++ example\n"};
+        if(op==="pr_status"){
+          ctx.lookups=(ctx.lookups||0)+1;
+          if(!args.expected || args.expected.branch!=="topic")throw Error("missing Git version");
+          if(ctx.offline)throw Error("offline");
+          return {pr:{number:42,state:"OPEN",draft:true,head:"f".repeat(40),current:false,
+            ci:"FAILURE",review:"CHANGES_REQUESTED",merge:"BLOCKED",total:3,
+            checks:[{name:"Windows <img>",state:"FAILURE"},{name:"Unit",state:"IN_PROGRESS"}],
+            url:"https://github.com/example/project/pull/42"}};
+        }
         ctx.ops.push(op);return "fixture: "+op;
       };
       const {initAgentWorkspace}=await import("/scripts/views/agent-workspace.js");
@@ -45,6 +54,19 @@ with sync_playwright() as pw:
     expect(page.get_by_text("要把行批注",exact=False)).to_be_visible()
     expect(page.locator("[data-compose] textarea")).to_have_count(0)
     page.get_by_role("button",name="Pull Request",exact=True).click()
+    lookup=page.get_by_role("button",name="查询 PR / CI",exact=True)
+    assert page.evaluate("ctx.lookups || 0") == 0
+    lookup.click()
+    checks=page.locator(".gr-checks")
+    for text in ["#42", "远端提交与本地 HEAD 不同", "Windows <img> · FAILURE", "Unit · IN_PROGRESS", "2/3"]:
+        expect(checks).to_contain_text(text)
+    expect(checks.locator("img")).to_have_count(0)
+    page.evaluate("ctx.offline=true")
+    lookup.click()
+    expect(checks).to_contain_text("offline")
+    expect(checks).not_to_contain_text("FAILURE")
+    assert page.evaluate("ctx.lookups") == 2 and page.evaluate("ctx.ops") == []
+    print("PASS: explicit PR lookup, stale head, failed/partial checks, escaped text and offline failure without mutation.")
     page.get_by_label("PR 标题").fill("Fixture")
     page.get_by_role("button",name="提交 → 推送 → 开 PR",exact=True).click()
     page.get_by_role("button",name="取消",exact=True).click()
@@ -67,13 +89,28 @@ with sync_playwright() as pw:
     page.evaluate("ctx.sid='chat-one'; ctx.id='changed'");send.click();page.locator(".hub-confirm-ok").click()
     expect(page.get_by_role("status").last).to_contain_text("差异已变化")
     assert not page.evaluate("ctx.sent")
-    page.evaluate("ctx.id='first'");send.click();page.locator(".hub-confirm-ok").click()
+    # The exact raw span is repeated. No guessed line or automatic delivery.
+    page.evaluate(r"""ctx.diff="@@ -1,1 +1,5 @@\n x\n+new\n+++ example\n+new\n+++ example\n";""")
+    page.get_by_role("button",name="重新定位").click()
+    expect(page.get_by_role("status").last).to_contain_text("没有唯一匹配")
+    page.locator(".diff-added").first.click()
+    expect(page.locator("[data-compose] textarea")).to_have_value("给这个边界加用例")
+    page.get_by_role("button",name="取消改选").click()
+    assert not page.evaluate("ctx.sent")
+    page.evaluate(r"""ctx.diff="@@ -8,2 +8,3 @@\n x\n-old\n+new\n+++ example\n";ctx.id="moved";""")
+    page.get_by_role("button",name="重新定位").click()
+    expect(page.get_by_role("status").last).to_contain_text("已定位至 L9–10")
+    expect(page.locator(".gr-selected")).to_have_count(2)
+    assert not page.evaluate("ctx.sent")
+    send.click();page.locator(".hub-confirm-ok").click()
     expect(page.get_by_role("status").last).to_contain_text("已加入原对话")
     import json
     result=page.evaluate("ctx.sent");assert len(result)==1 and result[0]["sid"]=="chat-one"
     note=json.loads(result[0]["text"].split("\n",1)[1])["comments"][0]
-    assert (note["file"],note["scope"],note["side"],note["start"],note["end"],note["context"]) == ("新 file.js","working","new",2,3,"+new\n+++ example")
+    assert (note["file"],note["scope"],note["side"],note["start"],note["end"],note["context"]) == ("新 file.js","working","new",9,10,"+new\n+++ example")
     print("PASS: Worktree panel, confirmed/cancelled publish, inline range, stale diff, session switch, explicit delivery.")
+    assert "exact" not in note and "source" not in note
+    page.evaluate('ctx.diff=null;ctx.id="first"')
     # Real conversation entry + user-turn pipeline, intercept only its I/O boundary.
     page.evaluate(r"""async () => {
       const {closeGitReview}=await import("/scripts/views/git-review.js");closeGitReview();
@@ -94,10 +131,13 @@ with sync_playwright() as pw:
     page.locator(".diff-removed").click()
     page.get_by_role("textbox",name="旧 L2–2：写下修改意见").fill("请保留旧路径兼容性")
     page.get_by_role("button",name="保存批注").click()
+    page.evaluate(r"""ctx.diff="@@ -11,2 +11,3 @@\n x\n-old\n+new\n+++ example\n";ctx.id="moved-old";""")
+    page.get_by_role("button",name="重新定位").click()
+    expect(page.locator(".gr-note")).to_contain_text("旧 L12–12")
     page.get_by_role("button",name="发送 1 条到原会话").click()
     page.locator(".hub-confirm-ok").click()
     page.wait_for_function("window.transport?.id==='chat-review-exact'")
     note=json.loads(page.evaluate("transport.text").split("\n",1)[1])["comments"][0]
-    assert (note["side"],note["start"],note["end"],note["comment"])==("old",2,2,"请保留旧路径兼容性")
+    assert (note["side"],note["start"],note["end"],note["comment"])==("old",12,12,"请保留旧路径兼容性")
     print("PASS: real conversation review entry → old-line review → sendChatMessage → exact session transport.")
     browser.close()

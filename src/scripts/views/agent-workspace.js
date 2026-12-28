@@ -15,7 +15,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
       <h3>仓库目录</h3><div class="br-line"><input class="input" aria-label="仓库目录" data-root placeholder="选择项目或已有工作树"><button class="btn btn-sm" data-pick>浏览</button><button class="btn btn-sm" data-list>读取</button></div>
       <div data-rows></div><div data-review-host></div>
       <form data-add hidden>
-        <h3>添加工作树</h3>
+        <h3>添加工作树</h3><small data-source></small>
         <div class="br-line"><select class="input" name="mode" aria-label="分支模式"><option value="create">从 HEAD 新建分支</option><option value="checkout">已有本地分支</option></select>
           <input class="input" name="branch" aria-label="分支名" placeholder="分支名，如 feat/search" required></div>
         <div class="br-line"><input class="input" name="dest" aria-label="新目录" placeholder="新目录的绝对路径" required><button type="button" class="btn btn-sm" data-dest>浏览</button>
@@ -37,6 +37,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
   const q = selector => root.querySelector(selector);
   const repo=q("[data-root]"), form=q("[data-add]"), rules=q("[data-rules]");
   let tab="", timer, version=0, loaded=false, busy=false, rows=[], listed="", autoDest="";
+  let generation=0, pendingList=false;
   function say(text="",bad=false){
     q(".br-message").textContent=text;
     q(".br-message").classList.toggle("br-bad",bad);
@@ -86,31 +87,51 @@ export function initAgentWorkspace(root, openProject, onBack) {
   };
   function renderRows(){
     q("[data-rows]").innerHTML=rows.map((r,i)=>`<div class="br-row">
-      <div><b>${esc(r.branch||"分离 HEAD")}</b> <small>${esc(r.head)} ${r.primary?"主工作树":""} ${r.current?"当前":""} ${r.locked?"锁定":""} ${r.missing?"路径失效":""}</small><code>${esc(r.path)}</code></div>
+      <div><b>${esc(r.branch||"分离 HEAD")}</b> <small>${esc(r.head.slice(0,12))} ${r.primary?"主工作树":""} ${r.current?"当前":""} ${r.locked?"锁定":""} ${r.missing?"路径失效":""}</small><code>${esc(r.path)}</code></div>
       ${!r.missing&&!r.bare?`<button class="btn btn-sm" data-inspect="${i}">审阅</button><button class="btn btn-sm" data-open="${i}">新对话</button>`:""}
       ${!r.current&&!r.primary&&!r.locked&&!r.missing&&!r.bare?`<button class="btn btn-sm" data-remove="${i}">移除</button>`:""}
     </div>`).join("");
-    form.hidden=!rows.length;
+    const source=rows.find(r=>r.current);
+    q("[data-source]").textContent=source ? `当前来源 ${source.branch||"分离 HEAD"} @ ${source.head.slice(0,12)} · ${source.path}` : "";
+    form.hidden=!source;
   }
-  async function trees(action="list",path=null,branch=null){
-    const cwd=repo.value.trim();
-    if(busy)return;
-    if(!cwd){rows=[];renderRows();return}
+  function resetTrees(){
+    generation++;
+    closeReview?.();
+    rows=[];listed="";autoDest="";
+    form.reset();renderRows();
+  }
+  async function trees(action="list",path=null,branch=null,target=null){
+    const cwd=repo.value.trim(), id=generation;
+    if(busy){if(action==="list")pendingList=true;return}
+    if(!cwd){resetTrees();return}
+    if(action!=="list" && (cwd!==listed || target&&!rows.includes(target))){
+      say("工作树列表已变化，请刷新再确认",true);return;
+    }
+    const expected=action==="list" ? null : {
+      current:rows.find(r=>r.current),primary:rows.find(r=>r.primary),target,
+    };
     busy=true;
     q('[data-pane="trees"]').inert=true;
     say("正在读取 Git…");
     try{
-      rows=await api.worktrees(cwd,action,path,branch);
-      listed=cwd;
+      const result=await api.worktrees(cwd,action,path,branch,expected);
+      if(id!==generation||tab!=="trees"||repo.value.trim()!==cwd)return;
+      rows=result;listed=cwd;
       renderRows();
       if(action==="create"||action==="checkout"){form.reset();autoDest=""}
-      if(tab==="trees")say(action==="list"?"":action==="remove"?"已移除工作树，分支已保留":"工作树已创建，点击新对话即可使用");
+      say(action==="list"||action==="open"?"":action==="remove"?"已移除工作树，分支已保留":"工作树已创建，点击新对话即可使用");
+      return true;
     }catch(e){
-      if(tab==="trees")say(error(e),true);
-      if(action==="list"){rows=[];renderRows()}
-    }finally{busy=false;q('[data-pane="trees"]').inert=false}
+      if(id!==generation)return;
+      say(error(e),true);
+      if(action==="list"){rows=[];listed="";renderRows()}
+    }finally{
+      busy=false;q('[data-pane="trees"]').inert=false;
+      if(pendingList){pendingList=false;if(tab==="trees")void trees()}
+    }
   }
-  repo.oninput=()=>{closeReview?.();rows=[];renderRows()};
+  repo.oninput=resetTrees;
   repo.onkeydown=e=>{if(e.key==="Enter")void trees()};
   form.elements.branch.oninput=()=>{
     const dest=form.elements.dest;
@@ -126,7 +147,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
     for(const p of root.querySelectorAll("[data-pane]"))p.hidden=p.dataset.pane!==tab;
     q("h2").textContent = tab==="trees" ? "Git 工作树" : "Agent Hooks";
     if(tab==="trees"){
-      if(project && project!==repo.value){closeReview?.();repo.value=project;form.reset();autoDest=""}
+      if(project && project!==repo.value){resetTrees();repo.value=project}
     }
     if(!isTauriEnv())say("浏览器预览，实际操作请使用桌面端");
     void refresh();
@@ -134,23 +155,29 @@ export function initAgentWorkspace(root, openProject, onBack) {
   root.onclick=async e=>{
     const b=e.target.closest("button");
     if(!b)return;
-    const d=b.dataset;
+    const d=b.dataset,id=generation;
     try{
       if("back" in d){onBack?.();return}
       if("refresh" in d || "list" in d){say();await refresh()}
       else if("pick" in d || "dest" in d){
         const path=await api.pickFolder(repo.value||null);
-        if(!path)return;
+        if(!path||id!==generation||tab!=="trees")return;
         if("dest" in d)form.elements.dest.value=path;
-        else {closeReview?.();repo.value=path;form.reset();autoDest="";await trees()}
-      } else if("inspect" in d){
-        closeReview=openGitReview({host:q("[data-review-host]"),cwd:rows[d.inspect].path,onChanged:()=>void trees()});
-      } else if("open" in d)openProject(rows[d.open].path);
-      else if("remove" in d){
-        const r=rows[d.remove];
-        if(await showConfirmDialog({title:"移除工作树",message:`移除 ${r.path}？将删除工作目录并保留分支，含本地文件或改动时会停止。`,confirmLabel:"移除",danger:true}))await trees("remove",r.path);
+        else {resetTrees();repo.value=path;await trees()}
+      } else if("inspect" in d || "open" in d){
+        const r=rows[d.inspect??d.open];
+        if(!r||!await trees("open",r.path,null,r)||id!==generation)return;
+        if("open" in d)openProject(r.path);
+        else closeReview=openGitReview({host:q("[data-review-host]"),cwd:r.path,onChanged:()=>void trees()});
+      } else if("remove" in d){
+        const r=rows[d.remove], base=rows.find(row=>row.primary);
+        if(!r||!base)return;
+        const message=`移除 ${r.path}？\n${r.branch} @ ${r.head.slice(0,12)} → ${base.branch} @ ${base.head.slice(0,12)}\n将删除工作目录并保留分支。未合并或含本地文件、改动时会停止。`;
+        if(await showConfirmDialog({title:"移除工作树",message,confirmLabel:"移除",danger:true}) && id===generation && tab==="trees"){
+          await trees("remove",r.path,null,r);
+        }
       }
     }catch(e){say(error(e),true)}
   };
-  return {show,hide(){closeReview?.();clearTimeout(timer);version++;tab=""}};
+  return {show,hide(){generation++;closeReview?.();clearTimeout(timer);version++;tab=""}};
 }

@@ -165,6 +165,7 @@ pub struct Assignment {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DelegateTask {
+    pub worktree: Option<crate::worktrees::TaskTree>,
     pub id: String,
     pub agent: String,
     pub role: String,
@@ -219,7 +220,7 @@ pub(super) fn require_regular(room: &SwarmRoom) -> Result<(), String> {
 
 pub(super) fn busy(room: &SwarmRoom) -> bool {
     room.hive.as_ref().is_some_and(|h| {
-        matches!(h.status.as_str(), "running" | "paused")
+        matches!(h.status.as_str(), "running" | "paused" | "awaiting_confirm")
             || h.steps
                 .iter()
                 .any(|s| matches!(s.status.as_str(), "working" | "running" | "pending"))
@@ -236,7 +237,8 @@ pub(super) fn interrupt(room: &mut SwarmRoom) {
                 touched = true;
             }
         }
-        if matches!(run.status.as_str(), "running" | "paused") || touched {
+        if matches!(run.status.as_str(), "running" | "paused" | "awaiting_confirm") || touched {
+            run.pending_dispersion = None;
             run.paused = false;
             run.status = "failed".into();
             if run.error.is_none() {
@@ -1032,6 +1034,9 @@ pub(crate) async fn apply_intervention(
                 if finished {
                     return Err("协作已结束，无法恢复".into());
                 }
+                if run.pending_dispersion.is_some() {
+                    return Err("请先确认或退回当前色散方案".into());
+                }
                 run.paused = false;
                 run.status = "running".into();
                 should_resume_notify = true;
@@ -1050,7 +1055,7 @@ pub(crate) async fn apply_intervention(
                     .collect();
                 if !finished {
                     steer_text = Some(trimmed.to_string());
-                    if run.paused {
+                    if run.paused && run.pending_dispersion.is_none() {
                         run.paused = false;
                         run.status = "running".into();
                         should_resume_notify = true;

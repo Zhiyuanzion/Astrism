@@ -22,6 +22,7 @@ mod slash;
 pub use slash::*;
 mod mentions;
 pub use mentions::*;
+pub(super) mod terminal;
 mod history;
 pub use history::*;
 
@@ -46,7 +47,7 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex, mpsc};
 type PendingMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
 const WATCH_INTERVAL_MS: u64 = 1200;
-const WATCH_READ_LINES: u32 = 300;
+const WATCH_READ_LINES: u32 = 500;
 const DEFAULT_WAIT_SECS: u64 = 180;
 const EVENTS_RETRY_MS: u64 = 3000;
 
@@ -74,7 +75,6 @@ pub struct HerdClient {
     heartbeat: AsyncMutex<Option<RpcConn>>,
     events_task: AsyncMutex<Option<tokio::task::JoinHandle<()>>>,
     watch: AsyncMutex<Option<WatchHandle>>,
-    watch_target: Arc<StdMutex<Option<String>>>,
     next_id: AtomicU64,
     #[cfg(test)]
     pub(crate) fixture: Option<mpsc::UnboundedSender<(Value, oneshot::Sender<Value>)>>,
@@ -87,7 +87,6 @@ impl Default for HerdClient {
             heartbeat: AsyncMutex::new(None),
             events_task: AsyncMutex::new(None),
             watch: AsyncMutex::new(None),
-            watch_target: Arc::new(StdMutex::new(None)),
             #[cfg(test)]
             fixture: None,
             next_id: AtomicU64::new(2), // 1 is reserved for hello
@@ -97,6 +96,7 @@ impl Default for HerdClient {
 
 #[derive(Clone)]
 struct RpcConn {
+    core_id: Option<String>,
     target: HerdrTarget,
     pending: PendingMap,
     tx: mpsc::UnboundedSender<String>,
@@ -106,13 +106,14 @@ struct RpcConn {
 /// One live connection to herdr: either the direct herdr socket/named pipe
 /// (preferred, like Alma) or a fallback `hc connect` child's stdio.
 struct HerdrIo {
+    core_id: Option<String>,
     reader: BufReader<Box<dyn AsyncRead + Unpin + Send>>,
     writer: Box<dyn AsyncWrite + Unpin + Send>,
     child: Option<tokio::process::Child>,
 }
 
 struct WatchHandle {
-    abort: Arc<AtomicBool>,
+    id: String,
     join: tokio::task::JoinHandle<()>,
 }
 
@@ -357,7 +358,7 @@ fn json_line(value: &Value) -> String {
 /// One selection policy for request, heartbeat, subscription and passive reads.
 /// A configured binary owns discovery; explicit socket targets never fall back
 /// to another instance. The connection key also invalidates stale cached RPCs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct HerdrTarget {
     configured: String,
     direct: Option<PathBuf>,
@@ -461,6 +462,7 @@ async fn open_direct(path: &Path) -> Result<HerdrIo, String> {
             .map_err(|e| format!("连接 herdr 命名管道失败: {e}"))?;
         let (reader, writer) = tokio::io::split(client);
         Ok(HerdrIo {
+            core_id: None,
             reader: BufReader::new(Box::new(reader)),
             writer: Box::new(writer),
             child: None,
@@ -473,6 +475,7 @@ async fn open_direct(path: &Path) -> Result<HerdrIo, String> {
             .map_err(|e| format!("连接 herdr socket 失败: {e}"))?;
         let (reader, writer) = stream.into_split();
         Ok(HerdrIo {
+            core_id: None,
             reader: BufReader::new(Box::new(reader)),
             writer: Box::new(writer),
             child: None,
@@ -504,7 +507,9 @@ async fn handshake(io: &mut HerdrIo) -> Result<(), String> {
     let val = read_json_line(io, 10)
         .await?
         .ok_or_else(|| "herdr 连接已退出".to_string())?;
-    validate_hello(&val)
+    validate_hello(&val)?;
+    io.core_id = val["result"]["core"]["id"].as_str().map(str::to_owned);
+    Ok(())
 }
 
 fn validate_hello(val: &Value) -> Result<(), String> {
@@ -559,6 +564,7 @@ async fn connect_stdio(hc_path: &Path, target: &HerdrTarget) -> Result<HerdrIo, 
         .take()
         .ok_or_else(|| "hc connect 无标准输出".to_string())?;
     let mut io = HerdrIo {
+        core_id: None,
         reader: BufReader::new(Box::new(stdout)),
         writer: Box::new(stdin),
         child: Some(child),
@@ -674,9 +680,10 @@ impl HerdClient {
     }
 
     fn start_rpc(io: HerdrIo, target: HerdrTarget) -> RpcConn {
-        let HerdrIo { reader, mut writer, child } = io;
+        let HerdrIo { core_id, reader, mut writer, child } = io;
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let conn = RpcConn {
+            core_id,
             target,
             tx,
             alive: Arc::new(AtomicBool::new(true)),
@@ -737,6 +744,11 @@ impl HerdClient {
             return rx.await.map_err(|_| "fixture disconnected".into());
         }
         let target = HerdrTarget::current(configured);
+        let conn = self.connection(&target, method, &params).await?;
+        self.call(&conn, method, params, timeout).await
+    }
+
+    async fn connection(&self, target: &HerdrTarget, method: &str, params: &Value) -> Result<RpcConn, String> {
         let dedicated = matches!(method, "machine.exec" | "terminal.wait")
             || (method == "terminal.send" && params["wait"] == true);
         let conn = if dedicated {
@@ -750,7 +762,7 @@ impl HerdClient {
             }
             guard.as_ref().expect("connected above").clone()
         };
-        self.call(&conn, method, params, timeout).await
+        Ok(conn)
     }
 
     /// Passive reads first reuse a live connection with the same selection
@@ -778,53 +790,43 @@ impl HerdClient {
         if guard.as_ref().is_some_and(|h| !h.is_finished()) {
             return;
         }
-        let watch_target = Arc::clone(&self.watch_target);
-        *guard = Some(tokio::spawn(events_loop(app, watch_target)));
+        *guard = Some(tokio::spawn(events_loop(app)));
     }
 
     /// A saved target change also stops stale terminal watches immediately.
     /// In-flight calls retain their connection; new calls must match the new key.
     pub async fn connection_changed(&self, app: AppHandle) {
-        self.stop_watch().await;
+        self.stop_watch(None).await;
         self.heartbeat.lock().await.take();
         self.rpc.lock().await.take();
         let mut events = self.events_task.lock().await;
         if let Some(previous) = events.take() {
             previous.abort();
-            let target = Arc::clone(&self.watch_target);
-            *events = Some(tokio::spawn(events_loop(app, target)));
+            *events = Some(tokio::spawn(events_loop(app)));
         }
     }
 
-    pub async fn stop_watch(&self) {
-        if let Some(handle) = self.watch.lock().await.take() {
-            handle.abort.store(true, Ordering::Relaxed);
-            let _ = handle.join.abort();
+    async fn stop_watch(&self, expected: Option<&str>) {
+        let mut guard = self.watch.lock().await;
+        if expected.is_some_and(|id| guard.as_ref().is_none_or(|watch| watch.id != id)) {
+            return;
         }
-        *self
-            .watch_target
-            .lock()
-            .expect("watch target poisoned") = None;
+        if let Some(handle) = guard.take() {
+            handle.join.abort();
+        }
     }
 
-    pub async fn start_watch(&self, app: AppHandle, terminal: String) {
-        self.stop_watch().await;
-        let abort = Arc::new(AtomicBool::new(false));
-        *self.watch_target.lock().expect("watch target poisoned") = Some(terminal.clone());
-        let join = tokio::spawn(watch_loop(
-            app,
-            terminal,
-            Arc::clone(&abort),
-            Arc::clone(&self.watch_target),
-        ));
-        *self.watch.lock().await = Some(WatchHandle { abort, join });
+    async fn start_watch(&self, app: AppHandle, terminal: String, instance_id: String, id: String) {
+        let mut guard = self.watch.lock().await;
+        if let Some(previous) = guard.take() {
+            previous.join.abort();
+        }
+        let join = tokio::spawn(watch_loop(app, terminal, instance_id, id.clone()));
+        *guard = Some(WatchHandle { id, join });
     }
 }
 
-async fn events_loop(
-    app: AppHandle,
-    watch_target: Arc<StdMutex<Option<String>>>,
-) {
+async fn events_loop(app: AppHandle) {
     loop {
         let state = app.state::<AppState>();
         let configured = state.config.read().await.herdr_hc_path.clone();
@@ -841,6 +843,7 @@ async fn events_loop(
                         reader,
                         writer,
                         child,
+                        ..
                     } = io;
                     let _keep = (writer, child);
                     let _ = app.emit("herdr-status", json!({"online": true, "error": null}));
@@ -868,47 +871,9 @@ async fn events_loop(
                             continue; // heartbeat / missed handled via snapshot refresh
                         }
                         let params = val.get("params").cloned().unwrap_or(Value::Null);
-                        let terminal = params["terminal"].as_str().unwrap_or_default().to_string();
-                        let etype = params["type"].as_str().unwrap_or_default().to_string();
-                        let _ = app.emit("herdr-event", params.clone());
-                        if watch_target
-                            .lock()
-                            .expect("watch target poisoned")
-                            .as_deref()
-                            == Some(terminal.as_str())
-                            && matches!(etype.as_str(), "status" | "turn" | "finished" | "created" | "lost")
-                        {
-                            let content = match etype.as_str() {
-                                "status" => {
-                                    let st = &params["data"];
-                                    let state_word = st["state"].as_str().unwrap_or("idle");
-                                    let msg = st["msg"].as_str().unwrap_or("");
-                                    let kind = st["kind"].as_str().unwrap_or("");
-                                    if msg.is_empty() {
-                                        state_word.to_string()
-                                    } else if kind.is_empty() {
-                                        format!("{state_word}: {msg}")
-                                    } else {
-                                        format!("{state_word}: {msg} ({kind})")
-                                    }
-                                }
-                                "turn" => "回复已结束 (turn)".to_string(),
-                                "finished" => "程序已退出".to_string(),
-                                "created" => "程序已启动".to_string(),
-                                _ => "程序丢失".to_string(),
-                            };
-                            let _ = app.emit(
-                                "herdr-log",
-                                HerdrLogEvent {
-                                    session_id: terminal.clone(),
-                                    seq: params["seq"].as_u64(),
-                                    kind: "status".to_string(),
-                                    content,
-                                    timestamp_ms: now_ms(),
-                                    raw: Some(params),
-                                },
-                            );
-                        }
+                        // Events identify a routing address only. Never append their
+                        // unverified payload to a possibly recycled terminal's log.
+                        let _ = app.emit("herdr-event", params);
                     }
                     let _ = app.emit(
                         "herdr-status",
@@ -920,61 +885,56 @@ async fn events_loop(
     }
 }
 
-async fn watch_loop(
-    app: AppHandle,
-    terminal: String,
-    abort: Arc<AtomicBool>,
-    watch_target: Arc<StdMutex<Option<String>>>,
-) {
+async fn watch_loop(app: AppHandle, terminal: String, instance_id: String, watch_id: String) {
     let state = app.state::<AppState>();
-    let read_params = || json!({"terminal": terminal, "lines": WATCH_READ_LINES});
+    let emit = |kind: &str, content: String| {
+        let _ = app.emit("herdr-log", HerdrLogEvent {
+            session_id: terminal.clone(),
+            seq: None,
+            kind: kind.to_owned(),
+            content,
+            timestamp_ms: now_ms(),
+            raw: Some(json!({"instance_id":instance_id,"watch_id":watch_id})),
+        });
+    };
     let mut last: Option<String> = None;
-    let mut connected = None;
+    let mut disconnected = false;
+    let mut last_status = None;
     loop {
-        if abort.load(Ordering::Relaxed)
-            || watch_target.lock().expect("watch target poisoned").as_deref() != Some(terminal.as_str())
-        {
-            break;
-        }
-        let result = herdr_request(&state, "terminal.read", read_params(), Duration::from_secs(8)).await;
-        let event = match &result {
-            Ok(_) if connected != Some(true) => Some(("connected", format!("已连接 herdr 终端 {terminal}"))),
-            Err(err) if connected != Some(false) => Some(("disconnected", format!("终端监视重连中：{err}"))),
-            _ => None,
+        let result = terminal::screen(&state, &terminal, &instance_id, WATCH_READ_LINES).await;
+        let (term, text) = match result {
+            Ok(out) => out,
+            Err(err) => {
+                if !disconnected {
+                    emit("disconnected", format!("终端监视重连中：{err}"));
+                }
+                disconnected = true;
+                tokio::time::sleep(Duration::from_millis(EVENTS_RETRY_MS)).await;
+                continue;
+            }
         };
-        if let Some((kind, content)) = event {
-            let _ = app.emit(
-                "herdr-log",
-                HerdrLogEvent {
-                    session_id: terminal.clone(),
-                    seq: None,
-                    kind: kind.to_string(),
-                    content,
-                    timestamp_ms: now_ms(),
-                    raw: None,
-                },
-            );
+        if last.is_none() || disconnected {
+            emit("connected", format!("已连接 herdr 终端 {terminal}"));
         }
-        connected = Some(result.is_ok());
-        let Ok(res) = result else {
-            tokio::time::sleep(Duration::from_millis(EVENTS_RETRY_MS)).await;
-            continue;
-        };
-        let text = res["text"].as_str().unwrap_or_default().to_string();
-        let delta = last.as_deref().map(|prev| diff_suffix(prev, &text)).unwrap_or_default();
-        if !delta.trim().is_empty() {
-            let _ = app.emit(
-                "herdr-log",
-                HerdrLogEvent {
-                    session_id: terminal.clone(),
-                    seq: None,
-                    kind: "assistant".to_string(),
-                    content: delta,
-                    timestamp_ms: now_ms(),
-                    raw: None,
-                },
-            );
+        // The first screen on a new subscription or after a gap is the
+        // recovery snapshot. Only append deltas for a true extension.
+        if let Some(prev) = last.as_deref().filter(|_| !disconnected) {
+            if text.starts_with(prev) {
+                let delta = diff_suffix(prev, &text);
+                if !delta.is_empty() { emit("assistant", delta); }
+            } else {
+                emit("screen", text.clone());
+            }
+        } else {
+            emit("screen", text.clone());
         }
+        let status = session_from_terminal(&term).status;
+        if last_status.as_ref() != Some(&status) {
+            if last_status.is_some() { emit("status", status.clone()); }
+            last_status = Some(status);
+        }
+        if term["state"] == "finished" { break; }
+        disconnected = false;
         last = Some(text);
         tokio::time::sleep(Duration::from_millis(WATCH_INTERVAL_MS)).await;
     }
@@ -1118,6 +1078,9 @@ pub fn session_from_terminal(term: &Value) -> HerdrSession {
     let created_ms = term["created_ms"].as_u64().unwrap_or_else(now_ms);
     HerdrSession {
         id: address,
+        instance_id: None,
+        exit_code: (state == "finished").then(|| term["exit_code"].as_i64()
+            .or_else(|| term["exitCode"].as_i64())).flatten(),
         title,
         agent,
         model,
@@ -1139,12 +1102,6 @@ pub(super) async fn herdr_request(
 ) -> Result<Value, String> {
     let configured = state.config.read().await.herdr_hc_path.clone();
     state.herdr.request(&configured, method, params, timeout).await
-}
-
-pub(crate) async fn list_terminal_facts(state: &AppState, all: bool) -> Result<Vec<Value>, String> {
-    let res = herdr_request(state, "terminal.list", json!({"all": all}), Duration::from_secs(8)).await?;
-    let terminals = res["terminals"].as_array().ok_or("herdr 返回的终端列表格式无效")?;
-    Ok(terminals.iter().filter(|t| t["labels"]["panel"] != acp_transport::RELAY_PANEL).cloned().collect())
 }
 
 /// Status inspection must never start a daemon, helper, or Agent. Reuse the

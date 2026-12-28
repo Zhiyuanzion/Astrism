@@ -957,8 +957,24 @@ async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
             drop(st);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // Reject first plan -> should re-plan without calling worker
-        reject_dispersion_inner(state_ref, "hive-disp-1", Some("请改派 pi".into()))
+        let (project, first) = {
+            let st = state_ref.nexus_state.read().await;
+            let room = &st.swarm_rooms[0];
+            let pending = room.hive.as_ref().unwrap().pending_dispersion.as_ref().unwrap();
+            (room.project_dir.clone(), pending.id.clone())
+        };
+        assert!(!first.is_empty());
+        assert!(apply_intervention(state_ref, "hive-disp-1", None, "", Some("resume")).await.is_err());
+        let (mut waiting, _) = apply_intervention(
+            state_ref, "hive-disp-1", None, "项目不变", Some("steer"),
+        ).await.unwrap();
+        assert!(busy(&waiting));
+        assert_eq!(waiting.hive.as_ref().unwrap().status, "awaiting_confirm");
+        interrupt(&mut waiting);
+        assert!(!busy(&waiting));
+        assert!(waiting.hive.as_ref().unwrap().pending_dispersion.is_none());
+        assert_eq!(waiting.hive.as_ref().unwrap().status, "failed");
+        reject_dispersion_inner(state_ref, "hive-disp-1", &project, &first, Some("请改派 pi".into()))
             .await
             .unwrap();
 
@@ -983,17 +999,37 @@ async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
             drop(st);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // Confirm with user-edited task
+        let second = {
+            let st = state_ref.nexus_state.read().await;
+            let run = st.swarm_rooms[0].hive.as_ref().unwrap();
+            run.pending_dispersion.as_ref().unwrap().id.clone()
+        };
+        assert_ne!(first, second);
+        // Old clicks, a different project or an invalid edit must leave the new plan intact.
+        assert!(reject_dispersion_inner(state_ref, "hive-disp-1", &project, &first, None).await.is_err());
+        for (cwd, id, tasks) in [
+            (project.as_str(), first.as_str(), None),
+            ("another-project", second.as_str(), None),
+            (&project, &second, Some(vec![json!({"id":"t1"})])),
+            (&project, &second, Some(vec![json!({"id":"t2"}),json!({"id":"t2"})])),
+            (&project, &second, Some(vec![json!({"id":"t2","files_boundary":[42]})])),
+        ] {
+            assert!(confirm_dispersion_inner(state_ref, "hive-disp-1", cwd, id, tasks).await.is_err());
+        }
         confirm_dispersion_inner(
             state_ref,
             "hive-disp-1",
-            Some(vec![json!({"id":"t2","role":"精简实现","task":"调整后任务"})]),
+            &project,
+            &second,
+            Some(vec![json!({"id":"t2","role":"精简实现","task":"调整后任务","files_boundary":["src/new.rs"]})]),
         )
         .await
         .unwrap();
+        assert!(confirm_dispersion_inner(state_ref, "hive-disp-1", &project, &second, None).await.is_err());
 
-        // Worker executes
         let req_w = rx.recv().await.unwrap();
+        let worker_prompt = req_w.0["argv"].as_array().unwrap().last().unwrap().as_str().unwrap();
+        assert!(worker_prompt.contains("src/new.rs") && !worker_prompt.contains("src/b.rs"));
         respond(req_w, "Pi 完成调整后任务", true);
 
         // Turn 3: Manager completes
@@ -1024,4 +1060,204 @@ async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
         .steps
         .iter()
         .any(|s| s.kind == "delegate" && s.status == "done" && s.role.as_deref() == Some("精简实现")));
+}
+
+async fn exercise_isolated_dispersion(case: &str) {
+    let room_id = format!("test-isolation-{case}");
+    let room = make_auto_room(
+        room_id.clone(),
+        "独立实现和共享复核",
+        "D:/repo".into(),
+        "codex",
+        None,
+        None,
+        2,
+        1,
+        Some("source-session".into()),
+        None,
+        None,
+        "confirm".into(),
+        &[],
+    )
+    .unwrap();
+    let (state, mut rx) = make_state(HubConfig::default(), Some(room));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source checkout");
+    fs::create_dir(&root).unwrap();
+    let project = root.to_str().unwrap().to_owned();
+    state.nexus_state.write().await.swarm_rooms[0].project_dir = project.clone();
+    let git = |path: &Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(path)
+            .args([
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&root, &["init", "-b", "main"]);
+    fs::write(root.join("source.txt"), "baseline").unwrap();
+    git(&root, &["add", "source.txt"]);
+    git(&root, &["commit", "-m", "seed"]);
+    fs::write(root.join("source.txt"), "local edit").unwrap();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let ctrl = RunControl::new();
+    register_control(&room_id, ctrl.clone()).await;
+    let driver = async {
+        respond(
+            rx.recv().await.unwrap(),
+            r#"{ "action":"delegate", "plan":"实施与检查", "tasks":[
+              {"id":"write", "agent":"codex", "task":"更新", "files_boundary":["source.txt"]},
+              {"id":"inspect", "agent":"codex", "task":"复核", "isolate":true, "worktree":{"path":"/not-trusted"}}
+            ]}"#,
+            true,
+        );
+        let pending = loop {
+            let room = state.nexus_state.read().await.swarm_rooms[0].clone();
+            if let Some(pd) = room.hive.unwrap().pending_dispersion {
+                break pd;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let tree = pending.tasks[0].worktree.as_ref().unwrap();
+        let target = Path::new(&tree.path);
+        let other = pending.tasks[1].worktree.as_ref().unwrap();
+        assert!(!target.exists() && !Path::new(&other.path).exists());
+        assert_ne!(tree.path, other.path);
+        assert_eq!(serde_json::to_value(&tree.base).unwrap()["head"], head);
+        if case == "stale" {
+            git(&root, &["commit", "--allow-empty", "-m", "moved"]);
+        }
+        let mut edited = vec![json!({"id":"write","isolate":true,"worktree":{"path":"ignored"}})];
+        if case != "stale" {
+            edited.push(json!({"id":"inspect"}));
+        }
+        confirm_dispersion_inner(&state, &room_id, &project, &pending.id, Some(edited))
+            .await
+            .unwrap();
+        if case != "stale" {
+            let mut worker = rx.recv().await.unwrap();
+            assert_eq!(worker.0["cwd"], tree.path);
+            assert_eq!(git(target, &["branch", "--show-current"]), tree.branch);
+            assert_eq!(git(target, &["rev-parse", "HEAD"]), head);
+            assert_eq!(
+                fs::read_to_string(target.join("source.txt")).unwrap(),
+                "baseline"
+            );
+            assert!(
+                git(&root, &["worktree", "list", "--porcelain"]).contains("locked Astrism task ")
+            );
+            let disk: NexusState =
+                serde_json::from_slice(&fs::read(&state.nexus_state_path).unwrap()).unwrap();
+            let step = disk.swarm_rooms[0]
+                .hive
+                .as_ref()
+                .unwrap()
+                .steps
+                .iter()
+                .find(|s| s.task_id.as_deref() == Some("write"))
+                .unwrap();
+            assert_eq!(step.worktree.as_ref(), Some(tree));
+            assert_eq!(step.worktree_state.as_deref(), Some("ready"));
+            assert_eq!(step.files_boundary, ["source.txt"]);
+            fs::write(target.join("source.txt"), "worker change").unwrap();
+            if case == "cancel" {
+                apply_intervention(&state, &room_id, None, "", Some("cancel"))
+                    .await
+                    .unwrap();
+                worker.1.closed().await;
+                return;
+            }
+            let (_, prompt) = respond(worker, "isolated ok", true);
+            assert!(prompt.contains(&tree.path) && prompt.contains("source.txt"));
+            let shared = rx.recv().await.unwrap();
+            assert_eq!(shared.0["cwd"], project);
+            respond(shared, "shared ok", true);
+        }
+        let manager = rx.recv().await.unwrap();
+        assert_eq!(manager.0["cwd"], project);
+        let (_, prompt) = respond(manager, r#"{"action":"complete","summary":"已核对"}"#, true);
+        if case == "stale" {
+            assert!(prompt.contains("工作树准备失败"));
+            assert!(!target.exists());
+        } else {
+            assert!(prompt.contains(&tree.path));
+        }
+        assert!(!Path::new(&other.path).exists());
+    };
+    let (result, _) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(
+            run_auto_loop(&state, room_id.clone(), ctrl, vec![], None),
+            driver
+        )
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert!(rx.try_recv().is_err());
+    let saved = read_room_and_cleanup(&state);
+    let run = saved.hive.unwrap();
+    assert_eq!(run.source_session.as_deref(), Some("source-session"));
+    let step = run
+        .steps
+        .iter()
+        .find(|s| s.task_id.as_deref() == Some("write"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("source.txt")).unwrap(),
+        "local edit"
+    );
+    if case == "stale" {
+        assert_eq!(step.worktree_state.as_deref(), Some("setup_failed"));
+        assert_eq!(step.status, "error");
+    } else {
+        let target = Path::new(&step.worktree.as_ref().unwrap().path);
+        assert_eq!(step.worktree_state.as_deref(), Some("retained"));
+        assert_eq!(
+            fs::read_to_string(target.join("source.txt")).unwrap(),
+            "worker change"
+        );
+        assert!(!git(&root, &["worktree", "list", "--porcelain"]).contains("locked Astrism task "));
+        let other = run
+            .steps
+            .iter()
+            .find(|s| s.task_id.as_deref() == Some("inspect"))
+            .unwrap();
+        assert!(other.worktree.is_none());
+        if case == "cancel" {
+            assert_eq!(run.status, "cancelled");
+            assert_eq!(step.status, "skipped");
+            assert_eq!(other.status, "skipped");
+        } else {
+            assert_eq!(step.status, "done");
+            assert_eq!(other.status, "done");
+        }
+    }
+}
+
+#[tokio::test]
+async fn isolated_worker_uses_real_checkout_and_leaves_other_tasks_shared() {
+    exercise_isolated_dispersion("run").await;
+}
+
+#[tokio::test]
+async fn isolated_worker_preserves_edits_and_stops_queue_on_cancel() {
+    exercise_isolated_dispersion("cancel").await;
+}
+
+#[tokio::test]
+async fn isolated_worker_never_falls_back_to_shared_when_base_changes() {
+    exercise_isolated_dispersion("stale").await;
 }

@@ -333,17 +333,19 @@ pub async fn herdr_put_attachment(
     state: State<'_, AppState>,
     terminal: String,
     id: String,
+    instance_id: Option<String>,
 ) -> Result<Value, String> {
     let tid = super::herdr::validate_terminal_id(&terminal)?;
     let (file, bytes) = read(&root(&app)?, &id)?;
     // Never type this path, nor append Enter: the target may be a shell.
-    let result = super::herdr::herdr_request(
+    let result = super::herdr::terminal::action(
         &state,
+        instance_id,
         "terminal.put",
         json!({"terminal":tid, "name":file.name, "data":STANDARD.encode(&bytes)}),
         Duration::from_secs(45),
     )
-    .await?;
+    .await.map_err(|e| e.message)?;
     if result["path"].as_str().is_none_or(|s| s.trim().is_empty())
         || result["bytes"].as_u64() != Some(file.size as u64)
     {

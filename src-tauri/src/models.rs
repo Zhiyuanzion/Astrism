@@ -433,6 +433,8 @@ fn default_dispersion_mode() -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PendingDispersionTask {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktrees::TaskTree>,
     pub id: String,
     pub agent: String,
     pub role: String,
@@ -448,6 +450,7 @@ pub struct PendingDispersionTask {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PendingDispersion {
+    pub id: String,
     pub plan: String,
     #[serde(default)]
     pub tasks: Vec<PendingDispersionTask>,
@@ -523,6 +526,16 @@ impl Default for HiveRun {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HiveStep {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files_boundary: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktrees::TaskTree>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_state: Option<String>,
     pub id: String,
     pub agent: String,
     pub kind: String,
@@ -592,6 +605,8 @@ pub struct WindowStatePayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HerdrSession {
     pub id: String,
+    pub instance_id: Option<String>,
+    pub exit_code: Option<i64>,
     pub title: String,
     pub agent: String,
     pub model: Option<String>,

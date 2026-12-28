@@ -711,7 +711,7 @@ export function initHerdrView(container, hooks = {}) {
 
   const detailsBySessionId = new Map();
   const transcriptInfoBySessionId = new Map();
-  const transcriptRefreshing = new Set();
+  const transcriptRefreshing = new Map();
   const chatHistoryDetailBySessionId = new Map();
   const chatHistoryLoaded = new Set();
   let historySessions = [];
@@ -810,7 +810,7 @@ export function initHerdrView(container, hooks = {}) {
   // managed chats and history, so a hidden/background selection is not its owner.
   const drafts = new Map();
   const attachments = createAttachments(container);
-  const sendingTerminals = new Set();
+  const sendingTerminals = new Map();
   const activeStreams = new Map();
   const expandedGroups = new Set();
   const queueBox = container.querySelector("#herdr-queue");
@@ -1919,7 +1919,7 @@ export function initHerdrView(container, hooks = {}) {
       regularSwarmRooms().map(r => [r.id, r.title, r.goal || "", r.project_dir || "", (r.messages || []).length, (r.members || []).filter(m => m.status === "working").length]),
       rows.map(r => [r.sid,r.key,r.time,r.created,r.session.title,r.session.cwd,r.session.model,r.session.branch,
         r.unread,r.attention,r.busy,r.waiting,r.draft,r.archived,r.memberCount]),
-      sessions.map((s) => [s.id, s.agent, s.title, s.is_live, s.status, s.activity, s.updated_at]),
+      sessions.map((s) => [s.id, s.agent, s.title, s.is_live, s.status, s.activity, s.updated_at, s.instance_id, s.exit_code]),
     ]);
     if (sig === sidebarSig) return;
     sidebarSig = sig;
@@ -1996,6 +1996,7 @@ export function initHerdrView(container, hooks = {}) {
       const st = String(s.status || "").toLowerCase();
       const act = String(s.activity || "");
       const dotCls =
+        !s.is_live && Number.isInteger(s.exit_code) ? (s.exit_code===0 ? "is-done" : "is-error") :
         act === "needs_input"
           ? "is-needs"
           : act === "working"
@@ -2552,7 +2553,7 @@ export function initHerdrView(container, hooks = {}) {
       wsTagEl.style.display = "";
       wsTagEl.textContent = `STREAM: ${store.herdr.wsStatus}`;
     }
-    promptInput.disabled = !termSession.is_live;
+    promptInput.disabled = !termSession.is_live || !termSession.instance_id;
     promptInput.placeholder = termSession.is_live
       ? `发送到 ${agentDisplayName(termSession.agent, agentsCatalog)} 终端...`
       : "历史终端 · 只读";
@@ -3223,40 +3224,113 @@ export function initHerdrView(container, hooks = {}) {
 
   // Terminal panes: prefer the agent's own transcript (Alma-style), fall back
   // to the rendered screen when no transcript file can be matched.
+  // Addresses are routing labels. Keep detached drafts and their attachments
+  // under the backend identity, even when the address is immediately reused.
+  const parkedTerminals = new Map();
+  let terminalSequence = 0;
+  let activeWatch = null;
+  let watchTransition = Promise.resolve();
+  function currentTerminal(sid, instance) {
+    return store.herdr.sessions.find(s => s.id === sid && s.instance_id === instance);
+  }
+
+  function updateTerminalRows(next) {
+    const previous = store.herdr.sessions;
+    const continuing = new Set();
+    const counts = new Map();
+    for (const s of next) counts.set(s.instance_id, (counts.get(s.instance_id) || 0) + 1);
+    for (const old of previous) {
+      const sid = old.id;
+      const current = next.find(s => s.id === sid);
+      if (current && old.instance_id && current.instance_id === old.instance_id && current.project === old.project && counts.get(old.instance_id) === 1) {
+        continuing.add(sid);
+        if (current.is_live !== old.is_live) {
+          transcriptRefreshing.delete(sid);
+          controls.clearTerminal(sid);
+        }
+        continue;
+      }
+      sendingTerminals.delete(sid);
+      const key = "detached-terminal:" + (++terminalSequence);
+      const value = composerSid === sid ? promptInput.value : drafts.get(sid);
+      if (value) drafts.set(key, value);
+      drafts.delete(sid);
+      attachments.move(sid, key);
+      const logs = store.herdr.logsBySession.get(sid);
+      if (old.instance_id && (value || attachments.has(key) || logs?.length)) {
+        parkedTerminals.set(old.instance_id, {key, logs, project: old.project});
+      }
+      store.herdr.logsBySession.delete(sid);
+      detailsBySessionId.delete(sid);
+      transcriptInfoBySessionId.delete(sid);
+      transcriptRefreshing.delete(sid);
+      controls.clearTerminal(sid);
+      if (loadingDetailId === sid) loadingDetailId = null;
+      if (composerSid === sid) bindComposer(null);
+    }
+    store.herdr.sessions = next;
+    for (const s of next) {
+      if (continuing.has(s.id) || !s.instance_id || counts.get(s.instance_id) !== 1) continue;
+      const parked = parkedTerminals.get(s.instance_id);
+      if (!parked || parked.project !== s.project) continue;
+      if (drafts.has(parked.key)) drafts.set(s.id, drafts.get(parked.key));
+      drafts.delete(parked.key);
+      attachments.move(parked.key, s.id);
+      if (parked.logs) store.herdr.logsBySession.set(s.id, parked.logs);
+      parkedTerminals.delete(s.instance_id);
+    }
+    if (activeWatch && !currentTerminal(activeWatch.sid, activeWatch.instance)?.is_live) {
+      const stale = activeWatch;
+      activeWatch = null;
+      subscribedSessionId = null;
+      store.herdr.wsStatus = "idle";
+      api.unsubscribeHerdrStream(stale.id).catch(() => {});
+    }
+  }
+
+  function replaceTerminalScreen(sid, detail) {
+    // The new screen already contains previous watch deltas. Preserve user
+    // commands, transport warnings and upload confirmations as separate rows.
+    const logs = store.herdr.logsBySession.get(sid);
+    if (logs) store.herdr.logsBySession.set(sid, logs.filter(e => e.kind !== "assistant" || !e.raw?.watch_id));
+    detailsBySessionId.set(sid, detail);
+  }
+
   async function loadTerminalDetail(sessionId) {
-    if (transcriptRefreshing.has(sessionId)) return;
-    transcriptRefreshing.add(sessionId);
+    const session = store.herdr.sessions.find(s => s.id === sessionId);
+    if (!session || !session.instance_id || transcriptRefreshing.has(sessionId)) return;
+    const instance = session.instance_id;
+    const request = {};
+    transcriptRefreshing.set(sessionId, request);
+    const current = () => transcriptRefreshing.get(sessionId) === request &&
+      currentTerminal(sessionId, instance)?.is_live === session.is_live;
     try {
-      const info = await api.getHerdrTranscript(sessionId);
+      const info = await api.getHerdrTranscript(sessionId, instance).catch(() => null);
+      if (!current()) return;
+      const wasTranscript = transcriptInfoBySessionId.get(sessionId)?.available;
       if (info?.available && info.detail) {
         transcriptInfoBySessionId.set(sessionId, info);
         detailsBySessionId.set(sessionId, info.detail);
-        const session = store.herdr.sessions.find((s) => s.id === sessionId);
-        if (session) {
-          session.activity = info.activity || session.activity || "";
-          if (info.detail.model) session.model = info.detail.model;
-        }
+        const row = currentTerminal(sessionId, instance);
+        row.activity = info.activity || row.activity || "";
+        if (info.detail.model) row.model = info.detail.model;
         return;
       }
-      transcriptInfoBySessionId.set(sessionId, info || { available: false });
-      if (!detailsBySessionId.has(sessionId)) {
-        detailsBySessionId.set(sessionId, await api.getHerdrConversation(sessionId));
+      // A failed lookup cannot demote a previously valid transcript.
+      if (!info && wasTranscript && session.is_live) return;
+      transcriptInfoBySessionId.set(sessionId, info || {available:false});
+      if (wasTranscript || !detailsBySessionId.has(sessionId) || (!session.is_live && !detailsBySessionId.get(sessionId)?.finalScreenRead)) {
+        const detail = await api.getHerdrConversation(sessionId, instance);
+        if (!current() || request.screenReceived || detail?.id !== sessionId) return;
+        replaceTerminalScreen(sessionId, detail);
+        if (!session.is_live) detail.finalScreenRead = true;
       }
     } catch (err) {
-      transcriptInfoBySessionId.set(sessionId, { available: false });
-      if (!detailsBySessionId.has(sessionId)) {
-        try {
-          detailsBySessionId.set(sessionId, await api.getHerdrConversation(sessionId));
-        } catch {
-          appendLog(sessionId, {
-            kind: "error",
-            content: `加载会话记录失败: ${String(err?.message || err)}`,
-            timestamp_ms: Date.now(),
-          });
-        }
+      if (current() && !detailsBySessionId.has(sessionId)) {
+        appendLog(sessionId, {kind:"error", content:"加载会话记录失败：" + String(err?.message || err), timestamp_ms:Date.now()});
       }
     } finally {
-      transcriptRefreshing.delete(sessionId);
+      if (transcriptRefreshing.get(sessionId) === request) transcriptRefreshing.delete(sessionId);
     }
   }
 
@@ -3409,29 +3483,34 @@ export function initHerdrView(container, hooks = {}) {
       }
     }
 
-    if (session?.is_live) await watchTerminal(sessionId);
+    if (session?.is_live && currentTerminal(sessionId, session.instance_id)?.is_live) await watchTerminal(sessionId);
   }
 
   async function watchTerminal(sessionId) {
-    if (store.herdr.selectedSessionId === sessionId && subscribedSessionId !== sessionId) {
-      subscribedSessionId = sessionId;
-      store.herdr.wsStatus = "connecting";
-      wsTagEl.textContent = "STREAM: connecting";
+    const row = store.herdr.sessions.find(s => s.id === sessionId);
+    if (!row?.is_live || !row.instance_id || store.herdr.selectedSessionId !== sessionId ||
+        (subscribedSessionId === sessionId && activeWatch?.instance === row.instance_id)) return;
+    const watch = {sid:sessionId, instance:row.instance_id, id:Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
+    activeWatch = watch;
+    subscribedSessionId = sessionId;
+    store.herdr.wsStatus = "connecting";
+    wsTagEl.textContent = "STREAM: connecting";
+    renderConversation();
+    try {
+      // Serialize starts so an older delayed invoke cannot replace a newer
+      // stream in the backend. Superseded starts never reach the transport.
+      watchTransition = watchTransition.catch(() => {}).then(() => {
+        if (activeWatch === watch) return api.subscribeHerdrStream(sessionId, watch.instance, watch.id);
+      });
+      await watchTransition;
+    } catch (err) {
+      if (activeWatch !== watch) return;
+      activeWatch = null;
+      subscribedSessionId = null;
+      store.herdr.wsStatus = "error";
+      wsTagEl.textContent = "STREAM: error";
+      appendLog(sessionId, {kind:"error", content:String(err?.message || err), timestamp_ms:Date.now()});
       renderConversation();
-      try {
-        await api.subscribeHerdrStream(sessionId);
-      } catch (err) {
-        if (subscribedSessionId !== sessionId) return;
-        subscribedSessionId = null;
-        store.herdr.wsStatus = "error";
-        wsTagEl.textContent = "STREAM: error";
-        appendLog(sessionId, {
-          kind: "error",
-          content: String(err?.message || err),
-          timestamp_ms: Date.now(),
-        });
-        renderConversation();
-      }
     }
   }
 
@@ -3729,7 +3808,7 @@ export function initHerdrView(container, hooks = {}) {
 
     if (!String(sid).startsWith("chat-") && !String(sid).startsWith("past:")) {
       const termSession = store.herdr.sessions.find((s) => s.id === sid);
-      if (!termSession || !termSession.is_live) {
+      if (!termSession || !termSession.is_live || !termSession.instance_id) {
         appendLog(sid, {
           kind: "error",
           content: "历史终端只读，无法发送",
@@ -3738,15 +3817,19 @@ export function initHerdrView(container, hooks = {}) {
         renderConversation();
         return;
       }
+      const ticket = {};
+      const ownsSend = () => sendingTerminals.get(sid) === ticket && currentTerminal(sid, termSession.instance_id);
       if (files.length) {
         // terminal.put returns an on-machine path, never a chat turn. Do not
         // paste paths or press Enter, even when the text draft is nonempty.
-        sendingTerminals.add(sid);
+        sendingTerminals.set(sid, ticket);
         renderConversation();
         try {
           const ids = await stageFiles(files, termSession.agent, true);
           for (const [i, id] of ids.entries()) {
-            const result = await api.putAttachment(sid, id);
+            if (!ownsSend()?.is_live) return;
+            const result = await api.putAttachment(sid, id, termSession.instance_id);
+            if (!ownsSend()) return;
             if (!result?.path || result.bytes !== files[i].size) throw new Error("终端未确认附件上传成功。");
             appendLog(sid, {
               kind: "prompt", content: "已上传到终端，未输入命令：\n" + result.path,
@@ -3755,35 +3838,40 @@ export function initHerdrView(container, hooks = {}) {
             attachments.consume(sid, [files[i]]);
           }
         } catch (err) {
+          if (!ownsSend()) return;
           appendLog(sid, { kind: "error", content: "附件上传中断：" + String(err?.message || err), timestamp_ms: Date.now() });
         } finally {
-          sendingTerminals.delete(sid);
+          if (sendingTerminals.get(sid) === ticket) sendingTerminals.delete(sid);
           if (store.herdr.selectedSessionId === sid && activeSubView === "chat") renderConversation();
         }
         return;
       }
       if (catalogKey(termSession.agent) === "omp" && /^run$/i.test(text) && !(await confirmBareRun())) return;
-      if (sid !== store.herdr.selectedSessionId || composerSid !== sid || sendingTerminals.has(sid)) return;
-      sendingTerminals.add(sid);
+      if (sid !== store.herdr.selectedSessionId || composerSid !== sid || sendingTerminals.has(sid) ||
+          original !== promptInput.value || !store.herdr.sessions.some(s=>s.id===sid && s.is_live && s.instance_id===termSession.instance_id)) return;
+      sendingTerminals.set(sid, ticket);
       setDraft(sid, "");
       appendLog(sid, { kind: "prompt", content: text, timestamp_ms: Date.now() });
       renderConversation();
       try {
-        await api.sendHerdrPrompt(sid, text, false);
+        await api.sendHerdrPrompt(sid, text, false, null, termSession.instance_id);
       } catch (err) {
-        // A terminal may execute every line. Never concatenate a failed command with a new draft.
+        // A lost acknowledgement can follow a successful command. Leave it
+        // in the log, never in the next Enter key's send path.
+        if (!ownsSend()) return;
         const current = composerSid === sid ? promptInput.value : drafts.get(sid);
-        if (!current) setDraft(sid, original);
-        controls.setNotice(sid, current
-          ? "发送失败，已保留新草稿。原命令可从上方记录复制"
-          : "发送失败，未送达内容已放回输入框");
+        const rejected = err?.attempted===false;
+        if (rejected && !current) setDraft(sid, original);
+        const notice = rejected ? (current ? "命令未发出，已保留新草稿" : "命令未发出，已放回输入框") :
+          "命令送达未确认，可能已执行。请先核对终端输出，未自动重发";
+        controls.setNotice(sid, notice);
         appendLog(sid, {
           kind: "error",
-          content: `发送失败: ${String(err?.message || err)}`,
+          content: notice+"："+String(err?.message || err),
           timestamp_ms: Date.now(),
         });
       } finally {
-        sendingTerminals.delete(sid);
+        if (sendingTerminals.get(sid) === ticket) sendingTerminals.delete(sid);
         if (store.herdr.selectedSessionId === sid && activeSubView === "chat") {
           renderConversation();
           if (!promptInput.value) promptInput.focus();
@@ -4300,6 +4388,21 @@ export function initHerdrView(container, hooks = {}) {
       // kind "error" is appended by sendChatMessage's catch; ignore here.
       return;
     }
+    const row = currentTerminal(sidStr, payload.raw?.instance_id);
+    if (!row?.is_live || !activeWatch || activeWatch.sid !== sidStr ||
+        activeWatch.instance !== row.instance_id || payload.raw?.watch_id !== activeWatch.id) return;
+    if (payload.kind === "screen") {
+      const request = transcriptRefreshing.get(sidStr);
+      if (request) request.screenReceived = true;
+      if (!transcriptInfoBySessionId.get(sidStr)?.available) {
+        replaceTerminalScreen(sidStr, {id:sidStr, total_turns:1, turns:[{
+          id:"screen-"+activeWatch.id, role:"assistant", timestamp:row.updated_at,
+          blocks:[{block_type:"text", text:payload.content || "（终端暂无输出）"}],
+        }]});
+        if (sidStr === store.herdr.selectedSessionId) renderConversation();
+      }
+      return;
+    }
     if (payload.session_id === subscribedSessionId) {
       if (payload.kind === "connected") store.herdr.wsStatus = "live";
       else if (payload.kind === "error") store.herdr.wsStatus = "error";
@@ -4323,7 +4426,7 @@ export function initHerdrView(container, hooks = {}) {
   api.listen("herdr-activity", ({ payload }) => {
     if (!payload?.terminal) return;
     const session = store.herdr.sessions.find((s) => s.id === payload.terminal);
-    if (!session || !payload.activity) return;
+    if (!session?.instance_id || session.instance_id !== payload.instance_id || !payload.activity) return;
     session.activity = String(payload.activity);
     renderSidebar();
     if (store.herdr.selectedSessionId === session.id) renderConversation();
@@ -4426,14 +4529,7 @@ export function initHerdrView(container, hooks = {}) {
     }
     if (nexusRes.status === "fulfilled" && nexusRes.value) applyNexusSnapshot(nexusRes.value);
     const freshTerminals = sessionsRes.status === "fulfilled" && Array.isArray(sessionsRes.value);
-    if (freshTerminals) {
-      store.herdr.sessions = sessionsRes.value;
-      if (subscribedSessionId && !sessionsRes.value.some((s) => s.id === subscribedSessionId && s.is_live)) {
-        subscribedSessionId = null;
-        store.herdr.wsStatus = "idle";
-        api.unsubscribeHerdrStream().catch(() => {});
-      }
-    }
+    if (freshTerminals) updateTerminalRows(sessionsRes.value);
     if (revision === sessionRevision && agentSessionsRes.status === "fulfilled" && Array.isArray(agentSessionsRes.value)) {
       const previous = new Map(store.herdr.agentSessions.map(s => [s.id,s]));
       store.herdr.agentSessions = agentSessionsRes.value.map(s => {
@@ -4453,6 +4549,7 @@ export function initHerdrView(container, hooks = {}) {
       const activityById = new Map(activityRes.value.map((row) => [row.terminal, row]));
       for (const session of store.herdr.sessions) {
         const row = activityById.get(session.id);
+        if (!session.instance_id || row?.instance_id !== session.instance_id) continue;
         session.activity = row?.activity || "";
         if (row?.agent) session.agent = row.agent;
         if (row?.model) session.model = row.model;

@@ -1272,6 +1272,19 @@
   line-height: 1.5;
 }
 
+.galaxia-task-tree {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.galaxia-task-tree code {
+  font-family: var(--font-mono);
+  color: var(--ink-soft);
+}
+
 .galaxia-disp-scopes {
   display: flex;
   flex-wrap: wrap;

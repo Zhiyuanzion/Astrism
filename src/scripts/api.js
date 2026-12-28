@@ -6,6 +6,8 @@ export const isTauriEnv = () => Boolean(tauriGlobal()?.core?.invoke);
 
 const mockEventListeners = new Map();
 
+let mockTerminalSequence = 0;
+let mockTerminalWatch = null;
 const mockState = {
   folders: [
     { id: 1, name: "demo-game", path: "D:\\code\\demo-game", git_branch: "main", default_agent_type: "pi", alias: null },
@@ -498,7 +500,10 @@ async function invokeCmd(cmd, args = {}) {
         finished: 0,
       };
     case "herdr_list_terminals":
-      return mockState.sessions;
+      return mockState.sessions.map(row => {
+        row.instance_id ||= "preview-" + (++mockTerminalSequence);
+        return {...row};
+      });
     case "herdr_get_transcript":
       return { available: false, agent: "pi", activity: "", reason: "mock 预览无转录" };
     case "herdr_activity_scan":
@@ -563,16 +568,18 @@ async function invokeCmd(cmd, args = {}) {
     }
     case "herdr_subscribe_stream": {
       const sid = args.terminal;
+      const raw = {instance_id: args.instanceId, watch_id: args.watchId};
+      mockTerminalWatch = raw;
       setTimeout(() => {
         emitMock("herdr-log", {
-          session_id: sid,
+          session_id: sid, raw,
           seq: 1,
           kind: "connected",
           content: `[Mock] 已连接 herdr 终端 ${sid}`,
           timestamp_ms: Date.now(),
         });
         emitMock("herdr-log", {
-          session_id: sid,
+          session_id: sid, raw,
           seq: 2,
           kind: "assistant",
           content: "running cargo check --workspace (0 warnings)",
@@ -582,13 +589,16 @@ async function invokeCmd(cmd, args = {}) {
       return null;
     }
     case "herdr_unsubscribe_stream":
+      if (mockTerminalWatch?.watch_id === args.watchId) mockTerminalWatch = null;
       return null;
     case "herdr_send_prompt": {
       const sid = args.terminal;
       const prompt = args.prompt;
+      const raw = mockTerminalWatch;
+      if (raw?.instance_id !== args.instanceId) return {status: "working", turn: 1, wait: null};
       setTimeout(() => {
         emitMock("herdr-log", {
-          session_id: sid,
+          session_id: sid, raw,
           seq: Date.now(),
           kind: "assistant",
           content: `[Mock Agent 响应] 已收到指令: ${prompt}`,
@@ -1115,7 +1125,7 @@ export const api = {
   agentEngineClearTraces: () => invokeCmd("agent_engine_clear_traces"),
   agentHooks: (rules = null) => invokeCmd("hub_agent_hooks", {rules}),
   reviewGit: (cwd, action, args = {}) => invokeCmd("hub_review", {cwd, action, ...args}),
-  worktrees: (cwd, action = "list", path = null, branch = null) => invokeCmd("hub_worktrees", {cwd, action, path, branch}),
+  worktrees: (cwd, action = "list", path = null, branch = null, expected = null) => invokeCmd("hub_worktrees", {cwd, action, path, branch, expected}),
   pendingApprovals: () => invokeCmd("herdr_approvals_pending"),
   resolveApproval: (sessionId, key, allow, session = false) => invokeCmd("herdr_approval_resolve", { sessionId, key, allow, session }),
   loadConfig: () => invokeCmd("hub_load_config"),
@@ -1147,7 +1157,7 @@ export const api = {
   readAttachment: (id) => invokeCmd("herdr_read_attachment", { id }),
   readLocalImage: (path) => invokeCmd("herdr_read_local_image", { path }),
   saveAttachment: (id) => invokeCmd("herdr_save_attachment", { id }),
-  putAttachment: (terminal, id) => invokeCmd("herdr_put_attachment", { terminal, id }),
+  putAttachment: (terminal, id, instanceId) => invokeCmd("herdr_put_attachment", { terminal, id, instanceId }),
   herdrAgentSend: (sessionId, prompt, model = null, thinking = null, attachments = null, approvalMode = null) =>
     invokeCmd("herdr_agent_send", { sessionId, prompt, model, thinking, attachments, approvalMode }),
   herdrAgentCatalog: (agent) => invokeCmd("herdr_agent_catalog", { agent }),
@@ -1164,8 +1174,8 @@ export const api = {
   herdrOpenAgentNative: (session) => invokeCmd("herdr_open_agent_native", { session }),
   herdrStatus: () => invokeCmd("herdr_status"),
   listHerdrTerminals: (all = false) => invokeCmd("herdr_list_terminals", { all }),
-  getHerdrConversation: (terminal) => invokeCmd("herdr_get_conversation", { terminal }),
-  getHerdrTranscript: (terminal) => invokeCmd("herdr_get_transcript", { terminal }),
+  getHerdrConversation: (terminal, instanceId) => invokeCmd("herdr_get_conversation", { terminal, instanceId }),
+  getHerdrTranscript: (terminal, instanceId) => invokeCmd("herdr_get_transcript", { terminal, instanceId }),
   scanHerdrActivity: () => invokeCmd("herdr_activity_scan"),
   listAgentSessions: (agent = null, limit = 0) => invokeCmd("herdr_list_agent_sessions", { agent, limit }),
   herdrMessagePages: (requests, query = null) => invokeCmd("herdr_message_pages", { requests, query }),
@@ -1174,17 +1184,17 @@ export const api = {
   herdrListUiWidgets: (sessionId) => invokeCmd("herdr_list_ui_widgets", { sessionId }),
   continueAgentSession: (path, prompt, model = null, thinking = null, attachments = null, approvalMode = null) =>
     invokeCmd("herdr_continue_agent_session", { path, prompt, model, thinking, attachments, approvalMode }),
-  sendHerdrPrompt: (terminal, prompt, wait = false, timeoutSecs = null) =>
-    invokeCmd("herdr_send_prompt", { terminal, prompt, wait, timeoutSecs }),
+  sendHerdrPrompt: (terminal, prompt, wait = false, timeoutSecs = null, instanceId = null) =>
+    invokeCmd("herdr_send_prompt", { terminal, prompt, wait, timeoutSecs, instanceId }),
   runHerdrAgent: (agentType, workingDir = null, model = null, wait = false) =>
     invokeCmd("herdr_run_agent", { agentType, workingDir, model, wait }),
   runningHerdrTurns: () => invokeCmd("herdr_running_turns"),
   steerHerdrTurn: (sessionId, runId, text) => invokeCmd("herdr_steer_turn", { sessionId, runId, text }),
   cancelHerdrTurn: (sessionId, runId) => invokeCmd("herdr_cancel_turn", { sessionId, runId }),
-  interruptHerdr: (terminal) => invokeCmd("herdr_interrupt", { terminal }),
-  killHerdr: (terminal) => invokeCmd("herdr_kill", { terminal }),
-  subscribeHerdrStream: (terminal) => invokeCmd("herdr_subscribe_stream", { terminal }),
-  unsubscribeHerdrStream: () => invokeCmd("herdr_unsubscribe_stream"),
+  interruptHerdr: (terminal, instanceId) => invokeCmd("herdr_interrupt", { terminal, instanceId }),
+  killHerdr: (terminal, instanceId) => invokeCmd("herdr_kill", { terminal, instanceId }),
+  subscribeHerdrStream: (terminal, instanceId, watchId) => invokeCmd("herdr_subscribe_stream", { terminal, instanceId, watchId }),
+  unsubscribeHerdrStream: (watchId) => invokeCmd("herdr_unsubscribe_stream", { watchId }),
   openHerdrNative: (terminal) => invokeCmd("herdr_open_native", { terminal }),
   createProject: ({ parentDir, name, initGit = true, createReadme = true }) =>
     invokeCmd("herdr_create_project", { parentDir, name, initGit, createReadme }),
@@ -1243,10 +1253,10 @@ export const api = {
     invokeCmd("hive_message", { room_id: roomId, content: String(content ?? ""), action: action || "note" }),
   galaxiaSetDispersionMode: (roomId, mode) =>
     invokeCmd("galaxia_set_dispersion_mode", { room_id: roomId, mode }),
-  galaxiaConfirmDispersion: (roomId, tasks) =>
-    invokeCmd("galaxia_confirm_dispersion", { room_id: roomId, tasks }),
-  galaxiaRejectDispersion: (roomId, reason = "") =>
-    invokeCmd("galaxia_reject_dispersion", { room_id: roomId, reason }),
+  galaxiaConfirmDispersion: (roomId, projectDir, planId, tasks) =>
+    invokeCmd("galaxia_confirm_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, tasks }),
+  galaxiaRejectDispersion: (roomId, projectDir, planId, reason = "") =>
+    invokeCmd("galaxia_reject_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, reason }),
   swarmCreateRoom: (title, members = [], memberModels = null, projectDir = null, memberSpecs = null, goal = null) =>
     invokeCmd("swarm_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
   swarmDeleteRoom: (roomId) =>

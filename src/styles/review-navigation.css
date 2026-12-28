@@ -949,6 +949,8 @@ select.access-native-select[hidden] {
   color:var(--blue); border-radius:0; box-shadow:inset 0 -2px var(--blue);
 }
 .gr-form { padding:12px 0; display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.gr-checks:not(:empty) { display:grid; gap:4px; width:100%; min-width:0; overflow-wrap:anywhere; }
+.gr-checks code { white-space:normal; user-select:text; }
 .gr-form input { min-width:0; box-sizing:border-box; }
 .gr-submit { width:100%; justify-content:space-between; }
 .gr-submit button { flex:none; min-width:84px; }

@@ -3,7 +3,7 @@ import {
   LABELS, STATUS, isStepActive, isDone, statusTone, shortAgentLabel, memberDisplayMeta,
   cleanMessagePreview, memberLastMessage, clampText, shortHandle, shortClock, glyphCheck,
   glyphFolder, glyphChevron, statusIcon, agentPill, badgeAvatar, agentName,
-  isAutonomousHive, hiveStatus, stateTag, stepText, stepTask, handoffRoute,
+  isAutonomousHive, hiveStatus, stateTag, stepText, stepTask, taskWorktreeHtml, handoffRoute,
   buildWorkThreads, resolveAllMembers, countMetrics,
   postKindBadgeHtml, postRefsChipsHtml, postSeqLabel,
 } from "./galaxia-shared.js";
@@ -245,6 +245,7 @@ function renderStepCard(room, step, index, avatar, md, expandedSet) {
           ${stateTag(step.status)}
         </div>
         ${task ? `<p class="hive-step-body">${esc(task)}</p>` : ""}
+        ${taskWorktreeHtml(step)}
         ${step.error ? `<div class="hive-warning">${esc(step.error)}</div>` : ""}
         ${hasResult ? `<details class="hive-step-detail" ${shouldOpen ? "open" : ""}><summary>查看结果</summary><div class="md-body">${md(text)}</div></details>` : ""}
       </div>

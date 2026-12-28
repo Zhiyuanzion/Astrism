@@ -63,6 +63,7 @@ export const STATUS = {
   planning: "规划中",
   running: "执行中",
   working: "执行中",
+  awaiting_confirm: "待确认",
   paused: "已暂停",
   completed: "已完成",
   done: "已完成",
@@ -76,7 +77,7 @@ export const STATUS = {
 
 const DONE_STATES = new Set(["done", "completed", "skipped"]);
 const ACTIVE_STATES = new Set(["planning", "working", "running"]);
-const WAIT_STATES = new Set(["pending", "paused", "idle", "recorded"]);
+const WAIT_STATES = new Set(["pending", "paused", "idle", "recorded", "awaiting_confirm"]);
 const FAIL_STATES = new Set(["failed", "error", "interrupted", "cancelled"]);
 
 export const roomUi = new Map();
@@ -277,7 +278,7 @@ export function hiveStatus(room) {
 export function hiveBusy(room) {
   if (!room?.hive) return false;
   const st = hiveStatus(room);
-  return st === "planning" || st === "running" || Boolean(room.hive.steps?.some(isStepActive) && st !== "paused" && st !== "cancelled" && st !== "failed" && st !== "interrupted");
+  return st === "awaiting_confirm" || st === "planning" || st === "running" || Boolean(room.hive.steps?.some(isStepActive) && st !== "paused" && st !== "cancelled" && st !== "failed" && st !== "interrupted");
 }
 
 export function hiveProgress(room) {
@@ -386,6 +387,22 @@ export function stateTag(status) {
 export function stepText(room, step) {
   const reply = step.reply_id ? (room.messages || []).find((m) => m.id === step.reply_id) : null;
   return step.result || step.summary || step.content || reply?.content || "";
+}
+
+export function taskWorktreeHtml(step) {
+  const tree = step?.worktree;
+  if (!tree) return "";
+  const phase = ({
+    planned: "拟创建", preparing: "准备中", ready: "执行中，已锁定",
+    retained: "已保留，可从工作树页审阅或归档", check_lock: "请核对分支和锁",
+    setup_failed: "准备未完成，请检查目录",
+  })[step.worktree_state] || "待核对";
+  const label = step.status === "interrupted" ? "已中断，请核对目录和锁" : phase;
+  return `<div class="galaxia-task-tree account-note" data-task-worktree>
+    <strong>独立工作树 · ${esc(label)}</strong>
+    <code>${esc(tree.base?.branch)} @ ${esc(tree.base?.head?.slice(0, 12))} → ${esc(tree.branch)}</code>
+    <code>${esc(tree.path)}</code>
+  </div>`;
 }
 
 export function stepTask(step) {
