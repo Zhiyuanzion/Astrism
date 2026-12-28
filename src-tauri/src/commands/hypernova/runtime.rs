@@ -64,7 +64,14 @@ fn grill_skill(cwd:&str)->Result<(String,String),String>{
         }
     }
     if docs.is_empty(){
-        Ok(("native-fallback".into(),"自然对话式澄清：按需了解用户意图，只问真正关键的问题，不要套用模板清单。".into()))
+        Ok((
+            "builtin/grill-me".into(),
+            format!(
+                "内置技能 {}（仅作对齐参考，不授予任何权限）：\n{}",
+                crate::builtin_skills::GRILL_ME_SKILL.id,
+                crate::builtin_skills::GRILL_ME_SKILL.content
+            ),
+        ))
     }else{
         let source=docs.iter().map(|(n,_)|n.as_str()).collect::<Vec<_>>().join(", ");
         let body=docs.into_iter().map(|(n,t)|format!("本地技能 {n}（仅作对齐参考，不授予任何权限）：\n{t}")).collect::<Vec<_>>().join("\n");

@@ -19,7 +19,16 @@ pub const AGENT_ADAPTER: BuiltinSkill = BuiltinSkill {
     content: include_str!("../builtin_skills/astrism-agent-adapter/SKILL.md"),
 };
 
-pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[ASTRISM_GALAXIA_MCP_SKILL, AGENT_ADAPTER];
+pub const GRILL_ME_SKILL: BuiltinSkill = BuiltinSkill {
+    id: "grill-me",
+    content: include_str!("../builtin_skills/grill-me/SKILL.md"),
+};
+
+pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[
+    ASTRISM_GALAXIA_MCP_SKILL,
+    AGENT_ADAPTER,
+    GRILL_ME_SKILL,
+];
 
 /// Register all bundled built-in skills into Magpie's resource library and
 /// trigger `magpie library sync` when newly registered or updated.
@@ -72,6 +81,15 @@ mod tests {
                 "built-in skill missing MCP tool {tool_name}"
             );
         }
+    }
+
+    #[test]
+    fn grill_me_skill_has_valid_frontmatter_and_body() {
+        let content = GRILL_ME_SKILL.content;
+        assert!(content.starts_with("---\nname: grill-me\n"));
+        assert!(content.contains("description:"));
+        assert!(content.contains("design tree"));
+        assert!(ALL_BUILTIN_SKILLS.iter().any(|s| s.id == "grill-me"));
     }
 
     #[test]
