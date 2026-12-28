@@ -556,7 +556,7 @@ pub(crate) async fn invoke_headless(
         );
         let res = if let Some(worker)=req.hypernova_worker{
             Box::pin(super::native_agent::headless_hypernova_worker(state,req.cwd,req.model,req.thinking,req.prompt,
-                matches!(req.limit,TurnLimit::Collaboration),&trace,worker)).await
+                matches!(req.limit,TurnLimit::Collaboration),&trace,worker,None)).await
         }else{match req.limit {
             TurnLimit::Collaboration => {
                 Box::pin(super::native_agent::headless_collaboration(

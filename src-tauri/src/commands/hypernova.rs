@@ -39,6 +39,7 @@ fn native_agent()->String{"native".into()}
 fn idle()->String{"idle".into()}
 fn pending()->String{"pending".into()}
 fn regular()->String{"regular".into()}
+fn default_collab_mode()->String{"default".into()}
 
 #[derive(Debug,Clone,Default,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(default)]
@@ -74,13 +75,25 @@ impl Default for PlanStep{
 }
 #[derive(Debug,Clone,Default,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(default)]
+pub struct QuestionItem{
+    pub question:String,
+    pub options:Vec<String>,
+    pub recommended:Option<String>,
+}
+#[derive(Debug,Clone,Default,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(default)]
 struct Scope{cwd:String,git_dir:String,branch:String}
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
 #[serde(default)]
 pub struct HypernovaState{
-    pub session_id:String,pub enabled:bool,pub phase:String,pub goal:String,
-    pub questions:Vec<String>,pub plan:Vec<PlanStep>,pub plan_revision:String,
+    pub session_id:String,pub enabled:bool,
+    #[serde(default="default_collab_mode")]
+    pub collaboration_mode:String,
+    pub proposed_plan:Option<String>,
+    pub phase:String,pub goal:String,
+    pub questions:Vec<String>,pub question_items:Vec<QuestionItem>,pub notes:Vec<String>,
+    pub plan:Vec<PlanStep>,pub plan_revision:String,
     pub network_allowed:bool,pub allow_workspace_writes:bool,pub route_group:Option<String>,
     pub wake_at_ms:Option<u64>,pub last_error:Option<String>,pub updated_at_ms:u64,
     pub lead_model:Option<String>,pub lead_effort:Option<String>,pub lead_actual_effort:Option<String>,pub lead_route_downgraded:bool,pub alignment_source:Option<String>,pub swarm_room_id:Option<String>,pub swarm_turn:Option<u32>,
@@ -88,7 +101,7 @@ pub struct HypernovaState{
     approved_revision:Option<String>,claim_id:Option<String>,claim_started:bool,
 }
 impl Default for HypernovaState{
-    fn default()->Self{Self{session_id:String::new(),enabled:false,phase:idle(),goal:String::new(),questions:vec![],plan:vec![],
+    fn default()->Self{Self{session_id:String::new(),enabled:false,collaboration_mode:default_collab_mode(),proposed_plan:None,phase:idle(),goal:String::new(),questions:vec![],question_items:vec![],notes:vec![],plan:vec![],
         plan_revision:String::new(),network_allowed:false,allow_workspace_writes:false,route_group:None,
         wake_at_ms:None,last_error:None,updated_at_ms:0,lead_model:None,lead_effort:None,lead_actual_effort:None,lead_route_downgraded:false,alignment_source:None,swarm_room_id:None,swarm_turn:None,
         scope:Scope::default(),answers:vec![],routes:BTreeMap::new(),group_snapshot:None,approved_revision:None,claim_id:None,claim_started:false}}
@@ -174,7 +187,7 @@ fn invalidate(s:&mut HypernovaState){
 }
 fn revision(s:&HypernovaState)->String{
     let plan:Vec<_>=s.plan.iter().map(|t|json!({"id":t.id,"task":t.task,"complexity":t.complexity,"requires_write":t.requires_write})).collect();
-    let bytes=serde_json::to_vec(&json!({"session":s.session_id,"scope":s.scope,"goal":s.goal,"answers":s.answers,
+    let bytes=serde_json::to_vec(&json!({"session":s.session_id,"scope":s.scope,"goal":s.goal,"answers":s.answers,"notes":s.notes,
         "plan":plan,"network":s.network_allowed,"writes":s.allow_workspace_writes,"group":s.group_snapshot,
         "lead_model":s.lead_model,"lead_effort":s.lead_effort,"lead_actual_effort":s.lead_actual_effort,
         "lead_route_downgraded":s.lead_route_downgraded,"routes":s.routes,"wake":s.wake_at_ms})).unwrap_or_default();
@@ -206,6 +219,60 @@ pub async fn hypernova_configure(app:AppHandle,state:State<'_,AppState>,session_
         Ok(())
     })?;
     emit(Some(&app),&result);Ok(result)
+}
+#[tauri::command]
+pub async fn hypernova_add_note(app:AppHandle,state:State<'_,AppState>,session_id:String,note:String)->Result<HypernovaState,String>{
+    let note=note.trim().to_owned();
+    if note.is_empty(){return Err("补充说明不能为空".into());}
+    let _=session(&state,&session_id).await?;
+    let result=edit(&state.config_path,&session_id,|s|{
+        if matches!(s.phase.as_str(),"completed"|"failed"|"cancelled"){
+            return Err("当前任务已结束，无法补充说明".into());
+        }
+        s.notes.push(note.clone());
+        Ok(())
+    })?;
+    super::native_agent::user_input::push_live_note(&session_id, note);
+    emit(Some(&app),&result);Ok(result)
+}
+#[tauri::command]
+pub async fn hypernova_set_goal(app:AppHandle,state:State<'_,AppState>,session_id:String,goal:String)->Result<HypernovaState,String>{
+    let goal=goal.trim().to_owned();
+    let sess=session(&state,&session_id).await?;
+    let actual=session_scope(&sess).await?;
+    let result=edit(&state.config_path,&session_id,|s|{
+        if s.phase=="executing"{return Err("执行中；请先取消 Hypernova".into());}
+        s.goal=goal.clone();
+        s.scope=actual;
+        if s.goal.is_empty(){
+            s.questions.clear();s.question_items.clear();s.notes.clear();s.answers.clear();
+            if !s.enabled{s.phase=idle();}
+        }else if s.enabled&&matches!(s.phase.as_str(),"idle"|"completed"|"failed"|"cancelled"){
+            s.phase="aligning".into();
+        }
+        Ok(())
+    })?;
+    emit(Some(&app),&result);Ok(result)
+}
+#[tauri::command]
+pub async fn hypernova_set_mode(app:AppHandle,state:State<'_,AppState>,session_id:String,mode:String)->Result<HypernovaState,String>{
+    let mode=mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(),"default"|"plan"){return Err("协作模式仅支持 default 或 plan".into());}
+    let _=session(&state,&session_id).await?;
+    let result=edit(&state.config_path,&session_id,|s|{
+        if s.phase=="executing"{return Err("执行中；请先取消 Hypernova".into());}
+        s.collaboration_mode=mode.clone();
+        if mode=="default"{s.proposed_plan=None;}
+        Ok(())
+    })?;
+    emit(Some(&app),&result);Ok(result)
+}
+fn extract_proposed_plan(reply:&str)->Option<String>{
+    let start=reply.find("<proposed_plan>")? + "<proposed_plan>".len();
+    let rest=&reply[start..];
+    let end=rest.find("</proposed_plan>")?;
+    let body=rest[..end].trim();
+    (!body.is_empty()).then(||body.to_owned())
 }
 #[tauri::command]
 pub async fn hypernova_list_groups(state:State<'_,AppState>)->Result<Value,String>{
@@ -389,7 +456,28 @@ pub(crate) async fn run_due(app:&AppHandle,state:&AppState,claim:DueClaim)->Resu
 pub(crate) async fn dispatch(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,model:Option<&str>,
     thinking:Option<&str>,mode:Option<&str>,trace:&TraceHandle)->Result<Value,String>{
     let s=recover_interrupted(&state.config_path,&session.id)?;
-    if !s.enabled{return super::native_agent::run(app,state,session,prompt,model,thinking,mode,trace).await;}
+    if !s.enabled{
+        let mut enriched=String::new();
+        if !s.goal.trim().is_empty(){
+            enriched.push_str(&format!("[当前会话目标]\n{}\n",s.goal.trim()));
+        }
+        if !s.notes.is_empty(){
+            enriched.push_str(&format!("[用户补充说明]\n{}\n",s.notes.join("\n")));
+        }
+        let final_prompt=if enriched.is_empty(){prompt.to_owned()}else{format!("{enriched}\n{prompt}")};
+        let collab=if s.collaboration_mode=="plan"{"plan"}else{"default"};
+        let result=super::native_agent::run_with_collab(app,state,session,&final_prompt,model,thinking,mode,collab,trace).await;
+        if collab=="plan" {
+            if let Ok(ref val)=result {
+                if let Some(plan_md)=val["reply"].as_str().and_then(extract_proposed_plan) {
+                    if let Ok(updated)=edit(&state.config_path,&session.id,|n|{n.proposed_plan=Some(plan_md);Ok(())}) {
+                        emit(Some(app),&updated);
+                    }
+                }
+            }
+        }
+        return result;
+    }
     if prompt.trim()==REPORT_PROMPT{return report_inner(app,state,session,&s,trace).await;}
     if prompt.trim()==RESUME_PROMPT{
         if s.phase=="waiting"{return Ok(json!({"reply":"已批准，等待定时唤醒。","mode":"hypernova-waiting","agent_session_id":session.id}));}

@@ -299,6 +299,9 @@ pub(crate) trait DeltaSink: Sync {
     fn request(&self, _payload: &serde_json::Map<String, Value>) {}
     fn require_complete(&self) -> bool { false }
     fn emit<'a>(&'a self, delta: &'a str, accumulated: &'a str) -> BoxFuture<'a, ()>;
+    fn emit_thinking<'a>(&'a self, _delta: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 pub(crate) use magpie::ChatCompletionTurn;

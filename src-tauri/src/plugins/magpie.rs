@@ -1217,7 +1217,11 @@ impl StreamAccumulator {
 
 // HTTP chunks may end inside a UTF-8 code point. Decode complete SSE lines
 // only and flush the last line at EOF, even without a trailing newline.
-#[cfg(test)]
+enum StreamEvent {
+    Text(String),
+    Thinking(String),
+}
+
 fn chat_deltas(pending: &mut Vec<u8>, bytes: &[u8]) -> Vec<String> {
     let mut acc = StreamAccumulator::default();
     chat_stream_deltas(pending, bytes, &mut acc)
@@ -1228,6 +1232,20 @@ fn chat_stream_deltas(
     bytes: &[u8],
     acc: &mut StreamAccumulator,
 ) -> Vec<String> {
+    chat_stream_events(pending, bytes, acc)
+        .into_iter()
+        .filter_map(|ev| match ev {
+            StreamEvent::Text(t) => Some(t),
+            StreamEvent::Thinking(_) => None,
+        })
+        .collect()
+}
+
+fn chat_stream_events(
+    pending: &mut Vec<u8>,
+    bytes: &[u8],
+    acc: &mut StreamAccumulator,
+) -> Vec<StreamEvent> {
     let mut out = Vec::new();
     for part in bytes.split_inclusive(|b| *b == b'\n') {
         pending.extend_from_slice(part);
@@ -1251,12 +1269,20 @@ fn chat_stream_deltas(
             {
                 acc.finish_reason = Some(reason.to_string());
             }
+            if let Some(thinking) = choice["delta"]["reasoning_content"]
+                .as_str()
+                .or_else(|| choice["delta"]["reasoning"].as_str())
+                .or_else(|| choice["message"]["reasoning_content"].as_str())
+                .filter(|text| !text.is_empty())
+            {
+                out.push(StreamEvent::Thinking(thinking.to_string()));
+            }
             if let Some(text) = choice["delta"]["content"]
                 .as_str()
                 .or_else(|| choice["message"]["content"].as_str())
                 .filter(|text| !text.is_empty())
             {
-                out.push(text.to_string());
+                out.push(StreamEvent::Text(text.to_string()));
             }
             if let Some(tcs) = choice["delta"]["tool_calls"]
                 .as_array()
@@ -1673,9 +1699,16 @@ pub(super) async fn stream_chat_with_tools(
         if accumulated.is_empty() && acc.tool_calls.is_empty() {
             raw_buf.extend_from_slice(bytes);
         }
-        for delta in chat_stream_deltas(&mut pending, bytes, &mut acc) {
-            accumulated.push_str(&delta);
-            delta_sink.emit(&delta, &accumulated).await;
+        for ev in chat_stream_events(&mut pending, bytes, &mut acc) {
+            match ev {
+                StreamEvent::Text(delta) => {
+                    accumulated.push_str(&delta);
+                    delta_sink.emit(&delta, &accumulated).await;
+                }
+                StreamEvent::Thinking(delta) => {
+                    delta_sink.emit_thinking(&delta).await;
+                }
+            }
         }
         if let Some(error) = &acc.stream_error {
             return Err(format!("Magpie 模型流失败：{}；未自动重试", super::service_message(error, &cfg.magpie_token)));

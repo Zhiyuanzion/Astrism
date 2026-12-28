@@ -91,6 +91,13 @@ fn project_context(cwd: &str, rule_limit: usize) -> String {
     parts.join("\n")
 }
 
+const PLAN_MODE_INSTRUCTIONS: &str = "当前处于 Plan 模式（只读规划模式，禁止文件修改或执行变更命令）。\n\
+按需决定是否使用只读工具查看项目文件，不要机械地先扫描目录或读无关文件。\n\
+若存在需要用户决定的偏好、范围或方案权衡，直接调用 request_user_input 工具即时提问（每轮 1-3 题，每题 2-4 个互斥候选选项，推荐项放第一位并注明 (推荐)，系统自动附带自由输入栏）；不要把选择题写成纯文本列表。\n\
+当方案已足够清晰时，在回复中用 <proposed_plan>\\n...\\n</proposed_plan> 包裹最终的 Markdown 实施计划，等待用户确认后再切回 Default 模式执行。";
+
+const DEFAULT_MODE_INSTRUCTIONS: &str = "当前处于 Default 模式。按需使用工具，不要在普通对话、概念讨论或无需查证时主动读文件。优先基于合理假设直接推进，仅在关键取舍确实需要用户拍板时调用 request_user_input（不要把选择题写成纯文本列表）。";
+
 pub(super) async fn messages(
     state: &AppState,
     cfg: &plugins::PluginConfig,
@@ -98,6 +105,7 @@ pub(super) async fn messages(
     prompt: &str,
     turns: &[HerdrTurn],
     readonly: bool,
+    collaboration_mode: &str,
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
@@ -130,6 +138,12 @@ pub(super) async fn messages(
         }
     };
     add("Aster", system);
+    let collab = if collaboration_mode == "plan" {
+        PLAN_MODE_INSTRUCTIONS
+    } else {
+        DEFAULT_MODE_INSTRUCTIONS
+    };
+    add("协作模式", collab.to_owned());
     add("项目约定与技能", project);
     let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {
         let mem = state.mirage_state.read().await;
@@ -292,7 +306,7 @@ impl Catalog {
         let (active, deferred) = defs.into_iter().partition(|d| {
             let key = name(d);
             WORKTREE_READS.contains(&key)
-                || matches!(key, "write_file" | "run_command" | "read_command_output" | "lsp_query")
+                || matches!(key, "write_file" | "run_command" | "read_command_output" | "lsp_query" | "request_user_input")
         });
         let mut this = Self { active, deferred };
         this.refresh();

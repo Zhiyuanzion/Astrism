@@ -56,7 +56,19 @@ function renderInlineMarkdown(escapedLine) {
 
 export function renderSafeMarkdown(raw) {
   const normalized = String(raw ?? "").replace(/\r\n/g, "\n");
-  const { text: withoutDisplayMath, blocks: mathBlocks } = extractDisplayMath(normalized);
+  const planBlocks = [];
+  const withoutPlans = normalized.replace(/<proposed_plan>([\s\S]*?)<\/proposed_plan>/gi, (_, inner) => {
+    const idx = planBlocks.length;
+    const cleanInner = String(inner || "").replace(/<\/?proposed_plan>/gi, "").trim();
+    planBlocks.push(
+      `<section class="proposed-plan-card" style="margin:10px 0;border:1px solid var(--line-strong, var(--line));border-radius:10px;background:var(--surface-paper);overflow:hidden">` +
+      `<div style="padding:7px 12px;border-bottom:1px solid var(--line);font-size:12px;font-weight:600;color:var(--ink);display:flex;align-items:center;justify-content:space-between">` +
+      `<span>实施计划</span><span style="font-weight:400;color:var(--ink-soft)">Proposed Plan</span></div>` +
+      `<div class="md-body" style="padding:10px 12px">${renderSafeMarkdown(cleanInner)}</div></section>`
+    );
+    return `\n\u0000PLANBLK_${idx}\u0000\n`;
+  });
+  const { text: withoutDisplayMath, blocks: mathBlocks } = extractDisplayMath(withoutPlans);
   const safe = escapeHtml(withoutDisplayMath);
   const codeBlocks = [];
   const withPlaceholders = safe.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
@@ -76,6 +88,13 @@ export function renderSafeMarkdown(raw) {
     const trimmed = line.trim();
 
     if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    const planBlockMatch = trimmed.match(/^\u0000PLANBLK_(\d+)\u0000$/);
+    if (planBlockMatch) {
+      out.push(planBlocks[Number(planBlockMatch[1])] || "");
       i++;
       continue;
     }

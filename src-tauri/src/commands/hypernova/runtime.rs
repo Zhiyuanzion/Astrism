@@ -68,11 +68,30 @@ fn grill_skill(cwd:&str)->Result<(String,String),String>{
 }
 
 #[derive(Debug,Deserialize)]
+#[serde(untagged)]
+enum RawQuestion{
+    Text(String),
+    Rich{
+        question:String,
+        #[serde(default)]
+        options:Vec<String>,
+        #[serde(default)]
+        recommended:Option<String>,
+    },
+}
+#[derive(Debug,Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Alignment{
-    #[serde(default)] questions:Vec<String>,
+struct RawAlignment{
+    #[serde(default)] questions:Vec<RawQuestion>,
     #[serde(default)] plan:Vec<ProposedStep>,
     #[serde(default)] wake_at_ms:Option<u64>,
+    reply:String,
+}
+#[derive(Debug)]
+struct Alignment{
+    question_items:Vec<QuestionItem>,
+    plan:Vec<ProposedStep>,
+    wake_at_ms:Option<u64>,
     reply:String,
 }
 #[derive(Debug,Deserialize)]
@@ -81,18 +100,44 @@ struct ProposedStep{task:String,complexity:String,#[serde(default)]requires_writ
 fn parse_alignment(text:&str)->Result<Alignment,String>{
     let raw=text.trim();
     let raw=raw.strip_prefix("```json").or_else(||raw.strip_prefix("```")).and_then(|s|s.trim().strip_suffix("```")).unwrap_or(raw);
-    let a:Alignment=serde_json::from_str(raw).map_err(|_|"模型未返回有效的 Hypernova 澄清/计划 JSON；没有派发任何任务")?;
-    if a.reply.trim().is_empty()||a.questions.iter().any(|q|q.trim().is_empty())||
+    let a:RawAlignment=serde_json::from_str(raw).map_err(|_|"模型未返回有效的 Hypernova 澄清/计划 JSON；没有派发任何任务")?;
+    let mut question_items=Vec::with_capacity(a.questions.len());
+    for item in a.questions{
+        let (q,raw_opts,raw_rec)=match item{
+            RawQuestion::Text(t)=>(t,Vec::new(),None),
+            RawQuestion::Rich{question,options,recommended}=>(question,options,recommended),
+        };
+        let q=q.trim().to_owned();
+        if q.is_empty(){return Err("澄清/计划内容无效；没有派发任务".into());}
+        let mut options=Vec::new();
+        for opt in raw_opts{
+            let opt=opt.trim();
+            if !opt.is_empty()&&!options.iter().any(|x:&String|x==opt)&&options.len()<6{
+                options.push(opt.to_owned());
+            }
+        }
+        let recommended=raw_rec
+            .map(|r|r.trim().to_owned())
+            .filter(|r|!r.is_empty())
+            .map(|r|{
+                if !options.iter().any(|x|x==&r)&&options.len()<6{
+                    options.insert(0,r.clone());
+                }
+                r
+            });
+        question_items.push(QuestionItem{question:q,options,recommended});
+    }
+    if a.reply.trim().is_empty()||
         a.plan.iter().any(|t|t.task.trim().is_empty()||!TIERS.contains(&t.complexity.as_str()))||
-        (a.questions.is_empty()&&a.plan.is_empty()){
+        (question_items.is_empty()&&a.plan.is_empty()){
         return Err("澄清/计划内容无效；没有派发任务".into());
     }
-    Ok(a)
+    Ok(Alignment{question_items,plan:a.plan,wake_at_ms:a.wake_at_ms,reply:a.reply})
 }
 
 fn emit_reply(app:Option<&AppHandle>,session:&AgentChatSession,reply:&str,kind:&str)->Value{
     if let Some(app)=app{let _=app.emit("herdr-log",json!({"session_id":session.id,"kind":"assistant","content":reply,
-        "raw":{"delta":false,"itemId":format!("hypernova-{}",nonce())},"timestamp_ms":now_ms()}));}
+        "raw":{"delta":false,"complete":true,"itemId":format!("hypernova-{}",nonce())},"timestamp_ms":now_ms()}));}
     json!({"reply":reply,"agent_session_id":session.id,"mode":kind})
 }
 pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentChatSession,prompt:&str,model:Option<&str>,trace:&TraceHandle)->Result<Value,String>{
@@ -109,7 +154,7 @@ pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentC
     let alignment=edit(&state.config_path,&session.id,|s|{
         if !s.enabled||s.phase=="executing"{return Err("Hypernova 未启用或正在执行".into());}
         if s.scope!=actual||matches!(s.phase.as_str(),"idle"|"completed"|"failed"|"cancelled"){
-            s.goal=prompt.to_owned();s.answers.clear();s.questions.clear();s.plan.clear();
+            s.goal=prompt.to_owned();s.answers.clear();s.questions.clear();s.question_items.clear();s.notes.clear();s.plan.clear();
         }else if s.goal.is_empty(){s.goal=prompt.to_owned();}else{s.answers.push(prompt.to_owned());}
         invalidate(s);
         s.scope=actual.clone();s.lead_model=Some(model.into());s.lead_effort=effort.clone();s.alignment_source=Some(source.clone());
@@ -124,11 +169,12 @@ pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentC
         format!("{}\n{}",plugins::lumen::format_prompt_context(&state.config_path,&session.cwd,cfg.lumen.max_prompt_chars),
             plugins::lumen::format_session_prompt_context(&state.config_path,&session.id,&session.cwd,cfg.lumen.max_prompt_chars))
     }else{String::new()};
-    let request=format!("你正在进行 Hypernova 第一阶段对齐。当前 UTC epoch 毫秒 {}；用户任务：{}\n已有澄清回答（仅用户文字）：{}\n上轮待确认问题：{}\n写工作树许可={}；任意本地命令/网络许可={}（工具仍逐次审批，禁止越权）。\n{}\n项目已有 Lumen 状态：{}\n先使用只读工具核实可查证的项目事实，只把真实决策问题问用户，不要向用户询问可从源码查到的事实。若尚未达成共同理解，返回 questions，等待用户回答，不执行任务。确认需求、非目标、验收与风险均明确后，返回 questions=[] 和详细计划。对每一项只选择 simple、regular、complex、critical；注明是否需要修改文件。计划提交后等待用户在 UI 审批，不得自行执行。输出必须是 JSON 对象：{{\"questions\":[\"问题\"],\"plan\":[{{\"task\":\"具体可验证工作\",\"complexity\":\"regular\",\"requires_write\":false}}],\"reply\":\"给用户的澄清或计划摘要\"}}。仅当任务要求延迟或存在明确等待条件时，可在 JSON 中附加 wake_at_ms（未来 UTC epoch 毫秒建议，需用户审批；否则省略）。不要执行写入、命令、网络操作或派发。",now_ms(),alignment.goal,json!(alignment.answers),json!(alignment.questions),alignment.allow_workspace_writes,alignment.network_allowed,skill,lumen);
+    let request=format!("你正在进行 Hypernova 第一阶段对齐（grill-me / grilling 决策树模式）。当前 UTC epoch 毫秒 {}；用户任务：{}\n已有澄清回答（仅用户文字）：{}\n用户中途补充说明（插话）：{}\n上轮待确认问题：{}\n写工作树许可={}；任意本地命令/网络许可={}（工具仍逐次审批，禁止越权）。\n{}\n项目已有 Lumen 状态：{}\n仅当问题明确依赖当前仓库具体代码事实时，才按需少量使用只读工具核实，不要上来就泛泛扫描目录或批量读文件；普通构思、设计取舍或需求澄清可直接提问。按决策树 Frontier 分轮提问：本轮提出所有前置条件已确定、彼此不依赖的关键决策问题（不要把依赖未决答案的下游问题塞进同一轮；答完本轮后再解锁下一轮 Frontier），并为每道题给出 2-4 个简明候选选项，同时用 recommended 标出你推荐的那一项（用户也可手动输入）。确认需求、非目标、验收与风险均明确且 Frontier 为空后，返回 questions=[] 和详细计划。对每一项只选择 simple、regular、complex、critical；注明是否需要修改文件。计划提交后等待用户在 UI 审批，不得自行执行。输出必须是 JSON 对象：{{\"questions\":[{{\"question\":\"具体决策问题\",\"options\":[\"候选 A\",\"候选 B\",\"候选 C\"],\"recommended\":\"候选 A\"}}],\"plan\":[{{\"task\":\"具体可验证工作\",\"complexity\":\"regular\",\"requires_write\":false}}],\"reply\":\"给用户的澄清或计划摘要\"}}。仅当任务要求延迟或存在明确等待条件时，可在 JSON 中附加 wake_at_ms（未来 UTC epoch 毫秒建议，需用户审批；否则省略）。不要执行写入、命令、网络操作或派发。",now_ms(),alignment.goal,json!(alignment.answers),json!(alignment.notes),json!(alignment.questions),alignment.allow_workspace_writes,alignment.network_allowed,skill,lumen);
     trace.stage("Hypernova","对齐","active",request.chars().count(),format!("来源 {source}；{} / {}",model,effort.as_deref().unwrap_or("模型默认（未报告独立思考等级）")),None);
     // Real Aster read-only local tools, not a new language-model provider.
     let worker=WorkerScope{session_id:session.id.clone(),claim_id:alignment.claim_id.clone().ok_or("缺少对齐标识")?,aligning:true};
-    let output=native_agent::headless_hypernova_worker(state,Some(&session.cwd),Some(model),effort.as_deref(),&request,false,trace,&worker).await;
+    let stream_target = app.map(|a| (a, session.id.as_str()));
+    let output=native_agent::headless_hypernova_worker(state,Some(&session.cwd),Some(model),effort.as_deref(),&request,false,trace,&worker,stream_target).await;
     let (parsed,actual_effort)=match output.and_then(|r|{
         if r.actual_model.as_deref()!=Some(model){return Err("对齐模型与用户选定模型不一致".into());}
         parse_alignment(&r.reply).map(|a|(a,r.actual_thinking))
@@ -146,7 +192,10 @@ pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentC
         if s.phase!="aligning"||s.claim_id!=alignment.claim_id||s.group_snapshot!=chosen_group{
             return Err("对齐期间状态变化；已丢弃旧计划".into());
         }
-        s.claim_id=None;s.questions=parsed.questions.clone();s.lead_actual_effort=actual_effort.clone();
+        s.claim_id=None;
+        s.question_items=parsed.question_items.clone();
+        s.questions=parsed.question_items.iter().map(|q|q.question.clone()).collect();
+        s.lead_actual_effort=actual_effort.clone();
         s.lead_route_downgraded=actual_effort!=effort;
         if s.wake_at_ms.is_none()&&s.questions.is_empty(){s.wake_at_ms=parsed.wake_at_ms.filter(|n|*n>now_ms());}
         s.plan=parsed.plan.iter().enumerate().map(|(i,t)|{

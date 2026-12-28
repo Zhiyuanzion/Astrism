@@ -260,6 +260,31 @@ pub(crate) fn take_records_for_agent(state: &AppState, agent: &str) -> Vec<Relay
     removed
 }
 
+pub(crate) fn take_all_records(state: &AppState) -> Vec<RelayRecord> {
+    let path = registry_path(state);
+    let Ok(_guard) = REGISTRY_LOCK.lock() else {
+        return Vec::new();
+    };
+    let mut map = read_registry(&path);
+    if map.is_empty() {
+        return Vec::new();
+    }
+    let removed: Vec<RelayRecord> = map.drain().map(|(_, rec)| rec).collect();
+    write_registry(&path, &map);
+    removed
+}
+
+pub(crate) async fn shutdown_all_relays(state: &AppState) -> usize {
+    let records = take_all_records(state);
+    let mut stopped = 0usize;
+    for rec in records {
+        if shutdown_record(state, &rec).await {
+            stopped += 1;
+        }
+    }
+    stopped
+}
+
 /// A cancellation-safe, bounded newline-delimited JSON reader. A partially
 /// read frame is kept across select! branches and reused on the next poll.
 pub(crate) struct Frames<R> {

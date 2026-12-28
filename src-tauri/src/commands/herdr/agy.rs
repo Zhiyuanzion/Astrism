@@ -358,6 +358,7 @@ pub(super) async fn streaming_agy_turn(
         let mut total_thinking_tokens: u64 = 0;
         let mut thinking_duration_secs: f64 = 0.0;
         let mut last_progress = std::time::Instant::now() - Duration::from_secs(10);
+        let mut last_think_flush = std::time::Instant::now() - Duration::from_secs(10);
         let mut turn_error: Option<String> = None;
         let mut settled = false;
         let mut steered_next: Option<String> = None;
@@ -631,6 +632,7 @@ pub(super) async fn streaming_agy_turn(
                             }
                         }
                         if step_type.eq_ignore_ascii_case("agent_response") {
+                            last_think_flush = std::time::Instant::now();
                             flush_agy_transcript_thinking(
                                 app,
                                 &sid,
@@ -640,6 +642,18 @@ pub(super) async fn streaming_agy_turn(
                                 &mut thinking_text,
                             );
                         }
+                    } else if step_type.eq_ignore_ascii_case("agent_response")
+                        && last_think_flush.elapsed() >= Duration::from_millis(400)
+                    {
+                        last_think_flush = std::time::Instant::now();
+                        flush_agy_transcript_thinking(
+                            app,
+                            &sid,
+                            agent_session_id.as_deref(),
+                            turn_min_step_idx,
+                            &mut step_saw_thinking,
+                            &mut thinking_text,
+                        );
                     }
                     let out_tok = su["usage"]["output_tokens"].as_u64().unwrap_or(0);
                     if out_tok > 0

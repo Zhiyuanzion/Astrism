@@ -94,6 +94,9 @@ export function createHypernovaController({ onUpdate, onError, onContinue }) {
       finally { cancelling.delete(sid); onUpdate(sid); }
     },
     wake: sid => mutate(sid,()=>api.hypernovaWake(sid)),
+    addNote: (sid, note) => mutate(sid,()=>api.hypernovaAddNote(sid, note)),
+    setGoal: (sid, goal) => mutate(sid,()=>api.hypernovaSetGoal(sid, goal)),
+    setMode: (sid, mode) => mutate(sid,()=>api.hypernovaSetMode(sid, mode)),
   };
 }
 
@@ -228,16 +231,224 @@ async function openHypernovaSettings({value,save}) {
   }catch(e){error(errText(e)); await showAlertDialog({title:"读取 Hypernova 设置失败",message:errText(e)});}
 }
 
-// Mounted into the existing pinned plan panel, not a separate execution view.
-export function renderHypernovaPlan(host, state, { busy, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onSwarm }) {
+const questionDrafts = new Map();
+const noteDrafts = new Map();
+const userInputDrafts = new Map();
+let activeUserInputKeyHandler = null;
+
+function detachUserInputKeys() {
+  if (activeUserInputKeyHandler) {
+    window.removeEventListener("keydown", activeUserInputKeyHandler);
+    activeUserInputKeyHandler = null;
+  }
+}
+
+function questionItemsOf(state) {
+  const rich = Array.isArray(state?.question_items) ? state.question_items : [];
+  if (rich.length) {
+    return rich.map(item => ({
+      question: String(item?.question || ""),
+      options: Array.isArray(item?.options) ? item.options.map(String).filter(Boolean) : [],
+      recommended: item?.recommended ? String(item.recommended).trim() : "",
+    })).filter(item => item.question.trim());
+  }
+  const plain = Array.isArray(state?.questions) ? state.questions : [];
+  return plain.map(q => ({ question: String(q || ""), options: [], recommended: "" })).filter(item => item.question.trim());
+}
+
+// Live Codex-style `request_user_input` interactive card (works across all thinking tiers and modes).
+export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) {
+  if (!prompt || !Array.isArray(prompt.questions) || !prompt.questions.length) {
+    detachUserInputKeys();
+    host.hidden = true;
+    host.dataset.signature = "";
+    return;
+  }
+  const sig = JSON.stringify(prompt);
+  if (host.dataset.signature === sig && !host.hidden) return;
+  host.dataset.signature = sig;
+  host.hidden = false;
+  const callId = String(prompt.call_id || "");
+  let drafts = userInputDrafts.get(callId);
+  if (!drafts || typeof drafts !== "object") {
+    drafts = {};
+    userInputDrafts.set(callId, drafts);
+  }
+  const qs = prompt.questions;
+  host.innerHTML = `<div class="herdr-pinned-plan-head hn-plan-head" style="gap:8px">
+    <span class="herdr-pinned-plan-label">Aster 提问</span>
+    <span class="herdr-pinned-plan-count">${qs.length} 题待确认</span>
+    <span class="herdr-pinned-plan-current">选候选或手动输入后提交，立即继续本轮</span>
+  </div>
+  <div class="herdr-pinned-plan-body hn-plan-body">
+    <div style="display:flex;flex-direction:column;gap:8px;margin:4px 0 8px">
+      ${qs.map((q, idx) => {
+        const qid = String(q.id || `q${idx + 1}`);
+        const d = drafts[qid] || (drafts[qid] = { selected: "", custom: "" });
+        const opts = Array.isArray(q.options) ? q.options : [];
+        const isOther = q.isOther !== false;
+        const inputType = q.isSecret ? "password" : "text";
+        const headerTag = q.header ? `<span style="display:inline-block;padding:1px 6px;margin-right:6px;border-radius:4px;font-size:11px;background:var(--surface-muted, rgba(127,127,127,.14));color:var(--ink-soft)">${escapeHtml(q.header)}</span>` : "";
+        const optsHtml = opts.length
+          ? `<div style="display:flex;flex-direction:column;gap:5px;margin:6px 0 4px">${opts.map((opt, oi) => {
+              const label = String(opt?.label || "").trim();
+              const desc = String(opt?.description || "").trim();
+              const active = !d.custom.trim() && d.selected === label;
+              return `<button type="button" class="btn btn-sm${active ? " btn-primary" : ""}" data-aui-q="${escapeHtml(qid)}" data-aui-opt="${escapeHtml(label)}" style="text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:2px;height:auto;padding:6px 10px">
+                <span><strong>${oi + 1}.</strong> ${escapeHtml(label)}</span>
+                ${desc ? `<span style="font-size:11px;opacity:.8;font-weight:400;white-space:normal">${escapeHtml(desc)}</span>` : ""}
+              </button>`;
+            }).join("")}</div>`
+          : "";
+        const inputHtml = (isOther || !opts.length)
+          ? `<input type="${inputType}" class="input" data-aui-input="${escapeHtml(qid)}" value="${escapeHtml(d.custom)}" placeholder="${opts.length ? "其他 / 手动输入…" : "输入你的回答…"}" style="width:100%;margin-top:4px;font-size:12px">`
+          : "";
+        return `<div data-aui-card="${escapeHtml(qid)}" style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-paper)">
+          <div>${headerTag}<strong>${idx + 1}.</strong> ${escapeHtml(q.question)}</div>
+          ${optsHtml}
+          ${inputHtml}
+        </div>`;
+      }).join("")}
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-sm btn-primary" data-aui-action="submit">提交回答</button>
+      <button type="button" class="btn btn-sm" data-aui-action="cancel">取消提问</button>
+    </div>
+  </div>`;
+  for (const btn of host.querySelectorAll("[data-aui-q][data-aui-opt]")) {
+    btn.addEventListener("click", () => {
+      const qid = btn.dataset.auiQ;
+      const opt = btn.dataset.auiOpt;
+      const d = drafts[qid] || (drafts[qid] = { selected: "", custom: "" });
+      d.selected = d.selected === opt ? "" : opt;
+      d.custom = "";
+      const card = host.querySelector(`[data-aui-card="${CSS.escape(qid)}"]`);
+      if (card) {
+        const input = card.querySelector("[data-aui-input]");
+        if (input) input.value = "";
+        for (const sibling of card.querySelectorAll("[data-aui-opt]")) {
+          sibling.classList.toggle("btn-primary", sibling.dataset.auiOpt === d.selected);
+        }
+      }
+    });
+  }
+  for (const input of host.querySelectorAll("[data-aui-input]")) {
+    input.addEventListener("input", () => {
+      const qid = input.dataset.auiInput;
+      const d = drafts[qid] || (drafts[qid] = { selected: "", custom: "" });
+      d.custom = input.value;
+      const card = host.querySelector(`[data-aui-card="${CSS.escape(qid)}"]`);
+      if (card) {
+        const hasCustom = Boolean(d.custom.trim());
+        for (const sibling of card.querySelectorAll("[data-aui-opt]")) {
+          sibling.classList.toggle("btn-primary", !hasCustom && sibling.dataset.auiOpt === d.selected);
+        }
+      }
+    });
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.isComposing && qs.length === 1) {
+        e.preventDefault();
+        host.querySelector('[data-aui-action="submit"]')?.click();
+      }
+    });
+  }
+  host.querySelector('[data-aui-action="submit"]')?.addEventListener("click", () => {
+    const answers = {};
+    let answeredCount = 0;
+    for (let i = 0; i < qs.length; i++) {
+      const qid = String(qs[i].id || `q${i + 1}`);
+      const d = drafts[qid] || { selected: "", custom: "" };
+      const val = (d.custom.trim() || d.selected.trim());
+      if (val) {
+        answers[qid] = [val];
+        answeredCount += 1;
+      }
+    }
+    if (!answeredCount) return;
+    userInputDrafts.delete(callId);
+    onSubmit?.(callId, answers);
+  });
+  host.querySelector('[data-aui-action="cancel"]')?.addEventListener("click", () => {
+    detachUserInputKeys();
+    userInputDrafts.delete(callId);
+    onCancel?.(callId);
+  });
+  detachUserInputKeys();
+  activeUserInputKeyHandler = (e) => {
+    if (host.hidden || !host.isConnected || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+    const tag = String(document.activeElement?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || document.activeElement?.isContentEditable) return;
+    if (e.key >= "1" && e.key <= "4") {
+      const optIdx = Number(e.key) - 1;
+      const targetQ = qs.find((q, i) => {
+        const qid = String(q.id || `q${i + 1}`);
+        const d = drafts[qid];
+        return Array.isArray(q.options) && q.options.length > optIdx && !(d?.custom?.trim() || d?.selected?.trim());
+      }) || qs[0];
+      if (!targetQ || !Array.isArray(targetQ.options) || optIdx >= targetQ.options.length) return;
+      const qid = String(targetQ.id || `q${qs.indexOf(targetQ) + 1}`);
+      const btns = host.querySelectorAll(`[data-aui-card="${CSS.escape(qid)}"] [data-aui-opt]`);
+      if (btns[optIdx]) {
+        e.preventDefault();
+        btns[optIdx].click();
+      }
+    } else if (e.key === "Enter" && qs.length === 1) {
+      const qid = String(qs[0].id || "q1");
+      const d = drafts[qid];
+      if (d?.custom?.trim() || d?.selected?.trim()) {
+        e.preventDefault();
+        host.querySelector('[data-aui-action="submit"]')?.click();
+      }
+    }
+  };
+  window.addEventListener("keydown", activeUserInputKeyHandler);
+}
+
+export function renderHypernovaGoal(host, state, { busy, onClearGoal, onPlan } = {}) {
+  const goal = String(state?.goal || "").trim();
+  if (!goal) {
+    host.hidden = true;
+    host.dataset.signature = "";
+    return;
+  }
+  const enabled = Boolean(state?.enabled);
+  const inPlan = state?.collaboration_mode === "plan";
+  const sig = JSON.stringify([goal, enabled, inPlan, Boolean(busy)]);
+  if (host.dataset.signature === sig && !host.hidden) return;
+  host.dataset.signature = sig;
+  host.hidden = false;
+  const dis = busy ? " disabled" : "";
+  host.innerHTML = `<div class="herdr-pinned-plan-head hn-plan-head" style="gap:8px">
+    <span class="herdr-pinned-plan-label">目标</span>
+    <span class="herdr-pinned-plan-current" style="flex:1;min-width:0;text-align:left;color:var(--ink);font-weight:500">${escapeHtml(goal)}</span>
+    ${inPlan ? `<span class="herdr-pinned-plan-count">Plan 模式</span>` : (!enabled && onPlan ? `<button type="button" class="btn btn-sm" data-hn-goal-action="plan"${dis}>进入 /plan</button>` : "")}
+    ${onClearGoal ? `<button type="button" class="btn btn-sm" data-hn-goal-action="clear"${dis}>清除</button>` : ""}
+  </div>`;
+  host.querySelector('[data-hn-goal-action="plan"]')?.addEventListener("click", () => onPlan?.());
+  host.querySelector('[data-hn-goal-action="clear"]')?.addEventListener("click", () => onClearGoal?.());
+}
+
+// Mounted into the bottom pinned plan panel above the composer.
+export function renderHypernovaPlan(host, state, { busy, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onSwarm, onAnswer, onNote, onExitPlan, onExecutePlan, onExecutePlanFresh, onRevisePlan }) {
   const phases=state?.phase;
-  const visible=state?.enabled;
-  if(!visible){host.hidden=true;return;}
+  const inPlanMode=Boolean(!state?.enabled && state?.collaboration_mode==="plan");
+  const proposedPlan=String(state?.proposed_plan||"").trim();
+  const plan=Array.isArray(state?.plan)?state.plan:[];
+  const questionItems=questionItemsOf(state);
+  const notes=Array.isArray(state?.notes)?state.notes:[];
+  const visible=Boolean(state?.enabled || inPlanMode || proposedPlan || questionItems.length || plan.length || notes.length);
+  if(!visible){host.hidden=true;host.dataset.signature="";return;}
+  const qSig=JSON.stringify(questionItems);
+  const draftKey=`${state.session_id}:${qSig}`;
+  let drafts=questionDrafts.get(draftKey);
+  if(!Array.isArray(drafts)||drafts.length!==questionItems.length){
+    drafts=questionItems.map(()=>({selected:"",custom:""}));
+    questionDrafts.set(draftKey,drafts);
+  }
+  const noteDraft=noteDrafts.get(state.session_id)||"";
   const sig=JSON.stringify([state,busy,cancelling,error]);
   if(host.dataset.signature===sig&&!host.hidden)return;
   host.dataset.signature=sig; host.hidden=false;
-  const plan=Array.isArray(state.plan)?state.plan:[];
-  const questions=Array.isArray(state.questions)?state.questions:[];
   const active=ACTIVE_PHASES.includes(phases);
   const disabled=busy?" disabled":"";
   const hasWrites=plan.some(step=>step.requires_write);
@@ -260,16 +471,67 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
     return `<small class="hn-step-meta">${escapeHtml([TIERS[step.complexity]||step.complexity,step.agent==="native"?"Aster":step.agent,model,effort,step.requires_write?"需写入":null].filter(Boolean).join(" · "))}</small>
       ${attempts.map(attempt=>`<small class="hn-step-meta">${escapeHtml(attemptMeta(attempt))}</small>`).join("")}`;
   };
-  host.innerHTML=`<div class="herdr-pinned-plan-head hn-plan-head"><span class="herdr-pinned-plan-label">Hypernova</span><span class="herdr-pinned-plan-count">${escapeHtml(PHASES[phases]||phases||"等待目标")}</span><span class="herdr-pinned-plan-current">${plan.filter(step=>step.status==="done").length}/${plan.length} · ${state.route_group?"专用路由组":"当前模型路由"}</span></div>
+  const questionsHtml = questionItems.length ? `<div class="hn-questions">
+    <strong>本轮待对齐问题（${questionItems.length} 题）</strong>
+    <div style="display:flex;flex-direction:column;gap:8px;margin:6px 0">
+      ${questionItems.map((item, i) => {
+        const d = drafts[i] || { selected: "", custom: "" };
+        const opts = item.options.length
+          ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px">${item.options.map(opt => {
+              const activeOpt = !d.custom.trim() && d.selected === opt;
+              const isRec = item.recommended && item.recommended === opt;
+              return `<button type="button" class="btn btn-sm${activeOpt ? " btn-primary" : ""}" data-hn-q="${i}" data-hn-opt="${escapeHtml(opt)}"${disabled}>${escapeHtml(opt)}${isRec ? ` <span style="opacity:.75;font-size:11px">· 推荐</span>` : ""}</button>`;
+            }).join("")}</div>`
+          : "";
+        return `<div data-hn-q-card="${i}" style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-paper)">
+          <div><strong>${i + 1}.</strong> ${escapeHtml(item.question)}</div>
+          ${opts}
+          <input type="text" class="input" data-hn-q-input="${i}" value="${escapeHtml(d.custom)}" placeholder="${item.options.length ? "其他 / 手动输入…" : "输入你的回答…"}" style="width:100%;margin-top:4px;font-size:12px"${disabled}>
+        </div>`;
+      }).join("")}
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      ${onAnswer ? `<button type="button" class="btn btn-sm btn-primary" data-hn-action="submit-answers"${disabled}>提交本轮回答</button>` : ""}
+      <small>选候选或手动输入后提交本轮；答完解锁下一轮问题，也可中途插话。</small>
+    </div>
+  </div>` : "";
+  const notesHtml = notes.length ? `<div style="margin:6px 0;padding:5px 8px;border-left:2px solid var(--line-strong);font-size:12px;color:var(--ink-soft)">
+    <strong>中途补充：</strong>${notes.map(n => `<div>${escapeHtml(n)}</div>`).join("")}
+  </div>` : "";
+  const interjectHtml = ((active || inPlanMode || questionItems.length || plan.length) && onNote)
+    ? `<div style="display:flex;gap:6px;align-items:center;margin:6px 0">
+        <input type="text" class="input" data-hn-note-input value="${escapeHtml(noteDraft)}" placeholder="中途插话/补充条件（不影响当前问题）…" style="flex:1;min-width:0;font-size:12px"${cancelling ? " disabled" : ""}>
+        <button type="button" class="btn btn-sm" data-hn-action="add-note"${cancelling ? " disabled" : ""}>插话</button>
+      </div>`
+    : "";
+  const proposedPlanHtml = (inPlanMode && proposedPlan)
+    ? `<div style="margin:6px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-paper);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <span style="font-size:12px;color:var(--ink)"><strong>实施计划已就绪</strong> · 可切换回 Default 模式执行</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${onExecutePlan ? `<button type="button" class="btn btn-sm btn-primary" data-hn-action="execute-plan"${disabled}>当前上下文执行</button>` : ""}
+          ${onExecutePlanFresh ? `<button type="button" class="btn btn-sm" data-hn-action="execute-plan-fresh"${disabled}>新开上下文执行</button>` : ""}
+          ${onRevisePlan ? `<button type="button" class="btn btn-sm" data-hn-action="revise-plan"${disabled}>继续修改计划</button>` : ""}
+        </div>
+      </div>`
+    : "";
+  const headLabel = state.enabled ? "Hypernova · 规划" : (inPlanMode ? "Plan 模式" : "对齐 / 计划");
+  const headCount = state.enabled ? (PHASES[phases]||phases||"等待目标") : (inPlanMode ? (proposedPlan ? "计划已就绪" : "只读规划中") : (PHASES[phases]||phases||"待继续"));
+  const headMeta = state.enabled
+    ? `${plan.filter(step=>step.status==="done").length}/${plan.length} · ${state.route_group?"专用路由组":"当前模型路由"}`
+    : (inPlanMode ? "独立于思考档位 · 只读不修改文件" : "");
+  host.innerHTML=`<div class="herdr-pinned-plan-head hn-plan-head"><span class="herdr-pinned-plan-label">${headLabel}</span><span class="herdr-pinned-plan-count">${escapeHtml(headCount)}</span><span class="herdr-pinned-plan-current">${escapeHtml(headMeta)}</span></div>
   <div class="herdr-pinned-plan-body hn-plan-body">
-    ${state.goal?`<p class="hn-plan-goal">${escapeHtml(state.goal)}</p>`:""}
     ${state.lead_route_downgraded?`<p class="hn-plan-goal" role="status">${escapeHtml(`主控 ${state.lead_model||""} · 请求思考：${effortLabel(state.lead_effort)} · 实际思考：${effortLabel(state.lead_actual_effort)}`)}</p>`:""}
-    ${questions.length?`<div class="hn-questions"><strong>待对齐问题</strong><ul>${questions.map(q=>`<li>${escapeHtml(q)}</li>`).join("")}</ul><small>在下方对话中回复，继续对齐。</small></div>`:""}
+    ${proposedPlanHtml}
+    ${notesHtml}
+    ${questionsHtml}
+    ${interjectHtml}
     ${plan.length?`<section class="turn-plan" aria-label="Hypernova 计划"><ul>${plan.map(step=>`<li class="${step.status==="done"?"done":step.status==="running"?"doing":step.status==="failed"?"failed":"pending"}"><span class="tp-status">${escapeHtml(STATUS[step.status]||step.status||"待处理")}</span><span class="tp-title">${escapeHtml(step.task)}${routeStatus(step)}${step.result?`<small class="hn-step-meta">${escapeHtml(step.result)}</small>`:""}</span></li>`).join("")}</ul></section>`:""}
     ${state.wake_at_ms?`<p class="hn-plan-goal">唤醒：${escapeHtml(new Date(state.wake_at_ms).toLocaleString())}</p>`:""}
     ${hasWrites&&!state.allow_workspace_writes?'<p role="status">计划包含写入：请先审核并配置写入权限。</p>':""}
     ${error||state.last_error?`<p class="hn-settings-error" role="alert">${escapeHtml(error||state.last_error)}</p>`:""}
     <div class="hn-settings-actions">${state.enabled?`<button class="btn btn-sm" data-hn-action="settings"${disabled}>路由设置</button>`:""}
+    ${inPlanMode && onExitPlan ? `<button type="button" class="btn btn-sm" data-hn-action="exit-plan"${disabled}>退出 /plan</button>` : ""}
     ${canApprove?`<button class="btn btn-sm btn-primary" data-hn-action="approve"${disabled || (hasWrites&&!state.allow_workspace_writes?" disabled":"")}>审核通过并授权执行</button>`:""}
     ${phases==="waiting"?`<button class="btn btn-sm" data-hn-action="wake"${disabled}>检查唤醒</button>`:""}
     ${phases==="approved"?`<button class="btn btn-sm btn-primary" data-hn-action="continue"${disabled}>继续执行</button>`:""}
@@ -277,6 +539,80 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
     ${state.swarm_room_id && onSwarm?`<button class="btn btn-sm" data-hn-action="swarm">打开项目群聊</button>`:""}
     ${active?`<button class="btn btn-sm" data-hn-action="cancel"${cancelling?" disabled":""}>${cancelling?"取消处理中…":"取消计划"}</button>`:""}</div>
   </div>`;
-  const map={approve:()=>onApprove(state.plan_revision),cancel:onCancel,wake:onWake,continue:onContinue,settings:onSettings,report:onReport,swarm:()=>onSwarm?.(state.swarm_room_id)};
+  for (const btn of host.querySelectorAll("[data-hn-q][data-hn-opt]")) {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.hnQ);
+      const opt = btn.dataset.hnOpt;
+      const d = drafts[idx] || (drafts[idx] = { selected: "", custom: "" });
+      d.selected = d.selected === opt ? "" : opt;
+      d.custom = "";
+      const card = host.querySelector(`[data-hn-q-card="${idx}"]`);
+      if (card) {
+        const input = card.querySelector("[data-hn-q-input]");
+        if (input) input.value = "";
+        for (const sibling of card.querySelectorAll("[data-hn-opt]")) {
+          sibling.classList.toggle("btn-primary", sibling.dataset.hnOpt === d.selected);
+        }
+      }
+    });
+  }
+  for (const input of host.querySelectorAll("[data-hn-q-input]")) {
+    input.addEventListener("input", () => {
+      const idx = Number(input.dataset.hnQInput);
+      const d = drafts[idx] || (drafts[idx] = { selected: "", custom: "" });
+      d.custom = input.value;
+      const card = host.querySelector(`[data-hn-q-card="${idx}"]`);
+      if (card) {
+        const hasCustom = Boolean(d.custom.trim());
+        for (const sibling of card.querySelectorAll("[data-hn-opt]")) {
+          sibling.classList.toggle("btn-primary", !hasCustom && sibling.dataset.hnOpt === d.selected);
+        }
+      }
+    });
+  }
+  const noteInput = host.querySelector("[data-hn-note-input]");
+  if (noteInput) {
+    noteInput.addEventListener("input", () => noteDrafts.set(state.session_id, noteInput.value));
+    noteInput.addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        host.querySelector('[data-hn-action="add-note"]')?.click();
+      }
+    });
+  }
+  const submitAnswers = () => {
+    const lines = questionItems.map((item, i) => {
+      const d = drafts[i] || { selected: "", custom: "" };
+      const val = (d.custom.trim() || d.selected.trim());
+      return val ? `${i + 1}. ${item.question}\n回答：${val}` : null;
+    }).filter(Boolean);
+    if (!lines.length) return;
+    questionDrafts.delete(draftKey);
+    onAnswer?.(lines.join("\n\n"));
+  };
+  const submitNote = async () => {
+    const val = (noteDrafts.get(state.session_id) || noteInput?.value || "").trim();
+    if (!val || !onNote) return;
+    const ok = await onNote(val);
+    if (ok !== false) {
+      noteDrafts.delete(state.session_id);
+      if (noteInput) noteInput.value = "";
+    }
+  };
+  const map={
+    approve:()=>onApprove(state.plan_revision),
+    cancel:onCancel,
+    wake:onWake,
+    continue:onContinue,
+    settings:onSettings,
+    report:onReport,
+    swarm:()=>onSwarm?.(state.swarm_room_id),
+    "submit-answers":submitAnswers,
+    "add-note":submitNote,
+    "exit-plan":()=>onExitPlan?.(),
+    "execute-plan":()=>onExecutePlan?.(),
+    "execute-plan-fresh":()=>onExecutePlanFresh?.(),
+    "revise-plan":()=>onRevisePlan?.(),
+  };
   for(const button of host.querySelectorAll("[data-hn-action]"))button.addEventListener("click",()=>map[button.dataset.hnAction]?.());
 }

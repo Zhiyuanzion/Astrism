@@ -394,7 +394,16 @@ pub fn run() {
                     "show" => show_main_window(app),
                     "quit" => {
                         commands::hypernova::wake::stop_wake_loop();
-                        app.exit(0);
+                        let quit_app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = quit_app.state::<AppState>();
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(3),
+                                commands::herdr::acp_transport::shutdown_all_relays(&state),
+                            )
+                            .await;
+                            quit_app.exit(0);
+                        });
                     }
                     action => plugins::menu_action(app, action),
                 })
@@ -546,6 +555,11 @@ pub fn run() {
             commands::hypernova::hypernova_upsert_group,
             commands::hypernova::hypernova_delete_group,
             commands::hypernova::hypernova_report,
+            commands::hypernova::hypernova_add_note,
+            commands::hypernova::hypernova_set_goal,
+            commands::hypernova::hypernova_set_mode,
+            commands::native_agent::user_input::aster_user_input_pending,
+            commands::native_agent::user_input::aster_user_input_resolve,
             herdr_stage_attachment,
             herdr_read_attachment,
             herdr_read_local_image,

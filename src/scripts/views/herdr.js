@@ -1,4 +1,4 @@
-import { createHypernovaController, renderHypernovaPlan } from "./hypernova.js";
+import { createHypernovaController, renderAsterUserInput, renderHypernovaGoal, renderHypernovaPlan } from "./hypernova.js";
 import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
 import { openArchModal } from "./iris-arch.js";
 import { flyStellaAvatar } from "./stella-avatar.js";
@@ -286,6 +286,7 @@ export function initHerdrView(container, hooks = {}) {
             <span>面板</span>
           </button>
         </div>
+        <section class="herdr-pinned-plan" id="herdr-hn-top" hidden aria-label="Hypernova 目标与对齐"></section>
         <div class="herdr-log-box" id="herdr-chat-pane"></div>
         <div class="subpanel-scroll is-hidden" id="herdr-subpanel-pane"></div>
 
@@ -296,6 +297,12 @@ export function initHerdrView(container, hooks = {}) {
             <button type="button" class="btn btn-sm" data-run-continue>保留上下文</button>
             <button type="button" class="btn btn-sm btn-primary" data-run-fresh>同目录新对话</button>
           </div>
+          <div class="legacy-run-note" id="herdr-acp-install-note" hidden>
+            <span data-acp-note-text></span>
+            <button type="button" class="btn btn-sm" data-acp-dismiss>暂不提示</button>
+            <button type="button" class="btn btn-sm" data-acp-manage>插件页</button>
+            <button type="button" class="btn btn-sm btn-primary" data-acp-install>一键安装 ACP</button>
+          </div>
           <div class="harness-composer-card">
             <div id="herdr-queue" hidden></div>
             <div class="herdr-prediction-ghost" id="herdr-prediction-ghost" hidden role="button" tabindex="-1" title="按 Tab 或点击采纳为草稿（不会自动发送）"></div>
@@ -303,6 +310,7 @@ export function initHerdrView(container, hooks = {}) {
             <div class="harness-composer-foot" id="chat-composer-foot" data-fit="0">
               <div class="composer-foot-left">
                 <div class="model-picker-wrap" id="chat-model-picker"></div>
+                <button type="button" class="btn btn-sm" id="herdr-collab-mode-btn" title="切换协作模式 Default / Plan (Shift+Tab)" hidden>Default</button>
                 <select id="chat-permissions" hidden></select>
               </div>
               <div class="composer-foot-right">
@@ -368,6 +376,7 @@ export function initHerdrView(container, hooks = {}) {
   const subpanelPaneEl = container.querySelector("#herdr-subpanel-pane");
   const composerWrapEl = container.querySelector("#herdr-composer-wrap");
   const pinnedPlanEl = container.querySelector("#herdr-pinned-plan");
+  const hnTopEl = container.querySelector("#herdr-hn-top");
   let chatHypernovaPicker = null, draftHypernovaPicker = null;
   const hypernova = createHypernovaController({
     onUpdate: sid => {
@@ -387,6 +396,16 @@ export function initHerdrView(container, hooks = {}) {
   let pinnedPlanSid = "";
   let pinnedPlanHeadKind = "";
   let pinnedPlanDom = null;
+  let pendingUserInputs = [];
+  const refreshUserInputBanner = () => { if (activeSubView === "chat") paintPinnedPlan(null); };
+  api.asterUserInputPending().then((list) => {
+    pendingUserInputs = Array.isArray(list) ? list : [];
+    refreshUserInputBanner();
+  }).catch(() => {});
+  api.listen("aster-user-input", ({ payload }) => {
+    pendingUserInputs = Array.isArray(payload) ? payload : [];
+    refreshUserInputBanner();
+  });
   const ensurePinnedPlanDom = () => {
     if (pinnedPlanDom || !pinnedPlanEl) return pinnedPlanDom;
     pinnedPlanEl.innerHTML = `
@@ -398,6 +417,7 @@ export function initHerdrView(container, hooks = {}) {
         <button type="button" class="herdr-pinned-plan-toggle" data-pinned-toggle>${pinnedPlanCollapsed ? "展开" : "收起"}</button>
       </div>
       <div class="herdr-pinned-plan-body"><section class="turn-plan" aria-label="任务步骤"><ul data-pinned-list></ul></section></div>
+      <div data-aster-user-input hidden></div>
       <div data-hypernova-plan hidden></div>
     `;
     pinnedPlanDom = {
@@ -407,6 +427,7 @@ export function initHerdrView(container, hooks = {}) {
       current: pinnedPlanEl.querySelector("[data-pinned-current]"),
       toggle: pinnedPlanEl.querySelector("[data-pinned-toggle]"),
       list: pinnedPlanEl.querySelector("[data-pinned-list]"),
+      userInput: pinnedPlanEl.querySelector("[data-aster-user-input]"),
       hypernova: pinnedPlanEl.querySelector("[data-hypernova-plan]"),
     };
     return pinnedPlanDom;
@@ -480,37 +501,133 @@ export function initHerdrView(container, hooks = {}) {
     return null;
   }
 
+  const collabModeBtn = container.querySelector("#herdr-collab-mode-btn");
+  collabModeBtn?.addEventListener("click", () => {
+    const targetSid = store.herdr.selectedSessionId;
+    if (!targetSid || !String(targetSid).startsWith("chat-")) return;
+    const sess = sessionFor(targetSid);
+    if (catalogKey(sess?.agent) !== "native") return;
+    const inPlan = hypernova.state(targetSid)?.collaboration_mode === "plan";
+    hypernova.setMode(targetSid, inPlan ? "default" : "plan");
+  });
+  function syncCollabModeButton(sid = store.herdr.selectedSessionId) {
+    if (!collabModeBtn) return;
+    const sess = sid && sessionFor(sid);
+    const isNativeChat = activeSubView === "chat" && Boolean(sid && String(sid).startsWith("chat-") && catalogKey(sess?.agent) === "native");
+    if (!isNativeChat) {
+      collabModeBtn.hidden = true;
+      return;
+    }
+    const hn = hypernova.state(sid);
+    const inPlan = hn?.collaboration_mode === "plan";
+    collabModeBtn.hidden = false;
+    collabModeBtn.textContent = inPlan ? "Plan · 只读" : "Default";
+    collabModeBtn.classList.toggle("btn-primary", inPlan);
+    collabModeBtn.disabled = Boolean(hypernova.busy(sid));
+  }
   function paintPinnedPlan(steps, sid = store.herdr.selectedSessionId) {
+    syncCollabModeButton(sid);
     if (!pinnedPlanEl) return;
     const hn = sid && hypernova.state(sid);
-    const hnVisible = hn?.enabled;
-    if (hnVisible && activeSubView === "chat" && sid === store.herdr.selectedSessionId) {
+    const sameChat = activeSubView === "chat" && sid === store.herdr.selectedSessionId;
+    if (hnTopEl) {
+      if (sameChat && hn?.goal?.trim()) {
+        renderHypernovaGoal(hnTopEl, hn, {
+          busy: hypernova.busy(sid) || activeStreams.has(sid),
+          onClearGoal: () => hypernova.setGoal(sid, ""),
+          onPlan: async () => {
+            const next = await hypernova.setMode(sid, "plan");
+            if (next?.collaboration_mode === "plan" && hn.goal?.trim() && !controls.active(sid) && !activeStreams.has(sid)) {
+              await sendChatMessage(sid, hn.goal.trim());
+            }
+          },
+        });
+      } else {
+        hnTopEl.hidden = true;
+        hnTopEl.dataset.signature = "";
+      }
+    }
+    const activePrompt = sameChat ? pendingUserInputs.find(p => p.session_id === sid) || null : null;
+    const hnHasPanel = Boolean(
+      hn && (hn.enabled || hn.collaboration_mode === "plan" || hn.proposed_plan || hn.question_items?.length || hn.questions?.length || hn.plan?.length || hn.notes?.length)
+    );
+    if ((activePrompt || hnHasPanel) && sameChat) {
       const dom = ensurePinnedPlanDom();
       dom.head.hidden = true;
       dom.list.closest(".herdr-pinned-plan-body").hidden = true;
       pinnedPlanEl.classList.remove("is-collapsed");
       pinnedPlanSig = ""; pinnedPlanSid = sid;
-      renderHypernovaPlan(dom.hypernova, hn, {
-        busy: hypernova.busy(sid) || activeStreams.has(sid),
-        cancelling: hypernova.cancelling(sid),
-        error: hypernova.error(sid), onApprove: revision => hypernova.approve(sid, revision),
-        onCancel: () => hypernova.cancel(sid), onWake: () => hypernova.wake(sid),
-        onContinue: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"继续执行已审核计划"),
-        onSettings: () => hypernova.picker(sid,true).settings(),
-        onReport: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"生成 Hypernova Iris 报告"),
-        onSwarm: async roomId => {
-          try {
-            if (!roomById(roomId)) applyNexusSnapshot(await api.nexusLoadState());
-            if (activeSubView !== "chat" || store.herdr.selectedSessionId !== sid) return;
-            if (!roomById(roomId)) throw Error("项目群聊尚未同步，请稍后重试");
-            openSwarmRoom(roomId);
-          } catch (error) { controls.setNotice(sid,String(error?.message||error)); }
-        },
-      });
+      if (activePrompt) {
+        renderAsterUserInput(dom.userInput, activePrompt, {
+          onSubmit: (callId, answers) => api.asterUserInputResolve(callId, answers, false).catch(e => controls.setNotice(sid, String(e?.message || e))),
+          onCancel: (callId) => api.asterUserInputResolve(callId, null, true).catch(e => controls.setNotice(sid, String(e?.message || e))),
+        });
+      } else {
+        dom.userInput.hidden = true;
+        dom.userInput.dataset.signature = "";
+      }
+      if (hnHasPanel) {
+        renderHypernovaPlan(dom.hypernova, hn, {
+          busy: hypernova.busy(sid) || activeStreams.has(sid),
+          cancelling: hypernova.cancelling(sid),
+          error: hypernova.error(sid), onApprove: revision => hypernova.approve(sid, revision),
+          onCancel: () => hypernova.cancel(sid), onWake: () => hypernova.wake(sid),
+          onContinue: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"继续执行已审核计划"),
+          onExitPlan: () => hypernova.setMode(sid, "default"),
+          onExecutePlan: async () => {
+            if (controls.active(sid) || activeStreams.has(sid)) return;
+            const next = await hypernova.setMode(sid, "default");
+            if (next?.collaboration_mode === "default") {
+              await sendChatMessage(sid, "按上述计划开始执行");
+            }
+          },
+          onExecutePlanFresh: async () => {
+            if (controls.active(sid) || activeStreams.has(sid)) return;
+            const sess = sessionFor(sid);
+            const planText = String(hn?.proposed_plan || "").trim();
+            if (!sess?.cwd || !planText) return;
+            try {
+              const { model, thinking } = composerSelection(sess);
+              const fresh = await api.herdrAgentCreate("native", sess.cwd, null, model, thinking);
+              if (!fresh?.id) throw new Error("创建新会话失败");
+              registerChat(fresh);
+              if (hn?.goal?.trim()) {
+                await api.hypernovaSetGoal(fresh.id, hn.goal.trim()).catch(() => {});
+              }
+              await hypernova.setMode(sid, "default");
+              await selectSession(fresh.id);
+              await sendChatMessage(fresh.id, `请按以下已确认的实施计划开始执行：\n\n${planText}`);
+            } catch (err) {
+              controls.setNotice(sid, String(err?.message || err));
+            }
+          },
+          onRevisePlan: () => { promptInput?.focus(); },
+          onAnswer: async text => {
+            if (controls.active(sid) || activeStreams.has(sid)) return;
+            return sendChatMessage(sid, text);
+          },
+          onNote: async text => Boolean(await hypernova.addNote(sid, text)),
+          onSettings: () => hypernova.picker(sid,true).settings(),
+          onReport: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"生成 Hypernova Iris 报告"),
+          onSwarm: async roomId => {
+            try {
+              if (!roomById(roomId)) applyNexusSnapshot(await api.nexusLoadState());
+              if (activeSubView !== "chat" || store.herdr.selectedSessionId !== sid) return;
+              if (!roomById(roomId)) throw Error("项目群聊尚未同步，请稍后重试");
+              openSwarmRoom(roomId);
+            } catch (error) { controls.setNotice(sid,String(error?.message||error)); }
+          },
+        });
+      } else {
+        dom.hypernova.hidden = true;
+        dom.hypernova.dataset.signature = "";
+      }
       pinnedPlanEl.hidden = false;
       return;
     }
     if (pinnedPlanDom) {
+      pinnedPlanDom.userInput.hidden = true;
+      pinnedPlanDom.userInput.dataset.signature = "";
       pinnedPlanDom.hypernova.hidden = true;
       pinnedPlanDom.head.hidden = false;
       pinnedPlanDom.list.closest(".herdr-pinned-plan-body").hidden = false;
@@ -2427,6 +2544,111 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
+  const acpInstallNote = container.querySelector("#herdr-acp-install-note");
+  const acpNoteText = acpInstallNote.querySelector("[data-acp-note-text]");
+  const acpDismissBtn = acpInstallNote.querySelector("[data-acp-dismiss]");
+  const acpManageBtn = acpInstallNote.querySelector("[data-acp-manage]");
+  const acpInstallBtn = acpInstallNote.querySelector("[data-acp-install]");
+  const dismissedAcpPrompts = new Set();
+  let acpInstallBusy = false;
+  let acpNoteState = null;
+
+  function acpDismissKey(registryId) {
+    return `hub-acp-dismissed:${registryId}`;
+  }
+  function isAcpPromptDismissed(registryId) {
+    if (dismissedAcpPrompts.has(registryId)) return true;
+    try { return localStorage.getItem(acpDismissKey(registryId)) === "1"; } catch { return false; }
+  }
+  function acpInstallTarget(agent) {
+    if (!agent) return null;
+    const key = catalogKey(agent);
+    if (!key) return null;
+    const pluginId = `agent-${key}`;
+    const registryId = store.config.agent_registry_ids?.[pluginId];
+    if (!registryId) return null;
+    const conn = store.config.agent_connections?.[pluginId];
+    const customMatch = (store.config.custom_agents || []).some((a) => a?.adapter?.registry?.id === registryId);
+    if (conn?.adapter?.registry?.id === registryId || customMatch) return null;
+    if (isAcpPromptDismissed(registryId)) return null;
+    return { key, pluginId, registryId, label: agentDisplayName(agent, agentsCatalog) };
+  }
+  function syncAcpInstallNote(sid, chatSession, pastEntry) {
+    if (!oldRunNote.hidden) {
+      acpInstallNote.hidden = true;
+      return;
+    }
+    if (acpInstallBusy) {
+      acpInstallNote.hidden = false;
+      return;
+    }
+    const target = acpInstallTarget((chatSession || pastEntry)?.agent);
+    if (!target) {
+      acpNoteState = null;
+      acpInstallNote.hidden = true;
+      return;
+    }
+    if (acpNoteState?.registryId !== target.registryId || acpNoteState?.mode !== "login") {
+      acpNoteState = { ...target, mode: "install" };
+      acpNoteText.textContent = `当前 ${target.label} 正在使用 CLI 兜底。安装官方 ACP 连接可启用 Herdr 保活与实时流式交互。`;
+      acpManageBtn.textContent = "插件页";
+      acpInstallBtn.hidden = false;
+      acpInstallBtn.disabled = false;
+      acpInstallBtn.textContent = "一键安装 ACP";
+      acpDismissBtn.hidden = false;
+    }
+    acpInstallNote.hidden = false;
+  }
+  acpDismissBtn.addEventListener("click", () => {
+    if (!acpNoteState?.registryId) return;
+    dismissedAcpPrompts.add(acpNoteState.registryId);
+    try { localStorage.setItem(acpDismissKey(acpNoteState.registryId), "1"); } catch {}
+    acpNoteState = null;
+    acpInstallNote.hidden = true;
+  });
+  acpManageBtn.addEventListener("click", () => {
+    if (!acpNoteState?.pluginId) return;
+    hooks.openPlugins?.(acpNoteState.pluginId);
+  });
+  acpInstallBtn.addEventListener("click", async () => {
+    if (!acpNoteState || acpInstallBusy) return;
+    const target = { ...acpNoteState };
+    acpInstallBusy = true;
+    acpInstallBtn.disabled = true;
+    acpDismissBtn.disabled = true;
+    acpInstallBtn.textContent = "安装中…";
+    acpNoteText.textContent = `正在读取官方 ACP Registry 并安装 ${target.label}…`;
+    try {
+      const catalog = await api.acpRegistryList();
+      const entry = catalog?.agents?.find((a) => a.id === target.registryId);
+      if (!entry) throw new Error(`官方目录未找到 ${target.registryId}`);
+      if (entry.reason) throw new Error(entry.reason);
+      const { agent, methods, pluginId } = await api.acpRegistryInstall(entry.id, entry.version);
+      const resolvedPlugin = pluginId || target.pluginId;
+      (store.config.agent_connections ??= {})[resolvedPlugin] = agent;
+      notifyStore("agent-catalog");
+      if (methods?.length) {
+        acpNoteState = { ...target, pluginId: resolvedPlugin, mode: "login" };
+        acpNoteText.textContent = `${target.label} ACP 已安装，需前往插件页完成登录后使用。`;
+        acpManageBtn.textContent = "去登录";
+        acpInstallBtn.hidden = true;
+      } else {
+        const sid = store.herdr.selectedSessionId;
+        if (sid) appendLog(sid, { kind: "system", content: `已安装 ${target.label} ACP 连接（${entry.version}），新对话将优先走 Herdr 保活 + ACP。`, timestamp_ms: Date.now() });
+        acpNoteState = null;
+        acpInstallNote.hidden = true;
+        renderConversation();
+      }
+    } catch (err) {
+      acpNoteText.textContent = `${target.label} ACP 安装失败：${String(err?.message || err)}`;
+      acpInstallBtn.textContent = "重试安装";
+      acpInstallBtn.disabled = false;
+    } finally {
+      acpInstallBusy = false;
+      acpDismissBtn.disabled = false;
+    }
+  });
+
   function registerChat(session) {
     if (!store.herdr.agentSessions.some((s) => s.id === session.id)) store.herdr.agentSessions.unshift(session);
     sessionRevision++;
@@ -2467,6 +2689,7 @@ export function initHerdrView(container, hooks = {}) {
     attachments.bind(promptInput, composerSid, (chatSession || pastEntry || termSession)?.agent,
       termSession ? (termSession.is_live ? "terminal" : "readonly") : "chat");
     oldRunNote.hidden = !legacyRun(sid);
+    syncAcpInstallNote(sid, chatSession, pastEntry);
     const displaySession = chatSession || (pastEntry && {id: sid, agent: pastEntry.agent, model: detailsBySessionId.get(sid)?.model || pastEntry.model});
     swarm?.sync();
     setApprovalSession(composerSid);
@@ -4234,11 +4457,60 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
+  async function handleGoalCommand(arg, input, sid) {
+    const targetSid = sid || composerSid;
+    const trimmed = String(arg || "").trim();
+    if (!targetSid || !String(targetSid).startsWith("chat-")) {
+      controls.setNotice(targetSid, "请先在 Aster 会话中使用 /goal");
+      return;
+    }
+    const sess = sessionFor(targetSid);
+    if (catalogKey(sess?.agent) !== "native") {
+      controls.setNotice(targetSid, "/goal 当前仅支持 Aster 原生会话");
+      return;
+    }
+    if (!trimmed) {
+      fillSlash(input, "/goal ");
+      return;
+    }
+    const nextGoal = /^(clear|reset|清除|清空)$/i.test(trimmed) ? "" : trimmed;
+    await hypernova.setGoal(targetSid, nextGoal);
+  }
+
+  async function handlePlanCommand(arg, input, sid) {
+    const targetSid = sid || composerSid;
+    const trimmed = String(arg || "").trim();
+    if (!targetSid || !String(targetSid).startsWith("chat-")) {
+      controls.setNotice(targetSid, "请先在 Aster 会话中使用 /plan");
+      return;
+    }
+    const sess = sessionFor(targetSid);
+    if (catalogKey(sess?.agent) !== "native") {
+      controls.setNotice(targetSid, "/plan 规划模式当前仅支持 Aster 原生会话");
+      return;
+    }
+    const current = hypernova.state(targetSid);
+    if (/^(off|exit|default|退出|关闭)$/i.test(trimmed)) {
+      await hypernova.setMode(targetSid, "default");
+      return;
+    }
+    if (!trimmed && current?.collaboration_mode === "plan") {
+      await hypernova.setMode(targetSid, "default");
+      return;
+    }
+    const next = await hypernova.setMode(targetSid, "plan");
+    if (next?.collaboration_mode !== "plan") return;
+    const promptText = trimmed || "";
+    if (promptText && !controls.active(targetSid) && !activeStreams.has(targetSid)) {
+      await sendChatMessage(targetSid, promptText);
+    }
+  }
+
   const { closeSlashMenu, closeMentionMenu, fillSlash, maybeShowSlashMenu, executeSlash, slashKey, maybeShowMentionMenu, mentionKey, dismissOutside, refreshSuggestions } = installComposerSuggestions({
     container, subpanelPaneEl, promptInput, selectedLocalProject,
     detailsBySessionId, chatHistoryDetailBySessionId, activeStreams, queues,
     controls, setDraft, library, sessionFor, canSteer, steer, handleSendPrompt,
-    openCurrentFolderChat, launchHive,
+    openCurrentFolderChat, launchHive, handleGoalCommand, handlePlanCommand,
     state: {
       get agentsCatalog() { return agentsCatalog; },
       get selectedNewChatAgent() { return selectedNewChatAgent; },
@@ -4256,6 +4528,16 @@ export function initHerdrView(container, hooks = {}) {
   });
   promptInput.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.repeat || mentionKey(promptInput, e) || slashKey(promptInput, e)) return;
+    if (e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const targetSid = composerSid || store.herdr.selectedSessionId;
+      const sess = targetSid && sessionFor(targetSid);
+      if (targetSid && String(targetSid).startsWith("chat-") && catalogKey(sess?.agent) === "native") {
+        e.preventDefault();
+        const inPlan = hypernova.state(targetSid)?.collaboration_mode === "plan";
+        hypernova.setMode(targetSid, inPlan ? "default" : "plan");
+        return;
+      }
+    }
     if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !promptInput.value && !predictionGhostEl?.hidden) {
       if (acceptComposerPrediction()) {
         e.preventDefault();

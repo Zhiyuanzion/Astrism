@@ -12,7 +12,7 @@ export function installComposerSuggestions({
   container, subpanelPaneEl, promptInput, selectedLocalProject,
   detailsBySessionId, chatHistoryDetailBySessionId, activeStreams, queues,
   controls, setDraft, library, sessionFor, canSteer, steer, handleSendPrompt,
-  openCurrentFolderChat, launchHive,
+  openCurrentFolderChat, launchHive, handleGoalCommand, handlePlanCommand,
   state,
 }) {
   const slashMenuEl = container.querySelector("#herdr-slash-menu");
@@ -135,8 +135,14 @@ export function installComposerSuggestions({
     }
     const dir = cwd || selectedLocalProject();
     if (dir && !terminal) list.push(["files", "浏览当前文件夹", () => openProjectFiles(dir), false, "panel"]);
-    if (!terminal) list.push(["galaxia", "发起 Galaxia / Dispersion 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"]);
-    if (!terminal) list.push(["swarm", "（兼容）同 /galaxia 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"]);
+    if (!terminal) {
+      list.push(
+        ["goal", "设置或清空置顶目标（/goal 内容 或 /goal clear）", (arg) => handleGoalCommand?.(arg, input, fresh ? null : sid), false, "panel"],
+        ["plan", "进入或切换规划对齐模式（可附带目标）", (arg) => handlePlanCommand?.(arg, input, fresh ? null : sid), false, "panel"],
+        ["galaxia", "发起 Galaxia / Dispersion 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"],
+        ["swarm", "（兼容）同 /galaxia 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"],
+      );
+    }
     if (!fresh) {
       list.push(
         ["new", "在当前文件夹新建对话", openCurrentFolderChat, false, "panel"],
@@ -261,8 +267,9 @@ export function installComposerSuggestions({
       closeSlashMenu();
       return false;
     }
-    if (command?.[0] === "swarm") {
+    if (command?.[0] === "swarm" || command?.[0] === "galaxia" || command?.[0] === "goal" || command?.[0] === "plan") {
       closeSlashMenu();
+      fillSlash(input, "");
       command[2](args || "");
       return true;
     }

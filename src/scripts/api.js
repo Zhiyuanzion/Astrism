@@ -1169,6 +1169,12 @@ export const api = {
   hypernovaListGroups: () => invokeCmd("hypernova_list_groups"),
   hypernovaUpsertGroup: (group) => invokeCmd("hypernova_upsert_group", { group }),
   hypernovaDeleteGroup: (groupId) => invokeCmd("hypernova_delete_group", { groupId }),
+  hypernovaAddNote: (sessionId, note) => invokeCmd("hypernova_add_note", { sessionId, note }),
+  hypernovaSetGoal: (sessionId, goal) => invokeCmd("hypernova_set_goal", { sessionId, goal }),
+  hypernovaSetMode: (sessionId, mode) => invokeCmd("hypernova_set_mode", { sessionId, mode }),
+  asterUserInputPending: () => invokeCmd("aster_user_input_pending"),
+  asterUserInputResolve: (callId, answers = null, cancelled = false) =>
+    invokeCmd("aster_user_input_resolve", { callId, answers, cancelled }),
   herdrAgentSlashCommands: (agent, cwd = null) => invokeCmd("herdr_agent_slash_commands", { agent, cwd: cwd || null }),
   herdrAgentMentions: (agent, cwd = null) => invokeCmd("herdr_agent_mentions", { agent, cwd: cwd || null }),
   herdrOpenAgentNative: (session) => invokeCmd("herdr_open_agent_native", { session }),

@@ -347,6 +347,8 @@ pub(super) fn collect_agent_slash_commands(
     let mut seen = std::collections::HashSet::new();
 
     for (cmd, desc) in [
+        ("/goal", "设置或清空置顶目标（/goal 内容 或 /goal clear）"),
+        ("/plan", "进入或切换规划对齐模式（可附带目标）"),
         ("/model", "切换模型（面板处理）"),
         ("/thinking", "设置思考强度（面板处理）"),
         ("/new", "新建会话（面板处理）"),
