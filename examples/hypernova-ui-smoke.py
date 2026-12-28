@@ -284,7 +284,7 @@ with sync_playwright() as pw:
     assert page.evaluate('calls.filter(c=>c[0]==="cancel").map(c=>c[1])')==["chat-hn"]
     assert not page.evaluate('calls.some(c=>c[0]==="generic-stop")')
     page.evaluate("view.selectSession('chat-other')")
-    expect(page.locator("#chat-model-picker .aureole-effort")).to_have_count(0)
+    expect(page.locator("#chat-model-picker [data-hypernova-toggle]")).to_have_count(0)
     expect(plan).to_be_hidden()
     page.evaluate("finishCancel()")
     expect(plan).to_be_hidden()
@@ -292,7 +292,7 @@ with sync_playwright() as pw:
     expect(plan).to_contain_text("已取消")
     expect(plan.get_by_role("button",name="取消计划",exact=True)).to_have_count(0)
     page.evaluate("view.selectSession('chat-other')")
-    expect(page.locator("#chat-model-picker .aureole-effort")).to_have_count(0)
+    expect(page.locator("#chat-model-picker [data-hypernova-toggle]")).to_have_count(0)
     expect(plan).to_be_hidden()
     page.evaluate("view.selectSession('chat-legacy')")
     expect(trigger).to_be_enabled()
@@ -320,5 +320,5 @@ with sync_playwright() as pw:
     order=page.evaluate('calls.filter(c=>c[1]==="chat-hn-new").map(c=>c[0])')
     assert order[:3]==["create","configure","send"], order
     assert not errors, errors
-    print("PASS: real Aureole chat picker, five exact provider efforts, optional named extras, preserved legacy, keyboard, mouse/touch drag-snap, Max, Hypernova toggle/restore, reduced motion, group save, exact plan approval, completion-only report, active-stream exact cancellation, configure-before-first-send, and same-session send; Codex unchanged.")
+    print("PASS: real Aureole chat picker, five exact provider efforts, optional named extras, preserved legacy, keyboard, mouse/touch drag-snap, Max, Hypernova toggle/restore, reduced motion, group save, exact plan approval, completion-only report, active-stream exact cancellation, configure-before-first-send, and same-session send; Codex has no Hypernova control.")
     browser.close()

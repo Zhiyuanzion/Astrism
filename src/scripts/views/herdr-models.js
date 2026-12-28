@@ -299,6 +299,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
   const flyout = menu.querySelector("[data-mtp-flyout]");
   const isAureole = catalogKey(agent) === "native";
   let aureoleOrbit = null;
+  let ordinaryOrbit = null;
   let groupedEntries = [];
   let flyoutCloseTimer = null;
 
@@ -379,12 +380,38 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
         disabledReason: hn?.disabledReason || (!hn ? "该会话暂不支持 Hypernova" : "") });
       return;
     }
-    levelsHost.hidden = !levels.length;
-    levelsHost.innerHTML = levels.length ? `<span>思考强度</span><div class="mtp-levels">${
-      (levels.includes(nativeDefault) ? levels : ["", ...levels]).map((value) => `<button type="button" data-mtp-think-val="${escapeHtml(value)}"
-        aria-pressed="${value === (currentThinking || "")}" title="${escapeHtml(value || "跟随模型")}">${
-          escapeHtml(THINKING_LABELS[value] || value || "默认")}</button>`).join("")
-    }</div>` : "";
+    // Embedded-effort catalogs already encode the effort in the model ID.
+    // Reuse those exact variant IDs, never manufacture a new one.
+    const embeddedGroup = isEmbedded && groupEmbeddedModelOptions(options).find(
+      g => g.grouped && g.isEffort && g.variants.some(v => v.value === currentModel)
+    );
+    const ordinaryLevels = embeddedGroup ? embeddedGroup.variants.map(v => v.effortKey) : levels;
+    levelsHost.hidden = !ordinaryLevels.length;
+    if (!ordinaryLevels.length) return;
+    if (!ordinaryOrbit) ordinaryOrbit = mountAureoleEffort(levelsHost, {
+      ordinary: true,
+      onEffort: effort => {
+        if (isEmbedded) {
+          const group = groupEmbeddedModelOptions(options).find(
+            g => g.grouped && g.isEffort && g.variants.some(v => v.value === currentModel)
+          );
+          const variant = group?.variants.find(v => v.effortKey === effort);
+          if (!variant) return;
+          currentModel = variant.value;
+          currentThinking = null;
+        } else {
+          currentThinking = effort;
+        }
+        paintSelection();
+        if (isEmbedded) paintModels();
+        onChange(currentModel, currentThinking, { preservePicker:true });
+      },
+    });
+    ordinaryOrbit.paint({
+      levels: ordinaryLevels,
+      effort: embeddedGroup ? parsedSelected?.effortKey : currentThinking,
+      showDefault: !isEmbedded && !levels.includes(nativeDefault),
+    });
   };
   const paintModels = () => {
     hideFlyout();

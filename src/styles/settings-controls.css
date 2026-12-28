@@ -1690,3 +1690,12 @@
     -webkit-text-fill-color:currentColor;
   }
 }
+
+/* Shared effort control on non-Aureole agents: no Hypernova switch. */
+.aureole-orbit-row[hidden],
+.aureole-effort-detail [data-orbit-default][hidden] {
+  display: none;
+}
+.aureole-effort-detail [data-orbit-default][aria-pressed="true"] {
+  color: var(--aureole-orbit-ink);
+}

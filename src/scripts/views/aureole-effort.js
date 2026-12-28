@@ -1,4 +1,4 @@
-// Aureole-only discrete orbit; provider capabilities, not the artwork, determine
+// Shared discrete orbit; provider capabilities, not the artwork, determine
 // which exact wire values can be selected.
 const STEPS = [
   {
@@ -72,21 +72,22 @@ function starEight() {
   );
 }
 
-export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) {
+export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, ordinary = false }) {
+  const extraFor = levels => ordinary ? levels.filter(value => !CANONICAL.has(value)) : extraLevels(levels);
   host.classList.add("aureole-effort");
   host.innerHTML = `
     <div class="aureole-effort-head"><span>思考强度</span><span data-orbit-label></span></div>
     <div class="aureole-orbit-row">
-      <div class="aureole-orbit" role="radiogroup" aria-label="Aureole 思考强度">
+      <div class="aureole-orbit" role="radiogroup" aria-label="${ordinary ? "思考强度" : "Aureole 思考强度"}">
         <div class="aureole-orbit-track" aria-hidden="true"><i></i></div>
         ${STEPS.map((step, idx) => `<button type="button" role="radio" aria-checked="false" data-orbit-index="${idx}" class="aureole-orbit-stop"><i></i>${svg(step.shape)}</button>`).join("")}
       </div>
-      <button type="button" role="switch" aria-checked="false" data-hypernova-toggle class="aureole-hypernova-toggle" aria-label="Hypernova"><span class="aureole-nova-four">${starFour()}</span><span class="aureole-nova-eight">${starEight()}</span></button>
+      ${ordinary ? "" : `<button type="button" role="switch" aria-checked="false" data-hypernova-toggle class="aureole-hypernova-toggle" aria-label="Hypernova"><span class="aureole-nova-four">${starFour()}</span><span class="aureole-nova-eight">${starEight()}</span></button>`}
     </div>
     <div class="aureole-effort-detail">
       <label data-extra-label hidden>模型专属档位 <select aria-label="模型专属思考强度" data-extra-effort></select></label>
       <span data-orbit-hint></span>
-      <button type="button" data-hypernova-settings class="btn btn-sm" hidden>路由设置</button>
+      ${ordinary ? `<button type="button" data-orbit-default class="btn btn-sm" hidden>跟随模型</button>` : `<button type="button" data-hypernova-settings class="btn btn-sm" hidden>路由设置</button>`}
     </div>`;
   const orbit = host.querySelector(".aureole-orbit");
   const track = host.querySelector(".aureole-orbit-track");
@@ -96,6 +97,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
   const hint = host.querySelector("[data-orbit-hint]");
   const settings = host.querySelector("[data-hypernova-settings]");
   const label = host.querySelector("[data-orbit-label]");
+  const defaultBtn = host.querySelector("[data-orbit-default]");
   let state = { levels: [], effort: null, hypernova: false, toggleDisabled: false };
   let lastLevels = "";
   let prevHypernova = null;
@@ -140,6 +142,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
     host.classList.toggle("is-hypernova", hypernova);
     host.classList.toggle("is-max", displayEffort === "max" && selected === 4 && !hypernova);
     orbit.classList.toggle("is-single", visible.length === 1);
+    if (ordinary) orbit.parentElement.hidden = !visible.length;
     orbit.style.setProperty("--orbit-progress", hypernova ? "100%" : progressFor(savedSelected, visible));
     buttons.forEach((button, idx) => {
       const supported = levels.includes(STEPS[idx].value);
@@ -172,7 +175,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
       button.title = desc;
       button.tabIndex = !button.disabled && (checked || (savedSelected < 0 && visible[0] === idx)) ? 0 : -1;
     });
-    const additional = extraLevels(levels);
+    const additional = extraFor(levels);
     const exactSig = JSON.stringify(additional);
     if (exactSig !== lastLevels) {
       lastLevels = exactSig;
@@ -183,18 +186,24 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
     host.querySelector("[data-extra-label]").hidden = !additional.length || hypernova;
     extra.disabled = hypernova || !additional.length;
     extra.value = additional.includes(effort) ? effort : "";
-    toggle.disabled = toggleDisabled;
-    toggle.setAttribute("aria-checked", String(hypernova));
-    toggle.title = state.disabledReason || (hypernova ? "关闭 Hypernova，恢复普通思考强度" : "开启 Hypernova 对齐计划与路由");
-    settings.hidden = !hypernova || !onSettings;
+    if (toggle) {
+      toggle.disabled = toggleDisabled;
+      toggle.setAttribute("aria-checked", String(hypernova));
+      toggle.title = state.disabledReason || (hypernova ? "关闭 Hypernova，恢复普通思考强度" : "开启 Hypernova 对齐计划与路由");
+    }
+    if (settings) settings.hidden = !hypernova || !onSettings;
+    if (defaultBtn) {
+      defaultBtn.hidden = !state.showDefault;
+      defaultBtn.setAttribute("aria-pressed", String(!effort));
+    }
     label.textContent = hypernova ? "Hypernova" : (LABELS[displayEffort] || displayEffort || "模型默认");
     hint.textContent = hypernova ? "使用任务路由" : effort && !levels.includes(effort)
       ? "原档位未在当前模型声明；请选择可用档位" : !levels.length
-        ? "模型未声明可选档位" : "点击或拖动轨道切换思考强度";
+        ? "模型未声明可选档位" : ordinary && !visible.length ? "选择模型支持的档位" : "点击或拖动轨道切换思考强度";
   };
 
   const paint = (next) => {
-    const nextState = { ...state, ...next };
+    const nextState = { ...state, ...next, ...(ordinary ? { hypernova: false } : {}) };
     // Never commit a drag against a changed capability set or newer mode.
     if (drag && (nextState.effort !== state.effort ||
         nextState.hypernova !== state.hypernova ||
@@ -288,10 +297,11 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
   });
   extra.addEventListener("change", e => {
     const value = e.target.value;
-    if (!state.hypernova && extraLevels(state.levels).includes(value)) onEffort(value);
+    if (!state.hypernova && extraFor(state.levels).includes(value)) onEffort(value);
   });
   extra.addEventListener("keydown", e => { if (e.key.startsWith("Arrow")) e.stopPropagation(); });
-  toggle.addEventListener("click", () => onHypernova?.(!state.hypernova));
-  settings.addEventListener("click", () => onSettings?.());
+  toggle?.addEventListener("click", () => onHypernova?.(!state.hypernova));
+  settings?.addEventListener("click", () => onSettings?.());
+  defaultBtn?.addEventListener("click", () => { if (state.showDefault && state.effort) onEffort(null); });
   return { paint };
 }
