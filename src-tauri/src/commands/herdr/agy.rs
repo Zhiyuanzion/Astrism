@@ -273,7 +273,7 @@ fn flush_agy_transcript_thinking(
 }
 
 /// Run an Antigravity (`agy`) turn as a direct child process in `stream-json` mode,
-/// honoring plugin CLI override/extra args, MCP Bridge env injection, Intelligent UI,
+/// honoring plugin CLI override/extra args, MCP Bridge env injection, Iris,
 /// and runtime steering (interrupting the active child and resuming seamlessly).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn streaming_agy_turn(

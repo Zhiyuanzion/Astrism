@@ -11,7 +11,7 @@ import {
 } from "./galaxia-boards.js";
 import { renderHiveMap } from "./galaxia-topology.js";
 import { getPendingDispersion, getDispersionMode, normalizeScopeList, submitDispersion, syncDispersionDraft } from "./galaxia-dispersion.js";
-export { memberDisplayMeta, agentName, isAutonomousHive, hiveStatus, hiveBusy, hiveProgress, handoffChain, startAutonomousHive, openHive, swarmCalls, swarmResult } from "./galaxia-shared.js";
+export { memberDisplayMeta, agentName, isAutonomousHive, hiveStatus, hiveBusy, hiveProgress, handoffChain, startAutonomousHive, openHive, galaxiaCalls, galaxiaResult } from "./galaxia-shared.js";
 export { mountHiveTopology } from "./galaxia-topology.js";
 
 export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRecord, stamp }) {
@@ -67,9 +67,9 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
     <div class="hive-lead-bar" ${projected ? "hidden" : ""}></div>
     <div class="hive-controls" ${projected ? "hidden" : ""}></div>
     <div class="hive-search-slot" hidden>
-      <label class="swarm-search-box">
+      <label class="galaxia-search-box">
         ${glyphSearch(14)}
-        <input type="search" class="swarm-search-input" aria-label="搜索协作内容" placeholder="搜索消息、成员或步骤…" />
+        <input type="search" class="galaxia-search-input" aria-label="搜索协作内容" placeholder="搜索消息、成员或步骤…" />
       </label>
     </div>
     <section class="hive-feed"></section>
@@ -87,7 +87,7 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
   const leadBar = q(".hive-lead-bar");
   const controlsBar = q(".hive-controls");
   const searchSlot = q(".hive-search-slot");
-  const searchInput = q(".swarm-search-input");
+  const searchInput = q(".galaxia-search-input");
   const input = form.querySelector("textarea");
   const actionSelect = form.querySelector("select");
   const send = form.querySelector("button");

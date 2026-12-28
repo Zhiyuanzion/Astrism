@@ -3,7 +3,7 @@ import { getAgentCapabilities } from "../chat-display.js";
 import { api } from "../api.js";
 import { escapeHtml } from "../store.js";
 import { messageIcon } from "./herdr-messages.js";
-import { mountAsterEffort } from "./aster-effort.js";
+import { mountAureoleEffort } from "./aureole-effort.js";
 
 export const AGENT_CATALOG_CACHE = new Map();
 export const THINKING_LABELS = { none: "关闭", off: "无", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
@@ -298,7 +298,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
   const levelsHost = menu.querySelector("[data-mtp-think-section]");
   const flyout = menu.querySelector("[data-mtp-flyout]");
   const isAster = catalogKey(agent) === "native";
-  let asterOrbit = null;
+  let aureoleOrbit = null;
   let groupedEntries = [];
   let flyoutCloseTimer = null;
 
@@ -362,7 +362,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     }
     if (isAster) {
       levelsHost.hidden = false;
-      if (!asterOrbit) asterOrbit = mountAsterEffort(levelsHost, {
+      if (!aureoleOrbit) aureoleOrbit = mountAureoleEffort(levelsHost, {
         onEffort: effort => {
           currentThinking = effort;
           paintSelection();
@@ -374,7 +374,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
         },
         onSettings: () => hypernova?.settings(currentModel),
       });
-      asterOrbit.paint({ levels, effort: currentThinking, hypernova:Boolean(hn?.enabled),
+      aureoleOrbit.paint({ levels, effort: currentThinking, hypernova:Boolean(hn?.enabled),
         toggleDisabled: !hn || Boolean(hn.busy) || hn.disabled === true,
         disabledReason: hn?.disabledReason || (!hn ? "该会话暂不支持 Hypernova" : "") });
       return;
@@ -513,7 +513,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     } else if (e.key === "Enter" && e.target === search) {
       e.preventDefault();
       (search.value.trim() ? list.querySelector("button") : list.querySelector(".is-active"))?.click();
-    } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aster-effort")) {
+    } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aureole-effort")) {
       e.preventDefault();
       const next = e.key === "ArrowDown";
       if (e.target === search) (next ? list.firstElementChild : list.lastElementChild)?.focus();

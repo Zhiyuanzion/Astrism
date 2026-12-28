@@ -2,11 +2,11 @@
 // CSS, URLs, IPC method names, or references to another plugin's storage.
 export const API_VERSION = 1;
 export const ID = /^[a-z][a-z0-9-]{1,47}$/;
-export const reserved = new Set(["herdr", "settings", "plugins", "swarm", "constructor", "prototype"]);
+export const reserved = new Set(["herdr", "settings", "plugins", "galaxia", "constructor", "prototype"]);
 export const PACKAGE_LIMIT = 128 * 1024;
 export const targets = {
   workspace: "工作区",
-  swarm: "Galaxia",
+  galaxia: "Galaxia",
   newChat: "新对话",
   settings: "设置",
   plugins: "插件管理",
@@ -52,8 +52,8 @@ export const customLogos = {
   dreaming: `<path d="M14.4 12.2A5.2 5.2 0 0 1 9.1 5.1a5.6 5.6 0 1 0 7.2 7.1 5 5 0 0 1-1.9 0Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M16.8 4.1l.65 1.85 1.85.65-1.85.65-.65 1.85-.65-1.85-1.85-.65 1.85-.65Z" fill="currentColor"/><path d="M4 16.4c2.4-1.1 4.8 1.1 7.2 0s4.8 1.1 8.8 0" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/><path d="M6.2 19.6c2.1-.8 4.1.8 6.2 0s3.8.8 5.6 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.58"/>`,
   // Galaxia: tilted dual-orbit star cluster with Stella star core & orbiting agents
   galaxia: `<ellipse cx="12" cy="12" rx="9.2" ry="4.6" transform="rotate(-28 12 12)" fill="none" stroke="currentColor" stroke-width="1.35" opacity="0.55"/><ellipse cx="12" cy="12" rx="8.6" ry="3.8" transform="rotate(34 12 12)" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 2.5" opacity="0.42"/><path d="M12 6.8l1.25 3.95L17.2 12l-3.95 1.25L12 17.2l-1.25-3.95L6.8 12l3.95-1.25Z" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><circle cx="19.2" cy="7.4" r="1.5" fill="currentColor"/><circle cx="4.8" cy="16.4" r="1.35" fill="currentColor" opacity="0.88"/><circle cx="18.1" cy="16.8" r="1.15" fill="currentColor" opacity="0.72"/>`,
-  // Swarm (legacy alias icon)
-  swarm: `<polygon points="12,3 16,5.3 16,9.7 12,12 8,9.7 8,5.3" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><polygon points="7.8,10.3 11.8,12.6 11.8,17 7.8,19.3 3.8,17 3.8,12.6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><polygon points="16.2,10.3 20.2,12.6 20.2,17 16.2,19.3 12.2,17 12.2,12.6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><circle cx="12" cy="7.5" r="1.4" fill="currentColor"/><circle cx="7.8" cy="14.8" r="1.15" fill="currentColor" opacity="0.8"/><circle cx="16.2" cy="14.8" r="1.15" fill="currentColor" opacity="0.8"/>`,
+  // Galaxia (legacy alias icon)
+  galaxia: `<polygon points="12,3 16,5.3 16,9.7 12,12 8,9.7 8,5.3" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><polygon points="7.8,10.3 11.8,12.6 11.8,17 7.8,19.3 3.8,17 3.8,12.6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><polygon points="16.2,10.3 20.2,12.6 20.2,17 16.2,19.3 12.2,17 12.2,12.6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><circle cx="12" cy="7.5" r="1.4" fill="currentColor"/><circle cx="7.8" cy="14.8" r="1.15" fill="currentColor" opacity="0.8"/><circle cx="16.2" cy="14.8" r="1.15" fill="currentColor" opacity="0.8"/>`,
   // Spark: kinetic twin-spark flash with predictive velocity arc
   spark: `<path d="M11.6 3.2 13.4 9l5.8 1.8-5.8 1.8-1.8 5.8-1.8-5.8L4 10.8 9.8 9Z" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M18.2 14.4l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75Z" fill="currentColor"/><path d="M5.2 18.6c2.1.7 4.4.6 6.4-.3" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-dasharray="2.2 2.2" opacity="0.68"/>`,
   // Legacy alias for Spark

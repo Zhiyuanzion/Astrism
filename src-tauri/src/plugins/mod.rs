@@ -37,7 +37,7 @@ const PLUGINS: &[Plugin] = &[
     agents::omp::PLUGIN,
     agents::agy::PLUGIN,
     agents::dsh::PLUGIN,
-    agents::native::PLUGIN,
+    agents::aureole::PLUGIN,
 ];
 
 fn is_default_disabled(id: &str) -> bool {
@@ -607,8 +607,8 @@ mod tests {
             agent_sessions: Default::default(),
             subagent_ext_path: Default::default(),
             mcp: None,
-            nexus_state_path: Default::default(),
-            nexus_state: Default::default(),
+            stella_state_path: Default::default(),
+            stella_state: Default::default(),
             mirage_state_path: Default::default(),
             mirage_state: Default::default(),
         }

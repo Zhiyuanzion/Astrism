@@ -197,7 +197,7 @@
   opacity: 1;
 }
 
-.harness-sidebar .swarm-sidebar-sec {
+.harness-sidebar .galaxia-sidebar-sec {
   padding: 4px 8px;
   border-bottom: 0;
   max-height: clamp(64px, 18vh, 148px);

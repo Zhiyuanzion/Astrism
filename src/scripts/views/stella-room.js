@@ -2,11 +2,11 @@ import {pendingFeature,clearFeature,mountFeatureChip} from "./iris-feature-conte
 import {
   gateway, enabledKnownAgents, memberKeyOf, renderMemberAvatarHtml, openAvatarPickerModal,
   openMemberEditModal, buildLiveContextSnapshot, getGatewayModelDisplay,
-  formatReasoningLabel, formatReasoningShort, getSwarmMemberReasoningOptions,
-  getSwarmMemberModelOptions, applyNexusStateSnapshot, sharedUiState,
+  formatReasoningLabel, formatReasoningShort, getGalaxiaMemberReasoningOptions,
+  getGalaxiaMemberModelOptions, applyStellaStateSnapshot, sharedUiState,
 } from "./stella-shared.js";
 import { isSendKey } from "../chat-display.js";
-import { swarmCalls, swarmResult } from "./galaxia.js";
+import { galaxiaCalls, galaxiaResult } from "./galaxia.js";
 import { postKindBadgeHtml, postRefsChipsHtml, postSeqLabel } from "./galaxia-shared.js";
 import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
@@ -15,25 +15,25 @@ import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store } from "../store.js
 import { copyWithButtonFeedback, showConfirmDialog } from "../ui-utils.js";
 import { messageButton, messageIcon, paintStreamingMarkdown } from "./herdr-messages.js";
 import { createFeedHistory, createFeedPainter } from "./stella-feed.js";
-import { buildSwarmOverviewData } from "../galaxia-overview.js";
+import { buildGalaxiaOverviewData } from "../galaxia-overview.js";
 
-const SWARM_MARKER_PREFIX_RE = /^\s*<!--\s*astrism:swarm-room\b[^>]*-->\s*/i;
+const GALAXIA_MARKER_PREFIX_RE = /^\s*<!--\s*astrism:galaxia-room\b[^>]*-->\s*/i;
 
-function sanitizeSwarmDisplayText(text) {
-  return String(text ?? "").replace(SWARM_MARKER_PREFIX_RE, "");
+function sanitizeGalaxiaDisplayText(text) {
+  return String(text ?? "").replace(GALAXIA_MARKER_PREFIX_RE, "");
 }
 
 function isMemberWorkingLive(roomId, member) {
   if (!member) return false;
   if (member.status === "working") return true;
-  const streamMap = store.nexus.swarmStreaming?.[roomId];
+  const streamMap = store.stella.galaxiaStreaming?.[roomId];
   if (!streamMap) return false;
   const mid = memberKeyOf(member);
   return Boolean(streamMap[mid] || streamMap[member.agent_type]);
 }
 
-function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
-  const ov = buildSwarmOverviewData(room, chiefName);
+function buildGalaxiaOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
+  const ov = buildGalaxiaOverviewData(room, chiefName);
 
   const threadsHtml = ov.threads.length
     ? ov.threads
@@ -56,23 +56,23 @@ function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
               ? `已发言 ${t.count}`
               : "待命";
           return `
-            <div class="swarm-thread-card ${sharedUiState.swarmTopoSelectedAgent === tid ? "is-selected" : ""}" data-swarm-thread-agent="${escapeHtml(tid)}">
-              <div class="swarm-thread-head">
-                <span class="swarm-member-id">
+            <div class="galaxia-thread-card ${sharedUiState.galaxiaTopoSelectedAgent === tid ? "is-selected" : ""}" data-galaxia-thread-agent="${escapeHtml(tid)}">
+              <div class="galaxia-thread-head">
+                <span class="galaxia-member-id">
                   ${renderMemberAvatarHtml(t, agentSvg, "is-xs")}
                   <strong>${escapeHtml(t.display_name)}</strong>
                 </span>
-                <span class="nexus-pill-state ${badgeCls}">${escapeHtml(badgeText)}</span>
+                <span class="stella-pill-state ${badgeCls}">${escapeHtml(badgeText)}</span>
               </div>
-              <div class="swarm-thread-meta">
+              <div class="galaxia-thread-meta">
                 <span class="tag">${escapeHtml(t.agent_type)}</span>
                 <span class="tag">${escapeHtml(t.model)}</span>
                 ${t.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(t.reasoning_effort))}</span>` : ""}
               </div>
-              <div class="swarm-thread-summary">${escapeHtml(t.summary)}</div>
-              <div class="swarm-thread-foot">
+              <div class="galaxia-thread-summary">${escapeHtml(t.summary)}</div>
+              <div class="galaxia-thread-foot">
                 <span class="account-note">${escapeHtml(t.role || "群聊成员")}</span>
-                <button class="swarm-pill-act" type="button" data-swarm-ping="${escapeHtml(tid)}">触发发言</button>
+                <button class="galaxia-pill-act" type="button" data-galaxia-ping="${escapeHtml(tid)}">触发发言</button>
               </div>
             </div>
           `;
@@ -85,10 +85,10 @@ function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
         .slice(0, 6)
         .map(
           (item) => `
-          <div class="swarm-timeline-row is-${escapeHtml(item.kind)}">
-            <span class="swarm-timeline-time">${escapeHtml(item.time)}</span>
-            <span class="swarm-timeline-dot"></span>
-            <div class="swarm-timeline-body">
+          <div class="galaxia-timeline-row is-${escapeHtml(item.kind)}">
+            <span class="galaxia-timeline-time">${escapeHtml(item.time)}</span>
+            <span class="galaxia-timeline-dot"></span>
+            <div class="galaxia-timeline-body">
               <strong>${escapeHtml(item.sender)}</strong>
               <span>${escapeHtml(item.title)}</span>
               ${item.screenshotPath ? `<div class="account-note" style="font-family:var(--font-mono);">${escapeHtml(item.screenshotPath)}</div>` : ""}
@@ -100,18 +100,18 @@ function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
     : `<div class="account-note" style="padding:6px 0;">暂无协作时间线动态</div>`;
 
   const goalBlock = `
-    <div class="swarm-goal-card">
-      <div class="swarm-goal-head">
-        <span class="swarm-goal-kicker">群聊目标</span>
+    <div class="galaxia-goal-card">
+      <div class="galaxia-goal-head">
+        <span class="galaxia-goal-kicker">群聊目标</span>
         <span class="tag">${escapeHtml(ov.dirLabel)}</span>
       </div>
-      <div class="swarm-goal-title">${escapeHtml(ov.goalTitle)}</div>
-      <div class="swarm-goal-line">${escapeHtml(ov.goalLine)}</div>
-      <div class="swarm-goal-edit-row">
-        <input class="input input-sm" type="text" data-swarm-goal-input value="${escapeHtml(room.goal || "")}" placeholder="设定群聊总目标..." />
-        <button class="btn btn-sm" type="button" data-swarm-goal-save>保存</button>
+      <div class="galaxia-goal-title">${escapeHtml(ov.goalTitle)}</div>
+      <div class="galaxia-goal-line">${escapeHtml(ov.goalLine)}</div>
+      <div class="galaxia-goal-edit-row">
+        <input class="input input-sm" type="text" data-galaxia-goal-input value="${escapeHtml(room.goal || "")}" placeholder="设定群聊总目标..." />
+        <button class="btn btn-sm" type="button" data-galaxia-goal-save>保存</button>
       </div>
-      <div class="swarm-ov-stats">
+      <div class="galaxia-ov-stats">
         <span class="tag">成员 ${ov.totalMembers}</span>
         <span class="tag">已连接 ${ov.connectedCount}</span>
         <span class="tag">消息 ${ov.totalMessages}</span>
@@ -121,22 +121,22 @@ function buildSwarmOverviewHtml(room, chiefName, { agentSvg = null } = {}) {
   `;
 
   const topoBlock = `
-    <div class="swarm-hive-topo-host" id="swarm-hive-topo-host" style="height:440px;min-height:380px;display:flex;flex-direction:column;"></div>
+    <div class="galaxia-hive-topo-host" id="galaxia-hive-topo-host" style="height:440px;min-height:380px;display:flex;flex-direction:column;"></div>
   `;
 
   return `
-    <div class="swarm-drawer-stack">
+    <div class="galaxia-drawer-stack">
       ${goalBlock}
       ${topoBlock}
-      <div class="swarm-ov-section-title">分工线程</div>
-      <div class="swarm-threads-grid">${threadsHtml}</div>
-      <div class="swarm-ov-section-title">协作时间线</div>
-      <div class="swarm-timeline">${timelineHtml}</div>
+      <div class="galaxia-ov-section-title">分工线程</div>
+      <div class="galaxia-threads-grid">${threadsHtml}</div>
+      <div class="galaxia-ov-section-title">协作时间线</div>
+      <div class="galaxia-timeline">${timelineHtml}</div>
     </div>
   `;
 }
 
-export function renderSwarmWorkspace(
+export function renderGalaxiaWorkspace(
   paneEl,
   roomId,
   {
@@ -148,18 +148,18 @@ export function renderSwarmWorkspace(
     ensureAgentCatalog = null,
     isAgentCatalogLoaded = null,
     onRoomDeleted = null,
-    onSwarm = null,
+    onGalaxia = null,
     onStateChange,
   } = {}
 ) {
-  const room = (store.nexus.swarm_rooms || []).find((r) => r.id === roomId);
+  const room = (store.stella.swarm_rooms || []).find((r) => r.id === roomId);
   if (!room) {
     paneEl.innerHTML = `<div class="empty-state">群聊不存在或已被删除，请在左侧点击「+」新建群聊。</div>`;
     return;
   }
 
-  const chiefName = store.nexus.chief_name || "Stella";
-  const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
+  const chiefName = store.stella.chief_name || "Stella";
+  const chiefAvatar = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const folders = typeof getProjectFolders === "function" ? getProjectFolders() || [] : [];
   const availableToAdd = enabledKnownAgents();
 
@@ -179,45 +179,45 @@ export function renderSwarmWorkspace(
 
   paneEl.innerHTML = `
     <div class="orch-shell">
-      <div class="swarm-roster-bar">
-        <div class="swarm-bar-top">
-          <div class="swarm-roster-left">
+      <div class="galaxia-roster-bar">
+        <div class="galaxia-bar-top">
+          <div class="galaxia-roster-left">
             <strong style="font-size:13.5px;">${escapeHtml(room.title)}</strong>
-            <div class="swarm-folder-wrap" title="各 Agent 独立上下文 · 共用同一项目文件夹">
+            <div class="galaxia-folder-wrap" title="各 Agent 独立上下文 · 共用同一项目文件夹">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-              <div id="swarm-folder-picker-host"></div>
+              <div id="galaxia-folder-picker-host"></div>
             </div>
             <span class="tag">独立上下文</span>
           </div>
 
           <div class="orch-top-right">
             <label class="toggle-check" title="开启后当 Agent 在群内 @ 其他成员时，对方会自动主动接力回复">
-              <input type="checkbox" id="swarm-relay-toggle" ${room.relay_enabled !== false ? "checked" : ""} />
+              <input type="checkbox" id="galaxia-relay-toggle" ${room.relay_enabled !== false ? "checked" : ""} />
               <span>主动接力</span>
             </label>
-            <button class="btn btn-sm" type="button" id="swarm-toggle-drawer">${sharedUiState.swarmDrawerCollapsed ? "展开侧栏" : "收起侧栏"}</button>
+            <button class="btn btn-sm" type="button" id="galaxia-toggle-drawer">${sharedUiState.galaxiaDrawerCollapsed ? "展开侧栏" : "收起侧栏"}</button>
           </div>
         </div>
       </div>
 
-      <div class="nexus-layout">
-        <section class="nexus-chat-col">
-          <div class="nexus-feed" id="swarm-feed"></div>
-          <div class="nexus-composer-wrap">
-            <div class="swarm-mention-bar" id="swarm-mention-bar">
-              <button class="swarm-mention-chip" type="button" data-mention="@all">@all 全员</button>
+      <div class="stella-layout">
+        <section class="stella-chat-col">
+          <div class="stella-feed" id="galaxia-feed"></div>
+          <div class="stella-composer-wrap">
+            <div class="galaxia-mention-bar" id="galaxia-mention-bar">
+              <button class="galaxia-mention-chip" type="button" data-mention="@all">@all 全员</button>
               ${(room.members || [])
                 .map((m) => {
                   const working = isMemberWorkingLive(roomId, m);
-                  return `<button class="swarm-mention-chip${working ? " is-working" : ""}" type="button" data-mention="@${escapeHtml(m.display_name)}" title="${working ? "正在发言中" : escapeHtml(m.role || "群聊成员")}">${working ? `<span class="swarm-mention-dot" aria-hidden="true"></span>` : ""}@${escapeHtml(m.display_name)}</button>`;
+                  return `<button class="galaxia-mention-chip${working ? " is-working" : ""}" type="button" data-mention="@${escapeHtml(m.display_name)}" title="${working ? "正在发言中" : escapeHtml(m.role || "群聊成员")}">${working ? `<span class="galaxia-mention-dot" aria-hidden="true"></span>` : ""}@${escapeHtml(m.display_name)}</button>`;
                 })
                 .join("")}
             </div>
             <div class="harness-composer-card">
-              <textarea class="harness-textarea" id="swarm-input" rows="2" placeholder="在「${escapeHtml(room.title)}」发言，支持 @成员 或 @all"></textarea>
+              <textarea class="harness-textarea" id="galaxia-input" rows="2" placeholder="在「${escapeHtml(room.title)}」发言，支持 @成员 或 @all"></textarea>
               <div class="harness-composer-foot">
                 <span class="account-note">${room.relay_enabled !== false ? "各 Agent 上下文独立 · 仅共享项目文件夹 · 支持 @ 自动接力" : "各 Agent 上下文独立 · 已关闭自动接力"}</span>
-                <button class="send-circle-btn" id="swarm-send-btn" title="发送到群聊">
+                <button class="send-circle-btn" id="galaxia-send-btn" title="发送到群聊">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <line x1="22" y1="2" x2="11" y2="13" />
                     <polygon points="22 2 15 22 11 13 2 9 22 2" />
@@ -228,28 +228,28 @@ export function renderSwarmWorkspace(
           </div>
         </section>
 
-        <aside class="nexus-drawer ${sharedUiState.swarmDrawerCollapsed ? "is-collapsed" : ""}" id="swarm-drawer">
-          <div class="nexus-drawer-tabs" id="swarm-drawer-tabs" style="grid-template-columns:repeat(3,1fr);">
-            <button class="tab-btn ${sharedUiState.swarmDrawerTab === "overview" ? "is-active" : ""}" data-swarm-tab="overview">星图概览</button>
-            <button class="tab-btn ${sharedUiState.swarmDrawerTab === "members" ? "is-active" : ""}" data-swarm-tab="members">成员</button>
-            <button class="tab-btn ${sharedUiState.swarmDrawerTab === "settings" ? "is-active" : ""}" data-swarm-tab="settings">群聊设定</button>
+        <aside class="stella-drawer ${sharedUiState.galaxiaDrawerCollapsed ? "is-collapsed" : ""}" id="galaxia-drawer">
+          <div class="stella-drawer-tabs" id="galaxia-drawer-tabs" style="grid-template-columns:repeat(3,1fr);">
+            <button class="tab-btn ${sharedUiState.galaxiaDrawerTab === "overview" ? "is-active" : ""}" data-galaxia-tab="overview">星图概览</button>
+            <button class="tab-btn ${sharedUiState.galaxiaDrawerTab === "members" ? "is-active" : ""}" data-galaxia-tab="members">成员</button>
+            <button class="tab-btn ${sharedUiState.galaxiaDrawerTab === "settings" ? "is-active" : ""}" data-galaxia-tab="settings">群聊设定</button>
           </div>
-          <div class="nexus-drawer-body" id="swarm-drawer-body"></div>
+          <div class="stella-drawer-body" id="galaxia-drawer-body"></div>
         </aside>
       </div>
     </div>
   `;
 
-  const feedEl = paneEl.querySelector("#swarm-feed");
-  const inputEl = paneEl.querySelector("#swarm-input");
+  const feedEl = paneEl.querySelector("#galaxia-feed");
+  const inputEl = paneEl.querySelector("#galaxia-input");
   mountFeatureChip("room:"+roomId,inputEl);
-  const sendBtn = paneEl.querySelector("#swarm-send-btn");
-  const swarmDrawerEl = paneEl.querySelector("#swarm-drawer");
-  const swarmDrawerTabsEl = paneEl.querySelector("#swarm-drawer-tabs");
-  const swarmDrawerBodyEl = paneEl.querySelector("#swarm-drawer-body");
-  const toggleDrawerBtn = paneEl.querySelector("#swarm-toggle-drawer");
+  const sendBtn = paneEl.querySelector("#galaxia-send-btn");
+  const galaxiaDrawerEl = paneEl.querySelector("#galaxia-drawer");
+  const galaxiaDrawerTabsEl = paneEl.querySelector("#galaxia-drawer-tabs");
+  const galaxiaDrawerBodyEl = paneEl.querySelector("#galaxia-drawer-body");
+  const toggleDrawerBtn = paneEl.querySelector("#galaxia-toggle-drawer");
 
-  const folderHost = paneEl.querySelector("#swarm-folder-picker-host");
+  const folderHost = paneEl.querySelector("#galaxia-folder-picker-host");
   if (folderHost) {
     mountPopoverSelect(folderHost, {
       value: room.project_dir || "",
@@ -258,18 +258,18 @@ export function renderSwarmWorkspace(
       dropDirection: "down",
       options: folderOptions,
       onChange: async (dir) => {
-        applyNexusStateSnapshot(await api.swarmSetProjectDir(roomId, dir));
+        applyStellaStateSnapshot(await api.galaxiaSetProjectDir(roomId, dir));
         onStateChange?.();
       },
     });
   }
 
-  function paintSwarmDrawer() {
-    const activeTab = ["overview", "members", "settings"].includes(sharedUiState.swarmDrawerTab)
-      ? sharedUiState.swarmDrawerTab
+  function paintGalaxiaDrawer() {
+    const activeTab = ["overview", "members", "settings"].includes(sharedUiState.galaxiaDrawerTab)
+      ? sharedUiState.galaxiaDrawerTab
       : "overview";
-    for (const b of swarmDrawerTabsEl.querySelectorAll("[data-swarm-tab]")) {
-      b.classList.toggle("is-active", b.dataset.swarmTab === activeTab);
+    for (const b of galaxiaDrawerTabsEl.querySelectorAll("[data-galaxia-tab]")) {
+      b.classList.toggle("is-active", b.dataset.galaxiaTab === activeTab);
     }
 
     if (paneEl.__swarmStarmapCtrl) {
@@ -278,10 +278,10 @@ export function renderSwarmWorkspace(
     }
 
     if (activeTab === "overview") {
-      swarmDrawerBodyEl.innerHTML = buildSwarmOverviewHtml(room, chiefName, {
+      galaxiaDrawerBodyEl.innerHTML = buildGalaxiaOverviewHtml(room, chiefName, {
         agentSvg,
       });
-      const topoHost = swarmDrawerBodyEl.querySelector("#swarm-hive-topo-host");
+      const topoHost = galaxiaDrawerBodyEl.querySelector("#galaxia-hive-topo-host");
       if (topoHost) {
         paneEl.__swarmStarmapCtrl = mountGalaxiaStarmap(topoHost, {
           level: "session",
@@ -295,12 +295,12 @@ export function renderSwarmWorkspace(
           avatar: agentSvg,
           markdown: renderSafeMarkdown,
           onExit: () => {
-            sharedUiState.swarmDrawerTab = "members";
-            paintSwarmDrawer();
+            sharedUiState.galaxiaDrawerTab = "members";
+            paintGalaxiaDrawer();
           },
           onRoomUpdate: (next) => {
             if (!next?.id) return;
-            const rooms = store.nexus.swarm_rooms || [];
+            const rooms = store.stella.swarm_rooms || [];
             const idx = rooms.findIndex((r) => r.id === next.id);
             if (idx >= 0) rooms[idx] = { ...rooms[idx], ...next };
             else rooms.push(next);
@@ -316,8 +316,8 @@ export function renderSwarmWorkspace(
       let addSelectedModel = "";
       let addSelectedAvatar = "";
 
-      swarmDrawerBodyEl.innerHTML = `
-        <div class="swarm-drawer-stack">
+      galaxiaDrawerBodyEl.innerHTML = `
+        <div class="galaxia-drawer-stack">
           ${(room.members || [])
             .map((m) => {
               const mid = memberKeyOf(m);
@@ -326,16 +326,16 @@ export function renderSwarmWorkspace(
               const statusText = isErr ? "异常" : isWorking ? "发言中" : "待命";
               const statusCls = isErr ? "is-err" : isWorking ? "is-working" : "";
               return `
-            <div class="swarm-member-card ${statusCls}">
-              <div class="swarm-member-card-head">
-                <div class="swarm-member-card-id">
+            <div class="galaxia-member-card ${statusCls}">
+              <div class="galaxia-member-card-head">
+                <div class="galaxia-member-card-id">
                   ${renderMemberAvatarHtml(m, agentSvg, "is-sm")}
                   <div style="min-width:0;">
                     <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                       <strong style="font-size:12.5px;">${escapeHtml(m.display_name)}</strong>
                       <span class="tag" style="font-size:10px;">${escapeHtml(m.agent_type)}</span>
-                      <span class="swarm-member-state ${statusCls}">
-                        <span class="swarm-state-dot ${statusCls}" aria-hidden="true"></span>
+                      <span class="galaxia-member-state ${statusCls}">
+                        <span class="galaxia-state-dot ${statusCls}" aria-hidden="true"></span>
                         <span>${statusText}</span>
                       </span>
                     </div>
@@ -343,19 +343,19 @@ export function renderSwarmWorkspace(
                   </div>
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0;">
-                  <button class="btn btn-sm" type="button" data-swarm-edit="${escapeHtml(mid)}" title="编辑名称、职责与头像">编辑</button>
-                  <button class="btn btn-sm" type="button" data-swarm-ping="${escapeHtml(mid)}" ${isWorking ? "disabled" : ""} title="${isWorking ? "该成员正在发言中" : "触发该成员基于当前共享目录主动发言"}">发言</button>
-                  <button class="btn btn-sm btn-danger" type="button" data-swarm-remove="${escapeHtml(mid)}" title="移出群聊">移出</button>
+                  <button class="btn btn-sm" type="button" data-galaxia-edit="${escapeHtml(mid)}" title="编辑名称、职责与头像">编辑</button>
+                  <button class="btn btn-sm" type="button" data-galaxia-ping="${escapeHtml(mid)}" ${isWorking ? "disabled" : ""} title="${isWorking ? "该成员正在发言中" : "触发该成员基于当前共享目录主动发言"}">发言</button>
+                  <button class="btn btn-sm btn-danger" type="button" data-galaxia-remove="${escapeHtml(mid)}" title="移出群聊">移出</button>
                 </div>
               </div>
-              <div class="swarm-member-card-fields">
-                <div class="swarm-field-row">
-                  <span class="swarm-field-label">模型</span>
-                  <div class="swarm-field-control" data-swarm-model-host="${escapeHtml(mid)}"></div>
+              <div class="galaxia-member-card-fields">
+                <div class="galaxia-field-row">
+                  <span class="galaxia-field-label">模型</span>
+                  <div class="galaxia-field-control" data-galaxia-model-host="${escapeHtml(mid)}"></div>
                 </div>
-                <div class="swarm-field-row">
-                  <span class="swarm-field-label">推理</span>
-                  <div class="swarm-field-control" data-swarm-reasoning-host="${escapeHtml(mid)}"></div>
+                <div class="galaxia-field-row">
+                  <span class="galaxia-field-label">推理</span>
+                  <div class="galaxia-field-control" data-galaxia-reasoning-host="${escapeHtml(mid)}"></div>
                 </div>
               </div>
             </div>
@@ -366,30 +366,30 @@ export function renderSwarmWorkspace(
           ${
             availableToAdd.length
               ? `
-            <div class="swarm-add-member-card">
+            <div class="galaxia-add-member-card">
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <div style="font-size:12px;font-weight:700;color:var(--ink);">+ 拉入新成员 <span class="account-note">（可重复添加同类型 Agent）</span></div>
-                <button type="button" class="swarm-avatar-btn is-sm" id="swarm-add-avatar-btn" title="选择成员头像">
+                <button type="button" class="galaxia-avatar-btn is-sm" id="galaxia-add-avatar-btn" title="选择成员头像">
                   ${agentSvg ? agentSvg(addSelectedAgent) : "头像"}
                 </button>
               </div>
-              <div class="swarm-field-row">
-                <span class="swarm-field-label">Agent</span>
-                <div class="swarm-field-control" id="swarm-add-agent-host"></div>
+              <div class="galaxia-field-row">
+                <span class="galaxia-field-label">Agent</span>
+                <div class="galaxia-field-control" id="galaxia-add-agent-host"></div>
               </div>
-              <div class="swarm-field-row">
-                <span class="swarm-field-label">名称</span>
-                <input class="input input-sm swarm-field-control" id="swarm-add-name-input" type="text" placeholder="自定义名称（留空自动编号）" />
+              <div class="galaxia-field-row">
+                <span class="galaxia-field-label">名称</span>
+                <input class="input input-sm galaxia-field-control" id="galaxia-add-name-input" type="text" placeholder="自定义名称（留空自动编号）" />
               </div>
-              <div class="swarm-field-row">
-                <span class="swarm-field-label">职责</span>
-                <input class="input input-sm swarm-field-control" id="swarm-add-role-input" type="text" placeholder="自定义职责（如：代码审查 / 测试）" />
+              <div class="galaxia-field-row">
+                <span class="galaxia-field-label">职责</span>
+                <input class="input input-sm galaxia-field-control" id="galaxia-add-role-input" type="text" placeholder="自定义职责（如：代码审查 / 测试）" />
               </div>
-              <div class="swarm-field-row">
-                <span class="swarm-field-label">模型</span>
-                <div class="swarm-field-control" id="swarm-add-model-host"></div>
+              <div class="galaxia-field-row">
+                <span class="galaxia-field-label">模型</span>
+                <div class="galaxia-field-control" id="galaxia-add-model-host"></div>
               </div>
-              <button class="btn btn-sm btn-primary" type="button" id="swarm-add-member-confirm">拉入群聊</button>
+              <button class="btn btn-sm btn-primary" type="button" id="galaxia-add-member-confirm">拉入群聊</button>
             </div>
           `
               : `<div class="account-note" style="text-align:center;padding:8px 0;">当前未启用任何 Agent 插件</div>`
@@ -397,14 +397,14 @@ export function renderSwarmWorkspace(
         </div>
       `;
 
-      for (const mHost of swarmDrawerBodyEl.querySelectorAll("[data-swarm-model-host]")) {
-        const memId = mHost.dataset.swarmModelHost;
+      for (const mHost of galaxiaDrawerBodyEl.querySelectorAll("[data-galaxia-model-host]")) {
+        const memId = mHost.dataset.galaxiaModelHost;
         const member = (room.members || []).find((m) => memberKeyOf(m) === memId);
         if (!member) continue;
         const agentType = member.agent_type;
         const mountMemberPicker = (ensured = false) => {
           if (!mHost.isConnected) return;
-          const modelOptions = getSwarmMemberModelOptions(agentType, getAgentModelOptions);
+          const modelOptions = getGalaxiaMemberModelOptions(agentType, getAgentModelOptions);
           const curVal = member.model || "";
           if (curVal && !modelOptions.some((o) => o.value === curVal)) {
             modelOptions.splice(1, 0, { value: curVal, label: curVal, sub: "已选" });
@@ -417,7 +417,7 @@ export function renderSwarmWorkspace(
             dropDirection: "down",
             options: modelOptions,
             onChange: async (nextModel) => {
-              applyNexusStateSnapshot(await api.swarmSetMemberModel(roomId, memId, nextModel || null));
+              applyStellaStateSnapshot(await api.galaxiaSetMemberModel(roomId, memId, nextModel || null));
               onStateChange?.();
             },
           });
@@ -432,12 +432,12 @@ export function renderSwarmWorkspace(
         mountMemberPicker();
       }
 
-      for (const rHost of swarmDrawerBodyEl.querySelectorAll("[data-swarm-reasoning-host]")) {
-        const memId = rHost.dataset.swarmReasoningHost;
+      for (const rHost of galaxiaDrawerBodyEl.querySelectorAll("[data-galaxia-reasoning-host]")) {
+        const memId = rHost.dataset.galaxiaReasoningHost;
         const member = (room.members || []).find((m) => memberKeyOf(m) === memId);
         if (!member) continue;
         const agentType = member.agent_type;
-        const rOpts = getSwarmMemberReasoningOptions(
+        const rOpts = getGalaxiaMemberReasoningOptions(
           agentType,
           typeof getAgentReasoningOptions === "function"
             ? (type) => getAgentReasoningOptions(type, member.model || null)
@@ -455,17 +455,17 @@ export function renderSwarmWorkspace(
           dropDirection: "down",
           options: rOpts,
           onChange: async (nextEffort) => {
-            applyNexusStateSnapshot(
-              await api.swarmSetMemberReasoning(roomId, memId, nextEffort || "")
+            applyStellaStateSnapshot(
+              await api.galaxiaSetMemberReasoning(roomId, memId, nextEffort || "")
             );
             onStateChange?.();
           },
         });
       }
 
-      const addAgentHost = swarmDrawerBodyEl.querySelector("#swarm-add-agent-host");
-      const addModelHost = swarmDrawerBodyEl.querySelector("#swarm-add-model-host");
-      const addAvatarBtn = swarmDrawerBodyEl.querySelector("#swarm-add-avatar-btn");
+      const addAgentHost = galaxiaDrawerBodyEl.querySelector("#galaxia-add-agent-host");
+      const addModelHost = galaxiaDrawerBodyEl.querySelector("#galaxia-add-model-host");
+      const addAvatarBtn = galaxiaDrawerBodyEl.querySelector("#galaxia-add-avatar-btn");
       const paintAddAvatarBtn = () => {
         if (!addAvatarBtn) return;
         addAvatarBtn.innerHTML = renderMemberAvatarHtml(
@@ -495,7 +495,7 @@ export function renderSwarmWorkspace(
           compact: true,
           searchable: true,
           dropDirection: "up",
-          options: getSwarmMemberModelOptions(agentId, getAgentModelOptions),
+          options: getGalaxiaMemberModelOptions(agentId, getAgentModelOptions),
           onChange: (val) => {
             addSelectedModel = val || "";
           },
@@ -528,14 +528,14 @@ export function renderSwarmWorkspace(
         mountAddModelPicker(addSelectedAgent);
       }
 
-      swarmDrawerBodyEl
-        .querySelector("#swarm-add-member-confirm")
+      galaxiaDrawerBodyEl
+        .querySelector("#galaxia-add-member-confirm")
         ?.addEventListener("click", async () => {
           if (!addSelectedAgent) return;
-          const customName = swarmDrawerBodyEl.querySelector("#swarm-add-name-input")?.value?.trim() || null;
-          const customRole = swarmDrawerBodyEl.querySelector("#swarm-add-role-input")?.value?.trim() || null;
-          applyNexusStateSnapshot(
-            await api.swarmAddMember(
+          const customName = galaxiaDrawerBodyEl.querySelector("#galaxia-add-name-input")?.value?.trim() || null;
+          const customRole = galaxiaDrawerBodyEl.querySelector("#galaxia-add-role-input")?.value?.trim() || null;
+          applyStellaStateSnapshot(
+            await api.galaxiaAddMember(
               roomId,
               addSelectedAgent,
               customRole,
@@ -550,24 +550,24 @@ export function renderSwarmWorkspace(
       return;
     }
 
-    swarmDrawerBodyEl.innerHTML = `
-      <div class="swarm-drawer-stack">
-        <div class="nexus-drawer-card">
-          <div class="nexus-drawer-card-head">
+    galaxiaDrawerBodyEl.innerHTML = `
+      <div class="galaxia-drawer-stack">
+        <div class="stella-drawer-card">
+          <div class="stella-drawer-card-head">
             <strong>共用项目目录</strong>
             <span class="tag">独立上下文</span>
           </div>
           <div class="account-note" style="font-family:var(--font-mono);word-break:break-all;">${escapeHtml(room.project_dir || "默认工作区")}</div>
-          <div id="swarm-settings-folder-host" style="margin-top:4px;"></div>
-          <button class="btn btn-sm" type="button" id="swarm-browse-folder-btn" style="margin-top:6px;">浏览系统文件夹...</button>
+          <div id="galaxia-settings-folder-host" style="margin-top:4px;"></div>
+          <button class="btn btn-sm" type="button" id="galaxia-browse-folder-btn" style="margin-top:6px;">浏览系统文件夹...</button>
         </div>
 
-        <div class="nexus-drawer-card">
-          <div class="nexus-drawer-card-head">
+        <div class="stella-drawer-card">
+          <div class="stella-drawer-card-head">
             <strong>群聊协作规则</strong>
           </div>
           <label class="toggle-check">
-            <input type="checkbox" id="swarm-settings-relay" ${room.relay_enabled !== false ? "checked" : ""} />
+            <input type="checkbox" id="galaxia-settings-relay" ${room.relay_enabled !== false ? "checked" : ""} />
             <span>开启主动 @ 接力回复</span>
           </label>
           <div class="account-note" style="margin-top:6px;line-height:1.5;">
@@ -575,17 +575,17 @@ export function renderSwarmWorkspace(
           </div>
         </div>
 
-        <div class="nexus-drawer-card swarm-drawer-actions">
-          <div class="swarm-danger-actions">
-            <button class="btn btn-sm" type="button" id="swarm-settings-clear" ${(room.messages || []).length ? "" : "disabled"}>清空消息</button>
-            <button class="btn btn-sm btn-danger" type="button" id="swarm-settings-delete">删除当前群聊</button>
+        <div class="stella-drawer-card galaxia-drawer-actions">
+          <div class="galaxia-danger-actions">
+            <button class="btn btn-sm" type="button" id="galaxia-settings-clear" ${(room.messages || []).length ? "" : "disabled"}>清空消息</button>
+            <button class="btn btn-sm btn-danger" type="button" id="galaxia-settings-delete">删除当前群聊</button>
           </div>
-          <div class="swarm-action-error" id="swarm-settings-error" hidden></div>
+          <div class="galaxia-action-error" id="galaxia-settings-error" hidden></div>
         </div>
       </div>
     `;
 
-    const settingsErrorEl = swarmDrawerBodyEl.querySelector("#swarm-settings-error");
+    const settingsErrorEl = galaxiaDrawerBodyEl.querySelector("#galaxia-settings-error");
     const showSettingsError = (err) => {
       if (!settingsErrorEl) return;
       const msg = String(err?.message || err || "").trim();
@@ -593,7 +593,7 @@ export function renderSwarmWorkspace(
       settingsErrorEl.hidden = !msg;
     };
 
-    const settingsFolderHost = swarmDrawerBodyEl.querySelector("#swarm-settings-folder-host");
+    const settingsFolderHost = galaxiaDrawerBodyEl.querySelector("#galaxia-settings-folder-host");
     if (settingsFolderHost) {
       mountPopoverSelect(settingsFolderHost, {
         value: room.project_dir || "",
@@ -604,7 +604,7 @@ export function renderSwarmWorkspace(
         onChange: async (dir) => {
           showSettingsError("");
           try {
-            applyNexusStateSnapshot(await api.swarmSetProjectDir(roomId, dir));
+            applyStellaStateSnapshot(await api.galaxiaSetProjectDir(roomId, dir));
             onStateChange?.();
           } catch (err) {
             showSettingsError(err);
@@ -613,14 +613,14 @@ export function renderSwarmWorkspace(
       });
     }
 
-    swarmDrawerBodyEl
-      .querySelector("#swarm-browse-folder-btn")
+    galaxiaDrawerBodyEl
+      .querySelector("#galaxia-browse-folder-btn")
       ?.addEventListener("click", async () => {
         showSettingsError("");
         const picked = await api.pickFolder(room.project_dir || null).catch(() => null);
         if (picked) {
           try {
-            applyNexusStateSnapshot(await api.swarmSetProjectDir(roomId, picked));
+            applyStellaStateSnapshot(await api.galaxiaSetProjectDir(roomId, picked));
             onStateChange?.();
           } catch (err) {
             showSettingsError(err);
@@ -628,12 +628,12 @@ export function renderSwarmWorkspace(
         }
       });
 
-    swarmDrawerBodyEl
-      .querySelector("#swarm-settings-relay")
+    galaxiaDrawerBodyEl
+      .querySelector("#galaxia-settings-relay")
       ?.addEventListener("change", async (e) => {
         showSettingsError("");
         try {
-          applyNexusStateSnapshot(await api.swarmToggleRelay(roomId, e.target.checked));
+          applyStellaStateSnapshot(await api.galaxiaToggleRelay(roomId, e.target.checked));
           onStateChange?.();
         } catch (err) {
           e.target.checked = !e.target.checked;
@@ -641,8 +641,8 @@ export function renderSwarmWorkspace(
         }
       });
 
-    swarmDrawerBodyEl
-      .querySelector("#swarm-settings-clear")
+    galaxiaDrawerBodyEl
+      .querySelector("#galaxia-settings-clear")
       ?.addEventListener("click", async (e) => {
         const btn = e.currentTarget;
         showSettingsError("");
@@ -656,18 +656,18 @@ export function renderSwarmWorkspace(
         if (!confirmed) return;
         btn.disabled = true;
         try {
-          const nextState = await api.swarmClearRoom(roomId);
-          if (store.nexus.swarmStreaming?.[roomId]) {
-            delete store.nexus.swarmStreaming[roomId];
+          const nextState = await api.galaxiaClearRoom(roomId);
+          if (store.stella.galaxiaStreaming?.[roomId]) {
+            delete store.stella.galaxiaStreaming[roomId];
           }
-          applyNexusStateSnapshot(nextState);
-          const refreshed = (store.nexus.swarm_rooms || []).find((r) => r.id === roomId);
+          applyStellaStateSnapshot(nextState);
+          const refreshed = (store.stella.swarm_rooms || []).find((r) => r.id === roomId);
           if (refreshed) {
             room.messages = refreshed.messages || [];
             room.members = refreshed.members || room.members;
           }
-          paintSwarmFeed();
-          paintSwarmDrawer();
+          paintGalaxiaFeed();
+          paintGalaxiaDrawer();
           onStateChange?.();
         } catch (err) {
           btn.disabled = false;
@@ -675,8 +675,8 @@ export function renderSwarmWorkspace(
         }
       });
 
-    swarmDrawerBodyEl
-      .querySelector("#swarm-settings-delete")
+    galaxiaDrawerBodyEl
+      .querySelector("#galaxia-settings-delete")
       ?.addEventListener("click", async (e) => {
         const btn = e.currentTarget;
         showSettingsError("");
@@ -690,14 +690,14 @@ export function renderSwarmWorkspace(
         if (!confirmed) return;
         btn.disabled = true;
         try {
-          const nextState = await api.swarmDeleteRoom(roomId);
+          const nextState = await api.galaxiaDeleteRoom(roomId);
           paneEl.__swarmStarmapCtrl?.destroy?.();
           paneEl.__swarmStarmapCtrl = null;
           paneEl.__orchPaintSwarmFeed = null;
-          if (store.nexus.swarmStreaming?.[roomId]) {
-            delete store.nexus.swarmStreaming[roomId];
+          if (store.stella.galaxiaStreaming?.[roomId]) {
+            delete store.stella.galaxiaStreaming[roomId];
           }
-          applyNexusStateSnapshot(nextState);
+          applyStellaStateSnapshot(nextState);
           onRoomDeleted?.(roomId);
           onStateChange?.();
         } catch (err) {
@@ -707,19 +707,19 @@ export function renderSwarmWorkspace(
       });
   }
 
-  paintSwarmDrawer();
+  paintGalaxiaDrawer();
 
-  swarmDrawerTabsEl.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-swarm-tab]");
+  galaxiaDrawerTabsEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-galaxia-tab]");
     if (!btn) return;
-    sharedUiState.swarmDrawerTab = btn.dataset.swarmTab;
-    paintSwarmDrawer();
+    sharedUiState.galaxiaDrawerTab = btn.dataset.galaxiaTab;
+    paintGalaxiaDrawer();
   });
 
   toggleDrawerBtn.addEventListener("click", () => {
-    sharedUiState.swarmDrawerCollapsed = !sharedUiState.swarmDrawerCollapsed;
-    swarmDrawerEl.classList.toggle("is-collapsed", sharedUiState.swarmDrawerCollapsed);
-    toggleDrawerBtn.textContent = sharedUiState.swarmDrawerCollapsed ? "展开侧栏" : "收起侧栏";
+    sharedUiState.galaxiaDrawerCollapsed = !sharedUiState.galaxiaDrawerCollapsed;
+    galaxiaDrawerEl.classList.toggle("is-collapsed", sharedUiState.galaxiaDrawerCollapsed);
+    toggleDrawerBtn.textContent = sharedUiState.galaxiaDrawerCollapsed ? "展开侧栏" : "收起侧栏";
   });
 
   // Delegate updates have their own lifecycle. Only the newest excerpt and
@@ -727,7 +727,7 @@ export function renderSwarmWorkspace(
   const delegates = new Map();
   let delegateCard;
   function paintDelegates() {
-    const entries = store.nexus.delegateFeed || [];
+    const entries = store.stella.delegateFeed || [];
     if (!entries.length) {
       delegateCard?.remove();
       delegateCard = null;
@@ -781,18 +781,18 @@ export function renderSwarmWorkspace(
   }
 
   function messageHtml(m, copyIdx, content) {
-    if (m.call) return swarmResult(m.call, renderSafeMarkdown);
+    if (m.call) return galaxiaResult(m.call, renderSafeMarkdown);
     if (m.sender_type === "user") {
       const seqText = postSeqLabel(m);
       const refsHtml = postRefsChipsHtml(m.refs);
-      return `<div class="nexus-msg-row is-user" data-swarm-copy-idx="${copyIdx}"><div class="nexus-msg-col is-user"><div class="nexus-msg-user">${escapeHtml(content)}${seqText || refsHtml ? `<div class="swarm-msg-meta-row is-on-user">${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div><div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div></div></div>`;
+      return `<div class="stella-msg-row is-user" data-galaxia-copy-idx="${copyIdx}"><div class="stella-msg-col is-user"><div class="stella-msg-user">${escapeHtml(content)}${seqText || refsHtml ? `<div class="galaxia-msg-meta-row is-on-user">${refsHtml}${seqText ? `<span class="galaxia-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>` : ""}</div><div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div></div></div>`;
     }
     if (m.sender_type === "system") {
       const kind = String(m.kind || "message").trim().toLowerCase();
       const kindBadge = postKindBadgeHtml(kind);
       const refsHtml = postRefsChipsHtml(m.refs);
       const seqText = postSeqLabel(m);
-      return `<div class="swarm-sys-note" data-post-kind="${escapeHtml(kind)}">${kindBadge}${escapeHtml(content)}${refsHtml}${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>`;
+      return `<div class="galaxia-sys-note" data-post-kind="${escapeHtml(kind)}">${kindBadge}${escapeHtml(content)}${refsHtml}${seqText ? `<span class="galaxia-seq-label">${escapeHtml(seqText)}</span>` : ""}</div>`;
     }
     const memberObj = m.member_id
       ? (room.members || []).find((x) => memberKeyOf(x) === m.member_id)
@@ -810,28 +810,28 @@ export function renderSwarmWorkspace(
         : "";
     const modelTag =
       m.sender_type === "chief"
-        ? getGatewayModelDisplay(store.nexus.brain_model)
+        ? getGatewayModelDisplay(store.stella.brain_model)
         : memberObj?.model || "";
     const roleText = memberObj?.role && memberObj.role.trim().toLowerCase() !== String(m.sender_name || "").trim().toLowerCase()
       ? memberObj.role.trim()
       : "";
     const seqText = postSeqLabel(m);
     return `
-      <div class="nexus-msg-row is-bot" data-swarm-copy-idx="${copyIdx}">
-        <div class="nexus-msg-col is-bot">
-          <div class="nexus-msg-bot swarm-board-msg" data-post-kind="${escapeHtml(String(m.kind || "message").trim().toLowerCase())}">
-            <div class="nexus-bot-head swarm-bot-head">
-              <span class="nexus-bot-badge swarm-bot-badge">
+      <div class="stella-msg-row is-bot" data-galaxia-copy-idx="${copyIdx}">
+        <div class="stella-msg-col is-bot">
+          <div class="stella-msg-bot galaxia-board-msg" data-post-kind="${escapeHtml(String(m.kind || "message").trim().toLowerCase())}">
+            <div class="stella-bot-head galaxia-bot-head">
+              <span class="stella-bot-badge galaxia-bot-badge">
                 ${avatarHtml}
                 <span>${escapeHtml(m.sender_name)}</span>
-                ${roleText ? `<span class="account-note swarm-role-label">${escapeHtml(roleText)}</span>` : ""}
+                ${roleText ? `<span class="account-note galaxia-role-label">${escapeHtml(roleText)}</span>` : ""}
                 ${modelTag ? `<span class="tag">${escapeHtml(modelTag)}</span>` : ""}
                 ${memberObj?.reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(memberObj.reasoning_effort))}</span>` : ""}
                 ${m.proactive ? `<span class="tag is-proactive">主动发言</span>` : ""}
                 ${postKindBadgeHtml(m.kind)}
                 ${postRefsChipsHtml(m.refs)}
               </span>
-              <span class="nexus-bot-time">${seqText ? `<span class="swarm-seq-label">${escapeHtml(seqText)}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
+              <span class="stella-bot-time">${seqText ? `<span class="galaxia-seq-label">${escapeHtml(seqText)}</span>` : ""}${escapeHtml(formatTime(m.timestamp_ms))}</span>
             </div>
             <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(content) : escapeHtml(content)}</div>
           </div>
@@ -861,17 +861,17 @@ export function renderSwarmWorkspace(
         : memberObj?.display_name || streamKey;
     const sModel =
       streamKey === "chief"
-        ? getGatewayModelDisplay(store.nexus.brain_model)
+        ? getGatewayModelDisplay(store.stella.brain_model)
         : memberObj?.model || "";
     return `
-    <div class="nexus-msg-row is-bot">
-      <div class="nexus-msg-bot is-streaming swarm-board-msg">
-        <div class="nexus-bot-head swarm-bot-head">
-          <span class="nexus-bot-badge swarm-bot-badge">
+    <div class="stella-msg-row is-bot">
+      <div class="stella-msg-bot is-streaming galaxia-board-msg">
+        <div class="stella-bot-head galaxia-bot-head">
+          <span class="stella-bot-badge galaxia-bot-badge">
             ${sAvatar}
             <span>${escapeHtml(sName)}</span>
             ${sModel ? `<span class="tag">${escapeHtml(sModel)}</span>` : ""}
-            <span class="swarm-streaming-pill"><span class="swarm-state-dot is-working" aria-hidden="true"></span>正在输入...</span>
+            <span class="galaxia-streaming-pill"><span class="galaxia-state-dot is-working" aria-hidden="true"></span>正在输入...</span>
           </span>
         </div>
         <div class="md-body"></div>
@@ -888,26 +888,26 @@ export function renderSwarmWorkspace(
   let delegatesChanged = false;
   const {update, schedule} = createFeedPainter(feedEl, (history) => {
     if (history) {
-      const calls = swarmCalls(store.nexus.swarm_rooms, "swarm:" + roomId);
+      const calls = galaxiaCalls(store.stella.swarm_rooms, "galaxia:" + roomId);
       callsSignature = JSON.stringify(calls);
       const msgs = [...(room.messages || []), ...calls.map(call => ({call, timestamp_ms:call.created_at_ms}))];
       if (calls.length) msgs.sort((a,b) => a.timestamp_ms - b.timestamp_ms);
       messageCount = msgs.length;
-      const payloads = msgs.map(m => m.call ? null : sanitizeSwarmDisplayText(m.content));
+      const payloads = msgs.map(m => m.call ? null : sanitizeGalaxiaDisplayText(m.content));
       feedEl.__swarmCopyPayloads = payloads;
-      const opened = new Map([...feedEl.querySelectorAll("[data-swarm-call]")].map(el =>
-        [el.dataset.swarmCall, [...el.querySelectorAll("details")].map(d => d.open)]));
+      const opened = new Map([...feedEl.querySelectorAll("[data-galaxia-call]")].map(el =>
+        [el.dataset.galaxiaCall, [...el.querySelectorAll("details")].map(d => d.open)]));
       const keys = msgs.map(m => JSON.stringify(m));
       const changed = syncHistory(keys, i => messageHtml(msgs[i], i, payloads[i]),
         streams.values().next().value?.row ?? null);
       for (const el of changed) {
-        const flags = opened.get(el.dataset.swarmCall);
+        const flags = opened.get(el.dataset.galaxiaCall);
         if (flags) el.querySelectorAll("details").forEach((d,i) => d.open = !!flags[i]);
       }
     }
     if (history || delegatesChanged) paintDelegates();
     delegatesChanged = false;
-    const active = store.nexus.swarmStreaming?.[roomId] || {};
+    const active = store.stella.galaxiaStreaming?.[roomId] || {};
     for (const [key, stream] of streams) {
       if (active[key]) continue;
       stream.row.remove();
@@ -924,7 +924,7 @@ export function renderSwarmWorkspace(
       }
       if (text === stream.text) continue;
       stream.text = text;
-      paintStreamingMarkdown(stream.body, sanitizeSwarmDisplayText(text), renderSafeMarkdown || escapeHtml);
+      paintStreamingMarkdown(stream.body, sanitizeGalaxiaDisplayText(text), renderSafeMarkdown || escapeHtml);
     }
     if (messageCount || streams.size) {
       empty?.remove();
@@ -938,19 +938,19 @@ export function renderSwarmWorkspace(
     }
   });
 
-  function paintSwarmFeed(onlyCalls = false) {
-    if (onlyCalls === true && callsSignature === JSON.stringify(swarmCalls(store.nexus.swarm_rooms, "swarm:" + roomId))) return;
+  function paintGalaxiaFeed(onlyCalls = false) {
+    if (onlyCalls === true && callsSignature === JSON.stringify(galaxiaCalls(store.stella.swarm_rooms, "galaxia:" + roomId))) return;
     update();
   }
-  paintSwarmFeed.schedule = ({delegates = false} = {}) => {
+  paintGalaxiaFeed.schedule = ({delegates = false} = {}) => {
     delegatesChanged ||= delegates;
     schedule();
   };
-  paintSwarmFeed();
-  paneEl.__orchPaintSwarmFeed = paintSwarmFeed;
+  paintGalaxiaFeed();
+  paneEl.__orchPaintSwarmFeed = paintGalaxiaFeed;
 
   inputEl.addEventListener("input",()=>inputEl.setCustomValidity(""));
-  async function postToSwarm(text) {
+  async function postToGalaxia(text) {
     if (sendBtn.disabled) return;
     const clean = String(text || "").trim();
     if (!clean) return;
@@ -962,10 +962,10 @@ export function renderSwarmWorkspace(
     sendBtn.disabled=true;
     try {
       const feature=pendingFeature("room:"+roomId);
-      const nextState=await api.swarmPostMessage(roomId,clean,feature?null:buildLiveContextSnapshot(),feature?.reference);
+      const nextState=await api.galaxiaPostMessage(roomId,clean,feature?null:buildLiveContextSnapshot(),feature?.reference);
       if(feature)clearFeature("room:"+roomId,feature);
       if (inputEl.value.trim()===clean) inputEl.value="";
-      applyNexusStateSnapshot(nextState);
+      applyStellaStateSnapshot(nextState);
       onStateChange?.();
     } catch(e) {
       inputEl.setCustomValidity(String(e?.message||e));
@@ -985,23 +985,23 @@ export function renderSwarmWorkspace(
     }
     const copyBtn = e.target.closest("[data-msg-copy]");
     if (copyBtn) {
-      const row = copyBtn.closest(".nexus-msg-row[data-swarm-copy-idx]");
-      const idx = row ? Number(row.dataset.swarmCopyIdx) : -1;
-      const text = (idx >= 0 ? feedEl.__swarmCopyPayloads?.[idx] : null) ?? row?.querySelector(".md-body, .nexus-msg-user")?.textContent ?? "";
+      const row = copyBtn.closest(".stella-msg-row[data-galaxia-copy-idx]");
+      const idx = row ? Number(row.dataset.galaxiaCopyIdx) : -1;
+      const text = (idx >= 0 ? feedEl.__swarmCopyPayloads?.[idx] : null) ?? row?.querySelector(".md-body, .stella-msg-user")?.textContent ?? "";
       await copyWithButtonFeedback(copyBtn, text, messageIcon);
       return;
     }
-    const saveGoalBtn = e.target.closest("[data-swarm-goal-save]");
+    const saveGoalBtn = e.target.closest("[data-galaxia-goal-save]");
     if (saveGoalBtn) {
-      const card = saveGoalBtn.closest(".swarm-goal-card");
-      const val = card?.querySelector("[data-swarm-goal-input]")?.value?.trim() || "";
-      applyNexusStateSnapshot(await api.swarmSetGoal(roomId, val));
+      const card = saveGoalBtn.closest(".galaxia-goal-card");
+      const val = card?.querySelector("[data-galaxia-goal-input]")?.value?.trim() || "";
+      applyStellaStateSnapshot(await api.galaxiaSetGoal(roomId, val));
       onStateChange?.();
       return;
     }
-    const editBtn = e.target.closest("[data-swarm-edit]");
+    const editBtn = e.target.closest("[data-galaxia-edit]");
     if (editBtn) {
-      const targetId = editBtn.dataset.swarmEdit;
+      const targetId = editBtn.dataset.galaxiaEdit;
       const member = (room.members || []).find((m) => memberKeyOf(m) === targetId);
       if (member) {
         openMemberEditModal({
@@ -1013,13 +1013,13 @@ export function renderSwarmWorkspace(
       }
       return;
     }
-    const pingBtn = e.target.closest("[data-swarm-ping]");
+    const pingBtn = e.target.closest("[data-galaxia-ping]");
     if (pingBtn) {
       if (pingBtn.disabled) return;
       pingBtn.disabled = true;
       try {
-        applyNexusStateSnapshot(
-          await api.swarmProactivePing(roomId, pingBtn.dataset.swarmPing, buildLiveContextSnapshot())
+        applyStellaStateSnapshot(
+          await api.galaxiaProactivePing(roomId, pingBtn.dataset.galaxiaPing, buildLiveContextSnapshot())
         );
         onStateChange?.();
       } catch (err) {
@@ -1029,12 +1029,12 @@ export function renderSwarmWorkspace(
       }
       return;
     }
-    const rmBtn = e.target.closest("[data-swarm-remove]");
+    const rmBtn = e.target.closest("[data-galaxia-remove]");
     if (rmBtn) {
       if (rmBtn.disabled) return;
       rmBtn.disabled = true;
       try {
-        applyNexusStateSnapshot(await api.swarmRemoveMember(roomId, rmBtn.dataset.swarmRemove));
+        applyStellaStateSnapshot(await api.galaxiaRemoveMember(roomId, rmBtn.dataset.galaxiaRemove));
         onStateChange?.();
       } catch (err) {
         rmBtn.disabled = false;
@@ -1044,12 +1044,12 @@ export function renderSwarmWorkspace(
     }
   });
 
-  paneEl.querySelector("#swarm-relay-toggle").addEventListener("change", async (e) => {
-    applyNexusStateSnapshot(await api.swarmToggleRelay(roomId, e.target.checked));
+  paneEl.querySelector("#galaxia-relay-toggle").addEventListener("change", async (e) => {
+    applyStellaStateSnapshot(await api.galaxiaToggleRelay(roomId, e.target.checked));
     onStateChange?.();
   });
 
-  paneEl.querySelector("#swarm-mention-bar").addEventListener("click", (e) => {
+  paneEl.querySelector("#galaxia-mention-bar").addEventListener("click", (e) => {
     const chip = e.target.closest("[data-mention]");
     if (!chip) return;
     const tag = `${chip.dataset.mention} `;
@@ -1058,13 +1058,13 @@ export function renderSwarmWorkspace(
     inputEl.focus();
   });
 
-  sendBtn.addEventListener("click", () => postToSwarm(inputEl.value));
+  sendBtn.addEventListener("click", () => postToGalaxia(inputEl.value));
   inputEl.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.repeat) return;
     if (isSendKey(e)) {
       e.preventDefault();
-      postToSwarm(inputEl.value);
+      postToGalaxia(inputEl.value);
     }
   });
 }

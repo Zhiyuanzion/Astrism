@@ -4,7 +4,7 @@ export const AGENT_DEF = {
   key: "claude",
   aliases: ["claude-code", "claude code", "cc"],
   dispatchKey: "claude",
-  swarmAgentType: "claude",
+  galaxiaAgentType: "claude",
   magpieId: "claude",
   name: "Claude Code",
   shortName: "Claude",

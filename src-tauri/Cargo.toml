@@ -2,7 +2,7 @@
 name = "astrism"
 version = "0.0.2-alpha"
 license-file = "LICENSE"
-description = "Local desktop workspace for AI agents, Swarm collaboration, and plugins"
+description = "Local desktop workspace for AI agents, Galaxia collaboration, and plugins"
 authors = ["Astrism"]
 edition = "2021"
 

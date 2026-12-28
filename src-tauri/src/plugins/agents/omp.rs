@@ -41,7 +41,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     agent_key: "omp",
     aliases: &["oh-my-pi", "oh my pi"],
     dispatch_key: "omp",
-    swarm_agent_type: "custom:omp",
+    galaxia_agent_type: "custom:omp",
     magpie_id: "omp",
     display_name: "OMP",
     full_name: "OMP",

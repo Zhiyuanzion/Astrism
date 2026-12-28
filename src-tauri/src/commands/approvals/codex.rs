@@ -459,7 +459,7 @@ mod permission_tests {
 
     #[test]
     fn developer_instructions_apply_only_when_enabled() {
-        let prompt = crate::mcp_bridge::intelligent_ui_system_prompt(true);
+        let prompt = crate::mcp_bridge::iris_ui_system_prompt(true);
         let mut enabled = Command::new("codex");
         apply_system_prompt(&mut enabled, Some(prompt));
         let args: Vec<_> = enabled

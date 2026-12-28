@@ -109,7 +109,7 @@ function getDispersionAgentOptions(room) {
   const byId = new Map();
   for (const svc of listServices("agent:")) {
     const d = svc.value || {};
-    const id = String(d.swarmAgentType || d.agentType || d.id || "").trim();
+    const id = String(d.galaxiaAgentType || d.agentType || d.id || "").trim();
     if (!id || byId.has(id)) continue;
     byId.set(id, String(d.name || d.shortName || agentShortName(id) || id));
   }
@@ -119,7 +119,7 @@ function getDispersionAgentOptions(room) {
   }
   if (!byId.size) {
     for (const d of BUILTIN_AGENT_DEFS) {
-      const id = d.swarmAgentType || d.key;
+      const id = d.galaxiaAgentType || d.key;
       if (id && !byId.has(id)) byId.set(id, d.name || d.shortName || id);
     }
   }

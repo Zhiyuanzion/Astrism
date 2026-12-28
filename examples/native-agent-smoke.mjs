@@ -31,18 +31,18 @@ const session = await api.herdrAgentCreate("native", "D:\\project", "native fixt
 assert.equal(session.agent, "native");
 assert.equal(session.model, catalog.models[0].id);
 // Adding a member must not assign a specialty based on the Agent type.
-const created = await api.swarmCreateRoom("Role fixture", [], null, "D:\\project", [
+const created = await api.galaxiaCreateRoom("Role fixture", [], null, "D:\\project", [
   { agent_type:"native" }, { agent_type:"codex", role:"  资料整理  " },
 ]);
 const room = created.swarm_rooms[0];
 assert.equal(room.members[0].role, "");
 assert.equal(room.members[0].display_name, "Aureole");
 assert.equal(room.members[1].role, "资料整理");
-const added = await api.swarmAddMember(room.id, "native", "  ");
+const added = await api.galaxiaAddMember(room.id, "native", "  ");
 assert.equal(added.swarm_rooms[0].members[2].id, "native-2");
 assert.equal(added.swarm_rooms[0].members[2].role, "");
-const renamed = await api.swarmUpdateMember(room.id, "codex", {displayName:"B"});
+const renamed = await api.galaxiaUpdateMember(room.id, "codex", {displayName:"B"});
 assert.equal(renamed.swarm_rooms[0].members[1].role, "资料整理");
-const cleared = await api.swarmUpdateMember(room.id, "codex", {role:""});
+const cleared = await api.galaxiaUpdateMember(room.id, "codex", {role:""});
 assert.equal(cleared.swarm_rooms[0].members[1].role, "");
-console.log("Aureole registry, model picker, conversations and optional Swarm roles: PASS (browser preview)");
+console.log("Aureole registry, model picker, conversations and optional Galaxia roles: PASS (browser preview)");

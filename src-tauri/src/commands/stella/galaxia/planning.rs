@@ -145,20 +145,20 @@ pub(super) fn build_manager_prompt(
 {history_text}
 
 ## 输出契约
-请仅在回复中附带一个 ```` ```swarm-action ```` JSON 代码块，从以下三种动作中选一种：
+请仅在回复中附带一个 ```` ```galaxia-action ```` JSON 代码块，从以下三种动作中选一种：
 
 1. **并行委派子代理（Manager / Agents-as-Tools）**：适合拆解分析、实现、审查、测试，子任务完成后回执会交回给你继续规划。
-```swarm-action
+```galaxia-action
 {{"action":"delegate","plan":"简要说明本轮规划","tasks":[{{"id":"t1","agent":"claude","role":"代码审查","task":"具体可执行任务","thinking":"high","permission_mode":"readonly"}}]}}
 ```
 
 2. **移交控制权（Handoff）**：适合需要另一专长代理接管后续全流程规划与交付。
-```swarm-action
+```galaxia-action
 {{"action":"handoff","target_agent":"claude","role":"安全审计","reason":"移交原因","context":"交接上下文摘要","thinking":"high","permission_mode":"default"}}
 ```
 
 3. **完成并交付（Complete）**：目标已达成或可直接给出最终结论时使用（也可以直接输出纯文本总结）。
-```swarm-action
+```galaxia-action
 {{"action":"complete","summary":"最终结论、变更摘要、验证证据与遗留问题"}}
 ```"#,
         display_name(active_agent),
@@ -272,7 +272,7 @@ pub(super) fn json_string_list(obj: &serde_json::Map<String, Value>, keys: &[&st
     Vec::new()
 }
 
-fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> {
+fn parse_action_value(value: &Value, outside_text: &str) -> Option<GalaxiaAction> {
     let obj = value.as_object()?;
     let action = obj.get("action")?.as_str()?.trim().to_ascii_lowercase();
     match action.as_str() {
@@ -314,9 +314,9 @@ fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> 
                 } else {
                     plan
                 };
-                return Some(SwarmAction::Complete { summary });
+                return Some(GalaxiaAction::Complete { summary });
             }
-            Some(SwarmAction::Delegate { plan, tasks })
+            Some(GalaxiaAction::Delegate { plan, tasks })
         }
         "handoff" => {
             let target_agent = json_string(obj, &["target_agent", "agent", "to"])?;
@@ -326,7 +326,7 @@ fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> 
                 .unwrap_or_else(|| outside_text.trim().to_string());
             let thinking = json_string(obj, &["thinking", "reasoning_effort"]);
             let permission_mode = json_string(obj, &["permission_mode", "permissionMode"]);
-            Some(SwarmAction::Handoff {
+            Some(GalaxiaAction::Handoff {
                 target_agent,
                 role,
                 reason,
@@ -342,16 +342,16 @@ fn parse_action_value(value: &Value, outside_text: &str) -> Option<SwarmAction> 
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 })
                 .unwrap_or_else(|| "已完成自主协作。".into());
-            Some(SwarmAction::Complete { summary })
+            Some(GalaxiaAction::Complete { summary })
         }
         _ => None,
     }
 }
 
-pub(crate) fn parse_swarm_action(raw: &str) -> SwarmAction {
+pub(crate) fn parse_galaxia_action(raw: &str) -> GalaxiaAction {
     let blocks = extract_fenced_blocks(raw);
     for (lang, body, start, end) in blocks.iter().rev() {
-        if lang == "swarm-action" {
+        if lang == "galaxia-action" || lang == "swarm-action" {
             if let Ok(value) = serde_json::from_str::<Value>(body.trim()) {
                 let outside = strip_range(raw, *start, *end);
                 if let Some(action) = parse_action_value(&value, &outside) {
@@ -378,7 +378,7 @@ pub(crate) fn parse_swarm_action(raw: &str) -> SwarmAction {
             }
         }
     }
-    SwarmAction::Complete {
+    GalaxiaAction::Complete {
         summary: if trimmed.is_empty() {
             "主代理未返回内容。".into()
         } else {

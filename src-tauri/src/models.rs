@@ -91,8 +91,8 @@ pub struct AppState {
     pub agent_sessions_path: PathBuf,
     pub agent_sessions: RwLock<Vec<crate::commands::herdr::AgentChatSession>>,
     pub subagent_ext_path: PathBuf,
-    pub nexus_state_path: PathBuf,
-    pub nexus_state: RwLock<NexusState>,
+    pub stella_state_path: PathBuf,
+    pub stella_state: RwLock<StellaState>,
     pub mirage_state_path: PathBuf,
     pub mirage_state: RwLock<crate::plugins::mirage::MirageState>,
     pub mcp: Option<std::sync::Arc<crate::mcp_bridge::McpBridge>>,
@@ -100,7 +100,7 @@ pub struct AppState {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusToolTrace {
+pub struct StellaToolTrace {
     pub id: String,
     pub name: String,
     pub label: String,
@@ -112,7 +112,7 @@ pub struct NexusToolTrace {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SwarmMemberSpec {
+pub struct GalaxiaMemberSpec {
     pub agent_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -128,7 +128,7 @@ pub struct SwarmMemberSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusStep {
+pub struct StellaStep {
     pub id: String,
     pub title: String,
     pub kind: String,
@@ -138,7 +138,7 @@ pub struct NexusStep {
     pub payload: String,
     pub interval_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub swarm_members: Vec<SwarmMemberSpec>,
+    pub swarm_members: Vec<GalaxiaMemberSpec>,
     pub enabled: bool,
     pub status: String,
     pub ref_id: Option<String>,
@@ -146,7 +146,7 @@ pub struct NexusStep {
     pub error: Option<String>,
 }
 
-impl Default for NexusStep {
+impl Default for StellaStep {
     fn default() -> Self {
         Self {
             id: String::new(),
@@ -168,13 +168,13 @@ impl Default for NexusStep {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusPlan {
+pub struct StellaPlan {
     pub summary: String,
-    pub steps: Vec<NexusStep>,
+    pub steps: Vec<StellaStep>,
     pub status: String,
 }
 
-impl Default for NexusPlan {
+impl Default for StellaPlan {
     fn default() -> Self {
         Self {
             summary: String::new(),
@@ -186,20 +186,20 @@ impl Default for NexusPlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusMessage {
+pub struct StellaMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iris_feature_key: Option<String>,
     pub id: String,
     pub role: String,
     pub content: String,
-    pub plan: Option<NexusPlan>,
+    pub plan: Option<StellaPlan>,
     pub mission_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_traces: Vec<NexusToolTrace>,
+    pub tool_traces: Vec<StellaToolTrace>,
     pub timestamp_ms: u64,
 }
 
-impl Default for NexusMessage {
+impl Default for StellaMessage {
     fn default() -> Self {
         Self {
             iris_feature_key: None,
@@ -216,16 +216,16 @@ impl Default for NexusMessage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusMission {
+pub struct StellaMission {
     pub id: String,
     pub goal: String,
     pub status: String,
-    pub steps: Vec<NexusStep>,
+    pub steps: Vec<StellaStep>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
 
-impl Default for NexusMission {
+impl Default for StellaMission {
     fn default() -> Self {
         Self {
             id: String::new(),
@@ -240,7 +240,7 @@ impl Default for NexusMission {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusMemory {
+pub struct StellaMemory {
     pub id: String,
     pub tag: String,
     pub content: String,
@@ -250,7 +250,7 @@ pub struct NexusMemory {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusSchedule {
+pub struct StellaSchedule {
     pub id: String,
     pub name: String,
     pub kind: String,
@@ -263,7 +263,7 @@ pub struct NexusSchedule {
     pub last_status: Option<String>,
 }
 
-impl Default for NexusSchedule {
+impl Default for StellaSchedule {
     fn default() -> Self {
         Self {
             id: String::new(),
@@ -282,7 +282,7 @@ impl Default for NexusSchedule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NexusState {
+pub struct StellaState {
     pub chief_name: String,
     pub chief_avatar: String,
     #[serde(default)]
@@ -291,14 +291,14 @@ pub struct NexusState {
     pub brain_reasoning_effort: Option<String>,
     pub brain_agent: String,
     pub brain_terminal_id: Option<String>,
-    pub messages: Vec<NexusMessage>,
-    pub missions: Vec<NexusMission>,
-    pub memories: Vec<NexusMemory>,
-    pub schedules: Vec<NexusSchedule>,
-    pub swarm_rooms: Vec<SwarmRoom>,
+    pub messages: Vec<StellaMessage>,
+    pub missions: Vec<StellaMission>,
+    pub memories: Vec<StellaMemory>,
+    pub schedules: Vec<StellaSchedule>,
+    pub swarm_rooms: Vec<GalaxiaRoom>,
 }
 
-impl Default for NexusState {
+impl Default for StellaState {
     fn default() -> Self {
         Self {
             chief_name: "中枢".to_string(),
@@ -319,7 +319,7 @@ impl Default for NexusState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SwarmMember {
+pub struct GalaxiaMember {
     #[serde(default)]
     pub id: String,
     pub agent_type: String,
@@ -333,7 +333,7 @@ pub struct SwarmMember {
     pub status: String,
 }
 
-impl SwarmMember {
+impl GalaxiaMember {
     pub fn effective_id(&self) -> &str {
         let trimmed = self.id.trim();
         if !trimmed.is_empty() {
@@ -344,7 +344,7 @@ impl SwarmMember {
     }
 }
 
-impl Default for SwarmMember {
+impl Default for GalaxiaMember {
     fn default() -> Self {
         Self {
             id: String::new(),
@@ -360,17 +360,17 @@ impl Default for SwarmMember {
     }
 }
 
-fn default_swarm_message_kind() -> String {
+fn default_galaxia_message_kind() -> String {
     "message".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SwarmMessage {
+pub struct GalaxiaMessage {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u32>,
-    #[serde(default = "default_swarm_message_kind")]
+    #[serde(default = "default_galaxia_message_kind")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
@@ -385,12 +385,12 @@ pub struct SwarmMessage {
     pub timestamp_ms: u64,
 }
 
-impl Default for SwarmMessage {
+impl Default for GalaxiaMessage {
     fn default() -> Self {
         Self {
             id: String::new(),
             seq: None,
-            kind: default_swarm_message_kind(),
+            kind: default_galaxia_message_kind(),
             refs: Vec::new(),
             sender_type: "system".to_string(),
             sender_name: String::new(),
@@ -404,7 +404,7 @@ impl Default for SwarmMessage {
     }
 }
 
-impl SwarmMessage {
+impl GalaxiaMessage {
     pub fn ref_label(&self) -> Option<String> {
         self.seq.map(|n| format!("#{n}"))
     }
@@ -412,15 +412,15 @@ impl SwarmMessage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SwarmRoom {
+pub struct GalaxiaRoom {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hive: Option<HiveRun>,
     pub title: String,
     pub goal: String,
     pub project_dir: String,
-    pub members: Vec<SwarmMember>,
-    pub messages: Vec<SwarmMessage>,
+    pub members: Vec<GalaxiaMember>,
+    pub messages: Vec<GalaxiaMessage>,
     pub relay_enabled: bool,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -567,7 +567,7 @@ pub struct HiveStep {
     pub finished_at_ms: Option<u64>,
 }
 
-impl Default for SwarmRoom {
+impl Default for GalaxiaRoom {
     fn default() -> Self {
         Self {
             hive: None,

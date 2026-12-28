@@ -607,7 +607,7 @@ export function preview(command, params = {}) {
           scope: "global",
           pinned: true,
           confidence: 100,
-          sources: ["nexus-legacy"],
+          sources: ["stella-legacy"],
           created_at_ms: now,
           updated_at_ms: now,
         });

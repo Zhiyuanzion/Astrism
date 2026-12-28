@@ -22,7 +22,7 @@ function shortTime(ts) {
  * Derive structured Galaxia Overview data (Goal, Workgroup Threads, Dispersion/Relay Edges, Timeline)
  * directly from the room roster and message board.
  */
-export function buildSwarmOverviewData(room, chiefName = "Stella") {
+export function buildGalaxiaOverviewData(room, chiefName = "Stella") {
   const members = Array.isArray(room?.members) ? room.members : [];
   const messages = Array.isArray(room?.messages) ? room.messages : [];
   const dirLabel = normDirName(room?.project_dir);
@@ -150,7 +150,7 @@ export function buildSwarmOverviewData(room, chiefName = "Stella") {
 /**
  * Renders the Galaxia Orbital Topology Graph (Interactive SVG, theme-aware).
  */
-export function renderSwarmTopologySvg(
+export function renderGalaxiaTopologySvg(
   room,
   { width = 320, height = 210, selectedAgent = "", chiefName = "Stella" } = {}
 ) {
@@ -159,7 +159,7 @@ export function renderSwarmTopologySvg(
     return `<div class="empty-state" style="padding:18px;">暂无成员，拉入成员后将在此生成 Galaxia 协作星图。</div>`;
   }
 
-  const data = buildSwarmOverviewData(room, chiefName);
+  const data = buildGalaxiaOverviewData(room, chiefName);
   const cx = width / 2;
   const cy = height / 2 + 2;
   const rx = Math.max(82, width * 0.34);
@@ -198,7 +198,7 @@ export function renderSwarmTopologySvg(
       const my = (cy + n.y) / 2 - (n.x - cx) * 0.14;
       return `
         <path
-          class="swarm-topo-spoke ${lit ? "is-lit" : ""}"
+          class="galaxia-topo-spoke ${lit ? "is-lit" : ""}"
           d="M${cx.toFixed(1)},${cy.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${n.x.toFixed(1)},${n.y.toFixed(1)}"
           fill="none"
           stroke="${stroke}"
@@ -235,9 +235,9 @@ export function renderSwarmTopologySvg(
         selectedAgent === edge.to;
       return `
         <path
-          class="swarm-topo-relay ${lit ? "is-lit" : ""}"
+          class="galaxia-topo-relay ${lit ? "is-lit" : ""}"
           d="M${sx.toFixed(1)},${sy.toFixed(1)} Q${mx.toFixed(1)},${my.toFixed(1)} ${ex.toFixed(1)},${ey.toFixed(1)}"
-          marker-end="url(#swarm-arrow)"
+          marker-end="url(#galaxia-arrow)"
         />
       `;
     })
@@ -260,12 +260,12 @@ export function renderSwarmTopologySvg(
           : n.member.model || "默认";
       return `
         <g
-          class="swarm-topo-node ${isSel ? "is-selected" : ""} ${isWorking ? "is-working" : ""} ${isErr ? "is-error" : ""}"
-          data-swarm-topo-agent="${escapeHtml(n.id)}"
+          class="galaxia-topo-node ${isSel ? "is-selected" : ""} ${isWorking ? "is-working" : ""} ${isErr ? "is-error" : ""}"
+          data-galaxia-topo-agent="${escapeHtml(n.id)}"
         >
           ${
             isWorking || isSel
-              ? `<circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${nodeR + 5}" class="swarm-topo-halo" style="--node-color:${n.theme.color};" />`
+              ? `<circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${nodeR + 5}" class="galaxia-topo-halo" style="--node-color:${n.theme.color};" />`
               : ""
           }
           <circle
@@ -288,11 +288,11 @@ export function renderSwarmTopologySvg(
             x="${n.x.toFixed(1)}"
             y="${labelY.toFixed(1)}"
             text-anchor="middle"
-            class="swarm-topo-label"
+            class="galaxia-topo-label"
           >${escapeHtml(n.member.display_name)}</text>
           ${
             width >= 460
-              ? `<text x="${n.x.toFixed(1)}" y="${subY.toFixed(1)}" text-anchor="middle" class="swarm-topo-sub">${escapeHtml(subLabel)}</text>`
+              ? `<text x="${n.x.toFixed(1)}" y="${subY.toFixed(1)}" text-anchor="middle" class="galaxia-topo-sub">${escapeHtml(subLabel)}</text>`
               : ""
           }
           <title>${escapeHtml(`${n.member.display_name} · ${n.member.model || "默认模型"}`)}</title>
@@ -302,22 +302,22 @@ export function renderSwarmTopologySvg(
     .join("");
 
   return `
-    <svg class="swarm-topo-svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="Galaxia 协作星图">
+    <svg class="galaxia-topo-svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="Galaxia 协作星图">
       <defs>
-        <radialGradient id="swarm-topo-bg" cx="50%" cy="50%" r="60%">
+        <radialGradient id="galaxia-topo-bg" cx="50%" cy="50%" r="60%">
           <stop offset="0%" stop-color="var(--blue-soft)" />
           <stop offset="70%" stop-color="var(--gold-soft)" stop-opacity="0.35" />
           <stop offset="100%" stop-color="transparent" />
         </radialGradient>
-        <marker id="swarm-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <marker id="galaxia-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--gold)" />
         </marker>
       </defs>
       <ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="none" stroke="var(--line-strong)" stroke-dasharray="3 5" opacity="0.55" />
-      <ellipse cx="${cx}" cy="${cy}" rx="${width * 0.45}" ry="${height * 0.45}" fill="url(#swarm-topo-bg)" />
+      <ellipse cx="${cx}" cy="${cy}" rx="${width * 0.45}" ry="${height * 0.45}" fill="url(#galaxia-topo-bg)" />
       ${spokeEdges}
       ${relayPaths}
-      <g class="swarm-topo-hub" data-swarm-topo-hub="1">
+      <g class="galaxia-topo-hub" data-galaxia-topo-hub="1">
         <circle cx="${cx}" cy="${cy}" r="${hubR}" fill="var(--surface-paper)" stroke="var(--blue)" stroke-width="1.8" />
         <text x="${cx}" y="${cy - 1}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--blue)">Stella</text>
         <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="8" fill="var(--ink-muted)">${escapeHtml(data.dirLabel.slice(0, 10))}</text>

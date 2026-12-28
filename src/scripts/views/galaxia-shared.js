@@ -41,7 +41,7 @@ export function postKindBadgeHtml(kind) {
   const key = String(kind || "").trim().toLowerCase();
   if (!key || key === "message") return "";
   const meta = POST_KIND_META[key] || { label: key, fg: "var(--ink-soft)", bg: "var(--surface-hover)" };
-  return `<span class="swarm-kind-pill" data-post-kind="${esc(key)}" style="color:${meta.fg};background:${meta.bg};border-color:color-mix(in srgb, ${meta.fg} 26%, var(--line));">${esc(meta.label)}</span>`;
+  return `<span class="galaxia-kind-pill" data-post-kind="${esc(key)}" style="color:${meta.fg};background:${meta.bg};border-color:color-mix(in srgb, ${meta.fg} 26%, var(--line));">${esc(meta.label)}</span>`;
 }
 
 export function postRefsChipsHtml(refs) {
@@ -51,10 +51,10 @@ export function postRefsChipsHtml(refs) {
     .filter(Boolean)
     .map(
       (r) =>
-        `<span class="swarm-ref-chip" title="引用 ${esc(r)}" style="display:inline-flex;align-items:center;padding:0 5px;font-size:10.5px;font-family:var(--font-mono);color:var(--ink-muted);background:var(--surface-hover);border:1px solid var(--line);border-radius:999px;line-height:1.5;">↩ ${esc(r)}</span>`,
+        `<span class="galaxia-ref-chip" title="引用 ${esc(r)}" style="display:inline-flex;align-items:center;padding:0 5px;font-size:10.5px;font-family:var(--font-mono);color:var(--ink-muted);background:var(--surface-hover);border:1px solid var(--line);border-radius:999px;line-height:1.5;">↩ ${esc(r)}</span>`,
     )
     .join("");
-  return chips ? `<span class="swarm-refs-list" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">${chips}</span>` : "";
+  return chips ? `<span class="galaxia-refs-list" style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">${chips}</span>` : "";
 }
 
 export const STATUS = {
@@ -211,28 +211,28 @@ export function glyphSearch(size = 14) {
 }
 
 export function glyphChevron(size = 13) {
-  return `<svg class="swarm-chevron" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 6.2 3.5 3.6 3.5-3.6"/></svg>`;
+  return `<svg class="galaxia-chevron" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 6.2 3.5 3.6 3.5-3.6"/></svg>`;
 }
 
 export function statusIcon(status) {
   const tone = statusTone(status);
-  if (tone === "done") return `<span class="swarm-st-ico is-done" aria-hidden="true">${glyphCheck(10)}</span>`;
-  if (tone === "running") return `<span class="swarm-st-ico is-running" aria-hidden="true"></span>`;
-  if (tone === "failed") return `<span class="swarm-st-ico is-failed" aria-hidden="true">!</span>`;
-  if (tone === "paused") return `<span class="swarm-st-ico is-paused" aria-hidden="true">‖</span>`;
-  return `<span class="swarm-st-ico is-waiting" aria-hidden="true"></span>`;
+  if (tone === "done") return `<span class="galaxia-st-ico is-done" aria-hidden="true">${glyphCheck(10)}</span>`;
+  if (tone === "running") return `<span class="galaxia-st-ico is-running" aria-hidden="true"></span>`;
+  if (tone === "failed") return `<span class="galaxia-st-ico is-failed" aria-hidden="true">!</span>`;
+  if (tone === "paused") return `<span class="galaxia-st-ico is-paused" aria-hidden="true">‖</span>`;
+  return `<span class="galaxia-st-ico is-waiting" aria-hidden="true"></span>`;
 }
 
 export function agentPill(agentType, label) {
   const tone = agentTone(agentType);
   const text = label || shortAgentLabel(agentType);
-  return `<span class="swarm-agent-pill" data-agent-tone="${esc(tone)}">${esc(text)}</span>`;
+  return `<span class="galaxia-agent-pill" data-agent-tone="${esc(tone)}">${esc(text)}</span>`;
 }
 
 export function badgeAvatar(avatarFn, agentType, name, cell = null) {
   const tone = agentTone(agentType);
   const inner = avatarFn ? avatarFn(agentType, cell) : esc(String(name || agentType || "?").slice(0, 1).toUpperCase());
-  return `<span class="swarm-avatar-badge" data-agent-tone="${esc(tone)}">${inner}</span>`;
+  return `<span class="galaxia-avatar-badge" data-agent-tone="${esc(tone)}">${inner}</span>`;
 }
 
 export function agentName(room, key) {
@@ -375,7 +375,7 @@ export async function openHive({ initial = "", directory = "", leadAgent = "", r
   return room;
 }
 
-export function swarmCalls(rooms, origin) {
+export function galaxiaCalls(rooms, origin) {
   return (rooms || []).filter((room) => room.hive?.origin === origin);
 }
 
@@ -637,7 +637,7 @@ export function countMetrics(room) {
   };
 }
 
-export function swarmResult(room, markdown) {
+export function galaxiaResult(room, markdown) {
   const messages = room.messages || [];
   const auto = isAutonomousHive(room);
   const st = hiveStatus(room);
@@ -655,11 +655,11 @@ export function swarmResult(room, markdown) {
       if (step.kind === "handoff") {
         const route = handoffRoute(room, step);
         const reason = step.reason || stepText(room, step);
-        return `<details class="swarm-call-step"><summary>${esc(LABELS.handoff)} · ${esc(route.fromName)} → ${esc(route.toName)} · ${esc(STATUS[step.status] || step.status)}</summary>${reason ? `<div>${markdown(reason)}</div>` : ""}</details>`;
+        return `<details class="galaxia-call-step"><summary>${esc(LABELS.handoff)} · ${esc(route.fromName)} → ${esc(route.toName)} · ${esc(STATUS[step.status] || step.status)}</summary>${reason ? `<div>${markdown(reason)}</div>` : ""}</details>`;
       }
       const body = stepText(room, step);
       const role = step.role ? `（${esc(step.role)}）` : "";
-      return `<details class="swarm-call-step"><summary>${esc(agentName(room, step.agent))}${role} · ${esc(LABELS[step.kind] || step.kind)} · ${esc(STATUS[step.status] || step.status)}</summary>${step.error ? `<div class="hive-warning">${esc(step.error)}</div>` : body && body !== final?.content ? markdown(body) : stepTask(step) ? `<p>${esc(stepTask(step))}</p>` : ""}</details>`;
+      return `<details class="galaxia-call-step"><summary>${esc(agentName(room, step.agent))}${role} · ${esc(LABELS[step.kind] || step.kind)} · ${esc(STATUS[step.status] || step.status)}</summary>${step.error ? `<div class="hive-warning">${esc(step.error)}</div>` : body && body !== final?.content ? markdown(body) : stepTask(step) ? `<p>${esc(stepTask(step))}</p>` : ""}</details>`;
     })
     .join("");
 
@@ -672,10 +672,10 @@ export function swarmResult(room, markdown) {
     .filter(Boolean)
     .join("");
 
-  return `<section class="swarm-call" data-swarm-call="${esc(room.id)}">
+  return `<section class="galaxia-call" data-galaxia-call="${esc(room.id)}">
     <header><strong>/galaxia · ${esc(room.goal)}</strong>
-      <button type="button" class="btn btn-sm" data-open-swarm-call="${esc(room.id)}">打开 Stella 星图</button></header>
-    <div class="swarm-call-meta">${metaBits}</div>
+      <button type="button" class="btn btn-sm" data-open-galaxia-call="${esc(room.id)}">打开 Galaxia 看板</button></header>
+    <div class="galaxia-call-meta">${metaBits}</div>
     <details><summary>${auto ? `${steps.length} 步` : `${(room.members || []).length} 位成员`} · ${esc(hiveProgress(room))}</summary>
       <div>${esc(room.project_dir || "")}</div>${stepSummary}</details>
     ${completeText ? `<div class="md-body"><b>${esc(agentName(room, completeStep.agent || activeAgent))}</b>${markdown(completeText)}</div>` : final ? `<div class="md-body"><b>${esc(final.sender_name)}</b>${markdown(final.content)}</div>` : ""}

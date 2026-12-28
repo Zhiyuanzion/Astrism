@@ -1148,7 +1148,7 @@ fn collect_agy_transcripts(root: &Path, limit: usize, out: &mut Vec<PathBuf>) {
     out.extend(ranked.into_iter().map(|(_, p)| p));
 }
 
-fn is_swarm_group_chat_text(text: &str) -> bool {
+fn is_galaxia_group_chat_text(text: &str) -> bool {
     text.lines().any(|line| {
         let trimmed = line.trim_start();
         trimmed.starts_with("<!-- astrism:swarm-room")
@@ -1157,12 +1157,12 @@ fn is_swarm_group_chat_text(text: &str) -> bool {
     })
 }
 
-fn is_swarm_first_user_message(text: &str) -> bool {
+fn is_galaxia_first_user_message(text: &str) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty()
         && !is_noise_user_text(trimmed)
         && !is_compaction_text(trimmed)
-        && is_swarm_group_chat_text(trimmed)
+        && is_galaxia_group_chat_text(trimmed)
 }
 
 fn user_title(text: &str) -> String {
@@ -1275,7 +1275,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 if title.is_empty() && value["type"].as_str() == Some("USER_INPUT") {
                     if let Some(content) = value["content"].as_str() {
                         let user_text = extract_agy_user_text(content);
-                        if is_swarm_first_user_message(&user_text) {
+                        if is_galaxia_first_user_message(&user_text) {
                             return None;
                         }
                         title = user_title(&user_text);
@@ -1331,7 +1331,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                         && payload["role"].as_str() == Some("user")
                     {
                         let user_text = content_text(&payload["content"]);
-                        if is_swarm_first_user_message(&user_text) {
+                        if is_galaxia_first_user_message(&user_text) {
                             return None;
                         }
                         title = user_title(&user_text);
@@ -1375,7 +1375,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                     let role = value["message"]["role"].as_str().unwrap_or("");
                     if role == "user" {
                         let user_text = content_text(&value["message"]["content"]);
-                        if is_swarm_first_user_message(&user_text) {
+                        if is_galaxia_first_user_message(&user_text) {
                             return None;
                         }
                         title = user_title(&user_text);
@@ -1383,7 +1383,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 }
                 if title.is_empty() && value["type"].as_str() == Some("user") && value["isMeta"] != true && !is_compaction_record(&value) {
                     let user_text = content_text(&value["message"]["content"]);
-                    if is_swarm_first_user_message(&user_text) {
+                    if is_galaxia_first_user_message(&user_text) {
                         return None;
                     }
                     title = user_title(&user_text);
@@ -2364,7 +2364,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_swarm_group_chat_transcripts_while_keeping_normal_chats() {
+    fn filters_galaxia_group_chat_transcripts_while_keeping_normal_chats() {
         let codex_marker = [
             r#"{"type":"session_meta","payload":{"id":"sw-1","cwd":"D:/code/panel"}}"#,
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}"#,

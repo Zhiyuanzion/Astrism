@@ -4,7 +4,7 @@ export const AGENT_DEF = {
   key: "dsh",
   aliases: ["deepseek"],
   dispatchKey: "dsh",
-  swarmAgentType: "dsh",
+  galaxiaAgentType: "dsh",
   magpieId: "dsh",
   name: "DSH",
   shortName: "DSH",

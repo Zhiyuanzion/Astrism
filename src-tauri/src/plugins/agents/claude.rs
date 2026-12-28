@@ -58,7 +58,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     agent_key: "claude",
     aliases: &["claude-code", "claude code", "cc"],
     dispatch_key: "claude",
-    swarm_agent_type: "claude",
+    galaxia_agent_type: "claude",
     magpie_id: "claude",
     display_name: "Claude",
     full_name: "Claude Code",

@@ -2,7 +2,7 @@
 //! `nexus_ask_brain`. Every tool in this module is strictly read-only, bounded
 //! in output/time, and enforces sensitive-file/system-path protections.
 //! Write operations, shell builds/tests, downloads, schedules, and agent
-//! dispatches remain gated behind explicit user approval (`nexus-plan`).
+//! dispatches remain gated behind explicit user approval (`stella-plan`).
 
 mod guide;
 mod discovery;
@@ -854,7 +854,7 @@ async fn exec_recall_memory(state:&AppState,args:&Value) -> Result<(String,Strin
     let limit=args["limit"].as_u64().unwrap_or(3).clamp(1,3) as usize;
     let use_mirage = {
         let cfg=state.config.read().await;
-        let takeover=crate::plugins::mirage::is_taking_over_nexus(&cfg.plugins);
+        let takeover=crate::plugins::mirage::is_taking_over_stella(&cfg.plugins);
         if takeover && !crate::plugins::mirage::is_enabled_for_target(&cfg.plugins,"stella") {
             return Err("Mirage 对 Stella 的记忆已禁用".into());
         }
@@ -867,7 +867,7 @@ async fn exec_recall_memory(state:&AppState,args:&Value) -> Result<(String,Strin
             "pinned":hit.item.pinned
         })).collect()
     } else {
-        let nexus=state.nexus_state.read().await;
+        let nexus=state.stella_state.read().await;
         let q=query.to_lowercase();
         let mut matches:Vec<_>=nexus.memories.iter().filter(|m|m.tag.to_lowercase().contains(&q)||m.content.to_lowercase().contains(&q)).collect();
         matches.sort_by(|a,b|b.pinned.cmp(&a.pinned).then_with(||b.created_at_ms.cmp(&a.created_at_ms)));
@@ -923,7 +923,7 @@ async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContex
     // Parse and reject an unscoped request before touching any project state.
     let discovery = Discovery::parse(args, context)?;
     let panel_sessions = state.agent_sessions.read().await.clone();
-    let swarm_dirs: Vec<(String,String)> = state.nexus_state.read().await.swarm_rooms.iter()
+    let swarm_dirs: Vec<(String,String)> = state.stella_state.read().await.swarm_rooms.iter()
         .map(|r| (r.project_dir.clone(),r.title.clone())).collect();
     let history = if discovery.scan_history() {
         tokio::task::spawn_blocking(|| transcripts::list_history_sessions(None, 250))
@@ -1723,7 +1723,7 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
         .unwrap_or("summary")
         .trim();
 
-    let nexus = state.nexus_state.read().await.clone();
+    let nexus = state.stella_state.read().await.clone();
     if section == "summary" {
         return Ok((json!({"missions":nexus.missions.len(),"schedules":nexus.schedules.len(),
             "swarm_rooms":nexus.swarm_rooms.len(),"memories":nexus.memories.len()}).to_string(),"面板状态摘要".into()));
@@ -1904,7 +1904,7 @@ mod tests {
 
     #[tokio::test]
     async fn discovery_dispatcher_returns_only_matching_metadata_without_history_or_git() {
-        use crate::models::{AppState, HubConfig, NexusState};
+        use crate::models::{AppState, HubConfig, StellaState};
         use crate::commands::herdr::{AgentChatSession, HerdClient};
         use tokio::sync::RwLock;
         let dir=make_temp_dir("scoped-discovery");
@@ -1920,8 +1920,8 @@ mod tests {
             window_state_path:dir.join("window.json"),last_maximized:Default::default(),
             herdr:HerdClient::default(),agent_sessions_path:dir.join("sessions.json"),
             agent_sessions:RwLock::new(vec![AgentChatSession{cwd:other.clone(),agent:"codex".into(),..Default::default()}]),
-            subagent_ext_path:dir.join("ext.ts"),nexus_state_path:dir.join("nexus.json"),
-            nexus_state:RwLock::new(NexusState::default()),mirage_state_path:dir.join("mirage.json"),
+            subagent_ext_path:dir.join("ext.ts"),stella_state_path:dir.join("nexus.json"),
+            stella_state:RwLock::new(StellaState::default()),mirage_state_path:dir.join("mirage.json"),
             mirage_state:Default::default(),mcp:None,
         };
         let known=vec![KnownProject{path:target.clone(),name:"星群工程".into()}];

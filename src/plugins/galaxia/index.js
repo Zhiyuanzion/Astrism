@@ -34,11 +34,11 @@ export function activate(ctx) {
     enableSlashCommand,
     defaultDispersionMode,
     setDefaultDispersionMode,
-    open: () => ctx.workspace.open("swarm"),
+    open: () => ctx.workspace.open("galaxia"),
   });
 
   ctx.commands.register("open", "打开 Galaxia 实时协作面板", () => {
-    ctx.workspace.open("swarm");
+    ctx.workspace.open("galaxia");
   });
   ctx.commands.register("toggle-topbar", "切换对话顶栏 Galaxia 入口", async () => {
     const next = !showTopbarButton();

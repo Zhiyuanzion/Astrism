@@ -67,10 +67,10 @@ async fn set_dispersion_mode_inner(
     state: &AppState,
     room_id: &str,
     mode: &str,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let normalized = normalize_dispersion_mode(Some(mode), true)?;
     let (snapshot, ()) = update_state(state, |m| {
-        let room = swarm_room_mut(m, room_id)?;
+        let room = galaxia_room_mut(m, room_id)?;
         let run = room.hive.as_mut().ok_or("不是 Galaxia 协作房间")?;
         run.dispersion_mode = normalized.clone();
         room.updated_at_ms = now_ms();
@@ -85,7 +85,7 @@ async fn set_dispersion_mode_inner(
 }
 
 fn take_plan(
-    room: &mut SwarmRoom,
+    room: &mut GalaxiaRoom,
     ctrl: &RunControl,
     project_dir: &str,
     plan_id: &str,
@@ -117,19 +117,19 @@ pub(super) async fn confirm_dispersion_inner(
     project_dir: &str,
     plan_id: &str,
     tasks: Option<Vec<Value>>,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let ctrl = get_control(room_id)
         .await
         .ok_or("当前协作已不在运行中，无法继续确认")?;
     let (snapshot, edited_tasks) = update_state(state, |m| {
-        let room = swarm_room_mut(m, room_id)?;
+        let room = galaxia_room_mut(m, room_id)?;
         let pending = take_plan(room, &ctrl, project_dir, plan_id)?;
         let edited = match tasks {
             Some(raw) => Some(parse_dispersion_override_tasks(&pending.tasks, raw)?),
             None => None,
         };
         room.messages.push(message(
-            nexus_id(),
+            stella_id(),
             "system",
             "Dispersion",
             &format!(
@@ -158,7 +158,7 @@ pub(super) async fn reject_dispersion_inner(
     project_dir: &str,
     plan_id: &str,
     reason: Option<String>,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let ctrl = get_control(room_id)
         .await
         .ok_or("当前协作已不在运行中，无法驳回")?;
@@ -169,7 +169,7 @@ pub(super) async fn reject_dispersion_inner(
         .unwrap_or("用户驳回当前色散计划，请重新规划")
         .to_string();
     let (snapshot, ()) = update_state(state, |m| {
-        let room = swarm_room_mut(m, room_id)?;
+        let room = galaxia_room_mut(m, room_id)?;
         take_plan(room, &ctrl, project_dir, plan_id)?;
         room.updated_at_ms = now_ms();
         Ok(())
@@ -190,7 +190,7 @@ pub async fn galaxia_set_dispersion_mode(
     state: State<'_, AppState>,
     room_id: String,
     mode: String,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let room = set_dispersion_mode_inner(&state, &room_id, &mode).await?;
     emit_update(&app, &state).await;
     Ok(room)
@@ -204,7 +204,7 @@ pub async fn galaxia_confirm_dispersion(
     project_dir: String,
     plan_id: String,
     tasks: Option<Vec<Value>>,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let room = confirm_dispersion_inner(&state, &room_id, &project_dir, &plan_id, tasks).await?;
     emit_update(&app, &state).await;
     Ok(room)
@@ -218,7 +218,7 @@ pub async fn galaxia_reject_dispersion(
     project_dir: String,
     plan_id: String,
     reason: Option<String>,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let room = reject_dispersion_inner(&state, &room_id, &project_dir, &plan_id, reason).await?;
     emit_update(&app, &state).await;
     Ok(room)

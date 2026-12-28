@@ -365,7 +365,7 @@ pub(crate) async fn prepare_turn_context(
         raw_memory,
     ) = {
         let cfg = state.config.read().await;
-        let dreaming = state.mirage_state.read().await;
+        let mirage = state.mirage_state.read().await;
         let custom_cmd = herdr::custom_agent_command_for(&cfg, agent);
         if enforce_enabled {
             herdr::check_agent_dispatch_allowed_for(&cfg, agent, custom_cmd.is_some())?;
@@ -380,7 +380,7 @@ pub(crate) async fn prepare_turn_context(
         let (sys_prompt, mem_block) = crate::agent_hooks::build_turn_context_hooks(
             &state.config_path,
             &cfg.plugins,
-            &dreaming,
+            &mirage,
             agent,
             cwd,
             prompt,
@@ -544,7 +544,7 @@ pub(crate) async fn invoke_headless(
     );
 
     // 1. Native Agent
-    if super::native_agent::is_native(req.agent) {
+    if super::aureole_agent::is_native(req.agent) {
         trace.set_transport("native-agent", None);
         trace.stage(
             "Aureole",
@@ -555,11 +555,11 @@ pub(crate) async fn invoke_headless(
             None,
         );
         let res = if let Some(worker)=req.hypernova_worker{
-            Box::pin(super::native_agent::headless_hypernova_worker(state,req.cwd,req.model,req.thinking,req.prompt,
+            Box::pin(super::aureole_agent::headless_hypernova_worker(state,req.cwd,req.model,req.thinking,req.prompt,
                 matches!(req.limit,TurnLimit::Collaboration),&trace,worker,None)).await
         }else{match req.limit {
             TurnLimit::Collaboration => {
-                Box::pin(super::native_agent::headless_collaboration(
+                Box::pin(super::aureole_agent::headless_collaboration(
                     state,
                     req.cwd,
                     req.model,
@@ -570,7 +570,7 @@ pub(crate) async fn invoke_headless(
                 .await
             }
             TurnLimit::Background => {
-                Box::pin(super::native_agent::headless(
+                Box::pin(super::aureole_agent::headless(
                     state,
                     req.cwd,
                     req.model,

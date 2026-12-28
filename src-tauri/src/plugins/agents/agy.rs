@@ -44,7 +44,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     agent_key: "agy",
     aliases: &["antigravity", "google antigravity", "agy-cli"],
     dispatch_key: "antigravity",
-    swarm_agent_type: "antigravity",
+    galaxia_agent_type: "antigravity",
     magpie_id: "antigravity",
     display_name: "Antigravity",
     full_name: "Antigravity",

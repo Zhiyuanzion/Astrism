@@ -162,7 +162,7 @@ function hasActiveSearch(search) {
 export function createState() {
   return {
     loaded: false,
-    dreaming: false,
+    consolidating: false,
     busy: false,
     tab: "memory", // "memory" | "agents" | "runs"
     categoryFilter: "all",
@@ -250,7 +250,7 @@ export function initMirageView(ctx, state) {
         <button class="btn btn-sm" type="button" data-mrg-action="sleep-preview">睡眠整理</button>
         <button class="btn btn-sm" type="button" data-mrg-action="copy-unified">复制统一记忆</button>
         <button class="btn btn-sm" type="button" data-mrg-action="import-legacy">导入旧记忆</button>
-        <button class="btn btn-sm" type="button" data-mrg-action="preview-nexus">预览注入</button>
+        <button class="btn btn-sm" type="button" data-mrg-action="preview-stella">预览注入</button>
       </div>
     </div>
     <div class="mrg-scroll">
@@ -487,7 +487,7 @@ export function initMirageView(ctx, state) {
   function buildGatewayModelOptions(currentValue = "") {
     const gw = ctx.services.get("modelGateway");
     const models = Array.isArray(gw?.models) ? gw.models : [];
-    const brain = String(store.nexus?.brain_model || "").trim();
+    const brain = String(store.stella?.brain_model || "").trim();
     const opts = [
       {
         value: "",
@@ -575,8 +575,8 @@ export function initMirageView(ctx, state) {
   }
 
   async function runDreamNow({ force = true, prefer_llm = true } = {}) {
-    if (state.dreaming) return;
-    state.dreaming = true;
+    if (state.consolidating) return;
+    state.consolidating = true;
     setStatus("正在扫描 Stella 对话、Galaxia 协作与各 Agent RollLog 并巩固 Mirage 记忆…");
     renderHeaderAndKpis();
     try {
@@ -597,7 +597,7 @@ export function initMirageView(ctx, state) {
     } catch (err) {
       setStatus(`巩固失败：${errMsg(err)}`, true);
     } finally {
-      state.dreaming = false;
+      state.consolidating = false;
       renderHeaderAndKpis();
     }
   }
@@ -617,7 +617,7 @@ export function initMirageView(ctx, state) {
       setStatus(`睡眠整理预览失败：${errMsg(err)}`, true);
     } finally {
       state.sleeping = false;
-      updateDreamScene(state.data, state.dreaming);
+      updateDreamScene(state.data, state.consolidating);
     }
   }
 
@@ -641,7 +641,7 @@ export function initMirageView(ctx, state) {
       setStatus(`睡眠整理已中止：${errMsg(err)}`, true);
     } finally {
       state.sleeping = false;
-      updateDreamScene(state.data, state.dreaming);
+      updateDreamScene(state.data, state.consolidating);
     }
   }
 
@@ -764,7 +764,7 @@ export function initMirageView(ctx, state) {
   }
 
   function renderHeaderAndKpis() {
-    updateDreamScene(state.data, state.dreaming || state.sleeping);
+    updateDreamScene(state.data, state.consolidating || state.sleeping);
     const d = state.data;
     const stats = d.stats || {};
     const totalTargets = stats.total_agent_count || d.agents_catalog.length;
@@ -778,8 +778,8 @@ export function initMirageView(ctx, state) {
     unifiedBadgeEl.textContent = "混合检索 · 共享记忆";
     unifiedBadgeEl.className = "mrg-pill is-blue";
 
-    dreamBtn.disabled = state.dreaming;
-    dreamBtn.textContent = state.dreaming ? "巩固中…" : "立即巩固";
+    dreamBtn.disabled = state.consolidating;
+    dreamBtn.textContent = state.consolidating ? "巩固中…" : "立即巩固";
 
     kpisEl.innerHTML = `
       <div class="mrg-kpi-card">
@@ -1427,7 +1427,7 @@ export function initMirageView(ctx, state) {
           <div class="mrg-panel-sub">${escapeHtml(hint)}</div>
         </div>
         <div class="mrg-health-actions">
-          <button class="btn btn-sm" type="button" data-mrg-action="dream" ${state.dreaming ? "disabled" : ""}>立即重试</button>
+          <button class="btn btn-sm" type="button" data-mrg-action="dream" ${state.consolidating ? "disabled" : ""}>立即重试</button>
         </div>
       </div>
     `;
@@ -1491,7 +1491,7 @@ export function initMirageView(ctx, state) {
       if (act === "dream") return void runDreamNow({ force: true, prefer_llm: true });
       if (act === "sleep-preview") return void openSleepPreview();
       if (act === "settings") return void ctx.settings.open();
-      if (act === "preview-nexus") return void openPreview(state.previewTarget || "nexus");
+      if (act === "preview-stella") return void openPreview(state.previewTarget || "nexus");
       if (act === "copy-unified") {
         try {
           const prev = await ctx.call("previewPrompt", { target: "nexus" });

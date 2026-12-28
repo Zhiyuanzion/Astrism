@@ -305,7 +305,7 @@
 
 /* 通用界面模块开关（由 ui-prefs.js 写入 <html> data-hide-* 控制） */
 :root[data-hide-chief="true"] #hub-chief-card,
-:root[data-hide-swarm-sidebar="true"] #hub-swarm-section,
+:root[data-hide-galaxia-sidebar="true"] #hub-galaxia-section,
 :root[data-hide-quota-dock="true"] #sidebar-quota-dock,
 :root[data-hide-topbar-metrics="true"] #metric-agents,
 :root[data-hide-topbar-metrics="true"] #plugin-metrics {

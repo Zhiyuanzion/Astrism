@@ -21,30 +21,30 @@ async scene => {
     const next = structuredClone(room);
     next.members[1].agent_type = next.members[0].agent_type;
     const hive = {id: "hive", hive: {status: "running"}, messages: []};
-    const snapshot = time => emit("hub-nexus-updated", {
+    const snapshot = time => emit("hub-stella-updated", {
       swarm_rooms: [structuredClone(next), {...hive, updated_at_ms: time, messages: next.messages.slice(0, time)}],
     });
     let paints = 0;
-    const stop = subscribeStore(topic => { if (topic === "nexus") ++paints; });
+    const stop = subscribeStore(topic => { if (topic === "stella") ++paints; });
     member(0, {delta: "one"});
     member(1, {delta: "two"});
     snapshot(3);
     next.members[0].status = "waiting";
     snapshot(2);
     snapshot(1);
-    const streams = store.nexus.swarmStreaming[room.id];
+    const streams = store.stella.galaxiaStreaming[room.id];
     check(!streams["member-0"] && streams["member-1"] === "two", "Same-provider stream cleanup");
-    check(store.nexus.swarm_rooms[1].messages.length === 3, "Stale snapshot truncated hive history");
+    check(store.stella.swarm_rooms[1].messages.length === 3, "Stale snapshot truncated hive history");
     check(!paints, "Snapshot repainted before the animation frame");
     await frame();
-    check(paints === 1 && $("#swarm-feed .is-streaming .md-body")?.textContent === "two",
+    check(paints === 1 && $("#galaxia-feed .is-streaming .md-body")?.textContent === "two",
       "Snapshot must paint the latest member stream once");
     stop();
   }
 
   if (scene === "swarm") {
     const {member, room} = window.fixture;
-    const row = feed.querySelector(".nexus-msg-row.is-bot");
+    const row = feed.querySelector(".stella-msg-row.is-bot");
     const selected = select(row.querySelector("h3"));
     feed.scrollTop = row.offsetHeight + 10;
     const top = row.getBoundingClientRect().top;
@@ -52,10 +52,10 @@ async scene => {
     const delegate = (agent, phase, text) => emit("hub-delegate", {agent, phase, text, session_id: sid});
     member(0, {delta: "ignore"});
     member(1, {delta: "concurrent"});
-    member(0, {accumulated: "<!-- astrism:swarm-room id=1 -->\n# Stable\n\nprogress"});
+    member(0, {accumulated: "<!-- astrism:galaxia-room id=1 -->\n# Stable\n\nprogress"});
     member(0, {delta: "!"});
     delegate("codex", "end", "ready");
-    check(!live().length && store.nexus.swarmStreaming[room.id]["member-0"].endsWith("!"),
+    check(!live().length && store.stella.galaxiaStreaming[room.id]["member-0"].endsWith("!"),
       "Burst must update the store synchronously and paint once on the next frame");
     await frame();
     const [first, second] = live();
@@ -70,7 +70,7 @@ async scene => {
     delegate("pi", "update", "<img src=x>");
     member(0, {delta: " continue"});
     member(1, {done: true});
-    emit("swarm-delta", {room_id: "other", agent_type: "pi", delta: "elsewhere"});
+    emit("galaxia-delta", {room_id: "other", agent_type: "pi", delta: "elsewhere"});
     await frame();
     check(first.isConnected && heading.isConnected && !second.isConnected && live().length === 1,
       "Finished or unrelated agent disturbed another stream");
@@ -79,8 +79,8 @@ async scene => {
     row.querySelector("[data-msg-copy]").click();
     row.querySelector("[data-copy-code]").click();
     check(copied[0] === room.messages[1].content && copied[1] === "const id = 1;", "Swarm copy");
-    const input = $("#swarm-input");
-    api.swarmPostMessage = async () => { throw Error("Unexpected submit"); };
+    const input = $("#galaxia-input");
+    api.galaxiaPostMessage = async () => { throw Error("Unexpected submit"); };
     type(input, "输入草稿");
     input.setSelectionRange(1, 3);
     input.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", isComposing: true}));
@@ -97,7 +97,7 @@ async scene => {
 
   if (scene === "stella") {
     const pane = $("#herdr-subpanel-pane");
-    const msg = store.nexus.messages[1];
+    const msg = store.stella.messages[1];
     msg.plan = {status: "draft", steps: [{kind: "agent", target: "codex", payload: "plan"}]};
     msg.tool_traces = [{name: "read", status: "done"}];
     pane.__orchPaintFeed();
@@ -109,13 +109,13 @@ async scene => {
     const selected = select(row.querySelector("h3"));
     feed.scrollTop = 23;
     const turn = pending[0].turnId;
-    const tool = status => emit("nexus-brain-tool", {turn_id: turn, id: "read", status, label: "lookup"});
+    const tool = status => emit("stella-brain-tool", {turn_id: turn, id: "read", status, label: "lookup"});
     tool("running");
     chief({delta: "begin"});
     chief({accumulated: "replaced"});
     chief({delta: " end"});
     chief({turn_id: "stale", delta: "wrong"});
-    check(store.nexus.streamingText === "replaced end", "Turn routing must stay synchronous");
+    check(store.stella.streamingText === "replaced end", "Turn routing must stay synchronous");
     await frame();
     const live = feed.querySelector(".is-streaming");
     check(live.textContent.includes("replaced end") && !live.textContent.includes("wrong"), "Stale delta");
@@ -125,7 +125,7 @@ async scene => {
     tool("done");
     chief({reset: true});
     await frame();
-    check(live.querySelectorAll(".nexus-tool-row.is-done").length === 1, "Tool state did not update");
+    check(live.querySelectorAll(".stella-tool-row.is-done").length === 1, "Tool state did not update");
     check(!live.textContent.includes("replaced") && live.textContent.includes("汇总"), "Stale reset");
     row.querySelector("[data-msg-copy]").click();
     row.querySelector("[data-copy-code]").click();
@@ -137,12 +137,12 @@ async scene => {
     input.setSelectionRange(1, 3);
     input.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", isComposing: true}));
     const interrupts = [];
-    api.nexusInterruptBrain = async id => { interrupts.push(id); return true; };
+    api.stellaInterruptBrain = async id => { interrupts.push(id); return true; };
     input.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"}));
     check(interrupts.length === 1 && interrupts[0] === turn, "Interrupt targeted wrong turn");
     chief({delta: "stale frame"});
     const finish = (request, content) => request.resolve({state: {
-      ...store.nexus, messages: structuredClone([...store.nexus.messages, {id: content, role: "nexus", content}]),
+      ...store.stella, messages: structuredClone([...store.stella.messages, {id: content, role: "nexus", content}]),
     }});
     finish(pending[0], "stopped");
     await frame();
@@ -163,7 +163,7 @@ async scene => {
     check(feed.querySelector(".is-streaming .md-body").textContent === "active", "Turn isolation");
     finish(pending[2], "done");
     await frame();
-    check($("#chief-stop-btn").hidden && !store.nexus.thinking, "Stop controls not reset");
+    check($("#chief-stop-btn").hidden && !store.stella.thinking, "Stop controls not reset");
     const portrait = $(".chief-title-button");
     const bar = $(".harness-topbar");
     const settleBar = () => Promise.allSettled(bar.getAnimations().map(a => a.finished));

@@ -247,10 +247,10 @@
 #settings-chat-display .is-danger, [data-mode="bypassPermissions"], [data-mode="yolo"] { color:var(--danger); font-weight:600; }
 .new-chat-access, #chat-permissions { field-sizing:content; max-width:112px; min-width:58px; border:0; border-radius:6px; padding:4px; cursor:pointer; background:var(--surface-panel); color:var(--ink-muted); font-size:12px; white-space:nowrap; }
 .new-chat-access[hidden], #chat-permissions[hidden] { display:none; }
-.swarm-call { padding:12px 14px; border:1px solid var(--line); border-radius:12px; margin:10px 0; overflow-wrap:anywhere; }
-.swarm-call summary { cursor:pointer; font-size:13px; color:var(--ink-soft); }
-.swarm-call details { margin:6px 0; }
-.swarm-call .md-body { margin-top:8px; }
+.galaxia-call { padding:12px 14px; border:1px solid var(--line); border-radius:12px; margin:10px 0; overflow-wrap:anywhere; }
+.galaxia-call summary { cursor:pointer; font-size:13px; color:var(--ink-soft); }
+.galaxia-call details { margin:6px 0; }
+.galaxia-call .md-body { margin-top:8px; }
 
 .tl-command-group { min-width:0; margin:3px 0; }
 .tl-command-group > summary, .tl-command-list .tl-node-summary { color:var(--ink-muted); font-weight:400; }

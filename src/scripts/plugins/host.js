@@ -33,7 +33,7 @@ const safeCall = (fn) => {
   }
 };
 
-export function createPluginHost({ views, switchView, newChat, swarm, focusWindow }) {
+export function createPluginHost({ views, switchView, newChat, galaxia, focusWindow }) {
   const entries = new Map(),
     subscribers = new Set(),
     bus = new EventTarget();
@@ -376,7 +376,7 @@ export function createPluginHost({ views, switchView, newChat, swarm, focusWindo
           check("workspace");
           if (!Object.hasOwn(targets, target)) throw Error("未知工作区页面");
           if (target === "newChat") return newChat(arg);
-          if (target === "swarm") return swarm();
+          if (target === "galaxia") return galaxia();
           switchView(target === "workspace" ? "herdr" : target);
         },
         focus() {

@@ -166,8 +166,8 @@ const mockState = {
       },
     ],
   },
-  nexus: {
-    chief_name: "中枢",
+  stella: {
+    chief_name: "Stella",
     chief_avatar: DEFAULT_CHIEF_AVATAR,
     brain_model: "",
     brain_reasoning_effort: null,
@@ -261,11 +261,11 @@ const mockState = {
 };
 
 // Preview creation and later additions follow the same member defaults.
-function appendPreviewSwarmMember(members, spec) {
+function appendPreviewGalaxiaMember(members, spec) {
   const requested = String(spec.agent_type || "").trim();
   if (!requested) return;
   const def = resolveAgentDef(requested);
-  const type = def?.swarmAgentType || requested;
+  const type = def?.galaxiaAgentType || requested;
   const base = def?.name || type;
   let id = type;
   for (let n = 2; members.some(m => (m.id || m.agent_type).toLowerCase() === id.toLowerCase()); n++) {
@@ -327,7 +327,7 @@ async function invokeCmd(cmd, args = {}) {
       emitMock("hub-agent-trace-updated", {});
       return null;
     case "hub_mcp_info":
-      return { running:false, preview:true, tools:["hub_ui_render","hub_list_agents","hub_delegate_agent","hub_handoff_agent"], recent:[] };
+      return { running:false, preview:true, tools:["iris_render","galaxia_list_agents","galaxia_disperse","galaxia_handoff"], recent:[] };
     case "hub_agent_hooks":
       if (!args.rules) return {rules:{}, recent:[]};
       throw Error("请在桌面端配置本地 Hook");
@@ -656,25 +656,25 @@ async function invokeCmd(cmd, args = {}) {
     }
     case "herdr_ensure_temp_chat_dir":
       return "D:\\code\\chat-sessions";
-    case "nexus_load_state":
-      return structuredClone(mockState.nexus);
-    case "nexus_set_brain":
+    case "stella_load_state":
+      return structuredClone(mockState.stella);
+    case "stella_set_brain":
       if (args.brainModel !== undefined && args.brainModel !== null) {
-        mockState.nexus.brain_model = String(args.brainModel).trim();
-        if (!mockState.nexus.brain_model) mockState.nexus.brain_reasoning_effort = null;
+        mockState.stella.brain_model = String(args.brainModel).trim();
+        if (!mockState.stella.brain_model) mockState.stella.brain_reasoning_effort = null;
       }
       if (args.brainReasoningEffort !== undefined && args.brainReasoningEffort !== null) {
         const clean = String(args.brainReasoningEffort).trim();
-        mockState.nexus.brain_reasoning_effort = clean || null;
+        mockState.stella.brain_reasoning_effort = clean || null;
       }
-      if (args.brainAgent) mockState.nexus.brain_agent = args.brainAgent;
-      if (args.brainTerminalId !== undefined) mockState.nexus.brain_terminal_id = args.brainTerminalId || null;
-      return structuredClone(mockState.nexus);
-    case "nexus_clear_chat":
-      mockState.nexus.messages = [];
-      return structuredClone(mockState.nexus);
-    case "nexus_interrupt_brain": return false;
-    case "nexus_ask_brain": {
+      if (args.brainAgent) mockState.stella.brain_agent = args.brainAgent;
+      if (args.brainTerminalId !== undefined) mockState.stella.brain_terminal_id = args.brainTerminalId || null;
+      return structuredClone(mockState.stella);
+    case "stella_clear_chat":
+      mockState.stella.messages = [];
+      return structuredClone(mockState.stella);
+    case "stella_interrupt_brain": return false;
+    case "stella_ask_brain": {
       const userMsg = {
         id: `m-u-${Date.now()}`,
         role: "user",
@@ -683,7 +683,7 @@ async function invokeCmd(cmd, args = {}) {
         mission_id: null,
         timestamp_ms: Date.now(),
       };
-      mockState.nexus.messages.push(userMsg);
+      mockState.stella.messages.push(userMsg);
       const replyMsg = {
         id: `m-b-${Date.now() + 1}`,
         role: "nexus",
@@ -723,15 +723,15 @@ async function invokeCmd(cmd, args = {}) {
         mission_id: null,
         timestamp_ms: Date.now() + 1,
       };
-      mockState.nexus.messages.push(replyMsg);
-      emitMock("hub-nexus-updated", mockState.nexus);
+      mockState.stella.messages.push(replyMsg);
+      emitMock("hub-stella-updated", mockState.stella);
       return {
-        state: structuredClone(mockState.nexus),
+        state: structuredClone(mockState.stella),
         message: structuredClone(replyMsg),
-        connection_id: mockState.nexus.brain_terminal_id,
+        connection_id: mockState.stella.brain_terminal_id,
       };
     }
-    case "nexus_dispatch_plan": {
+    case "stella_dispatch_plan": {
       const plan = structuredClone(args.plan || { summary: "", steps: [], status: "dispatched" });
       plan.status = "dispatched";
       for (const step of plan.steps) {
@@ -747,7 +747,7 @@ async function invokeCmd(cmd, args = {}) {
             pinned: false,
             created_at_ms: Date.now(),
           };
-          mockState.nexus.memories.unshift(mem);
+          mockState.stella.memories.unshift(mem);
           step.status = "done";
           step.ref_id = mem.id;
         } else if (step.kind === "schedule") {
@@ -755,7 +755,7 @@ async function invokeCmd(cmd, args = {}) {
             id: `sched-${Date.now()}`,
             name: step.title || "定时任务",
             kind: "agent",
-            target: step.target || mockState.nexus.brain_agent,
+            target: step.target || mockState.stella.brain_agent,
             payload: step.payload || "",
             interval_minutes: Math.max(1, Number(step.interval_minutes) || 60),
             enabled: true,
@@ -763,7 +763,7 @@ async function invokeCmd(cmd, args = {}) {
             next_run_ms: Date.now() + Math.max(1, Number(step.interval_minutes) || 60) * 60_000,
             last_status: "已调度",
           };
-          mockState.nexus.schedules.unshift(sched);
+          mockState.stella.schedules.unshift(sched);
           step.status = "done";
           step.ref_id = sched.id;
         } else {
@@ -771,9 +771,9 @@ async function invokeCmd(cmd, args = {}) {
           step.ref_id = mockState.sessions.find((s) => s.is_live && s.agent === step.target)?.id || "cdx-live-0001";
         }
       }
-      const msg = mockState.nexus.messages.find((m) => m.id === args.messageId);
+      const msg = mockState.stella.messages.find((m) => m.id === args.messageId);
       if (msg) msg.plan = plan;
-      mockState.nexus.missions.unshift({
+      mockState.stella.missions.unshift({
         id: `mis-${Date.now()}`,
         goal: plan.summary || "Nexus 调度任务",
         status: "active",
@@ -781,35 +781,35 @@ async function invokeCmd(cmd, args = {}) {
         created_at_ms: Date.now(),
         updated_at_ms: Date.now(),
       });
-      emitMock("hub-nexus-updated", mockState.nexus);
-      return structuredClone(mockState.nexus);
+      emitMock("hub-stella-updated", mockState.stella);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_cancel_plan": {
-      const msg = mockState.nexus.messages.find((m) => m.id === args.messageId);
+    case "stella_cancel_plan": {
+      const msg = mockState.stella.messages.find((m) => m.id === args.messageId);
       if (msg?.plan) msg.plan.status = "cancelled";
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_add_memory": {
-      mockState.nexus.memories.unshift({
+    case "stella_add_memory": {
+      mockState.stella.memories.unshift({
         id: `mem-${Date.now()}`,
         tag: args.tag || "笔记",
         content: args.content || "",
         pinned: Boolean(args.pinned),
         created_at_ms: Date.now(),
       });
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_delete_memory": {
-      mockState.nexus.memories = mockState.nexus.memories.filter((m) => m.id !== args.id);
-      return structuredClone(mockState.nexus);
+    case "stella_delete_memory": {
+      mockState.stella.memories = mockState.stella.memories.filter((m) => m.id !== args.id);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_toggle_memory_pin": {
-      const mem = mockState.nexus.memories.find((m) => m.id === args.id);
+    case "stella_toggle_memory_pin": {
+      const mem = mockState.stella.memories.find((m) => m.id === args.id);
       if (mem) mem.pinned = !mem.pinned;
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_upsert_schedule": {
-      const idx = args.id ? mockState.nexus.schedules.findIndex((s) => s.id === args.id) : -1;
+    case "stella_upsert_schedule": {
+      const idx = args.id ? mockState.stella.schedules.findIndex((s) => s.id === args.id) : -1;
       const item = {
         id: args.id || `sched-${Date.now()}`,
         name: args.name || "定时任务",
@@ -822,35 +822,35 @@ async function invokeCmd(cmd, args = {}) {
         next_run_ms: Date.now() + Math.max(1, Number(args.intervalMinutes) || 60) * 60_000,
         last_status: "已创建",
       };
-      if (idx >= 0) mockState.nexus.schedules[idx] = item;
-      else mockState.nexus.schedules.unshift(item);
-      return structuredClone(mockState.nexus);
+      if (idx >= 0) mockState.stella.schedules[idx] = item;
+      else mockState.stella.schedules.unshift(item);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_delete_schedule": {
-      mockState.nexus.schedules = mockState.nexus.schedules.filter((s) => s.id !== args.id);
-      return structuredClone(mockState.nexus);
+    case "stella_delete_schedule": {
+      mockState.stella.schedules = mockState.stella.schedules.filter((s) => s.id !== args.id);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_toggle_schedule": {
-      const s = mockState.nexus.schedules.find((x) => x.id === args.id);
+    case "stella_toggle_schedule": {
+      const s = mockState.stella.schedules.find((x) => x.id === args.id);
       if (s) s.enabled = Boolean(args.enabled);
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_run_schedule_now": {
-      const s = mockState.nexus.schedules.find((x) => x.id === args.id);
+    case "stella_run_schedule_now": {
+      const s = mockState.stella.schedules.find((x) => x.id === args.id);
       if (s) {
         s.last_run_ms = Date.now();
         s.last_status = "已触发 (Mock)";
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "nexus_update_profile": {
-      if (args.name && String(args.name).trim()) mockState.nexus.chief_name = String(args.name).trim();
-      if (args.avatar !== undefined && args.avatar !== null) mockState.nexus.chief_avatar = String(args.avatar).trim();
-      return structuredClone(mockState.nexus);
+    case "stella_update_profile": {
+      if (args.name && String(args.name).trim()) mockState.stella.chief_name = String(args.name).trim();
+      if (args.avatar !== undefined && args.avatar !== null) mockState.stella.chief_avatar = String(args.avatar).trim();
+      return structuredClone(mockState.stella);
     }
-    case "nexus_read_docs":
+    case "stella_read_docs":
       return structuredClone(mockState.docs);
-    case "nexus_write_doc": {
+    case "stella_write_doc": {
       const map = { "SOUL.md": "soul_md", "AGENTS.md": "agents_md", "USER.md": "user_md", "MEMORY.md": "memory_md" };
       const k = map[args.docName];
       if (k) mockState.docs[k] = String(args.content ?? "");
@@ -862,13 +862,13 @@ async function invokeCmd(cmd, args = {}) {
     case "galaxia_confirm_dispersion":
     case "galaxia_reject_dispersion":
       throw new Error("浏览器预览不执行任务，请使用桌面版面板。");
-    case "swarm_create_room": {
+    case "galaxia_create_room": {
       const modelMap = args.memberModels || {};
       const rawSpecs = Array.isArray(args.memberSpecs) && args.memberSpecs.length
         ? args.memberSpecs
         : (args.members || ["antigravity", "codex"]).map((m) => ({ agent_type: m, model: modelMap[m] || null }));
       const members = [];
-      for (const spec of rawSpecs) appendPreviewSwarmMember(members, spec);
+      for (const spec of rawSpecs) appendPreviewGalaxiaMember(members, spec);
       const room = {
         id: `room-${Date.now()}`,
         title: String(args.title || "新协作群").trim(),
@@ -880,86 +880,86 @@ async function invokeCmd(cmd, args = {}) {
         members,
         messages: [],
       };
-      mockState.nexus.swarm_rooms.unshift(room);
-      return structuredClone(mockState.nexus);
+      mockState.stella.swarm_rooms.unshift(room);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_delete_room": {
-      mockState.nexus.swarm_rooms = mockState.nexus.swarm_rooms.filter((r) => r.id !== args.roomId);
-      return structuredClone(mockState.nexus);
+    case "galaxia_delete_room": {
+      mockState.stella.swarm_rooms = mockState.stella.swarm_rooms.filter((r) => r.id !== args.roomId);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_add_member": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
-      if (r) appendPreviewSwarmMember(r.members, {
+    case "galaxia_add_member": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
+      if (r) appendPreviewGalaxiaMember(r.members, {
         agent_type: args.agentType, display_name: args.displayName, role: args.role,
         avatar: args.avatar, model: args.model, reasoning_effort: args.reasoningEffort,
       });
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_update_member": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_update_member": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       const m = r?.members.find((x) => (x.id || x.agent_type) === args.memberId || x.agent_type === args.memberId);
       if (m) {
         if (args.displayName != null && String(args.displayName).trim()) m.display_name = String(args.displayName).trim();
         if (args.role != null) m.role = String(args.role).trim();
         if (args.avatar !== undefined) m.avatar = String(args.avatar || "").trim() || null;
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_remove_member": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_remove_member": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       if (r) {
         const idx = r.members.findIndex((m) => (m.id || m.agent_type) === args.agentType);
         if (idx >= 0) r.members.splice(idx, 1);
         else r.members = r.members.filter((m) => m.agent_type !== args.agentType);
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_set_member_model": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_set_member_model": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       const m = r?.members.find((x) => (x.id || x.agent_type) === args.agentType || x.agent_type === args.agentType);
       if (m) m.model = args.model ? String(args.model).trim() : null;
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_set_member_reasoning": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_set_member_reasoning": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       const m = r?.members.find((x) => (x.id || x.agent_type) === args.agentType || x.agent_type === args.agentType);
       if (m) {
         const clean = args.reasoningEffort != null ? String(args.reasoningEffort).trim() : "";
         m.reasoning_effort = clean || null;
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_set_project_dir": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_set_project_dir": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       if (r) {
         r.project_dir = String(args.projectDir || "").trim();
         for (const m of r.members) m.terminal_id = null;
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_set_goal": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_set_goal": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       if (r) {
         r.goal = String(args.goal || "").trim();
         r.updated_at_ms = Date.now();
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_toggle_relay": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_toggle_relay": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       if (r) r.relay_enabled = Boolean(args.enabled);
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_clear_room": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_clear_room": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       if (r) {
         r.messages = [];
         for (const m of r.members) m.terminal_id = null;
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_post_message": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_post_message": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       if (r) {
         const content = String(args.content || "");
         r.messages.push({
@@ -1000,10 +1000,10 @@ async function invokeCmd(cmd, args = {}) {
         }
         r.updated_at_ms = Date.now();
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
-    case "swarm_proactive_ping": {
-      const r = mockState.nexus.swarm_rooms.find((x) => x.id === args.roomId);
+    case "galaxia_proactive_ping": {
+      const r = mockState.stella.swarm_rooms.find((x) => x.id === args.roomId);
       const m = r?.members.find((x) => x.agent_type === args.agentType);
       if (r && m) {
         r.messages.push({
@@ -1017,7 +1017,7 @@ async function invokeCmd(cmd, args = {}) {
           timestamp_ms: Date.now(),
         });
       }
-      return structuredClone(mockState.nexus);
+      return structuredClone(mockState.stella);
     }
     case "iris_feature_catalog": {
       if(args.operation!=="list")throw Error("浏览器演示不读取真实的项目源码。");
@@ -1172,9 +1172,9 @@ export const api = {
   hypernovaAddNote: (sessionId, note) => invokeCmd("hypernova_add_note", { sessionId, note }),
   hypernovaSetGoal: (sessionId, goal) => invokeCmd("hypernova_set_goal", { sessionId, goal }),
   hypernovaSetMode: (sessionId, mode) => invokeCmd("hypernova_set_mode", { sessionId, mode }),
-  asterUserInputPending: () => invokeCmd("aster_user_input_pending"),
-  asterUserInputResolve: (callId, answers = null, cancelled = false) =>
-    invokeCmd("aster_user_input_resolve", { callId, answers, cancelled }),
+  aureoleUserInputPending: () => invokeCmd("aureole_user_input_pending"),
+  aureoleUserInputResolve: (callId, answers = null, cancelled = false) =>
+    invokeCmd("aureole_user_input_resolve", { callId, answers, cancelled }),
   herdrAgentSlashCommands: (agent, cwd = null) => invokeCmd("herdr_agent_slash_commands", { agent, cwd: cwd || null }),
   herdrAgentMentions: (agent, cwd = null) => invokeCmd("herdr_agent_mentions", { agent, cwd: cwd || null }),
   herdrOpenAgentNative: (session) => invokeCmd("herdr_open_agent_native", { session }),
@@ -1213,36 +1213,36 @@ export const api = {
   irisScanProjectArch: (cwd, { forceRefresh = false, useAi = false } = {}) =>
     invokeCmd("iris_scan_project_arch", { cwd, forceRefresh, useAi }),
   ensureTempChatDir: () => invokeCmd("herdr_ensure_temp_chat_dir"),
-  nexusLoadState: () => invokeCmd("nexus_load_state"),
-  nexusSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null) =>
-    invokeCmd("nexus_set_brain", { brainModel, brainReasoningEffort, brainAgent, brainTerminalId }),
-  nexusClearChat: () => invokeCmd("nexus_clear_chat"),
-  nexusAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null, irisFeature = null } = {}) =>
-    invokeCmd("nexus_ask_brain", { message, liveContext, cwd, knownProjects, turnId, ...(irisFeature?{irisFeature}:{}) }),
-  nexusInterruptBrain: turnId => invokeCmd("nexus_interrupt_brain", { turnId }),
-  nexusDispatchPlan: (messageId, plan) =>
-    invokeCmd("nexus_dispatch_plan", { messageId, plan }),
-  nexusCancelPlan: (messageId) =>
-    invokeCmd("nexus_cancel_plan", { messageId }),
-  nexusAddMemory: (tag, content, pinned = false) =>
-    invokeCmd("nexus_add_memory", { tag, content, pinned }),
-  nexusDeleteMemory: (id) =>
-    invokeCmd("nexus_delete_memory", { id }),
-  nexusToggleMemoryPin: (id) =>
-    invokeCmd("nexus_toggle_memory_pin", { id }),
-  nexusUpsertSchedule: ({ id = null, name, kind = "agent", target, payload, intervalMinutes = 60, enabled = true }) =>
-    invokeCmd("nexus_upsert_schedule", { id, name, kind, target, payload, intervalMinutes, enabled }),
-  nexusDeleteSchedule: (id) =>
-    invokeCmd("nexus_delete_schedule", { id }),
-  nexusToggleSchedule: (id, enabled) =>
-    invokeCmd("nexus_toggle_schedule", { id, enabled }),
-  nexusRunScheduleNow: (id) =>
-    invokeCmd("nexus_run_schedule_now", { id }),
-  nexusUpdateProfile: (name, avatar = null) =>
-    invokeCmd("nexus_update_profile", { name, avatar }),
-  nexusReadDocs: () => invokeCmd("nexus_read_docs"),
-  nexusWriteDoc: (docName, content) =>
-    invokeCmd("nexus_write_doc", { docName, content }),
+  stellaLoadState: () => invokeCmd("stella_load_state"),
+  stellaSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null) =>
+    invokeCmd("stella_set_brain", { brainModel, brainReasoningEffort, brainAgent, brainTerminalId }),
+  stellaClearChat: () => invokeCmd("stella_clear_chat"),
+  stellaAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null, irisFeature = null } = {}) =>
+    invokeCmd("stella_ask_brain", { message, liveContext, cwd, knownProjects, turnId, ...(irisFeature?{irisFeature}:{}) }),
+  stellaInterruptBrain: turnId => invokeCmd("stella_interrupt_brain", { turnId }),
+  stellaDispatchPlan: (messageId, plan) =>
+    invokeCmd("stella_dispatch_plan", { messageId, plan }),
+  stellaCancelPlan: (messageId) =>
+    invokeCmd("stella_cancel_plan", { messageId }),
+  stellaAddMemory: (tag, content, pinned = false) =>
+    invokeCmd("stella_add_memory", { tag, content, pinned }),
+  stellaDeleteMemory: (id) =>
+    invokeCmd("stella_delete_memory", { id }),
+  stellaToggleMemoryPin: (id) =>
+    invokeCmd("stella_toggle_memory_pin", { id }),
+  stellaUpsertSchedule: ({ id = null, name, kind = "agent", target, payload, intervalMinutes = 60, enabled = true }) =>
+    invokeCmd("stella_upsert_schedule", { id, name, kind, target, payload, intervalMinutes, enabled }),
+  stellaDeleteSchedule: (id) =>
+    invokeCmd("stella_delete_schedule", { id }),
+  stellaToggleSchedule: (id, enabled) =>
+    invokeCmd("stella_toggle_schedule", { id, enabled }),
+  stellaRunScheduleNow: (id) =>
+    invokeCmd("stella_run_schedule_now", { id }),
+  stellaUpdateProfile: (name, avatar = null) =>
+    invokeCmd("stella_update_profile", { name, avatar }),
+  stellaReadDocs: () => invokeCmd("stella_read_docs"),
+  stellaWriteDoc: (docName, content) =>
+    invokeCmd("stella_write_doc", { docName, content }),
   hiveStart: (payload = {}) => {
     const clean = {};
     for (const [k, v] of Object.entries(payload || {})) {
@@ -1263,32 +1263,32 @@ export const api = {
     invokeCmd("galaxia_confirm_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, tasks }),
   galaxiaRejectDispersion: (roomId, projectDir, planId, reason = "") =>
     invokeCmd("galaxia_reject_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, reason }),
-  swarmCreateRoom: (title, members = [], memberModels = null, projectDir = null, memberSpecs = null, goal = null) =>
-    invokeCmd("swarm_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
-  swarmDeleteRoom: (roomId) =>
-    invokeCmd("swarm_delete_room", { roomId }),
-  swarmAddMember: (roomId, agentType, role = null, model = null, displayName = null, avatar = null, reasoningEffort = null) =>
-    invokeCmd("swarm_add_member", { roomId, agentType, role, model, displayName, avatar, reasoningEffort }),
-  swarmUpdateMember: (roomId, memberId, { displayName = null, role = null, avatar = undefined } = {}) =>
-    invokeCmd("swarm_update_member", { roomId, memberId, displayName, role, avatar }),
-  swarmRemoveMember: (roomId, agentType) =>
-    invokeCmd("swarm_remove_member", { roomId, agentType }),
-  swarmSetMemberModel: (roomId, agentType, model = null) =>
-    invokeCmd("swarm_set_member_model", { roomId, agentType, model }),
-  swarmSetMemberReasoning: (roomId, agentType, reasoningEffort = null) =>
-    invokeCmd("swarm_set_member_reasoning", { roomId, agentType, reasoningEffort }),
-  swarmSetProjectDir: (roomId, projectDir) =>
-    invokeCmd("swarm_set_project_dir", { roomId, projectDir }),
-  swarmSetGoal: (roomId, goal) =>
-    invokeCmd("swarm_set_goal", { roomId, goal }),
-  swarmToggleRelay: (roomId, enabled) =>
-    invokeCmd("swarm_toggle_relay", { roomId, enabled }),
-  swarmClearRoom: (roomId) =>
-    invokeCmd("swarm_clear_room", { roomId }),
-  swarmPostMessage: (roomId, content, liveContext = null, irisFeature = null) =>
-    invokeCmd("swarm_post_message", { roomId, content, liveContext, ...(irisFeature?{irisFeature}:{}) }),
-  swarmProactivePing: (roomId, agentType, liveContext = null) =>
-    invokeCmd("swarm_proactive_ping", { roomId, agentType, liveContext }),
+  galaxiaCreateRoom: (title, members = [], memberModels = null, projectDir = null, memberSpecs = null, goal = null) =>
+    invokeCmd("galaxia_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
+  galaxiaDeleteRoom: (roomId) =>
+    invokeCmd("galaxia_delete_room", { roomId }),
+  galaxiaAddMember: (roomId, agentType, role = null, model = null, displayName = null, avatar = null, reasoningEffort = null) =>
+    invokeCmd("galaxia_add_member", { roomId, agentType, role, model, displayName, avatar, reasoningEffort }),
+  galaxiaUpdateMember: (roomId, memberId, { displayName = null, role = null, avatar = undefined } = {}) =>
+    invokeCmd("galaxia_update_member", { roomId, memberId, displayName, role, avatar }),
+  galaxiaRemoveMember: (roomId, agentType) =>
+    invokeCmd("galaxia_remove_member", { roomId, agentType }),
+  galaxiaSetMemberModel: (roomId, agentType, model = null) =>
+    invokeCmd("galaxia_set_member_model", { roomId, agentType, model }),
+  galaxiaSetMemberReasoning: (roomId, agentType, reasoningEffort = null) =>
+    invokeCmd("galaxia_set_member_reasoning", { roomId, agentType, reasoningEffort }),
+  galaxiaSetProjectDir: (roomId, projectDir) =>
+    invokeCmd("galaxia_set_project_dir", { roomId, projectDir }),
+  galaxiaSetGoal: (roomId, goal) =>
+    invokeCmd("galaxia_set_goal", { roomId, goal }),
+  galaxiaToggleRelay: (roomId, enabled) =>
+    invokeCmd("galaxia_toggle_relay", { roomId, enabled }),
+  galaxiaClearRoom: (roomId) =>
+    invokeCmd("galaxia_clear_room", { roomId }),
+  galaxiaPostMessage: (roomId, content, liveContext = null, irisFeature = null) =>
+    invokeCmd("galaxia_post_message", { roomId, content, liveContext, ...(irisFeature?{irisFeature}:{}) }),
+  galaxiaProactivePing: (roomId, agentType, liveContext = null) =>
+    invokeCmd("galaxia_proactive_ping", { roomId, agentType, liveContext }),
 
   async listen(eventName, handler) {
     if (isTauriEnv() && tauriGlobal().event?.listen) {

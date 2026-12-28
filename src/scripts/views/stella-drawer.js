@@ -1,4 +1,4 @@
-import { downloads, dreaming, STEP_STATUS_MAP, formatAge, applyNexusStateSnapshot, docsSnapshotGate } from "./stella-shared.js";
+import { downloads, mirageService, STEP_STATUS_MAP, formatAge, applyStellaStateSnapshot, docsSnapshotGate } from "./stella-shared.js";
 import { api } from "../api.js";
 import { renderMemoryCloudSvg } from "../memory-cloud.js";
 import { mountPopoverSelect } from "../popover-select.js";
@@ -22,7 +22,7 @@ function getDocumentEditor(uiState) {
 }
 
 function savedDocumentText(name) {
-  return String((store.nexus.docs || {})[DOC_KEYS[name]] ?? "");
+  return String((store.stella.docs || {})[DOC_KEYS[name]] ?? "");
 }
 
 function documentText(uiState, name) {
@@ -48,14 +48,14 @@ const DREAMING_CATEGORY_LABELS = {
 };
 
 function getDreamingTakeoverContext() {
-  const svc = dreaming();
-  const takingOver = Boolean(svc && svc.isTakingOverNexus?.());
+  const svc = mirageService();
+  const takingOver = Boolean(svc && svc.isTakingOverStella?.());
   if (!takingOver) {
     return {
       takingOver: false,
       svc: null,
       snap: null,
-      memories: store.nexus.memories || [],
+      memories: store.stella.memories || [],
     };
   }
   const snap = svc.getSnapshot?.() || null;
@@ -134,26 +134,26 @@ function openMemoryCloudModal() {
 
 export function renderDrawerBodyHtml(tab, uiState) {
   if (tab === "missions") {
-    if (!store.nexus.missions.length) {
+    if (!store.stella.missions.length) {
       return `<div class="empty-state" style="margin:6px 0;">暂无已派发任务。确认调度草案后将在此追踪各步骤状态。</div>`;
     }
-    return store.nexus.missions
+    return store.stella.missions
       .map(
         (mis) => `
-        <div class="nexus-drawer-card">
-          <div class="nexus-drawer-card-head">
+        <div class="stella-drawer-card">
+          <div class="stella-drawer-card-head">
             <strong>${escapeHtml(mis.goal || "调度任务")}</strong>
             <span class="account-note">${escapeHtml(formatAge(mis.created_at_ms))}</span>
           </div>
-          <div class="nexus-mission-steps">
+          <div class="stella-mission-steps">
             ${(mis.steps || [])
               .map((st) => {
                 const badge = STEP_STATUS_MAP[st.status] || STEP_STATUS_MAP.pending;
                 return `
-                  <div class="nexus-mission-step-row">
-                    <span class="nexus-mission-step-name" title="${escapeHtml(st.title)}">${escapeHtml(st.title)}</span>
+                  <div class="stella-mission-step-row">
+                    <span class="stella-mission-step-name" title="${escapeHtml(st.title)}">${escapeHtml(st.title)}</span>
                     <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-                      <span class="nexus-pill-state ${badge.cls}">${escapeHtml(badge.text)}</span>
+                      <span class="stella-pill-state ${badge.cls}">${escapeHtml(badge.text)}</span>
                       ${
                         st.kind === "agent" && st.ref_id
                           ? `<button class="icon-mini-btn" type="button" data-orch-jump-session="${escapeHtml(st.ref_id)}" title="打开会话">↗</button>`
@@ -222,7 +222,7 @@ export function renderDrawerBodyHtml(tab, uiState) {
         }
       </div>
 
-      <form class="nexus-mini-form" data-orch-form="memory">
+      <form class="stella-mini-form" data-orch-form="memory">
         <div style="display:flex;gap:6px;">
           <input class="input" name="tag" placeholder="${takingOver ? "分类：偏好 / 约束 / 项目 / 事实" : "标签，如：架构 / 偏好"}" required />
           <label class="toggle-check" style="flex-shrink:0;">
@@ -234,14 +234,14 @@ export function renderDrawerBodyHtml(tab, uiState) {
         <button class="btn btn-sm btn-primary" type="submit">写入记忆节点</button>
       </form>
 
-      <div class="nexus-drawer-list">
+      <div class="stella-drawer-list">
         ${
           filtered.length
             ? filtered
                 .map(
                   (m) => `
-                <div class="nexus-drawer-card ${m.pinned ? "is-pinned" : ""}">
-                  <div class="nexus-drawer-card-head">
+                <div class="stella-drawer-card ${m.pinned ? "is-pinned" : ""}">
+                  <div class="stella-drawer-card-head">
                     <div style="display:flex;align-items:center;gap:4px;">
                       <span class="tag">${escapeHtml(m.tag || "记忆")}</span>
                       ${
@@ -252,7 +252,7 @@ export function renderDrawerBodyHtml(tab, uiState) {
                     </div>
                     <span class="account-note">${escapeHtml(formatAge(m.created_at_ms))}</span>
                   </div>
-                  <div class="nexus-mem-text">${escapeHtml(m.content)}</div>
+                  <div class="stella-mem-text">${escapeHtml(m.content)}</div>
                   <div style="display:flex;gap:6px;margin-top:6px;">
                     <button class="btn btn-sm ${m.pinned ? "btn-primary" : ""}" type="button" data-orch-mem-pin="${escapeHtml(m.id)}">${
                     m.pinned ? "已置顶" : "置顶"
@@ -270,7 +270,7 @@ export function renderDrawerBodyHtml(tab, uiState) {
   }
 
   if (tab === "docs") {
-    const docs = store.nexus.docs || {};
+    const docs = store.stella.docs || {};
     const activeDoc = uiState.activeDoc || "SOUL.md";
     const editor = getDocumentEditor(uiState);
     const docContent = documentText(uiState, activeDoc);
@@ -300,7 +300,7 @@ ${escapeHtml(docContent)}</textarea>
 
   if (tab === "schedules") {
     return `
-      <form class="nexus-mini-form" data-orch-form="schedule">
+      <form class="stella-mini-form" data-orch-form="schedule">
         <input class="input" name="name" placeholder="任务名称，如：每日额度巡检" required />
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:center;">
           <div id="orch-sched-kind-host"></div>
@@ -310,19 +310,19 @@ ${escapeHtml(docContent)}</textarea>
         <textarea class="input" name="payload" rows="2" placeholder="定时执行的指令或下载备注..." required></textarea>
         <button class="btn btn-sm btn-primary" type="submit">添加定时任务</button>
       </form>
-      <div class="nexus-drawer-list">
+      <div class="stella-drawer-list">
         ${
-          store.nexus.schedules.length
-            ? store.nexus.schedules
+          store.stella.schedules.length
+            ? store.stella.schedules
                 .map(
                   (s) => `
-                <div class="nexus-drawer-card">
-                  <div class="nexus-drawer-card-head">
+                <div class="stella-drawer-card">
+                  <div class="stella-drawer-card-head">
                     <strong>${escapeHtml(s.name)}</strong>
                     <span class="tag">${s.interval_minutes}m</span>
                   </div>
                   <div class="account-note">${escapeHtml(s.target)} · ${escapeHtml(s.last_status || (s.enabled ? "运行中" : "已停用"))}</div>
-                  <div class="nexus-step-readonly" style="margin-top:4px;">${escapeHtml(s.payload)}</div>
+                  <div class="stella-step-readonly" style="margin-top:4px;">${escapeHtml(s.payload)}</div>
                   <div style="display:flex;gap:6px;margin-top:8px;">
                     <button class="btn btn-sm ${s.enabled ? "btn-primary" : ""}" type="button" data-orch-sched-toggle="${escapeHtml(s.id)}" data-on="${
                     s.enabled ? "1" : "0"
@@ -384,17 +384,17 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
 
   drawerBodyEl.onclick = async (e) => {
     if (e.target.closest("[data-orch-dream-now]")) {
-      await dreaming()?.dreamNow?.({ force: true, prefer_llm: true });
+      await mirageService()?.dreamNow?.({ force: true, prefer_llm: true });
       await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
       return;
     }
     if (e.target.closest("[data-orch-dream-agents]")) {
-      dreaming()?.openAgents?.();
+      mirageService()?.openAgents?.();
       return;
     }
     if (e.target.closest("[data-orch-dream-open]")) {
-      dreaming()?.open?.();
+      mirageService()?.open?.();
       return;
     }
     const cloudExpand = e.target.closest("[data-orch-cloud-expand]");
@@ -500,8 +500,8 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
       if (takingOver && svc?.togglePin) {
         await svc.togglePin(memPin.dataset.orchMemPin);
       } else {
-        const next = await api.nexusToggleMemoryPin(memPin.dataset.orchMemPin);
-        applyNexusStateSnapshot(next);
+        const next = await api.stellaToggleMemoryPin(memPin.dataset.orchMemPin);
+        applyStellaStateSnapshot(next);
       }
       await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
@@ -514,8 +514,8 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
       if (takingOver && svc?.deleteItem) {
         await svc.deleteItem(memDel.dataset.orchMemDel);
       } else {
-        const next = await api.nexusDeleteMemory(memDel.dataset.orchMemDel);
-        applyNexusStateSnapshot(next);
+        const next = await api.stellaDeleteMemory(memDel.dataset.orchMemDel);
+        applyStellaStateSnapshot(next);
       }
       await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
@@ -524,8 +524,8 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
 
     const schedToggle = e.target.closest("[data-orch-sched-toggle]");
     if (schedToggle) {
-      applyNexusStateSnapshot(
-        await api.nexusToggleSchedule(schedToggle.dataset.orchSchedToggle, schedToggle.dataset.on !== "1")
+      applyStellaStateSnapshot(
+        await api.stellaToggleSchedule(schedToggle.dataset.orchSchedToggle, schedToggle.dataset.on !== "1")
       );
       rerenderDrawer();
       return;
@@ -533,14 +533,14 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
 
     const schedRun = e.target.closest("[data-orch-sched-run]");
     if (schedRun) {
-      applyNexusStateSnapshot(await api.nexusRunScheduleNow(schedRun.dataset.orchSchedRun));
+      applyStellaStateSnapshot(await api.stellaRunScheduleNow(schedRun.dataset.orchSchedRun));
       rerenderDrawer();
       return;
     }
 
     const schedDel = e.target.closest("[data-orch-sched-del]");
     if (schedDel) {
-      applyNexusStateSnapshot(await api.nexusDeleteSchedule(schedDel.dataset.orchSchedDel));
+      applyStellaStateSnapshot(await api.stellaDeleteSchedule(schedDel.dataset.orchSchedDel));
       rerenderDrawer();
     }
   };
@@ -565,7 +565,7 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
           sources: ["nexus"],
         });
       } else {
-        applyNexusStateSnapshot(await api.nexusAddMemory(tag, content, pinned));
+        applyStellaStateSnapshot(await api.stellaAddMemory(tag, content, pinned));
       }
       await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
@@ -576,8 +576,8 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
       const payload = String(fd.get("payload") || "").trim();
       const intervalMinutes = Math.max(1, Number(fd.get("interval")) || 60);
       if (!name || !target || !payload) return;
-      applyNexusStateSnapshot(
-        await api.nexusUpsertSchedule({
+      applyStellaStateSnapshot(
+        await api.stellaUpsertSchedule({
           name,
           kind: uiState.schedKindValue || "agent",
           target,

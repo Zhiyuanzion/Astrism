@@ -4,7 +4,7 @@ export const AGENT_DEF = {
   key: "pi",
   aliases: ["pi-agent", "pi coding agent"],
   dispatchKey: "pi",
-  swarmAgentType: "pi",
+  galaxiaAgentType: "pi",
   magpieId: "pi",
   name: "Pi",
   shortName: "Pi",

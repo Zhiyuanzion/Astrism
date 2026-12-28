@@ -38,7 +38,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     agent_key: "dsh",
     aliases: &["deepseek"],
     dispatch_key: "dsh",
-    swarm_agent_type: "dsh",
+    galaxia_agent_type: "dsh",
     magpie_id: "dsh",
     display_name: "DSH",
     full_name: "DSH",

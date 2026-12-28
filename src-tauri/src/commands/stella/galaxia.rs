@@ -3,7 +3,7 @@
 //! Each round is driven by the current `active_agent` (initially `lead_agent`).
 //! It receives the user goal, cwd, enabled agent plugin catalog, prior step
 //! observations, and any live user steers. It returns a structured
-//! `swarm-action` block (`delegate`, `handoff`, or `complete`).
+//! `galaxia-action` block (`delegate`, `handoff`, or `complete`).
 mod planning;
 use planning::*;
 mod execution;
@@ -176,7 +176,7 @@ pub(crate) struct DelegateTask {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SwarmAction {
+pub(crate) enum GalaxiaAction {
     Delegate {
         plan: String,
         tasks: Vec<DelegateTask>,
@@ -211,14 +211,14 @@ struct ObservationEntry {
     detail: String,
 }
 
-pub(super) fn require_regular(room: &SwarmRoom) -> Result<(), String> {
+pub(super) fn require_regular(room: &GalaxiaRoom) -> Result<(), String> {
     if room.hive.is_some() {
         return Err("请在自主协作看板操作".into());
     }
     Ok(())
 }
 
-pub(super) fn busy(room: &SwarmRoom) -> bool {
+pub(super) fn busy(room: &GalaxiaRoom) -> bool {
     room.hive.as_ref().is_some_and(|h| {
         matches!(h.status.as_str(), "running" | "paused" | "awaiting_confirm")
             || h.steps
@@ -227,7 +227,7 @@ pub(super) fn busy(room: &SwarmRoom) -> bool {
     })
 }
 
-pub(super) fn interrupt(room: &mut SwarmRoom) {
+pub(super) fn interrupt(room: &mut GalaxiaRoom) {
     if let Some(run) = &mut room.hive {
         let mut touched = false;
         for step in &mut run.steps {
@@ -258,7 +258,7 @@ fn checked_id(key: &str) -> Result<String, String> {
 fn resolve_room_id(request_id: Option<&str>) -> Result<String, String> {
     match request_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(key) => checked_id(key),
-        None => Ok(format!("hive-{}", nexus_id())),
+        None => Ok(format!("hive-{}", stella_id())),
     }
 }
 
@@ -334,7 +334,7 @@ fn pick_lead_agent(
     Ok(candidates[0])
 }
 
-fn ensure_member(room: &mut SwarmRoom, canonical: &str, role: Option<&str>) {
+fn ensure_member(room: &mut GalaxiaRoom, canonical: &str, role: Option<&str>) {
     if let Some(existing) = room
         .members
         .iter_mut()
@@ -345,7 +345,7 @@ fn ensure_member(room: &mut SwarmRoom, canonical: &str, role: Option<&str>) {
         }
         return;
     }
-    room.members.push(SwarmMember {
+    room.members.push(GalaxiaMember {
         agent_type: canonical.to_string(),
         display_name: display_name(canonical).to_string(),
         role: role
@@ -356,11 +356,11 @@ fn ensure_member(room: &mut SwarmRoom, canonical: &str, role: Option<&str>) {
             .take(120)
             .collect(),
         status: "waiting".into(),
-        ..SwarmMember::default()
+        ..GalaxiaMember::default()
     });
 }
 
-fn set_member_status(room: &mut SwarmRoom, canonical: &str, status: &str) {
+fn set_member_status(room: &mut GalaxiaRoom, canonical: &str, status: &str) {
     if let Some(member) = room
         .members
         .iter_mut()
@@ -370,7 +370,7 @@ fn set_member_status(room: &mut SwarmRoom, canonical: &str, status: &str) {
     }
 }
 
-fn reset_all_members_waiting(room: &mut SwarmRoom) {
+fn reset_all_members_waiting(room: &mut GalaxiaRoom) {
     for member in &mut room.members {
         member.status = "waiting".into();
     }
@@ -383,8 +383,8 @@ fn message(
     content: &str,
     agent_type: Option<String>,
     targets: Vec<String>,
-) -> SwarmMessage {
-    SwarmMessage {
+) -> GalaxiaMessage {
+    GalaxiaMessage {
         id,
         sender_type: sender.into(),
         sender_name: name.into(),
@@ -396,7 +396,7 @@ fn message(
     }
 }
 
-fn message_with_kind(mut msg: SwarmMessage, kind: &str, refs: Vec<String>) -> SwarmMessage {
+fn message_with_kind(mut msg: GalaxiaMessage, kind: &str, refs: Vec<String>) -> GalaxiaMessage {
     msg.kind = kind.into();
     msg.refs = refs;
     msg
@@ -469,25 +469,25 @@ fn make_auto_room(
     origin: Option<String>,
     dispersion_mode: String,
     hints: &[Assignment],
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let goal = goal.trim();
     if goal.is_empty() || goal.chars().count() > 4000 {
         return Err("请输入 1 至 4000 字的目标".into());
     }
     let now = now_ms();
-    let mut members = vec![SwarmMember {
+    let mut members = vec![GalaxiaMember {
         agent_type: lead_agent.to_string(),
         display_name: display_name(lead_agent).to_string(),
         role: "主代理（自主规划）".into(),
         model: lead_model.clone(),
         reasoning_effort: lead_thinking.clone(),
         status: "waiting".into(),
-        ..SwarmMember::default()
+        ..GalaxiaMember::default()
     }];
     for hint in hints {
         if let Some(key) = agent_plugins::canonical_key(&hint.agent) {
             if !members.iter().any(|m| m.agent_type == key) {
-                members.push(SwarmMember {
+                members.push(GalaxiaMember {
                     agent_type: key.to_string(),
                     display_name: display_name(key).to_string(),
                     role: if hint.brief.trim().is_empty() {
@@ -496,7 +496,7 @@ fn make_auto_room(
                         hint.brief.trim().chars().take(120).collect()
                     },
                     status: "waiting".into(),
-                    ..SwarmMember::default()
+                    ..GalaxiaMember::default()
                 });
             }
         }
@@ -508,7 +508,7 @@ fn make_auto_room(
         .chars()
         .take(28)
         .collect();
-    let mut room = SwarmRoom {
+    let mut room = GalaxiaRoom {
         id,
         goal: goal.into(),
         title,
@@ -545,7 +545,7 @@ fn make_auto_room(
     push_room_message(
         &mut room,
         message(
-            nexus_id(),
+            stella_id(),
             "user",
             "你",
             goal,
@@ -556,7 +556,7 @@ fn make_auto_room(
     Ok(room)
 }
 
-fn insert_room(nexus: &mut NexusState, room: SwarmRoom) -> Result<(), String> {
+fn insert_room(nexus: &mut StellaState, room: GalaxiaRoom) -> Result<(), String> {
     if nexus.swarm_rooms.iter().any(|r| r.id == room.id) {
         return Err("请求已接收，请查看已有自主协作".into());
     }
@@ -799,7 +799,7 @@ async fn execute_agent_turn_with_nudge(
         return Err(format!("{name} 执行失败：未收到有效输出"));
     }
     edit_state(state, |m| {
-        let room = swarm_room_mut(m, room_id)?;
+        let room = galaxia_room_mut(m, room_id)?;
         if ctrl.is_cancelled()
             || room
                 .hive
@@ -809,7 +809,7 @@ async fn execute_agent_turn_with_nudge(
             return Err("运行已中止".into());
         }
         let msg = message(
-            nexus_id(),
+            stella_id(),
             "system",
             "调度",
             &format!("{name} 上一轮没有返回可用输出，已请求补充产出或说明阻塞。"),
@@ -841,7 +841,7 @@ async fn is_run_cancelled(state: &AppState, room_id: &str, ctrl: &RunControl) ->
     if ctrl.is_cancelled() {
         return true;
     }
-    let nexus = state.nexus_state.read().await;
+    let nexus = state.stella_state.read().await;
     nexus.swarm_rooms
         .iter()
         .find(|r| r.id == room_id)
@@ -861,7 +861,7 @@ async fn wait_if_paused(
         }
         let notified = ctrl.notify.notified();
         let (paused, changed_to_paused) = {
-            let nexus = state.nexus_state.read().await;
+            let nexus = state.stella_state.read().await;
             let Some(run) = nexus
                 .swarm_rooms
                 .iter()
@@ -880,7 +880,7 @@ async fn wait_if_paused(
         }
         if changed_to_paused {
             let _ = edit_state(state, |m| {
-                if let Ok(room) = swarm_room_mut(m, room_id) {
+                if let Ok(room) = galaxia_room_mut(m, room_id) {
                     if let Some(run) = room.hive.as_mut() {
                         if run.paused && run.status == "running" {
                             run.status = "paused".into();
@@ -901,7 +901,7 @@ fn find_step_mut<'a>(run: &'a mut HiveRun, step_id: &str) -> Option<&'a mut Hive
     run.steps.iter_mut().find(|s| s.id == step_id)
 }
 
-fn mark_pending_skipped(room: &mut SwarmRoom, reason: &str) {
+fn mark_pending_skipped(room: &mut GalaxiaRoom, reason: &str) {
     if let Some(run) = room.hive.as_mut() {
         for step in &mut run.steps {
             if matches!(step.status.as_str(), "pending" | "running" | "working") {
@@ -942,7 +942,7 @@ fn spawn_auto_loop(
         {
             eprintln!("自主协作运行失败：{e}");
             if edit_state(&state, |m| {
-                let room = swarm_room_mut(m, &room_id)?;
+                let room = galaxia_room_mut(m, &room_id)?;
                 if let Some(run) = room.hive.as_mut() {
                     if !matches!(run.status.as_str(), "completed" | "cancelled") {
                         run.status = "failed".into();
@@ -970,7 +970,7 @@ pub(crate) async fn cancel_hypernova_room(state:&AppState,app:Option<&AppHandle>
     let ctrl=get_control(room_id).await;
     let mut changed=false;
     let _=edit_state(state,|m|{
-        let Ok(room)=swarm_room_mut(m,room_id)else{return Ok(());};
+        let Ok(room)=galaxia_room_mut(m,room_id)else{return Ok(());};
         if crate::plugins::lumen::normalize_cwd(&room.project_dir)!=want{return Ok(());}
         let Some(run)=room.hive.as_mut()else{return Ok(());};
         if run.source_session.as_deref()!=Some(sid)||run.turn!=turn||!matches!(run.status.as_str(),"running"|"paused"){return Ok(());}
@@ -990,7 +990,7 @@ pub(crate) async fn apply_intervention(
     request_id: Option<&str>,
     content: &str,
     action: Option<&str>,
-) -> Result<(SwarmRoom, bool), String> {
+) -> Result<(GalaxiaRoom, bool), String> {
     let trimmed = content.trim();
     let kind = match action.map(str::trim).filter(|s| !s.is_empty()) {
         Some(a) => a.to_ascii_lowercase(),
@@ -1004,7 +1004,7 @@ pub(crate) async fn apply_intervention(
     let mut steer_text: Option<String> = None;
 
     let (snapshot, ()) = update_state(state, |m| {
-        let room = swarm_room_mut(m, room_id)?;
+        let room = galaxia_room_mut(m, room_id)?;
         let latest_refs: Vec<_> = latest_room_ref(room).into_iter().collect();
         let run = room.hive.as_mut().ok_or("不是自主协作任务")?;
         if request_id.is_some() && room.messages.iter().any(|msg| msg.id == msg_id) {
@@ -1139,7 +1139,7 @@ pub async fn hive_start(
     source_title: Option<String>,
     parent_session_id: Option<String>,
     origin: Option<String>,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let _ = mode;
     let disp_mode = normalize_dispersion_mode(dispersion_mode.as_deref(), false)?;
     let id = resolve_room_id(request_id.as_deref())?;
@@ -1221,7 +1221,7 @@ pub async fn hive_message(
     action: Option<String>,
     request_id: Option<String>,
     target: Option<String>,
-) -> Result<SwarmRoom, String> {
+) -> Result<GalaxiaRoom, String> {
     let _ = target;
     let (room, _) = apply_intervention(
         &state,

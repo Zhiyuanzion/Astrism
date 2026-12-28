@@ -5,7 +5,7 @@ export const AGENT_DEF = {
   aliases: ["antigravity", "google antigravity", "agy-cli"],
   fuzzyKeywords: ["gemini"],
   dispatchKey: "antigravity",
-  swarmAgentType: "antigravity",
+  galaxiaAgentType: "antigravity",
   magpieId: "antigravity",
   name: "Antigravity",
   shortName: "Antigravity",

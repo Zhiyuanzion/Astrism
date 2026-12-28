@@ -184,7 +184,7 @@
   opacity: 1;
 }
 
-.swarm-sidebar-sec {
+.galaxia-sidebar-sec {
   padding: 6px 8px;
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -195,7 +195,7 @@
   overflow-y: auto;
 }
 
-.swarm-sidebar-head {
+.galaxia-sidebar-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -206,13 +206,13 @@
   letter-spacing: 0.02em;
 }
 
-.swarm-sidebar-list {
+.galaxia-sidebar-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.swarm-room-row {
+.galaxia-room-row {
   width: 100%;
   padding: 5px 8px;
   border-radius: 9px;
@@ -224,17 +224,17 @@
   transition: background 0.14s ease, color 0.14s ease;
 }
 
-.swarm-room-row:hover {
+.galaxia-room-row:hover {
   background: var(--surface-hover);
 }
 
-.swarm-room-row.is-active {
+.galaxia-room-row.is-active {
   background: var(--surface-selected);
   color: var(--blue);
   font-weight: 600;
 }
 
-.swarm-room-main {
+.galaxia-room-main {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -242,13 +242,13 @@
   flex: 1;
 }
 
-.swarm-room-avatars {
+.galaxia-room-avatars {
   display: flex;
   align-items: center;
   flex-shrink: 0;
 }
 
-.swarm-mini-ava {
+.galaxia-mini-ava {
   width: 17px;
   height: 17px;
   border-radius: 50%;
@@ -261,37 +261,37 @@
   margin-left: -4px;
 }
 
-.swarm-mini-ava:first-child {
+.galaxia-mini-ava:first-child {
   margin-left: 0;
 }
 
-.swarm-mini-ava img,
-.swarm-mini-ava svg {
+.galaxia-mini-ava img,
+.galaxia-mini-ava svg {
   width: 12px;
   height: 12px;
   object-fit: contain;
 }
 
-.swarm-mini-ava.is-working {
+.galaxia-mini-ava.is-working {
   border-color: var(--gold);
   box-shadow: 0 0 0 1.5px rgba(201, 156, 71, 0.35);
 }
 
-.swarm-room-title {
+.galaxia-room-title {
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.swarm-room-meta {
+.galaxia-room-meta {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
 
-.swarm-working-dot {
+.galaxia-working-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -299,18 +299,18 @@
   animation: orchPulse 1s ease-in-out infinite;
 }
 
-.swarm-room-del {
+.galaxia-room-del {
   opacity: 0;
   font-size: 12px;
   width: 18px;
   height: 18px;
 }
 
-.swarm-room-row:hover .swarm-room-del {
+.galaxia-room-row:hover .galaxia-room-del {
   opacity: 0.78;
 }
 
-.swarm-room-del:hover {
+.galaxia-room-del:hover {
   opacity: 1 !important;
   color: var(--danger);
 }
@@ -333,7 +333,7 @@
 }
 
 .orch-top-strip,
-.swarm-roster-bar {
+.galaxia-roster-bar {
   position: relative;
   z-index: 30;
   padding: 10px 16px;
@@ -348,13 +348,13 @@
   flex-wrap: wrap;
 }
 
-.swarm-roster-bar {
+.galaxia-roster-bar {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
 }
 
-.swarm-bar-top {
+.galaxia-bar-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -362,7 +362,7 @@
   flex-wrap: wrap;
 }
 
-.swarm-folder-wrap {
+.galaxia-folder-wrap {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -370,7 +370,7 @@
 }
 
 .orch-top-left,
-.swarm-roster-left {
+.galaxia-roster-left {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -541,14 +541,14 @@ img[src="assets/gijinka/stella.png"] {
 }
 
 
-.swarm-member-list {
+.galaxia-member-list {
   display: flex;
   align-items: center;
   gap: 7px;
   flex-wrap: wrap;
 }
 
-.swarm-member-pill {
+.galaxia-member-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -560,43 +560,43 @@ img[src="assets/gijinka/stella.png"] {
   color: var(--ink);
 }
 
-.swarm-member-id {
+.galaxia-member-id {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
-.swarm-member-model-host .popover-select-trigger.is-compact {
+.galaxia-member-model-host .popover-select-trigger.is-compact {
   padding: 2px 7px;
   font-size: 11px;
   max-width: 170px;
 }
 
-.swarm-member-pill.is-working {
+.galaxia-member-pill.is-working {
   border-color: var(--gold);
   background: rgba(201, 156, 71, 0.1);
 }
 
-.swarm-member-id img,
-.swarm-member-id svg {
+.galaxia-member-id img,
+.galaxia-member-id svg {
   width: 14px;
   height: 14px;
   object-fit: contain;
 }
 
-.swarm-state-dot {
+.galaxia-state-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--green);
 }
 
-.swarm-state-dot.is-working {
+.galaxia-state-dot.is-working {
   background: var(--gold);
   animation: orchPulse 1s ease-in-out infinite;
 }
 
-.swarm-pill-act {
+.galaxia-pill-act {
   border: none;
   background: var(--surface-hover);
   color: var(--blue);
@@ -607,30 +607,30 @@ img[src="assets/gijinka/stella.png"] {
   font-family: var(--font-sans);
 }
 
-.swarm-pill-act:hover {
+.galaxia-pill-act:hover {
   background: var(--blue);
   color: var(--on-ink);
 }
 
-.swarm-pill-act.is-del {
+.galaxia-pill-act.is-del {
   background: transparent;
   color: var(--ink-muted);
   padding: 0 3px;
 }
 
-.swarm-pill-act.is-del:hover {
+.galaxia-pill-act.is-del:hover {
   background: rgba(220, 38, 38, 0.12);
   color: var(--danger);
 }
 
-.swarm-mention-bar {
+.galaxia-mention-bar {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.swarm-mention-chip {
+.galaxia-mention-chip {
   border: 1px solid var(--line);
   background: var(--surface-card);
   color: var(--blue);
@@ -642,16 +642,16 @@ img[src="assets/gijinka/stella.png"] {
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 
-.swarm-mention-chip:hover {
+.galaxia-mention-chip:hover {
   background: var(--surface-selected);
   border-color: var(--blue);
 }
 
-.swarm-board-msg {
+.galaxia-board-msg {
   border-left: 3px solid rgba(37, 108, 224, 0.45);
 }
 
-.swarm-sys-note {
+.galaxia-sys-note {
   align-self: center;
   padding: 3px 10px;
   border-radius: 999px;
@@ -840,33 +840,33 @@ img[src="assets/gijinka/stella.png"] {
   border-style: dashed;
 }
 
-.swarm-pick-members {
+.galaxia-pick-members {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
 }
 
-.swarm-pick-rows {
+.galaxia-pick-rows {
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin-top: 4px;
 }
 
-.swarm-pick-row {
+.galaxia-pick-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 
-.swarm-pick-model .popover-select-trigger.is-compact {
+.galaxia-pick-model .popover-select-trigger.is-compact {
   min-width: 190px;
   justify-content: space-between;
 }
 
-.swarm-pick-chip {
+.galaxia-pick-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -878,8 +878,8 @@ img[src="assets/gijinka/stella.png"] {
   cursor: pointer;
 }
 
-.swarm-pick-chip img,
-.swarm-pick-chip svg {
+.galaxia-pick-chip img,
+.galaxia-pick-chip svg {
   width: 15px;
   height: 15px;
   object-fit: contain;
@@ -887,22 +887,22 @@ img[src="assets/gijinka/stella.png"] {
 
 
 
-.nexus-chat-col > .nexus-feed:not(.has-history) {
+.stella-chat-col > .stella-feed:not(.has-history) {
   padding-block: 10px;
 }
 
-.nexus-chat-col > .nexus-feed:not(.has-history) .nexus-welcome {
+.stella-chat-col > .stella-feed:not(.has-history) .stella-welcome {
   margin-top: 0;
 }
 
-#stella-chat-layout > .nexus-chat-col {
+#stella-chat-layout > .stella-chat-col {
   container: stella-chat / inline-size;
 }
 
 @container stella-chat (max-width: 550px) {
-  .nexus-welcome { padding: 6px 0; }
-  .nexus-starter-card { padding: 8px 10px; }
-  .nexus-starter-card span {
+  .stella-welcome { padding: 6px 0; }
+  .stella-starter-card { padding: 8px 10px; }
+  .stella-starter-card span {
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;

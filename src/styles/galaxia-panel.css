@@ -160,7 +160,7 @@ dialog.hive-modal {
   color: var(--danger); background: var(--danger-soft);
 }
 
-.swarm-agent-pill {
+.galaxia-agent-pill {
   display: inline-flex; align-items: center; justify-content: center;
   padding: 2px 8px; border-radius: 999px; flex: none;
   font-size: 11px; font-weight: 600; letter-spacing: 0.01em;
@@ -169,7 +169,7 @@ dialog.hive-modal {
   max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-.swarm-avatar-badge {
+.galaxia-avatar-badge {
   width: 28px; height: 28px; border-radius: 999px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--agent-bg, var(--surface-subtle));
@@ -177,8 +177,8 @@ dialog.hive-modal {
   border: 1px solid var(--line);
   font-size: 12px; font-weight: 700; overflow: hidden;
 }
-.swarm-avatar-badge .agent-avatar-img,
-.swarm-avatar-badge svg { width: 17px; height: 17px; border-radius: 999px; }
+.galaxia-avatar-badge .agent-avatar-img,
+.galaxia-avatar-badge svg { width: 17px; height: 17px; border-radius: 999px; }
 
 /* Autonomous lead bar & controls */
 .hive-lead-bar {
@@ -193,9 +193,9 @@ dialog.hive-modal {
   color: var(--ink); font-weight: 600; min-width: 0; max-width: 100%;
   box-shadow: var(--shadow-card);
 }
-.hive-lead-badge .swarm-avatar-badge { width: 20px; height: 20px; border: 0; }
-.hive-lead-badge .swarm-avatar-badge .agent-avatar-img,
-.hive-lead-badge .swarm-avatar-badge svg { width: 13px; height: 13px; }
+.hive-lead-badge .galaxia-avatar-badge { width: 20px; height: 20px; border: 0; }
+.hive-lead-badge .galaxia-avatar-badge .agent-avatar-img,
+.hive-lead-badge .galaxia-avatar-badge svg { width: 13px; height: 13px; }
 .hive-lead-chain {
   display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
   font-size: 11px; padding: 2px 9px; border-radius: 999px;
@@ -224,7 +224,7 @@ dialog.hive-modal {
 .hive-search-slot {
   padding: 10px 14px 4px; flex: none;
 }
-.swarm-search-box {
+.galaxia-search-box {
   display: flex; align-items: center; gap: 8px;
   padding: 0 11px; height: 33px; border-radius: 9px;
   background: var(--surface-paper); border: 1px solid var(--line);
@@ -232,15 +232,15 @@ dialog.hive-modal {
   box-shadow: var(--shadow-card);
   transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
-.swarm-search-box:focus-within {
+.galaxia-search-box:focus-within {
   border-color: var(--blue);
   box-shadow: 0 0 0 3px var(--blue-soft);
 }
-.swarm-search-input {
+.galaxia-search-input {
   flex: 1; min-width: 0; border: 0; background: transparent; outline: none;
   font: inherit; font-size: 12.5px; color: var(--ink);
 }
-.swarm-search-input::placeholder { color: var(--ink-muted); }
+.galaxia-search-input::placeholder { color: var(--ink-muted); }
 
 /* Scrollable feed body */
 .hive-feed {
@@ -249,8 +249,8 @@ dialog.hive-modal {
 }
 
 /* ===== Tab 1: Overview ===== */
-.swarm-overview { display: grid; gap: 12px; }
-.swarm-goal-card {
+.galaxia-overview { display: grid; gap: 12px; }
+.galaxia-goal-card {
   background: var(--surface-glass);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -258,73 +258,73 @@ dialog.hive-modal {
   display: grid; gap: 8px;
   box-shadow: var(--shadow-card);
 }
-.swarm-goal-kicker {
+.galaxia-goal-kicker {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-.swarm-kicker-label {
+.galaxia-kicker-label {
   font-size: 10.5px; font-weight: 700; letter-spacing: 0.10em;
   color: var(--blue);
 }
-.swarm-goal-meta {
+.galaxia-goal-meta {
   font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono);
 }
-.swarm-goal-title {
+.galaxia-goal-title {
   margin: 0; font-size: 14.5px; font-weight: 700; line-height: 1.48;
   color: var(--ink); overflow-wrap: anywhere;
 }
-.swarm-goal-sub {
+.galaxia-goal-sub {
   display: flex; align-items: center; gap: 5px; min-width: 0;
   font-size: 11.5px; color: var(--ink-muted);
 }
-.swarm-goal-sub svg { flex: none; opacity: 0.8; }
-.swarm-goal-sub span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.galaxia-goal-sub svg { flex: none; opacity: 0.8; }
+.galaxia-goal-sub span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.swarm-progress-bar {
+.galaxia-progress-bar {
   display: flex; align-items: center; gap: 9px;
   padding: 9px 13px; border-radius: 10px;
   background: var(--surface-paper); border: 1px solid var(--line);
   font-size: 12.5px; font-weight: 600; color: var(--ink);
   box-shadow: var(--shadow-card);
 }
-.swarm-progress-icon {
+.galaxia-progress-icon {
   width: 20px; height: 20px; border-radius: 999px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 11px; font-weight: 700;
   color: var(--ink-muted); background: var(--surface-hover);
 }
-.swarm-progress-icon:is([data-tone="done"], [data-tone="recorded"]) {
+.galaxia-progress-icon:is([data-tone="done"], [data-tone="recorded"]) {
   color: var(--success); background: var(--success-soft);
 }
-.swarm-progress-icon[data-tone="running"] {
+.galaxia-progress-icon[data-tone="running"] {
   color: var(--blue); background: var(--blue-soft);
 }
-.swarm-progress-icon[data-tone="paused"] {
+.galaxia-progress-icon[data-tone="paused"] {
   color: var(--gold); background: var(--gold-soft);
 }
-.swarm-progress-icon[data-tone="failed"] {
+.galaxia-progress-icon[data-tone="failed"] {
   color: var(--danger); background: var(--danger-soft);
 }
-.swarm-pulse-dot {
+.galaxia-pulse-dot {
   width: 7px; height: 7px; border-radius: 999px; background: currentColor;
   animation: swarmPulse 1.6s ease-in-out infinite;
 }
-.swarm-progress-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.swarm-progress-track {
+.galaxia-progress-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.galaxia-progress-track {
   width: 60px; height: 5px; border-radius: 999px; background: var(--line);
   overflow: hidden; flex: none;
 }
-.swarm-progress-track i {
+.galaxia-progress-track i {
   display: block; height: 100%; border-radius: 999px;
   background: linear-gradient(90deg, var(--success) 0%, color-mix(in srgb, var(--success) 75%, var(--blue-light)) 100%);
   transition: width 0.24s var(--ease);
 }
-.swarm-progress-pct {
+.galaxia-progress-pct {
   font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono);
   min-width: 30px; text-align: right; flex: none;
 }
 
-.swarm-threads { display: grid; gap: 10px; }
-.swarm-thread-card {
+.galaxia-threads { display: grid; gap: 10px; }
+.galaxia-thread-card {
   background: var(--surface-paper);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -332,121 +332,121 @@ dialog.hive-modal {
   box-shadow: var(--shadow-card);
   transition: border-color 0.16s var(--ease);
 }
-.swarm-thread-card:hover { border-color: var(--line-strong); }
-.swarm-thread-head {
+.galaxia-thread-card:hover { border-color: var(--line-strong); }
+.galaxia-thread-head {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 14px; border-bottom: 1px solid var(--line);
   background: var(--surface-subtle);
 }
-.swarm-dot {
+.galaxia-dot {
   width: 8px; height: 8px; border-radius: 999px; flex: none; background: var(--ink-muted);
 }
-.swarm-dot[data-tone="done"] { background: var(--success); }
-.swarm-dot[data-tone="running"] { background: var(--blue); }
-.swarm-dot[data-tone="paused"], .swarm-dot[data-tone="waiting"] { background: var(--gold); }
-.swarm-dot[data-tone="failed"] { background: var(--danger); }
-.swarm-thread-name {
+.galaxia-dot[data-tone="done"] { background: var(--success); }
+.galaxia-dot[data-tone="running"] { background: var(--blue); }
+.galaxia-dot[data-tone="paused"], .galaxia-dot[data-tone="waiting"] { background: var(--gold); }
+.galaxia-dot[data-tone="failed"] { background: var(--danger); }
+.galaxia-thread-name {
   font-size: 12.5px; font-weight: 600; color: var(--ink);
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.swarm-thread-meter {
+.galaxia-thread-meter {
   margin-left: auto; display: inline-flex; align-items: center; gap: 7px; flex: none;
 }
-.swarm-mini-bar {
+.galaxia-mini-bar {
   width: 44px; height: 4px; border-radius: 999px; background: var(--line); overflow: hidden;
 }
-.swarm-mini-bar i { display: block; height: 100%; background: var(--success); border-radius: 999px; }
-.swarm-thread-meter small { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
-.swarm-thread-list { display: grid; }
-.swarm-thread-row {
+.galaxia-mini-bar i { display: block; height: 100%; background: var(--success); border-radius: 999px; }
+.galaxia-thread-meter small { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
+.galaxia-thread-list { display: grid; }
+.galaxia-thread-row {
   appearance: none; border: 0; border-bottom: 1px solid var(--line); background: transparent;
   width: 100%; text-align: left; font: inherit; cursor: pointer;
   display: flex; align-items: center; gap: 9px;
   padding: 9px 14px; color: var(--ink);
   transition: background-color 0.14s var(--ease);
 }
-.swarm-thread-row:last-child { border-bottom: 0; }
-.swarm-thread-row:hover { background: var(--surface-hover); }
-.swarm-thread-body {
+.galaxia-thread-row:last-child { border-bottom: 0; }
+.galaxia-thread-row:hover { background: var(--surface-hover); }
+.galaxia-thread-body {
   flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px;
 }
-.swarm-thread-task {
+.galaxia-thread-task {
   flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-soft);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.swarm-thread-member {
+.galaxia-thread-member {
   flex: none; font-size: 11px; color: var(--ink-muted);
   font-family: var(--font-mono); max-width: 96px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.swarm-thread-row:hover .swarm-thread-task { color: var(--ink); }
+.galaxia-thread-row:hover .galaxia-thread-task { color: var(--ink); }
 
-.swarm-st-ico {
+.galaxia-st-ico {
   width: 16px; height: 16px; border-radius: 999px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 10px; font-weight: 700;
 }
-.swarm-st-ico.is-done { color: var(--success); background: var(--success-soft); }
-.swarm-st-ico.is-running {
+.galaxia-st-ico.is-done { color: var(--success); background: var(--success-soft); }
+.galaxia-st-ico.is-running {
   border: 2px solid var(--blue-soft); border-top-color: var(--blue);
   animation: swarmSpin 0.9s linear infinite;
 }
-.swarm-st-ico.is-waiting { border: 1.5px dashed var(--gold); }
-.swarm-st-ico.is-paused { color: var(--gold); background: var(--gold-soft); font-size: 9px; }
-.swarm-st-ico.is-failed { color: var(--danger); background: var(--danger-soft); }
+.galaxia-st-ico.is-waiting { border: 1.5px dashed var(--gold); }
+.galaxia-st-ico.is-paused { color: var(--gold); background: var(--gold-soft); font-size: 9px; }
+.galaxia-st-ico.is-failed { color: var(--danger); background: var(--danger-soft); }
 
 /* Team card at Overview bottom */
-.swarm-team-section { display: grid; gap: 7px; margin-top: 2px; }
-.swarm-section-head {
+.galaxia-team-section { display: grid; gap: 7px; margin-top: 2px; }
+.galaxia-section-head {
   display: flex; align-items: center; justify-content: space-between;
   font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--ink-muted);
   padding: 0 2px;
 }
-.swarm-link-btn {
+.galaxia-link-btn {
   appearance: none; border: 0; background: none; padding: 0; cursor: pointer;
   font: inherit; font-size: 11.5px; font-weight: 600; color: var(--blue);
   letter-spacing: 0;
 }
-.swarm-link-btn:hover { text-decoration: underline; }
-.swarm-team-card {
+.galaxia-link-btn:hover { text-decoration: underline; }
+.galaxia-team-card {
   background: var(--surface-paper); border: 1px solid var(--line);
   border-radius: 12px; padding: 13px 14px; display: grid; gap: 10px;
   box-shadow: var(--shadow-card);
   transition: border-color 0.16s var(--ease);
 }
-.swarm-team-card:hover { border-color: var(--line-strong); }
-.swarm-team-lead { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.swarm-team-info { flex: 1; min-width: 0; }
-.swarm-team-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.swarm-team-name strong { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.swarm-team-name time { margin-left: auto; font-size: 11px; color: var(--ink-muted); flex: none; }
-.swarm-role-chip {
+.galaxia-team-card:hover { border-color: var(--line-strong); }
+.galaxia-team-lead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.galaxia-team-info { flex: 1; min-width: 0; }
+.galaxia-team-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.galaxia-team-name strong { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.galaxia-team-name time { margin-left: auto; font-size: 11px; color: var(--ink-muted); flex: none; }
+.galaxia-role-chip {
   font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
   color: var(--blue); background: var(--blue-soft); flex: none;
 }
-.swarm-team-preview {
+.galaxia-team-preview {
   margin: 2px 0 0; font-size: 12px; color: var(--ink-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.swarm-team-roster {
+.galaxia-team-roster {
   display: flex; align-items: center; gap: 10px;
   padding-top: 9px; border-top: 1px solid var(--line);
 }
-.swarm-avatar-stack { display: flex; align-items: center; }
-.swarm-avatar-stack .swarm-avatar-badge {
+.galaxia-avatar-stack { display: flex; align-items: center; }
+.galaxia-avatar-stack .galaxia-avatar-badge {
   width: 22px; height: 22px; margin-left: -6px; border: 2px solid var(--surface-paper);
 }
-.swarm-avatar-stack .swarm-avatar-badge:first-child { margin-left: 0; }
-.swarm-avatar-stack .swarm-avatar-badge .agent-avatar-img,
-.swarm-avatar-stack .swarm-avatar-badge svg { width: 13px; height: 13px; }
+.galaxia-avatar-stack .galaxia-avatar-badge:first-child { margin-left: 0; }
+.galaxia-avatar-stack .galaxia-avatar-badge .agent-avatar-img,
+.galaxia-avatar-stack .galaxia-avatar-badge svg { width: 13px; height: 13px; }
 
 /* ===== Tab 2: Board ===== */
 .hive-timeline { display: grid; gap: 9px; }
-.swarm-feed-list { display: grid; gap: 9px; }
+.galaxia-feed-list { display: grid; gap: 9px; }
 .hive-delegate-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px;
 }
-.swarm-msg-card {
+.galaxia-msg-card {
   display: flex; align-items: flex-start; gap: 10px;
   width: 100%; text-align: left; font: inherit; color: inherit;
   padding: 12px 13px; border-radius: 12px;
@@ -455,55 +455,55 @@ dialog.hive-modal {
   box-shadow: var(--shadow-card);
   transition: border-color 0.14s var(--ease), background-color 0.14s var(--ease), box-shadow 0.14s var(--ease);
 }
-.swarm-msg-card.is-clickable { cursor: pointer; }
-.swarm-msg-card.is-clickable:hover {
+.galaxia-msg-card.is-clickable { cursor: pointer; }
+.galaxia-msg-card.is-clickable:hover {
   border-color: var(--line-strong);
   background: var(--surface-subtle);
   box-shadow: var(--shadow-hover);
 }
-.swarm-msg-main { flex: 1; min-width: 0; display: grid; gap: 5px; }
-.swarm-msg-head, .hive-step-head {
+.galaxia-msg-main { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.galaxia-msg-head, .hive-step-head {
   display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px;
 }
-.swarm-msg-head strong, .hive-step-head strong { color: var(--ink); font-size: 12.5px; }
-.swarm-msg-arrow { color: var(--ink-muted); font-size: 11px; }
-.swarm-msg-to { color: var(--ink-soft); font-weight: 500; }
-.swarm-msg-meta {
+.galaxia-msg-head strong, .hive-step-head strong { color: var(--ink); font-size: 12.5px; }
+.galaxia-msg-arrow { color: var(--ink-muted); font-size: 11px; }
+.galaxia-msg-to { color: var(--ink-soft); font-weight: 500; }
+.galaxia-msg-meta {
   margin-left: auto; font-size: 11px; color: var(--ink-muted);
   font-family: var(--font-mono); white-space: nowrap;
 }
-.swarm-msg-text, .hive-step-body {
+.galaxia-msg-text, .hive-step-body {
   margin: 0; font-size: 12.5px; color: var(--ink-soft); white-space: pre-wrap;
 }
-.swarm-msg-text.is-clamped-3 {
+.galaxia-msg-text.is-clamped-3 {
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   white-space: normal; line-height: 1.5;
 }
-.swarm-msg-text.is-muted { color: var(--ink-muted); }
-.swarm-kind-pill {
+.galaxia-msg-text.is-muted { color: var(--ink-muted); }
+.galaxia-kind-pill {
   display: inline-flex; align-items: center; padding: 1px 6px;
   font-size: 10.5px; font-weight: 600; border-radius: 999px;
   color: var(--ink-soft); background: var(--surface-hover);
   border: 1px solid var(--line); flex: none;
 }
-.swarm-msg-foot {
+.galaxia-msg-foot {
   display: flex; align-items: center; gap: 7px; margin-top: 2px; flex-wrap: wrap;
 }
-.swarm-msg-foot .hive-state { margin-left: auto; }
+.galaxia-msg-foot .hive-state { margin-left: auto; }
 
 /* Message clamp with soft fade */
-.swarm-msg-clamp { position: relative; }
-.swarm-msg-clamp:not(.is-expanded) .md-body {
+.galaxia-msg-clamp { position: relative; }
+.galaxia-msg-clamp:not(.is-expanded) .md-body {
   max-height: 128px; overflow: hidden;
   -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
   mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
 }
-.swarm-expand-btn {
+.galaxia-expand-btn {
   appearance: none; border: 0; background: none; padding: 3px 0 0;
   font: inherit; font-size: 11.5px; font-weight: 600; color: var(--blue);
   cursor: pointer;
 }
-.swarm-expand-btn:hover { text-decoration: underline; }
+.galaxia-expand-btn:hover { text-decoration: underline; }
 
 /* Autonomous step cards */
 .hive-step-card { border-left: 3px solid var(--line-strong); }
@@ -550,8 +550,8 @@ dialog.hive-modal {
 }
 
 /* ===== Tab 3: Members ===== */
-.swarm-member-list { display: grid; gap: 8px; }
-.swarm-member-card {
+.galaxia-member-list { display: grid; gap: 8px; }
+.galaxia-member-card {
   appearance: none; width: 100%; text-align: left; font: inherit; color: inherit;
   padding: 12px 13px; border-radius: 12px;
   background: var(--surface-paper); border: 1px solid var(--line);
@@ -559,64 +559,64 @@ dialog.hive-modal {
   box-shadow: var(--shadow-card);
   transition: border-color 0.14s var(--ease), background-color 0.14s var(--ease), box-shadow 0.14s var(--ease);
 }
-.swarm-member-card.is-lead {
+.galaxia-member-card.is-lead {
   background: var(--surface-glass);
   border-color: color-mix(in srgb, var(--blue) 28%, var(--line));
 }
-.swarm-member-card.is-clickable { cursor: pointer; }
-.swarm-member-card.is-clickable:hover {
+.galaxia-member-card.is-clickable { cursor: pointer; }
+.galaxia-member-card.is-clickable:hover {
   border-color: var(--blue);
   box-shadow: var(--shadow-hover);
 }
-.swarm-member-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.swarm-member-identity { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.swarm-member-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.swarm-member-name-row strong { font-size: 13px; color: var(--ink); }
-.swarm-member-name-row .hive-state { margin-left: auto; }
-.swarm-member-role {
+.galaxia-member-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.galaxia-member-identity { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.galaxia-member-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.galaxia-member-name-row strong { font-size: 13px; color: var(--ink); }
+.galaxia-member-name-row .hive-state { margin-left: auto; }
+.galaxia-member-role {
   font-size: 12px; color: var(--ink-soft);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.swarm-member-body { min-width: 0; }
-.swarm-member-message {
+.galaxia-member-body { min-width: 0; }
+.galaxia-member-message {
   margin: 0; font-size: 12px; line-height: 1.55; color: var(--ink-soft);
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere;
 }
-.swarm-member-message.is-empty { color: var(--ink-muted); font-style: normal; }
-.swarm-member-bottom {
+.galaxia-member-message.is-empty { color: var(--ink-muted); font-style: normal; }
+.galaxia-member-bottom {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding-top: 6px; border-top: 1px solid var(--line);
 }
-.swarm-member-bottom small { flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
+.galaxia-member-bottom small { flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
 
-.swarm-members-archive { margin-top: 12px; }
-.swarm-members-archive > summary {
+.galaxia-members-archive { margin-top: 12px; }
+.galaxia-members-archive > summary {
   list-style: none; cursor: pointer; user-select: none;
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 11.5px; font-weight: 700; color: var(--ink-muted);
   padding: 6px 2px; margin-bottom: 6px;
 }
-.swarm-members-archive > summary::-webkit-details-marker { display: none; }
-.swarm-members-archive .swarm-chevron { transition: transform 0.16s var(--ease); }
-.swarm-members-archive:not([open]) .swarm-chevron { transform: rotate(-90deg); }
+.galaxia-members-archive > summary::-webkit-details-marker { display: none; }
+.galaxia-members-archive .galaxia-chevron { transition: transform 0.16s var(--ease); }
+.galaxia-members-archive:not([open]) .galaxia-chevron { transform: rotate(-90deg); }
 
 /* ===== Tab 4: Original Axial Honeycomb Graph ===== */
 .hive-map-wrap {
   display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 360px;
 }
-.swarm-hive-topo-host {
+.galaxia-hive-topo-host {
   display: flex;
   flex-direction: column;
   width: 100%;
   min-width: 0;
 }
-.swarm-hive-topo-host .hive-map-wrap {
+.galaxia-hive-topo-host .hive-map-wrap {
   height: 360px;
   min-height: 320px;
 }
-.swarm-hive-topo-host .hive-node-icon .swarm-avatar-img,
-.swarm-hive-topo-host .swarm-avatar-badge .swarm-avatar-img {
+.galaxia-hive-topo-host .hive-node-icon .galaxia-avatar-img,
+.galaxia-hive-topo-host .galaxia-avatar-badge .galaxia-avatar-img {
   width: 100%;
   height: 100%;
   border-radius: 50%;
@@ -637,7 +637,7 @@ dialog.hive-modal {
 }
 .hive-map-stats strong.is-running { color: var(--blue); }
 .hive-map-sep { opacity: 0.45; }
-.swarm-graph-chain {
+.galaxia-graph-chain {
   font-size: 11px; font-weight: 600; color: var(--gold);
   background: var(--gold-soft);
   border: 1px solid color-mix(in srgb, var(--gold) 24%, transparent);
@@ -913,7 +913,7 @@ dialog.hive-modal {
 .hive-sheet-head {
   display: flex; align-items: center; gap: 9px; min-width: 0;
 }
-.hive-sheet-head .swarm-avatar-badge { width: 32px; height: 32px; }
+.hive-sheet-head .galaxia-avatar-badge { width: 32px; height: 32px; }
 .hive-sheet-dev-ico {
   width: 30px; height: 30px; border-radius: 9px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
@@ -1007,7 +1007,7 @@ dialog.hive-modal {
   transition: background-color 0.14s var(--ease);
 }
 .hive-sheet-row:hover { background: var(--surface-hover); }
-.hive-sheet-row .swarm-avatar-badge { width: 22px; height: 22px; }
+.hive-sheet-row .galaxia-avatar-badge { width: 22px; height: 22px; }
 .hive-sheet-row-title {
   flex: 1; min-width: 0; font-size: 12px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1051,30 +1051,30 @@ dialog.hive-modal {
 /* Shared panel host */
 .harness-workspace { display: flex; min-height: 0; min-width: 0; overflow: hidden; position: relative; container: swarm-workspace / inline-size; }
 .harness-workspace > .harness-main { flex: 1; }
-#swarm-open,
+#galaxia-open,
 #chief-starmap-open,
 #chief-drawer-open { gap: 5px; flex: none; color: var(--ink-soft); }
-#swarm-open[aria-expanded=true],
-#swarm-open.has-active-swarm,
+#galaxia-open[aria-expanded=true],
+#galaxia-open.has-active-galaxia,
 #chief-starmap-open[aria-expanded=true],
 #chief-drawer-open[aria-expanded=true] { color: var(--blue); background: var(--blue-soft); border-color: var(--blue); }
-#swarm-open small { padding: 1px 5px; font-size: 11px; border-radius: 6px; color: var(--blue); background: var(--blue-soft); }
-#chief-starmap-open[hidden], #chief-drawer-open[hidden], #swarm-open[hidden], #swarm-open small:empty, #swarm-panel[hidden], #swarm-panel [hidden] { display: none !important; }
+#galaxia-open small { padding: 1px 5px; font-size: 11px; border-radius: 6px; color: var(--blue); background: var(--blue-soft); }
+#chief-starmap-open[hidden], #chief-drawer-open[hidden], #galaxia-open[hidden], #galaxia-open small:empty, #galaxia-panel[hidden], #galaxia-panel [hidden] { display: none !important; }
 
 /* Inline /swarm chat card */
-.swarm-call {
+.galaxia-call {
   border: 1px solid var(--line); border-radius: 12px;
   background: var(--surface-paper); padding: 11px 13px; margin: 8px 0;
   display: grid; gap: 7px; box-shadow: var(--shadow-card);
 }
-.swarm-call > header, .swarm-reader-head, .swarm-panel-head, .swarm-scope {
+.galaxia-call > header, .galaxia-reader-head, .galaxia-panel-head, .galaxia-scope {
   display: flex; align-items: center; gap: 8px;
 }
-.swarm-call > header { justify-content: space-between; flex-wrap: wrap; }
-.swarm-call > header button { flex: none; }
-.swarm-call-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink-muted); }
-.swarm-call-step { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
-.swarm-call-step summary { cursor: pointer; }
+.galaxia-call > header { justify-content: space-between; flex-wrap: wrap; }
+.galaxia-call > header button { flex: none; }
+.galaxia-call-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink-muted); }
+.galaxia-call-step { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.galaxia-call-step summary { cursor: pointer; }
 
 /* Draggable split handle & Right Swarm Side Pane */
 body.is-resizing-col,
@@ -1082,7 +1082,7 @@ body.is-resizing-col * {
   cursor: col-resize !important;
   user-select: none !important;
 }
-.swarm-resizer {
+.galaxia-resizer {
   width: 8px;
   flex: none;
   cursor: col-resize;
@@ -1090,10 +1090,10 @@ body.is-resizing-col * {
   touch-action: none;
   outline: none;
 }
-.swarm-resizer:has(+ #swarm-panel[hidden]) {
+.galaxia-resizer:has(+ #galaxia-panel[hidden]) {
   display: none;
 }
-.swarm-resizer::after {
+.galaxia-resizer::after {
   content: "";
   position: absolute;
   top: 50%;
@@ -1105,15 +1105,15 @@ body.is-resizing-col * {
   background: transparent;
   transition: background 0.14s var(--ease), height 0.14s var(--ease);
 }
-.swarm-resizer:hover::after,
-.swarm-resizer:focus-visible::after,
-.swarm-resizer.is-dragging::after {
+.galaxia-resizer:hover::after,
+.galaxia-resizer:focus-visible::after,
+.galaxia-resizer.is-dragging::after {
   background: var(--blue);
   height: 52px;
 }
-#swarm-panel {
+#galaxia-panel {
   display: flex; flex-direction: column; min-height: 0; flex: none;
-  width: var(--swarm-width, clamp(340px, 38%, 500px));
+  width: var(--galaxia-width, clamp(340px, 38%, 500px));
   min-width: 280px;
   max-width: calc(100% - 280px);
   border-radius: 12px;
@@ -1123,75 +1123,75 @@ body.is-resizing-col * {
   overflow: hidden;
   color: var(--ink);
 }
-.swarm-panel-head {
+.galaxia-panel-head {
   padding: 0 12px; min-height: 44px; border-bottom: 1px solid var(--line);
   background: var(--surface-topbar); gap: 8px; flex: none;
 }
-.swarm-head-brand {
+.galaxia-head-brand {
   display: flex; align-items: center; gap: 7px; min-width: 0; margin-right: auto;
 }
-.swarm-head-brand svg { color: var(--blue); flex: none; }
-.swarm-head-title {
+.galaxia-head-brand svg { color: var(--blue); flex: none; }
+.galaxia-head-title {
   font-size: 13.5px; font-weight: 700; color: var(--ink);
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.swarm-head-status {
+.galaxia-head-status {
   display: inline-flex; align-items: center; gap: 5px; flex: none;
   font-size: 11.5px; font-weight: 600; color: var(--ink-muted); white-space: nowrap;
 }
-.swarm-head-dot {
+.galaxia-head-dot {
   width: 7px; height: 7px; border-radius: 999px; background: var(--ink-muted);
 }
-.swarm-head-status[data-tone="running"] { color: var(--blue); }
-.swarm-head-status[data-tone="running"] .swarm-head-dot { background: var(--blue); animation: swarmPulse 1.6s ease-in-out infinite; }
-.swarm-head-status[data-tone="done"] { color: var(--success); }
-.swarm-head-status[data-tone="done"] .swarm-head-dot { background: var(--success); }
-.swarm-head-status[data-tone="paused"] { color: var(--gold); }
-.swarm-head-status[data-tone="paused"] .swarm-head-dot { background: var(--gold); }
-.swarm-head-status[data-tone="failed"] { color: var(--danger); }
-.swarm-head-status[data-tone="failed"] .swarm-head-dot { background: var(--danger); }
-.swarm-panel-head .library-icon { font-size: 17px; flex: none; }
+.galaxia-head-status[data-tone="running"] { color: var(--blue); }
+.galaxia-head-status[data-tone="running"] .galaxia-head-dot { background: var(--blue); animation: swarmPulse 1.6s ease-in-out infinite; }
+.galaxia-head-status[data-tone="done"] { color: var(--success); }
+.galaxia-head-status[data-tone="done"] .galaxia-head-dot { background: var(--success); }
+.galaxia-head-status[data-tone="paused"] { color: var(--gold); }
+.galaxia-head-status[data-tone="paused"] .galaxia-head-dot { background: var(--gold); }
+.galaxia-head-status[data-tone="failed"] { color: var(--danger); }
+.galaxia-head-status[data-tone="failed"] .galaxia-head-dot { background: var(--danger); }
+.galaxia-panel-head .library-icon { font-size: 17px; flex: none; }
 
-.swarm-scope {
+.galaxia-scope {
   padding: 6px 12px; border-bottom: 1px solid var(--line);
   justify-content: space-between; font-size: 12px; background: var(--surface-subtle); flex: none;
 }
-.swarm-scope strong {
+.galaxia-scope strong {
   color: var(--ink-soft); font-weight: 600;
   white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
-.swarm-scope select { width: auto; max-width: 60%; height: 27px; font-size: 12px; }
+.galaxia-scope select { width: auto; max-width: 60%; height: 27px; font-size: 12px; }
 
-.swarm-panel-content { flex: 1; min-height: 0; overflow: hidden; }
-.swarm-panel-content > .hive-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.swarm-panel-content .hive-feed:has(.swarm-transcript) {
+.galaxia-panel-content { flex: 1; min-height: 0; overflow: hidden; }
+.galaxia-panel-content > .hive-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.galaxia-panel-content .hive-feed:has(.galaxia-transcript) {
   display: flex; flex-direction: column; padding: 10px 0 0 14px; overflow: hidden;
 }
 
-.swarm-reader-head {
+.galaxia-reader-head {
   flex: none; padding: 0 14px 10px 0; border-bottom: 1px solid var(--line);
 }
-.swarm-reader-title {
+.galaxia-reader-title {
   display: flex; align-items: baseline; gap: 7px; min-width: 0; flex: 1;
 }
-.swarm-reader-title strong {
+.galaxia-reader-title strong {
   white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
-.swarm-reader-title small { color: var(--ink-muted); font-size: 11px; white-space: nowrap; }
-.swarm-reader-head [data-reload] { margin-left: auto; flex: none; }
-.swarm-transcript {
+.galaxia-reader-title small { color: var(--ink-muted); font-size: 11px; white-space: nowrap; }
+.galaxia-reader-head [data-reload] { margin-left: auto; flex: none; }
+.galaxia-transcript {
   flex: 1; min-height: 0; user-select: text; white-space: normal;
   overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; overscroll-behavior-x: none;
   padding: 12px 14px 14px 0; overflow-wrap: anywhere;
 }
 
-.swarm-empty {
+.galaxia-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   height: 100%; text-align: center; font-size: 13px; color: var(--ink-muted);
   gap: 12px; padding: 22px; line-height: 1.65;
 }
-.swarm-empty strong { color: var(--ink); font-size: 15px; }
-.swarm-empty p { max-width: 240px; margin: 0; }
+.galaxia-empty strong { color: var(--ink); font-size: 15px; }
+.galaxia-empty p { max-width: 240px; margin: 0; }
 
 @keyframes swarmSpin { to { transform: rotate(360deg); } }
 @keyframes swarmPulse {
@@ -1215,9 +1215,9 @@ body.is-resizing-col * {
   .hive-route-flow,
   .hive-cell-pulse,
   .hive-map-sheet,
-  .swarm-pulse-dot,
-  .swarm-st-ico.is-running,
-  .swarm-head-status[data-tone="running"] .swarm-head-dot {
+  .galaxia-pulse-dot,
+  .galaxia-st-ico.is-running,
+  .galaxia-head-status[data-tone="running"] .galaxia-head-dot {
     animation: none !important;
   }
   .hive-cell-group,
@@ -1232,9 +1232,9 @@ body.is-resizing-col * {
   .hive-header, .hive-lead-bar, .hive-controls { padding-inline: 10px; }
 }
 @container swarm-workspace (width < 640px) {
-  .swarm-resizer { display: none; }
-  #swarm-panel { position: absolute; inset: 0 8px 8px 0; width: auto; min-width: 0; max-width: none; z-index: 15; }
-  .harness-main:has(+ .swarm-resizer + #swarm-panel:not([hidden])),
-  .harness-main:has(+ #swarm-panel:not([hidden])) { visibility: hidden; }
+  .galaxia-resizer { display: none; }
+  #galaxia-panel { position: absolute; inset: 0 8px 8px 0; width: auto; min-width: 0; max-width: none; z-index: 15; }
+  .harness-main:has(+ .galaxia-resizer + #galaxia-panel:not([hidden])),
+  .harness-main:has(+ #galaxia-panel:not([hidden])) { visibility: hidden; }
 }
-@container swarm-workspace (width < 530px) { #swarm-open span { display: none; } }
+@container swarm-workspace (width < 530px) { #galaxia-open span { display: none; } }

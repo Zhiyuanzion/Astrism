@@ -1131,7 +1131,7 @@ pub(crate) async fn run_agent_terminal(
     working_dir: Option<&str>,
     model: Option<&str>,
 ) -> Result<String, String> {
-    if super::native_agent::is_native(agent_type) {
+    if super::aureole_agent::is_native(agent_type) {
         return Err("Aureole 是应用内代理，请通过新建对话使用，不启动终端".into());
     }
 
@@ -1682,7 +1682,7 @@ pub async fn herdr_agent_create(
     if cwd.is_empty() {
         return Err("项目目录不能为空".to_string());
     }
-    if super::native_agent::is_native(&agent) {
+    if super::aureole_agent::is_native(&agent) {
         let cfg = state.config.read().await;
         check_agent_dispatch_allowed(&cfg, &agent, false)?;
         if cfg.plugins.is_plugin_disabled("magpie") {
@@ -1692,7 +1692,7 @@ pub async fn herdr_agent_create(
     }
     let now = now_ms();
     static NATIVE_SESSIONS: AtomicU64 = AtomicU64::new(1);
-    let native = super::native_agent::is_native(&agent);
+    let native = super::aureole_agent::is_native(&agent);
     let id = if native {
         format!("chat-native-{now}-{}", NATIVE_SESSIONS.fetch_add(1, Ordering::Relaxed))
     } else { format!("chat-{}-{now}", now % 100_000) };
@@ -1770,7 +1770,7 @@ pub async fn herdr_agent_fork(
 
 #[tauri::command]
 pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let native = state.agent_sessions.read().await.iter().any(|s| s.id == id && super::native_agent::is_native(&s.agent));
+    let native = state.agent_sessions.read().await.iter().any(|s| s.id == id && super::aureole_agent::is_native(&s.agent));
     if native && super::run_control::herdr_running_turns()?.iter().any(|t|
         serde_json::to_value(t).ok().and_then(|v| v["session_id"].as_str().map(str::to_owned)).as_deref()==Some(&id)) {
         return Err("请先停止原生会话，完成当前轮次后再删除".into());
@@ -1789,7 +1789,7 @@ pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: 
             }
         }
     }
-    if native { super::native_agent::delete(&state.config_path, &id)?; }
+    if native { super::aureole_agent::delete(&state.config_path, &id)?; }
     crate::mcp_bridge::delete_persisted_ui_widgets(&state.config_path, &id);
     let deleted = update_agent_sessions(&state, |sessions| {
         Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
@@ -1949,7 +1949,7 @@ async fn dispatch_chat_inner(
     approval_mode: Option<String>,
     plan_acceptance: Option<super::hypernova::PlanAcceptance>,
 ) -> Result<Value, String> {
-    if plan_acceptance.is_some()&&!super::native_agent::is_native(&session.agent){return Err("仅 Aureole 支持执行已审阅计划".into());}
+    if plan_acceptance.is_some()&&!super::aureole_agent::is_native(&session.agent){return Err("仅 Aureole 支持执行已审阅计划".into());}
     let canonical = crate::plugins::agents::canonical_key(&session.agent).unwrap_or(&session.agent);
     let trace = super::agent_engine::TraceHandle::start(
         "chat",
@@ -1961,7 +1961,7 @@ async fn dispatch_chat_inner(
         thinking,
         prompt,
     );
-    if super::native_agent::is_native(&session.agent) {
+    if super::aureole_agent::is_native(&session.agent) {
         {
             let cfg = state.config.read().await;
             if let Err(err) = check_agent_dispatch_allowed(&cfg, &session.agent, false) {
@@ -2240,7 +2240,7 @@ fn validate_native_cwd(cwd: &str) -> Result<PathBuf, String> {
 }
 
 fn build_native_agent_argv(session: &AgentChatSession) -> Result<Vec<String>, String> {
-    if super::native_agent::is_native(&session.agent) {
+    if super::aureole_agent::is_native(&session.agent) {
         return Err("Aureole 在 Astrism 内运行，没有外部 CLI".into());
     }
     let key = normalize_agent_key(&session.agent);

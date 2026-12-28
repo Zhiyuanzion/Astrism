@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::{HubConfig,NexusState};
+use crate::models::{HubConfig,StellaState};
 use std::sync::Arc;
 use tokio::{io::{AsyncBufReadExt,AsyncReadExt,AsyncWriteExt,BufReader},net::{TcpListener,TcpStream},sync::RwLock};
 
@@ -12,7 +12,7 @@ fn fixture(dir:&Path,base:&str)->(Arc<AppState>,AgentChatSession){
         plugin_events:Default::default(),window_state_path:dir.join("window.json"),last_maximized:Default::default(),
         herdr:crate::commands::herdr::HerdClient::default(),agent_sessions_path:dir.join("sessions.json"),
         agent_sessions:RwLock::new(vec![session.clone()]),subagent_ext_path:dir.join("ext.ts"),
-        nexus_state_path:dir.join("nexus.json"),nexus_state:RwLock::new(NexusState::default()),
+        stella_state_path:dir.join("nexus.json"),stella_state:RwLock::new(StellaState::default()),
         mirage_state_path:dir.join("mirage.json"),mirage_state:Default::default(),mcp:None}),session)
 }
 fn routes()->RouteGroup{
@@ -172,7 +172,7 @@ async fn actual_alignment_approval_and_four_tier_galaxia_execution_use_native_ga
         assert_eq!(step.attempts[0].actual_effort.as_deref(),Some(if index==0{"low"}else{"high"}));
     }
     assert!(complete.swarm_room_id.is_some());
-    assert!(state.nexus_state.read().await.swarm_rooms.iter().any(|r|Some(&r.id)==complete.swarm_room_id.as_ref()&&crate::plugins::lumen::normalize_cwd(&r.project_dir)==complete.scope.cwd));
+    assert!(state.stella_state.read().await.swarm_rooms.iter().any(|r|Some(&r.id)==complete.swarm_room_id.as_ref()&&crate::plugins::lumen::normalize_cwd(&r.project_dir)==complete.scope.cwd));
     server.await.unwrap();assert!(state.mcp.is_none());
 }
 // Avoid shadowing the fixture's gateway URL in the first integration test.
@@ -209,7 +209,7 @@ async fn cancel_live_routed_worker_marks_exact_room_and_prevents_replay(){
     crate::commands::stella::galaxia::cancel_hypernova_room(&state,None,&sess.id,&sess.cwd,&room,turn).await;
     let stopped=tokio::time::timeout(std::time::Duration::from_secs(10),worker).await.unwrap().unwrap();
     assert!(stopped.is_err());
-    let snapshot=state.nexus_state.read().await;
+    let snapshot=state.stella_state.read().await;
     let hive=snapshot.swarm_rooms.iter().find(|r|r.id==room).unwrap().hive.as_ref().unwrap();
     assert_eq!(hive.status,"cancelled");assert!(hive.steps.iter().all(|s|!matches!(s.status.as_str(),"running"|"pending"|"working")));
     drop(snapshot);

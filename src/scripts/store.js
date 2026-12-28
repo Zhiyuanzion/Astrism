@@ -35,8 +35,8 @@ export const store = {
     logsBySession: new Map(),
     wsStatus: "idle",
   },
-  nexus: {
-    chief_name: "中枢",
+  stella: {
+    chief_name: "Stella",
     chief_avatar: DEFAULT_CHIEF_AVATAR,
     brain_model: "",
     brain_reasoning_effort: null,
@@ -57,7 +57,7 @@ export const store = {
     streamingText: "",
     streamingTools: [],
     thinking: false,
-    swarmStreaming: {},
+    galaxiaStreaming: {},
     delegateFeed: [],
   },
 };

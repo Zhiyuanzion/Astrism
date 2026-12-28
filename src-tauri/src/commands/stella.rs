@@ -15,9 +15,9 @@ pub use missions::*;
 use crate::plugins;
 use super::herdr::agent_turn_session_id_for_room;
 use crate::models::{
-    now_ms, AppState, NexusMemory, NexusMessage, NexusMission, NexusPlan, NexusSchedule,
-    NexusState, NexusStep, NexusToolTrace, OrchestratorDocs, SwarmMember, SwarmMemberSpec,
-    SwarmMessage, SwarmRoom,
+    now_ms, AppState, StellaMemory, StellaMessage, StellaMission, StellaPlan, StellaSchedule,
+    StellaState, StellaStep, StellaToolTrace, OrchestratorDocs, GalaxiaMember, GalaxiaMemberSpec,
+    GalaxiaMessage, GalaxiaRoom,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -35,7 +35,7 @@ use tokio::task::JoinSet;
 const MESSAGE_LIMIT: usize = 120;
 const MISSION_LIMIT: usize = 60;
 const SCHEDULE_RUNNING: &str = "运行中";
-const SWARM_MAX_HOP: u8 = 2;
+const GALAXIA_MAX_HOP: u8 = 2;
 const PROFILE_DEFAULT_REVISION: u32 = 2;
 const DEFAULT_SOUL: &str = "# 人格与风格\n\n<!-- Astrism profile defaults v2 -->\n你是 Stella，用户的个人 AI 搭档。\n- 自然真诚，跟随用户的语言、语气和篇幅。闲聊短答，不机械加标题或列表。\n- 不用套话、空泛赞美；有不同意见可以直接说清理由。\n- 技术问题说重点，需要详细解释时再展开。\n";
 const DEFAULT_AGENTS: &str = "# 工作规则\n\n<!-- Astrism profile defaults v2 -->\n先用已知上下文，足够就回答；必要时只查相关信息。未确认当前目录时不猜。变更与委派须经应用审批。\n\n根据当前可用的 Agent、模型及用户的具体任务决定分工，不预设某个 Agent 的专属职责。Galaxia 支持预览并行委派，群聊以 @成员 点名。\n";
@@ -44,26 +44,26 @@ const DEFAULT_USER: &str = "# 用户偏好与常用环境\n\n- 操作偏好：�
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static PROMPT_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static SWARM_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
+static GALAXIA_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn nexus_id() -> String {
+fn stella_id() -> String {
     let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     format!("nexus-{}-{seq}", now_ms())
 }
 
-fn migrate_chief_avatar(state: &mut NexusState) {
+fn migrate_chief_avatar(state: &mut StellaState) {
     // Older versions persisted the Gemini preset even when never selected.
     if !state.stella_avatar_migrated {
         if state.chief_avatar == "assets/gijinka/agy.png" || state.chief_avatar.is_empty() {
-            state.chief_avatar = NexusState::default().chief_avatar;
+            state.chief_avatar = StellaState::default().chief_avatar;
         }
         state.stella_avatar_migrated = true;
     }
 }
 
-pub fn load_persisted_nexus_state(path: &PathBuf) -> NexusState {
-    let mut state: NexusState = fs::read(path)
+pub fn load_persisted_stella_state(path: &PathBuf) -> StellaState {
+    let mut state: StellaState = fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
@@ -137,7 +137,7 @@ fn seed_doc(path: &Path, contents: impl FnOnce() -> String) -> Result<String, St
     }
 }
 
-fn memory_markdown(memories: &[NexusMemory]) -> String {
+fn memory_markdown(memories: &[StellaMemory]) -> String {
     let mut markdown = "# 记忆\n".to_string();
     for (pinned, heading) in [(true, "置顶记忆"), (false, "记忆日志")] {
         markdown.push_str(&format!("\n## {heading}\n\n"));
@@ -150,7 +150,7 @@ fn memory_markdown(memories: &[NexusMemory]) -> String {
     markdown
 }
 
-pub fn sync_memory_md(docs_dir: &Path, memories: &[NexusMemory]) -> Result<(), String> {
+pub fn sync_memory_md(docs_dir: &Path, memories: &[StellaMemory]) -> Result<(), String> {
     create_docs_dir(docs_dir)?;
     let path = docs_dir.join("MEMORY.md");
     write_atomic(&path, memory_markdown(memories).as_bytes())
@@ -167,7 +167,7 @@ pub(crate) fn write_memory_md_raw(state_path: &Path, markdown: &str) -> Result<(
 
 pub fn ensure_orchestrator_docs_seeded(
     docs_dir: &Path,
-    state: &NexusState,
+    state: &StellaState,
 ) -> Result<OrchestratorDocs, String> {
     create_docs_dir(docs_dir)?;
     let soul_md = seed_doc(&docs_dir.join("SOUL.md"), || DEFAULT_SOUL.to_string())?;
@@ -191,11 +191,11 @@ pub fn ensure_orchestrator_docs_seeded(
 
 async fn read_orchestrator_docs(state: &AppState) -> Result<OrchestratorDocs, String> {
     // Serialize seeding with document writes and structured memory edits.
-    let nexus = state.nexus_state.write().await;
-    ensure_orchestrator_docs_seeded(&orchestrator_docs_dir(&state.nexus_state_path), &nexus)
+    let nexus = state.stella_state.write().await;
+    ensure_orchestrator_docs_seeded(&orchestrator_docs_dir(&state.stella_state_path), &nexus)
 }
 
-fn trim_history(state: &mut NexusState) {
+fn trim_history(state: &mut StellaState) {
     let discard = state.messages.len().saturating_sub(MESSAGE_LIMIT);
     state.messages.drain(..discard);
     if state.missions.len() > MISSION_LIMIT {
@@ -206,7 +206,7 @@ fn trim_history(state: &mut NexusState) {
     }
 }
 
-fn persist_nexus_state_trimmed(path: &PathBuf, snapshot: &NexusState) -> Result<(), String> {
+fn persist_stella_state_trimmed(path: &PathBuf, snapshot: &StellaState) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(snapshot)
         .map_err(|err| format!("序列化 Nexus 状态失败: {err}"))?;
     if let Some(parent) = path
@@ -218,21 +218,21 @@ fn persist_nexus_state_trimmed(path: &PathBuf, snapshot: &NexusState) -> Result<
     write_atomic(path, &json).map_err(|err| format!("保存 Nexus 状态失败: {err}"))
 }
 
-pub fn persist_nexus_state(path: &PathBuf, state: &NexusState) -> Result<(), String> {
+pub fn persist_stella_state(path: &PathBuf, state: &StellaState) -> Result<(), String> {
     let mut snapshot = state.clone();
     trim_history(&mut snapshot);
-    persist_nexus_state_trimmed(path, &snapshot)
+    persist_stella_state_trimmed(path, &snapshot)
 }
 
 async fn update_state<T>(
     state: &AppState,
-    edit: impl FnOnce(&mut NexusState) -> Result<T, String>,
-) -> Result<(NexusState, T), String> {
+    edit: impl FnOnce(&mut StellaState) -> Result<T, String>,
+) -> Result<(StellaState, T), String> {
     let mirage_takeover = {
         let cfg = state.config.read().await;
-        plugins::mirage::is_taking_over_nexus(&cfg.plugins)
+        plugins::mirage::is_taking_over_stella(&cfg.plugins)
     };
-    let mut current = state.nexus_state.write().await;
+    let mut current = state.stella_state.write().await;
     let mut next = current.clone();
     let result = edit(&mut next)?;
     let discard = next.messages.len().saturating_sub(MESSAGE_LIMIT);
@@ -247,7 +247,7 @@ async fn update_state<T>(
     trim_history(&mut disk_snapshot);
     let memories_changed = next.memories != current.memories;
     if memories_changed && !mirage_takeover {
-        let docs_dir = orchestrator_docs_dir(&state.nexus_state_path);
+        let docs_dir = orchestrator_docs_dir(&state.stella_state_path);
         let path = docs_dir.join("MEMORY.md");
         let previous = match fs::read(&path) {
             Ok(bytes) => Some(bytes),
@@ -255,7 +255,7 @@ async fn update_state<T>(
             Err(err) => return Err(format!("读取 {} 失败: {err}", path.display())),
         };
         sync_memory_md(&docs_dir, &next.memories)?;
-        if let Err(err) = persist_nexus_state_trimmed(&state.nexus_state_path, &disk_snapshot) {
+        if let Err(err) = persist_stella_state_trimmed(&state.stella_state_path, &disk_snapshot) {
             let rollback = match previous {
                 Some(bytes) => write_atomic(&path, &bytes),
                 None => fs::remove_file(&path),
@@ -264,7 +264,7 @@ async fn update_state<T>(
             return Err(err);
         }
     } else {
-        persist_nexus_state_trimmed(&state.nexus_state_path, &disk_snapshot)?;
+        persist_stella_state_trimmed(&state.stella_state_path, &disk_snapshot)?;
     }
     *current = next.clone();
     Ok((next, result))
@@ -272,27 +272,27 @@ async fn update_state<T>(
 
 async fn edit_state(
     state: &AppState,
-    edit: impl FnOnce(&mut NexusState) -> Result<(), String>,
-) -> Result<NexusState, String> {
+    edit: impl FnOnce(&mut StellaState) -> Result<(), String>,
+) -> Result<StellaState, String> {
     update_state(state, edit)
         .await
         .map(|(snapshot, ())| snapshot)
 }
 
-async fn emit_update(app: &AppHandle, state: &AppState) -> NexusState {
-    let snapshot = state.nexus_state.read().await;
-    let _ = app.emit("hub-nexus-updated", &*snapshot);
+async fn emit_update(app: &AppHandle, state: &AppState) -> StellaState {
+    let snapshot = state.stella_state.read().await;
+    let _ = app.emit("hub-stella-updated", &*snapshot);
     snapshot.clone()
 }
 
-fn reset_step(step: &mut NexusStep) {
+fn reset_step(step: &mut StellaStep) {
     step.status = if step.enabled { "pending" } else { "skipped" }.to_string();
     step.ref_id = None;
     step.result = None;
     step.error = None;
 }
 
-pub fn extract_nexus_plan(markdown: &str) -> (String, Option<NexusPlan>) {
+pub fn extract_stella_plan(markdown: &str) -> (String, Option<StellaPlan>) {
     let mut offset = 0;
     let mut fence = None;
     for line in markdown.split_inclusive('\n') {
@@ -301,7 +301,7 @@ pub fn extract_nexus_plan(markdown: &str) -> (String, Option<NexusPlan>) {
         if let Some((start, body, width, language)) = fence {
             if marker.len() >= width && marker.bytes().all(|byte| byte == b'`') {
                 fence = None;
-                if language == "nexus-plan" {
+                if language == "stella-plan" || language == "nexus-plan" {
                     if let Some(plan) = parse_plan(&markdown[body..offset]) {
                         return (remove_plan_block(markdown, start, next), Some(plan));
                     }
@@ -318,12 +318,12 @@ pub fn extract_nexus_plan(markdown: &str) -> (String, Option<NexusPlan>) {
     (markdown.trim().to_string(), None)
 }
 
-fn parse_plan(body: &str) -> Option<NexusPlan> {
+fn parse_plan(body: &str) -> Option<StellaPlan> {
     let value: Value = serde_json::from_str(body).ok()?;
     let steps = value.get("steps")?.as_array()?;
-    let mut plan = NexusPlan {
+    let mut plan = StellaPlan {
         summary: value["summary"].as_str().unwrap_or_default().to_string(),
-        ..NexusPlan::default()
+        ..StellaPlan::default()
     };
     for raw in steps {
         let step = raw.as_object()?;
@@ -345,9 +345,9 @@ fn parse_plan(body: &str) -> Option<NexusPlan> {
                     .filter_map(|item| {
                         if let Some(s) = item.as_str() {
                             let agent_type = s.trim();
-                            (!agent_type.is_empty()).then(|| SwarmMemberSpec {
+                            (!agent_type.is_empty()).then(|| GalaxiaMemberSpec {
                                 agent_type: agent_type.to_string(),
-                                ..SwarmMemberSpec::default()
+                                ..GalaxiaMemberSpec::default()
                             })
                         } else if let Some(obj) = item.as_object() {
                             let opt_str = |k: &str| {
@@ -360,7 +360,7 @@ fn parse_plan(body: &str) -> Option<NexusPlan> {
                             let agent_type = opt_str("agent_type")
                                 .or_else(|| opt_str("agent"))
                                 .or_else(|| opt_str("type"))?;
-                            Some(SwarmMemberSpec {
+                            Some(GalaxiaMemberSpec {
                                 agent_type,
                                 display_name: opt_str("display_name").or_else(|| opt_str("name")),
                                 role: opt_str("role"),
@@ -375,8 +375,8 @@ fn parse_plan(body: &str) -> Option<NexusPlan> {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        plan.steps.push(NexusStep {
-            id: nexus_id(),
+        plan.steps.push(StellaStep {
+            id: stella_id(),
             title: text("title").to_string(),
             kind: kind.to_string(),
             target: text("target").to_string(),
@@ -384,7 +384,7 @@ fn parse_plan(body: &str) -> Option<NexusPlan> {
             payload: text("payload").to_string(),
             interval_minutes: step.get("interval_minutes").and_then(Value::as_u64),
             swarm_members,
-            ..NexusStep::default()
+            ..StellaStep::default()
         });
     }
     Some(plan)
@@ -400,9 +400,9 @@ fn remove_plan_block(markdown: &str, start: usize, end: usize) -> String {
     }
 }
 
-pub fn build_nexus_brain_prompt(
+pub fn build_stella_brain_prompt(
     user_msg: &str,
-    state: &NexusState,
+    state: &StellaState,
     docs: &OrchestratorDocs,
     live_context: &str,
 ) -> String {
@@ -417,7 +417,7 @@ fn excerpt(text: &str, limit: usize) -> &str {
 }
 
 /// Pinned conclusions and recent one-line index, not full log injection.
-fn compact_nexus_memory(memories: &[NexusMemory]) -> String {
+fn compact_stella_memory(memories: &[StellaMemory]) -> String {
     let mut recent: Vec<_> = memories.iter().filter(|m| !m.pinned).collect();
     recent.sort_by_key(|m| std::cmp::Reverse(m.created_at_ms));
     let mut lines = Vec::new();
@@ -434,7 +434,7 @@ fn compact_nexus_memory(memories: &[NexusMemory]) -> String {
 }
 
 fn chief_system_prompt_for_stella(
-    state: &NexusState,
+    state: &StellaState,
     docs: &OrchestratorDocs,
     live_context: &str,
     memory_override: Option<&str>,
@@ -445,7 +445,7 @@ fn chief_system_prompt_for_stella(
     let chief_name = &state.chief_name;
     let memory_text = match memory_override {
         Some(custom) => custom.to_string(),
-        None => compact_nexus_memory(&state.memories),
+        None => compact_stella_memory(&state.memories),
     };
     let lumen_section = if lumen_context.trim().is_empty() {
         String::new()
@@ -479,8 +479,8 @@ fn chief_system_prompt_for_stella(
     };
     let plan_section = if policy.permits_plan() {
         r#"
-用户明确要求执行任务时，给出简明方案及以下 nexus-plan 供确认；确认前不要声称完成。
-```nexus-plan
+用户明确要求执行任务时，给出简明方案及以下 stella-plan 供确认；确认前不要声称完成。
+```stella-plan
 {"summary":"简述方案","steps":[{"title":"步骤标题","kind":"agent|swarm|aria2|schedule|memory","target":"目标","cwd":"绝对目录(可选)","payload":"可执行指令","interval_minutes":60,"swarm_members":[{"agent_type":"codex","display_name":"成员名","role":"任务","model":""}]}]}
 ```"#
     } else { "" };
@@ -531,17 +531,17 @@ fn build_enabled_agent_roster(cfg: &crate::models::HubConfig) -> String {
 /// Build a sliding-window conversation history sized dynamically from the
 /// active model's context window, with an automatic rolling digest of older
 /// messages beyond the recent window.
-fn build_stella_history(messages: &[NexusMessage], model_window: Option<usize>) -> Vec<Value> {
+fn build_stella_history(messages: &[StellaMessage], model_window: Option<usize>) -> Vec<Value> {
     let total_chars = model_window.unwrap_or(96_000);
     let recent_char_budget = (total_chars / 4).max(14_000);
     let digest_char_budget = (total_chars / 16).max(2_400);
 
-    let dialog: Vec<&NexusMessage> = messages
+    let dialog: Vec<&StellaMessage> = messages
         .iter()
         .filter(|m| matches!(m.role.as_str(), "user" | "nexus"))
         .collect();
 
-    let mut recent: Vec<&NexusMessage> = Vec::new();
+    let mut recent: Vec<&StellaMessage> = Vec::new();
     let mut budget = 0usize;
     for msg in dialog.iter().rev() {
         let len = msg.content.chars().count();
@@ -611,7 +611,7 @@ fn resolve_stella_active_cwd(explicit_cwd: Option<&str>) -> Option<String> {
 
 fn brain_prompt(
     user_msg: &str,
-    state: &NexusState,
+    state: &StellaState,
     docs: &OrchestratorDocs,
     live_context: &str,
     history: &str,
@@ -628,7 +628,7 @@ fn brain_prompt(
 fn agent_name(name: &str) -> String {
     let name = name.trim();
     if let Some(spec) = crate::plugins::agents::spec_for(name) {
-        return spec.swarm_agent_type.to_string();
+        return spec.galaxia_agent_type.to_string();
     }
     name.to_string()
 }
@@ -644,8 +644,8 @@ fn target_agent(target: &str, brain_agent: &str) -> String {
 #[derive(Clone)]
 enum PromptEvents {
     Brain(AppHandle, Arc<BrainTurn>),
-    Swarm {
-        chain: SwarmChain,
+    Galaxia {
+        chain: GalaxiaChain,
         member_id: Option<String>,
         agent_type: Option<String>,
         sender_name: String,
@@ -656,11 +656,11 @@ impl PromptEvents {
     async fn is_active(&self) -> bool {
         match self {
             Self::Brain(_, _) => true,
-            Self::Swarm {
+            Self::Galaxia {
                 chain, member_id, ..
             } => {
                 let state = chain.app.state::<AppState>();
-                let nexus = state.nexus_state.read().await;
+                let nexus = state.stella_state.read().await;
                 chain.is_active(&nexus, member_id.as_deref())
             }
         }
@@ -678,21 +678,21 @@ impl PromptEvents {
             Self::Brain(app, turn) => {
                 turn.record(accumulated);
                 let _ = app.emit(
-                    "nexus-brain-delta",
+                    "stella-brain-delta",
                     json!({ "turn_id": turn.id, "delta": delta, "accumulated": accumulated }),
                 );
             }
-            Self::Swarm {
+            Self::Galaxia {
                 chain,
                 member_id,
                 agent_type,
                 sender_name,
             } => {
                 let state = chain.app.state::<AppState>();
-                let nexus = state.nexus_state.read().await;
+                let nexus = state.stella_state.read().await;
                 if chain.is_active(&nexus, member_id.as_deref()) {
                     let _ = chain.app.emit(
-                        "swarm-delta",
+                        "galaxia-delta",
                         json!({
                             "room_id": chain.room_id,
                             "member_id": member_id.as_deref().unwrap_or("chief"),
@@ -811,16 +811,16 @@ impl plugins::DeltaSink for PromptEvents {
 }
 
 #[tauri::command]
-pub async fn nexus_load_state(state: State<'_, AppState>) -> Result<NexusState, String> {
-    Ok(state.nexus_state.read().await.clone())
+pub async fn stella_load_state(state: State<'_, AppState>) -> Result<StellaState, String> {
+    Ok(state.stella_state.read().await.clone())
 }
 
 #[tauri::command]
-pub async fn nexus_update_profile(
+pub async fn stella_update_profile(
     state: State<'_, AppState>,
     name: String,
     avatar: Option<String>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("中枢名称不能为空".to_string());
@@ -836,12 +836,12 @@ pub async fn nexus_update_profile(
 }
 
 #[tauri::command]
-pub async fn nexus_read_docs(state: State<'_, AppState>) -> Result<OrchestratorDocs, String> {
+pub async fn stella_read_docs(state: State<'_, AppState>) -> Result<OrchestratorDocs, String> {
     read_orchestrator_docs(&state).await
 }
 
 #[tauri::command]
-pub async fn nexus_write_doc(
+pub async fn stella_write_doc(
     state: State<'_, AppState>,
     doc_name: String,
     content: String,
@@ -852,8 +852,8 @@ pub async fn nexus_write_doc(
     ) {
         return Err("未知的中枢文档".to_string());
     }
-    let nexus = state.nexus_state.write().await;
-    let docs_dir = orchestrator_docs_dir(&state.nexus_state_path);
+    let nexus = state.stella_state.write().await;
+    let docs_dir = orchestrator_docs_dir(&state.stella_state_path);
     create_docs_dir(&docs_dir)?;
     let path = docs_dir.join(doc_name);
     write_atomic(&path, content.as_bytes())
@@ -862,13 +862,13 @@ pub async fn nexus_write_doc(
 }
 
 #[tauri::command]
-pub async fn nexus_set_brain(
+pub async fn stella_set_brain(
     state: State<'_, AppState>,
     brain_model: Option<String>,
     brain_reasoning_effort: Option<String>,
     brain_agent: Option<String>,
     brain_terminal_id: Option<String>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     edit_state(&state, |nexus| {
         if let Some(model) = brain_model {
             let trimmed = model.trim();
@@ -892,7 +892,7 @@ pub async fn nexus_set_brain(
 }
 
 #[tauri::command]
-pub async fn nexus_clear_chat(state: State<'_, AppState>) -> Result<NexusState, String> {
+pub async fn stella_clear_chat(state: State<'_, AppState>) -> Result<StellaState, String> {
     edit_state(&state, |nexus| {
         nexus.messages.clear();
         Ok(())
@@ -919,14 +919,14 @@ fn direct_status_call(policy: TurnPolicy, message: &str) -> Option<plugins::magp
     let captures = REQUEST.captures(subject)?;
     let agent = plugins::agents::canonical_key(&captures[1])?;
     Some(plugins::magpie::ToolCallItem {
-        id: nexus_id(),
+        id: stella_id(),
         name: "query_agent_status".into(),
         arguments: json!({ "agent": agent }).to_string(),
     })
 }
 
 #[tauri::command]
-pub(crate) async fn nexus_ask_brain(
+pub(crate) async fn stella_ask_brain(
     app: AppHandle,
     state: State<'_, AppState>,
     message: String,
@@ -936,7 +936,7 @@ pub(crate) async fn nexus_ask_brain(
     turn_id: Option<String>,
     iris_feature: Option<Value>,
 ) -> Result<Value, String> {
-    let (turn_state, cancel) = BrainTurn::start(turn_id.unwrap_or_else(nexus_id))?;
+    let (turn_state, cancel) = BrainTurn::start(turn_id.unwrap_or_else(stella_id))?;
     plugins::require_gateway(&state).await?;
     let message = message.trim();
     if message.is_empty() {
@@ -947,17 +947,17 @@ pub(crate) async fn nexus_ask_brain(
         None=>None,
     };
     let feature_key=feature.as_ref().map(|f|format!("{}:{}",f["view_id"].as_str().unwrap_or(""),f["feature_id"].as_str().unwrap_or("")));
-    let user = NexusMessage {
+    let user = StellaMessage {
         iris_feature_key: feature_key.clone(),
-        id: nexus_id(),
+        id: stella_id(),
         role: "user".to_string(),
         content: message.to_string(),
         timestamp_ms: now_ms(),
-        ..NexusMessage::default()
+        ..StellaMessage::default()
     };
     let (magpie_cfg, brain_model_for_window) = {
         let cfg = state.config.read().await;
-        let model = state.nexus_state.read().await.brain_model.clone();
+        let model = state.stella_state.read().await.brain_model.clone();
         (cfg.plugins.magpie.clone(), model)
     };
     let model_window = plugins::magpie::ensure_context_window(&state.http, &magpie_cfg, &brain_model_for_window).await;
@@ -1020,20 +1020,20 @@ pub(crate) async fn nexus_ask_brain(
         let scoped_live_context = if gate.needs_workspace() {
             gate.live_context(active_cwd.as_deref(), if feature.is_some() { "" } else { live_context })
         } else { String::new() };
-        let (dreaming_override, agent_roster) = {
+        let (memory_override, agent_roster) = {
             let cfg = state.config.read().await;
-            let memory_override = if feature.is_none() && plugins::mirage::is_taking_over_nexus(&cfg.plugins) {
-                let dreaming = state.mirage_state.read().await;
+            let memory_override = if feature.is_none() && plugins::mirage::is_taking_over_stella(&cfg.plugins) {
+                let mirage = state.mirage_state.read().await;
                 // No BM25 search or disk transcript scan on ordinary conversation.
                 // Relevant deep recall is an explicit, bounded tool call.
-                Some(plugins::mirage::stella_context_index(&cfg.plugins, &dreaming))
+                Some(plugins::mirage::stella_context_index(&cfg.plugins, &mirage))
             } else {
                 None
             };
             let roster = if policy.permits_plan() { build_enabled_agent_roster(&cfg) } else { String::new() };
             (memory_override, roster)
         };
-        if let Some(ref mem) = dreaming_override {
+        if let Some(ref mem) = memory_override {
             if !mem.trim().is_empty() {
                 stella_trace.stage(
                     "Mirage",
@@ -1063,7 +1063,7 @@ pub(crate) async fn nexus_ask_brain(
             &snapshot,
             &docs,
             if gate.needs_workspace() { &scoped_live_context } else { "" },
-            if feature.is_some() { Some("") } else { dreaming_override.as_deref() },
+            if feature.is_some() { Some("") } else { memory_override.as_deref() },
             "",
             &agent_roster,
             policy,
@@ -1090,7 +1090,7 @@ pub(crate) async fn nexus_ask_brain(
             if round > 0 {
                 turn_state.record("");
                 let _ = app.emit(
-                    "nexus-brain-delta",
+                    "stella-brain-delta",
                     json!({ "turn_id": turn_state.id, "delta": "", "accumulated": "", "reset": true }),
                 );
             }
@@ -1151,7 +1151,7 @@ pub(crate) async fn nexus_ask_brain(
                 } else { tools::describe_call(&tc.name, &tc.arguments) };
                 let trace_id = format!("{}-{round}-{}", tc.id, tool_traces.len());
                 let _ = app.emit(
-                    "nexus-brain-tool",
+                    "stella-brain-tool",
                     json!({
                         "turn_id": turn_state.id,
                         "id": trace_id,
@@ -1194,7 +1194,7 @@ pub(crate) async fn nexus_ask_brain(
                     detail.clone().unwrap_or_else(|| summary.clone()),
                     Some(&tool_content),
                 );
-                let trace = NexusToolTrace {
+                let trace = StellaToolTrace {
                     id: trace_id,
                     name: tc.name.clone(),
                     label,
@@ -1204,7 +1204,7 @@ pub(crate) async fn nexus_ask_brain(
                 };
                 let mut event = json!(&trace);
                 event["turn_id"] = json!(turn_state.id);
-                let _ = app.emit("nexus-brain-tool", event);
+                let _ = app.emit("stella-brain-tool", event);
                 tool_traces.push(trace);
 
                 api_messages.push(json!({
@@ -1218,7 +1218,7 @@ pub(crate) async fn nexus_ask_brain(
         if raw_reply.trim().is_empty() {
             turn_state.record("");
             let _ = app.emit(
-                "nexus-brain-delta",
+                "stella-brain-delta",
                 json!({ "turn_id": turn_state.id, "delta": "", "accumulated": "", "reset": true }),
             );
             let final_turn = plugins::chat_with_tools(
@@ -1254,20 +1254,20 @@ pub(crate) async fn nexus_ask_brain(
     };
     let interrupted = result.is_none();
     let (content, plan) = match result {
-        Some(raw) => extract_nexus_plan(&raw),
+        Some(raw) => extract_stella_plan(&raw),
         None => (turn_state.interrupted_text(), None),
     };
 
     let plan = if policy.permits_plan() { plan } else { None };
-    let reply = NexusMessage {
+    let reply = StellaMessage {
         iris_feature_key: feature_key.clone(),
-        id: nexus_id(),
+        id: stella_id(),
         role: "nexus".to_string(),
         content,
         plan,
         tool_traces,
         timestamp_ms: now_ms(),
-        ..NexusMessage::default()
+        ..StellaMessage::default()
     };
     edit_state(&state, |nexus| {
         if !nexus.messages.iter().any(|entry| entry.id == user.id) {

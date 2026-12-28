@@ -1,6 +1,6 @@
 use super::*;
 use crate::commands::stella::galaxia::{McpDelegateRequest,McpDelegateTask,delegate_via_mcp_with_room};
-use crate::commands::native_agent;
+use crate::commands::aureole_agent;
 
 #[derive(Debug,Clone)]
 pub(super) struct Capability{pub id:String,pub levels:Vec<String>}
@@ -35,7 +35,7 @@ fn tier_routes(lead:&str,caps:&[Capability],group:Option<&RouteGroup>)->Result<B
         TIERS.iter().enumerate().map(|(i,tier)|{
             let n=cap.levels.len();
             let level=if n==0{None}else{cap.levels.get((n-1)*i/3).cloned()};
-            (tier.to_string(),Route{agent:native_agent(),model:lead.into(),effort:level})
+            (tier.to_string(),Route{agent:aureole_agent(),model:lead.into(),effort:level})
         }).collect()
     };
     for tier in TIERS{validate_route(routes.get(tier).ok_or("路由组缺少复杂度档位")?,caps)?;}
@@ -174,7 +174,7 @@ pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentC
     // Real Aureole read-only local tools, not a new language-model provider.
     let worker=WorkerScope{session_id:session.id.clone(),claim_id:alignment.claim_id.clone().ok_or("缺少对齐标识")?,aligning:true};
     let stream_target = app.map(|a| (a, session.id.as_str()));
-    let output=native_agent::headless_hypernova_worker(state,Some(&session.cwd),Some(model),effort.as_deref(),&request,false,trace,&worker,stream_target).await;
+    let output=aureole_agent::headless_hypernova_worker(state,Some(&session.cwd),Some(model),effort.as_deref(),&request,false,trace,&worker,stream_target).await;
     let (parsed,actual_effort)=match output.and_then(|r|{
         if r.actual_model.as_deref()!=Some(model){return Err("对齐模型与用户选定模型不一致".into());}
         parse_alignment(&r.reply).map(|a|(a,r.actual_thinking))
@@ -209,7 +209,7 @@ pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentC
     })?;
     let reply=if result.lead_route_downgraded{format!("{}\n（网关实际使用 {}，与请求的 {} 不同；请审核计划。）",parsed.reply,
         actual_effort.as_deref().unwrap_or("模型默认"),effort.as_deref().unwrap_or("模型默认"))}else{parsed.reply};
-    native_agent::append_hypernova_turn(&state.config_path,&session.id,prompt,&reply)?;
+    aureole_agent::append_hypernova_turn(&state.config_path,&session.id,prompt,&reply)?;
     emit(app,&result);
     let mut value=emit_reply(app,session,&reply,"hypernova-align");
     value["actual_model"]=json!(model);value["actual_thinking"]=json!(actual_effort);Ok(value)
@@ -293,7 +293,7 @@ async fn delegate_readonly(app:Option<&AppHandle>,state:&AppState,session:&Agent
         })?;
         emit(app,&latest);Ok(())
     }).await?;
-    let room_status=state.nexus_state.read().await.swarm_rooms.iter().find(|r|Some(r.id.as_str())==out["room_id"].as_str())
+    let room_status=state.stella_state.read().await.swarm_rooms.iter().find(|r|Some(r.id.as_str())==out["room_id"].as_str())
         .and_then(|r|r.hive.as_ref().map(|h|h.status.clone()));
     if room_status.as_deref().is_some_and(|v|matches!(v,"paused"|"cancelled")){return Err("协作已暂停或取消；禁止自动升级或继续执行".into());}
     let r=out["results"].as_array().and_then(|a|a.first()).ok_or("Galaxia 未返回子任务结果")?;
@@ -367,8 +367,8 @@ pub(super) async fn execute_claimed(app:Option<&AppHandle>,state:&AppState,sessi
             // Managed native panel path retains ordinary Hashline/approval and
             // tool policy checks; no external agent writes or MCP bypass.
             let app=app.ok_or("后台没有交互审批界面；未执行修改")?;
-            let output=native_agent::run_hypernova_managed(app,state,session,&input,&route.model,
-                route.effort.as_deref().or(Some(native_agent::HYPERNOVA_MODEL_DEFAULT)),s.network_allowed,
+            let output=aureole_agent::run_hypernova_managed(app,state,session,&input,&route.model,
+                route.effort.as_deref().or(Some(aureole_agent::HYPERNOVA_MODEL_DEFAULT)),s.network_allowed,
                 claim.as_deref().ok_or("缺少执行领取标识")?,trace).await?;
             verify_execution(state,session,&claim).await?;
             if output["mutation_errors"].as_u64().unwrap_or(1)>0||output["successful_writes"].as_u64().unwrap_or(0)==0{
@@ -393,7 +393,7 @@ pub(super) async fn execute_claimed(app:Option<&AppHandle>,state:&AppState,sessi
     let summary=final_state.plan.iter().map(|t|format!("{} [{}] {}\n{}",t.id,t.complexity,t.task,
         t.result.as_deref().unwrap_or("无报告"))).collect::<Vec<_>>().join("\n\n");
     let reply=format!("Hypernova 已执行已审核计划并返回 {} 项报告（完成状态表示获得报告，不是独立验证）。\n\n{summary}",final_state.plan.len());
-    native_agent::append_hypernova_turn(&state.config_path,&session.id,RESUME_PROMPT,&reply)?;
+    aureole_agent::append_hypernova_turn(&state.config_path,&session.id,RESUME_PROMPT,&reply)?;
     let final_state=edit(&state.config_path,&session.id,|v|{
         active(v,&claim)?;v.phase="completed".into();v.approved_revision=None;v.claim_id=None;Ok(())
     })?;

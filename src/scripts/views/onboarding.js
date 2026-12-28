@@ -75,7 +75,7 @@ export function openOnboardingWizard({
     <div class="onb-modal" role="dialog" aria-modal="true" aria-labelledby="onb-title">
       <header class="onb-head">
         <div class="onb-brand">
-          <img class="onb-brand-avatar" src="${esc(store.nexus?.chief_avatar || DEFAULT_CHIEF_AVATAR)}" alt="" />
+          <img class="onb-brand-avatar" src="${esc(store.stella?.chief_avatar || DEFAULT_CHIEF_AVATAR)}" alt="" />
           <div>
             <h2 id="onb-title">欢迎来到 Astrism</h2>
             <p class="onb-subtitle">本地优先的多 Agent 桌面工作区 · 1 分钟完成初始化</p>

@@ -648,7 +648,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_rounds_gate_then_execute_real_read_without_new_scope() {
-        use crate::models::{AppState, HubConfig, NexusState};
+        use crate::models::{AppState, HubConfig, StellaState};
         use crate::commands::herdr::HerdClient;
         use tokio::sync::RwLock;
         let temp = tempfile::tempdir().unwrap();
@@ -666,7 +666,7 @@ mod tests {
             window_state_path:temp.path().join("window.json"), last_maximized:Default::default(),
             herdr:HerdClient::default(), agent_sessions_path:temp.path().join("sessions.json"),
             agent_sessions:Default::default(), subagent_ext_path:temp.path().join("ext.ts"),
-            nexus_state_path:temp.path().join("nexus.json"), nexus_state:RwLock::new(NexusState::default()),
+            stella_state_path:temp.path().join("nexus.json"), stella_state:RwLock::new(StellaState::default()),
             mirage_state_path:temp.path().join("mirage.json"), mirage_state:Default::default(), mcp:None,
         };
         let root = root.to_string_lossy().into_owned();

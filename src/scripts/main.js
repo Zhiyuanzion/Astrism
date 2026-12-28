@@ -201,7 +201,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
               <div class="dsh-row-title">侧栏「群聊」区块</div>
               <div class="dsh-row-desc">多 Agent 协作群聊入口列表</div>
             </div>
-            <button type="button" class="dsh-switch" data-uipref-switch="showSwarmSidebar" role="switch" aria-checked="true" aria-label="侧栏群聊"><span class="dsh-switch-thumb"></span></button>
+            <button type="button" class="dsh-switch" data-uipref-switch="showGalaxiaSidebar" role="switch" aria-checked="true" aria-label="侧栏群聊"><span class="dsh-switch-thumb"></span></button>
           </div>
 
           <div class="dsh-row">
@@ -292,7 +292,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     const switchMap = {
       vibrancyToggle: isVibOn,
       showChief: prefs.showChief,
-      showSwarmSidebar: prefs.showSwarmSidebar,
+      showGalaxiaSidebar: prefs.showGalaxiaSidebar,
       showQuotaDock: prefs.showQuotaDock,
       showTopbarMetrics: prefs.showTopbarMetrics,
     };
@@ -558,7 +558,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
   return { syncForm, syncThemeSeg, loadAgents };
 }
 
-function initQuickSearch({ switchView, openHerdrSession, openChief, openSwarmRoom, quickEntries, pluginEntries }) {
+function initQuickSearch({ switchView, openHerdrSession, openChief, openGalaxiaRoom, quickEntries, pluginEntries }) {
   const backdrop = document.createElement("div");
   backdrop.className = "hub-search-backdrop is-hidden";
   backdrop.innerHTML = `
@@ -604,7 +604,7 @@ function initQuickSearch({ switchView, openHerdrSession, openChief, openSwarmRoo
       }
     }
 
-    for (const room of store.nexus.swarm_rooms || []) {
+    for (const room of store.stella.swarm_rooms || []) {
       if (room.hive?.origin) continue;
       const hay = `${room.title} ${(room.members || []).map((m) => m.display_name).join(" ")}`.toLowerCase();
       if (!q || hay.includes(q)) {
@@ -614,17 +614,17 @@ function initQuickSearch({ switchView, openHerdrSession, openChief, openSwarmRoo
           sub: `${(room.members || []).length} 位成员 · ${(room.messages || []).length} 条消息`,
           run: () => {
             switchView("herdr");
-            openSwarmRoom?.(room.id);
+            openGalaxiaRoom?.(room.id);
           },
         });
       }
     }
 
-    for (const mis of store.nexus.missions) {
+    for (const mis of store.stella.missions) {
       const hay = `${mis.goal} ${mis.status}`.toLowerCase();
       if (!q || hay.includes(q)) {
         out.push({
-          kind: `${store.nexus.chief_name || "中枢"} 调度`,
+          kind: `${store.stella.chief_name || "Stella"} 调度`,
           title: mis.goal,
           sub: `${mis.status} · ${(mis.steps || []).length} 步`,
           run: () => {
@@ -635,7 +635,7 @@ function initQuickSearch({ switchView, openHerdrSession, openChief, openSwarmRoo
       }
     }
 
-    for (const mem of store.nexus.memories) {
+    for (const mem of store.stella.memories) {
       const hay = `${mem.tag} ${mem.content}`.toLowerCase();
       if (!q || hay.includes(q)) {
         out.push({
@@ -762,7 +762,7 @@ function updateTopBar() {
   const topAgentEl = document.getElementById("top-agent-count");
   const termAgents = (store.herdr.sessions || []).filter((s) => !isShellSession(s));
   const chatAgents = (store.herdr.agentSessions || []).filter((s) => s && s.agent && !isShellSession(s));
-  const swarmWorking = (store.nexus?.swarm_rooms || []).reduce(
+  const galaxiaWorking = (store.stella?.swarm_rooms || []).reduce(
     (sum, r) => sum + (r.members || []).filter((m) => m.status === "working").length,
     0
   );
@@ -775,7 +775,7 @@ function updateTopBar() {
     ["running", "active", "working", "busy", "prompting"].includes(String(s.status).toLowerCase())
   ).length;
   const totalCount = termAgents.length + chatAgents.length;
-  const activeTotal = activeTerm + activeChat + swarmWorking;
+  const activeTotal = activeTerm + activeChat + galaxiaWorking;
   if (store.herdr.error && totalCount === 0) {
     topAgentEl.textContent = "离线";
   } else if (store.herdr.failedChecks && totalCount === 0) {
@@ -816,12 +816,12 @@ async function bootstrap() {
   });
   const trace = initTrace(views.trace);
   const bridge = initBridge(views.bridge);
-  function showSwarm() {
+  function showGalaxia() {
     switchView("herdr");
-    herdrCtrl.openSwarmPanel();
+    herdrCtrl.openGalaxiaPanel();
   }
   const plugins=createPluginHost({
-    views,switchView,swarm:showSwarm,focusWindow:()=>api.focusWindow(),
+    views,switchView,galaxia:showGalaxia,focusWindow:()=>api.focusWindow(),
     newChat:agent=>{switchView("herdr");herdrCtrl.switchToNewChat(agent);},
   });
   const pluginPanel=initPluginPanel(views.plugins,plugins);
@@ -973,7 +973,7 @@ async function bootstrap() {
     quickEntries: herdrCtrl.quickEntries,
     pluginEntries: plugins.search,
     openChief: () => herdrCtrl.openChief(),
-    openSwarmRoom: (rid) => herdrCtrl.openSwarmRoom(rid),
+    openGalaxiaRoom: (rid) => herdrCtrl.openGalaxiaRoom(rid),
   });
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-quick-search]")) quickSearch.open();
@@ -1020,8 +1020,8 @@ async function bootstrap() {
   });
 
   document.querySelector(".rail").addEventListener("click", (e) => {
-    if (e.target.closest("[data-open-swarm]")) {
-      showSwarm();
+    if (e.target.closest("[data-open-galaxia]")) {
+      showGalaxia();
       return;
     }
     const btn = e.target.closest(".rail-btn[data-view]");

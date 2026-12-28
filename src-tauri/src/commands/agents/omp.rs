@@ -286,7 +286,7 @@ mod tests {
             ..Default::default()
         };
         let req = spec(None, Some("glm"), None, "show dashboard");
-        let prompt = crate::mcp_bridge::intelligent_ui_system_prompt(false);
+        let prompt = crate::mcp_bridge::iris_ui_system_prompt(false);
 
         let enabled = super::super::turn_argv_for_with_options(
             "omp",

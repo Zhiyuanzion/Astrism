@@ -1,11 +1,11 @@
 import {pendingFeature,clearFeature,mountFeatureChip} from "./iris-feature-context.js";
 import { getService } from "../plugins/services.js";
 import {
-  gateway, downloads, dreaming, gatewayModels, KIND_LABELS, STEP_STATUS_MAP,
+  gateway, downloads, mirageService, gatewayModels, KIND_LABELS, STEP_STATUS_MAP,
   STARTER_PROMPTS, renderMemberAvatarHtml, normalizeAgentKey, buildLiveContextSnapshot,
   getGatewayModelOptions, getGatewayModelDisplay, formatReasoningShort,
-  getGatewayReasoningOptions, getAgentSelectOptions, applyNexusStateSnapshot,
-  sharedUiState, refreshNexusDocs,
+  getGatewayReasoningOptions, getAgentSelectOptions, applyStellaStateSnapshot,
+  sharedUiState, refreshStellaDocs,
 } from "./stella-shared.js";
 import { ensureGalaxiaStarmapOverlay, mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { api } from "../api.js";
@@ -17,21 +17,21 @@ import { messageButton, messageIcon, paintStreamingMarkdown } from "./herdr-mess
 import { createFeedHistory, createFeedPainter } from "./stella-feed.js";
 import { renderDrawerBodyHtml, wireDrawerInteractions } from "./stella-drawer.js";
 export { normalizeAgentKey, buildLiveContextSnapshot } from "./stella-shared.js";
-export { openProfileModal, openNewSwarmModal } from "./stella-dialogs.js";
-export { renderSwarmWorkspace } from "./stella-room.js";
+export { openProfileModal, openNewGalaxiaModal } from "./stella-dialogs.js";
+export { renderGalaxiaWorkspace } from "./stella-room.js";
 
 // The workspace can be rebuilt while a turn is streaming.
 let chiefTurn = null;
 let chiefDraft = "";
 const newChiefId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
 
-export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, isSessionRunning, openHerdrSession, openSwarmRoom, openPlugins, getProjectFolders, onStateChange } = {}) {
+export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, isSessionRunning, openHerdrSession, openGalaxiaRoom, openPlugins, getProjectFolders, onStateChange } = {}) {
   ensureGalaxiaStarmapOverlay();
-  const chiefName = store.nexus.chief_name || "Stella";
-  const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
+  const chiefName = store.stella.chief_name || "Stella";
+  const chiefAvatar = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const starters=gateway() ? STARTER_PROMPTS.filter(p=>!p.service || getService(p.service)) : [];
-  const curBrainModel = store.nexus.brain_model || "";
-  const galaxiaRooms = store.nexus.swarm_rooms || [];
+  const curBrainModel = store.stella.brain_model || "";
+  const galaxiaRooms = store.stella.swarm_rooms || [];
   const hasLiveGalaxia = galaxiaRooms.some((r) => ["planning", "running", "working"].includes(r.hive?.status));
   const awaitingDispersion = galaxiaRooms.some((r) => getPendingDispersion(r)?.status === "awaiting_confirm");
   const stellaStarIcon = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.4L14.35 9.65L21.6 12L14.35 14.35L12 21.6L9.65 14.35L2.4 12L9.65 9.65L12 2.4Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>`;
@@ -41,23 +41,23 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     paneEl.__stellaStarmapCtrl = null;
   }
 
-  if (!store.nexus.docs?.docs_dir) {
-    void refreshNexusDocs();
+  if (!store.stella.docs?.docs_dir) {
+    void refreshStellaDocs();
   }
 
   paneEl.innerHTML = `
     <div class="orch-shell">
       <div class="stella-starmap-host" id="stella-starmap-host" ${sharedUiState.stellaStarmapOpen ? "" : "hidden"}></div>
-      <div class="nexus-layout" id="stella-chat-layout" ${sharedUiState.stellaStarmapOpen ? "hidden" : ""}>
-        <section class="nexus-chat-col">
-          <div class="nexus-feed" id="chief-feed"></div>
-          <div class="nexus-composer-wrap">
+      <div class="stella-layout" id="stella-chat-layout" ${sharedUiState.stellaStarmapOpen ? "hidden" : ""}>
+        <section class="stella-chat-col">
+          <div class="stella-feed" id="chief-feed"></div>
+          <div class="stella-composer-wrap">
             <div class="harness-composer-card">
               <textarea class="harness-textarea" id="chief-input" rows="2" placeholder="向 ${escapeHtml(chiefName)} 下达目标、读取 Lumen 状态或发起 Galaxia 色散..."></textarea>
               <div class="harness-composer-foot">
                 <div class="composer-foot-left" style="gap:6px;">
                   <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
-                  <span class="nexus-perm-pill" title="只读工具（项目/目录/文件/Git/会话/状态）免确认自动执行；写操作、命令执行、下载与派发须经你确认">只读自动 · 变更审批</span>
+                  <span class="stella-perm-pill" title="只读工具（项目/目录/文件/Git/会话/状态）免确认自动执行；写操作、命令执行、下载与派发须经你确认">只读自动 · 变更审批</span>
                 </div>
                 <div class="chief-send-actions">
                 <button class="btn btn-sm" type="button" id="chief-stop-btn" title="停止回复 (Esc)" hidden>停止</button>
@@ -73,14 +73,14 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
           </div>
         </section>
 
-        <aside class="nexus-drawer ${sharedUiState.drawerCollapsed ? "is-collapsed" : ""}" id="chief-drawer">
-          <div class="nexus-drawer-tabs" id="chief-drawer-tabs" style="grid-template-columns:repeat(4,1fr);">
+        <aside class="stella-drawer ${sharedUiState.drawerCollapsed ? "is-collapsed" : ""}" id="chief-drawer">
+          <div class="stella-drawer-tabs" id="chief-drawer-tabs" style="grid-template-columns:repeat(4,1fr);">
             <button class="tab-btn ${sharedUiState.chiefDrawerTab === "cloud" ? "is-active" : ""}" data-tab="cloud">云图</button>
             <button class="tab-btn ${sharedUiState.chiefDrawerTab === "docs" ? "is-active" : ""}" data-tab="docs">档案 MD</button>
             <button class="tab-btn ${sharedUiState.chiefDrawerTab === "missions" ? "is-active" : ""}" data-tab="missions">任务</button>
             <button class="tab-btn ${sharedUiState.chiefDrawerTab === "schedules" ? "is-active" : ""}" data-tab="schedules">定时</button>
           </div>
-          <div class="nexus-drawer-body" id="chief-drawer-body"></div>
+          <div class="stella-drawer-body" id="chief-drawer-body"></div>
         </aside>
       </div>
     </div>
@@ -113,7 +113,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const starmapHostEl = paneEl.querySelector("#stella-starmap-host");
   const chatLayoutEl = paneEl.querySelector("#stella-chat-layout");
 
-  const chatColumn = chatLayoutEl.querySelector(".nexus-chat-col");
+  const chatColumn = chatLayoutEl.querySelector(".stella-chat-col");
   const title = document.getElementById("herdr-active-title");
   function centerPortrait() {
     if (!title || !chatColumn.offsetWidth) return;
@@ -174,11 +174,11 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       },
       onOpenRoom: (rid) => {
         closeStellaStarmap();
-        openSwarmRoom?.(rid);
+        openGalaxiaRoom?.(rid);
       },
       onRoomUpdate: (next) => {
         if (!next?.id) return;
-        const rooms = store.nexus.swarm_rooms || [];
+        const rooms = store.stella.swarm_rooms || [];
         const idx = rooms.findIndex((r) => r.id === next.id);
         if (idx >= 0) rooms[idx] = { ...rooms[idx], ...next };
         else rooms.push(next);
@@ -211,8 +211,8 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   function mountChiefModelPicker() {
     if (!brainHostEl) return;
     const options = getGatewayModelOptions();
-    let currentModel = store.nexus.brain_model || "";
-    let currentEffort = String(store.nexus.brain_reasoning_effort || "").trim();
+    let currentModel = store.stella.brain_model || "";
+    let currentEffort = String(store.stella.brain_reasoning_effort || "").trim();
 
     brainHostEl.innerHTML = `
       <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
@@ -311,7 +311,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         currentModel = modelBtn.dataset.mtpModelVal;
         paintSelection();
         close();
-        applyNexusStateSnapshot(await api.nexusSetBrain(currentModel));
+        applyStellaStateSnapshot(await api.stellaSetBrain(currentModel));
         onStateChange?.();
         return;
       }
@@ -319,7 +319,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         currentEffort = thinkBtn.dataset.mtpThinkVal || "";
         paintSelection();
         close();
-        applyNexusStateSnapshot(await api.nexusSetBrain(null, currentEffort));
+        applyStellaStateSnapshot(await api.stellaSetBrain(null, currentEffort));
         onStateChange?.();
       }
     });
@@ -365,11 +365,11 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         const summary = t.summary || "";
         const detail = t.detail || "";
         return `
-          <div class="nexus-tool-row ${dotCls}">
-            <span class="nexus-tool-dot ${dotCls}"></span>
-            <span class="nexus-tool-label">${escapeHtml(label)}</span>
-            ${summary ? `<span class="nexus-tool-summary">${escapeHtml(summary)}</span>` : ""}
-            ${detail ? `<span class="nexus-tool-detail">${escapeHtml(detail)}</span>` : ""}
+          <div class="stella-tool-row ${dotCls}">
+            <span class="stella-tool-dot ${dotCls}"></span>
+            <span class="stella-tool-label">${escapeHtml(label)}</span>
+            ${summary ? `<span class="stella-tool-summary">${escapeHtml(summary)}</span>` : ""}
+            ${detail ? `<span class="stella-tool-detail">${escapeHtml(detail)}</span>` : ""}
           </div>
         `;
       })
@@ -377,12 +377,12 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
     if (live) {
       return `
-        <div class="nexus-tool-live">
-          <div class="nexus-tool-live-head">
-            <span class="nexus-tool-ro-badge">只读自动</span>
+        <div class="stella-tool-live">
+          <div class="stella-tool-live-head">
+            <span class="stella-tool-ro-badge">只读自动</span>
             <span>正在核实本地信息（${traces.length} 项）</span>
           </div>
-          <div class="nexus-tool-list">${rowsHtml}</div>
+          <div class="stella-tool-list">${rowsHtml}</div>
         </div>
       `;
     }
@@ -392,12 +392,12 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       ? `已自动执行 ${traces.length} 项只读核实（${errCount} 项受限或失败）`
       : `已自动执行 ${traces.length} 项只读核实`;
     return `
-      <details class="nexus-tool-trace">
-        <summary class="nexus-tool-trace-sum">
-          <span class="nexus-tool-ro-badge">只读自动</span>
+      <details class="stella-tool-trace">
+        <summary class="stella-tool-trace-sum">
+          <span class="stella-tool-ro-badge">只读自动</span>
           <span>${escapeHtml(summaryText)}</span>
         </summary>
-        <div class="nexus-tool-list">${rowsHtml}</div>
+        <div class="stella-tool-list">${rowsHtml}</div>
       </details>
     `;
   }
@@ -405,13 +405,13 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   function messageHtml(msg, idx) {
     if (msg.role === "user") {
       return `
-        <div class="nexus-msg-row is-user" data-msg-idx="${idx}">
-          <div class="nexus-msg-col is-user">
-            <div class="nexus-msg-meta is-user">
-              <span class="nexus-msg-name">你</span>
-              ${msg.timestamp_ms ? `<span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>` : ""}
+        <div class="stella-msg-row is-user" data-msg-idx="${idx}">
+          <div class="stella-msg-col is-user">
+            <div class="stella-msg-meta is-user">
+              <span class="stella-msg-name">你</span>
+              ${msg.timestamp_ms ? `<span class="stella-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>` : ""}
             </div>
-            <div class="nexus-msg-user">${escapeHtml(msg.content)}</div>
+            <div class="stella-msg-user">${escapeHtml(msg.content)}</div>
             <div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}</div>
           </div>
         </div>`;
@@ -419,18 +419,18 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const plan = msg.plan;
     const planHtml = plan ? buildPlanCardHtml(msg, plan) : "";
     const tracesHtml = buildToolTracesHtml(msg.tool_traces, { live: false });
-    const modelLabel = getGatewayModelDisplay(msg.model || store.nexus.brain_model || curBrainModel);
+    const modelLabel = getGatewayModelDisplay(msg.model || store.stella.brain_model || curBrainModel);
     return `
-      <div class="nexus-msg-row is-bot" data-msg-idx="${idx}">
-        <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
-        <div class="nexus-msg-col is-bot">
-          <div class="nexus-msg-meta">
-            <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
-            <span class="nexus-msg-model">${escapeHtml(modelLabel)}</span>
-            ${store.nexus.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.nexus.brain_reasoning_effort))}</span>` : ""}
-            <span class="nexus-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
+      <div class="stella-msg-row is-bot" data-msg-idx="${idx}">
+        <img class="stella-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+        <div class="stella-msg-col is-bot">
+          <div class="stella-msg-meta">
+            <span class="stella-msg-name">${escapeHtml(chiefName)}</span>
+            <span class="stella-msg-model">${escapeHtml(modelLabel)}</span>
+            ${store.stella.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.stella.brain_reasoning_effort))}</span>` : ""}
+            <span class="stella-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
           </div>
-          <div class="nexus-msg-bot">
+          <div class="stella-msg-bot">
             ${tracesHtml}
             <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
             ${planHtml}
@@ -446,7 +446,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       const msgId = host.dataset.msgId;
       const stepIdx = Number(host.dataset.stepIdx);
       const isDraft = host.dataset.draft === "1";
-      const msg = store.nexus.messages.find((m) => m.id === msgId);
+      const msg = store.stella.messages.find((m) => m.id === msgId);
       const step = msg?.plan?.steps?.[stepIdx];
       if (!step) continue;
       mountPopoverSelect(host, {
@@ -455,7 +455,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         disabled: !isDraft,
         options: getAgentSelectOptions(agentSvg, agentDisplayName),
         onChange: (val) => {
-          const current = store.nexus.messages.find((m) => m.id === msgId)?.plan?.steps?.[stepIdx];
+          const current = store.stella.messages.find((m) => m.id === msgId)?.plan?.steps?.[stepIdx];
           if (current) current.target = val;
         },
       });
@@ -465,7 +465,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const syncHistory = createFeedHistory(feedEl);
   let live = null;
   const {update: paintFeed, schedule: scheduleStream} = createFeedPainter(feedEl, (history) => {
-    const {messages: msgs, thinking, brainTurnId, streamingText, streamingTools} = store.nexus;
+    const {messages: msgs, thinking, brainTurnId, streamingText, streamingTools} = store.stella;
     if (live && (!thinking || live.id !== brainTurnId)) {
       live.row.remove();
       live = null;
@@ -473,18 +473,18 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     if (history) {
       feedEl.classList.toggle("has-history", Boolean(msgs.length || thinking));
       const keys = msgs.map(msg => JSON.stringify([
-        msg, store.nexus.brain_model, store.nexus.brain_reasoning_effort, sharedUiState.dispatchingMsgId === msg.id,
+        msg, store.stella.brain_model, store.stella.brain_reasoning_effort, sharedUiState.dispatchingMsgId === msg.id,
       ]));
       const changed = syncHistory(keys, i => messageHtml(msgs[i], i), live?.row);
       for (const row of changed) mountPlanPickers(row);
       if (!msgs.length && !thinking) {
         feedEl.innerHTML = `
-          <div class="nexus-welcome">
+          <div class="stella-welcome">
             <p>${gateway() ? "主 Bot 已接入 Lumen 状态与 Galaxia 集群：只读查询自动核实本地项目，Dispersion 拆解默认预览确认后派发。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
-            <div class="nexus-starter-grid">
+            <div class="stella-starter-grid">
               ${starters.map(
                 (item, idx) => `
-                <button class="nexus-starter-card" type="button" data-starter-idx="${idx}" title="${escapeHtml(item.prompt)}">
+                <button class="stella-starter-card" type="button" data-starter-idx="${idx}" title="${escapeHtml(item.prompt)}">
                   <strong>${escapeHtml(item.title)}</strong>
                   <span>${escapeHtml(item.prompt)}</span>
                 </button>
@@ -495,20 +495,20 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         `;
         return;
       }
-      feedEl.querySelector(".nexus-welcome")?.remove();
+      feedEl.querySelector(".stella-welcome")?.remove();
     }
     if (!thinking) return;
     if (!live) {
       feedEl.insertAdjacentHTML("beforeend", `
-        <div class="nexus-msg-row is-bot">
-          <img class="nexus-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
-          <div class="nexus-msg-col is-bot">
-            <div class="nexus-msg-meta">
-              <span class="nexus-msg-name">${escapeHtml(chiefName)}</span>
-              <span class="nexus-msg-model">${escapeHtml(getGatewayModelDisplay(store.nexus.brain_model || curBrainModel))}</span>
-              <span class="nexus-bot-time">${store.nexus.streamingTools?.length ? "只读核实中..." : "思考中..."}</span>
+        <div class="stella-msg-row is-bot">
+          <img class="stella-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
+          <div class="stella-msg-col is-bot">
+            <div class="stella-msg-meta">
+              <span class="stella-msg-name">${escapeHtml(chiefName)}</span>
+              <span class="stella-msg-model">${escapeHtml(getGatewayModelDisplay(store.stella.brain_model || curBrainModel))}</span>
+              <span class="stella-bot-time">${store.stella.streamingTools?.length ? "只读核实中..." : "思考中..."}</span>
             </div>
-            <div class="nexus-msg-bot is-streaming">
+            <div class="stella-msg-bot is-streaming">
               <div class="md-body"></div>
             </div>
           </div>
@@ -519,8 +519,8 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const toolsChanged = live.tools !== streamingTools;
     if (toolsChanged) {
       live.tools = streamingTools;
-      live.row.querySelector(".nexus-bot-time").textContent = streamingTools.length ? "只读核实中..." : "思考中...";
-      live.row.querySelector(".nexus-tool-live")?.remove();
+      live.row.querySelector(".stella-bot-time").textContent = streamingTools.length ? "只读核实中..." : "思考中...";
+      live.row.querySelector(".stella-tool-live")?.remove();
       if (streamingTools.length) {
         live.body.insertAdjacentHTML("beforebegin", buildToolTracesHtml(streamingTools, {live: true}).trim());
       }
@@ -550,29 +550,29 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         const targetControl =
           st.kind === "agent"
             ? `<div data-step-agent-host data-msg-id="${escapeHtml(msg.id)}" data-step-idx="${idx}" data-draft="${isDraft ? "1" : "0"}"></div>`
-            : `<input class="nexus-step-input" data-step-field="target" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "群聊总目标" : ""}" value="${escapeHtml(st.target || "")}" ${isDraft ? "" : "disabled"} />`;
+            : `<input class="stella-step-input" data-step-field="target" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "群聊总目标" : ""}" value="${escapeHtml(st.target || "")}" ${isDraft ? "" : "disabled"} />`;
         const jumpBtn =
           st.kind === "agent" && st.ref_id
             ? `<button class="btn btn-sm" type="button" data-orch-jump-session="${escapeHtml(st.ref_id)}">前往会话</button>`
             : st.kind === "swarm" && st.ref_id
-            ? `<button class="btn btn-sm btn-primary" type="button" data-orch-jump-swarm="${escapeHtml(st.ref_id)}">进入群聊</button>`
+            ? `<button class="btn btn-sm btn-primary" type="button" data-orch-jump-galaxia="${escapeHtml(st.ref_id)}">进入群聊</button>`
             : st.kind === "aria2" && st.status === "done"
             ? `<button class="btn btn-sm" type="button" data-orch-jump-aria2>查看下载</button>`
             : "";
-        const swarmMembersHtml =
+        const galaxiaMembersHtml =
           st.kind === "swarm" && Array.isArray(st.swarm_members) && st.swarm_members.length
-            ? `<div class="nexus-plan-swarm-members">${st.swarm_members
+            ? `<div class="stella-plan-galaxia-members">${st.swarm_members
                 .map(
                   (m, mi) => `
-                <div class="nexus-plan-member-pill">
+                <div class="stella-plan-member-pill">
                   ${renderMemberAvatarHtml(m, agentSvg, "is-xs")}
-                  <div class="nexus-plan-member-info">
+                  <div class="stella-plan-member-info">
                     ${
                       isDraft
-                        ? `<div class="nexus-plan-member-edit">
-                            <input class="input input-sm" type="text" data-swarm-plan-name="${idx}:${mi}" value="${escapeHtml(m.display_name || m.agent_type)}" placeholder="成员名称" />
+                        ? `<div class="stella-plan-member-edit">
+                            <input class="input input-sm" type="text" data-galaxia-plan-name="${idx}:${mi}" value="${escapeHtml(m.display_name || m.agent_type)}" placeholder="成员名称" />
                             <span class="tag">${escapeHtml(m.agent_type)}</span>
-                            <input class="input input-sm" type="text" data-swarm-plan-role="${idx}:${mi}" value="${escapeHtml(m.role || "")}" placeholder="职责分工" />
+                            <input class="input input-sm" type="text" data-galaxia-plan-role="${idx}:${mi}" value="${escapeHtml(m.role || "")}" placeholder="职责分工" />
                           </div>`
                         : `<strong>${escapeHtml(m.display_name || m.agent_type)}</strong> <span class="tag">${escapeHtml(m.agent_type)}</span>${m.role ? `<span class="account-note">· ${escapeHtml(m.role)}</span>` : ""}`
                     }
@@ -584,51 +584,51 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
             : "";
 
         return `
-          <div class="nexus-plan-step ${!st.enabled ? "is-disabled" : ""}">
-            <div class="nexus-step-top">
-              <label class="nexus-step-check">
+          <div class="stella-plan-step ${!st.enabled ? "is-disabled" : ""}">
+            <div class="stella-step-top">
+              <label class="stella-step-check">
                 <input type="checkbox" data-step-field="enabled" data-step-idx="${idx}" ${st.enabled ? "checked" : ""} ${isDraft ? "" : "disabled"} />
-                <span class="nexus-step-title">${escapeHtml(st.title || `步骤 ${idx + 1}`)}</span>
+                <span class="stella-step-title">${escapeHtml(st.title || `步骤 ${idx + 1}`)}</span>
               </label>
-              <div class="nexus-step-badges">
+              <div class="stella-step-badges">
                 <span class="tag">${escapeHtml(KIND_LABELS[st.kind] || st.kind)}</span>
                 ${targetControl}
-                <span class="nexus-pill-state ${badge.cls}">${escapeHtml(badge.text)}</span>
+                <span class="stella-pill-state ${badge.cls}">${escapeHtml(badge.text)}</span>
                 ${jumpBtn}
               </div>
             </div>
             ${
               (st.kind === "agent" || st.kind === "swarm") && (isDraft || st.cwd)
                 ? isDraft
-                  ? `<input class="nexus-step-cwd" data-step-field="cwd" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "共用项目目录（可选，留空用默认目录）" : "工作目录（可选，留空用默认目录）"}" value="${escapeHtml(st.cwd || "")}" />`
-                  : `<div class="nexus-step-cwd-readonly">目录: ${escapeHtml(st.cwd || "")}</div>`
+                  ? `<input class="stella-step-cwd" data-step-field="cwd" data-step-idx="${idx}" placeholder="${st.kind === "swarm" ? "共用项目目录（可选，留空用默认目录）" : "工作目录（可选，留空用默认目录）"}" value="${escapeHtml(st.cwd || "")}" />`
+                  : `<div class="stella-step-cwd-readonly">目录: ${escapeHtml(st.cwd || "")}</div>`
                 : ""
             }
-            ${swarmMembersHtml}
+            ${galaxiaMembersHtml}
             ${
               isDraft
-                ? `<textarea class="nexus-step-payload" data-step-field="payload" data-step-idx="${idx}" rows="2" placeholder="${st.kind === "swarm" ? "可选：建群后由中枢发出的开场分工消息（可 @成员名）" : ""}">${escapeHtml(st.payload || "")}</textarea>`
+                ? `<textarea class="stella-step-payload" data-step-field="payload" data-step-idx="${idx}" rows="2" placeholder="${st.kind === "swarm" ? "可选：建群后由 Stella 发出的开场分工消息（可 @成员名）" : ""}">${escapeHtml(st.payload || "")}</textarea>`
                 : st.payload
-                ? `<div class="nexus-step-readonly">${escapeHtml(st.payload)}</div>`
+                ? `<div class="stella-step-readonly">${escapeHtml(st.payload)}</div>`
                 : ""
             }
-            ${st.error ? `<div class="nexus-step-err">${escapeHtml(st.error)}</div>` : ""}
+            ${st.error ? `<div class="stella-step-err">${escapeHtml(st.error)}</div>` : ""}
           </div>
         `;
       })
       .join("");
 
     return `
-      <div class="nexus-plan-card ${isCancelled ? "is-cancelled" : ""}" data-plan-msg-id="${escapeHtml(msg.id)}">
-        <div class="nexus-plan-head">
-          <div class="nexus-plan-title"><span class="gold-diamond"></span><span>${escapeHtml(plan.summary || "执行调度方案")}</span></div>
-          <span class="nexus-pill-state ${statusCls}">${statusText}</span>
+      <div class="stella-plan-card ${isCancelled ? "is-cancelled" : ""}" data-plan-msg-id="${escapeHtml(msg.id)}">
+        <div class="stella-plan-head">
+          <div class="stella-plan-title"><span class="gold-diamond"></span><span>${escapeHtml(plan.summary || "执行调度方案")}</span></div>
+          <span class="stella-pill-state ${statusCls}">${statusText}</span>
         </div>
-        <div class="nexus-plan-steps">${stepsHtml}</div>
+        <div class="stella-plan-steps">${stepsHtml}</div>
         ${
           isDraft
             ? `
-            <div class="nexus-plan-foot">
+            <div class="stella-plan-foot">
               <span class="account-note">可改派成员、勾选步骤或修改指令</span>
               <div style="display:flex;gap:8px;">
                 <button class="btn btn-sm" type="button" data-cancel-plan="${escapeHtml(msg.id)}" ${sharedUiState.dispatchingMsgId === msg.id ? "disabled" : ""}>取消</button>
@@ -648,7 +648,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   paintDrawerBody();
 
   subscribeStore((topic) => {
-    if (topic === "nexus-docs" && sharedUiState.chiefDrawerTab === "docs" && drawerBodyEl.isConnected) {
+    if (topic === "stella-docs" && sharedUiState.chiefDrawerTab === "docs" && drawerBodyEl.isConnected) {
       paintDrawerBody();
     }
     if (
@@ -671,7 +671,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       // An immediate Esc can arrive before the async command registers.
       for (const delay of [0, 40, 120]) {
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-        if (chiefTurn !== turn || await api.nexusInterruptBrain(turn.id)) return;
+        if (chiefTurn !== turn || await api.stellaInterruptBrain(turn.id)) return;
       }
       if (chiefTurn === turn) throw Error("未能打断，请重试");
     } catch (err) {
@@ -679,7 +679,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       turn.stopping = false;
       turn.next = "";
       if (next) chiefDraft = [next, chiefDraft].filter(Boolean).join("\n");
-      store.nexus.messages.push({ id: newChiefId(), role: "nexus",
+      store.stella.messages.push({ id: newChiefId(), role: "nexus",
         content: String(err?.message || err), timestamp_ms: Date.now() });
       onStateChange?.();
     }
@@ -690,7 +690,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const clean = String(text || "").trim();
     if (!clean) return;
     if (chiefTurn) return interruptChief(clean);
-    if (!String(store.nexus.brain_model || "").trim()) {
+    if (!String(store.stella.brain_model || "").trim()) {
       inputEl.value = clean;
       brainHostEl?.querySelector("[data-mtp-trigger]")?.click();
       return;
@@ -703,43 +703,43 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const feature=pendingFeature("stella");
     const turn = { id: newChiefId(), stopping: false, next: "" };
     chiefTurn = turn;
-    store.nexus.brainTurnId = turn.id;
-    store.nexus.thinking = true;
-    store.nexus.streamingText = "";
-    store.nexus.streamingTools = [];
-    store.nexus.messages.push({ id: turn.id, role: "user", content: clean, plan: null, timestamp_ms: Date.now() });
+    store.stella.brainTurnId = turn.id;
+    store.stella.thinking = true;
+    store.stella.streamingText = "";
+    store.stella.streamingTools = [];
+    store.stella.messages.push({ id: turn.id, role: "user", content: clean, plan: null, timestamp_ms: Date.now() });
     if (inputEl.isConnected) {
       syncChiefControls();
       paintFeed();
     } else onStateChange?.();
     try {
-      const res = await api.nexusAskBrain(clean, feature?null:buildLiveContextSnapshot(), {
+      const res = await api.stellaAskBrain(clean, feature?null:buildLiveContextSnapshot(), {
         cwd:feature?.cwd,irisFeature:feature?.reference,
         turnId: turn.id,
         // Local-only metadata for an explicit project lookup; not prompt context.
         knownProjects: feature?[]:(getProjectFolders?.() || []).filter(f => f.path).map(f => ({path:f.path,name:f.name || ""})),
       });
       if(feature)clearFeature("stella",feature);
-      applyNexusStateSnapshot(res?.state || await api.nexusLoadState());
+      applyStellaStateSnapshot(res?.state || await api.stellaLoadState());
     } catch (err) {
       if(feature&&!chiefDraft)chiefDraft=clean;
-      store.nexus.messages.push({
+      store.stella.messages.push({
         id: "err-" + turn.id, role: "nexus",
         content: "调用失败 " + String(err?.message || err), timestamp_ms: Date.now(),
       });
     } finally {
       chiefTurn = null;
-      store.nexus.brainTurnId = null;
-      store.nexus.thinking = false;
-      store.nexus.streamingText = "";
-      store.nexus.streamingTools = [];
+      store.stella.brainTurnId = null;
+      store.stella.thinking = false;
+      store.stella.streamingText = "";
+      store.stella.streamingTools = [];
       if (turn.next) {
         void runChief(turn.next);
       } else {
         // A normal completion should not remount the composer or the history.
-        if (inputEl.isConnected && chiefName === (store.nexus.chief_name || "Stella") &&
-            chiefAvatar === (store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR) &&
-            curBrainModel === store.nexus.brain_model) {
+        if (inputEl.isConnected && chiefName === (store.stella.chief_name || "Stella") &&
+            chiefAvatar === (store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR) &&
+            curBrainModel === store.stella.brain_model) {
           syncChiefControls();
           paintFeed();
           const editing = drawerBodyEl.contains(document.activeElement) ||
@@ -759,10 +759,10 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const btn = e.target.closest("[data-tab]");
     if (!btn) return;
     sharedUiState.chiefDrawerTab = btn.dataset.tab;
-    if (btn.dataset.tab === "docs") void refreshNexusDocs();
+    if (btn.dataset.tab === "docs") void refreshStellaDocs();
     paintDrawerBody();
-    if (sharedUiState.chiefDrawerTab === "cloud" && dreaming()?.isTakingOverNexus?.()) {
-      void dreaming()?.refresh?.().catch(() => {});
+    if (sharedUiState.chiefDrawerTab === "cloud" && mirageService()?.isTakingOverStella?.()) {
+      void mirageService()?.refresh?.().catch(() => {});
     }
   });
 
@@ -792,10 +792,10 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
     const copyBtn = e.target.closest("[data-msg-copy]");
     if (copyBtn) {
-      const row = copyBtn.closest(".nexus-msg-row[data-msg-idx]");
+      const row = copyBtn.closest(".stella-msg-row[data-msg-idx]");
       const idx = row ? Number(row.dataset.msgIdx) : -1;
-      const msg = idx >= 0 ? (store.nexus.messages || [])[idx] : null;
-      const text = msg?.content ?? row?.querySelector(".md-body, .nexus-msg-user")?.textContent ?? "";
+      const msg = idx >= 0 ? (store.stella.messages || [])[idx] : null;
+      const text = msg?.content ?? row?.querySelector(".md-body, .stella-msg-user")?.textContent ?? "";
       await copyWithButtonFeedback(copyBtn, text, messageIcon);
       return;
     }
@@ -808,7 +808,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const dispatchBtn = e.target.closest("[data-dispatch-plan]");
     if (dispatchBtn) {
       const msgId = dispatchBtn.dataset.dispatchPlan;
-      const msg = store.nexus.messages.find((m) => m.id === msgId);
+      const msg = store.stella.messages.find((m) => m.id === msgId);
       const cardEl = dispatchBtn.closest("[data-plan-msg-id]");
       if (!msg?.plan || !cardEl) return;
       const editedPlan = structuredClone(msg.plan);
@@ -818,10 +818,10 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
         const pay = cardEl.querySelector(`[data-step-field="payload"][data-step-idx="${idx}"]`);
         const cwd = cardEl.querySelector(`[data-step-field="cwd"][data-step-idx="${idx}"]`);
         const cwdVal = cwd ? cwd.value.trim() : (st.cwd || "");
-        const swarmMembers = Array.isArray(st.swarm_members)
+        const galaxiaMembers = Array.isArray(st.swarm_members)
           ? st.swarm_members.map((m, mi) => {
-              const nameEl = cardEl.querySelector(`[data-swarm-plan-name="${idx}:${mi}"]`);
-              const roleEl = cardEl.querySelector(`[data-swarm-plan-role="${idx}:${mi}"]`);
+              const nameEl = cardEl.querySelector(`[data-galaxia-plan-name="${idx}:${mi}"]`);
+              const roleEl = cardEl.querySelector(`[data-galaxia-plan-role="${idx}:${mi}"]`);
               return {
                 ...m,
                 display_name: nameEl ? (nameEl.value.trim() || null) : (m.display_name || null),
@@ -835,7 +835,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
           target: tgt ? tgt.value.trim() : st.target,
           payload: pay ? pay.value.trim() : st.payload,
           cwd: cwdVal || null,
-          swarm_members: swarmMembers,
+          swarm_members: galaxiaMembers,
         };
       });
       if (!downloads() && editedPlan.steps.some(s=>s.enabled && s.kind==="aria2")) {
@@ -845,8 +845,8 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       sharedUiState.dispatchingMsgId = msgId;
       paintFeed();
       try {
-        const nextState = await api.nexusDispatchPlan(msgId, editedPlan);
-        applyNexusStateSnapshot(nextState);
+        const nextState = await api.stellaDispatchPlan(msgId, editedPlan);
+        applyStellaStateSnapshot(nextState);
         if (editedPlan.steps.some((s) => s.enabled && s.kind === "aria2")) downloads()?.refresh();
       } finally {
         sharedUiState.dispatchingMsgId = null;
@@ -856,7 +856,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
     const cancelBtn = e.target.closest("[data-cancel-plan]");
     if (cancelBtn) {
-      applyNexusStateSnapshot(await api.nexusCancelPlan(cancelBtn.dataset.cancelPlan));
+      applyStellaStateSnapshot(await api.stellaCancelPlan(cancelBtn.dataset.cancelPlan));
       onStateChange?.();
       return;
     }
@@ -865,9 +865,9 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       openHerdrSession?.(jumpSess.dataset.orchJumpSession);
       return;
     }
-    const jumpSwarm = e.target.closest("[data-orch-jump-swarm]");
-    if (jumpSwarm) {
-      openSwarmRoom?.(jumpSwarm.dataset.orchJumpSwarm);
+    const jumpGalaxia = e.target.closest("[data-orch-jump-galaxia]");
+    if (jumpGalaxia) {
+      openGalaxiaRoom?.(jumpGalaxia.dataset.orchJumpGalaxia);
       return;
     }
     if (e.target.closest("[data-orch-jump-aria2]")) {

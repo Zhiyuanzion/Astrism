@@ -38,14 +38,14 @@ fn only_unambiguous_agent_progress_requests_skip_model_tool_selection() {
 #[test]
 fn stella_replaces_only_the_legacy_default_once() {
     let gemini = "assets/gijinka/agy.png";
-    let mut state: NexusState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();
+    let mut state: StellaState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();
     migrate_chief_avatar(&mut state);
     assert_eq!(state.chief_avatar, "assets/gijinka/stella.png");
     state.chief_avatar = gemini.into();
-    let mut saved: NexusState = serde_json::from_value(json!(state)).unwrap();
+    let mut saved: StellaState = serde_json::from_value(json!(state)).unwrap();
     migrate_chief_avatar(&mut saved);
     assert_eq!(saved.chief_avatar, gemini);
-    let mut custom: NexusState =
+    let mut custom: StellaState =
         serde_json::from_value(json!({"chief_avatar": "data:image/webp;base64,abc"})).unwrap();
     migrate_chief_avatar(&mut custom);
     assert_eq!(custom.chief_avatar, "data:image/webp;base64,abc");
@@ -63,15 +63,15 @@ fn only_real_native_sessions_are_resumed() {
 }
 
 #[test]
-fn extracts_nexus_plan_block_and_cleans_markdown() {
+fn extracts_stella_plan_block_and_cleans_markdown() {
     let markdown = r#"先下载数据。
 
-```nexus-plan
+```stella-plan
 {"summary":"下载数据","status":"dispatched","steps":[{"title":"下载", "kind":" ARIA2 ", "target":"https://example.com/file","enabled":false,"status":"done","id":"injected","ref_id":"injected"}]}
 ```
 
 完成后查看结果。"#;
-    let (visible, plan) = extract_nexus_plan(markdown);
+    let (visible, plan) = extract_stella_plan(markdown);
     assert_eq!(visible, "先下载数据。\n\n完成后查看结果。");
     let plan = plan.unwrap();
     assert_eq!(plan.summary, "下载数据");
@@ -84,9 +84,9 @@ fn extracts_nexus_plan_block_and_cleans_markdown() {
     assert!(step.ref_id.is_none());
 
     let generic = "回复\n\n```json\n{\"steps\": []}\n```";
-    assert!(extract_nexus_plan(generic).1.is_none());
+    assert!(extract_stella_plan(generic).1.is_none());
     let preferred = format!("{generic}\n\n{markdown}");
-    let (visible, plan) = extract_nexus_plan(&preferred);
+    let (visible, plan) = extract_stella_plan(&preferred);
     assert!(visible.starts_with(generic));
     assert_eq!(plan.unwrap().summary, "下载数据");
 }
@@ -94,14 +94,14 @@ fn extracts_nexus_plan_block_and_cleans_markdown() {
 #[test]
 fn returns_none_for_plain_chat_reply() {
     let plain = "   你好，有什么需要安排？\n\n";
-    assert_eq!(extract_nexus_plan(plain).0, "你好，有什么需要安排？");
-    assert!(extract_nexus_plan(plain).1.is_none());
+    assert_eq!(extract_stella_plan(plain).0, "你好，有什么需要安排？");
+    assert!(extract_stella_plan(plain).1.is_none());
     for invalid in [
         "```json\n{\"steps\": 5}\n```",
         "```nexus-plan\ninvalid JSON\n```",
         "```nexus-plan\n{\"steps\": []}",
     ] {
-        let (visible, plan) = extract_nexus_plan(invalid);
+        let (visible, plan) = extract_stella_plan(invalid);
         assert_eq!(visible, invalid);
         assert!(plan.is_none());
     }
@@ -109,24 +109,24 @@ fn returns_none_for_plain_chat_reply() {
 
 #[test]
 fn builds_prompt_with_memories_and_live_context() {
-    let mut memories = vec![NexusMemory {
+    let mut memories = vec![StellaMemory {
         tag: "偏好".to_string(),
         content: "按模块汇报".to_string(),
         pinned: true,
-        ..NexusMemory::default()
+        ..StellaMemory::default()
     }];
     for i in 0..11 {
-        memories.push(NexusMemory {
+        memories.push(StellaMemory {
             tag: "研究".to_string(),
             content: format!("编号<{i}>"),
             created_at_ms: i,
-            ..NexusMemory::default()
+            ..StellaMemory::default()
         });
     }
-    let state = NexusState {
+    let state = StellaState {
         chief_name: "星桥".to_string(),
         memories,
-        ..NexusState::default()
+        ..StellaState::default()
     };
     let docs = OrchestratorDocs {
         soul_md: format!("{}{}", "先".repeat(2000), "超过上限"),
@@ -134,7 +134,7 @@ fn builds_prompt_with_memories_and_live_context() {
         user_md: "使用工作区".to_string(),
         ..OrchestratorDocs::default()
     };
-    let prompt = build_nexus_brain_prompt("请安排实验", &state, &docs, "aria2 速度 3 MB/s");
+    let prompt = build_stella_brain_prompt("请安排实验", &state, &docs, "aria2 速度 3 MB/s");
     assert!(prompt.contains("你是 星桥"));
     assert!(prompt.contains("<persona>\n先"));
     assert!(!prompt.contains("超过上限"));
@@ -144,11 +144,11 @@ fn builds_prompt_with_memories_and_live_context() {
     assert!(prompt.contains("[研究] 编号<10>"));
     assert!(!prompt.contains("编号<0>"));
     assert!(prompt.contains("aria2 速度 3 MB/s"));
-    assert!(prompt.contains("nexus-plan"));
+    assert!(prompt.contains("stella-plan"));
     assert!(prompt.contains("只读工具"));
-    assert!(prompt.find("<persona>").unwrap() < prompt.find("nexus-plan").unwrap());
-    let chat = build_nexus_brain_prompt("你好", &state, &docs, "");
-    assert!(!chat.contains("nexus-plan"));
+    assert!(prompt.find("<persona>").unwrap() < prompt.find("stella-plan").unwrap());
+    let chat = build_stella_brain_prompt("你好", &state, &docs, "");
+    assert!(!chat.contains("stella-plan"));
     assert!(!chat.contains("list_projects"));
     assert!(chat.contains("足够就直接回答"));
     assert!(prompt.contains("足够就直接回答"));
@@ -165,11 +165,11 @@ fn parses_step_cwd_and_keeps_legacy_message_compat() {
 ```nexus-plan
 {"summary":"修复测试","steps":[{"title":"运行检查","kind":"agent","target":"codex","cwd":"d:\\code\\panel","payload":"修复编译警告"}]}
 ```"#;
-    let (_, plan) = extract_nexus_plan(md);
+    let (_, plan) = extract_stella_plan(md);
     let plan = plan.unwrap();
     assert_eq!(plan.steps[0].cwd.as_deref(), Some(r"d:\code\panel"));
 
-    let legacy: NexusMessage = serde_json::from_str(
+    let legacy: StellaMessage = serde_json::from_str(
         r#"{"id":"m1","role":"nexus","content":"hello","timestamp_ms":1}"#,
     )
     .unwrap();
@@ -177,7 +177,7 @@ fn parses_step_cwd_and_keeps_legacy_message_compat() {
 }
 
 #[test]
-fn parses_swarm_mentions_and_all() {
+fn parses_galaxia_mentions_and_all() {
     let members = [
         ("desktop-codex", "后端"),
         ("google-agy", "Antigravity"),
@@ -185,20 +185,20 @@ fn parses_swarm_mentions_and_all() {
         ("custom:omp", "Oh My Pi"),
         ("pipeline", "Build"),
     ]
-    .map(|(agent_type, display_name)| SwarmMember {
+    .map(|(agent_type, display_name)| GalaxiaMember {
         agent_type: agent_type.to_string(),
         display_name: display_name.to_string(),
-        ..SwarmMember::default()
+        ..GalaxiaMember::default()
     });
     assert_eq!(
-        parse_swarm_mentions(
+        parse_galaxia_mentions(
             "@oMp，@AGY @后端；@pi @Codex: @custom:OMP @unknown",
             &members
         ),
         ["custom:omp", "google-agy", "desktop-codex", "pi"]
     );
     assert_eq!(
-        parse_swarm_mentions("@Oh My Pi @all @全体", &members),
+        parse_galaxia_mentions("@Oh My Pi @all @全体", &members),
         [
             "custom:omp",
             "desktop-codex",
@@ -208,7 +208,7 @@ fn parses_swarm_mentions_and_all() {
         ]
     );
     assert_eq!(
-        parse_swarm_mentions("@全体", &members),
+        parse_galaxia_mentions("@全体", &members),
         [
             "desktop-codex",
             "google-agy",
@@ -218,10 +218,10 @@ fn parses_swarm_mentions_and_all() {
         ]
     );
     assert_eq!(
-        parse_swarm_mentions("@Codex:检查 @custom:OMP:跟进", &members),
+        parse_galaxia_mentions("@Codex:检查 @custom:OMP:跟进", &members),
         ["desktop-codex", "custom:omp"]
     );
-    assert!(parse_swarm_mentions("@unknown @Oh My Piano", &members).is_empty());
+    assert!(parse_galaxia_mentions("@unknown @Oh My Piano", &members).is_empty());
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn unbound_stella_never_infers_a_current_project() {
     assert!(resolve_stella_active_cwd(None).is_none());
     assert!(resolve_stella_active_cwd(Some("")).is_none());
     assert!(resolve_stella_active_cwd(Some("not-an-absolute-path")).is_none());
-    let dir=std::env::temp_dir().join(format!("stella-cwd-{}",nexus_id()));
+    let dir=std::env::temp_dir().join(format!("stella-cwd-{}",stella_id()));
     fs::create_dir_all(&dir).unwrap();
     let actual=resolve_stella_active_cwd(dir.to_str()).unwrap();
     assert_eq!(PathBuf::from(actual),fs::canonicalize(&dir).unwrap());
@@ -242,7 +242,7 @@ fn fallback_memory_is_a_bounded_index_not_full_log() {
         new_memory("偏好".into(),"用户喜欢短答".into(),true),
         new_memory("旧项目".into(),format!("{}隐藏尾部","背景".repeat(300)),false),
     ];
-    let index=compact_nexus_memory(&memories);
+    let index=compact_stella_memory(&memories);
     assert!(index.contains("用户喜欢短答") && index.contains("旧项目"));
     assert!(!index.contains("隐藏尾部"));
     assert!(index.chars().count()<220);
@@ -251,13 +251,13 @@ fn fallback_memory_is_a_bounded_index_not_full_log() {
 #[test]
 fn seed_and_roundtrip_orchestrator_docs() {
     let docs_dir =
-        std::env::temp_dir().join(format!("orchestrator-{}-{}", std::process::id(), nexus_id()));
-    let mut state = NexusState {
+        std::env::temp_dir().join(format!("orchestrator-{}-{}", std::process::id(), stella_id()));
+    let mut state = StellaState {
         memories: vec![
             new_memory("普通".to_string(), "日志条目".to_string(), false),
             new_memory("偏好".to_string(), "置顶条目".to_string(), true),
         ],
-        ..NexusState::default()
+        ..StellaState::default()
     };
     let seeded = ensure_orchestrator_docs_seeded(&docs_dir, &state).unwrap();
     assert_eq!(seeded.docs_dir, docs_dir.to_string_lossy());
@@ -301,26 +301,26 @@ fn seed_and_roundtrip_orchestrator_docs() {
 }
 
 #[test]
-fn swarm_prompt_isolates_chief_soul_and_memory_and_includes_models() {
-    let room = SwarmRoom {
+fn galaxia_prompt_isolates_chief_soul_and_memory_and_includes_models() {
+    let room = GalaxiaRoom {
         id: "r1".to_string(),
         title: "联调群".to_string(),
         project_dir: "D:\\code\\panel".to_string(),
-        members: vec![SwarmMember {
+        members: vec![GalaxiaMember {
             agent_type: "codex".to_string(),
             display_name: "Codex".to_string(),
             role: "后端".to_string(),
             model: Some("gpt-6.2-sol".to_string()),
-            ..SwarmMember::default()
+            ..GalaxiaMember::default()
         }],
-        ..SwarmRoom::default()
+        ..GalaxiaRoom::default()
     };
-    let trigger = SwarmMessage {
+    let trigger = GalaxiaMessage {
         sender_name: "用户".to_string(),
         content: "@codex 检查接口".to_string(),
-        ..SwarmMessage::default()
+        ..GalaxiaMessage::default()
     };
-    let prompt = super::swarm_prompt(&room, &trigger, "Codex", "后端", "Herdr 在线", true);
+    let prompt = super::galaxia_prompt(&room, &trigger, "Codex", "后端", "Herdr 在线", true);
     assert!(prompt.contains("gpt-6.2-sol"));
     assert!(prompt.contains("Codex（后端）"));
     assert!(prompt.contains("D:\\code\\panel"));
@@ -329,23 +329,23 @@ fn swarm_prompt_isolates_chief_soul_and_memory_and_includes_models() {
 }
 
 #[test]
-fn swarm_roles_are_optional_and_independent_of_agent_type() {
+fn galaxia_roles_are_optional_and_independent_of_agent_type() {
     for key in crate::plugins::agents::ALL_SPECS.iter().map(|s| s.agent_key)
         .chain(["custom:mybot"])
     {
-        let member = new_swarm_member(key, None, None).unwrap();
+        let member = new_galaxia_member(key, None, None).unwrap();
         assert!(member.role.is_empty(), "{key}: {}", member.role);
-        let explicit = new_swarm_member(key, Some("  资料整理  "), Some("my-model")).unwrap();
-        let saved: SwarmMember = serde_json::from_value(json!(explicit)).unwrap();
+        let explicit = new_galaxia_member(key, Some("  资料整理  "), Some("my-model")).unwrap();
+        let saved: GalaxiaMember = serde_json::from_value(json!(explicit)).unwrap();
         assert_eq!(saved.role, "资料整理");
         assert_eq!(saved.model.as_deref(), Some("my-model"));
     }
-    let mut member = new_swarm_member("codex", Some("   "), None).unwrap();
-    let room = SwarmRoom { members: vec![member.clone()], ..Default::default() };
+    let mut member = new_galaxia_member("codex", Some("   "), None).unwrap();
+    let room = GalaxiaRoom { members: vec![member.clone()], ..Default::default() };
     for resumed in [false, true] {
         member.agent_session_id = resumed.then(|| "existing".to_string());
-        let prompt = swarm_prompt_for_member(
-            &room, &SwarmMessage::default(), "Codex", &member.role, "", false, Some(&member),
+        let prompt = galaxia_prompt_for_member(
+            &room, &GalaxiaMessage::default(), "Codex", &member.role, "", false, Some(&member),
         );
         assert!(prompt.contains("你是 Codex"));
         assert!(!prompt.contains("负责") && !prompt.contains("（）"));
@@ -354,53 +354,53 @@ fn swarm_roles_are_optional_and_independent_of_agent_type() {
 }
 
 #[test]
-fn swarm_supports_claude_dsh_and_custom_plugin_agents() {
+fn galaxia_supports_claude_dsh_and_custom_plugin_agents() {
     assert_eq!(agent_name("claude"), "claude");
     assert_eq!(agent_name("claude-code"), "claude");
     assert_eq!(agent_name("cc"), "claude");
     assert_eq!(agent_name("dsh"), "dsh");
 
-    let claude = new_swarm_member("claude-code", None, None).unwrap();
+    let claude = new_galaxia_member("claude-code", None, None).unwrap();
     assert_eq!(claude.agent_type, "claude");
     assert_eq!(claude.display_name, "Claude Code");
 
-    let dsh = new_swarm_member("dsh", None, None).unwrap();
+    let dsh = new_galaxia_member("dsh", None, None).unwrap();
     assert_eq!(dsh.agent_type, "dsh");
     assert_eq!(dsh.display_name, "DSH");
 
-    let custom = new_swarm_member("custom:mybot", None, None).unwrap();
+    let custom = new_galaxia_member("custom:mybot", None, None).unwrap();
     assert_eq!(custom.agent_type, "custom:mybot");
 
     let members = [claude, dsh, custom];
     assert_eq!(
-        parse_swarm_mentions("@cc 审查一下，@dsh 分析原因，@mybot 跑回归", &members),
+        parse_galaxia_mentions("@cc 审查一下，@dsh 分析原因，@mybot 跑回归", &members),
         ["claude", "dsh", "custom:mybot"]
     );
 
-    let room = SwarmRoom {
+    let room = GalaxiaRoom {
         id: "r2".to_string(),
         title: "插件联调群".to_string(),
         project_dir: "E:\\Agent_output\\Projects\\Astrism".to_string(),
         members: members.to_vec(),
-        ..SwarmRoom::default()
+        ..GalaxiaRoom::default()
     };
-    let trigger = SwarmMessage {
+    let trigger = GalaxiaMessage {
         sender_name: "用户".to_string(),
         content: "@claude 看下架构".to_string(),
-        ..SwarmMessage::default()
+        ..GalaxiaMessage::default()
     };
-    let prompt = super::swarm_prompt(&room, &trigger, "Claude Code", "架构", "在线", false);
+    let prompt = super::galaxia_prompt(&room, &trigger, "Claude Code", "架构", "在线", false);
     assert!(prompt.contains("`@claude`"));
     assert!(prompt.contains("`@dsh`"));
     assert!(prompt.contains("`@mybot`"));
 }
 
 #[test]
-fn swarm_supports_multiple_instances_custom_profiles_and_chief_plan() {
+fn galaxia_supports_multiple_instances_custom_profiles_and_chief_plan() {
     let mut members = Vec::new();
-    let m1 = build_swarm_member(
+    let m1 = build_galaxia_member(
         &members,
-        &SwarmMemberSpec {
+        &GalaxiaMemberSpec {
             agent_type: "codex".to_string(),
             display_name: Some("后端架构师".to_string()),
             role: Some("负责 Rust API 设计".to_string()),
@@ -411,9 +411,9 @@ fn swarm_supports_multiple_instances_custom_profiles_and_chief_plan() {
     )
     .unwrap();
     members.push(m1);
-    let m2 = build_swarm_member(
+    let m2 = build_galaxia_member(
         &members,
-        &SwarmMemberSpec {
+        &GalaxiaMemberSpec {
             agent_type: "codex".to_string(),
             display_name: Some("测试专家".to_string()),
             role: Some("负责单元测试与回归".to_string()),
@@ -431,19 +431,19 @@ fn swarm_supports_multiple_instances_custom_profiles_and_chief_plan() {
     assert_eq!(members[1].avatar.as_deref(), Some("assets/gijinka/qwen.png"));
 
     assert_eq!(
-        parse_swarm_mentions("@后端架构师 看一下接口", &members),
+        parse_galaxia_mentions("@后端架构师 看一下接口", &members),
         ["codex"]
     );
     assert_eq!(
-        parse_swarm_mentions("@测试专家 补一下单测", &members),
+        parse_galaxia_mentions("@测试专家 补一下单测", &members),
         ["codex-2"]
     );
     assert_eq!(
-        parse_swarm_mentions("@codex 一起核对", &members),
+        parse_galaxia_mentions("@codex 一起核对", &members),
         ["codex", "codex-2"]
     );
     assert_eq!(
-        parse_swarm_mentions("@codex-2 跑一下回归", &members),
+        parse_galaxia_mentions("@codex-2 跑一下回归", &members),
         ["codex-2"]
     );
 
@@ -452,7 +452,7 @@ fn swarm_supports_multiple_instances_custom_profiles_and_chief_plan() {
 ```nexus-plan
 {"summary":"创建评审群","steps":[{"title":"代码评审群","kind":"swarm","target":"完成接口与前端联调","cwd":"D:\\code\\panel","payload":"@后端架构师 @测试专家 开始评审","swarm_members":[{"agent_type":"codex","display_name":"后端架构师","role":"Rust 后端","avatar":"assets/gijinka/codex.png"},{"agent_type":"codex","display_name":"测试专家","role":"回归测试"}]}]}
 ```"#;
-    let (_, plan) = extract_nexus_plan(md);
+    let (_, plan) = extract_stella_plan(md);
     let plan = plan.unwrap();
     assert_eq!(plan.steps.len(), 1);
     assert_eq!(plan.steps[0].kind, "swarm");
@@ -464,15 +464,15 @@ fn swarm_supports_multiple_instances_custom_profiles_and_chief_plan() {
 
 #[test]
 fn stella_history_does_not_reinject_tool_traces_and_default_model_is_blank() {
-    let messages = vec![NexusMessage {
+    let messages = vec![StellaMessage {
         role:"nexus".into(), content:"这是上一次回答".into(),
-        tool_traces:vec![NexusToolTrace { name:"list_projects".into(), summary:"旧调用".into(), ..Default::default() }],
+        tool_traces:vec![StellaToolTrace { name:"list_projects".into(), summary:"旧调用".into(), ..Default::default() }],
         ..Default::default()
     }];
     let history = build_stella_history(&messages, None);
     assert_eq!(history[0]["content"], "这是上一次回答");
     assert!(!history[0]["content"].as_str().unwrap().contains("list_projects"));
-    assert!(NexusState::default().brain_model.is_empty());
-    assert!(serde_json::from_str::<NexusState>("{}").unwrap().brain_model.is_empty());
-    assert_eq!(serde_json::from_str::<NexusState>(r#"{"brain_model":"custom"}"#).unwrap().brain_model, "custom");
+    assert!(StellaState::default().brain_model.is_empty());
+    assert!(serde_json::from_str::<StellaState>("{}").unwrap().brain_model.is_empty());
+    assert_eq!(serde_json::from_str::<StellaState>(r#"{"brain_model":"custom"}"#).unwrap().brain_model, "custom");
 }

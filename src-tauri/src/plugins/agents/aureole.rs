@@ -8,7 +8,7 @@ pub const PERMISSIONS: &[PermissionOption] = &[
 ];
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     plugin_id: "agent-native", agent_key: "native", aliases: &["aureole", "astrism-aureole", "astrism aureole", "aster", "astrism-aster", "astrism aster", "astrism-native", "astrism native"],
-    dispatch_key: "native", swarm_agent_type: "native", magpie_id: "native",
+    dispatch_key: "native", galaxia_agent_type: "native", magpie_id: "native",
     display_name: "Aureole", full_name: "Aureole",
     lead_priority: 200,
     permissions: PERMISSIONS,

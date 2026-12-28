@@ -1,22 +1,22 @@
 import { getService, listServices } from "../plugins/services.js";
-import { BUILTIN_AGENT_DEFS, BUILTIN_AGENT_KEYS, agentSwarmType } from "../../plugins/agents/shared.js";
+import { BUILTIN_AGENT_DEFS, BUILTIN_AGENT_KEYS, agentGalaxiaType } from "../../plugins/agents/shared.js";
 import { agentServiceKey } from "../chat-display.js";
 import { api } from "../api.js";
 import { createDocsSnapshotGate } from "./docs-snapshot-gate.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, notifyStore, store } from "../store.js";
 
 export const docsSnapshotGate = createDocsSnapshotGate({
-  readDocs: () => api.nexusReadDocs(),
-  writeDoc: (name, content) => api.nexusWriteDoc(name, content),
+  readDocs: () => api.stellaReadDocs(),
+  writeDoc: (name, content) => api.stellaWriteDoc(name, content),
   onAccepted: (snapshot, source) => {
-    store.nexus.docs = snapshot;
-    if (source === "read") notifyStore("nexus-docs");
+    store.stella.docs = snapshot;
+    if (source === "read") notifyStore("stella-docs");
   },
 });
 
 let docsRefreshInFlight = null;
 let docsRefreshQueued = false;
-export function refreshNexusDocs() {
+export function refreshStellaDocs() {
   if (docsRefreshInFlight) { docsRefreshQueued = true; return docsRefreshInFlight; }
   docsRefreshInFlight = (async () => {
     let result;
@@ -31,7 +31,7 @@ export function refreshNexusDocs() {
 
 export const gateway=()=>getService("modelGateway");
 export const downloads=()=>getService("downloads");
-export const dreaming=()=>getService("mirage");
+export const mirageService=()=>getService("mirage");
 export const gatewayModels=()=>gateway()?.models || [];
 
 
@@ -45,14 +45,14 @@ export const gatewayModels=()=>gateway()?.models || [];
 const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
 
 const FALLBACK_AGENT_LABELS = Object.fromEntries(
-  BUILTIN_AGENT_DEFS.map((d) => [d.swarmAgentType || d.key, d.name || d.shortName || d.key]),
+  BUILTIN_AGENT_DEFS.map((d) => [d.galaxiaAgentType || d.key, d.name || d.shortName || d.key]),
 );
 
 /**
  * Dynamically read Swarm-eligible agents from active Agent plugins (`agent:*` services)
  * merged with Herdr's enabled agent catalog (for custom non-builtin agents).
  */
-export function getPluginSwarmAgents() {
+export function getPluginGalaxiaAgents() {
   const rows = Array.isArray(store.herdr.agents) ? store.herdr.agents : [];
   const rowByNorm = new Map();
   for (const r of rows) {
@@ -111,7 +111,7 @@ export function getPluginSwarmAgents() {
 }
 
 export function enabledKnownAgents() {
-  return getPluginSwarmAgents();
+  return getPluginGalaxiaAgents();
 }
 
 export const PRESET_AVATARS = [
@@ -131,7 +131,7 @@ export const PRESET_AVATARS = [
 
 export const KIND_LABELS = {
   agent: "Agent 执行",
-  swarm: "创建群聊",
+  galaxia: "创建群聊",
   aria2: "aria2 下载",
   schedule: "定时巡检",
   memory: "长期记忆",
@@ -175,7 +175,7 @@ export function memberKeyOf(member) {
 export function renderMemberAvatarHtml(member, agentSvg, extraClass = "") {
   const avatar = String(member?.avatar || "").trim();
   if (avatar) {
-    return `<img class="swarm-avatar-img ${extraClass}" src="${escapeHtml(avatar)}" alt="${escapeHtml(member?.display_name || "")}" />`;
+    return `<img class="galaxia-avatar-img ${extraClass}" src="${escapeHtml(avatar)}" alt="${escapeHtml(member?.display_name || "")}" />`;
   }
   return agentSvg ? agentSvg(member?.agent_type || "") : "";
 }
@@ -214,11 +214,11 @@ function resizeAvatarFile(file, maxSize = 1024) {
 }
 
 export function openAvatarPickerModal({ currentAvatar = "", agentType = "", agentSvg = null, onSelect } = {}) {
-  const existing = document.getElementById("hub-swarm-avatar-modal");
+  const existing = document.getElementById("hub-galaxia-avatar-modal");
   if (existing) existing.remove();
   let selected = String(currentAvatar || "").trim();
   const backdrop = document.createElement("div");
-  backdrop.id = "hub-swarm-avatar-modal";
+  backdrop.id = "hub-galaxia-avatar-modal";
   backdrop.className = "hub-modal-backdrop";
   backdrop.style.zIndex = "1300";
   backdrop.innerHTML = `
@@ -229,7 +229,7 @@ export function openAvatarPickerModal({ currentAvatar = "", agentType = "", agen
       </div>
       <div class="chief-avatar-grid" id="sav-grid">
         <button type="button" class="chief-avatar-opt ${!selected ? "is-active" : ""}" data-avatar-path="" title="使用默认 Agent 图标">
-          <span class="swarm-avatar-default-opt">${agentSvg ? agentSvg(agentType) : "默认"}</span>
+          <span class="galaxia-avatar-default-opt">${agentSvg ? agentSvg(agentType) : "默认"}</span>
         </button>
         ${PRESET_AVATARS.map(
           (a) => `
@@ -279,12 +279,12 @@ export function openAvatarPickerModal({ currentAvatar = "", agentType = "", agen
 }
 
 export function openMemberEditModal({ roomId, member, agentSvg = null, onSaved } = {}) {
-  const existing = document.getElementById("hub-swarm-member-edit-modal");
+  const existing = document.getElementById("hub-galaxia-member-edit-modal");
   if (existing) existing.remove();
   const memId = memberKeyOf(member);
   let selectedAvatar = String(member?.avatar || "").trim();
   const backdrop = document.createElement("div");
-  backdrop.id = "hub-swarm-member-edit-modal";
+  backdrop.id = "hub-galaxia-member-edit-modal";
   backdrop.className = "hub-modal-backdrop";
   backdrop.innerHTML = `
     <div class="hub-modal" style="width:min(460px, 92vw);">
@@ -304,7 +304,7 @@ export function openMemberEditModal({ roomId, member, agentSvg = null, onSaved }
         <label>成员头像</label>
         <div class="chief-avatar-grid" id="sme-avatar-grid">
           <button type="button" class="chief-avatar-opt ${!selectedAvatar ? "is-active" : ""}" data-avatar-path="" title="默认 Agent 图标">
-            <span class="swarm-avatar-default-opt">${agentSvg ? agentSvg(member?.agent_type) : "默认"}</span>
+            <span class="galaxia-avatar-default-opt">${agentSvg ? agentSvg(member?.agent_type) : "默认"}</span>
           </button>
           ${PRESET_AVATARS.map(
             (a) => `
@@ -350,12 +350,12 @@ export function openMemberEditModal({ roomId, member, agentSvg = null, onSaved }
   backdrop.querySelector("#sme-save").addEventListener("click", async () => {
     const displayName = backdrop.querySelector("#sme-name").value.trim();
     const role = backdrop.querySelector("#sme-role").value.trim();
-    const nextState = await api.swarmUpdateMember(roomId, memId, {
+    const nextState = await api.galaxiaUpdateMember(roomId, memId, {
       displayName: displayName || member?.display_name || "",
       role: role === (member?.role || "").trim() ? null : role,
       avatar: selectedAvatar,
     });
-    applyNexusStateSnapshot(nextState);
+    applyStellaStateSnapshot(nextState);
     onSaved?.(nextState);
     close();
   });
@@ -372,7 +372,7 @@ export function formatAge(ms) {
 }
 
 export function normalizeAgentKey(raw) {
-  return agentSwarmType(raw, "antigravity");
+  return agentGalaxiaType(raw, "antigravity");
 }
 
 export function buildLiveContextSnapshot() {
@@ -393,7 +393,7 @@ export function getGatewayModelOptions() {
     label: m.display_name || m.id,
     sub: m.owned_by || "",
   }));
-  const cur = String(store.nexus.brain_model || "").trim();
+  const cur = String(store.stella.brain_model || "").trim();
   if (cur && !opts.some((o) => o.value === cur)) {
     opts.unshift({ value: cur, label: cur, sub: "当前" });
   }
@@ -448,14 +448,14 @@ export function getGatewayReasoningOptions(modelId) {
       sub: found?.reasoning_levels?.length ? gateway()?.name || "模型网关" : "通用",
     });
   }
-  const cur = String(store.nexus.brain_reasoning_effort || "").trim();
+  const cur = String(store.stella.brain_reasoning_effort || "").trim();
   if (cur && !opts.some((o) => o.value === cur)) {
     opts.push({ value: cur, label: formatReasoningLabel(cur), sub: "当前" });
   }
   return opts;
 }
 
-export function getSwarmMemberReasoningOptions(agentType, getAgentReasoningOptions) {
+export function getGalaxiaMemberReasoningOptions(agentType, getAgentReasoningOptions) {
   const opts = [{ value: "", label: "默认推理", sub: "跟随 Agent" }];
   const seen = new Set([""]);
   const agentLevels =
@@ -477,7 +477,7 @@ export function getSwarmMemberReasoningOptions(agentType, getAgentReasoningOptio
 
 /// Only the agent's own CLI catalog is offered here — never the shared Magpie
 /// gateway list (each agent accepts only the ids it printed itself).
-export function getSwarmMemberModelOptions(agentType, getAgentModelOptions) {
+export function getGalaxiaMemberModelOptions(agentType, getAgentModelOptions) {
   const out = [{ value: "", label: "默认模型", sub: "跟随 Agent" }];
   const seen = new Set([""]);
   const agentOpts = typeof getAgentModelOptions === "function" ? getAgentModelOptions(agentType) || [] : [];
@@ -507,26 +507,26 @@ export function getAgentSelectOptions(agentSvgFn, agentDisplayNameFn) {
   });
 }
 
-export function applyNexusStateSnapshot(next, { mergeRooms, notify = true } = {}) {
+export function applyStellaStateSnapshot(next, { mergeRooms, notify = true } = {}) {
   if (!next) return;
-  store.nexus.chief_name = next.chief_name || "Stella";
-  store.nexus.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
-  store.nexus.brain_model = typeof next.brain_model === "string" ? next.brain_model : (store.nexus.brain_model || "");
-  store.nexus.brain_reasoning_effort = next.brain_reasoning_effort || null;
-  store.nexus.brain_agent = next.brain_agent || "antigravity";
-  store.nexus.brain_terminal_id = next.brain_terminal_id || null;
-  store.nexus.messages = Array.isArray(next.messages) ? next.messages : [];
-  store.nexus.missions = Array.isArray(next.missions) ? next.missions : [];
-  store.nexus.memories = Array.isArray(next.memories) ? next.memories : [];
-  store.nexus.schedules = Array.isArray(next.schedules) ? next.schedules : [];
+  store.stella.chief_name = next.chief_name || "Stella";
+  store.stella.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
+  store.stella.brain_model = typeof next.brain_model === "string" ? next.brain_model : (store.stella.brain_model || "");
+  store.stella.brain_reasoning_effort = next.brain_reasoning_effort || null;
+  store.stella.brain_agent = next.brain_agent || "antigravity";
+  store.stella.brain_terminal_id = next.brain_terminal_id || null;
+  store.stella.messages = Array.isArray(next.messages) ? next.messages : [];
+  store.stella.missions = Array.isArray(next.missions) ? next.missions : [];
+  store.stella.memories = Array.isArray(next.memories) ? next.memories : [];
+  store.stella.schedules = Array.isArray(next.schedules) ? next.schedules : [];
   const rooms = Array.isArray(next.swarm_rooms) ? next.swarm_rooms : [];
   if (mergeRooms) mergeRooms(rooms);
-  else store.nexus.swarm_rooms = rooms;
+  else store.stella.swarm_rooms = rooms;
   // Document snapshots are published only through docsSnapshotGate.
   // Never trust an unversioned state payload; refresh from the authoritative read.
-  if (next.docs) void refreshNexusDocs();
-  for (const r of store.nexus.swarm_rooms) {
-    const map = store.nexus.swarmStreaming?.[r.id];
+  if (next.docs) void refreshStellaDocs();
+  for (const r of store.stella.swarm_rooms) {
+    const map = store.stella.galaxiaStreaming?.[r.id];
     if (!map) continue;
     const members = r.members || [];
     for (const key of Object.keys(map)) {
@@ -538,16 +538,16 @@ export function applyNexusStateSnapshot(next, { mergeRooms, notify = true } = {}
       if (!stillWorking) delete map[key];
     }
   }
-  if (notify) notifyStore("nexus");
+  if (notify) notifyStore("stella");
 }
 
 export const sharedUiState = {
   chiefDrawerTab: "cloud",
-  swarmDrawerTab: "overview",
-  swarmViewMode: "board",
-  swarmTopoSelectedAgent: "",
+  galaxiaDrawerTab: "overview",
+  galaxiaViewMode: "board",
+  galaxiaTopoSelectedAgent: "",
   drawerCollapsed: false,
-  swarmDrawerCollapsed: false,
+  galaxiaDrawerCollapsed: false,
   cloudTag: "",
   cloudMemId: "",
   activeDoc: "SOUL.md",

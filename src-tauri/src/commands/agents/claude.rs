@@ -183,7 +183,7 @@ mod tests {
             ephemeral: true,
             prompt: "summarize",
         };
-        let prompt = crate::mcp_bridge::intelligent_ui_system_prompt(true);
+        let prompt = crate::mcp_bridge::iris_ui_system_prompt(true);
 
         let enabled = super::super::turn_argv_for_with_options(
             "claude",

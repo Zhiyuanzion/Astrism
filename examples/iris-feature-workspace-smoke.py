@@ -23,9 +23,9 @@ with sync_playwright() as pw:
     cwd=project.get_attribute("data-project-path")
     page.evaluate("""async cwd=>{
       const {api}=await import('/scripts/api.js'),{store}=await import('/scripts/store.js');
-      const {applyNexusStateSnapshot}=await import('/scripts/views/stella-shared.js');
-      applyNexusStateSnapshot(await api.swarmSetProjectDir("room-main",cwd));
-      applyNexusStateSnapshot(await api.nexusSetBrain("fixture-only"));
+      const {applyStellaStateSnapshot}=await import('/scripts/views/stella-shared.js');
+      applyStellaStateSnapshot(await api.galaxiaSetProjectDir("room-main",cwd));
+      applyStellaStateSnapshot(await api.stellaSetBrain("fixture-only"));
       window.sent=[];window.receipts=[];window.evidence="v1";
       const scope={cwd,branch:"main",head:"h1",view_id:"project-1/main"};
       const card={id:"health",title:"健康检查",purpose:"确认服务是否就绪",provenance:"测试项目清单",evidence_count:1};
@@ -43,8 +43,8 @@ with sync_playwright() as pw:
       };
       api.projectFilesPick=async()=>({root:cwd,token:"feature-fixture"});
       api.projectFilesPreview=async(_token,path)=>{window.readSource=path;return {kind:"text",text:"# demo\\n@app.get('/health')\\ndef health(): pass",size:42};};
-      api.nexusAskBrain=async(message,live,opts)=>{window.sent.push(["stella",live,opts]);return {state:await api.nexusLoadState()};};
-      api.swarmPostMessage=async(id,msg,live,ref)=>{window.sent.push(["room",id,live,ref]);return api.nexusLoadState();};
+      api.stellaAskBrain=async(message,live,opts)=>{window.sent.push(["stella",live,opts]);return {state:await api.stellaLoadState()};};
+      api.galaxiaPostMessage=async(id,msg,live,ref)=>{window.sent.push(["room",id,live,ref]);return api.stellaLoadState();};
       const create=api.herdrAgentCreate;api.herdrAgentCreate=async (...args)=>{window.created=args;return create(...args);};
     }""",cwd)
     modal=page.locator("dialog.iris-arch-dialog")
@@ -86,11 +86,11 @@ with sync_playwright() as pw:
     assert ref["id"]=="health" and ref["evidence_revision"]=="v2"
     card()
     modal.get_by_role("button",name="在群内讨论").click()
-    page.locator("#swarm-input").wait_for()
+    page.locator("#galaxia-input").wait_for()
     assert "健康检查" in page.locator(".iris-feature-chip").inner_text()
     assert len(page.evaluate("window.sent"))==1
-    page.locator("#swarm-input").fill("@Codex 检查这个功能")
-    page.locator("#swarm-input").press("Enter")
+    page.locator("#galaxia-input").fill("@Codex 检查这个功能")
+    page.locator("#galaxia-input").press("Enter")
     page.wait_for_function("window.sent.length===2")
     assert page.evaluate("window.sent[1]")==["room","room-main",None,ref]
     card()

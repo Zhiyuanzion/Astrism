@@ -73,7 +73,7 @@ export async function activate(ctx) {
       }
       return res;
     },
-    isTakingOverNexus: () => Boolean(state.data.takeover_nexus),
+    isTakingOverStella: () => Boolean(state.data.takeover_nexus),
     isUnifiedMemory: () => true,
     async search(query, opts = {}) {
       return await ctx.call("search", {
@@ -120,7 +120,7 @@ export async function activate(ctx) {
 
   // Refresh the reused gateway model picker whenever Magpie loads or updates models.
   const unsubStore = subscribeStore((topic) => {
-    if (topic === "plugin:modelGateway" || topic === "plugins" || topic === "nexus") {
+    if (topic === "plugin:modelGateway" || topic === "plugins" || topic === "stella") {
       view.refreshModelPicker();
     }
   });

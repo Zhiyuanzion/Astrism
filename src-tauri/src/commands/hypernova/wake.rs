@@ -9,7 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokio::time::MissedTickBehavior;
 
-use crate::commands::{herdr::AgentChatSession, native_agent};
+use crate::commands::{herdr::AgentChatSession, aureole_agent};
 use crate::models::{now_ms, AppState};
 
 use super::{claim_due, run_due, DueEvent};
@@ -24,7 +24,7 @@ const POLL_EVERY: Duration = Duration::from_secs(2);
 fn native_session_ids(sessions: &[AgentChatSession]) -> Vec<String> {
     let mut ids: Vec<_> = sessions
         .iter()
-        .filter(|session| native_agent::is_native(&session.agent) && !session.id.trim().is_empty())
+        .filter(|session| aureole_agent::is_native(&session.agent) && !session.id.trim().is_empty())
         .map(|session| session.id.clone())
         .collect();
     ids.sort_unstable();

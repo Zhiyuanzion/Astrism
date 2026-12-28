@@ -257,7 +257,7 @@ function questionItemsOf(state) {
 }
 
 // Live Codex-style `request_user_input` interactive card (works across all thinking tiers and modes).
-export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) {
+export function renderAureoleUserInput(host, prompt, { onSubmit, onCancel } = {}) {
   if (!prompt || !Array.isArray(prompt.questions) || !prompt.questions.length) {
     detachUserInputKeys();
     host.hidden = true;
@@ -439,7 +439,7 @@ export function renderHypernovaGoal(host, state, { busy, onClearGoal, onPlan } =
 }
 
 // Mounted into the bottom pinned plan panel above the composer.
-export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onSwarm, onAnswer, onNote, onExitPlan, onExecutePlan, onExecutePlanFresh, onRevisePlan }) {
+export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onGalaxia, onAnswer, onNote, onExitPlan, onExecutePlan, onExecutePlanFresh, onRevisePlan }) {
   const phases=state?.phase;
   const inPlanMode=Boolean(!state?.enabled && state?.aster?.collaboration_mode==="plan");
   const proposal=state?.aster?.proposed_plan;
@@ -547,7 +547,7 @@ export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling,
     ${state.enabled&&phases==="waiting"?`<button class="btn btn-sm" data-hn-action="wake"${disabled}>检查唤醒</button>`:""}
     ${state.enabled&&phases==="approved"?`<button class="btn btn-sm btn-primary" data-hn-action="continue"${disabled}>继续执行</button>`:""}
     ${state.enabled&&phases==="completed"?`<button class="btn btn-sm btn-primary" data-hn-action="report"${disabled}>生成 Iris Boost 报告</button>`:""}
-    ${state.enabled&&state.swarm_room_id && onSwarm?`<button class="btn btn-sm" data-hn-action="swarm">打开项目群聊</button>`:""}
+    ${state.enabled&&state.swarm_room_id && onGalaxia?`<button class="btn btn-sm" data-hn-action="swarm">打开项目群聊</button>`:""}
     ${active?`<button class="btn btn-sm" data-hn-action="cancel"${cancelling?" disabled":""}>${cancelling?"取消处理中…":"取消计划"}</button>`:""}</div>
   </div>`;
   const answerButton=host.querySelector('[data-hn-action="submit-answers"]');
@@ -623,7 +623,7 @@ export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling,
     continue:onContinue,
     settings:onSettings,
     report:onReport,
-    swarm:()=>onSwarm?.(state.swarm_room_id),
+    swarm:()=>onGalaxia?.(state.swarm_room_id),
     "submit-answers":submitAnswers,
     "add-note":submitNote,
     "exit-plan":()=>onExitPlan?.(),

@@ -171,7 +171,7 @@ export function buildAgentDescriptor(def, getSettings) {
     shortName: def.shortName || def.name,
     aliases: [...(def.aliases || [])],
     dispatchKey: def.dispatchKey || def.key,
-    swarmAgentType: def.swarmAgentType || def.key,
+    galaxiaAgentType: def.galaxiaAgentType || def.key,
     magpieId: def.magpieId || def.key,
     avatar: def.avatar || "",
     theme: def.theme ? { ...def.theme } : null,

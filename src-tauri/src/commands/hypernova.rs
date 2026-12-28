@@ -35,7 +35,7 @@ fn recover_interrupted(config:&Path,id:&str)->Result<HypernovaState,String>{
         }Ok(())
     })
 }
-fn native_agent()->String{"native".into()}
+fn aureole_agent()->String{"native".into()}
 fn idle()->String{"idle".into()}
 fn pending()->String{"pending".into()}
 fn regular()->String{"regular".into()}
@@ -44,7 +44,7 @@ fn default_collab_mode()->String{"default".into()}
 #[derive(Debug,Clone,Default,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(default)]
 pub struct Route {
-    #[serde(default="native_agent")]
+    #[serde(default="aureole_agent")]
     pub agent:String,
     pub model:String,
     pub effort:Option<String>,
@@ -202,7 +202,7 @@ fn current_group(config:&Path,id:Option<&str>)->Result<Option<RouteGroup>,String
 }
 async fn session(state:&AppState,id:&str)->Result<AgentChatSession,String>{
     let s=state.agent_sessions.read().await.iter().find(|s|s.id==id).cloned().ok_or("找不到会话")?;
-    if !super::native_agent::is_native(&s.agent){return Err("Hypernova 仅支持 Aureole 原生会话".into());}
+    if !super::aureole_agent::is_native(&s.agent){return Err("Hypernova 仅支持 Aureole 原生会话".into());}
     Ok(s)
 }
 fn scope(cwd:&str)->Result<Scope,String>{
@@ -297,7 +297,7 @@ pub async fn hypernova_add_note(app:AppHandle,state:State<'_,AppState>,session_i
             if !running{return Err("当前没有执行中的 Aureole 轮次，请直接发送消息".into());}
             // The ordinary turn already invalidated the previous proposal.
             // Its live queue only accepts notes before its completion gate.
-            super::native_agent::user_input::push_live_note(&session_id,note.clone())?;
+            super::aureole_agent::user_input::push_live_note(&session_id,note.clone())?;
             return Ok(())
         }
         if s.phase=="executing"{return Err("请先取消执行，再修改条件并重新审核计划".into());}
@@ -365,7 +365,7 @@ pub async fn hypernova_upsert_group(state:State<'_,AppState>,group:GroupInput)->
     }
     let mut tiers=group.tiers;
     for route in tiers.values_mut(){
-        if route.agent.is_empty(){route.agent=native_agent();}
+        if route.agent.is_empty(){route.agent=aureole_agent();}
         validate_route(route,&caps)?;
     }
     let id=group.id.filter(|id|!id.is_empty()).unwrap_or_else(||format!("route-{}",nonce()));
@@ -567,7 +567,7 @@ pub(crate) async fn dispatch(app:&AppHandle,state:&AppState,session:&AgentChatSe
         s=read(&state.config_path,&session.id)?;
         if source.id!=session.id{emit(Some(app),&s);}
         let exact_prompt=format!("请执行以下已确认的实施计划（版本 {}）：\n\n{}",proposal.revision,proposal.markdown);
-        return super::native_agent::run_with_collab(app,state,session,&exact_prompt,model,thinking,mode,"default",&s.aster.goal,trace).await;
+        return super::aureole_agent::run_with_collab(app,state,session,&exact_prompt,model,thinking,mode,"default",&s.aster.goal,trace).await;
     }
     if !s.enabled{
         let collab=if s.aster.collaboration_mode=="plan"{"plan"}else{"default"};
@@ -577,7 +577,7 @@ pub(crate) async fn dispatch(app:&AppHandle,state:&AppState,session:&AgentChatSe
         })?;
         let actual=if collab=="plan"{Some(session_scope(session).await?)}else{None};
         emit(Some(app),&prepared);
-        let result=super::native_agent::run_with_collab(app,state,session,prompt,model,thinking,mode,collab,&prepared.aster.goal,trace).await;
+        let result=super::aureole_agent::run_with_collab(app,state,session,prompt,model,thinking,mode,collab,&prepared.aster.goal,trace).await;
         if let (Some(scope),Ok(val))=(actual,result.as_ref()) {
             if let Some(plan_md)=val["reply"].as_str().and_then(extract_proposed_plan) {
                 if session_scope(session).await?==scope {
@@ -634,8 +634,8 @@ async fn report_inner(app:&AppHandle,state:&AppState,session:&AgentChatSession,s
     scope_ok(s,&session_scope(session).await?)?;
     let model=s.lead_model.as_deref().ok_or("缺少已审核模型")?;
     let prompt=format!("仅为已完成 Hypernova 任务按需生成 Iris 交互报告。目标：{}。真实记录：{}。必须用 Iris render，展示实际结论、依据、局限性和未独立核实项。只读报告，不执行任务、不编辑、不派发。不虚构结果。",s.goal,json!(s.plan));
-    let result=super::native_agent::run_hypernova_report(app,state,session,&prompt,model,
-        s.lead_effort.as_deref().or(Some(super::native_agent::HYPERNOVA_MODEL_DEFAULT)),&s.plan_revision,trace).await?;
+    let result=super::aureole_agent::run_hypernova_report(app,state,session,&prompt,model,
+        s.lead_effort.as_deref().or(Some(super::aureole_agent::HYPERNOVA_MODEL_DEFAULT)),&s.plan_revision,trace).await?;
     if result["successful_iris"].as_u64().unwrap_or(0)==0{return Err("模型未成功生成 Iris 报告".into());}
     Ok(result)
 }

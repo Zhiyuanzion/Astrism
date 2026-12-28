@@ -9,7 +9,7 @@ pub mod codex;
 pub mod dsh;
 pub mod omp;
 pub mod pi;
-pub mod native;
+pub mod aureole;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -121,8 +121,8 @@ pub struct AgentPluginSpec {
     pub aliases: &'static [&'static str],
     /// Key emitted by `herdr_list_agents` and accepted by chat/herdr dispatch.
     pub dispatch_key: &'static str,
-    /// Canonical `SwarmMember.agent_type` used by Nexus/Swarm rooms.
-    pub swarm_agent_type: &'static str,
+    /// Canonical `GalaxiaMember.agent_type` used by Nexus/Swarm rooms.
+    pub galaxia_agent_type: &'static str,
     /// Agent identifier in Magpie Library (`library.json`).
     pub magpie_id: &'static str,
     /// Short display label (e.g. `Claude`, `Antigravity`).
@@ -153,7 +153,7 @@ pub const ALL_SPECS: &[AgentPluginSpec] = &[
     omp::SPEC,
     agy::SPEC,
     dsh::SPEC,
-    native::SPEC,
+    aureole::SPEC,
 ];
 
 fn matches_spec(spec: &AgentPluginSpec, normalized: &str) -> bool {
@@ -161,9 +161,9 @@ fn matches_spec(spec: &AgentPluginSpec, normalized: &str) -> bool {
         || spec.dispatch_key == normalized
         || spec.magpie_id == normalized
         || spec
-            .swarm_agent_type
+            .galaxia_agent_type
             .strip_prefix("custom:")
-            .unwrap_or(spec.swarm_agent_type)
+            .unwrap_or(spec.galaxia_agent_type)
             == normalized
         || spec.display_name.eq_ignore_ascii_case(normalized)
         || spec.full_name.eq_ignore_ascii_case(normalized)
@@ -413,7 +413,7 @@ pub fn apply_patch(
     }
     if let Some(raw) = patch.lsp_servers {
         if spec.agent_key == "native" {
-            cfg.lsp_servers = crate::commands::native_agent::lsp::normalize_config(&raw)?;
+            cfg.lsp_servers = crate::commands::aureole_agent::lsp::normalize_config(&raw)?;
         } else if !raw.trim().is_empty() { return Err("只有 Aureole 原生支持此 LSP 配置".into()); }
     }
     if let Some(extra_args) = patch.extra_args {

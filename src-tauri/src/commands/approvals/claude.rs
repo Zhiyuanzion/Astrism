@@ -75,7 +75,7 @@ pub(super) fn apply_mcp(
     Ok(cfg)
 }
 
-/// Append a system prompt supplement to Claude Code when Intelligent UI is enabled.
+/// Append a system prompt supplement to Claude Code when Iris is enabled.
 pub(super) fn apply_system_prompt(cmd: &mut Command, prompt: Option<&str>) {
     if let Some(text) = prompt.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.args(["--append-system-prompt", text]);
@@ -522,10 +522,10 @@ fn plugin_effort_tokens_tools_and_fallback_apply_to_stream_json_command() {
         .get_envs()
         .all(|(k, _)| k != "MAX_THINKING_TOKENS"));
 
-    // Intelligent UI prompt injection is opt-in
+    // Iris prompt injection is opt-in
     let mut cmd_iui = Command::new("claude");
-    let iui_prompt = crate::mcp_bridge::intelligent_ui_system_prompt(true);
-    apply_system_prompt(&mut cmd_iui, Some(iui_prompt));
+    let iris_prompt = crate::mcp_bridge::iris_ui_system_prompt(true);
+    apply_system_prompt(&mut cmd_iui, Some(iris_prompt));
     let iui_args: Vec<_> = cmd_iui
         .as_std()
         .get_args()
@@ -533,7 +533,7 @@ fn plugin_effort_tokens_tools_and_fallback_apply_to_stream_json_command() {
         .collect();
     assert!(iui_args
         .windows(2)
-        .any(|w| w == ["--append-system-prompt", iui_prompt]));
+        .any(|w| w == ["--append-system-prompt", iris_prompt]));
 
     let mut cmd_no_iui = Command::new("claude");
     apply_system_prompt(&mut cmd_no_iui, None);

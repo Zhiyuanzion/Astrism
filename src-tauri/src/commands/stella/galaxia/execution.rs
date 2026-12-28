@@ -14,7 +14,7 @@ pub(super) async fn run_auto_loop(
     let _stall_monitor = StallMonitorGuard::spawn(app, &room_id, &ctrl);
 
     let (goal, cwd, max_turns, max_concurrency, max_handoffs, mut active_agent, mut active_meta) = {
-        let nexus = state.nexus_state.read().await;
+        let nexus = state.stella_state.read().await;
         let room = nexus
             .swarm_rooms
             .iter()
@@ -51,12 +51,12 @@ pub(super) async fn run_auto_loop(
             return Ok(());
         }
         let steers = ctrl.take_steers().await;
-        let plan_step_id = format!("step-{}-t{turn}-plan", nexus_id());
+        let plan_step_id = format!("step-{}-t{turn}-plan", stella_id());
         let plan_started = now_ms();
 
         ctrl.record_progress(plan_started).await;
         let (_, trigger_refs) = update_state(state, |m| {
-            let room = swarm_room_mut(m, &room_id)?;
+            let room = galaxia_room_mut(m, &room_id)?;
             ensure_member(room, &active_agent, Some("主代理（自主规划）"));
             set_member_status(room, &active_agent, "working");
             let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
@@ -119,7 +119,7 @@ pub(super) async fn run_auto_loop(
 
         if is_run_cancelled(state, &room_id, &ctrl).await {
             edit_state(state, |m| {
-                if let Ok(room) = swarm_room_mut(m, &room_id) {
+                if let Ok(room) = galaxia_room_mut(m, &room_id) {
                     mark_pending_skipped(room, "用户已中止");
                 }
                 Ok(())
@@ -135,7 +135,7 @@ pub(super) async fn run_auto_loop(
             Err(err) => {
                 let finished = now_ms();
                 let _ = edit_state(state, |m| {
-                    let room = swarm_room_mut(m, &room_id)?;
+                    let room = galaxia_room_mut(m, &room_id)?;
                     set_member_status(room, &active_agent, "waiting");
                     let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                     if let Some(step) = find_step_mut(run, &plan_step_id) {
@@ -148,7 +148,7 @@ pub(super) async fn run_auto_loop(
                     run.paused = false;
                     run.error = Some(err.clone());
                     let msg = message(
-                        nexus_id(),
+                        stella_id(),
                         "system",
                         "调度",
                         &format!("主代理 {} 执行失败：{err}", display_name(&active_agent)),
@@ -166,25 +166,25 @@ pub(super) async fn run_auto_loop(
             }
         };
 
-        let action = parse_swarm_action(&reply_text);
+        let action = parse_galaxia_action(&reply_text);
         let plan_finished = now_ms();
         let (plan_kind, plan_note) = match &action {
-            SwarmAction::Delegate { plan, tasks } => (
+            GalaxiaAction::Delegate { plan, tasks } => (
                 "decision",
                 format!("{plan}（委派 {} 个子任务）", tasks.len()),
             ),
-            SwarmAction::Handoff {
+            GalaxiaAction::Handoff {
                 target_agent,
                 reason,
                 ..
             } => ("handoff", format!("建议移交给 {target_agent}：{reason}")),
-            SwarmAction::Complete { summary } => ("result", summary.clone()),
+            GalaxiaAction::Complete { summary } => ("result", summary.clone()),
         };
 
         let (_, plan_ref) = update_state(state, |m| {
-            let room = swarm_room_mut(m, &room_id)?;
+            let room = galaxia_room_mut(m, &room_id)?;
             set_member_status(room, &active_agent, "waiting");
-            let msg_id = nexus_id();
+            let msg_id = stella_id();
             let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
             if let Some(step) = find_step_mut(run, &plan_step_id) {
                 step.status = "done".into();
@@ -210,9 +210,9 @@ pub(super) async fn run_auto_loop(
         emit_maybe(app, state).await;
 
         match action {
-            SwarmAction::Delegate { plan, mut tasks } => {
+            GalaxiaAction::Delegate { plan, mut tasks } => {
                 let dispersion_mode = {
-                    let nexus = state.nexus_state.read().await;
+                    let nexus = state.stella_state.read().await;
                     nexus
                         .swarm_rooms
                         .iter()
@@ -227,7 +227,7 @@ pub(super) async fn run_auto_loop(
                         .iter()
                         .map(|t| PendingDispersionTask {
                             worktree: source.as_ref().and_then(|base| {
-                                crate::worktrees::TaskTree::candidate(base, &nexus_id())
+                                crate::worktrees::TaskTree::candidate(base, &stella_id())
                             }),
                             id: t.id.clone(),
                             agent: t.agent.clone(),
@@ -244,13 +244,13 @@ pub(super) async fn run_auto_loop(
                         .flat_map(|t| t.files_boundary.iter().cloned())
                         .collect();
                     edit_state(state, |m| {
-                        let room = swarm_room_mut(m, &room_id)?;
+                        let room = galaxia_room_mut(m, &room_id)?;
                         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                         if ctrl.is_cancelled() || run.status == "cancelled" || room.project_dir != cwd {
                             return Err("任务已中止或项目已变化".into());
                         }
                         run.pending_dispersion = Some(PendingDispersion {
-                            id: nexus_id(),
+                            id: stella_id(),
                             plan: plan.clone(),
                             tasks: pending_tasks,
                             created_at_ms: now_ms(),
@@ -258,7 +258,7 @@ pub(super) async fn run_auto_loop(
                         run.status = "awaiting_confirm".into();
                         run.paused = true;
                         let msg = message(
-                            nexus_id(),
+                            stella_id(),
                             "system",
                             "Dispersion",
                             &format!(
@@ -290,7 +290,7 @@ pub(super) async fn run_auto_loop(
                         let notified = ctrl.notify.notified();
                         if is_run_cancelled(state, &room_id, &ctrl).await {
                             edit_state(state, |m| {
-                                if let Ok(room) = swarm_room_mut(m, &room_id) {
+                                if let Ok(room) = galaxia_room_mut(m, &room_id) {
                                     if let Some(run) = room.hive.as_mut() {
                                         run.pending_dispersion = None;
                                     }
@@ -327,7 +327,7 @@ pub(super) async fn run_auto_loop(
                                     .collect();
                             }
                             edit_state(state, |m| {
-                                let room = swarm_room_mut(m, &room_id)?;
+                                let room = galaxia_room_mut(m, &room_id)?;
                                 let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                                 run.pending_dispersion = None;
                                 run.status = "running".into();
@@ -345,13 +345,13 @@ pub(super) async fn run_auto_loop(
                                 reason.trim().to_string()
                             };
                             edit_state(state, |m| {
-                                let room = swarm_room_mut(m, &room_id)?;
+                                let room = galaxia_room_mut(m, &room_id)?;
                                 let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                                 run.pending_dispersion = None;
                                 run.status = "running".into();
                                 run.paused = false;
                                 let msg = message(
-                                    nexus_id(),
+                                    stella_id(),
                                     "system",
                                     "Dispersion",
                                     &format!("已驳回色散预览，正在回传主代理重规划：{clean_reason}"),
@@ -406,10 +406,10 @@ pub(super) async fn run_auto_loop(
 
                 let mut prepared = Vec::with_capacity(tasks.len());
                 edit_state(state, |m| {
-                    let room = swarm_room_mut(m, &room_id)?;
+                    let room = galaxia_room_mut(m, &room_id)?;
                     let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                     for (idx, t) in tasks.into_iter().enumerate() {
-                        let step_id = format!("step-{}-t{turn}-d{idx}-{}", nexus_id(), t.id);
+                        let step_id = format!("step-{}-t{turn}-d{idx}-{}", stella_id(), t.id);
                         run.steps.push(HiveStep {
                             id: step_id.clone(),
                             agent: t.agent.clone(),
@@ -465,7 +465,7 @@ pub(super) async fn run_auto_loop(
                         let _permit = permit;
                         if is_run_cancelled(state, &room_id, &ctrl).await {
                             let _ = edit_state(state, |m| {
-                                if let Ok(room) = swarm_room_mut(m, &room_id) {
+                                if let Ok(room) = galaxia_room_mut(m, &room_id) {
                                     if let Some(run) = room.hive.as_mut() {
                                         if let Some(s) = find_step_mut(run, &step_id) {
                                             s.status = "skipped".into();
@@ -485,7 +485,7 @@ pub(super) async fn run_auto_loop(
                             Err(err) => {
                                 let now = now_ms();
                                 let _ = edit_state(state, |m| {
-                                    let room = swarm_room_mut(m, &room_id)?;
+                                    let room = galaxia_room_mut(m, &room_id)?;
                                     let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
                                         s.status = "error".into();
@@ -494,7 +494,7 @@ pub(super) async fn run_auto_loop(
                                         s.duration_ms = Some(0);
                                     }
                                     let msg = message(
-                                        nexus_id(),
+                                        stella_id(),
                                         "system",
                                         "调度",
                                         &format!(
@@ -527,7 +527,7 @@ pub(super) async fn run_auto_loop(
                         let started = now_ms();
                         ctrl.record_progress(started).await;
                         let _ = edit_state(state, |m| {
-                            let room = swarm_room_mut(m, &room_id)?;
+                            let room = galaxia_room_mut(m, &room_id)?;
                             ensure_member(room, canonical, Some(&task.role));
                             set_member_status(room, canonical, "working");
                             let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
@@ -593,7 +593,7 @@ pub(super) async fn run_auto_loop(
 
                         if is_run_cancelled(state, &room_id, &ctrl).await {
                             let _ = edit_state(state, |m| {
-                                if let Ok(room) = swarm_room_mut(m, &room_id) {
+                                if let Ok(room) = galaxia_room_mut(m, &room_id) {
                                     set_member_status(room, canonical, "waiting");
                                     if let Some(run) = room.hive.as_mut() {
                                         if let Some(s) = find_step_mut(run, &step_id) {
@@ -615,9 +615,9 @@ pub(super) async fn run_auto_loop(
                         let obs = match result {
                             Ok(output) => {
                                 let _ = edit_state(state, |m| {
-                                    let room = swarm_room_mut(m, &room_id)?;
+                                    let room = galaxia_room_mut(m, &room_id)?;
                                     set_member_status(room, canonical, "waiting");
-                                    let msg_id = nexus_id();
+                                    let msg_id = stella_id();
                                     let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
                                         s.status = "done".into();
@@ -665,7 +665,7 @@ pub(super) async fn run_auto_loop(
                             }
                             Err(err) => {
                                 let _ = edit_state(state, |m| {
-                                    let room = swarm_room_mut(m, &room_id)?;
+                                    let room = galaxia_room_mut(m, &room_id)?;
                                     set_member_status(room, canonical, "waiting");
                                     let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
@@ -675,7 +675,7 @@ pub(super) async fn run_auto_loop(
                                         s.duration_ms = Some(duration);
                                     }
                                     let msg = message(
-                                        nexus_id(),
+                                        stella_id(),
                                         "system",
                                         "调度",
                                         &format!(
@@ -726,7 +726,7 @@ pub(super) async fn run_auto_loop(
                     return Ok(());
                 }
             }
-            SwarmAction::Handoff {
+            GalaxiaAction::Handoff {
                 target_agent,
                 role,
                 reason,
@@ -734,7 +734,7 @@ pub(super) async fn run_auto_loop(
                 thinking,
                 permission_mode,
             } => {
-                let step_id = format!("step-{}-t{turn}-handoff", nexus_id());
+                let step_id = format!("step-{}-t{turn}-handoff", stella_id());
                 let now = now_ms();
                 let cfg_now = state.config.read().await.clone();
                 let check = if max_handoffs > 0 && handoff_count >= max_handoffs {
@@ -754,7 +754,7 @@ pub(super) async fn run_auto_loop(
                         };
                         latest_handoff_context = (!context.trim().is_empty()).then(|| context.clone());
                         edit_state(state, |m| {
-                            let room = swarm_room_mut(m, &room_id)?;
+                            let room = galaxia_room_mut(m, &room_id)?;
                             ensure_member(room, target_canonical, Some(&role));
                             let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                             run.handoff_count = handoff_count;
@@ -783,7 +783,7 @@ pub(super) async fn run_auto_loop(
                                 ..Default::default()
                             });
                             let msg = message(
-                                nexus_id(),
+                                stella_id(),
                                 "system",
                                 "移交",
                                 &format!(
@@ -814,7 +814,7 @@ pub(super) async fn run_auto_loop(
                     }
                     Err(err) => {
                         edit_state(state, |m| {
-                            let room = swarm_room_mut(m, &room_id)?;
+                            let room = galaxia_room_mut(m, &room_id)?;
                             let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                             run.steps.push(HiveStep {
                                 id: step_id,
@@ -833,7 +833,7 @@ pub(super) async fn run_auto_loop(
                                 ..Default::default()
                             });
                             let msg = message(
-                                nexus_id(),
+                                stella_id(),
                                 "system",
                                 "移交",
                                 &format!("移交 {target_agent} 失败：{err}，请重规划"),
@@ -860,17 +860,17 @@ pub(super) async fn run_auto_loop(
                 }
                 emit_maybe(app, state).await;
             }
-            SwarmAction::Complete { summary } => {
+            GalaxiaAction::Complete { summary } => {
                 let now = now_ms();
                 edit_state(state, |m| {
-                    let room = swarm_room_mut(m, &room_id)?;
+                    let room = galaxia_room_mut(m, &room_id)?;
                     reset_all_members_waiting(room);
                     let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                     run.status = "completed".into();
                     run.paused = false;
                     run.summary = Some(summary.clone());
                     run.steps.push(HiveStep {
-                        id: format!("step-{}-t{turn}-complete", nexus_id()),
+                        id: format!("step-{}-t{turn}-complete", stella_id()),
                         agent: active_agent.clone(),
                         kind: "complete".into(),
                         status: "done".into(),
@@ -910,14 +910,14 @@ pub(super) async fn run_auto_loop(
     let summary = synthesize_max_turns_summary(max_turns, &observations);
     let now = now_ms();
     edit_state(state, |m| {
-        let room = swarm_room_mut(m, &room_id)?;
+        let room = galaxia_room_mut(m, &room_id)?;
         reset_all_members_waiting(room);
         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
         run.status = "completed".into();
         run.paused = false;
         run.summary = Some(summary.clone());
         run.steps.push(HiveStep {
-            id: format!("step-{}-max-turns", nexus_id()),
+            id: format!("step-{}-max-turns", stella_id()),
             agent: active_agent.clone(),
             kind: "complete".into(),
             status: "done".into(),
@@ -930,7 +930,7 @@ pub(super) async fn run_auto_loop(
             duration_ms: Some(0),
             ..Default::default()
         });
-        let msg = message(nexus_id(), "system", "调度", &summary, None, vec![]);
+        let msg = message(stella_id(), "system", "调度", &summary, None, vec![]);
         let refs = latest_room_ref(room).into_iter().collect();
         push_room_message(room, message_with_kind(msg, "result", refs));
         room.updated_at_ms = now;
@@ -959,7 +959,7 @@ async fn save_worktree_state(
     phase: &str,
 ) -> Result<(), String> {
     edit_state(state, |m| {
-        let room = swarm_room_mut(m, room_id)?;
+        let room = galaxia_room_mut(m, room_id)?;
         if room.project_dir != project {
             return Err("任务所属项目已变化".into());
         }

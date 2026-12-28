@@ -4,11 +4,11 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 
 type Requests = mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>;
 
-fn make_state(mut cfg: HubConfig, room: Option<SwarmRoom>) -> (AppState, Requests) {
+fn make_state(mut cfg: HubConfig, room: Option<GalaxiaRoom>) -> (AppState, Requests) {
     let mut herdr = herdr::HerdClient::default();
     let (tx, rx) = mpsc::unbounded_channel();
     herdr.fixture = Some(tx);
-    let mut nexus = NexusState::default();
+    let mut nexus = StellaState::default();
     nexus.memories.push(new_memory(
         "private".into(),
         "DO_NOT_SEND_PRIVATE".into(),
@@ -17,7 +17,7 @@ fn make_state(mut cfg: HubConfig, room: Option<SwarmRoom>) -> (AppState, Request
     let tmp = std::env::temp_dir().join(format!(
         "hub-test-hive-{}-{}",
         std::process::id(),
-        nexus_id()
+        stella_id()
     ));
     if let Some(mut r) = room {
         fs::create_dir_all(&tmp).unwrap();
@@ -45,8 +45,8 @@ fn make_state(mut cfg: HubConfig, room: Option<SwarmRoom>) -> (AppState, Request
             agent_sessions_path: Default::default(),
             agent_sessions: Default::default(),
             subagent_ext_path: Default::default(),
-            nexus_state_path: tmp.join("nexus.json"),
-            nexus_state: RwLock::new(nexus),
+            stella_state_path: tmp.join("nexus.json"),
+            stella_state: RwLock::new(nexus),
             mirage_state_path: tmp.join("mirage.json"),
             mirage_state: Default::default(),
             mcp: None,
@@ -110,16 +110,16 @@ fn respond(req: (Value, oneshot::Sender<Value>), content: &str, ok: bool) -> (Ve
     (argv, prompt)
 }
 
-fn read_room_and_cleanup(state: &AppState) -> SwarmRoom {
-    let data = fs::read(&state.nexus_state_path).unwrap();
-    let parsed: NexusState = serde_json::from_slice(&data).unwrap();
-    let _ = fs::remove_file(&state.nexus_state_path);
+fn read_room_and_cleanup(state: &AppState) -> GalaxiaRoom {
+    let data = fs::read(&state.stella_state_path).unwrap();
+    let parsed: StellaState = serde_json::from_slice(&data).unwrap();
+    let _ = fs::remove_file(&state.stella_state_path);
     cleanup_fixture(state);
     parsed.swarm_rooms.into_iter().next().unwrap()
 }
 
 fn cleanup_fixture(state: &AppState) {
-    let dir = state.nexus_state_path.parent().unwrap();
+    let dir = state.stella_state_path.parent().unwrap();
     let _ = fs::remove_file(dir.join("codex.exe"));
     let _ = fs::remove_file(dir.join("claude.exe"));
     let _ = fs::remove_dir(dir.join("demo project"));
@@ -160,8 +160,8 @@ fn stall_monitor_threshold_cooldown_cap_and_progress_reset() {
 }
 
 #[test]
-fn swarm_message_fields_serialize_and_legacy_messages_still_load() {
-    let legacy: SwarmMessage = serde_json::from_value(json!({ "id": "legacy" })).unwrap();
+fn galaxia_message_fields_serialize_and_legacy_messages_still_load() {
+    let legacy: GalaxiaMessage = serde_json::from_value(json!({ "id": "legacy" })).unwrap();
     assert_eq!(legacy.kind, "message");
     assert!(legacy.refs.is_empty());
     assert_eq!(legacy.seq, None);
@@ -172,7 +172,7 @@ fn swarm_message_fields_serialize_and_legacy_messages_still_load() {
     assert!(serialized.get("seq").is_none());
     assert_eq!(message_ref_label(&legacy, None).as_deref(), Some("legacy"));
 
-    let post = SwarmMessage {
+    let post = GalaxiaMessage {
         seq: Some(2),
         kind: "decision".into(),
         refs: vec!["#1".into()],
@@ -187,9 +187,9 @@ fn swarm_message_fields_serialize_and_legacy_messages_still_load() {
 
 #[tokio::test]
 async fn stall_poll_skips_paused_runs_and_posts_with_step_reference() {
-    let room = SwarmRoom {
+    let room = GalaxiaRoom {
         id: "stall-room".into(),
-        messages: vec![SwarmMessage {
+        messages: vec![GalaxiaMessage {
             id: "goal".into(),
             ..Default::default()
         }],
@@ -211,7 +211,7 @@ async fn stall_poll_skips_paused_runs_and_posts_with_step_reference() {
     let now = now_ms() + STALL_THRESHOLD_MS;
     poll_room_stall(&state, None, "stall-room", &ctrl, now).await;
     assert!(ctrl.take_steers().await.is_empty());
-    state.nexus_state.write().await.swarm_rooms[0]
+    state.stella_state.write().await.swarm_rooms[0]
         .hive
         .as_mut()
         .unwrap()
@@ -232,10 +232,10 @@ async fn stall_poll_skips_paused_runs_and_posts_with_step_reference() {
 
 #[test]
 fn room_posts_keep_ids_and_number_new_and_legacy_messages() {
-    let mut room = SwarmRoom::default();
+    let mut room = GalaxiaRoom::default();
     for seq in 1..=2 {
         let id = format!("post-{seq}");
-        let msg = SwarmMessage {
+        let msg = GalaxiaMessage {
             id: id.clone(),
             kind: "  ProGress ".into(),
             ..Default::default()
@@ -245,12 +245,12 @@ fn room_posts_keep_ids_and_number_new_and_legacy_messages() {
             (id, seq, format!("#{seq}"))
         );
     }
-    room.messages.push(SwarmMessage {
+    room.messages.push(GalaxiaMessage {
         id: "legacy".into(),
         ..Default::default()
     });
     assert_eq!(latest_room_ref(&room).as_deref(), Some("#3"));
-    let msg = SwarmMessage {
+    let msg = GalaxiaMessage {
         id: "post-4".into(),
         kind: " Custom ".into(),
         refs: vec![" #2 ".into(), " ".into(), "#1".into(), "#2".into()],
@@ -282,9 +282,9 @@ async fn empty_turn_retries_once_and_persists_the_nudge() {
     for retry_output in ["", "已完成"] {
         let (state, mut requests) = make_state(
             HubConfig::default(),
-            Some(SwarmRoom {
+            Some(GalaxiaRoom {
                 id: "nudge-room".into(),
-                messages: vec![SwarmMessage {
+                messages: vec![GalaxiaMessage {
                     id: "goal".into(),
                     seq: Some(1),
                     ..Default::default()
@@ -367,7 +367,7 @@ async fn failed_or_timed_out_turns_do_not_nudge() {
     ] {
         let (state, mut requests) = make_state(
             HubConfig::default(),
-            Some(SwarmRoom {
+            Some(GalaxiaRoom {
                 id: "failure-room".into(),
                 ..Default::default()
             }),
@@ -407,7 +407,7 @@ async fn failed_or_timed_out_turns_do_not_nudge() {
             requests.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
-        assert!(state.nexus_state.read().await.swarm_rooms[0]
+        assert!(state.stella_state.read().await.swarm_rooms[0]
             .messages
             .is_empty());
         cleanup_fixture(&state);
@@ -462,12 +462,12 @@ fn zero_member_auto_lead_selection_respects_disabled_plugins() {
 }
 
 #[test]
-fn parses_swarm_action_fences_raw_json_and_plain_text() {
-    let delegate = parse_swarm_action(
+fn parses_galaxia_action_fences_raw_json_and_plain_text() {
+    let delegate = parse_galaxia_action(
         "先并行分析：\n```swarm-action\n{\"action\":\"delegate\",\"plan\":\"分工\",\"tasks\":[{\"id\":\"t1\",\"agent\":\"claude\",\"role\":\"审查\",\"task\":\"看 diff\",\"thinking\":\"high\",\"permission_mode\":\"readonly\"}]}\n```",
     );
     match delegate {
-        SwarmAction::Delegate { plan, tasks } => {
+        GalaxiaAction::Delegate { plan, tasks } => {
             assert_eq!(plan, "分工");
             assert_eq!(tasks.len(), 1);
             assert_eq!(tasks[0].agent, "claude");
@@ -478,16 +478,16 @@ fn parses_swarm_action_fences_raw_json_and_plain_text() {
         other => panic!("unexpected action: {other:?}"),
     }
 
-    let handoff = parse_swarm_action(
+    let handoff = parse_galaxia_action(
         "```json\n{\"action\":\"handoff\",\"target_agent\":\"claude\",\"role\":\"安全审计\",\"reason\":\"需要深挖\",\"context\":\"已完成初筛\"}\n```",
     );
-    assert!(matches!(handoff, SwarmAction::Handoff { target_agent, .. } if target_agent == "claude"));
+    assert!(matches!(handoff, GalaxiaAction::Handoff { target_agent, .. } if target_agent == "claude"));
 
-    let bare = parse_swarm_action("{\"action\":\"complete\",\"summary\":\"全部完成\"}");
-    assert!(matches!(bare, SwarmAction::Complete { summary } if summary == "全部完成"));
+    let bare = parse_galaxia_action("{\"action\":\"complete\",\"summary\":\"全部完成\"}");
+    assert!(matches!(bare, GalaxiaAction::Complete { summary } if summary == "全部完成"));
 
-    let plain = parse_swarm_action("直接给出的最终回答。");
-    assert!(matches!(plain, SwarmAction::Complete { summary } if summary == "直接给出的最终回答。"));
+    let plain = parse_galaxia_action("直接给出的最终回答。");
+    assert!(matches!(plain, GalaxiaAction::Complete { summary } if summary == "直接给出的最终回答。"));
 }
 
 #[tokio::test]
@@ -892,12 +892,12 @@ async fn legacy_guard_and_backward_compat_deserialization() {
     let legacy: HiveRun =
         serde_json::from_str(r#"{"mode":"review","steps":[{"agent":"codex","kind":"execute","status":"working"}]}"#)
             .unwrap();
-    let mut room = SwarmRoom {
+    let mut room = GalaxiaRoom {
         hive: Some(legacy),
         ..Default::default()
     };
     assert!(require_regular(&room).is_err());
-    assert!(require_regular(&serde_json::from_str::<SwarmRoom>("{}").unwrap()).is_ok());
+    assert!(require_regular(&serde_json::from_str::<GalaxiaRoom>("{}").unwrap()).is_ok());
     assert!(busy(&room));
     interrupt(&mut room);
     assert!(!busy(&room));
@@ -942,7 +942,7 @@ async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
 
         // Wait until awaiting_confirm
         for _ in 0..100 {
-            let st = state_ref.nexus_state.read().await;
+            let st = state_ref.stella_state.read().await;
             let h = st
                 .swarm_rooms
                 .iter()
@@ -958,7 +958,7 @@ async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let (project, first) = {
-            let st = state_ref.nexus_state.read().await;
+            let st = state_ref.stella_state.read().await;
             let room = &st.swarm_rooms[0];
             let pending = room.hive.as_ref().unwrap().pending_dispersion.as_ref().unwrap();
             (room.project_dir.clone(), pending.id.clone())
@@ -986,7 +986,7 @@ async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
             true,
         );
         for _ in 0..100 {
-            let st = state_ref.nexus_state.read().await;
+            let st = state_ref.stella_state.read().await;
             let h = st
                 .swarm_rooms
                 .iter()
@@ -1000,7 +1000,7 @@ async fn dispersion_confirm_mode_supports_reject_and_edited_confirm() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let second = {
-            let st = state_ref.nexus_state.read().await;
+            let st = state_ref.stella_state.read().await;
             let run = st.swarm_rooms[0].hive.as_ref().unwrap();
             run.pending_dispersion.as_ref().unwrap().id.clone()
         };
@@ -1085,7 +1085,7 @@ async fn exercise_isolated_dispersion(case: &str) {
     let root = dir.path().join("source checkout");
     fs::create_dir(&root).unwrap();
     let project = root.to_str().unwrap().to_owned();
-    state.nexus_state.write().await.swarm_rooms[0].project_dir = project.clone();
+    state.stella_state.write().await.swarm_rooms[0].project_dir = project.clone();
     let git = |path: &Path, args: &[&str]| -> String {
         let out = std::process::Command::new("git")
             .current_dir(path)
@@ -1125,7 +1125,7 @@ async fn exercise_isolated_dispersion(case: &str) {
             true,
         );
         let pending = loop {
-            let room = state.nexus_state.read().await.swarm_rooms[0].clone();
+            let room = state.stella_state.read().await.swarm_rooms[0].clone();
             if let Some(pd) = room.hive.unwrap().pending_dispersion {
                 break pd;
             }
@@ -1159,8 +1159,8 @@ async fn exercise_isolated_dispersion(case: &str) {
             assert!(
                 git(&root, &["worktree", "list", "--porcelain"]).contains("locked Astrism task ")
             );
-            let disk: NexusState =
-                serde_json::from_slice(&fs::read(&state.nexus_state_path).unwrap()).unwrap();
+            let disk: StellaState =
+                serde_json::from_slice(&fs::read(&state.stella_state_path).unwrap()).unwrap();
             let step = disk.swarm_rooms[0]
                 .hive
                 .as_ref()

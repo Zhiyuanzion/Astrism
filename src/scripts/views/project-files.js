@@ -6,7 +6,7 @@ import { mountIrisArch, openArchModal } from "./iris-arch.js";
 
 // Two independent IDE panels:
 // 1. #project-files-dock   — full-height right-hand project file tree + Iris architecture graph tab
-// 2. #code-preview-panel   — standalone workspace side pane (same level as #swarm-panel)
+// 2. #code-preview-panel   — standalone workspace side pane (same level as #galaxia-panel)
 //    with live code editor, Trail Live Edit Follow banner, live inline diff & Agent notes.
 const granted = new Map();
 const changesByRoot = new Map(); // Map<rootLower, Map<relLower, changeRec>>
@@ -692,7 +692,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   if (activePreview) activePreview.close();
 
   const workspace = document.querySelector(".harness-workspace");
-  const swarmResizer = workspace?.querySelector("#swarm-resizer");
+  const galaxiaResizer = workspace?.querySelector("#galaxia-resizer");
 
   const resizer = node("div", null, "code-preview-resizer");
   resizer.id = "code-preview-resizer";
@@ -908,7 +908,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     }
   }
 
-  // Draggable width resizer (matches #swarm-resizer feel)
+  // Draggable width resizer (matches #galaxia-resizer feel)
   if (workspace) {
     let raf = 0;
     let dragX = 0;
@@ -984,9 +984,9 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   });
 
   if (workspace) {
-    if (swarmResizer) {
-      workspace.insertBefore(resizer, swarmResizer);
-      workspace.insertBefore(panel, swarmResizer);
+    if (galaxiaResizer) {
+      workspace.insertBefore(resizer, galaxiaResizer);
+      workspace.insertBefore(panel, galaxiaResizer);
     } else {
       workspace.append(resizer, panel);
     }

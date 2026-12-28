@@ -796,7 +796,7 @@ async fn run_predict(
     let timeout_secs = cfg.spark.timeout_secs.clamp(5, 90);
     let prompt = build_prediction_prompt();
 
-    let (plugin_cfg, intelligent_ui_enabled, static_sys_prompt, memory_block, session_from_store) = {
+    let (plugin_cfg, iris_ui_enabled, static_sys_prompt, memory_block, session_from_store) = {
         let app_cfg = state.config.read().await;
         let mirage = state.mirage_state.read().await;
         let sessions = state.agent_sessions.read().await;
@@ -925,7 +925,7 @@ async fn run_predict(
                     state,
                     &agent,
                     main_model,
-                    intelligent_ui_enabled,
+                    iris_ui_enabled,
                     memory_block.as_deref(),
                     &params.recent_messages,
                     &prompt,
@@ -1090,7 +1090,7 @@ async fn run_gateway_replay_sample(
     state: &AppState,
     agent: &str,
     main_model: Option<&str>,
-    intelligent_ui_enabled: bool,
+    iris_ui_enabled: bool,
     memory_block: Option<&str>,
     recent_messages: &[RecentMessage],
     prompt: &str,
@@ -1102,11 +1102,11 @@ async fn run_gateway_replay_sample(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("当前 {agent} 会话未确定主对话模型，跳过预测"))?;
 
-    let iui_prompt = intelligent_ui_enabled.then(|| {
-        crate::mcp_bridge::intelligent_ui_system_prompt(agent == "pi" && state.mcp.is_some())
+    let iris_prompt = iris_ui_enabled.then(|| {
+        crate::mcp_bridge::iris_ui_system_prompt(agent == "pi" && state.mcp.is_some())
     });
     let combined_sys =
-        crate::plugins::mirage::combine_system_prompts(iui_prompt, memory_block);
+        crate::plugins::mirage::combine_system_prompts(iris_prompt, memory_block);
 
     let mut messages: Vec<Value> = Vec::new();
     if let Some(sys) = combined_sys.filter(|s| !s.trim().is_empty()) {

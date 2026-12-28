@@ -1160,9 +1160,9 @@ pub fn build_static_system_prompt(
     has_mcp: bool,
 ) -> Option<String> {
     if !cfg.is_plugin_disabled("iris") {
-        // `INTELLIGENT_UI_PROMPT_WITH_MCP` already lists all 8 MCP tools;
+        // `IRIS_UI_PROMPT_WITH_MCP` already lists all 8 MCP tools;
         // avoid duplicating `ASTRISM_MCP_TOOLS_PROMPT` on top of it.
-        Some(crate::mcp_bridge::intelligent_ui_system_prompt(has_mcp).to_string())
+        Some(crate::mcp_bridge::iris_ui_system_prompt(has_mcp).to_string())
     } else if has_mcp {
         Some(crate::mcp_bridge::astrism_mcp_tools_system_prompt().to_string())
     } else {
@@ -1744,7 +1744,7 @@ mod tests {
             true,
         );
         let iris_text = iris.as_deref().expect("expected iris + mcp tools prompt");
-        assert!(iris_text.contains(crate::mcp_bridge::intelligent_ui_system_prompt(true)));
+        assert!(iris_text.contains(crate::mcp_bridge::iris_ui_system_prompt(true)));
         assert!(iris_text.contains("lumen_update_state"));
         assert!(iris_text.contains("iris_edit_intent"));
         assert!(ctx.is_none());
@@ -1798,7 +1798,7 @@ mod tests {
         );
         assert_eq!(
             iris.as_deref(),
-            Some(crate::mcp_bridge::intelligent_ui_system_prompt(false))
+            Some(crate::mcp_bridge::iris_ui_system_prompt(false))
         );
         assert!(ctx.is_none());
 
@@ -1864,7 +1864,7 @@ mod tests {
     fn static_system_prompt_avoids_duplicate_mcp_list_when_iris_enabled() {
         let cfg = crate::plugins::PluginConfig::default();
         let with_mcp = build_static_system_prompt(&cfg, true).expect("expected static prompt");
-        assert_eq!(with_mcp, crate::mcp_bridge::intelligent_ui_system_prompt(true));
+        assert_eq!(with_mcp, crate::mcp_bridge::iris_ui_system_prompt(true));
         assert!(
             !with_mcp.contains("Astrism MCP (`astrism`) tools"),
             "should not duplicate MCP tool list when Iris prompt already includes them"

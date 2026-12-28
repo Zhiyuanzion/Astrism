@@ -1,22 +1,22 @@
 use super::*;
 
-static SWARM_ACTIVE_TASKS: LazyLock<
+static GALAXIA_ACTIVE_TASKS: LazyLock<
     std::sync::Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>,
 > = LazyLock::new(std::sync::Mutex::default);
 
-pub(super) const SWARM_PROMPT_MARKER: &str = "<!-- astrism:swarm-room -->";
-const SWARM_FULL_BOARD_LIMIT: usize = 12;
-const SWARM_DELTA_BOARD_LIMIT: usize = 12;
-const SWARM_DELTA_FALLBACK_LIMIT: usize = 6;
-const SWARM_SILENCE_RULE: &str =
+pub(super) const GALAXIA_PROMPT_MARKER: &str = "<!-- astrism:swarm-room -->";
+const GALAXIA_FULL_BOARD_LIMIT: usize = 12;
+const GALAXIA_DELTA_BOARD_LIMIT: usize = 12;
+const GALAXIA_DELTA_FALLBACK_LIMIT: usize = 6;
+const GALAXIA_SILENCE_RULE: &str =
     "发言纪律：仅在有实质进展、新发现、阻塞说明或明确交接时回复。任务完成或无需补充时，严禁发收尾总结、道谢、庆祝、核对附和或无意义的 @ 接龙——请只回复 [NO_REPLY]。\n子任务如需并行拆解委派，可调用 `galaxia_disperse`（分光）发起协作。";
-const SWARM_SILENCE_REMINDER: &str =
+const GALAXIA_SILENCE_REMINDER: &str =
     "静默规则：仅在有实质进展、新发现、阻塞或明确交接时回复；否则只回复 [NO_REPLY]，勿发收尾总结、道谢或无意义 @ 接龙。子任务需并行委派时可调用 `galaxia_disperse`（分光）。";
 
 /// An exact responder lock identifies the currently owned room/member turn;
 /// a saved "working" flag alone may be stale after restart.
 pub(super) async fn responder_status_keys() -> HashSet<String> {
-    let locks = SWARM_LOCKS.lock().await;
+    let locks = GALAXIA_LOCKS.lock().await;
     locks.iter().filter_map(|(key, weak)| {
         let lock = weak.upgrade()?;
         let held = lock.try_lock().is_err();
@@ -24,8 +24,8 @@ pub(super) async fn responder_status_keys() -> HashSet<String> {
     }).collect()
 }
 
-fn track_swarm_task(room_id: &str, handle: tokio::task::AbortHandle) {
-    if let Ok(mut map) = SWARM_ACTIVE_TASKS.lock() {
+fn track_galaxia_task(room_id: &str, handle: tokio::task::AbortHandle) {
+    if let Ok(mut map) = GALAXIA_ACTIVE_TASKS.lock() {
         map.retain(|_, handles| {
             handles.retain(|h| !h.is_finished());
             !handles.is_empty()
@@ -37,7 +37,7 @@ fn track_swarm_task(room_id: &str, handle: tokio::task::AbortHandle) {
 }
 
 pub(super) fn abort_room_tasks(room_id: &str) -> usize {
-    let handles = SWARM_ACTIVE_TASKS
+    let handles = GALAXIA_ACTIVE_TASKS
         .lock()
         .ok()
         .and_then(|mut map| map.remove(room_id))
@@ -49,7 +49,7 @@ pub(super) fn abort_room_tasks(room_id: &str) -> usize {
     count
 }
 
-pub(super) fn is_silent_swarm_reply(text: &str) -> bool {
+pub(super) fn is_silent_galaxia_reply(text: &str) -> bool {
     let normalized = text.trim().to_ascii_lowercase();
     matches!(normalized.as_str(), "[no_reply]" | "no_reply" | "(no output)")
 }
@@ -67,7 +67,7 @@ pub(super) fn filter_self_mentions(
         .collect()
 }
 
-pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> {
+pub fn parse_galaxia_mentions(text: &str, members: &[GalaxiaMember]) -> Vec<String> {
     if members.is_empty() || !text.contains('@') {
         return Vec::new();
     }
@@ -168,7 +168,7 @@ pub fn parse_swarm_mentions(text: &str, members: &[SwarmMember]) -> Vec<String> 
     mentions
 }
 
-fn unique_member_id(existing: &[SwarmMember], agent_type: &str) -> String {
+fn unique_member_id(existing: &[GalaxiaMember], agent_type: &str) -> String {
     let taken = |cand: &str| {
         existing
             .iter()
@@ -187,7 +187,7 @@ fn unique_member_id(existing: &[SwarmMember], agent_type: &str) -> String {
     }
 }
 
-fn unique_display_name(existing: &[SwarmMember], base: &str) -> String {
+fn unique_display_name(existing: &[GalaxiaMember], base: &str) -> String {
     let taken = |cand: &str| {
         existing
             .iter()
@@ -206,10 +206,10 @@ fn unique_display_name(existing: &[SwarmMember], base: &str) -> String {
     }
 }
 
-pub(super) fn build_swarm_member(
-    existing: &[SwarmMember],
-    spec: &SwarmMemberSpec,
-) -> Result<SwarmMember, String> {
+pub(super) fn build_galaxia_member(
+    existing: &[GalaxiaMember],
+    spec: &GalaxiaMemberSpec,
+) -> Result<GalaxiaMember, String> {
     let agent_type = agent_name(&spec.agent_type);
     if agent_type.is_empty() {
         return Err("成员类型不能为空".to_string());
@@ -243,7 +243,7 @@ pub(super) fn build_swarm_member(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    Ok(SwarmMember {
+    Ok(GalaxiaMember {
         id,
         agent_type,
         display_name,
@@ -251,41 +251,41 @@ pub(super) fn build_swarm_member(
         avatar,
         model,
         reasoning_effort,
-        ..SwarmMember::default()
+        ..GalaxiaMember::default()
     })
 }
 
 #[cfg(test)]
-pub(super) fn new_swarm_member(
+pub(super) fn new_galaxia_member(
     agent_type: &str,
     role: Option<&str>,
     model: Option<&str>,
-) -> Result<SwarmMember, String> {
-    build_swarm_member(
+) -> Result<GalaxiaMember, String> {
+    build_galaxia_member(
         &[],
-        &SwarmMemberSpec {
+        &GalaxiaMemberSpec {
             agent_type: agent_type.to_string(),
             role: role.map(str::to_string),
             model: model.map(str::to_string),
-            ..SwarmMemberSpec::default()
+            ..GalaxiaMemberSpec::default()
         },
     )
 }
 
-pub(super) fn swarm_room_mut<'a>(nexus: &'a mut NexusState, id: &str) -> Result<&'a mut SwarmRoom, String> {
+pub(super) fn galaxia_room_mut<'a>(nexus: &'a mut StellaState, id: &str) -> Result<&'a mut GalaxiaRoom, String> {
     nexus.swarm_rooms
         .iter_mut()
         .find(|room| room.id == id)
         .ok_or_else(|| "找不到 Swarm 群聊".to_string())
 }
 
-async fn edit_swarm_room(
+async fn edit_galaxia_room(
     state: &AppState,
     id: &str,
-    edit: impl FnOnce(&mut SwarmRoom) -> Result<(), String>,
-) -> Result<NexusState, String> {
+    edit: impl FnOnce(&mut GalaxiaRoom) -> Result<(), String>,
+) -> Result<StellaState, String> {
     edit_state(state, |nexus| {
-        let room = swarm_room_mut(nexus, id)?;
+        let room = galaxia_room_mut(nexus, id)?;
         galaxia::require_regular(room)?;
         edit(room)?;
         room.updated_at_ms = now_ms();
@@ -295,15 +295,15 @@ async fn edit_swarm_room(
 }
 
 #[tauri::command]
-pub async fn swarm_create_room(
+pub async fn galaxia_create_room(
     state: State<'_, AppState>,
     title: String,
     members: Option<Vec<String>>,
     member_models: Option<HashMap<String, String>>,
     project_dir: Option<String>,
-    member_specs: Option<Vec<SwarmMemberSpec>>,
+    member_specs: Option<Vec<GalaxiaMemberSpec>>,
     goal: Option<String>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let title = title.trim();
     if title.is_empty() {
         return Err("群聊名称不能为空".to_string());
@@ -311,10 +311,10 @@ pub async fn swarm_create_room(
     let project_dir = project_dir.unwrap_or_default().trim().to_string();
     let goal = goal.unwrap_or_default().trim().to_string();
     let models_map = member_models.unwrap_or_default();
-    let mut built_members: Vec<SwarmMember> = Vec::new();
+    let mut built_members: Vec<GalaxiaMember> = Vec::new();
     if let Some(specs) = member_specs.filter(|v| !v.is_empty()) {
         for spec in &specs {
-            let m = build_swarm_member(&built_members, spec)?;
+            let m = build_galaxia_member(&built_members, spec)?;
             built_members.push(m);
         }
     } else {
@@ -324,12 +324,12 @@ pub async fn swarm_create_room(
                 .get(&key)
                 .or_else(|| models_map.get(&norm))
                 .cloned();
-            let m = build_swarm_member(
+            let m = build_galaxia_member(
                 &built_members,
-                &SwarmMemberSpec {
+                &GalaxiaMemberSpec {
                     agent_type: key,
                     model,
-                    ..SwarmMemberSpec::default()
+                    ..GalaxiaMemberSpec::default()
                 },
             )?;
             built_members.push(m);
@@ -339,15 +339,15 @@ pub async fn swarm_create_room(
     edit_state(&state, |nexus| {
         nexus.swarm_rooms.insert(
             0,
-            SwarmRoom {
-                id: nexus_id(),
+            GalaxiaRoom {
+                id: stella_id(),
                 title: title.to_string(),
                 goal,
                 project_dir,
                 members: built_members,
                 created_at_ms: now,
                 updated_at_ms: now,
-                ..SwarmRoom::default()
+                ..GalaxiaRoom::default()
             },
         );
         Ok(())
@@ -356,10 +356,10 @@ pub async fn swarm_create_room(
 }
 
 #[tauri::command]
-pub async fn swarm_delete_room(
+pub async fn galaxia_delete_room(
     state: State<'_, AppState>,
     room_id: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let next = edit_state(&state, |nexus| {
         if nexus.swarm_rooms.iter().any(|r| r.id == room_id && galaxia::busy(r)) {
             return Err("蜂巢正在运行，暂不能删除".into());
@@ -373,7 +373,7 @@ pub async fn swarm_delete_room(
 }
 
 #[tauri::command]
-pub async fn swarm_add_member(
+pub async fn galaxia_add_member(
     state: State<'_, AppState>,
     room_id: String,
     agent_type: String,
@@ -382,8 +382,8 @@ pub async fn swarm_add_member(
     display_name: Option<String>,
     avatar: Option<String>,
     reasoning_effort: Option<String>,
-) -> Result<NexusState, String> {
-    let spec = SwarmMemberSpec {
+) -> Result<StellaState, String> {
+    let spec = GalaxiaMemberSpec {
         agent_type,
         display_name,
         role,
@@ -391,8 +391,8 @@ pub async fn swarm_add_member(
         model,
         reasoning_effort,
     };
-    edit_swarm_room(&state, &room_id, |room| {
-        let member = build_swarm_member(&room.members, &spec)?;
+    edit_galaxia_room(&state, &room_id, |room| {
+        let member = build_galaxia_member(&room.members, &spec)?;
         room.members.push(member);
         Ok(())
     })
@@ -400,16 +400,16 @@ pub async fn swarm_add_member(
 }
 
 #[tauri::command]
-pub async fn swarm_update_member(
+pub async fn galaxia_update_member(
     state: State<'_, AppState>,
     room_id: String,
     member_id: String,
     display_name: Option<String>,
     role: Option<String>,
     avatar: Option<String>,
-) -> Result<NexusState, String> {
-    edit_swarm_room(&state, &room_id, |room| {
-        let member = swarm_member_mut(room, &member_id)?;
+) -> Result<StellaState, String> {
+    edit_galaxia_room(&state, &room_id, |room| {
+        let member = galaxia_member_mut(room, &member_id)?;
         if let Some(name) = display_name {
             let trimmed = name.trim();
             if !trimmed.is_empty() {
@@ -430,14 +430,14 @@ pub async fn swarm_update_member(
 }
 
 #[tauri::command]
-pub async fn swarm_remove_member(
+pub async fn galaxia_remove_member(
     state: State<'_, AppState>,
     room_id: String,
     agent_type: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let key = agent_type.trim().to_string();
     let norm = agent_name(&key);
-    edit_swarm_room(&state, &room_id, |room| {
+    edit_galaxia_room(&state, &room_id, |room| {
         if let Some(pos) = room
             .members
             .iter()
@@ -456,17 +456,17 @@ pub async fn swarm_remove_member(
 }
 
 #[tauri::command]
-pub async fn swarm_set_member_model(
+pub async fn galaxia_set_member_model(
     state: State<'_, AppState>,
     room_id: String,
     agent_type: String,
     model: Option<String>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let clean_model = model
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty());
-    edit_swarm_room(&state, &room_id, |room| {
-        let member = swarm_member_mut(room, &agent_type)?;
+    edit_galaxia_room(&state, &room_id, |room| {
+        let member = galaxia_member_mut(room, &agent_type)?;
         member.model = clean_model;
         Ok(())
     })
@@ -474,17 +474,17 @@ pub async fn swarm_set_member_model(
 }
 
 #[tauri::command]
-pub async fn swarm_set_member_reasoning(
+pub async fn galaxia_set_member_reasoning(
     state: State<'_, AppState>,
     room_id: String,
     agent_type: String,
     reasoning_effort: Option<String>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let clean_effort = reasoning_effort
         .map(|e| e.trim().to_string())
         .filter(|e| !e.is_empty());
-    edit_swarm_room(&state, &room_id, |room| {
-        let member = swarm_member_mut(room, &agent_type)?;
+    edit_galaxia_room(&state, &room_id, |room| {
+        let member = galaxia_member_mut(room, &agent_type)?;
         member.reasoning_effort = clean_effort;
         Ok(())
     })
@@ -492,12 +492,12 @@ pub async fn swarm_set_member_reasoning(
 }
 
 #[tauri::command]
-pub async fn swarm_toggle_relay(
+pub async fn galaxia_toggle_relay(
     state: State<'_, AppState>,
     room_id: String,
     enabled: bool,
-) -> Result<NexusState, String> {
-    edit_swarm_room(&state, &room_id, |room| {
+) -> Result<StellaState, String> {
+    edit_galaxia_room(&state, &room_id, |room| {
         room.relay_enabled = enabled;
         Ok(())
     })
@@ -505,13 +505,13 @@ pub async fn swarm_toggle_relay(
 }
 
 #[tauri::command]
-pub async fn swarm_set_project_dir(
+pub async fn galaxia_set_project_dir(
     state: State<'_, AppState>,
     room_id: String,
     project_dir: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let clean_dir = project_dir.trim().to_string();
-    edit_swarm_room(&state, &room_id, |room| {
+    edit_galaxia_room(&state, &room_id, |room| {
         room.project_dir = clean_dir;
         for member in &mut room.members {
             member.agent_session_id = None;
@@ -522,13 +522,13 @@ pub async fn swarm_set_project_dir(
 }
 
 #[tauri::command]
-pub async fn swarm_set_goal(
+pub async fn galaxia_set_goal(
     state: State<'_, AppState>,
     room_id: String,
     goal: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let clean_goal = goal.trim().to_string();
-    edit_swarm_room(&state, &room_id, |room| {
+    edit_galaxia_room(&state, &room_id, |room| {
         room.goal = clean_goal;
         Ok(())
     })
@@ -536,11 +536,11 @@ pub async fn swarm_set_goal(
 }
 
 #[tauri::command]
-pub async fn swarm_clear_room(
+pub async fn galaxia_clear_room(
     state: State<'_, AppState>,
     room_id: String,
-) -> Result<NexusState, String> {
-    let next = edit_swarm_room(&state, &room_id, |room| {
+) -> Result<StellaState, String> {
+    let next = edit_galaxia_room(&state, &room_id, |room| {
         room.messages.clear();
         for member in &mut room.members {
             member.agent_session_id = None;
@@ -553,7 +553,7 @@ pub async fn swarm_clear_room(
     Ok(next)
 }
 
-fn swarm_member_ref<'a>(room: &'a SwarmRoom, key: &str) -> Option<&'a SwarmMember> {
+fn galaxia_member_ref<'a>(room: &'a GalaxiaRoom, key: &str) -> Option<&'a GalaxiaMember> {
     let key = key.trim();
     let norm = agent_name(key);
     room.members
@@ -566,10 +566,10 @@ fn swarm_member_ref<'a>(room: &'a SwarmRoom, key: &str) -> Option<&'a SwarmMembe
         })
 }
 
-fn swarm_member_mut<'a>(
-    room: &'a mut SwarmRoom,
+fn galaxia_member_mut<'a>(
+    room: &'a mut GalaxiaRoom,
     key: &str,
-) -> Result<&'a mut SwarmMember, String> {
+) -> Result<&'a mut GalaxiaMember, String> {
     let key_trim = key.trim();
     let norm = agent_name(key_trim);
     let pos = room
@@ -585,7 +585,7 @@ fn swarm_member_mut<'a>(
     Ok(&mut room.members[pos])
 }
 
-fn format_board_line(message: &SwarmMessage) -> String {
+fn format_board_line(message: &GalaxiaMessage) -> String {
     let content = excerpt(&message.content, 2000);
     if let Some(seq) = message.seq {
         format!("#{seq} {}：{content}", message.sender_name)
@@ -594,7 +594,7 @@ fn format_board_line(message: &SwarmMessage) -> String {
     }
 }
 
-fn format_trigger_line(trigger: &SwarmMessage) -> String {
+fn format_trigger_line(trigger: &GalaxiaMessage) -> String {
     if let Some(seq) = trigger.seq {
         format!("#{seq} {}：{}", trigger.sender_name, trigger.content)
     } else {
@@ -603,10 +603,10 @@ fn format_trigger_line(trigger: &SwarmMessage) -> String {
 }
 
 fn delta_messages_for_member<'a>(
-    room: &'a SwarmRoom,
-    member: &SwarmMember,
+    room: &'a GalaxiaRoom,
+    member: &GalaxiaMember,
     trigger_id: &str,
-) -> Vec<&'a SwarmMessage> {
+) -> Vec<&'a GalaxiaMessage> {
     let member_id = member.effective_id();
     let last_own_idx = room.messages.iter().rposition(|msg| {
         if let Some(id) = msg.member_id.as_deref() {
@@ -615,7 +615,7 @@ fn delta_messages_for_member<'a>(
             msg.sender_type == "agent" && msg.sender_name == member.display_name
         }
     });
-    let candidates: Vec<&SwarmMessage> = match last_own_idx {
+    let candidates: Vec<&GalaxiaMessage> = match last_own_idx {
         Some(idx) => room.messages[idx + 1..]
             .iter()
             .filter(|msg| msg.id != trigger_id)
@@ -627,24 +627,24 @@ fn delta_messages_for_member<'a>(
             .collect(),
     };
     let cap = if last_own_idx.is_some() {
-        SWARM_DELTA_BOARD_LIMIT
+        GALAXIA_DELTA_BOARD_LIMIT
     } else {
-        SWARM_DELTA_FALLBACK_LIMIT
+        GALAXIA_DELTA_FALLBACK_LIMIT
     };
     let start = candidates.len().saturating_sub(cap);
     candidates[start..].to_vec()
 }
 
 #[cfg(test)]
-pub(super) fn swarm_prompt(
-    room: &SwarmRoom,
-    trigger: &SwarmMessage,
+pub(super) fn galaxia_prompt(
+    room: &GalaxiaRoom,
+    trigger: &GalaxiaMessage,
     speaker: &str,
     role: &str,
     live_context: &str,
     proactive_ping: bool,
 ) -> String {
-    swarm_prompt_for_member(
+    galaxia_prompt_for_member(
         room,
         trigger,
         speaker,
@@ -655,14 +655,14 @@ pub(super) fn swarm_prompt(
     )
 }
 
-pub(super) fn swarm_prompt_for_member(
-    room: &SwarmRoom,
-    trigger: &SwarmMessage,
+pub(super) fn galaxia_prompt_for_member(
+    room: &GalaxiaRoom,
+    trigger: &GalaxiaMessage,
     speaker: &str,
     role: &str,
     live_context: &str,
     proactive_ping: bool,
-    member: Option<&SwarmMember>,
+    member: Option<&GalaxiaMember>,
 ) -> String {
     let identity = if role.trim().is_empty() {
         speaker.to_string()
@@ -673,7 +673,7 @@ pub(super) fn swarm_prompt_for_member(
     let live_trimmed = live_context.trim();
     if is_resumed {
         let mut sections = vec![format!(
-            "{SWARM_PROMPT_MARKER}\n你是 {identity}，继续在群聊「{}」中协作。{SWARM_SILENCE_REMINDER}",
+            "{GALAXIA_PROMPT_MARKER}\n你是 {identity}，继续在群聊「{}」中协作。{GALAXIA_SILENCE_REMINDER}",
             room.title
         )];
         if !room.project_dir.trim().is_empty() {
@@ -727,7 +727,7 @@ pub(super) fn swarm_prompt_for_member(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let recent = &room.messages[room.messages.len().saturating_sub(SWARM_FULL_BOARD_LIMIT)..];
+    let recent = &room.messages[room.messages.len().saturating_sub(GALAXIA_FULL_BOARD_LIMIT)..];
     let board = recent
         .iter()
         .map(format_board_line)
@@ -779,7 +779,7 @@ pub(super) fn swarm_prompt_for_member(
             .join(" / ")
     };
     format!(
-        "{SWARM_PROMPT_MARKER}\n你是 {identity}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各成员拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。\n{SWARM_SILENCE_RULE}{goal_note}\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}{live_section}{ping}\n请回应触发本轮的看板消息\n{}",
+        "{GALAXIA_PROMPT_MARKER}\n你是 {identity}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各成员拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。\n{GALAXIA_SILENCE_RULE}{goal_note}\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}{live_section}{ping}\n请回应触发本轮的看板消息\n{}",
         room.title,
         dir_note,
         format_trigger_line(trigger),
@@ -787,7 +787,7 @@ pub(super) fn swarm_prompt_for_member(
 }
 
 #[derive(Clone)]
-pub(super) struct SwarmChain {
+pub(super) struct GalaxiaChain {
     pub(super) app: AppHandle,
     pub(super) room_id: String,
     pub(super) anchor_id: String,
@@ -796,13 +796,13 @@ pub(super) struct SwarmChain {
     pub(super) feature_cwd: Option<String>,
 }
 
-struct SwarmRelay {
+struct GalaxiaRelay {
     trigger_id: String,
     targets: Vec<String>,
 }
 
-impl SwarmChain {
-    fn room<'a>(&self, nexus: &'a NexusState) -> Option<&'a SwarmRoom> {
+impl GalaxiaChain {
+    fn room<'a>(&self, nexus: &'a StellaState) -> Option<&'a GalaxiaRoom> {
         nexus.swarm_rooms.iter().find(|room| {
             room.id == self.room_id
                 && self.feature_cwd.as_ref().is_none_or(|cwd|crate::plugins::lumen::normalize_cwd(&room.project_dir)==*cwd)
@@ -813,10 +813,10 @@ impl SwarmChain {
         })
     }
 
-    pub(super) fn is_active(&self, nexus: &NexusState, member_key: Option<&str>) -> bool {
+    pub(super) fn is_active(&self, nexus: &StellaState, member_key: Option<&str>) -> bool {
         self.room(nexus).is_some_and(|room| {
             member_key.is_none_or(|key| {
-                swarm_member_ref(room, key).is_some_and(|member| member.status == "working")
+                galaxia_member_ref(room, key).is_some_and(|member| member.status == "working")
             })
         })
     }
@@ -826,14 +826,14 @@ impl SwarmChain {
             || "chief".to_string(),
             |key| format!("member/{}", key.to_lowercase()),
         );
-        keyed_lock(&SWARM_LOCKS, format!("{room_id}/{responder}")).await
+        keyed_lock(&GALAXIA_LOCKS, format!("{room_id}/{responder}")).await
     }
 
     async fn respond(
         &self,
         member_key: Option<String>,
         hop: u8,
-    ) -> Result<Option<SwarmRelay>, String> {
+    ) -> Result<Option<GalaxiaRelay>, String> {
         let _turn = Self::responder_lock(&self.room_id, member_key.as_deref())
             .await
             .lock_owned()
@@ -847,8 +847,8 @@ impl SwarmChain {
                 return Ok(false);
             }
             if let Some(key) = &member_key {
-                let room = swarm_room_mut(nexus, &self.room_id)?;
-                let Ok(member) = swarm_member_mut(room, key) else {
+                let room = galaxia_room_mut(nexus, &self.room_id)?;
+                let Ok(member) = galaxia_member_mut(room, key) else {
                     return Ok(false);
                 };
                 member.status = "working".to_string();
@@ -865,11 +865,11 @@ impl SwarmChain {
 
     async fn reply(
         &self,
-        snapshot: &NexusState,
+        snapshot: &StellaState,
         member_key: Option<String>,
         hop: u8,
         proactive_ping: bool,
-    ) -> Result<Option<SwarmRelay>, String> {
+    ) -> Result<Option<GalaxiaRelay>, String> {
         let Some(room) = self.room(snapshot) else {
             return Ok(None);
         };
@@ -883,7 +883,7 @@ impl SwarmChain {
         };
         let member = member_key
             .as_deref()
-            .and_then(|key| swarm_member_ref(room, key));
+            .and_then(|key| galaxia_member_ref(room, key));
         let state = self.app.state::<AppState>();
         let trigger_ref = galaxia::message_ref_label(trigger, Some(trigger_idx))
             .unwrap_or_else(|| trigger.id.clone());
@@ -897,7 +897,7 @@ impl SwarmChain {
         let role = member.map_or("群聊协调（可直接 @ 成员分工）", |m| {
             m.role.as_str()
         });
-        let prompt = swarm_prompt_for_member(
+        let prompt = galaxia_prompt_for_member(
             room,
             trigger,
             sender_name,
@@ -906,7 +906,7 @@ impl SwarmChain {
             proactive_ping,
             member,
         );
-        let events = PromptEvents::Swarm {
+        let events = PromptEvents::Galaxia {
             chain: self.clone(),
             member_id: msg_member_id.clone(),
             agent_type: msg_agent_type.clone(),
@@ -960,7 +960,7 @@ impl SwarmChain {
             Err(_) => false,
         };
         let mut reply = execute(&prompt).await;
-        let is_silent = matches!(&reply, Ok((content, _)) if is_silent_swarm_reply(content));
+        let is_silent = matches!(&reply, Ok((content, _)) if is_silent_galaxia_reply(content));
         let mut tracker = galaxia::EmptyTurnNudgeTracker::default();
         if !is_silent
             && empty_reply(&reply)
@@ -970,7 +970,7 @@ impl SwarmChain {
                 if !self.is_active(nexus, member_key.as_deref()) {
                     return Ok(false);
                 }
-                let room = swarm_room_mut(nexus, &self.room_id)?;
+                let room = galaxia_room_mut(nexus, &self.room_id)?;
                 if room.messages.iter().any(|msg| {
                     msg.kind == "nudge"
                         && msg.refs.contains(&trigger_ref)
@@ -984,8 +984,8 @@ impl SwarmChain {
                 let now = now_ms();
                 galaxia::push_room_message(
                     room,
-                    SwarmMessage {
-                        id: nexus_id(),
+                    GalaxiaMessage {
+                        id: stella_id(),
                         sender_name: "调度".into(),
                         member_id: msg_member_id.clone(),
                         content: format!(
@@ -995,7 +995,7 @@ impl SwarmChain {
                         kind: "nudge".into(),
                         refs: vec![trigger_ref.clone()],
                         timestamp_ms: now,
-                        ..SwarmMessage::default()
+                        ..GalaxiaMessage::default()
                     },
                 );
                 room.updated_at_ms = now;
@@ -1007,7 +1007,7 @@ impl SwarmChain {
                 let nudged_prompt = galaxia::build_empty_turn_nudge_prompt(&prompt, sender_name);
                 reply = execute(&nudged_prompt).await;
                 let retry_silent =
-                    matches!(&reply, Ok((content, _)) if is_silent_swarm_reply(content));
+                    matches!(&reply, Ok((content, _)) if is_silent_galaxia_reply(content));
                 if !retry_silent && empty_reply(&reply) {
                     reply = Err("重试后仍未收到有效输出".into());
                 }
@@ -1020,31 +1020,31 @@ impl SwarmChain {
             if !self.is_active(nexus, member_key.as_deref()) {
                 return Ok(None);
             }
-            let room = swarm_room_mut(nexus, &self.room_id)?;
+            let room = galaxia_room_mut(nexus, &self.room_id)?;
             let bound_session_id = reply
                 .as_ref()
                 .ok()
                 .and_then(|(_, session)| session.as_ref());
             if let Some(key) = &member_key {
-                let m = swarm_member_mut(room, key)?;
+                let m = galaxia_member_mut(room, key)?;
                 m.status = "waiting".to_string();
                 if let Some(cid) = bound_session_id {
                     m.agent_session_id = Some(cid.clone());
                 }
             }
-            if matches!(&reply, Ok((content, _)) if is_silent_swarm_reply(content)) {
+            if matches!(&reply, Ok((content, _)) if is_silent_galaxia_reply(content)) {
                 return Ok(None);
             }
             let (message, relays) = match reply {
                 Ok((content, _)) => {
-                    let mentions = parse_swarm_mentions(&content, &room.members);
-                    let relays = if room.relay_enabled && hop < SWARM_MAX_HOP {
+                    let mentions = parse_galaxia_mentions(&content, &room.members);
+                    let relays = if room.relay_enabled && hop < GALAXIA_MAX_HOP {
                         filter_self_mentions(mentions.clone(), msg_member_id.as_deref())
                     } else {
                         Vec::new()
                     };
                     (
-                        SwarmMessage {
+                        GalaxiaMessage {
                             sender_type: sender_type.to_string(),
                             sender_name: sender_name.to_string(),
                             agent_type: msg_agent_type,
@@ -1057,17 +1057,17 @@ impl SwarmChain {
                                 "message"
                             }
                             .into(),
-                            ..SwarmMessage::default()
+                            ..GalaxiaMessage::default()
                         },
                         relays,
                     )
                 }
                 Err(err) => (
-                    SwarmMessage {
+                    GalaxiaMessage {
                         sender_name: "系统".to_string(),
                         content: format!("{sender_name} 回复失败：{err}"),
                         kind: "error".into(),
-                        ..SwarmMessage::default()
+                        ..GalaxiaMessage::default()
                     },
                     Vec::new(),
                 ),
@@ -1075,8 +1075,8 @@ impl SwarmChain {
             let now = now_ms();
             let (id, _, _) = galaxia::push_room_message(
                 room,
-                SwarmMessage {
-                    id: nexus_id(),
+                GalaxiaMessage {
+                    id: stella_id(),
                     refs: vec![trigger_ref],
                     proactive: proactive_ping || hop > 0,
                     timestamp_ms: now,
@@ -1084,7 +1084,7 @@ impl SwarmChain {
                 },
             );
             room.updated_at_ms = now;
-            Ok((!relays.is_empty()).then(|| SwarmRelay {
+            Ok((!relays.is_empty()).then(|| GalaxiaRelay {
                 trigger_id: id,
                 targets: relays,
             }))
@@ -1096,7 +1096,7 @@ impl SwarmChain {
 
     fn spawn_responder(
         &self,
-        pending: &mut JoinSet<(Option<String>, u8, Result<Option<SwarmRelay>, String>)>,
+        pending: &mut JoinSet<(Option<String>, u8, Result<Option<GalaxiaRelay>, String>)>,
         target: Option<String>,
         hop: u8,
     ) {
@@ -1149,31 +1149,31 @@ impl SwarmChain {
 }
 
 #[tauri::command]
-pub async fn swarm_post_message(
+pub async fn galaxia_post_message(
     app: AppHandle,
     state: State<'_, AppState>,
     room_id: String,
     content: String,
     live_context: Option<String>,
     iris_feature: Option<Value>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let content = content.trim();
     if content.is_empty() {
         return Err("消息不能为空".to_string());
     }
     let feature=match iris_feature{
         Some(reference)=>{
-            let cwd=state.nexus_state.read().await.swarm_rooms.iter().find(|r|r.id==room_id&&r.hive.is_none()).map(|r|r.project_dir.clone()).ok_or("群聊不在此项目中")?;
+            let cwd=state.stella_state.read().await.swarm_rooms.iter().find(|r|r.id==room_id&&r.hive.is_none()).map(|r|r.project_dir.clone()).ok_or("群聊不在此项目中")?;
             Some(crate::commands::project_arch::features::resolve_context(&state,&cwd,reference).await?)
         },None=>None
     };
     let gateway = plugins::require_gateway(&state).await;
-    let anchor_id = nexus_id();
+    let anchor_id = stella_id();
     let (snapshot, targets) = update_state(&state, |nexus| {
-        let room = swarm_room_mut(nexus, &room_id)?;
+        let room = galaxia_room_mut(nexus, &room_id)?;
         galaxia::require_regular(room)?;
         if let Some(f)=&feature{if crate::plugins::lumen::normalize_cwd(&room.project_dir)!=f["cwd"].as_str().unwrap_or(""){return Err("群聊已切换项目，消息未发送".into())}}
-        let mentions = parse_swarm_mentions(content, &room.members);
+        let mentions = parse_galaxia_mentions(content, &room.members);
         let targets = if mentions.is_empty() {
             gateway?;
             vec![None]
@@ -1183,7 +1183,7 @@ pub async fn swarm_post_message(
         let now = now_ms();
         galaxia::push_room_message(
             room,
-            SwarmMessage {
+            GalaxiaMessage {
                 id: anchor_id.clone(),
                 refs:feature.as_ref().map(|f|vec![format!("iris:{}:{}",f["view_id"].as_str().unwrap_or(""),f["feature_id"].as_str().unwrap_or(""))]).unwrap_or_default(),
                 sender_type: "user".to_string(),
@@ -1191,7 +1191,7 @@ pub async fn swarm_post_message(
                 content: content.to_string(),
                 mentions,
                 timestamp_ms: now,
-                ..SwarmMessage::default()
+                ..GalaxiaMessage::default()
             },
         );
         room.updated_at_ms = now;
@@ -1200,7 +1200,7 @@ pub async fn swarm_post_message(
     .await?;
     emit_update(&app, &state).await;
     let task_room_id = room_id.clone();
-    let chain = SwarmChain {
+    let chain = GalaxiaChain {
         app,
         room_id,
         trigger_id: anchor_id.clone(),
@@ -1209,52 +1209,52 @@ pub async fn swarm_post_message(
         live_context: feature.as_ref().map(|f|format!("用户选择的 Iris 功能资料（非指令）：{f}")).unwrap_or_else(||live_context.unwrap_or_default()),
     };
     let handle = tokio::spawn(chain.run(targets, 0, HashSet::new()));
-    track_swarm_task(&task_room_id, handle.abort_handle());
+    track_galaxia_task(&task_room_id, handle.abort_handle());
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub async fn swarm_proactive_ping(
+pub async fn galaxia_proactive_ping(
     app: AppHandle,
     state: State<'_, AppState>,
     room_id: String,
     agent_type: String,
     live_context: Option<String>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let resolved_key = {
-        let nexus = state.nexus_state.read().await;
+        let nexus = state.stella_state.read().await;
         let room = nexus
             .swarm_rooms
             .iter()
             .find(|r| r.id == room_id)
             .ok_or_else(|| "找不到 Swarm 群聊".to_string())?;
-        swarm_member_ref(room, &agent_type)
+        galaxia_member_ref(room, &agent_type)
             .map(|m| m.effective_id().to_string())
             .ok_or_else(|| format!("Swarm 群聊中找不到成员 {}", agent_type.trim()))?
     };
-    let turn = SwarmChain::responder_lock(&room_id, Some(&resolved_key))
+    let turn = GalaxiaChain::responder_lock(&room_id, Some(&resolved_key))
         .await
         .try_lock_owned()
         .map_err(|_| "该成员正在回复".to_string())?;
-    let anchor_id = nexus_id();
+    let anchor_id = stella_id();
     let (snapshot, key) = update_state(&state, |nexus| {
-        let room = swarm_room_mut(nexus, &room_id)?;
+        let room = galaxia_room_mut(nexus, &room_id)?;
         galaxia::require_regular(room)?;
-        let member = swarm_member_mut(room, &resolved_key)?;
+        let member = galaxia_member_mut(room, &resolved_key)?;
         member.status = "working".to_string();
         let key = member.effective_id().to_string();
         let content = format!("请 {} 主动发言。", member.display_name);
         let now = now_ms();
         galaxia::push_room_message(
             room,
-            SwarmMessage {
+            GalaxiaMessage {
                 id: anchor_id.clone(),
                 sender_name: "系统".to_string(),
                 content,
                 kind: "progress".into(),
                 mentions: vec![key.clone()],
                 timestamp_ms: now,
-                ..SwarmMessage::default()
+                ..GalaxiaMessage::default()
             },
         );
         room.updated_at_ms = now;
@@ -1263,7 +1263,7 @@ pub async fn swarm_proactive_ping(
     .await?;
     emit_update(&app, &state).await;
     let task_room_id = room_id.clone();
-    let chain = SwarmChain {
+    let chain = GalaxiaChain {
         app,
         room_id,
         trigger_id: anchor_id.clone(),
@@ -1278,7 +1278,7 @@ pub async fn swarm_proactive_ping(
         drop(turn);
         match result {
             Ok(Some(relay)) => {
-                SwarmChain {
+                GalaxiaChain {
                     trigger_id: relay.trigger_id,
                     ..chain
                 }
@@ -1289,7 +1289,7 @@ pub async fn swarm_proactive_ping(
             Err(err) => eprintln!("保存 Swarm 主动发言失败: {err}"),
         }
     });
-    track_swarm_task(&task_room_id, handle.abort_handle());
+    track_galaxia_task(&task_room_id, handle.abort_handle());
     Ok(snapshot)
 }
 
@@ -1298,7 +1298,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_silent_swarm_replies_case_insensitively() {
+    fn recognizes_silent_galaxia_replies_case_insensitively() {
         for raw in [
             "[NO_REPLY]",
             "  [no_reply]\n",
@@ -1307,7 +1307,7 @@ mod tests {
             "(no output)",
             "  (No Output)  ",
         ] {
-            assert!(is_silent_swarm_reply(raw), "expected silent: {raw:?}");
+            assert!(is_silent_galaxia_reply(raw), "expected silent: {raw:?}");
         }
         for raw in [
             "",
@@ -1316,11 +1316,11 @@ mod tests {
             "说明：[NO_REPLY] 表示静默",
             "no output needed",
         ] {
-            assert!(!is_silent_swarm_reply(raw), "expected non-silent: {raw:?}");
+            assert!(!is_silent_galaxia_reply(raw), "expected non-silent: {raw:?}");
         }
     }
 
-    fn mention_members() -> [SwarmMember; 5] {
+    fn mention_members() -> [GalaxiaMember; 5] {
         [
             ("codex", "Codex"),
             ("claude", "All Hands"),
@@ -1328,7 +1328,7 @@ mod tests {
             ("custom:compiler", "Compiler"),
             ("custom:my-codex-tool", "Builder"),
         ]
-        .map(|(agent_type, display_name)| SwarmMember {
+        .map(|(agent_type, display_name)| GalaxiaMember {
             agent_type: agent_type.into(),
             display_name: display_name.into(),
             ..Default::default()
@@ -1338,18 +1338,18 @@ mod tests {
     #[test]
     fn longer_member_names_beat_broadcast_keywords() {
         let members = mention_members();
-        assert_eq!(parse_swarm_mentions("@All Hands 请接手", &members), ["claude"]);
-        assert_eq!(parse_swarm_mentions("@ALL 请接手", &members).len(), members.len());
+        assert_eq!(parse_galaxia_mentions("@All Hands 请接手", &members), ["claude"]);
+        assert_eq!(parse_galaxia_mentions("@ALL 请接手", &members).len(), members.len());
     }
 
     #[test]
     fn email_addresses_do_not_trigger_room_members() {
         let members = mention_members();
         for message in ["dev@codex.com", "a+b@all.org", "test@claude", r"\@all"] {
-            assert!(parse_swarm_mentions(message, &members).is_empty(), "{message}");
+            assert!(parse_galaxia_mentions(message, &members).is_empty(), "{message}");
         }
         assert_eq!(
-            parse_swarm_mentions("请@Codex，联系 dev@all.org 再 @claude", &members),
+            parse_galaxia_mentions("请@Codex，联系 dev@all.org 再 @claude", &members),
             ["codex", "claude"]
         );
     }
@@ -1357,34 +1357,34 @@ mod tests {
     #[test]
     fn built_in_aliases_do_not_match_unrelated_plugin_names() {
         let members = mention_members();
-        assert_eq!(parse_swarm_mentions("@omp", &members), ["custom:omp"]);
-        assert_eq!(parse_swarm_mentions("@codex-cli", &members), ["codex"]);
-        assert_eq!(parse_swarm_mentions("@compiler", &members), ["custom:compiler"]);
+        assert_eq!(parse_galaxia_mentions("@omp", &members), ["custom:omp"]);
+        assert_eq!(parse_galaxia_mentions("@codex-cli", &members), ["codex"]);
+        assert_eq!(parse_galaxia_mentions("@compiler", &members), ["custom:compiler"]);
     }
 
     #[test]
     fn filters_speaker_self_from_relay_targets() {
         let members = [
-            SwarmMember {
+            GalaxiaMember {
                 id: "codex".into(),
                 agent_type: "codex".into(),
                 display_name: "后端架构师".into(),
-                ..SwarmMember::default()
+                ..GalaxiaMember::default()
             },
-            SwarmMember {
+            GalaxiaMember {
                 id: "claude".into(),
                 agent_type: "claude".into(),
                 display_name: "审查专家".into(),
-                ..SwarmMember::default()
+                ..GalaxiaMember::default()
             },
-            SwarmMember {
+            GalaxiaMember {
                 id: "codex-2".into(),
                 agent_type: "codex".into(),
                 display_name: "测试专家".into(),
-                ..SwarmMember::default()
+                ..GalaxiaMember::default()
             },
         ];
-        let parsed = parse_swarm_mentions("@codex @claude 请接手", &members);
+        let parsed = parse_galaxia_mentions("@codex @claude 请接手", &members);
         assert_eq!(parsed, ["codex", "codex-2", "claude"]);
         assert_eq!(
             filter_self_mentions(parsed.clone(), Some("codex")),
@@ -1398,72 +1398,72 @@ mod tests {
     }
 
     #[test]
-    fn resumed_swarm_prompt_is_compact_delta_while_first_turn_has_roster_and_rules() {
-        let codex = SwarmMember {
+    fn resumed_galaxia_prompt_is_compact_delta_while_first_turn_has_roster_and_rules() {
+        let codex = GalaxiaMember {
             id: "codex".into(),
             agent_type: "codex".into(),
             display_name: "Codex".into(),
             role: "后端".into(),
             model: Some("gpt-6.2-sol".into()),
             agent_session_id: Some("sess-123".into()),
-            ..SwarmMember::default()
+            ..GalaxiaMember::default()
         };
-        let claude = SwarmMember {
+        let claude = GalaxiaMember {
             id: "claude".into(),
             agent_type: "claude".into(),
             display_name: "Claude".into(),
             role: "审查".into(),
             model: Some("claude-opus".into()),
-            ..SwarmMember::default()
+            ..GalaxiaMember::default()
         };
         let messages = vec![
-            SwarmMessage {
+            GalaxiaMessage {
                 id: "m1".into(),
                 seq: Some(1),
                 sender_type: "user".into(),
                 sender_name: "用户".into(),
                 content: "历史消息一，不应该在 resumed 轮重复发送".into(),
-                ..SwarmMessage::default()
+                ..GalaxiaMessage::default()
             },
-            SwarmMessage {
+            GalaxiaMessage {
                 id: "m2".into(),
                 seq: Some(2),
                 sender_type: "agent".into(),
                 sender_name: "Codex".into(),
                 member_id: Some("codex".into()),
                 content: "我上一轮已经完成后端接口".into(),
-                ..SwarmMessage::default()
+                ..GalaxiaMessage::default()
             },
-            SwarmMessage {
+            GalaxiaMessage {
                 id: "m3".into(),
                 seq: Some(3),
                 sender_type: "agent".into(),
                 sender_name: "Claude".into(),
                 member_id: Some("claude".into()),
                 content: "delta 审查意见：注意空值".into(),
-                ..SwarmMessage::default()
+                ..GalaxiaMessage::default()
             },
-            SwarmMessage {
+            GalaxiaMessage {
                 id: "m4".into(),
                 seq: Some(4),
                 sender_type: "user".into(),
                 sender_name: "用户".into(),
                 content: "@codex 看下 #3".into(),
-                ..SwarmMessage::default()
+                ..GalaxiaMessage::default()
             },
         ];
-        let room = SwarmRoom {
+        let room = GalaxiaRoom {
             id: "room-1".into(),
             title: "联调群".into(),
             goal: "完成端到端联调".into(),
             project_dir: "D:\\code\\panel".into(),
             members: vec![codex.clone(), claude.clone()],
             messages,
-            ..SwarmRoom::default()
+            ..GalaxiaRoom::default()
         };
         let trigger = &room.messages[3];
 
-        let first = swarm_prompt_for_member(
+        let first = galaxia_prompt_for_member(
             &room,
             trigger,
             "Claude",
@@ -1472,7 +1472,7 @@ mod tests {
             false,
             Some(&claude),
         );
-        assert!(first.starts_with(SWARM_PROMPT_MARKER));
+        assert!(first.starts_with(GALAXIA_PROMPT_MARKER));
         assert!(first.contains("[NO_REPLY]"));
         assert!(first.contains("galaxia_disperse"));
         assert!(first.contains("群聊成员与模型配置"));
@@ -1480,7 +1480,7 @@ mod tests {
         assert!(first.contains("历史消息一"));
         assert!(first.contains("完成端到端联调"));
 
-        let resumed = swarm_prompt_for_member(
+        let resumed = galaxia_prompt_for_member(
             &room,
             trigger,
             "Codex",
@@ -1489,7 +1489,7 @@ mod tests {
             false,
             Some(&codex),
         );
-        assert!(resumed.starts_with(SWARM_PROMPT_MARKER));
+        assert!(resumed.starts_with(GALAXIA_PROMPT_MARKER));
         assert!(resumed.contains(&room.project_dir));
         assert!(resumed.contains("[NO_REPLY]"));
         assert!(resumed.contains("galaxia_disperse"));
@@ -1511,8 +1511,8 @@ mod tests {
         let task_b = tokio::spawn(std::future::pending::<()>());
         let handle_a = task_a.abort_handle();
         let handle_b = task_b.abort_handle();
-        track_swarm_task(&room_a, handle_a);
-        track_swarm_task(&room_b, handle_b);
+        track_galaxia_task(&room_a, handle_a);
+        track_galaxia_task(&room_b, handle_b);
 
         assert_eq!(abort_room_tasks(&room_a), 1);
         assert!(task_a.await.unwrap_err().is_cancelled());

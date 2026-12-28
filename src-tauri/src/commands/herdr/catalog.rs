@@ -1219,7 +1219,7 @@ fn agent_configured_model(agent: &str) -> (Option<String>, Option<String>) {
 pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models::HubConfig) -> Value {
     let plugin_id = crate::plugins::agents::plugin_id_for(id);
     let plugin_cfg = cfg.plugins.agent_config(id);
-    let builtin = crate::commands::native_agent::is_native(id);
+    let builtin = crate::commands::aureole_agent::is_native(id);
     let executable = if builtin { None } else { find_agent_executable_with_plugin(id, &plugin_cfg) };
     let registry = cfg.registry_connection(id).filter(|a| !plugin_cfg.force_legacy_connection
         && plugin_cfg.acp_adapter_path.is_empty() && Path::new(&a.command).is_file());

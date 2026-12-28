@@ -50,7 +50,7 @@
   flex: none;
 }
 
-/* Draggable split handle & Right Lumen Side Panel (mirrors #swarm-panel exactly) */
+/* Draggable split handle & Right Lumen Side Panel (mirrors #galaxia-panel exactly) */
 .lumen-resizer {
   width: 8px;
   flex: none;
@@ -137,7 +137,7 @@
   }
 }
 
-/* 44px Topbar (matches .swarm-panel-head) */
+/* 44px Topbar (matches .galaxia-panel-head) */
 .lumen-panel-head {
   position: relative;
   z-index: 25;
@@ -200,7 +200,7 @@
   animation: lumen-spin 0.85s linear infinite;
 }
 
-/* Action Strip directly below topbar (matches .swarm-scope) */
+/* Action Strip directly below topbar (matches .galaxia-scope) */
 .lumen-panel-toolbar {
   position: relative;
   z-index: 20;
@@ -1108,7 +1108,7 @@
   flex: none;
 }
 
-/* Narrow workspace overlay fallback (mirrors #swarm-panel) */
+/* Narrow workspace overlay fallback (mirrors #galaxia-panel) */
 @container swarm-workspace (width < 640px) {
   .lumen-resizer {
     display: none;

@@ -143,7 +143,7 @@
 }
 
 .harness-feed,
-.nexus-feed,
+.stella-feed,
 .subpanel-scroll,
 .view-scroll,
 .harness-sidebar {
@@ -313,22 +313,22 @@
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
 }
 
-/* Collapsible Swarm section: single light header when empty */
-.harness-sidebar .swarm-sidebar-sec {
+/* Collapsible Galaxia section: single light header when empty */
+.harness-sidebar .galaxia-sidebar-sec {
   padding: 2px 2px 4px;
   border-bottom: none;
   max-height: clamp(32px, 16vh, 140px);
 }
 
-.harness-sidebar .swarm-sidebar-sec.is-empty {
+.harness-sidebar .galaxia-sidebar-sec.is-empty {
   padding-bottom: 0;
 }
 
-.harness-sidebar .swarm-sidebar-sec.is-empty .swarm-sidebar-list {
+.harness-sidebar .galaxia-sidebar-sec.is-empty .galaxia-sidebar-list {
   display: none;
 }
 
-.harness-sidebar .swarm-sidebar-head {
+.harness-sidebar .galaxia-sidebar-head {
   padding: 4px 8px;
   font-size: 11px;
   font-weight: 600;
@@ -493,12 +493,12 @@ img[src="assets/gijinka/stella.png"] {
 
 /* Portraits use the original artwork. Frame the head separately from full-body cards. */
 :is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
-.chief-title-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img[src^="data:image"]) {
+.chief-title-avatar, .stella-chat-avatar, .galaxia-avatar-img, .agent-avatar-img[src^="data:image"]) {
   object-position: 50% 0;
   image-rendering: auto;
 }
 :is(.hub-chief-avatar-wrap img, .chief-mini-avatar-btn img, .chief-avatar-opt img,
-.chief-title-avatar, .nexus-chat-avatar, .swarm-avatar-img, .agent-avatar-img)[src*="assets/gijinka/"] {
+.chief-title-avatar, .stella-chat-avatar, .galaxia-avatar-img, .agent-avatar-img)[src*="assets/gijinka/"] {
   object-fit: cover;
   content: var(--portrait, normal);
   padding: 0;
@@ -508,7 +508,7 @@ img[src="assets/gijinka/stella.png"] {
 }
 .chief-avatar-grid .chief-avatar-opt { height: 80px; }
 .chief-avatar-opt img[src*="assets/gijinka/"] { width: 72px; height: 72px; max-width: 100%; object-fit: contain; }
-.swarm-mini-ava img.swarm-avatar-img { width: 100%; height: 100%; }
+.galaxia-mini-ava img.galaxia-avatar-img { width: 100%; height: 100%; }
 
 .hub-modal:has(.chief-avatar-grid) {
   max-height: calc(100dvh - 40px);

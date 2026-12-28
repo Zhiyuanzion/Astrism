@@ -160,7 +160,7 @@ pub(super) async fn messages(
     };
     add("Mirage", memory.unwrap_or_default());
     if let Some((scope, current)) = lumen {
-        let layers = plugins::lumen::aster::context(
+        let layers = plugins::lumen::aureole::context(
             &state.config_path, scope, &session.id, current, turns, prompt,
             budget.lumen.min(cfg.lumen.max_prompt_chars));
         add("Lumen · 会话检查点/已保存会话状态", layers.session);
@@ -202,8 +202,8 @@ pub(super) fn refresh_lumen_session(
     scope:&crate::commands::project_arch::features::Scope,turns:&[HerdrTurn],
     prompt:&str,budget:Budget,trace:&TraceHandle,messages:&mut Vec<Value>,
 ) -> Result<(),String> {
-    let current=plugins::lumen::aster::checked_state(&state.config_path,&session.id,scope)?;
-    let ctx=plugins::lumen::aster::context(&state.config_path,scope,&session.id,Some(&current),turns,prompt,
+    let current=plugins::lumen::aureole::checked_state(&state.config_path,&session.id,scope)?;
+    let ctx=plugins::lumen::aureole::context(&state.config_path,scope,&session.id,Some(&current),turns,prompt,
         budget.lumen.min(cfg.lumen.max_prompt_chars));
     // The already injected layer has an implementation-owned heading.
     // Replace it, don't duplicate historical goal/plan/observations.

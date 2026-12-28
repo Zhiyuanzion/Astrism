@@ -819,54 +819,54 @@ function renderCompactFoldHtml(text, srcAttrs = "") {
   return `<details class="turn-skill-fold turn-compact-fold"${srcAttrs}><summary class="turn-skill-fold-summary"><span class="turn-skill-fold-title">📦 上下文压缩摘要（点击展开）</span><svg class="turn-command-chip-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary><div class="md-body">${renderSafeMarkdown(clean)}</div></details>`;
 }
 
-const SWARM_MARKER_RE = /^\s*<!--\s*astrism:swarm-room\b[^>]*-->\s*/i;
-const SWARM_MARKER_ROOM_RE = /^\s*<!--\s*astrism:swarm-room\b[^>]*?\broom\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i;
-const SWARM_TITLE_RE = /你在\s*Swarm\s*多\s*Agent\s*群聊「([^」]+)」中协同工作/;
-const SWARM_TITLE_ALT_RE = /群聊「([^」]+)」/;
-const SWARM_BOARD_SECTION_RE = /(?:^|\n)(?:最近看板消息|上次发言后的新消息|新增看板消息|增量看板消息)\s*(?:\n|$)/;
-const SWARM_TRIGGER_HEAD_RE = /(?:^|\n)请回应触发本轮的(?:看板)?消息[：:\s]*\n/g;
-const SWARM_PROACTIVE_RE = /这是主动发言请求/;
-const SWARM_TRIGGER_SENDER_RE = /^((?:\[#\d+\]\s*)?[^\n:：\/\\()\[\]{}]{1,28})：([\s\S]+)$/;
+const GALAXIA_MARKER_RE = /^\s*<!--\s*astrism:(?:swarm|galaxia)-room\b[^>]*-->\s*/i;
+const GALAXIA_MARKER_ROOM_RE = /^\s*<!--\s*astrism:(?:swarm|galaxia)-room\b[^>]*?\broom\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i;
+const GALAXIA_TITLE_RE = /你在\s*(?:Galaxia|Swarm)\s*多\s*Agent\s*群聊「([^」]+)」中协同工作/;
+const GALAXIA_TITLE_ALT_RE = /群聊「([^」]+)」/;
+const GALAXIA_BOARD_SECTION_RE = /(?:^|\n)(?:最近看板消息|上次发言后的新消息|新增看板消息|增量看板消息)\s*(?:\n|$)/;
+const GALAXIA_TRIGGER_HEAD_RE = /(?:^|\n)请回应触发本轮的(?:看板)?消息[：:\s]*\n/g;
+const GALAXIA_PROACTIVE_RE = /这是主动发言请求/;
+const GALAXIA_TRIGGER_SENDER_RE = /^((?:\[#\d+\]\s*)?[^\n:：\/\\()\[\]{}]{1,28})：([\s\S]+)$/;
 
-function parseSwarmOrchestrationPrompt(rawText) {
+function parseGalaxiaOrchestrationPrompt(rawText) {
   const normalized = String(rawText ?? "").replace(/\r\n/g, "\n");
   const trimmed = normalized.trimStart();
   if (!trimmed) return null;
 
-  const hasMarker = SWARM_MARKER_RE.test(normalized);
+  const hasMarker = GALAXIA_MARKER_RE.test(normalized);
   if (!hasMarker && /^(?:`{3,}|~{3,})/.test(trimmed)) return null;
 
-  const titleMatch = SWARM_TITLE_RE.exec(normalized);
-  SWARM_TRIGGER_HEAD_RE.lastIndex = 0;
+  const titleMatch = GALAXIA_TITLE_RE.exec(normalized);
+  GALAXIA_TRIGGER_HEAD_RE.lastIndex = 0;
   let lastTriggerMatch = null;
   let m;
-  while ((m = SWARM_TRIGGER_HEAD_RE.exec(normalized)) !== null) {
+  while ((m = GALAXIA_TRIGGER_HEAD_RE.exec(normalized)) !== null) {
     lastTriggerMatch = { index: m.index, length: m[0].length };
   }
-  const hasBoardSection = SWARM_BOARD_SECTION_RE.test(normalized);
+  const hasBoardSection = GALAXIA_BOARD_SECTION_RE.test(normalized);
 
   if (!hasMarker && !(titleMatch && (lastTriggerMatch || hasBoardSection))) {
     return null;
   }
 
-  const markerRoomMatch = SWARM_MARKER_ROOM_RE.exec(normalized);
+  const markerRoomMatch = GALAXIA_MARKER_ROOM_RE.exec(normalized);
   const roomTitle = (
     titleMatch?.[1] ||
     markerRoomMatch?.[1] ||
     markerRoomMatch?.[2] ||
     markerRoomMatch?.[3] ||
-    SWARM_TITLE_ALT_RE.exec(normalized)?.[1] ||
+    GALAXIA_TITLE_ALT_RE.exec(normalized)?.[1] ||
     ""
   ).trim();
-  const isProactive = SWARM_PROACTIVE_RE.test(normalized);
+  const isProactive = GALAXIA_PROACTIVE_RE.test(normalized);
 
   let contextText = "";
   let triggerBody = "";
   if (lastTriggerMatch) {
-    contextText = normalized.slice(0, lastTriggerMatch.index).replace(SWARM_MARKER_RE, "").trim();
+    contextText = normalized.slice(0, lastTriggerMatch.index).replace(GALAXIA_MARKER_RE, "").trim();
     triggerBody = normalized.slice(lastTriggerMatch.index + lastTriggerMatch.length).trim();
   } else {
-    contextText = normalized.replace(SWARM_MARKER_RE, "").trim();
+    contextText = normalized.replace(GALAXIA_MARKER_RE, "").trim();
   }
 
   if (!triggerBody && isProactive) {
@@ -881,29 +881,29 @@ function parseSwarmOrchestrationPrompt(rawText) {
   };
 }
 
-function renderSwarmTriggerBodyHtml(triggerBody) {
+function renderGalaxiaTriggerBodyHtml(triggerBody) {
   const text = String(triggerBody ?? "").trim();
-  const match = SWARM_TRIGGER_SENDER_RE.exec(text);
+  const match = GALAXIA_TRIGGER_SENDER_RE.exec(text);
   if (match && match[1].trim() && !/https?$/i.test(match[1].trim())) {
-    return `<span class="swarm-trigger-sender">${escapeHtml(match[1].trim())}</span><span class="swarm-trigger-text">${escapeHtml(match[2].trimStart())}</span>`;
+    return `<span class="galaxia-trigger-sender">${escapeHtml(match[1].trim())}</span><span class="galaxia-trigger-text">${escapeHtml(match[2].trimStart())}</span>`;
   }
   return escapeHtml(text);
 }
 
-function renderSwarmPromptFoldHtml(swarm, srcAttrs = "") {
-  const summaryTitle = swarm.roomTitle
-    ? `群聊上下文 · 「${swarm.roomTitle}」（点击展开）`
+function renderGalaxiaPromptFoldHtml(galaxia, srcAttrs = "") {
+  const summaryTitle = galaxia.roomTitle
+    ? `群聊上下文 · 「${galaxia.roomTitle}」（点击展开）`
     : "群聊上下文（点击展开）";
-  const bodyHtml = swarm.contextText
-    ? `<div class="swarm-prompt-fold-body md-body">${renderSafeMarkdown(swarm.contextText)}</div>`
+  const bodyHtml = galaxia.contextText
+    ? `<div class="galaxia-prompt-fold-body md-body">${renderSafeMarkdown(galaxia.contextText)}</div>`
     : "";
-  const foldHtml = `<details class="swarm-prompt-fold"${!swarm.triggerBody ? srcAttrs : ""}><summary class="swarm-prompt-fold-summary"><span class="swarm-prompt-fold-title">${escapeHtml(summaryTitle)}</span><svg class="swarm-prompt-fold-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary>${bodyHtml}</details>`;
+  const foldHtml = `<details class="galaxia-prompt-fold"${!galaxia.triggerBody ? srcAttrs : ""}><summary class="galaxia-prompt-fold-summary"><span class="galaxia-prompt-fold-title">${escapeHtml(summaryTitle)}</span><svg class="galaxia-prompt-fold-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary>${bodyHtml}</details>`;
 
-  if (!swarm.triggerBody) {
+  if (!galaxia.triggerBody) {
     return foldHtml;
   }
 
-  return `<div class="turn-user turn-swarm-prompt" data-role="user"${srcAttrs}>${foldHtml}<div class="turn-user-body">${renderSwarmTriggerBodyHtml(swarm.triggerBody)}</div>${msgActionsHtml({ edit: false })}</div>`;
+  return `<div class="turn-user turn-galaxia-prompt" data-role="user"${srcAttrs}>${foldHtml}<div class="turn-user-body">${renderGalaxiaTriggerBodyHtml(galaxia.triggerBody)}</div>${msgActionsHtml({ edit: false })}</div>`;
 }
 
 export function renderUserMessageHtml(rawText, { editable = false, srcIdx = null, afterSkillCommand = false } = {}) {
@@ -913,9 +913,9 @@ export function renderUserMessageHtml(rawText, { editable = false, srcIdx = null
   if (isCompactSummaryText(text)) {
     return renderCompactFoldHtml(text, srcAttrs);
   }
-  const swarmPrompt = parseSwarmOrchestrationPrompt(text);
-  if (swarmPrompt) {
-    return renderSwarmPromptFoldHtml(swarmPrompt, srcAttrs);
+  const galaxiaPrompt = parseGalaxiaOrchestrationPrompt(text);
+  if (galaxiaPrompt) {
+    return renderGalaxiaPromptFoldHtml(galaxiaPrompt, srcAttrs);
   }
   const parsed = parseUserProtocolBlocks(text);
   const hasProtocol = parsed.hasCommand || parsed.contextBlocks.length > 0;

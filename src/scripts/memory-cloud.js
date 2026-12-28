@@ -97,13 +97,13 @@ export function renderMemoryCloudSvg(
   return `
     <svg class="mem-cloud-svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="长期记忆关联云图">
       <defs>
-        <radialGradient id="nexus-cloud-bg" cx="50%" cy="50%" r="60%">
+        <radialGradient id="stella-cloud-bg" cx="50%" cy="50%" r="60%">
           <stop offset="0%" stop-color="rgba(37, 108, 224, 0.10)" />
           <stop offset="65%" stop-color="rgba(201, 156, 71, 0.05)" />
           <stop offset="100%" stop-color="rgba(255, 255, 255, 0)" />
         </radialGradient>
       </defs>
-      <ellipse cx="${cx}" cy="${cy}" rx="${width * 0.44}" ry="${height * 0.44}" fill="url(#nexus-cloud-bg)" />
+      <ellipse cx="${cx}" cy="${cy}" rx="${width * 0.44}" ry="${height * 0.44}" fill="url(#stella-cloud-bg)" />
       ${edges.join("")}
       ${leafNodes
         .map((n) => {

@@ -1,5 +1,5 @@
 // Dual-layer Lumen right-side docked sidebar panel (#lumen-panel) inside .harness-workspace
-// (Project-level & Session-level), matching #swarm-panel's exact visual style.
+// (Project-level & Session-level), matching #galaxia-panel's exact visual style.
 import { api } from "../api.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { getService } from "../plugins/services.js";
@@ -99,7 +99,7 @@ function formatFullTime(atMs) {
 function buildGatewayModelOptions(currentValue = "") {
   const gw = getService("modelGateway");
   const models = Array.isArray(gw?.models) ? gw.models : [];
-  const brainModel = String(store.nexus?.brain_model || "").trim();
+  const brainModel = String(store.stella?.brain_model || "").trim();
   const opts = [
     {
       value: "",
@@ -144,14 +144,14 @@ function findWorkspaceHost() {
   return null;
 }
 
-function closeSwarmPanelIfOpen() {
-  const swarmPanel = document.getElementById("swarm-panel");
-  if (!swarmPanel || swarmPanel.hidden) return;
-  const closeBtn = swarmPanel.querySelector("[data-swarm-close], [data-close]");
+function closeGalaxiaPanelIfOpen() {
+  const galaxiaPanel = document.getElementById("galaxia-panel");
+  if (!galaxiaPanel || galaxiaPanel.hidden) return;
+  const closeBtn = galaxiaPanel.querySelector("[data-galaxia-close], [data-close]");
   if (closeBtn instanceof HTMLElement) {
     closeBtn.click();
   } else {
-    swarmPanel.hidden = true;
+    galaxiaPanel.hidden = true;
   }
 }
 
@@ -276,7 +276,7 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
     return null;
   }
   closeLumenPopover({ restoreFocus: false });
-  closeSwarmPanelIfOpen();
+  closeGalaxiaPanelIfOpen();
 
   // Remove any stale orphaned lumen panel elements
   document.querySelectorAll(".lumen-resizer, #lumen-panel").forEach((node) => node.remove());

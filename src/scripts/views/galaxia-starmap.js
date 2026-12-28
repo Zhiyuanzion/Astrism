@@ -119,14 +119,14 @@ function defaultAvatarHtml(agentType, name) {
     .trim()
     .slice(0, 1)
     .toUpperCase();
-  return `<span class="swarm-avatar-badge" data-agent-tone="${esc(tone)}">${esc(label)}</span>`;
+  return `<span class="galaxia-avatar-badge" data-agent-tone="${esc(tone)}">${esc(label)}</span>`;
 }
 
 function badgeAvatar(avatarFn, agentType, name) {
   if (typeof avatarFn === "function") {
     const html = avatarFn(agentType);
     if (html) {
-      return `<span class="swarm-avatar-badge" data-agent-tone="${esc(agentToneFor(agentType))}">${html}</span>`;
+      return `<span class="galaxia-avatar-badge" data-agent-tone="${esc(agentToneFor(agentType))}">${html}</span>`;
     }
   }
   return defaultAvatarHtml(agentType, name);
@@ -442,8 +442,8 @@ function collectProjects({ getProjectFolders, isSessionRunning } = {}) {
     });
   }
 
-  // 4. Swarm / Galaxia rooms
-  for (const r of store.nexus?.swarm_rooms || []) {
+  // 4. Galaxia rooms
+  for (const r of store.stella?.swarm_rooms || []) {
     const proj = ensureProj(r.project_dir || "默认工作区");
     if (!proj) continue;
     if (proj.roomIds.has(r.id)) continue;
@@ -634,7 +634,7 @@ function tryOpenSessionFallback(sid, projectPath) {
 function tryOpenRoomFallback(roomId) {
   if (!roomId) return false;
   const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(roomId) : roomId.replace(/"/g, '\\"');
-  const row = document.querySelector(`[data-swarm-room="${escaped}"]`);
+  const row = document.querySelector(`[data-galaxia-room="${escaped}"]`);
   if (row instanceof HTMLElement) {
     row.click();
     return true;
@@ -720,7 +720,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
   const root = hostEl.querySelector(".galaxia-starmap-wrap");
 
   function findRoom() {
-    const rooms = store.nexus?.swarm_rooms || [];
+    const rooms = store.stella?.swarm_rooms || [];
     if (state.roomId) {
       const found = rooms.find((r) => r.id === state.roomId);
       if (found) return found;
@@ -994,9 +994,9 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     return {
       entries, empty: "暂无正在运行的项目",
       core: {
-        title: store.nexus?.chief_name || "Stella", detail: projects.length + " 个项目",
-        html: `<button class="orbit-stella" type="button" title="打开中枢对话" aria-label="打开中枢对话">
-          <img src="${esc(store.nexus?.chief_avatar || DEFAULT_CHIEF_AVATAR)}" alt="">
+        title: store.stella?.chief_name || "Stella", detail: projects.length + " 个项目",
+        html: `<button class="orbit-stella" type="button" title="打开 Stella 对话" aria-label="打开 Stella 对话">
+          <img src="${esc(store.stella?.chief_avatar || DEFAULT_CHIEF_AVATAR)}" alt="">
         </button>`,
       },
       actions: modeSwitch(dispMode, true),
@@ -1105,8 +1105,8 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 
     const lumen = lumenSummaryOf(ensureLumenProject(proj?.path || room?.project_dir || state.projectPath, rerenderSafe));
     const sessLumen = sessionLumenSummaryOf(ensureLumenSession(state.sessionId || room?.session_id, rerenderSafe));
-    const chiefName = store.nexus?.chief_name || "Stella";
-    const chiefAvatar = store.nexus?.chief_avatar || DEFAULT_CHIEF_AVATAR;
+    const chiefName = store.stella?.chief_name || "Stella";
+    const chiefAvatar = store.stella?.chief_avatar || DEFAULT_CHIEF_AVATAR;
 
     const planStep = (room?.hive?.steps || []).find((s) => ["plan", "proposal"].includes(s.kind));
     const leadMember = (room?.members || []).find((m) =>
@@ -1145,7 +1145,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         ? `<div class="galaxia-node-files">${selectedNode.files.map((f) => `<span class="galaxia-file-chip" title="${esc(f)}">${esc(f)}</span>`).join("")}</div>`
         : `<span class="account-note">未上报文件写入边界</span>`;
       const selectedAvatarHtml = selectedNode.isChief
-        ? `<span class="swarm-avatar-badge"><img class="swarm-avatar-img" src="${esc(chiefAvatar)}" alt="${esc(chiefName)}"></span>`
+        ? `<span class="galaxia-avatar-badge"><img class="galaxia-avatar-img" src="${esc(chiefAvatar)}" alt="${esc(chiefName)}"></span>`
         : badgeAvatar(opts.avatar, selectedNode.agentType, selectedNode.name);
       const selectedAgentLabel = selectedNode.isChief ? chiefName : shortAgentLabel(selectedNode.agentType);
       drawerHtml = `<header class="galaxia-drawer-head">
@@ -1861,7 +1861,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       destroy();
       return;
     }
-    if (topic === "nexus" || topic === "herdr" || topic === "all" || topic === "plugin:galaxia" || topic === "plugin:lumen") {
+    if (topic === "stella" || topic === "herdr" || topic === "all" || topic === "plugin:galaxia" || topic === "plugin:lumen") {
       rerenderSafe();
     }
   });
@@ -1903,7 +1903,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
 }
 
 // ============================================================================
-// Legacy Global Overlay Exports (removed modal; StarMap docks in #swarm-panel)
+// Legacy Global Overlay Exports (removed modal; StarMap docks in #galaxia-panel)
 // ============================================================================
 
 export function closeGalaxiaStarmapOverlay() {
@@ -1917,5 +1917,5 @@ export function openGalaxiaStarmapOverlay() {
 }
 
 export function ensureGalaxiaStarmapOverlay() {
-  // No-op: session & project StarMap now render docked inside `#swarm-panel`.
+  // No-op: session & project StarMap now render docked inside `#galaxia-panel`.
 }

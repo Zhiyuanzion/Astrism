@@ -1,6 +1,6 @@
 /* Two independent IDE panels:
    1. #project-files-dock — full-height right-hand project file tree
-   2. #code-preview-panel — standalone workspace side panel (same tier as #swarm-panel) */
+   2. #code-preview-panel — standalone workspace side panel (same tier as #galaxia-panel) */
 .project-files [hidden],
 .code-preview-panel [hidden] { display: none !important; }
 
@@ -11,7 +11,7 @@
   grid-template-columns: minmax(0, 1fr) var(--pf-dock-width, clamp(236px, 20vw, 300px));
 }
 
-/* ===== 1. Standalone Code Preview Side Panel (same tier as #swarm-panel) ===== */
+/* ===== 1. Standalone Code Preview Side Panel (same tier as #galaxia-panel) ===== */
 .code-preview-resizer {
   width: 8px;
   flex: none;

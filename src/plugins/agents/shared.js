@@ -40,7 +40,7 @@ function normRaw(raw) {
 function exactMatchesDef(def, norm) {
   if (!norm) return false;
   if (def.key === norm || def.dispatchKey === norm || def.magpieId === norm) return true;
-  if (normRaw(def.swarmAgentType) === norm) return true;
+  if (normRaw(def.galaxiaAgentType) === norm) return true;
   if (def.name?.toLowerCase() === norm || def.shortName?.toLowerCase() === norm) return true;
   return Array.isArray(def.aliases) && def.aliases.some((a) => a.toLowerCase() === norm);
 }
@@ -75,11 +75,11 @@ export function agentDispatchKey(raw, opts) {
   return def ? def.dispatchKey || def.key : normRaw(raw);
 }
 
-export function agentSwarmType(raw, fallback = "antigravity") {
+export function agentGalaxiaType(raw, fallback = "antigravity") {
   const trimmed = String(raw || "").trim();
   if (!trimmed) return fallback;
   const def = resolveAgentDef(trimmed, { fuzzy: true });
-  return def ? def.swarmAgentType || def.key : trimmed.toLowerCase();
+  return def ? def.galaxiaAgentType || def.key : trimmed.toLowerCase();
 }
 
 export function agentShortName(raw, catalog = []) {

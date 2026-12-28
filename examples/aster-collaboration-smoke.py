@@ -36,16 +36,16 @@ with sync_playwright() as pw:
       const put=s=>{s.updated_at_ms=++seq;states.set(s.session_id,s);emit("hypernova-updated",s);return s;};
       window.calls=[];
       const oldListen=api.listen;
-      api.listen=(event,fn)=>{if(["hypernova-updated","aster-user-input"].includes(event)){
+      api.listen=(event,fn)=>{if(["hypernova-updated","aureole-user-input"].includes(event)){
         if(!listeners.has(event))listeners.set(event,[]);listeners.get(event).push(fn);return Promise.resolve(()=>{});
       }return oldListen(event,fn);};
       api.herdrAgentCatalog=async()=>({source:"fixture",models:[{id:"full",label:"Full",thinking:["high"]}]});
       api.hypernovaGet=async id=>states.get(id)||put(empty(id));
       api.hypernovaSetMode=async(id,mode)=>{const s=await api.hypernovaGet(id);return put({...s,aster:{...s.aster,collaboration_mode:mode,proposed_plan:null}});};
       api.hypernovaSetGoal=async(id,goal)=>{const s=await api.hypernovaGet(id);return put({...s,aster:{...s.aster,goal,proposed_plan:null}});};
-      api.asterUserInputPending=async()=>[];
-      api.asterUserInputResolve=async(id,answers,cancelled)=>{calls.push(["answer",id,answers,cancelled]);emit("aster-user-input",[]);return true;};
-      window.questions=()=>emit("aster-user-input",[{session_id:sid,call_id:"call-fixture",questions:[
+      api.aureoleUserInputPending=async()=>[];
+      api.aureoleUserInputResolve=async(id,answers,cancelled)=>{calls.push(["answer",id,answers,cancelled]);emit("aureole-user-input",[]);return true;};
+      window.questions=()=>emit("aureole-user-input",[{session_id:sid,call_id:"call-fixture",questions:[
         {id:"scope",question:"Choose scope",isOther:false,options:[{label:"Selected"}]},
         {id:"notes",question:"Notes",isOther:true}
       ]}]);
@@ -70,7 +70,7 @@ with sync_playwright() as pw:
     mode.click()
     expect(mode).to_have_text("Plan · 只读")
     page.evaluate("questions()")
-    panel=page.locator("[data-aster-user-input]")
+    panel=page.locator("[data-aureole-user-input]")
     submit=panel.get_by_role("button",name="提交回答")
     expect(submit).to_be_disabled()
     panel.locator("[data-aui-q='scope']").click()

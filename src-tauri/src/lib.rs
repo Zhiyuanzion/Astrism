@@ -36,14 +36,14 @@ use commands::{
         hive_message, hive_start,
     },
     stella::{
-        nexus_add_memory, nexus_ask_brain, nexus_interrupt_brain, nexus_cancel_plan, nexus_clear_chat,
-        nexus_delete_memory, nexus_delete_schedule, nexus_dispatch_plan, nexus_load_state, nexus_read_docs,
-        nexus_run_schedule_now, nexus_set_brain, nexus_toggle_memory_pin, nexus_toggle_schedule,
-        nexus_update_profile, nexus_upsert_schedule, nexus_write_doc, swarm_add_member,
-        swarm_clear_room, swarm_create_room, swarm_delete_room, swarm_post_message,
-        swarm_proactive_ping, swarm_remove_member, swarm_set_goal, swarm_set_member_model,
-        swarm_set_member_reasoning, swarm_set_project_dir, swarm_toggle_relay,
-        swarm_update_member,
+        stella_add_memory, stella_ask_brain, stella_interrupt_brain, stella_cancel_plan, stella_clear_chat,
+        stella_delete_memory, stella_delete_schedule, stella_dispatch_plan, stella_load_state, stella_read_docs,
+        stella_run_schedule_now, stella_set_brain, stella_toggle_memory_pin, stella_toggle_schedule,
+        stella_update_profile, stella_upsert_schedule, stella_write_doc, galaxia_add_member,
+        galaxia_clear_room, galaxia_create_room, galaxia_delete_room, galaxia_post_message,
+        galaxia_proactive_ping, galaxia_remove_member, galaxia_set_goal, galaxia_set_member_model,
+        galaxia_set_member_reasoning, galaxia_set_project_dir, galaxia_toggle_relay,
+        galaxia_update_member,
     },
 };
 use models::{AppState, HubConfig, WindowStatePayload};
@@ -314,7 +314,7 @@ pub fn run() {
                 .unwrap_or_else(|_| PathBuf::from("."));
             let config_path = config_dir.join("config.json");
             let window_state_path = config_dir.join("window-state.json");
-            let nexus_state_path = config_dir.join("nexus_state.json");
+            let stella_state_path = config_dir.join("nexus_state.json");
             let mirage_state_path = plugins::mirage::resolve_mirage_path(&config_path);
             let agent_sessions_path = config_dir.join("agent_sessions.json");
             let herdr_dir = config_dir.join("herdr");
@@ -322,7 +322,7 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&herdr_dir);
             let _ = commands::herdr::ensure_subagent_extension(&subagent_ext_path);
             let initial_cfg = load_persisted_config(&config_path);
-            let initial_nexus = commands::stella::load_persisted_nexus_state(&nexus_state_path);
+            let initial_nexus = commands::stella::load_persisted_stella_state(&stella_state_path);
             let initial_mirage = plugins::mirage::load_persisted_state(
                 &mirage_state_path,
                 &initial_nexus.memories,
@@ -355,8 +355,8 @@ pub fn run() {
                 agent_sessions_path: agent_sessions_path.clone(),
                 agent_sessions: RwLock::new(commands::herdr::load_agent_sessions(&agent_sessions_path)),
                 subagent_ext_path: subagent_ext_path.clone(),
-                nexus_state_path,
-                nexus_state: RwLock::new(initial_nexus),
+                stella_state_path,
+                stella_state: RwLock::new(initial_nexus),
                 mirage_state_path,
                 mirage_state: RwLock::new(initial_mirage),
                 mcp,
@@ -429,7 +429,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 builtin_skills::sync_builtin_skills(&builtin_plugins_cfg).await;
             });
-            commands::stella::spawn_nexus_scheduler_loop(app.handle().clone());
+            commands::stella::spawn_stella_scheduler_loop(app.handle().clone());
             commands::hypernova::wake::wake_loop(app.handle().clone());
             tauri::async_runtime::spawn(commands::herdr::activity_notify_loop(
                 app.handle().clone(),
@@ -558,8 +558,8 @@ pub fn run() {
             commands::hypernova::hypernova_add_note,
             commands::hypernova::hypernova_set_goal,
             commands::hypernova::hypernova_set_mode,
-            commands::native_agent::user_input::aster_user_input_pending,
-            commands::native_agent::user_input::aster_user_input_resolve,
+            commands::aureole_agent::user_input::aureole_user_input_pending,
+            commands::aureole_agent::user_input::aureole_user_input_resolve,
             herdr_stage_attachment,
             herdr_read_attachment,
             herdr_read_local_image,
@@ -596,40 +596,40 @@ pub fn run() {
             herdr_create_project,
             herdr_ensure_temp_chat_dir,
             hub_pick_folder,
-            nexus_load_state,
-            nexus_set_brain,
-            nexus_clear_chat,
-            nexus_ask_brain, nexus_interrupt_brain,
-            nexus_dispatch_plan,
-            nexus_cancel_plan,
-            nexus_add_memory,
-            nexus_delete_memory,
-            nexus_toggle_memory_pin,
-            nexus_upsert_schedule,
-            nexus_delete_schedule,
-            nexus_toggle_schedule,
-            nexus_run_schedule_now,
-            nexus_update_profile,
-            nexus_read_docs,
-            nexus_write_doc,
+            stella_load_state,
+            stella_set_brain,
+            stella_clear_chat,
+            stella_ask_brain, stella_interrupt_brain,
+            stella_dispatch_plan,
+            stella_cancel_plan,
+            stella_add_memory,
+            stella_delete_memory,
+            stella_toggle_memory_pin,
+            stella_upsert_schedule,
+            stella_delete_schedule,
+            stella_toggle_schedule,
+            stella_run_schedule_now,
+            stella_update_profile,
+            stella_read_docs,
+            stella_write_doc,
             hive_start,
             hive_message,
             galaxia_set_dispersion_mode,
             galaxia_confirm_dispersion,
             galaxia_reject_dispersion,
-            swarm_create_room,
-            swarm_delete_room,
-            swarm_add_member,
-            swarm_update_member,
-            swarm_remove_member,
-            swarm_set_member_model,
-            swarm_set_member_reasoning,
-            swarm_set_project_dir,
-            swarm_set_goal,
-            swarm_toggle_relay,
-            swarm_clear_room,
-            swarm_post_message,
-            swarm_proactive_ping
+            galaxia_create_room,
+            galaxia_delete_room,
+            galaxia_add_member,
+            galaxia_update_member,
+            galaxia_remove_member,
+            galaxia_set_member_model,
+            galaxia_set_member_reasoning,
+            galaxia_set_project_dir,
+            galaxia_set_goal,
+            galaxia_toggle_relay,
+            galaxia_clear_room,
+            galaxia_post_message,
+            galaxia_proactive_ping
         ])
         .run(tauri::generate_context!())
         .expect("error while running Astrism");

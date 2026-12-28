@@ -999,7 +999,7 @@ async fn handle_lumen_get_state(
     let summary = crate::plugins::lumen::format_prompt_context(&cfg_path, &cwd, 1600);
     let session_state = if let Some(native) = backend.native.as_ref() {
         let scope=crate::commands::project_arch::features::scope(Path::new(&cwd));
-        Some(crate::plugins::lumen::aster::checked_state(&cfg_path,&native.session_id,&scope)
+        Some(crate::plugins::lumen::aureole::checked_state(&cfg_path,&native.session_id,&scope)
             .map_err(ToolError::Execution)?)
     } else { None };
     let mut result = json!({"ok":true,"cwd":cwd,"state":state,"summary":summary});
@@ -1069,7 +1069,7 @@ async fn handle_lumen_update_state(
     let cfg_path = backend.config_path();
     if let Some(native)=backend.native.as_ref() {
         let scope=crate::commands::project_arch::features::scope(Path::new(cwd.as_deref().unwrap_or_default()));
-        crate::plugins::lumen::aster::checked_state(&cfg_path,&native.session_id,&scope)
+        crate::plugins::lumen::aureole::checked_state(&cfg_path,&native.session_id,&scope)
             .map_err(ToolError::Execution)?;
     }
     let updated = crate::plugins::lumen::apply_agent_update(&cfg_path, &Value::Object(enriched))

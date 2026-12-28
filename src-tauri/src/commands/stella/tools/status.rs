@@ -7,7 +7,7 @@ use crate::{
         herdr::{self, AgentChatSession},
         run_control::{self, Turn},
     },
-    models::{now_ms, AppState, SwarmRoom},
+    models::{now_ms, AppState, GalaxiaRoom},
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -354,7 +354,7 @@ fn scheduler_phase(saved: &str, live: Option<bool>) -> &'static str {
     }
 }
 fn room_rows(
-    room: &SwarmRoom,
+    room: &GalaxiaRoom,
     active: &HashMap<String, bool>,
     locks: &HashSet<String>,
     observed: u64,
@@ -490,7 +490,7 @@ async fn snapshot(state: &AppState, filter: Filters<'_>) -> Result<(String, Stri
     {
         let locks = super::super::rooms::responder_status_keys().await;
         let active = super::super::galaxia::active_status_snapshot().await;
-        let nexus = state.nexus_state.read().await;
+        let nexus = state.stella_state.read().await;
         let observed = now_ms();
         for room in &nexus.swarm_rooms {
             if !filter.room_id.is_empty() && filter.room_id != room.id {
@@ -557,7 +557,7 @@ async fn snapshot(state: &AppState, filter: Filters<'_>) -> Result<(String, Stri
 mod tests {
     use super::*;
     use crate::commands::herdr::acp_transport::RelayStatus;
-    use crate::models::{HiveRun, HiveStep, SwarmMember};
+    use crate::models::{HiveRun, HiveStep, GalaxiaMember};
 
     const DIR: &str = "/project/worktree";
     const OTHER: &str = "/project/worktree-other";
@@ -803,17 +803,17 @@ mod tests {
 
     #[test]
     fn room_runtime_not_stale_flags_and_filter_exact_project_sessions() {
-        let mut room = SwarmRoom {
+        let mut room = GalaxiaRoom {
             id: "room-a".into(),
             project_dir: DIR.into(),
             members: vec![
-                SwarmMember {
+                GalaxiaMember {
                     id: "member-a".into(),
                     agent_type: "codex".into(),
                     status: "working".into(),
                     ..Default::default()
                 },
-                SwarmMember {
+                GalaxiaMember {
                     id: "member-b".into(),
                     agent_type: "codex".into(),
                     status: "waiting".into(),
@@ -875,7 +875,7 @@ mod tests {
     type StatusRequest = (Value, tokio::sync::oneshot::Sender<Value>);
 
     fn live_fixture() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<StatusRequest>) {
-        use crate::models::{HubConfig, NexusState};
+        use crate::models::{HubConfig, StellaState};
         use tokio::sync::{mpsc, RwLock};
         let (tx, rx) = mpsc::unbounded_channel();
         let mut herdr = herdr::HerdClient::default();
@@ -891,8 +891,8 @@ mod tests {
             agent_sessions_path: Default::default(),
             agent_sessions: RwLock::new(vec![panel("chat-a", "native", DIR)]),
             subagent_ext_path: Default::default(),
-            nexus_state_path: Default::default(),
-            nexus_state: RwLock::new(NexusState::default()),
+            stella_state_path: Default::default(),
+            stella_state: RwLock::new(StellaState::default()),
             mirage_state_path: Default::default(),
             mirage_state: Default::default(),
             mcp: None,

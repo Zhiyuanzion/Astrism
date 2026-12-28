@@ -46,7 +46,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     agent_key: "codex",
     aliases: &["codex-cli", "openai codex"],
     dispatch_key: "codex",
-    swarm_agent_type: "codex",
+    galaxia_agent_type: "codex",
     magpie_id: "codex",
     display_name: "Codex",
     full_name: "Codex",

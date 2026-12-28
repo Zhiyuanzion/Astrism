@@ -77,7 +77,7 @@ async fn ensure_mcp_room(
 
     let (room_id, turn, active_agent) = update_state(state, |m| {
         if let Some(sid) = clean_sid.as_deref() {
-            let matches_room = |r: &SwarmRoom| r.hive.as_ref().is_some_and(|h| {
+            let matches_room = |r: &GalaxiaRoom| r.hive.as_ref().is_some_and(|h| {
                 h.mode == "auto"
                     && h.source_session.as_deref() == Some(sid)
                     && h.status != "cancelled"
@@ -112,7 +112,7 @@ async fn ensure_mcp_room(
             }
         }
 
-        let id = format!("hive-mcp-{}", nexus_id());
+        let id = format!("hive-mcp-{}", stella_id());
         let mut room = make_auto_room(
             id.clone(),
             &clean_goal,
@@ -155,7 +155,7 @@ async fn finish_mcp_room_if_active(
     success: bool,
 ) {
     let _ = edit_state(state, |m| {
-        if let Ok(room) = swarm_room_mut(m, room_id) {
+        if let Ok(room) = galaxia_room_mut(m, room_id) {
             reset_all_members_waiting(room);
             if let Some(run) = room.hive.as_mut() {
                 if matches!(run.status.as_str(), "running" | "paused") {
@@ -231,7 +231,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
         return Err("协作运行已中止".into());
     }
 
-    let plan_step_id = format!("step-{}-t{turn}-mcp-plan", nexus_id());
+    let plan_step_id = format!("step-{}-t{turn}-mcp-plan", stella_id());
     let plan_now = now_ms();
     ctrl.record_progress(plan_now).await;
     let mcp_files: Vec<String> = req
@@ -251,7 +251,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
     let mut prepared = Vec::with_capacity(req.tasks.len());
     let mut room_concurrency = 0u32;
     edit_state(state, |m| {
-        let room = swarm_room_mut(m, &room_id)?;
+        let room = galaxia_room_mut(m, &room_id)?;
         ensure_member(room, &active_agent, Some("主代理（MCP 委派）"));
         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
         room_concurrency = run.max_concurrency;
@@ -270,7 +270,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
             ..Default::default()
         });
         for (idx, t) in req.tasks.into_iter().enumerate() {
-            let step_id = format!("step-{}-t{turn}-mcp-d{idx}-{}", nexus_id(), t.id);
+            let step_id = format!("step-{}-t{turn}-mcp-d{idx}-{}", stella_id(), t.id);
             run.steps.push(HiveStep {
                 id: step_id.clone(),
                 agent: t.agent.clone(),
@@ -326,7 +326,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
 
             if !wait_if_paused(state, &room_id, &ctrl, app).await {
                 let _ = edit_state(state, |m| {
-                    if let Ok(room) = swarm_room_mut(m, &room_id) {
+                    if let Ok(room) = galaxia_room_mut(m, &room_id) {
                         if let Some(run) = room.hive.as_mut() {
                             if let Some(s) = find_step_mut(run, &step_id) {
                                 s.status = "skipped".into();
@@ -354,7 +354,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 Err(err) => {
                     let now = now_ms();
                     let _ = edit_state(state, |m| {
-                        let room = swarm_room_mut(m, &room_id)?;
+                        let room = galaxia_room_mut(m, &room_id)?;
                         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
                             s.status = "error".into();
@@ -363,7 +363,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                             s.duration_ms = Some(0);
                         }
                         let msg = message(
-                            nexus_id(),
+                            stella_id(),
                             "system",
                             "调度",
                             &format!("MCP 委派失败（{}）：{err}", task.agent),
@@ -391,7 +391,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
             let started = now_ms();
             ctrl.record_progress(started).await;
             let _ = edit_state(state, |m| {
-                let room = swarm_room_mut(m, &room_id)?;
+                let room = galaxia_room_mut(m, &room_id)?;
                 ensure_member(room, canonical, Some(&task.role));
                 set_member_status(room, canonical, "working");
                 let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
@@ -444,7 +444,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
 
             if is_run_cancelled(state, &room_id, &ctrl).await {
                 let _ = edit_state(state, |m| {
-                    if let Ok(room) = swarm_room_mut(m, &room_id) {
+                    if let Ok(room) = galaxia_room_mut(m, &room_id) {
                         set_member_status(room, canonical, "waiting");
                         if let Some(run) = room.hive.as_mut() {
                             if let Some(s) = find_step_mut(run, &step_id) {
@@ -472,9 +472,9 @@ pub(crate) async fn delegate_via_mcp_with_room(
             let out = match result {
                 Ok((reply,actual_model,actual_thinking)) => {
                     let _ = edit_state(state, |m| {
-                        let room = swarm_room_mut(m, &room_id)?;
+                        let room = galaxia_room_mut(m, &room_id)?;
                         set_member_status(room, canonical, "waiting");
-                        let msg_id = nexus_id();
+                        let msg_id = stella_id();
                         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
                             s.status = "done".into();
@@ -513,7 +513,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 }
                 Err(err) => {
                     let _ = edit_state(state, |m| {
-                        let room = swarm_room_mut(m, &room_id)?;
+                        let room = galaxia_room_mut(m, &room_id)?;
                         set_member_status(room, canonical, "waiting");
                         let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
@@ -523,7 +523,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                             s.duration_ms = Some(duration);
                         }
                         let msg = message(
-                            nexus_id(),
+                            stella_id(),
                             "system",
                             "调度",
                             &format!("{}（{}）未完成：{err}", display_name(canonical), task.role),
@@ -597,11 +597,11 @@ pub(crate) async fn handoff_via_mcp(
         return Err("协作运行已中止".into());
     }
 
-    let step_id = format!("step-{}-t{turn}-mcp-handoff", nexus_id());
+    let step_id = format!("step-{}-t{turn}-mcp-handoff", stella_id());
     let started = now_ms();
     ctrl.record_progress(started).await;
     let (_, (handoff_chain, handoff_msg_ref)) = update_state(state, |m| {
-        let room = swarm_room_mut(m, &room_id)?;
+        let room = galaxia_room_mut(m, &room_id)?;
         ensure_member(room, &from_agent, Some("移交方"));
         ensure_member(room, target_canonical, Some(&req.role));
         set_member_status(room, target_canonical, "working");
@@ -631,7 +631,7 @@ pub(crate) async fn handoff_via_mcp(
         });
         let chain = run.handoff_chain.clone();
         let msg = message(
-            nexus_id(),
+            stella_id(),
             "system",
             "移交",
             &format!(
@@ -687,7 +687,7 @@ pub(crate) async fn handoff_via_mcp(
 
     if is_run_cancelled(state, &room_id, &ctrl).await {
         let _ = edit_state(state, |m| {
-            if let Ok(room) = swarm_room_mut(m, &room_id) {
+            if let Ok(room) = galaxia_room_mut(m, &room_id) {
                 set_member_status(room, target_canonical, "waiting");
                 if let Some(run) = room.hive.as_mut() {
                     if let Some(s) = find_step_mut(run, &step_id) {
@@ -708,9 +708,9 @@ pub(crate) async fn handoff_via_mcp(
     let response = match result {
         Ok(reply) => {
             let _ = edit_state(state, |m| {
-                let room = swarm_room_mut(m, &room_id)?;
+                let room = galaxia_room_mut(m, &room_id)?;
                 set_member_status(room, target_canonical, "waiting");
-                let msg_id = nexus_id();
+                let msg_id = stella_id();
                 let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
                     s.status = "done".into();
@@ -757,7 +757,7 @@ pub(crate) async fn handoff_via_mcp(
         }
         Err(err) => {
             let _ = edit_state(state, |m| {
-                let room = swarm_room_mut(m, &room_id)?;
+                let room = galaxia_room_mut(m, &room_id)?;
                 set_member_status(room, target_canonical, "waiting");
                 let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
@@ -767,7 +767,7 @@ pub(crate) async fn handoff_via_mcp(
                     s.duration_ms = Some(duration);
                 }
                 let msg = message(
-                    nexus_id(),
+                    stella_id(),
                     "system",
                     "移交",
                     &format!("{} 执行失败：{err}", display_name(target_canonical)),

@@ -14,9 +14,9 @@ function clampableMarkdown(html, rawText, key, expandedSet) {
   const long = plainLen > 280 || lineCount > 7;
   if (!long) return `<div class="md-body">${html}</div>`;
   const isOpen = expandedSet.has(key);
-  return `<div class="swarm-msg-clamp${isOpen ? " is-expanded" : ""}" data-clamp-key="${esc(key)}">
+  return `<div class="galaxia-msg-clamp${isOpen ? " is-expanded" : ""}" data-clamp-key="${esc(key)}">
     <div class="md-body">${html}</div>
-    <button type="button" class="swarm-expand-btn" data-toggle-expand="${esc(key)}">${isOpen ? "收起内容" : "展开全文"}</button>
+    <button type="button" class="galaxia-expand-btn" data-toggle-expand="${esc(key)}">${isOpen ? "收起内容" : "展开全文"}</button>
   </div>`;
 }
 
@@ -55,31 +55,31 @@ export function overviewHtml(room, avatar, stamp) {
           ? "执行复核"
           : "独立提案";
 
-  const goalCard = `<section class="swarm-goal-card">
-    <div class="swarm-goal-kicker">
-      <span class="swarm-kicker-label">GOAL</span>
-      <span class="swarm-goal-meta">${esc(modeLabel)}</span>
+  const goalCard = `<section class="galaxia-goal-card">
+    <div class="galaxia-goal-kicker">
+      <span class="galaxia-kicker-label">GOAL</span>
+      <span class="galaxia-goal-meta">${esc(modeLabel)}</span>
     </div>
-    <h3 class="swarm-goal-title">${esc(goalTitle)}</h3>
-    ${projectDir ? `<div class="swarm-goal-sub" title="${esc(projectDir)}">${glyphFolder(13)}<span>${esc(projectDir)}</span></div>` : ""}
+    <h3 class="galaxia-goal-title">${esc(goalTitle)}</h3>
+    ${projectDir ? `<div class="galaxia-goal-sub" title="${esc(projectDir)}">${glyphFolder(13)}<span>${esc(projectDir)}</span></div>` : ""}
   </section>`;
 
-  const progressBar = `<div class="swarm-progress-bar" data-tone="${esc(progressTone)}">
-    <span class="swarm-progress-icon" data-tone="${esc(progressTone)}">${
+  const progressBar = `<div class="galaxia-progress-bar" data-tone="${esc(progressTone)}">
+    <span class="galaxia-progress-icon" data-tone="${esc(progressTone)}">${
       progressTone === "done"
         ? glyphCheck(12)
         : progressTone === "failed"
           ? "!"
           : progressTone === "paused"
             ? "‖"
-            : '<i class="swarm-pulse-dot"></i>'
+            : '<i class="galaxia-pulse-dot"></i>'
     }</span>
-    <span class="swarm-progress-text">${esc(progressLabel)}</span>
-    ${metrics.totalTasks ? `<span class="swarm-progress-track" aria-hidden="true"><i style="width:${progressPct}%"></i></span><span class="swarm-progress-pct">${progressPct}%</span>` : ""}
+    <span class="galaxia-progress-text">${esc(progressLabel)}</span>
+    ${metrics.totalTasks ? `<span class="galaxia-progress-track" aria-hidden="true"><i style="width:${progressPct}%"></i></span><span class="galaxia-progress-pct">${progressPct}%</span>` : ""}
   </div>`;
 
   const threadsHtml = threads.length
-    ? `<div class="swarm-threads">${threads
+    ? `<div class="galaxia-threads">${threads
         .map((t) => {
           const pct = t.totalCount ? Math.round((t.doneCount / t.totalCount) * 100) : 0;
           const rows = t.items
@@ -92,26 +92,26 @@ export function overviewHtml(room, avatar, stamp) {
                     ? `data-switch-tab="${esc(item.switchTab)}"`
                     : "";
               const tip = [item.sublabel, item.label, STATUS[item.status] || item.status].filter(Boolean).join(" · ");
-              return `<button type="button" class="swarm-thread-row" ${attrs} title="${esc(tip)}">
+              return `<button type="button" class="galaxia-thread-row" ${attrs} title="${esc(tip)}">
                 ${statusIcon(item.status)}
-                <span class="swarm-thread-body">
-                  <span class="swarm-thread-task">${esc(item.label)}</span>
-                  ${native && item.sublabel && item.sublabel !== item.label ? `<span class="swarm-thread-member">${esc(item.sublabel)}</span>` : ""}
+                <span class="galaxia-thread-body">
+                  <span class="galaxia-thread-task">${esc(item.label)}</span>
+                  ${native && item.sublabel && item.sublabel !== item.label ? `<span class="galaxia-thread-member">${esc(item.sublabel)}</span>` : ""}
                 </span>
                 ${agentPill(item.agentType, shortAgentLabel(item.agentType))}
               </button>`;
             })
             .join("");
-          return `<section class="swarm-thread-card" data-tone="${esc(statusTone(t.status))}">
-            <header class="swarm-thread-head">
-              <i class="swarm-dot" data-tone="${esc(statusTone(t.status))}"></i>
-              <strong class="swarm-thread-name">${esc(t.name)}</strong>
-              <span class="swarm-thread-meter">
-                <span class="swarm-mini-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
+          return `<section class="galaxia-thread-card" data-tone="${esc(statusTone(t.status))}">
+            <header class="galaxia-thread-head">
+              <i class="galaxia-dot" data-tone="${esc(statusTone(t.status))}"></i>
+              <strong class="galaxia-thread-name">${esc(t.name)}</strong>
+              <span class="galaxia-thread-meter">
+                <span class="galaxia-mini-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
                 <small>${t.doneCount}/${t.totalCount}</small>
               </span>
             </header>
-            <div class="swarm-thread-list">${rows}</div>
+            <div class="galaxia-thread-list">${rows}</div>
           </section>`;
         })
         .join("")}</div>`
@@ -122,28 +122,28 @@ export function overviewHtml(room, avatar, stamp) {
   const leadRole = leadMember ? memberLastMessage(leadMember) || leadMeta.subtitle || (native ? "子代理任务树" : "主代理 / Lead") : "主代理 / Lead";
   const leadStamp = native && leadMember?.record?.updated_at ? stamp(leadMember.record.updated_at) : "";
   const extraCount = Math.max(0, members.length - 1);
-  const teamHtml = `<section class="swarm-team-section">
-    <div class="swarm-section-head">
+  const teamHtml = `<section class="galaxia-team-section">
+    <div class="galaxia-section-head">
       <span>THE TEAM · 团队</span>
-      <button type="button" class="swarm-link-btn" data-switch-tab="members">查看全部 (${members.length})</button>
+      <button type="button" class="galaxia-link-btn" data-switch-tab="members">查看全部 (${members.length})</button>
     </div>
-    <div class="swarm-team-card">
-      <div class="swarm-team-lead">
+    <div class="galaxia-team-card">
+      <div class="galaxia-team-lead">
         ${badgeAvatar(avatar, leadMember?.agent_type || activeKey, leadName)}
-        <div class="swarm-team-info">
-          <div class="swarm-team-name">
+        <div class="galaxia-team-info">
+          <div class="galaxia-team-name">
             <strong>${esc(leadMeta?.isTaskTitle ? leadName : shortHandle(leadName))}</strong>
-            <span class="swarm-role-chip">${esc(leadMeta?.isTaskTitle ? leadMeta.badge : native ? "root" : "Lead")}</span>
+            <span class="galaxia-role-chip">${esc(leadMeta?.isTaskTitle ? leadMeta.badge : native ? "root" : "Lead")}</span>
             ${leadStamp ? `<time>${esc(leadStamp)}</time>` : ""}
           </div>
-          <p class="swarm-team-preview">${esc(clampText(leadRole, 60))}</p>
+          <p class="galaxia-team-preview">${esc(clampText(leadRole, 60))}</p>
         </div>
         ${stateTag(native ? leadMember?.status || "recorded" : st)}
       </div>
       ${
         extraCount
-          ? `<div class="swarm-team-roster">
-              <div class="swarm-avatar-stack">${members
+          ? `<div class="galaxia-team-roster">
+              <div class="galaxia-avatar-stack">${members
                 .slice(0, 6)
                 .map((m) => badgeAvatar(avatar, m.agent_type, m.display_name))
                 .join("")}</div>
@@ -154,7 +154,7 @@ export function overviewHtml(room, avatar, stamp) {
     </div>
   </section>`;
 
-  return `<div class="swarm-overview">${goalCard}${progressBar}${threadsHtml}${teamHtml}</div>`;
+  return `<div class="galaxia-overview">${goalCard}${progressBar}${threadsHtml}${teamHtml}</div>`;
 }
 
 export function nativeBoardHtml(room, avatar, stamp, query) {
@@ -172,7 +172,7 @@ export function nativeBoardHtml(room, avatar, stamp, query) {
       })
     : rows;
   if (!filtered.length) return `<p class="hive-caption">${q ? "未找到匹配的消息" : "暂无协作消息"}</p>`;
-  return `<div class="swarm-feed-list">${filtered
+  return `<div class="galaxia-feed-list">${filtered
     .map((m, idx) => {
       const seq = idx + 1;
       const meta = memberDisplayMeta(m);
@@ -185,17 +185,17 @@ export function nativeBoardHtml(room, avatar, stamp, query) {
       const hasReply = Boolean(lastMsg);
       const sender = hasReply ? toHandle : fromHandle;
       const receiver = hasReply ? fromHandle : toHandle;
-      return `<button type="button" class="swarm-msg-card is-clickable" data-open-record="${esc(m.key)}" data-depth="${m.depth || 0}">
+      return `<button type="button" class="galaxia-msg-card is-clickable" data-open-record="${esc(m.key)}" data-depth="${m.depth || 0}">
         ${badgeAvatar(avatar, m.agent_type, meta.title)}
-        <div class="swarm-msg-main">
-          <div class="swarm-msg-head">
+        <div class="galaxia-msg-main">
+          <div class="galaxia-msg-head">
             <strong>${esc(sender)}</strong>
-            <span class="swarm-msg-arrow">→</span>
-            <span class="swarm-msg-to">${esc(receiver)}</span>
-            <span class="swarm-msg-meta">#${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
+            <span class="galaxia-msg-arrow">→</span>
+            <span class="galaxia-msg-to">${esc(receiver)}</span>
+            <span class="galaxia-msg-meta">#${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
           </div>
-          ${taskText && hasReply ? `<p class="swarm-msg-text is-muted" style="margin-bottom:4px;font-size:11.5px;">任务：${esc(taskText)}</p>` : ""}
-          ${bodyText ? `<p class="swarm-msg-text is-clamped-3">${esc(bodyText)}</p>` : `<p class="swarm-msg-text is-muted">等待回复…</p>`}
+          ${taskText && hasReply ? `<p class="galaxia-msg-text is-muted" style="margin-bottom:4px;font-size:11.5px;">任务：${esc(taskText)}</p>` : ""}
+          ${bodyText ? `<p class="galaxia-msg-text is-clamped-3">${esc(bodyText)}</p>` : `<p class="galaxia-msg-text is-muted">等待回复…</p>`}
         </div>
       </button>`;
     })
@@ -212,14 +212,14 @@ function renderStepCard(room, step, index, avatar, md, expandedSet) {
   if (step.kind === "handoff") {
     const route = handoffRoute(room, step);
     const reason = step.reason || text;
-    return `<article class="hive-step-card hive-step-handoff swarm-msg-card" data-step-idx="${index}" data-step-kind="handoff">
+    return `<article class="hive-step-card hive-step-handoff galaxia-msg-card" data-step-idx="${index}" data-step-kind="handoff">
       ${badgeAvatar(avatar, route.from, route.fromName)}
-      <div class="swarm-msg-main">
+      <div class="galaxia-msg-main">
         <div class="hive-step-head">
           <span class="hive-step-kind">${esc(LABELS.handoff)}</span>
           <span class="hive-handoff-route"><strong>${esc(shortHandle(route.fromName))}</strong><span class="hive-handoff-arrow">→</span><strong>${esc(shortHandle(route.toName))}</strong></span>
           ${turnTag}
-          <span class="swarm-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
+          <span class="galaxia-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
           ${stateTag(step.status)}
         </div>
         ${reason ? `<div class="hive-step-body">${esc(reason)}</div>` : ""}
@@ -233,15 +233,15 @@ function renderStepCard(room, step, index, avatar, md, expandedSet) {
     const shouldOpen = hasResult && ["failed", "error", "interrupted"].includes(step.status);
     const fromName = room.hive?.lead_agent ? shortHandle(agentName(room, room.hive.lead_agent)) : "@Lead";
     const toName = shortHandle(agentName(room, step.agent));
-    return `<article class="hive-step-card hive-step-delegate swarm-msg-card" data-step-idx="${index}" data-step-kind="delegate">
+    return `<article class="hive-step-card hive-step-delegate galaxia-msg-card" data-step-idx="${index}" data-step-kind="delegate">
       ${badgeAvatar(avatar, step.agent, agentName(room, step.agent))}
-      <div class="swarm-msg-main">
+      <div class="galaxia-msg-main">
         <div class="hive-step-head">
           <span class="hive-step-kind">${esc(LABELS.delegate)}</span>
-          <strong>${esc(fromName)}</strong><span class="swarm-msg-arrow">→</span><strong>${esc(toName)}</strong>
+          <strong>${esc(fromName)}</strong><span class="galaxia-msg-arrow">→</span><strong>${esc(toName)}</strong>
           ${step.role ? `<span class="hive-step-role">${esc(step.role)}</span>` : ""}
           ${turnTag}
-          <span class="swarm-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
+          <span class="galaxia-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
           ${stateTag(step.status)}
         </div>
         ${task ? `<p class="hive-step-body">${esc(task)}</p>` : ""}
@@ -254,14 +254,14 @@ function renderStepCard(room, step, index, avatar, md, expandedSet) {
 
   if (step.kind === "complete") {
     const actor = step.agent || room.hive?.active_agent || room.hive?.lead_agent;
-    return `<article class="hive-step-card hive-step-complete swarm-msg-card" data-step-idx="${index}" data-step-kind="complete">
+    return `<article class="hive-step-card hive-step-complete galaxia-msg-card" data-step-idx="${index}" data-step-kind="complete">
       ${badgeAvatar(avatar, actor, agentName(room, actor))}
-      <div class="swarm-msg-main">
+      <div class="galaxia-msg-main">
         <div class="hive-step-head">
           <span class="hive-step-kind">${esc(LABELS.complete)}</span>
           <strong>${esc(shortHandle(agentName(room, actor)))}</strong>
           ${turnTag}
-          <span class="swarm-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
+          <span class="galaxia-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
           ${stateTag(step.status)}
         </div>
         ${text ? clampableMarkdown(md(text), text, `step-${index}`, expandedSet) : ""}
@@ -270,15 +270,15 @@ function renderStepCard(room, step, index, avatar, md, expandedSet) {
     </article>`;
   }
 
-  return `<article class="hive-step-card hive-step-plan swarm-msg-card" data-step-idx="${index}" data-step-kind="${esc(step.kind)}">
+  return `<article class="hive-step-card hive-step-plan galaxia-msg-card" data-step-idx="${index}" data-step-kind="${esc(step.kind)}">
     ${badgeAvatar(avatar, step.agent, agentName(room, step.agent))}
-    <div class="swarm-msg-main">
+    <div class="galaxia-msg-main">
       <div class="hive-step-head">
         <span class="hive-step-kind">${esc(LABELS[step.kind] || step.kind)}</span>
         <strong>${esc(shortHandle(agentName(room, step.agent)))}</strong>
         ${step.role ? `<span class="hive-step-role">${esc(step.role)}</span>` : ""}
         ${turnTag}
-        <span class="swarm-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
+        <span class="galaxia-msg-meta">${seq}${clock ? ` · ${esc(clock)}` : ""}</span>
         ${stateTag(step.status)}
       </div>
       ${task ? `<p class="hive-step-body">${esc(task)}</p>` : ""}
@@ -328,7 +328,7 @@ export function autonomousBoardHtml(room, avatar, md, query, expandedSet) {
     ? allMessages.filter((m) => [m.sender_name, m.content, ...(m.mentions || [])].some((v) => String(v || "").toLowerCase().includes(q)))
     : allMessages;
   const messagesHtml = messages.length
-    ? `<div class="hive-section-label">消息与人工干预记录</div><div class="swarm-feed-list">` +
+    ? `<div class="hive-section-label">消息与人工干预记录</div><div class="galaxia-feed-list">` +
       messages
         .map((m, idx) => {
           const to = m.sender_type === "system" ? "" : (m.mentions || []).map((k) => shortHandle(agentName(room, k))).join("、");
@@ -343,18 +343,18 @@ export function autonomousBoardHtml(room, avatar, md, query, expandedSet) {
               <header><time>${esc(seqText)}${clock ? ` · ${esc(clock)}` : ""}</time></header>
             </article>`;
           }
-          return `<article class="hive-event swarm-msg-card" data-id="${esc(m.id)}" data-type="${esc(m.sender_type)}" data-post-kind="${esc(m.kind || "message")}">
+          return `<article class="hive-event galaxia-msg-card" data-id="${esc(m.id)}" data-type="${esc(m.sender_type)}" data-post-kind="${esc(m.kind || "message")}">
             ${badgeAvatar(avatar, m.sender_type === "agent" ? m.sender_name : "user", m.sender_name || "你")}
-            <div class="swarm-msg-main">
-              <div class="swarm-msg-head">
+            <div class="galaxia-msg-main">
+              <div class="galaxia-msg-head">
                 <strong>${esc(shortHandle(m.sender_name || "你"))}</strong>
-                ${to ? `<span class="swarm-msg-arrow">→</span><span class="swarm-msg-to">${esc(to)}</span>` : ""}
+                ${to ? `<span class="galaxia-msg-arrow">→</span><span class="galaxia-msg-to">${esc(to)}</span>` : ""}
                 ${kindBadge}
                 ${actionTag ? `<span class="tag">${esc(actionTag)}</span>` : ""}
                 ${refsHtml}
-                <span class="swarm-msg-meta">${esc(seqText)}${clock ? ` · ${esc(clock)}` : ""}</span>
+                <span class="galaxia-msg-meta">${esc(seqText)}${clock ? ` · ${esc(clock)}` : ""}</span>
               </div>
-              ${m.sender_type === "agent" ? clampableMarkdown(md(m.content), m.content, `msg-${m.id}`, expandedSet) : `<p class="swarm-msg-text">${esc(m.content)}</p>`}
+              ${m.sender_type === "agent" ? clampableMarkdown(md(m.content), m.content, `msg-${m.id}`, expandedSet) : `<p class="galaxia-msg-text">${esc(m.content)}</p>`}
             </div>
           </article>`;
         })
@@ -389,18 +389,18 @@ export function legacyBoardHtml(room, avatar, md, query, expandedSet) {
           <p>${kindBadge ? `${kindBadge} ` : ""}${esc(m.content)}${refsHtml ? ` ${refsHtml}` : ""}</p><header><time>${esc(seqText)}${clock ? ` · ${esc(clock)}` : ""}</time></header>
         </article>`;
       }
-      return `<article class="hive-event swarm-msg-card" data-id="${esc(m.id)}" data-type="${esc(m.sender_type)}" data-post-kind="${esc(m.kind || "message")}">
+      return `<article class="hive-event galaxia-msg-card" data-id="${esc(m.id)}" data-type="${esc(m.sender_type)}" data-post-kind="${esc(m.kind || "message")}">
         ${badgeAvatar(avatar, m.sender_type === "agent" ? m.sender_name : "user", m.sender_name || "你")}
-        <div class="swarm-msg-main">
-          <div class="swarm-msg-head">
+        <div class="galaxia-msg-main">
+          <div class="galaxia-msg-head">
             <strong>${esc(shortHandle(m.sender_name || "系统"))}</strong>
-            ${to ? `<span class="swarm-msg-arrow">→</span><span class="swarm-msg-to">${esc(to)}</span>` : ""}
+            ${to ? `<span class="galaxia-msg-arrow">→</span><span class="galaxia-msg-to">${esc(to)}</span>` : ""}
             ${kindBadge}
             ${step ? `<span class="tag">${esc(LABELS[step.kind] || step.kind)}</span>` : ""}
             ${refsHtml}
-            <span class="swarm-msg-meta">${esc(seqText)}${clock ? ` · ${esc(clock)}` : ""}</span>
+            <span class="galaxia-msg-meta">${esc(seqText)}${clock ? ` · ${esc(clock)}` : ""}</span>
           </div>
-          ${m.sender_type === "agent" ? clampableMarkdown(md(m.content), m.content, `msg-${m.id}`, expandedSet) : `<p class="swarm-msg-text">${esc(m.content)}</p>`}
+          ${m.sender_type === "agent" ? clampableMarkdown(md(m.content), m.content, `msg-${m.id}`, expandedSet) : `<p class="galaxia-msg-text">${esc(m.content)}</p>`}
         </div>
       </article>`;
     })
@@ -409,7 +409,7 @@ export function legacyBoardHtml(room, avatar, md, query, expandedSet) {
     .filter((s) => s.error && s.status !== "failed")
     .map((s) => `<p class="hive-warning">${esc(LABELS[s.kind] || s.kind)} · ${esc(s.error)}</p>`)
     .join("");
-  return `<div class="swarm-feed-list">${messages + notices || `<p class="hive-caption">${q ? "未找到匹配的消息" : "还没有群聊消息"}</p>`}</div>`;
+  return `<div class="galaxia-feed-list">${messages + notices || `<p class="hive-caption">${q ? "未找到匹配的消息" : "还没有群聊消息"}</p>`}</div>`;
 }
 
 export function membersHtml(room, avatar, stamp, query) {
@@ -459,23 +459,23 @@ export function membersHtml(room, avatar, stamp, query) {
   const renderRow = ({ m, meta, status, isLead, messageBody, hasReply, metaRight }) => {
     const tag = native ? "button" : "article";
     const extra = native ? ` type="button" data-open-record="${esc(m.key)}" data-depth="${m.depth || 0}"` : "";
-    return `<${tag}${extra} class="hive-person swarm-member-card${isLead ? " is-lead" : ""}${native ? " is-clickable" : ""}">
-      <div class="swarm-member-top">
+    return `<${tag}${extra} class="hive-person galaxia-member-card${isLead ? " is-lead" : ""}${native ? " is-clickable" : ""}">
+      <div class="galaxia-member-top">
         ${badgeAvatar(avatar, m.agent_type, meta.title)}
-        <div class="swarm-member-identity">
-          <div class="swarm-member-name-row">
+        <div class="galaxia-member-identity">
+          <div class="galaxia-member-name-row">
             <strong>${esc(meta.handle)}</strong>
-            ${meta.isTaskTitle ? `<span class="swarm-kind-pill">${esc(meta.badge)}</span>` : ""}
+            ${meta.isTaskTitle ? `<span class="galaxia-kind-pill">${esc(meta.badge)}</span>` : ""}
             ${isLead ? `<span class="hive-step-kind">${native ? "根成员" : "当前主代理"}</span>` : ""}
             ${stateTag(status)}
           </div>
-          ${meta.subtitle ? `<span class="swarm-member-role">${esc(meta.subtitle)}</span>` : ""}
+          ${meta.subtitle ? `<span class="galaxia-member-role">${esc(meta.subtitle)}</span>` : ""}
         </div>
       </div>
-      <div class="swarm-member-body">
-        <p class="swarm-member-message${hasReply ? "" : " is-empty"}">${esc(messageBody)}</p>
+      <div class="galaxia-member-body">
+        <p class="galaxia-member-message${hasReply ? "" : " is-empty"}">${esc(messageBody)}</p>
       </div>
-      <div class="swarm-member-bottom">
+      <div class="galaxia-member-bottom">
         ${agentPill(m.agent_type, shortAgentLabel(m.agent_type))}
         <small>${esc(metaRight)}</small>
       </div>
@@ -484,13 +484,13 @@ export function membersHtml(room, avatar, stamp, query) {
 
   const parts = [];
   if (activeRows.length) {
-    parts.push(`<div class="swarm-members-section-title" style="font-size:11px;font-weight:700;color:var(--success);padding:4px 6px 2px;letter-spacing:.04em;">干活中 · ${activeRows.length}</div>
-      <div class="swarm-member-list">${activeRows.map(renderRow).join("")}</div>`);
+    parts.push(`<div class="galaxia-members-section-title" style="font-size:11px;font-weight:700;color:var(--success);padding:4px 6px 2px;letter-spacing:.04em;">干活中 · ${activeRows.length}</div>
+      <div class="galaxia-member-list">${activeRows.map(renderRow).join("")}</div>`);
   }
   if (doneRows.length) {
-    parts.push(`<details class="swarm-members-archive" open>
+    parts.push(`<details class="galaxia-members-archive" open>
       <summary>${glyphChevron(12)}<span>静默 / 已结束 · ${doneRows.length}</span></summary>
-      <div class="swarm-member-list">${doneRows.map(renderRow).join("")}</div>
+      <div class="galaxia-member-list">${doneRows.map(renderRow).join("")}</div>
     </details>`);
   }
   return parts.join("");

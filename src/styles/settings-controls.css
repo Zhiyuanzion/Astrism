@@ -1006,17 +1006,17 @@
 
 
 /* Aster discrete effort orbit — Slim 20px Capsule + Enlarged Blue-White Hypernova Star */
-.mtp-menu [data-mtp-think-section].aster-effort:not([hidden]) {
+.mtp-menu [data-mtp-think-section].aureole-effort:not([hidden]) {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
 }
-.aster-effort {
-  --aster-orbit-start: #005bb0;
-  --aster-orbit-end: #3898f5;
-  --aster-orbit-ink: #005bb0;
-  --aster-orbit-muted: var(--ink-muted);
+.aureole-effort {
+  --aureole-orbit-start: #005bb0;
+  --aureole-orbit-end: #3898f5;
+  --aureole-orbit-ink: #005bb0;
+  --aureole-orbit-muted: var(--ink-muted);
   --star-dormant-hi: #9aa5b6;
   --star-dormant-lo: #636f82;
   --star-hi: #ffffff;
@@ -1024,19 +1024,19 @@
   --star-lo: #004bb5;
   --star-glow: rgba(12, 108, 235, 0.6);
 }
-.aster-effort-head, .aster-effort-detail {
+.aureole-effort-head, .aureole-effort-detail {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
 }
-.aster-effort-head {
+.aureole-effort-head {
   font-size: 11.5px;
   color: var(--ink-muted);
   height: 22px;
 }
-.aster-effort-head [data-orbit-label] {
-  color: var(--aster-orbit-ink);
+.aureole-effort-head [data-orbit-label] {
+  color: var(--aureole-orbit-ink);
   background: var(--blue-soft);
   font-size: 11px;
   font-weight: 600;
@@ -1045,14 +1045,14 @@
   border-radius: 999px;
   transition: color 200ms var(--ease), background 200ms var(--ease);
 }
-.aster-orbit-row {
+.aureole-orbit-row {
   position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   height: 42px;
 }
-.aster-orbit {
+.aureole-orbit {
   touch-action: pan-y;
   user-select: none;
   cursor: pointer;
@@ -1072,10 +1072,10 @@
     0 1px 0 rgba(255, 255, 255, 0.9);
   transition: box-shadow 220ms var(--ease), background 220ms var(--ease);
 }
-.aster-orbit.is-single {
+.aureole-orbit.is-single {
   justify-content: center;
 }
-.aster-orbit-track {
+.aureole-orbit-track {
   position: absolute;
   pointer-events: none;
   left: 2px;
@@ -1086,24 +1086,24 @@
   border-radius: 999px;
   transition: right 240ms var(--ease), box-shadow 240ms var(--ease);
 }
-.aster-orbit-track > i {
+.aureole-orbit-track > i {
   display: block;
   height: 100%;
   width: var(--orbit-progress, 0%);
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.12) 100%),
-    linear-gradient(90deg, var(--aster-orbit-start), var(--aster-orbit-end));
+    linear-gradient(90deg, var(--aureole-orbit-start), var(--aureole-orbit-end));
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.45),
     inset 0 -1px 1px rgba(0, 0, 0, 0.14);
   border-radius: 999px;
   transition: width 240ms var(--ease);
 }
-.aster-orbit.is-scrubbing .aster-orbit-track > i {
+.aureole-orbit.is-scrubbing .aureole-orbit-track > i {
   width: var(--orbit-preview, var(--orbit-progress));
   transition: none;
 }
-.aster-orbit-stop {
+.aureole-orbit-stop {
   appearance: none;
   -webkit-appearance: none;
   -webkit-tap-highlight-color: transparent;
@@ -1117,59 +1117,59 @@
   z-index: 1;
   flex: 0 0 16px;
   cursor: pointer;
-  color: var(--aster-orbit-ink);
+  color: var(--aureole-orbit-ink);
   display: grid;
   place-items: center;
   border-radius: 999px;
   transform: translateX(0);
   transition: transform 240ms var(--ease);
 }
-.aster-orbit-stop[hidden] {
+.aureole-orbit-stop[hidden] {
   display: none !important;
 }
-.aster-orbit-stop:hover,
-.aster-orbit-stop:active,
-.aster-orbit-stop:focus {
+.aureole-orbit-stop:hover,
+.aureole-orbit-stop:active,
+.aureole-orbit-stop:focus {
   background: transparent;
   outline: none;
   box-shadow: none;
 }
-.aster-orbit-stop i {
+.aureole-orbit-stop i {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--aster-orbit-muted) 72%, transparent);
+  background: color-mix(in srgb, var(--aureole-orbit-muted) 72%, transparent);
   transition: transform 180ms var(--ease), background 180ms var(--ease), box-shadow 180ms var(--ease);
 }
-.aster-orbit-stop.is-passed i {
+.aureole-orbit-stop.is-passed i {
   background: rgba(255, 255, 255, 0.94);
   box-shadow: 0 0 4px rgba(255, 255, 255, 0.6);
 }
-.aster-orbit-stop:not(:disabled):not(.is-selected):hover i {
+.aureole-orbit-stop:not(:disabled):not(.is-selected):hover i {
   transform: scale(1.45);
-  background: var(--aster-orbit-ink);
+  background: var(--aureole-orbit-ink);
 }
-.aster-orbit-stop.is-passed:not(:disabled):not(.is-selected):hover i {
+.aureole-orbit-stop.is-passed:not(:disabled):not(.is-selected):hover i {
   background: #ffffff;
 }
-.aster-orbit-stop svg {
+.aureole-orbit-stop svg {
   position: relative;
   z-index: 1;
   width: 13.5px;
   height: 13.5px;
   display: none;
 }
-.aster-orbit-stop.is-selected {
+.aureole-orbit-stop.is-selected {
   z-index: 2;
 }
-.aster-orbit.is-scrubbing .aster-orbit-stop.is-selected {
+.aureole-orbit.is-scrubbing .aureole-orbit-stop.is-selected {
   transform: translateX(var(--thumb-shift, 0px));
   transition: none;
 }
-.aster-orbit-stop.is-selected i {
+.aureole-orbit-stop.is-selected i {
   display: none;
 }
-.aster-orbit-stop.is-selected::before {
+.aureole-orbit-stop.is-selected::before {
   content: "";
   position: absolute;
   inset: -2px;
@@ -1181,48 +1181,48 @@
     inset 0 1px 0 rgba(255, 255, 255, 1);
   transition: transform 180ms var(--ease);
 }
-.aster-orbit-stop.is-selected:not(:disabled):hover::before {
+.aureole-orbit-stop.is-selected:not(:disabled):hover::before {
   transform: scale(1.05);
 }
-.aster-orbit.is-scrubbing .aster-orbit-stop.is-selected::before {
+.aureole-orbit.is-scrubbing .aureole-orbit-stop.is-selected::before {
   transform: scale(1.07);
 }
-.aster-orbit-stop.is-selected svg {
+.aureole-orbit-stop.is-selected svg {
   display: block;
 }
-.aster-orbit-stop:disabled {
+.aureole-orbit-stop:disabled {
   cursor: default;
 }
-.aster-orbit-stop:disabled i {
+.aureole-orbit-stop:disabled i {
   display: none;
 }
-.aster-effort.is-max .aster-effort-head [data-orbit-label] {
+.aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
   color: #564bc9;
   background: rgba(102, 93, 214, 0.15);
 }
-.aster-effort.is-max .aster-orbit {
+.aureole-effort.is-max .aureole-orbit {
   box-shadow:
     inset 0 1.5px 3px rgba(15, 23, 42, 0.16),
     inset 0 0 0 1px rgba(102, 93, 214, 0.22),
     0 0 12px rgba(114, 98, 228, 0.34);
 }
-.aster-effort.is-max .aster-orbit-track > i {
+.aureole-effort.is-max .aureole-orbit-track > i {
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.12) 100%),
     linear-gradient(90deg, #3c75eb 0%, #6c5ce2 62%, #9a66f0 100%);
 }
-.aster-effort.is-max .aster-orbit-stop.is-selected svg {
+.aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
   width: 14.5px;
   height: 14.5px;
   color: #5d51d4;
   filter: drop-shadow(0 0 2px rgba(114, 134, 255, 0.58));
-  animation: aster-galaxy-glow 3s ease-in-out infinite alternate;
+  animation: aureole-galaxy-glow 3s ease-in-out infinite alternate;
 }
-@keyframes aster-galaxy-glow {
+@keyframes aureole-galaxy-glow {
   from { opacity: 0.86; transform: scale(0.96); }
   to { opacity: 1; transform: scale(1.04); }
 }
-.aster-hypernova-toggle {
+.aureole-hypernova-toggle {
   appearance: none;
   -webkit-appearance: none;
   -webkit-tap-highlight-color: transparent;
@@ -1242,59 +1242,59 @@
   flex: none;
   cursor: pointer;
 }
-.aster-hypernova-toggle:hover,
-.aster-hypernova-toggle:active,
-.aster-hypernova-toggle:focus {
+.aureole-hypernova-toggle:hover,
+.aureole-hypernova-toggle:active,
+.aureole-hypernova-toggle:focus {
   background: transparent;
   outline: none;
   box-shadow: none;
 }
-.aster-hypernova-toggle .aster-nova-four,
-.aster-hypernova-toggle .aster-nova-eight {
+.aureole-hypernova-toggle .aureole-nova-four,
+.aureole-hypernova-toggle .aureole-nova-eight {
   display: flex;
   align-items: center;
   justify-content: center;
   line-height: 0;
 }
-.aster-hypernova-toggle .aster-nova-four svg {
+.aureole-hypernova-toggle .aureole-nova-four svg {
   display: block;
   width: 25px;
   height: 25px;
   filter: drop-shadow(0 1px 1.5px rgba(15, 23, 42, 0.18));
   transition: transform 180ms var(--ease), filter 180ms var(--ease);
 }
-.aster-hypernova-toggle:not(:disabled):not([aria-checked="true"]):hover .aster-nova-four svg {
+.aureole-hypernova-toggle:not(:disabled):not([aria-checked="true"]):hover .aureole-nova-four svg {
   transform: scale(1.14);
   filter: drop-shadow(0 0 4px rgba(100, 116, 139, 0.45));
 }
-.aster-hypernova-toggle .aster-nova-eight,
-.aster-hypernova-toggle[aria-checked="true"] .aster-nova-four {
+.aureole-hypernova-toggle .aureole-nova-eight,
+.aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-four {
   display: none;
 }
-.aster-hypernova-toggle[aria-checked="true"] .aster-nova-eight svg {
+.aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight svg {
   display: block;
   width: 42px;
   height: 42px;
 }
-.aster-hypernova-toggle[aria-checked="true"] .aster-nova-eight {
+.aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight {
   display: flex;
   filter: drop-shadow(0 1px 2px rgba(0, 62, 152, 0.34)) drop-shadow(0 0 8px var(--star-glow));
 }
-.aster-effort.is-hypernova .aster-effort-head [data-orbit-label] {
+.aureole-effort.is-hypernova .aureole-effort-head [data-orbit-label] {
   color: #0050a4;
   background: linear-gradient(120deg, rgba(132, 202, 255, 0.42), rgba(20, 118, 228, 0.2));
 }
-.aster-effort.is-hypernova .aster-orbit {
+.aureole-effort.is-hypernova .aureole-orbit {
   background: transparent;
   box-shadow: none;
 }
-.aster-effort.is-hypernova .aster-orbit-track {
+.aureole-effort.is-hypernova .aureole-orbit-track {
   right: -31px;
   box-shadow:
     inset 0 0 0 1px rgba(0, 68, 168, 0.28),
     0 0 12px rgba(18, 122, 245, 0.44);
 }
-.aster-effort.is-hypernova .aster-orbit-track::before {
+.aureole-effort.is-hypernova .aureole-orbit-track::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -1303,7 +1303,7 @@
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.04) 40%, transparent 62%, rgba(4, 34, 98, 0.28) 100%);
   pointer-events: none;
 }
-.aster-effort.is-hypernova .aster-orbit-track > i {
+.aureole-effort.is-hypernova .aureole-orbit-track > i {
   width: 100%;
   background-color: #0850bd;
   background-image:
@@ -1315,9 +1315,9 @@
   background-size: 165% 210%, 185% 210%, 145% 200%, 175% 190%, 100% 100%;
   background-position: 0% 25%, 100% 75%, 35% 55%, 70% 20%, 0% 50%;
   box-shadow: none;
-  animation: aster-nova-magma 8.5s ease-in-out infinite alternate;
+  animation: aureole-nova-magma 8.5s ease-in-out infinite alternate;
 }
-@keyframes aster-nova-magma {
+@keyframes aureole-nova-magma {
   0% {
     background-position: 0% 22%, 100% 78%, 22% 38%, 75% 26%, 0% 50%;
     filter: brightness(0.98) saturate(1.06);
@@ -1331,25 +1331,25 @@
     filter: brightness(1) saturate(1.06);
   }
 }
-.aster-effort.is-hypernova .aster-orbit-stop i {
+.aureole-effort.is-hypernova .aureole-orbit-stop i {
   display: none;
 }
-.aster-orbit-stop:focus-visible, .aster-hypernova-toggle:focus-visible {
+.aureole-orbit-stop:focus-visible, .aureole-hypernova-toggle:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--blue) 75%, transparent);
   outline-offset: 1px;
 }
-.aster-effort-detail {
+.aureole-effort-detail {
   flex-wrap: wrap;
   font-size: 11px;
   color: var(--ink-muted);
   min-height: 26px;
 }
-.aster-effort-detail label {
+.aureole-effort-detail label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
-.aster-effort-detail select {
+.aureole-effort-detail select {
   max-width: 120px;
   font: inherit;
   color: var(--ink);
@@ -1358,13 +1358,13 @@
   border-radius: 6px;
   padding: 2px 6px;
 }
-.aster-effort-detail [data-orbit-hint] {
+.aureole-effort-detail [data-orbit-hint] {
   flex: 1;
   opacity: 0.85;
 }
 @media (prefers-reduced-motion: reduce) {
-  .aster-effort.is-max .aster-orbit-stop.is-selected svg,
-  .aster-effort.is-hypernova .aster-orbit-track > i {
+  .aureole-effort.is-max .aureole-orbit-stop.is-selected svg,
+  .aureole-effort.is-hypernova .aureole-orbit-track > i {
     animation: none;
   }
 }
@@ -1388,13 +1388,13 @@
 .herdr-pinned-plan [data-hypernova-plan][hidden],
 .herdr-pinned-plan > .herdr-pinned-plan-head[hidden],
 .herdr-pinned-plan > .herdr-pinned-plan-body[hidden] { display:none; }
-.aster-effort-detail [data-hypernova-settings][hidden],
-.aster-effort-detail [data-extra-label][hidden] { display:none; }
+.aureole-effort-detail [data-hypernova-settings][hidden],
+.aureole-effort-detail [data-extra-label][hidden] { display:none; }
 
-:root[data-theme="dark"] .aster-effort {
-  --aster-orbit-start: #d872a4;
-  --aster-orbit-end: #f2a8cc;
-  --aster-orbit-ink: #f0a4ca;
+:root[data-theme="dark"] .aureole-effort {
+  --aureole-orbit-start: #d872a4;
+  --aureole-orbit-end: #f2a8cc;
+  --aureole-orbit-ink: #f0a4ca;
   --star-dormant-hi: #a7b3c4;
   --star-dormant-lo: #626e82;
   --star-hi: #ffffff;
@@ -1402,63 +1402,63 @@
   --star-lo: #1a76ef;
   --star-glow: rgba(64, 174, 255, 0.88);
 }
-:root[data-theme="dark"] .aster-orbit {
+:root[data-theme="dark"] .aureole-orbit {
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.58) 0%, rgba(255, 255, 255, 0.06) 100%);
   box-shadow:
     inset 0 1.5px 3px rgba(0, 0, 0, 0.65),
     inset 0 0 0 1px rgba(255, 255, 255, 0.14),
     0 1px 0 rgba(255, 255, 255, 0.06);
 }
-:root[data-theme="dark"] .aster-orbit-stop i {
+:root[data-theme="dark"] .aureole-orbit-stop i {
   background: rgba(203, 213, 225, 0.56);
 }
-:root[data-theme="dark"] .aster-orbit-stop.is-passed i {
+:root[data-theme="dark"] .aureole-orbit-stop.is-passed i {
   background: #ffffff;
   box-shadow: 0 0 4px rgba(255, 255, 255, 0.65);
 }
-:root[data-theme="dark"] .aster-orbit-stop.is-selected::before {
+:root[data-theme="dark"] .aureole-orbit-stop.is-selected::before {
   background: linear-gradient(180deg, #43506b 0%, #2a3347 100%);
   box-shadow:
     0 1.5px 5px rgba(0, 0, 0, 0.65),
     0 0 0 1px rgba(255, 255, 255, 0.24),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
-:root[data-theme="dark"] .aster-effort.is-max .aster-effort-head [data-orbit-label] {
+:root[data-theme="dark"] .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
   color: #f6ccfc;
   background: linear-gradient(120deg, rgba(236, 122, 188, 0.3), rgba(166, 108, 248, 0.28));
 }
-:root[data-theme="dark"] .aster-effort.is-max .aster-orbit {
+:root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit {
   box-shadow:
     inset 0 1.5px 3px rgba(0, 0, 0, 0.55),
     inset 0 0 0 1px rgba(224, 134, 232, 0.3),
     0 0 15px rgba(218, 118, 224, 0.42);
 }
-:root[data-theme="dark"] .aster-effort.is-max .aster-orbit-track > i {
+:root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit-track > i {
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.16) 100%),
     linear-gradient(90deg, #ec78b6 0%, #cd72ee 54%, #9462f8 100%);
 }
-:root[data-theme="dark"] .aster-effort.is-max .aster-orbit-stop.is-selected svg {
+:root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
   color: #f4ccff;
   filter: drop-shadow(0 0 2.5px rgba(245, 152, 218, 0.78)) drop-shadow(0 0 6px rgba(168, 118, 252, 0.62));
 }
-:root[data-theme="dark"] .aster-effort.is-hypernova .aster-effort-head [data-orbit-label] {
+:root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-effort-head [data-orbit-label] {
   color: #d4eeff;
   background: linear-gradient(120deg, rgba(132, 206, 255, 0.28), rgba(38, 134, 240, 0.22));
 }
-:root[data-theme="dark"] .aster-effort.is-hypernova .aster-orbit {
+:root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit {
   background: transparent;
   box-shadow: none;
 }
-:root[data-theme="dark"] .aster-effort.is-hypernova .aster-orbit-track {
+:root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit-track {
   box-shadow:
     inset 0 0 0 1px rgba(140, 212, 255, 0.26),
     0 0 16px rgba(60, 170, 255, 0.58);
 }
-:root[data-theme="dark"] .aster-effort.is-hypernova .aster-orbit-track::before {
+:root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit-track::before {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 62%, rgba(6, 28, 72, 0.38) 100%);
 }
-:root[data-theme="dark"] .aster-effort.is-hypernova .aster-orbit-track > i {
+:root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit-track > i {
   background-color: #0e64d8;
   background-image:
     radial-gradient(ellipse 30% 135% at 18% 36%, rgba(255, 255, 255, 0.98) 0%, rgba(176, 230, 255, 0.78) 42%, transparent 72%),
@@ -1467,14 +1467,14 @@
     radial-gradient(ellipse 24% 125% at 64% 26%, rgba(235, 248, 255, 0.88) 0%, rgba(122, 210, 255, 0.5) 48%, transparent 76%),
     linear-gradient(90deg, #0b52be 0%, #2e94ff 38%, #6ac2ff 74%, #389cff 100%);
 }
-:root[data-theme="dark"] .aster-hypernova-toggle[aria-checked="true"] .aster-nova-eight {
+:root[data-theme="dark"] .aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight {
   filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.96)) drop-shadow(0 0 10px var(--star-glow));
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="auto"] .aster-effort {
-    --aster-orbit-start: #d872a4;
-    --aster-orbit-end: #f2a8cc;
-    --aster-orbit-ink: #f0a4ca;
+  :root[data-theme="auto"] .aureole-effort {
+    --aureole-orbit-start: #d872a4;
+    --aureole-orbit-end: #f2a8cc;
+    --aureole-orbit-ink: #f0a4ca;
     --star-dormant-hi: #a7b3c4;
     --star-dormant-lo: #626e82;
     --star-hi: #ffffff;
@@ -1482,63 +1482,63 @@
     --star-lo: #1a76ef;
     --star-glow: rgba(64, 174, 255, 0.88);
   }
-  :root[data-theme="auto"] .aster-orbit {
+  :root[data-theme="auto"] .aureole-orbit {
     background: linear-gradient(180deg, rgba(0, 0, 0, 0.58) 0%, rgba(255, 255, 255, 0.06) 100%);
     box-shadow:
       inset 0 1.5px 3px rgba(0, 0, 0, 0.65),
       inset 0 0 0 1px rgba(255, 255, 255, 0.14),
       0 1px 0 rgba(255, 255, 255, 0.06);
   }
-  :root[data-theme="auto"] .aster-orbit-stop i {
+  :root[data-theme="auto"] .aureole-orbit-stop i {
     background: rgba(203, 213, 225, 0.56);
   }
-  :root[data-theme="auto"] .aster-orbit-stop.is-passed i {
+  :root[data-theme="auto"] .aureole-orbit-stop.is-passed i {
     background: #ffffff;
     box-shadow: 0 0 4px rgba(255, 255, 255, 0.65);
   }
-  :root[data-theme="auto"] .aster-orbit-stop.is-selected::before {
+  :root[data-theme="auto"] .aureole-orbit-stop.is-selected::before {
     background: linear-gradient(180deg, #43506b 0%, #2a3347 100%);
     box-shadow:
       0 1.5px 5px rgba(0, 0, 0, 0.65),
       0 0 0 1px rgba(255, 255, 255, 0.24),
       inset 0 1px 0 rgba(255, 255, 255, 0.22);
   }
-  :root[data-theme="auto"] .aster-effort.is-max .aster-effort-head [data-orbit-label] {
+  :root[data-theme="auto"] .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
     color: #f6ccfc;
     background: linear-gradient(120deg, rgba(236, 122, 188, 0.3), rgba(166, 108, 248, 0.28));
   }
-  :root[data-theme="auto"] .aster-effort.is-max .aster-orbit {
+  :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit {
     box-shadow:
       inset 0 1.5px 3px rgba(0, 0, 0, 0.55),
       inset 0 0 0 1px rgba(224, 134, 232, 0.3),
       0 0 15px rgba(218, 118, 224, 0.42);
   }
-  :root[data-theme="auto"] .aster-effort.is-max .aster-orbit-track > i {
+  :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit-track > i {
     background-image:
       linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.16) 100%),
       linear-gradient(90deg, #ec78b6 0%, #cd72ee 54%, #9462f8 100%);
   }
-  :root[data-theme="auto"] .aster-effort.is-max .aster-orbit-stop.is-selected svg {
+  :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
     color: #f4ccff;
     filter: drop-shadow(0 0 2.5px rgba(245, 152, 218, 0.78)) drop-shadow(0 0 6px rgba(168, 118, 252, 0.62));
   }
-  :root[data-theme="auto"] .aster-effort.is-hypernova .aster-effort-head [data-orbit-label] {
+  :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-effort-head [data-orbit-label] {
     color: #d4eeff;
     background: linear-gradient(120deg, rgba(132, 206, 255, 0.28), rgba(38, 134, 240, 0.22));
   }
-  :root[data-theme="auto"] .aster-effort.is-hypernova .aster-orbit {
+  :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit {
     background: transparent;
     box-shadow: none;
   }
-  :root[data-theme="auto"] .aster-effort.is-hypernova .aster-orbit-track {
+  :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit-track {
     box-shadow:
       inset 0 0 0 1px rgba(140, 212, 255, 0.26),
       0 0 16px rgba(60, 170, 255, 0.58);
   }
-  :root[data-theme="auto"] .aster-effort.is-hypernova .aster-orbit-track::before {
+  :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit-track::before {
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 62%, rgba(6, 28, 72, 0.38) 100%);
   }
-  :root[data-theme="auto"] .aster-effort.is-hypernova .aster-orbit-track > i {
+  :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit-track > i {
     background-color: #0e64d8;
     background-image:
       radial-gradient(ellipse 30% 135% at 18% 36%, rgba(255, 255, 255, 0.98) 0%, rgba(176, 230, 255, 0.78) 42%, transparent 72%),
@@ -1547,7 +1547,7 @@
       radial-gradient(ellipse 24% 125% at 64% 26%, rgba(235, 248, 255, 0.88) 0%, rgba(122, 210, 255, 0.5) 48%, transparent 76%),
       linear-gradient(90deg, #0b52be 0%, #2e94ff 38%, #6ac2ff 74%, #389cff 100%);
   }
-  :root[data-theme="auto"] .aster-hypernova-toggle[aria-checked="true"] .aster-nova-eight {
+  :root[data-theme="auto"] .aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight {
     filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.96)) drop-shadow(0 0 10px var(--star-glow));
   }
 }

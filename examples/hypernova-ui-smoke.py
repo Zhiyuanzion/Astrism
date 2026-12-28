@@ -79,18 +79,18 @@ with sync_playwright() as pw:
     expect(trigger).not_to_have_class("model-picker-trigger is-hypernova-mode")
     assert trigger.locator(".mtp-level").evaluate("el=>getComputedStyle(el).backgroundImage")=="none"
     trigger.click()
-    orbit=page.locator("#chat-model-picker .aster-effort")
+    orbit=page.locator("#chat-model-picker .aureole-effort")
     expect(orbit).to_be_visible()
     expect(orbit.locator("[data-hypernova-settings]")).to_be_hidden()
     # The label is positioned below the toggle, not part of rail alignment.
-    rail=orbit.locator(".aster-orbit-track").bounding_box()
-    star=orbit.locator(".aster-nova-four svg").bounding_box()
+    rail=orbit.locator(".aureole-orbit-track").bounding_box()
+    star=orbit.locator(".aureole-nova-four svg").bounding_box()
     assert abs((rail["y"]+rail["height"]/2)-(star["y"]+star["height"]/2))<=1
     assert 0 < star["x"]-(rail["x"]+rail["width"]) <= 24
     expect(orbit.locator("[data-extra-label]")).to_be_hidden()
     expect(orbit.locator("[data-orbit-index='1']")).to_have_attribute("aria-checked","true")
     expect(orbit.locator("[data-orbit-index='1']")).to_have_attribute("aria-label","月亮 · Medium")
-    expect(orbit.locator(".aster-orbit-stop.is-selected svg")).to_be_visible()
+    expect(orbit.locator(".aureole-orbit-stop.is-selected svg")).to_be_visible()
     page.locator("[data-orbit-index='1']").focus()
     page.keyboard.press("ArrowRight")
     expect(orbit.locator("[data-orbit-index='2']")).to_have_attribute("aria-checked","true")
@@ -100,62 +100,62 @@ with sync_playwright() as pw:
     if screenshot_dir:
         orbit.locator("[data-orbit-index='1']").click()
         page.evaluate("document.activeElement.blur()")
-        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aster-effort-moon.png"))
+        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aureole-effort-moon.png"))
         orbit.locator("[data-orbit-index='2']").click()
         page.evaluate("document.activeElement.blur()")
-        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aster-effort-earth.png"))
+        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aureole-effort-earth.png"))
         page.evaluate("document.documentElement.dataset.theme='dark'")
-        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aster-effort-earth-dark.png"))
+        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aureole-effort-earth-dark.png"))
         page.evaluate("document.documentElement.dataset.theme='light'")
     # Drag from Earth/High to Galaxy; release commits the enabled snapped tick.
     committed_label=trigger.locator(".mtp-level").inner_text()
-    start=orbit.locator(".aster-orbit-stop.is-selected").bounding_box()
+    start=orbit.locator(".aureole-orbit-stop.is-selected").bounding_box()
     end=orbit.locator("[data-orbit-index='4']").bounding_box()
     page.mouse.move(start["x"]+start["width"]/2,start["y"]+start["height"]/2)
     page.mouse.down()
     page.mouse.move(end["x"]+end["width"]/2,end["y"]+end["height"]/2,steps=8)
-    expect(orbit.locator(".aster-orbit")).to_have_class("aster-orbit is-scrubbing")
+    expect(orbit.locator(".aureole-orbit")).to_have_class("aureole-orbit is-scrubbing")
     expect(orbit.locator("[data-orbit-index='4']")).to_have_attribute("aria-checked","false")
     expect(orbit.locator("[data-orbit-index='2']")).to_have_attribute("aria-checked","true")
     expect(orbit.locator("[data-orbit-index='4']")).to_have_class(re.compile(r"\bis-selected\b"))
     expect(trigger.locator(".mtp-level")).to_have_text(committed_label)
     page.mouse.up()
     expect(orbit.locator("[data-orbit-index='4']")).to_have_attribute("aria-checked","true")
-    expect(orbit).to_have_class("aster-effort is-max")
+    expect(orbit).to_have_class("aureole-effort is-max")
     expect(orbit.locator("[data-orbit-label]")).to_have_text("Max")
     if screenshot_dir:
         page.evaluate("document.activeElement.blur()")
-        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aster-effort-max.png"))
+        screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aureole-effort-max.png"))
     # Fixed one-to-one Sun=XHigh, Galaxy=Max; no redundant precision dropdown.
     orbit.locator("[data-orbit-index='3']").click()
     expect(orbit.locator("[data-orbit-label]")).to_have_text("XHigh")
     expect(orbit.locator("[data-orbit-index='3']")).to_have_attribute("aria-label","太阳 · XHigh")
     expect(orbit.locator("[data-orbit-index='3']")).to_have_attribute("aria-checked","true")
-    expect(orbit).not_to_have_class("aster-effort is-max")
+    expect(orbit).not_to_have_class("aureole-effort is-max")
     orbit.locator("[data-orbit-index='4']").click()
     page.emulate_media(reduced_motion="reduce")
-    assert orbit.locator(".aster-orbit-stop.is-selected svg").evaluate("el=>getComputedStyle(el).animationName")=="none"
+    assert orbit.locator(".aureole-orbit-stop.is-selected svg").evaluate("el=>getComputedStyle(el).animationName")=="none"
     page.emulate_media(reduced_motion="no-preference")
     toggle=orbit.get_by_role("switch",name="Hypernova")
     expect(toggle).to_be_enabled()
     toggle.click()
     expect(toggle).to_have_attribute("aria-checked","true")
-    expect(orbit.locator(".aster-nova-eight")).to_be_visible()
-    assert orbit.locator(".aster-nova-eight svg").evaluate("el=>parseFloat(getComputedStyle(el).width)") >= 36
+    expect(orbit.locator(".aureole-nova-eight")).to_be_visible()
+    assert orbit.locator(".aureole-nova-eight svg").evaluate("el=>parseFloat(getComputedStyle(el).width)") >= 36
     # The rail extends to the eight-point star using a CSS transition.
     # Wait for the fused geometry, rather than racing an animation frame.
     page.wait_for_function("""()=>{
-      const host=document.querySelector("#chat-model-picker .aster-effort");
-      const rail=host.querySelector(".aster-orbit-track").getBoundingClientRect();
-      const star=host.querySelector(".aster-nova-eight svg").getBoundingClientRect();
+      const host=document.querySelector("#chat-model-picker .aureole-effort");
+      const rail=host.querySelector(".aureole-orbit-track").getBoundingClientRect();
+      const star=host.querySelector(".aureole-nova-eight svg").getBoundingClientRect();
       return Math.abs(rail.right-(star.left+star.width/2))<=1;
     }""")
-    rail=orbit.locator(".aster-orbit-track").bounding_box()
-    star=orbit.locator(".aster-nova-eight svg").bounding_box()
+    rail=orbit.locator(".aureole-orbit-track").bounding_box()
+    star=orbit.locator(".aureole-nova-eight svg").bounding_box()
     assert abs((rail["y"]+rail["height"]/2)-(star["y"]+star["height"]/2))<=1
     assert abs((rail["x"]+rail["width"])-(star["x"]+star["width"]/2))<=1
     expect(orbit.locator("[data-orbit-index='4']")).to_be_disabled()
-    row=orbit.locator(".aster-orbit").bounding_box()
+    row=orbit.locator(".aureole-orbit").bounding_box()
     page.mouse.move(row["x"]+row["width"]/2,row["y"]+row["height"]/2)
     page.mouse.down()
     page.mouse.move(row["x"]+row["width"]*.1,row["y"]+row["height"]/2,steps=6)
@@ -163,7 +163,7 @@ with sync_playwright() as pw:
     expect(toggle).to_have_attribute("aria-checked","true")
     expect(orbit.locator("[data-orbit-label]")).to_have_text("Hypernova")
     page.emulate_media(reduced_motion="reduce")
-    assert orbit.locator(".aster-orbit-track > i").evaluate("el=>getComputedStyle(el).animationName")=="none"
+    assert orbit.locator(".aureole-orbit-track > i").evaluate("el=>getComputedStyle(el).animationName")=="none"
     screenshot_dir=os.environ.get("ASTER_SCREENSHOTS")
     if screenshot_dir:
         screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"hypernova-light.png"))
@@ -193,7 +193,7 @@ with sync_playwright() as pw:
     # Unsupported stops are hidden in the compact rail. Drag all the way
     # beyond the rail instead of trying to obtain a hidden element's geometry.
     expect(orbit.locator("[data-orbit-index='4']")).to_be_hidden()
-    rail=orbit.locator(".aster-orbit-track").bounding_box()
+    rail=orbit.locator(".aureole-orbit-track").bounding_box()
     page.mouse.move(start["x"]+start["width"]/2,start["y"]+start["height"]/2)
     page.mouse.down()
     page.mouse.move(rail["x"]+rail["width"]+8,start["y"]+start["height"]/2,steps=6)
@@ -233,10 +233,10 @@ with sync_playwright() as pw:
     for i in range(1,7):
         cdp.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":b["x"]+(a["x"]-b["x"])*i/6,"y":b["y"]}]})
     expect(orbit.locator("[data-orbit-index='3']")).to_have_attribute("aria-checked","true")
-    expect(orbit.locator(".aster-orbit")).to_have_class("aster-orbit is-scrubbing")
+    expect(orbit.locator(".aureole-orbit")).to_have_class("aureole-orbit is-scrubbing")
     cdp.send("Input.dispatchTouchEvent",{"type":"touchCancel","touchPoints":[]})
     expect(orbit.locator("[data-orbit-label]")).to_have_text("XHigh")
-    expect(orbit.locator(".aster-orbit")).not_to_have_class("aster-orbit is-scrubbing")
+    expect(orbit.locator(".aureole-orbit")).not_to_have_class("aureole-orbit is-scrubbing")
     cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":False})
     cdp.detach()
     orbit.get_by_role("switch",name="Hypernova").click()
@@ -284,7 +284,7 @@ with sync_playwright() as pw:
     assert page.evaluate('calls.filter(c=>c[0]==="cancel").map(c=>c[1])')==["chat-hn"]
     assert not page.evaluate('calls.some(c=>c[0]==="generic-stop")')
     page.evaluate("view.selectSession('chat-other')")
-    expect(page.locator("#chat-model-picker .aster-effort")).to_have_count(0)
+    expect(page.locator("#chat-model-picker .aureole-effort")).to_have_count(0)
     expect(plan).to_be_hidden()
     page.evaluate("finishCancel()")
     expect(plan).to_be_hidden()
@@ -292,7 +292,7 @@ with sync_playwright() as pw:
     expect(plan).to_contain_text("已取消")
     expect(plan.get_by_role("button",name="取消计划",exact=True)).to_have_count(0)
     page.evaluate("view.selectSession('chat-other')")
-    expect(page.locator("#chat-model-picker .aster-effort")).to_have_count(0)
+    expect(page.locator("#chat-model-picker .aureole-effort")).to_have_count(0)
     expect(plan).to_be_hidden()
     page.evaluate("view.selectSession('chat-legacy')")
     expect(trigger).to_be_enabled()

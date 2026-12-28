@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn update_mission_status(mission: &mut NexusMission) {
+pub(super) fn update_mission_status(mission: &mut StellaMission) {
     let status = if mission
         .steps
         .iter()
@@ -16,7 +16,7 @@ pub(super) fn update_mission_status(mission: &mut NexusMission) {
     mission.updated_at_ms = now_ms();
 }
 
-pub(super) fn sync_message_steps(messages: &mut [NexusMessage], mission: &NexusMission) {
+pub(super) fn sync_message_steps(messages: &mut [StellaMessage], mission: &StellaMission) {
     if let Some(plan) = messages
         .iter_mut()
         .find(|message| message.mission_id.as_deref() == Some(&mission.id))
@@ -27,10 +27,10 @@ pub(super) fn sync_message_steps(messages: &mut [NexusMessage], mission: &NexusM
 }
 
 fn store_step(
-    nexus: &mut NexusState,
+    nexus: &mut StellaState,
     mission_id: &str,
     step_index: usize,
-    step: NexusStep,
+    step: StellaStep,
 ) -> Result<(), String> {
     let mission = nexus
         .missions
@@ -43,7 +43,7 @@ fn store_step(
     Ok(())
 }
 
-fn draft_message<'a>(nexus: &'a mut NexusState, message_id: &str) -> Result<&'a mut NexusMessage, String> {
+fn draft_message<'a>(nexus: &'a mut StellaState, message_id: &str) -> Result<&'a mut StellaMessage, String> {
     let message = nexus
         .messages
         .iter_mut()
@@ -56,9 +56,9 @@ fn draft_message<'a>(nexus: &'a mut NexusState, message_id: &str) -> Result<&'a 
     }
 }
 
-pub(super) fn new_memory(tag: String, content: String, pinned: bool) -> NexusMemory {
-    NexusMemory {
-        id: nexus_id(),
+pub(super) fn new_memory(tag: String, content: String, pinned: bool) -> StellaMemory {
+    StellaMemory {
+        id: stella_id(),
         tag,
         content,
         pinned,
@@ -70,7 +70,7 @@ fn next_run(now: u64, interval_minutes: u64) -> u64 {
     now.saturating_add(interval_minutes.max(1).saturating_mul(60_000))
 }
 
-fn set_step_reference(step: &mut NexusStep, status: &str, result: Result<String, String>) {
+fn set_step_reference(step: &mut StellaStep, status: &str, result: Result<String, String>) {
     match result {
         Ok(id) => {
             step.status = status.to_string();
@@ -87,7 +87,7 @@ fn spawn_agent_step(
     app: AppHandle,
     mission_id: String,
     step_index: usize,
-    mut step: NexusStep,
+    mut step: StellaStep,
     agent: String,
 ) {
     tokio::spawn(async move {
@@ -126,36 +126,36 @@ fn spawn_agent_step(
 }
 
 #[tauri::command]
-pub async fn nexus_dispatch_plan(
+pub async fn stella_dispatch_plan(
     app: AppHandle,
     state: State<'_, AppState>,
     message_id: String,
-    mut plan: NexusPlan,
-) -> Result<NexusState, String> {
+    mut plan: StellaPlan,
+) -> Result<StellaState, String> {
     if plan.steps.iter().any(|s| s.enabled && s.kind == "aria2") {
         plugins::require_downloads(&state).await?;
     }
     plan.status = "dispatched".to_string();
     for step in &mut plan.steps {
         if step.id.is_empty() {
-            step.id = nexus_id();
+            step.id = stella_id();
         }
         reset_step(step);
     }
 
     // Claim the draft before any external request so it can only be dispatched once.
-    let mission_id = nexus_id();
+    let mission_id = stella_id();
     let started = edit_state(&state, |nexus| {
         let message = draft_message(nexus, &message_id)?;
         message.mission_id = Some(mission_id.clone());
         message.plan = Some(plan.clone());
 
-        let mut mission = NexusMission {
+        let mut mission = StellaMission {
             id: mission_id.clone(),
             goal: plan.summary.clone(),
             steps: plan.steps.clone(),
             created_at_ms: now_ms(),
-            ..NexusMission::default()
+            ..StellaMission::default()
         };
         update_mission_status(&mut mission);
         nexus.missions.insert(0, mission);
@@ -165,7 +165,7 @@ pub async fn nexus_dispatch_plan(
     for (index, mut step) in plan.steps.into_iter().enumerate().filter(|(_, step)| step.enabled) {
         match step.kind.as_str() {
             "memory" | "schedule" => {
-                let mut created_mem: Option<NexusMemory> = None;
+                let mut created_mem: Option<StellaMemory> = None;
                 edit_state(&state, |nexus| {
                     let id = if step.kind == "memory" {
                         let memory = new_memory(step.target.clone(), step.payload.clone(), false);
@@ -175,15 +175,15 @@ pub async fn nexus_dispatch_plan(
                         id
                     } else {
                         let interval_minutes = step.interval_minutes.unwrap_or(60).max(1);
-                        let schedule = NexusSchedule {
-                            id: nexus_id(),
+                        let schedule = StellaSchedule {
+                            id: stella_id(),
                             name: step.title.clone(),
                             target: target_agent(&step.target, &started.brain_agent),
                             payload: step.payload.clone(),
                             interval_minutes,
                             next_run_ms: next_run(now_ms(), interval_minutes),
                             enabled: true,
-                            ..NexusSchedule::default()
+                            ..StellaSchedule::default()
                         };
                         let id = schedule.id.clone();
                         nexus.schedules.insert(0, schedule);
@@ -194,7 +194,7 @@ pub async fn nexus_dispatch_plan(
                 })
                 .await?;
                 if let Some(mem) = created_mem {
-                    plugins::mirage::mirror_nexus_add(&state, &mem).await;
+                    plugins::mirage::mirror_stella_add(&state, &mem).await;
                 }
             }
             "aria2" => {
@@ -218,17 +218,17 @@ pub async fn nexus_dispatch_plan(
                 let room_dir = step.cwd.clone().unwrap_or_default().trim().to_string();
                 let opening = step.payload.trim().to_string();
                 let specs = if step.swarm_members.is_empty() {
-                    vec![SwarmMemberSpec {
+                    vec![GalaxiaMemberSpec {
                         agent_type: started.brain_agent.clone(),
-                        ..SwarmMemberSpec::default()
+                        ..GalaxiaMemberSpec::default()
                     }]
                 } else {
                     step.swarm_members.clone()
                 };
-                let mut built_members: Vec<SwarmMember> = Vec::new();
+                let mut built_members: Vec<GalaxiaMember> = Vec::new();
                 let mut build_err: Option<String> = None;
                 for spec in &specs {
-                    match build_swarm_member(&built_members, spec) {
+                    match build_galaxia_member(&built_members, spec) {
                         Ok(m) => built_members.push(m),
                         Err(err) => {
                             build_err = Some(err);
@@ -240,27 +240,27 @@ pub async fn nexus_dispatch_plan(
                     set_step_reference(&mut step, "failed", Err(err));
                     edit_state(&state, |nexus| store_step(nexus, &mission_id, index, step)).await?;
                 } else {
-                    let room_id = nexus_id();
+                    let room_id = stella_id();
                     let now = now_ms();
                     let mut kickoff: Option<(String, Vec<Option<String>>)> = None;
                     let mut initial_messages = Vec::new();
                     if !opening.is_empty() {
-                        let mentions = parse_swarm_mentions(&opening, &built_members);
-                        let msg_id = nexus_id();
-                        initial_messages.push(SwarmMessage {
+                        let mentions = parse_galaxia_mentions(&opening, &built_members);
+                        let msg_id = stella_id();
+                        initial_messages.push(GalaxiaMessage {
                             id: msg_id.clone(),
                             sender_type: "chief".to_string(),
                             sender_name: started.chief_name.clone(),
                             content: opening.clone(),
                             mentions: mentions.clone(),
                             timestamp_ms: now,
-                            ..SwarmMessage::default()
+                            ..GalaxiaMessage::default()
                         });
                         if !mentions.is_empty() {
                             kickoff = Some((msg_id, mentions.into_iter().map(Some).collect()));
                         }
                     }
-                    let room = SwarmRoom {
+                    let room = GalaxiaRoom {
                         id: room_id.clone(),
                         title: room_title,
                         goal: room_goal,
@@ -269,7 +269,7 @@ pub async fn nexus_dispatch_plan(
                         messages: initial_messages,
                         created_at_ms: now,
                         updated_at_ms: now,
-                        ..SwarmRoom::default()
+                        ..GalaxiaRoom::default()
                     };
                     let room_id_for_step = room_id.clone();
                     edit_state(&state, |nexus| {
@@ -279,7 +279,7 @@ pub async fn nexus_dispatch_plan(
                     })
                     .await?;
                     if let Some((anchor_id, targets)) = kickoff {
-                        let chain = SwarmChain {
+                        let chain = GalaxiaChain {
                             app: app.clone(),
                             room_id,
                             trigger_id: anchor_id.clone(),
@@ -302,10 +302,10 @@ pub async fn nexus_dispatch_plan(
 }
 
 #[tauri::command]
-pub async fn nexus_cancel_plan(
+pub async fn stella_cancel_plan(
     state: State<'_, AppState>,
     message_id: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     edit_state(&state, |nexus| {
         if let Some(plan) = &mut draft_message(nexus, &message_id)?.plan {
             plan.status = "cancelled".to_string();
@@ -316,38 +316,38 @@ pub async fn nexus_cancel_plan(
 }
 
 #[tauri::command]
-pub async fn nexus_add_memory(
+pub async fn stella_add_memory(
     state: State<'_, AppState>,
     tag: String,
     content: String,
     pinned: Option<bool>,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let memory = new_memory(tag, content, pinned.unwrap_or(false));
     let snapshot = edit_state(&state, |nexus| {
         nexus.memories.insert(0, memory.clone());
         Ok(())
     })
     .await?;
-    plugins::mirage::mirror_nexus_add(&state, &memory).await;
+    plugins::mirage::mirror_stella_add(&state, &memory).await;
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub async fn nexus_delete_memory(state: State<'_, AppState>, id: String) -> Result<NexusState, String> {
+pub async fn stella_delete_memory(state: State<'_, AppState>, id: String) -> Result<StellaState, String> {
     let snapshot = edit_state(&state, |nexus| {
         nexus.memories.retain(|memory| memory.id != id);
         Ok(())
     })
     .await?;
-    plugins::mirage::mirror_nexus_delete(&state, &id).await;
+    plugins::mirage::mirror_stella_delete(&state, &id).await;
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub async fn nexus_toggle_memory_pin(
+pub async fn stella_toggle_memory_pin(
     state: State<'_, AppState>,
     id: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let mut new_pinned = false;
     let snapshot = edit_state(&state, |nexus| {
         let memory = nexus
@@ -360,12 +360,12 @@ pub async fn nexus_toggle_memory_pin(
         Ok(())
     })
     .await?;
-    plugins::mirage::mirror_nexus_toggle_pin(&state, &id, new_pinned).await;
+    plugins::mirage::mirror_stella_toggle_pin(&state, &id, new_pinned).await;
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub async fn nexus_upsert_schedule(
+pub async fn stella_upsert_schedule(
     state: State<'_, AppState>,
     id: Option<String>,
     name: String,
@@ -374,7 +374,7 @@ pub async fn nexus_upsert_schedule(
     payload: String,
     interval_minutes: u64,
     enabled: bool,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let kind = kind.trim().to_ascii_lowercase();
     if kind == "aria2" { plugins::require_downloads(&state).await?; }
     if !matches!(kind.as_str(), "agent" | "aria2") {
@@ -387,9 +387,9 @@ pub async fn nexus_upsert_schedule(
         } else {
             target.trim().to_string()
         };
-        let id = id.filter(|id| !id.trim().is_empty()).unwrap_or_else(nexus_id);
+        let id = id.filter(|id| !id.trim().is_empty()).unwrap_or_else(stella_id);
         let existing = nexus.schedules.iter_mut().find(|schedule| schedule.id == id);
-        let mut schedule = NexusSchedule {
+        let mut schedule = StellaSchedule {
             id,
             name,
             kind,
@@ -398,7 +398,7 @@ pub async fn nexus_upsert_schedule(
             interval_minutes,
             enabled,
             next_run_ms: next_run(now_ms(), interval_minutes),
-            ..NexusSchedule::default()
+            ..StellaSchedule::default()
         };
         if let Some(existing) = existing {
             schedule.last_run_ms = existing.last_run_ms;
@@ -413,10 +413,10 @@ pub async fn nexus_upsert_schedule(
 }
 
 #[tauri::command]
-pub async fn nexus_delete_schedule(
+pub async fn stella_delete_schedule(
     state: State<'_, AppState>,
     id: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     edit_state(&state, |nexus| {
         nexus.schedules.retain(|schedule| schedule.id != id);
         Ok(())
@@ -425,11 +425,11 @@ pub async fn nexus_delete_schedule(
 }
 
 #[tauri::command]
-pub async fn nexus_toggle_schedule(
+pub async fn stella_toggle_schedule(
     state: State<'_, AppState>,
     id: String,
     enabled: bool,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     edit_state(&state, |nexus| {
         let schedule = nexus
             .schedules
@@ -448,7 +448,7 @@ pub async fn nexus_toggle_schedule(
 async fn execute_schedule(
     _app: &AppHandle,
     state: &AppState,
-    schedule: &NexusSchedule,
+    schedule: &StellaSchedule,
 ) -> Result<(), String> {
     match schedule.kind.as_str() {
         "agent" => {
@@ -480,7 +480,7 @@ async fn run_schedule(
     state: &AppState,
     id: &str,
     manual: bool,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     let downloads = plugins::require_downloads(state).await;
     let (_, claimed) = update_state(state, |nexus| {
         let Some(schedule) = nexus.schedules.iter_mut().find(|schedule| schedule.id == id) else {
@@ -502,7 +502,7 @@ async fn run_schedule(
     })
     .await?;
     let Some(claimed) = claimed else {
-        return Ok(state.nexus_state.read().await.clone());
+        return Ok(state.stella_state.read().await.clone());
     };
 
     let result = execute_schedule(app, state, &claimed).await;
@@ -524,15 +524,15 @@ async fn run_schedule(
 }
 
 #[tauri::command]
-pub async fn nexus_run_schedule_now(
+pub async fn stella_run_schedule_now(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<NexusState, String> {
+) -> Result<StellaState, String> {
     run_schedule(&app, &state, &id, true).await
 }
 
-pub fn spawn_nexus_scheduler_loop(app: AppHandle) {
+pub fn spawn_stella_scheduler_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -540,7 +540,7 @@ pub fn spawn_nexus_scheduler_loop(app: AppHandle) {
             let now = now_ms();
             let downloads = plugins::require_downloads(&state).await.is_ok();
             let due: Vec<_> = state
-                .nexus_state
+                .stella_state
                 .read()
                 .await
                 .schedules

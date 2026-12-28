@@ -5,7 +5,7 @@ const CALLER_LABELS = {
   all: "全部",
   chat: "主聊天",
   stella: "Stella",
-  swarm: "群聊",
+  galaxia: "群聊",
   galaxia: "分光",
   background: "后台",
   mission: "任务",

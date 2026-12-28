@@ -35,7 +35,7 @@ export async function openFixture(scene, history) {
   api.listAgentSessions = async () => [];
   api.herdrListUiWidgets = async () => [];
   const pending = [];
-  api.nexusAskBrain = (message, _, {turnId}) => new Promise(resolve => pending.push({message, turnId, resolve}));
+  api.stellaAskBrain = (message, _, {turnId}) => new Promise(resolve => pending.push({message, turnId, resolve}));
   api.herdrAgentSend = (id, message) => new Promise(resolve => pending.push({message, id, resolve}));
   const members = agents.map((agent_type, i) => ({
     id: "member-" + i, agent_type, display_name: "Agent " + i, status: "working",
@@ -51,7 +51,7 @@ export async function openFixture(scene, history) {
       sender_name: members[i % 4].display_name, member_id: members[i % 4].id,
     })),
   };
-  Object.assign(store.nexus, {brain_model: "fixture", messages, swarm_rooms: [room]});
+  Object.assign(store.stella, {brain_model: "fixture", messages, swarm_rooms: [room]});
   store.herdr.agentSessions = Array.from({length: 64}, (_, i) => ({
     id: i ? "chat-" + i : sid, title: "Chat " + i, agent: agents[i % 4],
     cwd: "D:\\project" + (i % 24), agent_session_id: "hub-" + i,
@@ -67,10 +67,10 @@ export async function openFixture(scene, history) {
   })));
   const view = initHerdrView($("#view-herdr"));
   const swarm = ["swarm", "delegate", "snapshot"].includes(scene);
-  if (swarm) view.openSwarmRoom(roomId);
+  if (swarm) view.openGalaxiaRoom(roomId);
   else if (scene === "stella" || scene === "galaxia") {
     $("#hub-chief-card").click();
-    if (scene === "galaxia") $("#swarm-open").click();
+    if (scene === "galaxia") $("#galaxia-open").click();
   } else await view.selectSession(sid);
 
   function submit(selector, value) {
@@ -82,8 +82,8 @@ export async function openFixture(scene, history) {
   }
   const log = (content, raw = {delta: true}, kind = "assistant") =>
     emit("herdr-log", {session_id: sid, kind, raw, content});
-  const chief = payload => emit("nexus-brain-delta", {turn_id: store.nexus.brainTurnId, ...payload});
-  const member = (i, payload) => emit("swarm-delta", {room_id: roomId, member_id: members[i].id, ...payload});
+  const chief = payload => emit("stella-brain-delta", {turn_id: store.stella.brainTurnId, ...payload});
+  const member = (i, payload) => emit("galaxia-delta", {room_id: roomId, member_id: members[i].id, ...payload});
   if (scene === "stella" || scene === "herdr") {
     submit(scene === "stella" ? "#chief-input" : "#herdr-prompt-input", "开始");
     await frame();
@@ -97,10 +97,10 @@ export async function openFixture(scene, history) {
   await Promise.allSettled(Array.from(document.images, img => img.decode()));
   await frame();
   await frame();
-  const feed = $(swarm ? "#swarm-feed" : scene === "stella" ? "#chief-feed" :
+  const feed = $(swarm ? "#galaxia-feed" : scene === "stella" ? "#chief-feed" :
     scene === "galaxia" ? ".galaxia-stage" : "#herdr-chat-pane");
   if (!feed?.clientHeight || !feed.childElementCount) throw Error("Empty or hidden " + scene);
-  const startRow = feed.querySelector(".nexus-msg-row, .turn-user, .orbit-node");
+  const startRow = feed.querySelector(".stella-msg-row, .turn-user, .orbit-node");
   const streams = agents.map(() => "");
   function step(i, progress) {
     const k = i % 4;
@@ -113,7 +113,7 @@ export async function openFixture(scene, history) {
       case "activity": emit("herdr-activity", {terminal: "t" + (i % 48), activity: i % 96 < 48 ? "working" : "done"}); break;
       case "snapshot":
         room.members[k].status = i % 8 < 4 ? "idle" : "working";
-        emit("hub-nexus-updated", {messages, swarm_rooms: [structuredClone(room)]});
+        emit("hub-stella-updated", {messages, swarm_rooms: [structuredClone(room)]});
         break;
       case "galaxia":
         store.herdr.agentSessions[i % 64].status = i % 128 < 64 ? "idle" : "working";
@@ -152,7 +152,7 @@ export async function openFixture(scene, history) {
       requestAnimationFrame(tick);
     });
     const stream = {stella: "#chief-feed .is-streaming", herdr: "[data-stream-parts]",
-      swarm: "#swarm-feed .is-streaming", delegate: ".orch-delegate-row"}[scene];
+      galaxia: "#galaxia-feed .is-streaming", delegate: ".orch-delegate-row"}[scene];
     const marker = "word" + (frames * burst - 1);
     if (stream) {
       while (![...document.querySelectorAll(stream)].some(e => e.textContent.includes(marker))) {

@@ -61,7 +61,7 @@ impl Drop for BrainTurn {
 }
 
 #[tauri::command]
-pub fn nexus_interrupt_brain(turn_id: String) -> bool {
+pub fn stella_interrupt_brain(turn_id: String) -> bool {
     let mut active = ACTIVE.lock().unwrap();
     if !active.as_ref().is_some_and(|(id, _)| id == &turn_id) {
         return false;
@@ -78,9 +78,9 @@ mod tests {
     #[tokio::test]
     async fn interrupt_only_matching_turn_and_keep_partial_reply() {
         let (turn, rx) = BrainTurn::start("first".into()).unwrap();
-        assert!(!nexus_interrupt_brain("other".into()));
+        assert!(!stella_interrupt_brain("other".into()));
         turn.record("partial");
-        assert!(nexus_interrupt_brain("first".into()));
+        assert!(stella_interrupt_brain("first".into()));
         assert!(turn
             .generate(rx, std::future::pending())
             .await
@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(turn.interrupted_text(), "partial\n\n（已打断）");
         drop(turn);
         let (next, rx) = BrainTurn::start("next".into()).unwrap();
-        assert!(!nexus_interrupt_brain("first".into()));
+        assert!(!stella_interrupt_brain("first".into()));
         assert_eq!(
             next.generate(rx, async { Ok("ok".into()) })
                 .await

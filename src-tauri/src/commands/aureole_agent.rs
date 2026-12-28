@@ -14,7 +14,7 @@ mod context;
 pub(crate) mod user_input;
 use super::agent_engine::TraceHandle;
 
-#[path = "native_hashline.rs"]
+#[path = "aureole_hashline.rs"]
 mod hashline;
 
 const MAX_OUTPUT: usize = 20_000;
@@ -648,7 +648,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         if cfg.plugins.is_plugin_disabled("lumen") { return Err("Lumen 未启用".into()); }
         drop(cfg);
         let scope=super::project_arch::features::scope(Path::new(&session.cwd));
-        let current=plugins::lumen::aster::checked_state(&state.config_path,&session.id,&scope)?;
+        let current=plugins::lumen::aureole::checked_state(&state.config_path,&session.id,&scope)?;
         let mut args=args;
         if let Some(anchor)=args.get("anchor").cloned() {
             if args.get("turn_id").is_some() || args.get("query").is_some() { return Err("anchor 不能和 query/turn_id 同时使用".into()); }
@@ -821,14 +821,14 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             .await.map_err(|e| e.to_string())?)
     } else { None };
     let lumen_prior = lumen_scope.as_ref().map(|s|
-        plugins::lumen::aster::checked_state(&state.config_path,&session.id,s)).transpose()?;
+        plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
     let mut messages=context::messages(state,&cfg,session,prompt,&turns,readonly,collaboration_mode,goal,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
     turns.push(turn("user", user_id.clone(), vec![text_block(prompt)]));
     turns.push(turn("assistant", assistant_id, Vec::new()));
     save(&state.config_path,&session.id,&turns)?;
     let mut checkpoint = match (lumen_scope.as_ref(), lumen_prior.as_ref()) {
-        (Some(scope),Some(prior)) => Some(plugins::lumen::aster::TurnCheckpoint::begin(
+        (Some(scope),Some(prior)) => Some(plugins::lumen::aureole::TurnCheckpoint::begin(
             &state.config_path,&session.id,scope.clone(),&user_id,cfg.lumen.max_trail_items,prior,&turns)?),
         _ => None,
     };
@@ -1075,7 +1075,7 @@ async fn headless_inner(
     let cwd = root.to_string_lossy();
     let model = match model {
         Some(m) if !m.trim().is_empty() => m.to_string(),
-        _ => state.nexus_state.read().await.brain_model.clone(),
+        _ => state.stella_state.read().await.brain_model.clone(),
     };
     if model.trim().is_empty() { return Err("请先选择 Aureole 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
@@ -1144,7 +1144,7 @@ async fn headless_inner(
 mod tests {
     use super::*;
     use crate::commands::herdr::HerdClient;
-    use crate::models::{HubConfig, NexusState};
+    use crate::models::{HubConfig, StellaState};
     use std::sync::Arc;
     use tokio::sync::{mpsc, oneshot, RwLock};
     #[test]
@@ -1190,8 +1190,8 @@ mod tests {
             config_path: dir.join("config.json"), plugin_events: Default::default(),
             window_state_path: dir.join("win.json"), last_maximized: Default::default(),
             herdr, agent_sessions_path: dir.join("sessions.json"), agent_sessions: Default::default(),
-            subagent_ext_path: dir.join("ext.ts"), nexus_state_path: dir.join("nexus.json"),
-            nexus_state: RwLock::new(NexusState::default()), mirage_state_path: dir.join("mirage.json"),
+            subagent_ext_path: dir.join("ext.ts"), stella_state_path: dir.join("nexus.json"),
+            stella_state: RwLock::new(StellaState::default()), mirage_state_path: dir.join("mirage.json"),
             mirage_state: Default::default(), mcp: None,
         });
         (state, rx)
@@ -1367,7 +1367,7 @@ mod tests {
         let (state, mut rx) = native_fixture(&dir, cfg);
         let server = tokio::spawn(async move {
             for round in 0..12 {
-                let (stream,_) = listener.accept().await.unwrap();
+                                let (stream,_) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
                 reader.read_line(&mut line).await.unwrap();

@@ -5,7 +5,7 @@
 
 use crate::commands::stella::write_memory_md_raw;
 use crate::commands::{persist_config, transcripts, write_atomic};
-use crate::models::{now_ms, AppState, NexusMemory};
+use crate::models::{now_ms, AppState, StellaMemory};
 use crate::plugins::{chat, decode, DeltaSink, Plugin, PluginConfig};
 use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike};
 use futures_util::future::BoxFuture;
@@ -468,12 +468,12 @@ pub(crate) fn supports_native_system_prompt(agent: &str) -> bool {
     crate::plugins::agents::spec_for(&key).is_some_and(|s| s.supports_native_system_prompt)
 }
 
-pub(crate) fn is_taking_over_nexus(cfg: &PluginConfig) -> bool {
+pub(crate) fn is_taking_over_stella(cfg: &PluginConfig) -> bool {
     !cfg.is_plugin_disabled(PLUGIN_ID) && cfg.mirage.takeover_nexus
 }
 
 pub fn takeover_enabled(cfg: &PluginConfig) -> bool {
-    is_taking_over_nexus(cfg)
+    is_taking_over_stella(cfg)
 }
 
 pub(crate) fn is_enabled_for_target(cfg: &PluginConfig, target: &str) -> bool {
@@ -1241,8 +1241,8 @@ fn render_prompt(
     Some(format!("{open}{}{close}", body.trim_end()))
 }
 
-pub(crate) fn combine_system_prompts(iui: Option<&str>, memory: Option<&str>) -> Option<String> {
-    let parts: Vec<&str> = [iui, memory]
+pub(crate) fn combine_system_prompts(iris_prompt: Option<&str>, memory: Option<&str>) -> Option<String> {
+    let parts: Vec<&str> = [iris_prompt, memory]
         .into_iter()
         .flatten()
         .map(str::trim)
@@ -1374,7 +1374,7 @@ impl MirageState {
     }
 }
 
-fn import_legacy_into_state(mirage: &mut MirageState, legacy: &[NexusMemory]) -> usize {
+fn import_legacy_into_state(mirage: &mut MirageState, legacy: &[StellaMemory]) -> usize {
     let mut seen_legacy: HashSet<String> = mirage
         .items
         .iter()
@@ -1477,7 +1477,7 @@ fn parse_persisted_state(bytes: &[u8]) -> Option<MirageState> {
     Some(state)
 }
 
-pub fn load_persisted_state(path: &Path, legacy_memories: &[NexusMemory]) -> MirageState {
+pub fn load_persisted_state(path: &Path, legacy_memories: &[StellaMemory]) -> MirageState {
     match fs::read(path) {
         Ok(bytes) => {
             if let Some(state) = parse_persisted_state(&bytes) {
@@ -1524,19 +1524,19 @@ fn persist_mirage_state(path: &Path, state: &MirageState) -> Result<(), String> 
 }
 
 fn maybe_sync_memory_md(state: &AppState, cfg: &PluginConfig, mirage: &MirageState) {
-    if is_taking_over_nexus(cfg) && !state.nexus_state_path.as_os_str().is_empty() {
+    if is_taking_over_stella(cfg) && !state.stella_state_path.as_os_str().is_empty() {
         let md = render_memory_md_document(mirage);
-        let _ = write_memory_md_raw(&state.nexus_state_path, &md);
+        let _ = write_memory_md_raw(&state.stella_state_path, &md);
     }
 }
 
-pub(crate) async fn sync_nexus_memory(state: &AppState, mem: &NexusMemory) {
-    mirror_nexus_add(state, mem).await
+pub(crate) async fn sync_stella_memory(state: &AppState, mem: &StellaMemory) {
+    mirror_stella_add(state, mem).await
 }
 
-pub(crate) async fn mirror_nexus_add(state: &AppState, mem: &NexusMemory) {
+pub(crate) async fn mirror_stella_add(state: &AppState, mem: &StellaMemory) {
     let cfg = state.config.read().await.plugins.clone();
-    if !is_taking_over_nexus(&cfg) || !is_source_enabled_for_target(&cfg, "nexus") {
+    if !is_taking_over_stella(&cfg) || !is_source_enabled_for_target(&cfg, "nexus") {
         return;
     }
     let mut guard = state.mirage_state.write().await;
@@ -1548,9 +1548,9 @@ pub(crate) async fn mirror_nexus_add(state: &AppState, mem: &NexusMemory) {
     }
 }
 
-pub(crate) async fn mirror_nexus_delete(state: &AppState, legacy_id: &str) {
+pub(crate) async fn mirror_stella_delete(state: &AppState, legacy_id: &str) {
     let cfg = state.config.read().await.plugins.clone();
-    if !is_taking_over_nexus(&cfg) {
+    if !is_taking_over_stella(&cfg) {
         return;
     }
     let mut guard = state.mirage_state.write().await;
@@ -1562,9 +1562,9 @@ pub(crate) async fn mirror_nexus_delete(state: &AppState, legacy_id: &str) {
     }
 }
 
-pub(crate) async fn mirror_nexus_toggle_pin(state: &AppState, legacy_id: &str, pinned: bool) {
+pub(crate) async fn mirror_stella_toggle_pin(state: &AppState, legacy_id: &str, pinned: bool) {
     let cfg = state.config.read().await.plugins.clone();
-    if !is_taking_over_nexus(&cfg) {
+    if !is_taking_over_stella(&cfg) {
         return;
     }
     let mut guard = state.mirage_state.write().await;
@@ -1586,7 +1586,7 @@ async fn state_payload(state: &AppState) -> Value {
     let cfg = state.config.read().await.clone();
     let mirage = state.mirage_state.read().await.clone();
     let (legacy_count, brain_model) = {
-        let nexus = state.nexus_state.read().await;
+        let nexus = state.stella_state.read().await;
         (nexus.memories.len(), nexus.brain_model.trim().to_string())
     };
 
@@ -1727,7 +1727,7 @@ struct SourceDigest {
     rollout_snippets: Vec<(String, String, u64)>,
     agent_signals: Vec<AgentSignalSnapshot>,
     scanned_rollout_sessions: usize,
-    legacy_memories: Vec<NexusMemory>,
+    legacy_memories: Vec<StellaMemory>,
     brain_model: String,
     watermark_ms: u64,
     time_zone: String,
@@ -1740,7 +1740,7 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
     let source_map = cfg.mirage.source_agents.clone();
 
     let (nexus_msgs, swarm_msgs, legacy_memories, brain_model, mut watermark_ms) = {
-        let nexus = state.nexus_state.read().await;
+        let nexus = state.stella_state.read().await;
         let mut max_ts = 0u64;
         let nexus_msgs: Vec<(String, String, u64)> = if allow_nexus {
             nexus
@@ -2221,7 +2221,7 @@ async fn try_llm_synthesis(
         }
     }
     if !digest.rollout_snippets.is_empty() {
-        raw_logs.push_str("\n### Agent RollLog 摘录\n");
+        raw_logs.push_str("\n### Agent 会话日志摘录\n");
         for (src, text, ts) in &digest.rollout_snippets {
             let anchor = format_ts_with_tz(*ts, Some(&tz_fallback))
                 .map(|t| format!("[事件:{t} {tz_fallback}] "))
@@ -3614,7 +3614,7 @@ fn invoke<'a>(
                 }))
             }
             "importLegacy" => {
-                let legacy = state.nexus_state.read().await.memories.clone();
+                let legacy = state.stella_state.read().await.memories.clone();
                 let cfg = state.config.read().await.plugins.clone();
                 let now = now_ms();
                 let mut guard = state.mirage_state.write().await;
@@ -3723,7 +3723,7 @@ mod tests {
     #[test]
     fn config_defaults_and_patch_validation() {
         let mut cfg = PluginConfig::default();
-        assert!(is_taking_over_nexus(&cfg));
+        assert!(is_taking_over_stella(&cfg));
         assert_eq!(canonical_target_key(" Stella "), "nexus");
         assert_eq!(canonical_target_key("GALAXIA"), "swarm");
         assert!(is_enabled_for_target(&cfg, "nexus"));
@@ -3745,7 +3745,7 @@ mod tests {
                 })),
             )
             .unwrap();
-        assert!(!is_taking_over_nexus(&cfg));
+        assert!(!is_taking_over_stella(&cfg));
         assert!(is_enabled_for_target(&cfg, "agy"));
         assert!(!is_enabled_for_target(&cfg, "omp"));
         assert!(is_enabled_for_target(&cfg, "my-custom-cli"));
@@ -3824,7 +3824,7 @@ mod tests {
         assert!(without_brief.contains("跨 Agent 共享架构结论"));
         cfg.mirage.unified_memory = true;
 
-        // Stripping injected block prevents RollLog feedback loops.
+        // Stripping injected block prevents memory feedback loops.
         let combined = prepend_prompt_memory("帮我检查 cargo test", Some(&rendered));
         assert_eq!(
             strip_injected_memory_blocks(&combined),
@@ -3851,7 +3851,7 @@ mod tests {
 
         // Disabling the plugin stops injection everywhere and releases Nexus takeover.
         cfg.set_plugin_disabled_for_test(PLUGIN_ID);
-        assert!(!is_taking_over_nexus(&cfg));
+        assert!(!is_taking_over_stella(&cfg));
         assert!(render_memory_block(&cfg, &mirage, "codex").is_none());
     }
 
@@ -3894,7 +3894,7 @@ mod tests {
     async fn edit_during_scan_wins_over_stale_result() {
         let state = test_state();
         state.config.write().await.plugins.mirage.scan_agent_logs = false;
-        let lock = state.nexus_state.write().await;
+        let lock = state.stella_state.write().await;
         let cycle = run_consolidation_cycle(&state, true, false);
         tokio::pin!(cycle);
         assert!(futures_util::poll!(&mut cycle).is_pending());
@@ -3908,7 +3908,7 @@ mod tests {
     async fn delete_and_reset_survive_another_cycle() {
         let state = test_state();
         state.config.write().await.plugins.mirage.scan_agent_logs = false;
-        state.nexus_state.write().await.memories.push(NexusMemory {
+        state.stella_state.write().await.memories.push(StellaMemory {
             id: "old".into(),
             tag: "fact".into(),
             content: "旧条目".into(),
@@ -3948,15 +3948,15 @@ mod tests {
     async fn consolidation_cycle_preserves_pinned_and_imports_legacy() {
         let state = test_state();
         {
-            let mut nexus = state.nexus_state.write().await;
-            nexus.memories.push(NexusMemory {
+            let mut nexus = state.stella_state.write().await;
+            nexus.memories.push(StellaMemory {
                 id: "legacy-1".into(),
                 tag: "偏好".into(),
                 content: "默认使用中文短句汇报".into(),
                 pinned: true,
                 created_at_ms: 1000,
             });
-            nexus.messages.push(crate::models::NexusMessage {
+            nexus.messages.push(crate::models::StellaMessage {
                 id: "m1".into(),
                 role: "user".into(),
                 content: "记住以后所有批量脚本必须保留回滚逻辑".into(),
@@ -4275,7 +4275,7 @@ mod tests {
         let path = resolve_mirage_path(&dir.0);
         let imported = load_persisted_state(
             &path,
-            &[NexusMemory {
+            &[StellaMemory {
                 id: "legacy-static".into(),
                 tag: "偏好".into(),
                 content: "旧静态记忆".into(),
@@ -4880,9 +4880,9 @@ mod tests {
             cfg.plugins.magpie.magpie_token = "tok-test-secret".into();
         }
         {
-            let mut nexus = state.nexus_state.write().await;
+            let mut nexus = state.stella_state.write().await;
             nexus.brain_model = "fallback-brain".into();
-            nexus.messages.push(crate::models::NexusMessage {
+            nexus.messages.push(crate::models::StellaMessage {
                 id: "m1".into(),
                 role: "user".into(),
                 content: "请记住以后默认使用中文简报".into(),

@@ -55,14 +55,14 @@ const svg = (body, box = "0 0 24 24") => `<svg viewBox="${box}" aria-hidden="tru
 
 let starUid = 0;
 function starFour() {
-  const id = `aster-sf-${++starUid}`;
+  const id = `aureole-sf-${++starUid}`;
   return svg(
     `<defs><linearGradient id="${id}" x1="15%" y1="10%" x2="85%" y2="90%"><stop offset="0%" stop-color="var(--star-dormant-hi)"/><stop offset="100%" stop-color="var(--star-dormant-lo)"/></linearGradient></defs>` +
     `<path d="M12 2.4Q13.4 10.6 21.6 12Q13.4 13.4 12 21.6Q10.6 13.4 2.4 12Q10.6 10.6 12 2.4Z" fill="url(#${id})" stroke="none"/>`
   );
 }
 function starEight() {
-  const id = `aster-se-${++starUid}`;
+  const id = `aureole-se-${++starUid}`;
   return svg(
     `<defs><radialGradient id="${id}" cx="50%" cy="50%" r="52%"><stop offset="0%" stop-color="var(--star-hi)"/><stop offset="32%" stop-color="var(--star-mid)"/><stop offset="100%" stop-color="var(--star-lo)"/></radialGradient></defs>` +
     `<path d="M18 15.5 29.2 6.8 20.5 18 29.2 29.2 18 20.5 6.8 29.2 15.5 18 6.8 6.8Z" fill="url(#${id})" fill-opacity=".92" stroke="none"/>` +
@@ -72,24 +72,24 @@ function starEight() {
   );
 }
 
-export function mountAsterEffort(host, { onEffort, onHypernova, onSettings }) {
-  host.classList.add("aster-effort");
+export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) {
+  host.classList.add("aureole-effort");
   host.innerHTML = `
-    <div class="aster-effort-head"><span>思考强度</span><span data-orbit-label></span></div>
-    <div class="aster-orbit-row">
-      <div class="aster-orbit" role="radiogroup" aria-label="Aureole 思考强度">
-        <div class="aster-orbit-track" aria-hidden="true"><i></i></div>
-        ${STEPS.map((step, idx) => `<button type="button" role="radio" aria-checked="false" data-orbit-index="${idx}" class="aster-orbit-stop"><i></i>${svg(step.shape)}</button>`).join("")}
+    <div class="aureole-effort-head"><span>思考强度</span><span data-orbit-label></span></div>
+    <div class="aureole-orbit-row">
+      <div class="aureole-orbit" role="radiogroup" aria-label="Aureole 思考强度">
+        <div class="aureole-orbit-track" aria-hidden="true"><i></i></div>
+        ${STEPS.map((step, idx) => `<button type="button" role="radio" aria-checked="false" data-orbit-index="${idx}" class="aureole-orbit-stop"><i></i>${svg(step.shape)}</button>`).join("")}
       </div>
-      <button type="button" role="switch" aria-checked="false" data-hypernova-toggle class="aster-hypernova-toggle" aria-label="Hypernova"><span class="aster-nova-four">${starFour()}</span><span class="aster-nova-eight">${starEight()}</span></button>
+      <button type="button" role="switch" aria-checked="false" data-hypernova-toggle class="aureole-hypernova-toggle" aria-label="Hypernova"><span class="aureole-nova-four">${starFour()}</span><span class="aureole-nova-eight">${starEight()}</span></button>
     </div>
-    <div class="aster-effort-detail">
+    <div class="aureole-effort-detail">
       <label data-extra-label hidden>模型专属档位 <select aria-label="模型专属思考强度" data-extra-effort></select></label>
       <span data-orbit-hint></span>
       <button type="button" data-hypernova-settings class="btn btn-sm" hidden>路由设置</button>
     </div>`;
-  const orbit = host.querySelector(".aster-orbit");
-  const track = host.querySelector(".aster-orbit-track");
+  const orbit = host.querySelector(".aureole-orbit");
+  const track = host.querySelector(".aureole-orbit-track");
   const buttons = [...host.querySelectorAll("[data-orbit-index]")];
   const toggle = host.querySelector("[data-hypernova-toggle]");
   const extra = host.querySelector("[data-extra-effort]");

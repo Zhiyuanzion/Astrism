@@ -25,12 +25,12 @@
       "evidence": [
         {
           "path": "src/scripts/views/stella-room.js",
-          "anchor": "export function renderSwarmWorkspace(",
+          "anchor": "export function renderGalaxiaWorkspace(",
           "note": "呈现项目群聊"
         },
         {
           "path": "src-tauri/src/commands/stella/rooms.rs",
-          "anchor": "pub async fn swarm_post_message(",
+          "anchor": "pub async fn galaxia_post_message(",
           "note": "解析提及并启动成员轮次"
         }
       ]
@@ -47,7 +47,7 @@
         },
         {
           "path": "src-tauri/src/commands/stella.rs",
-          "anchor": "pub(crate) async fn nexus_ask_brain(",
+          "anchor": "pub(crate) async fn stella_ask_brain(",
           "note": "模型及工具调度"
         }
       ]
@@ -75,13 +75,13 @@
       "purpose": "在本地工作树内调用读写、导航和协作工具，写入操作遵守审批。",
       "evidence": [
         {
-          "path": "src-tauri/src/commands/native_agent.rs",
+          "path": "src-tauri/src/commands/aureole_agent.rs",
           "anchor": "pub(crate) async fn run(",
           "note": "原生会话入口"
         },
         {
-          "path": "src-tauri/src/commands/native_hashline.rs",
-          "anchor": "pub(super) fn commit(cwd:",
+          "path": "src-tauri/src/commands/aureole_hashline.rs",
+          "anchor": "pub(super) fn commit(",
           "note": "审批后再次校验行锚点并原子写入"
         }
       ]

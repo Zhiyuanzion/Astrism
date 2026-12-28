@@ -20,14 +20,14 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-pub(crate) mod aster;
+pub(crate) mod aureole;
 
 pub const PLUGIN_ID: &str = "lumen";
 pub const EVENT_UPDATED: &str = "lumen-updated";
 
 const DEFAULT_MAX_TRAIL_ITEMS: usize = 120;
 const DEFAULT_MAX_PROMPT_CHARS: usize = 1500;
-const DEFAULT_ASTER_COMPACTION_PERCENT: usize = 60;
+const DEFAULT_AUREOLE_COMPACTION_PERCENT: usize = 60;
 const MAX_DIRTY_FILES: usize = 60;
 const MAX_RECENT_COMMITS: usize = 5;
 const MAX_COMMIT_TRAIL_ITEMS: usize = 30;
@@ -75,7 +75,7 @@ fn default_trail_kind() -> String {
     "manual".to_string()
 }
 
-fn default_aster_compaction_percent() -> usize { DEFAULT_ASTER_COMPACTION_PERCENT }
+fn default_aureole_compaction_percent() -> usize { DEFAULT_AUREOLE_COMPACTION_PERCENT }
 
 fn default_fill_mode() -> String {
     "agent".to_string()
@@ -101,7 +101,7 @@ pub struct Config {
     pub max_trail_items: usize,
     #[serde(default = "default_max_prompt_chars")]
     pub max_prompt_chars: usize,
-    #[serde(default = "default_aster_compaction_percent")]
+    #[serde(default = "default_aureole_compaction_percent")]
     pub aster_compaction_percent: usize,
     #[serde(default = "default_fill_mode")]
     pub fill_mode: String,
@@ -116,7 +116,7 @@ impl Default for Config {
             auto_extract_requirements: true,
             max_trail_items: DEFAULT_MAX_TRAIL_ITEMS,
             max_prompt_chars: DEFAULT_MAX_PROMPT_CHARS,
-            aster_compaction_percent: DEFAULT_ASTER_COMPACTION_PERCENT,
+            aster_compaction_percent: DEFAULT_AUREOLE_COMPACTION_PERCENT,
             fill_mode: default_fill_mode(),
             synthesis_model: String::new(),
         }
@@ -219,7 +219,7 @@ pub struct SessionLumenState {
     pub files: Vec<String>,
     /// Runtime evidence maintained by the native Aureole turn, not a model summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aster_checkpoint: Option<aster::Checkpoint>,
+    pub aster_checkpoint: Option<aureole::Checkpoint>,
     pub updated_at_ms: u64,
 }
 
@@ -3213,7 +3213,7 @@ async fn resolve_synthesis_model(
             return m.to_string();
         }
     }
-    state.nexus_state.read().await.brain_model.trim().to_string()
+    state.stella_state.read().await.brain_model.trim().to_string()
 }
 
 fn invoke<'a>(
@@ -3792,8 +3792,8 @@ fn invoke<'a>(
                     let meta_load = session_meta.clone();
                     let turns = tokio::task::spawn_blocking(move || {
                         let meta = meta_load?;
-                        if crate::commands::native_agent::is_native(&meta.agent) {
-                            return Some(crate::commands::native_agent::load_turns(&cp, &sid_load));
+                        if crate::commands::aureole_agent::is_native(&meta.agent) {
+                            return Some(crate::commands::aureole_agent::load_turns(&cp, &sid_load));
                         }
                         if meta.agent_session_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
                             return Some(Vec::new());

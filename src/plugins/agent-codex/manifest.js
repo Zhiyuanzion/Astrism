@@ -5,7 +5,7 @@ export const AGENT_DEF = {
   aliases: ["codex-cli", "openai codex"],
   fuzzyKeywords: ["openai"],
   dispatchKey: "codex",
-  swarmAgentType: "codex",
+  galaxiaAgentType: "codex",
   magpieId: "codex",
   name: "Codex",
   shortName: "Codex",

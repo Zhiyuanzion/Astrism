@@ -3,8 +3,8 @@ const STORAGE_KEY = "astrism.uiPrefs";
 export const DEFAULT_UI_PREFS = {
   vibrancy: "acrylic", // off | acrylic-light | acrylic | acrylic-strong | mica
   iconTheme: "light",  // light | dark | auto
-  showChief: false,    // 默认关闭侧栏「中枢」入口
-  showSwarmSidebar: true,
+  showChief: false,    // 默认关闭侧栏「Stella」入口
+  showGalaxiaSidebar: true,
   showQuotaDock: true,
   showTopbarMetrics: true,
   density: "comfortable", // comfortable | compact
@@ -31,7 +31,7 @@ export function readUiPrefs() {
         vibrancy: VALID_VIBRANCY.has(p?.vibrancy) ? p.vibrancy : DEFAULT_UI_PREFS.vibrancy,
         iconTheme: VALID_ICON_THEME.has(p?.iconTheme) ? p.iconTheme : DEFAULT_UI_PREFS.iconTheme,
         showChief: typeof p?.showChief === "boolean" ? p.showChief : DEFAULT_UI_PREFS.showChief,
-        showSwarmSidebar: typeof p?.showSwarmSidebar === "boolean" ? p.showSwarmSidebar : DEFAULT_UI_PREFS.showSwarmSidebar,
+        showGalaxiaSidebar: typeof p?.showGalaxiaSidebar === "boolean" ? p.showGalaxiaSidebar : DEFAULT_UI_PREFS.showGalaxiaSidebar,
         showQuotaDock: typeof p?.showQuotaDock === "boolean" ? p.showQuotaDock : DEFAULT_UI_PREFS.showQuotaDock,
         showTopbarMetrics: typeof p?.showTopbarMetrics === "boolean" ? p.showTopbarMetrics : DEFAULT_UI_PREFS.showTopbarMetrics,
         density: VALID_DENSITY.has(p?.density) ? p.density : DEFAULT_UI_PREFS.density,
@@ -50,7 +50,7 @@ export function applyUiPrefsToDocument(prefs = readUiPrefs()) {
   root.dataset.density = prefs.density;
   root.dataset.hideTopbarMetrics = prefs.showTopbarMetrics ? "false" : "true";
   root.dataset.hideChief = prefs.showChief ? "false" : "true";
-  root.dataset.hideSwarmSidebar = prefs.showSwarmSidebar ? "false" : "true";
+  root.dataset.hideGalaxiaSidebar = prefs.showGalaxiaSidebar ? "false" : "true";
   root.dataset.hideQuotaDock = prefs.showQuotaDock ? "false" : "true";
   root.style.setProperty("--composer-font-size", `${prefs.composerFontSize || 14}px`);
   root.style.setProperty("--chat-font-size", `${prefs.chatFontSize || 14}px`);

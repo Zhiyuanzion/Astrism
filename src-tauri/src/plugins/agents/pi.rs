@@ -41,7 +41,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     agent_key: "pi",
     aliases: &["pi-agent", "pi coding agent"],
     dispatch_key: "pi",
-    swarm_agent_type: "pi",
+    galaxia_agent_type: "pi",
     magpie_id: "pi",
     display_name: "Pi",
     full_name: "Pi",

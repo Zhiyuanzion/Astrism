@@ -265,7 +265,7 @@ mod tests {
     fn unverified_agents_ignore_system_prompt_injection() {
         let cfg = crate::plugins::agents::AgentPluginConfig::default();
         let req = spec(None, None, None, "hello");
-        let prompt = crate::mcp_bridge::intelligent_ui_system_prompt(false);
+        let prompt = crate::mcp_bridge::iris_ui_system_prompt(false);
         for agent in ["agy", "dsh"] {
             let argv = super::turn_argv_for_with_options(agent, &req, None, None, &cfg, Some(prompt))
                 .unwrap();

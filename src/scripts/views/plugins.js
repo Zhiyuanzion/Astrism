@@ -36,7 +36,7 @@ const sample = {
   icon: "note",
   notes: true,
   actions: [
-    { type: "open", target: "swarm", label: "查看 Swarm" },
+    { type: "open", target: "galaxia", label: "查看 Galaxia 群聊" },
     { type: "open", target: "newChat", label: "新建对话" },
     { type: "copy", label: "复制复核模板", text: "请逐项核对结论、证据和未完成的部分。" },
   ],
@@ -45,7 +45,7 @@ const sample = {
 function gatewayModelOptions(currentValue = "") {
   const gw = getService("modelGateway");
   const models = Array.isArray(gw?.models) ? gw.models : [];
-  const brainModel = String(store.nexus?.brain_model || "").trim();
+  const brainModel = String(store.stella?.brain_model || "").trim();
   const opts = [
     {
       value: "",

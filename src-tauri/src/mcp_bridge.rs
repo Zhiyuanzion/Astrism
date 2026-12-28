@@ -256,12 +256,12 @@ impl McpBridge {
     }
 }
 
-pub const INTELLIGENT_UI_PROMPT_NO_MCP: &str = "\
+pub const IRIS_UI_PROMPT_NO_MCP: &str = "\
 In Astrism (iris plugin), render KPIs, tables, charts, progress, collapses, or forms using allowlisted tags or ```ui-spec JSON (no <script>, <iframe>, on*, style).
 Tags: <ui-card title tone>, <ui-metrics>/<ui-metric label value delta tone/>, <ui-table title columns=\"A,B\">/<ui-row cells=\"a,b\"/>, <ui-chart type=\"bar|sparkline\" data=\"A:10,B:20\"/>, <ui-progress label value max/>, <ui-collapse title>, <ui-form id><ui-input name label/><ui-button action=\"increment|toggle|copy|reset|submit\" target label/></ui-form>.
 Ex: <ui-card title=\"OK\" tone=\"blue\"><ui-metrics><ui-metric label=\"Pass\" value=\"98%\" tone=\"success\"/></ui-metrics><ui-chart type=\"bar\" data=\"Core:94,UI:88\"/></ui-card>";
 
-pub const INTELLIGENT_UI_PROMPT_WITH_MCP: &str = "\
+pub const IRIS_UI_PROMPT_WITH_MCP: &str = "\
 In Astrism (iris plugin), render UI via iris_render (tier light|standard|boost, widget_id, spec/markup/html) or emit allowlisted tags / ```ui-spec JSON (no <script>, <iframe>, on*, style).
 Tags: <ui-card title tone>, <ui-metrics>/<ui-metric label value delta tone/>, <ui-table title columns=\"A,B\">/<ui-row cells=\"a,b\"/>, <ui-chart type=\"bar|sparkline\" data=\"A:10,B:20\"/>, <ui-progress label value max/>, <ui-collapse title>, <ui-form id><ui-input name label/><ui-button action=\"increment|toggle|copy|reset|submit\" target label/></ui-form>.
 Ex: <ui-card title=\"OK\" tone=\"blue\"><ui-metrics><ui-metric label=\"Pass\" value=\"98%\" tone=\"success\"/></ui-metrics><ui-chart type=\"bar\" data=\"Core:94,UI:88\"/></ui-card>
@@ -281,11 +281,11 @@ pub fn astrism_mcp_tools_system_prompt() -> &'static str {
 /// Compact, cross-agent system prompt teaching Astrism's Iris UI contract.
 /// When `has_mcp` is true, also documents `iris_render`, `iris_edit_intent`,
 /// `lumen_get_state`, `mirage_search`, and the Galaxia collaboration MCP tools.
-pub fn intelligent_ui_system_prompt(has_mcp: bool) -> &'static str {
+pub fn iris_ui_system_prompt(has_mcp: bool) -> &'static str {
     if has_mcp {
-        INTELLIGENT_UI_PROMPT_WITH_MCP
+        IRIS_UI_PROMPT_WITH_MCP
     } else {
-        INTELLIGENT_UI_PROMPT_NO_MCP
+        IRIS_UI_PROMPT_NO_MCP
     }
 }
 
@@ -817,7 +817,7 @@ mod tests {
     use super::*;
     use crate::native_plugin_tools::persist_ui_widget;
     use crate::commands::herdr::HerdClient;
-    use crate::models::{HubConfig, NexusState};
+    use crate::models::{HubConfig, StellaState};
     use tokio::sync::{mpsc, oneshot, RwLock};
 
     fn test_state(cfg: HubConfig) -> (Arc<AppState>, mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>) {
@@ -844,8 +844,8 @@ mod tests {
             agent_sessions_path: tmp.join("sessions.json"),
             agent_sessions: Default::default(),
             subagent_ext_path: tmp.join("ext.ts"),
-            nexus_state_path: tmp.join("nexus.json"),
-            nexus_state: RwLock::new(NexusState::default()),
+            stella_state_path: tmp.join("nexus.json"),
+            stella_state: RwLock::new(StellaState::default()),
             mirage_state_path: tmp.join("mirage.json"),
             mirage_state: Default::default(),
             mcp: None,
@@ -960,7 +960,7 @@ mod tests {
         assert!(matches!(pending, NativeCall::AwaitingConfirmation(_)));
         let preview = backend.native_call("galaxia_disperse", json!({"tasks":tasks["tasks"],"preview_only":true}), false).await.unwrap();
         assert!(matches!(preview, NativeCall::Executed(_)));
-        assert!(state.nexus_state.read().await.swarm_rooms.is_empty());
+        assert!(state.stella_state.read().await.swarm_rooms.is_empty());
         assert!(rx.try_recv().is_err());
 
         // Foreign session/worktree fields (including per-task overrides) fail
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(hand_body["handoff_chain"], json!(["codex", "claude"]));
 
         {
-            let nexus = state.nexus_state.read().await;
+            let nexus = state.stella_state.read().await;
             let room = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap();
             assert_eq!(room.project_dir, cwd);
             let hive = room.hive.as_ref().unwrap();
@@ -1460,7 +1460,7 @@ mod tests {
         assert_ne!(other_body["room_id"], room_id);
         assert_eq!(std::fs::read_to_string(other.join("dispatch.log")).unwrap(), "claude:other\n");
         {
-            let nexus = state.nexus_state.read().await;
+            let nexus = state.stella_state.read().await;
             let active = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap();
             assert_eq!(active.hive.as_ref().unwrap().status, "running");
             let separate = nexus.swarm_rooms.iter().find(|r| Some(r.id.as_str()) == other_body["room_id"].as_str()).unwrap();
@@ -1485,7 +1485,7 @@ mod tests {
         assert_eq!(long_body["room_id"], room_id);
         assert_eq!(long_body["results"][0]["reply"], "Codex 完成实现");
         {
-            let nexus = state.nexus_state.read().await;
+            let nexus = state.stella_state.read().await;
             let run = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap().hive.as_ref().unwrap();
             assert_eq!(run.status, "completed");
             assert!(!run.paused);
@@ -1511,7 +1511,7 @@ mod tests {
         assert!(failed["results"][0]["error"].as_str().unwrap().contains("fixture exit failure"));
         assert_eq!(dispatches(), "codex:delegate\nclaude:handoff\ncodex:wait\ncodex:fail\n");
         {
-            let nexus = state.nexus_state.read().await;
+            let nexus = state.stella_state.read().await;
             let hive = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap().hive.as_ref().unwrap();
             assert_eq!(hive.status, "failed");
         }
@@ -1520,7 +1520,7 @@ mod tests {
         // command once the subprocess is definitely running. One queued
         // task must also be skipped without ever launching a process.
         {
-            let mut nexus = state.nexus_state.write().await;
+            let mut nexus = state.stella_state.write().await;
             let room = nexus.swarm_rooms.iter_mut().find(|r| r.id == room_id).unwrap();
             room.hive.as_mut().unwrap().max_concurrency = 1;
         }
@@ -1564,7 +1564,7 @@ mod tests {
             assert_eq!(metrics.active, 0);
             assert_eq!(metrics.failed, 3, "duplicate, failed worker and cancelled worker");
         }
-        let nexus = state.nexus_state.read().await;
+        let nexus = state.stella_state.read().await;
         let hive = nexus.swarm_rooms.iter().find(|r| r.id == room_id).unwrap().hive.as_ref().unwrap();
         assert_eq!(hive.status, "cancelled");
         let delegate_steps: Vec<_> = hive.steps.iter().filter(|s| s.kind == "delegate").collect();
@@ -1613,9 +1613,9 @@ mod tests {
     }
 
     #[test]
-    fn intelligent_ui_prompts_are_compact_complete_and_safe() {
-        let no_mcp = intelligent_ui_system_prompt(false);
-        let with_mcp = intelligent_ui_system_prompt(true);
+    fn iris_ui_prompts_are_compact_complete_and_safe() {
+        let no_mcp = iris_ui_system_prompt(false);
+        let with_mcp = iris_ui_system_prompt(true);
 
         for (label, prompt) in [("no_mcp", no_mcp), ("with_mcp", with_mcp)] {
             let len = prompt.chars().count();

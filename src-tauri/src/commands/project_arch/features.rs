@@ -603,9 +603,9 @@ impl Targets {
                 && (lexical(path) == key || lexical(path) == canonical_key)
                 && normalize_cwd(path) == canonical
         };
-        let rooms=state.nexus_state.read().await.swarm_rooms.iter().filter(|r|r.hive.is_none()&&same(&r.project_dir)).map(|r|(r.id.clone(),json!({"id":r.id,"title":r.title,"members":r.members.iter().map(|m|json!({"name":m.display_name,"status":m.status})).collect::<Vec<_>>()}))).collect();
+        let rooms=state.stella_state.read().await.swarm_rooms.iter().filter(|r|r.hive.is_none()&&same(&r.project_dir)).map(|r|(r.id.clone(),json!({"id":r.id,"title":r.title,"members":r.members.iter().map(|m|json!({"name":m.display_name,"status":m.status})).collect::<Vec<_>>()}))).collect();
         let tasks = state
-            .nexus_state
+            .stella_state
             .read()
             .await
             .missions
@@ -941,7 +941,7 @@ pub async fn iris_feature_catalog(
     }
     if operation == "explain" {
         let data = resolve_context(&state, &cwd, request).await?;
-        let model = state.nexus_state.read().await.brain_model.clone();
+        let model = state.stella_state.read().await.brain_model.clone();
         if model.trim().is_empty() {
             return Err("请先选择 Stella 的 Magpie 模型；离线功能说明仍可用。".into());
         }
@@ -978,7 +978,7 @@ mod tests {
         json!({"id":"health","view_id":list["scope"]["view_id"],"head":list["scope"]["head"],"catalog_revision":list["revision"]})
     }
     #[test]
-    fn scoped_evidence_link_correction_and_aster_query() {
+    fn scoped_evidence_link_correction_and_aureole_query() {
         let tmp = TempDir::new().unwrap();
         let cfg = tmp.path().join("config.json");
         let a = workspace(tmp.path(), "one");

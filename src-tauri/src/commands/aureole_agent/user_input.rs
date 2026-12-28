@@ -10,7 +10,7 @@ use std::{
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
-const EVENT: &str = "aster-user-input";
+const EVENT: &str = "aureole-user-input";
 
 fn default_true() -> bool {
     true
@@ -249,7 +249,7 @@ pub(super) async fn ask(
 }
 
 #[tauri::command]
-pub fn aster_user_input_pending() -> Vec<PendingUserInput> {
+pub fn aureole_user_input_pending() -> Vec<PendingUserInput> {
     PENDING
         .lock()
         .map(|g| snapshot_unlocked(&g))
@@ -276,7 +276,7 @@ fn validate_answers(questions: &[UserInputQuestion], answers: HashMap<String, Ve
 }
 
 #[tauri::command]
-pub fn aster_user_input_resolve(
+pub fn aureole_user_input_resolve(
     app: AppHandle,
     call_id: String,
     answers: Option<HashMap<String, Vec<String>>>,

@@ -413,7 +413,7 @@ pub(super) async fn understand(
     if packet.cues.is_empty() {
         return Err("此页没有可验证的源码符号；继续使用离线目录。".into());
     }
-    let model = state.nexus_state.read().await.brain_model.clone();
+    let model = state.stella_state.read().await.brain_model.clone();
     if model.trim().is_empty() {
         return Err("未配置 Stella 的 Magpie 模型；未发送任何资料。".into());
     }

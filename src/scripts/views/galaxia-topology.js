@@ -937,7 +937,7 @@ export function renderHiveMap(room, avatar, ui) {
 
   const chainBanner =
     chain.length > 1
-      ? `<span class="swarm-graph-chain">${esc(chain.map((k) => agentName(room, k)).join(" → "))}</span>`
+      ? `<span class="galaxia-graph-chain">${esc(chain.map((k) => agentName(room, k)).join(" → "))}</span>`
       : "";
 
   const busyTotal = [...cells.values()].filter((c) => c.busy).length;
@@ -959,9 +959,9 @@ export function renderHiveMap(room, avatar, ui) {
       </div>
     </div>
     ${deviceTags ? `<div class="hive-map-tags" aria-label="节点分组">${deviceTags}</div>` : ""}
-    <div class="hive-map-viewport" aria-label="可拖拽缩放的蜂巢拓扑图">
+    <div class="hive-map-viewport" aria-label="可拖拽缩放的 Galaxia 拓扑图">
       <div class="hive-map-stage" style="width:${width}px;height:${height}px">
-        <svg class="hive-map-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Swarm 蜂巢协作拓扑图">
+        <svg class="hive-map-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Galaxia 协作拓扑图">
           <defs>
             <marker id="hive-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
               <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--hex-edge-stroke)" />
@@ -981,7 +981,7 @@ export function renderHiveMap(room, avatar, ui) {
       </div>
       <aside class="hive-map-sheet${sheetOpen ? " is-open" : ""}" aria-label="节点详情"${sheetOpen ? "" : " hidden"}>${sheetBody}</aside>
     </div>
-    <div class="hive-map-legend" aria-label="蜂巢状态图例">
+    <div class="hive-map-legend" aria-label="Galaxia 状态图例">
       <span><i class="is-running"></i>执行中</span>
       <span><i class="is-done"></i>已完成</span>
       <span><i class="is-handoff"></i>等待 / 移交</span>
@@ -995,7 +995,7 @@ export function renderHiveMap(room, avatar, ui) {
 const embeddedTopoUi = new Map();
 
 /**
- * Mount the reusable Swarm hexagonal honeycomb topology map into any container
+ * Mount the reusable Galaxia hexagonal honeycomb topology map into any container
  * (e.g. group chat right sidebar Overview tab).
  */
 export function mountHiveTopology(host, room, { avatar, onOpenMembers } = {}) {

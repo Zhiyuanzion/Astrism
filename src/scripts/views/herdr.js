@@ -1,4 +1,4 @@
-import { createHypernovaController, renderAsterUserInput, renderHypernovaGoal, renderHypernovaPlan } from "./hypernova.js";
+import { createHypernovaController, renderAureoleUserInput, renderHypernovaGoal, renderHypernovaPlan } from "./hypernova.js";
 import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
 import { openArchModal } from "./iris-arch.js";
 import { flyStellaAvatar } from "./stella-avatar.js";
@@ -30,17 +30,17 @@ import {
   withTrailFiles, changeRelativePath, extractTurnChanges, getChangeRecordForCard,
   installChangeReviewHandlers, prepareChangeButtons,
 } from "./herdr-changes.js";
-import { installSwarmPanel, nativeRun, groupRun } from "./galaxia-panel.js";
+import { installGalaxiaPanel, nativeRun, groupRun } from "./galaxia-panel.js";
 import { closeLumenPopover, openSessionLumenPopover, syncSessionLumenIfOpen } from "./lumen-popovers.js";
 import { renderProjectHub } from "./project-hub.js";
-import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, swarmCalls, swarmResult } from "./galaxia.js";
+import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, galaxiaCalls, galaxiaResult } from "./galaxia.js";
 import { escapeHtml, notifyStore, DEFAULT_CHIEF_AVATAR, store, subscribeStore } from "../store.js";
 import { createContextMenuController, showAlertDialog, showConfirmDialog } from "../ui-utils.js";
 import { matchAgentGijinka } from "./gijinka-card.js";
 import { mountApprovals } from "./approvals.js";
 import { mountPopoverSelect } from "../popover-select.js";
-import { openNewSwarmModal, openProfileModal, renderChiefWorkspace, renderSwarmWorkspace } from "./stella.js";
-import { applyNexusStateSnapshot } from "./stella-shared.js";
+import { openNewGalaxiaModal, openProfileModal, renderChiefWorkspace, renderGalaxiaWorkspace } from "./stella.js";
+import { applyStellaStateSnapshot } from "./stella-shared.js";
 import { agentDisplayName, agentSvg, isShellSession } from "./herdr-agents.js";
 import {
   renderSafeMarkdown, timelineFragment, showTimelineBody, assistantContent, hydrateIris,
@@ -233,8 +233,8 @@ export function initHerdrView(container, hooks = {}) {
           <button class="icon-mini-btn hub-chief-edit-btn" id="hub-chief-edit-btn" type="button" title="修改名称与头像">✎</button>
         </div>
 
-        <div class="swarm-sidebar-sec is-empty" id="hub-swarm-section" hidden>
-          <div class="swarm-sidebar-list" id="hub-swarm-list"></div>
+        <div class="galaxia-sidebar-sec is-empty" id="hub-galaxia-section" hidden>
+          <div class="galaxia-sidebar-list" id="hub-galaxia-list"></div>
         </div>
 
         <div class="live-conns-strip is-hidden" id="live-conns-strip"></div>
@@ -278,7 +278,7 @@ export function initHerdrView(container, hooks = {}) {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
             <span>Lumen</span>
           </button>
-          <button type="button" class="btn btn-sm" id="swarm-open" aria-controls="swarm-panel" aria-expanded="false">
+          <button type="button" class="btn btn-sm" id="galaxia-open" aria-controls="galaxia-panel" aria-expanded="false">
             ${icon("members",15)} <span>Galaxia</span><small></small>
           </button>
           <button type="button" class="btn btn-sm" id="chief-drawer-open" hidden aria-expanded="false" title="展开/收起 Stella 面板">
@@ -329,8 +329,8 @@ export function initHerdrView(container, hooks = {}) {
           </div>
         </div>
       </div>
-      <div class="swarm-resizer" id="swarm-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
-      <aside id="swarm-panel" hidden aria-label="Galaxia 实时协作"></aside>
+      <div class="galaxia-resizer" id="galaxia-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
+      <aside id="galaxia-panel" hidden aria-label="Galaxia 实时协作"></aside>
       </div>
     </div>
   `;
@@ -349,8 +349,8 @@ export function initHerdrView(container, hooks = {}) {
   const chiefStatusEl = container.querySelector("#hub-chief-status");
   const chiefSubEl = container.querySelector("#hub-chief-sub");
   const chiefEditBtn = container.querySelector("#hub-chief-edit-btn");
-  const swarmListEl = container.querySelector("#hub-swarm-list");
-  const newSwarmBtn = container.querySelector("#btn-sidebar-new-swarm");
+  const galaxiaListEl = container.querySelector("#hub-galaxia-list");
+  const newGalaxiaBtn = container.querySelector("#btn-sidebar-new-galaxia");
   const liveConnsStripEl = container.querySelector("#live-conns-strip");
   const sessionListEl = container.querySelector("#herdr-session-list");
   const activeTitleEl = container.querySelector("#herdr-active-title");
@@ -398,11 +398,11 @@ export function initHerdrView(container, hooks = {}) {
   let pinnedPlanDom = null;
   let pendingUserInputs = [];
   const refreshUserInputBanner = () => { if (activeSubView === "chat") paintPinnedPlan(null); };
-  api.asterUserInputPending().then((list) => {
+  api.aureoleUserInputPending().then((list) => {
     pendingUserInputs = Array.isArray(list) ? list : [];
     refreshUserInputBanner();
   }).catch(() => {});
-  api.listen("aster-user-input", ({ payload }) => {
+  api.listen("aureole-user-input", ({ payload }) => {
     pendingUserInputs = Array.isArray(payload) ? payload : [];
     refreshUserInputBanner();
   });
@@ -417,7 +417,7 @@ export function initHerdrView(container, hooks = {}) {
         <button type="button" class="herdr-pinned-plan-toggle" data-pinned-toggle>${pinnedPlanCollapsed ? "展开" : "收起"}</button>
       </div>
       <div class="herdr-pinned-plan-body"><section class="turn-plan" aria-label="任务步骤"><ul data-pinned-list></ul></section></div>
-      <div data-aster-user-input hidden></div>
+      <div data-aureole-user-input hidden></div>
       <div data-hypernova-plan hidden></div>
     `;
     pinnedPlanDom = {
@@ -427,7 +427,7 @@ export function initHerdrView(container, hooks = {}) {
       current: pinnedPlanEl.querySelector("[data-pinned-current]"),
       toggle: pinnedPlanEl.querySelector("[data-pinned-toggle]"),
       list: pinnedPlanEl.querySelector("[data-pinned-list]"),
-      userInput: pinnedPlanEl.querySelector("[data-aster-user-input]"),
+      userInput: pinnedPlanEl.querySelector("[data-aureole-user-input]"),
       hypernova: pinnedPlanEl.querySelector("[data-hypernova-plan]"),
     };
     return pinnedPlanDom;
@@ -560,12 +560,12 @@ export function initHerdrView(container, hooks = {}) {
       pinnedPlanEl.classList.remove("is-collapsed");
       pinnedPlanSig = ""; pinnedPlanSid = sid;
       if (activePrompt) {
-        renderAsterUserInput(dom.userInput, activePrompt, {
-          onSubmit: (callId, answers) => api.asterUserInputResolve(callId, answers, false).catch(e => {controls.setNotice(sid, String(e?.message || e)); return false;}),
-          onCancel: (callId) => api.asterUserInputResolve(callId, null, true).catch(e => controls.setNotice(sid, String(e?.message || e))),
+        renderAureoleUserInput(dom.userInput, activePrompt, {
+          onSubmit: (callId, answers) => api.aureoleUserInputResolve(callId, answers, false).catch(e => {controls.setNotice(sid, String(e?.message || e)); return false;}),
+          onCancel: (callId) => api.aureoleUserInputResolve(callId, null, true).catch(e => controls.setNotice(sid, String(e?.message || e))),
         });
       } else {
-        renderAsterUserInput(dom.userInput,null);
+        renderAureoleUserInput(dom.userInput,null);
       }
       if (hnHasPanel) {
         renderHypernovaPlan(dom.hypernova, hn, {
@@ -611,9 +611,9 @@ export function initHerdrView(container, hooks = {}) {
           onNote: async text => Boolean(await hypernova.addNote(sid, text)),
           onSettings: () => hypernova.picker(sid,true).settings(),
           onReport: () => !controls.active(sid) && !activeStreams.has(sid) && sendChatMessage(sid,"生成 Hypernova Iris 报告"),
-          onSwarm: async roomId => {
+          onGalaxia: async roomId => {
             try {
-              if (!roomById(roomId)) applyNexusSnapshot(await api.nexusLoadState());
+              if (!roomById(roomId)) applyStellaSnapshot(await api.stellaLoadState());
               if (activeSubView !== "chat" || store.herdr.selectedSessionId !== sid) return;
               if (!roomById(roomId)) throw Error("项目群聊尚未同步，请稍后重试");
               openSwarmRoom(roomId);
@@ -630,7 +630,7 @@ export function initHerdrView(container, hooks = {}) {
       dom.list.closest(".herdr-pinned-plan-body").hidden = false;
     }
     if (pinnedPlanDom && !auxiliary) {
-      renderAsterUserInput(pinnedPlanDom.userInput,null);
+      renderAureoleUserInput(pinnedPlanDom.userInput,null);
       pinnedPlanDom.hypernova.hidden = true;
       pinnedPlanDom.head.hidden = false;
       pinnedPlanDom.list.closest(".herdr-pinned-plan-body").hidden = false;
@@ -834,7 +834,7 @@ export function initHerdrView(container, hooks = {}) {
   const chatHistoryDetailBySessionId = new Map();
   const chatHistoryLoaded = new Set();
   let historySessions = [];
-  let swarm;
+  let galaxia;
   const memberGroups = new Map();
   const memberIds = new Map();
   const memberCounts = new Map();
@@ -858,7 +858,7 @@ export function initHerdrView(container, hooks = {}) {
     // Claude sidechains can reuse the root session ID.
     for (const row of rows) memberIds.delete(conversationKey(row, "past:" + row.id));
     if (memberIds.has(resumeKey)) resumeKey = memberIds.get(resumeKey);
-    swarm?.sync();
+    galaxia?.sync();
   }
 
   let historyLoadedAt = 0;
@@ -995,7 +995,7 @@ export function initHerdrView(container, hooks = {}) {
     // Bound group transcripts belong in the group. Preserve a manually
     // opened history row and any separately registered conversation.
     const groupSessions = new Set();
-    for (const room of store.nexus.swarm_rooms || []) {
+    for (const room of store.stella.swarm_rooms || []) {
       for (const m of room.members || []) {
         if (m.agent_session_id) groupSessions.add(catalogKey(m.agent_type)+":"+m.agent_session_id);
       }
@@ -1019,7 +1019,7 @@ export function initHerdrView(container, hooks = {}) {
       r.project = r.folder ? lib.names.get(r.folder) || s.cwd.split(/[\\/]/).filter(Boolean).pop() || s.cwd : "临时聊天";
       r.memberCount = memberCounts.get(key) || 0;
       r.waiting = queues.has(sid);
-      r.busy = controls.active(sid) || r.waiting || swarmCalls(store.nexus.swarm_rooms,sid).some(hiveBusy);
+      r.busy = controls.active(sid) || r.waiting || galaxiaCalls(store.stella.swarm_rooms,sid).some(hiveBusy);
       r.attention = paused.has(sid) || pendingApprovals.has(sid) || pendingApprovals.has(s.session_id || s.agent_session_id);
       r.draft = drafts.has(sid) || attachments.has(sid);
       r.unread = lib.unread.has(key);
@@ -1298,7 +1298,7 @@ export function initHerdrView(container, hooks = {}) {
   }
   function quoteReference(text) {
     const box = activeSubView === "new_chat" ? subpanelPaneEl.querySelector("#new-chat-prompt") :
-      activeSubView.startsWith("swarm:") ? subpanelPaneEl.querySelector("#swarm-input") :
+      activeSubView.startsWith("galaxia:") ? subpanelPaneEl.querySelector("#galaxia-input") :
       activeSubView === "chat" && sessionFor(composerSid) ? promptInput : null;
     if (!box || box.disabled) return false;
     const excerpt = text.split(/\r?\n/).map(line => "> "+line).join("\n");
@@ -1398,9 +1398,9 @@ export function initHerdrView(container, hooks = {}) {
   }
   renderQuotaDock();
 
-  const isSwarmPluginActive = () => Boolean(getService("galaxia"));
-  const canShowSwarmTopbar = () => Boolean(getService("galaxia")?.showTopbarButton?.());
-  const canUseSwarmSlash = () => Boolean(getService("galaxia")?.enableSlashCommand?.());
+  const isGalaxiaPluginActive = () => Boolean(getService("galaxia"));
+  const canShowGalaxiaTopbar = () => Boolean(getService("galaxia")?.showTopbarButton?.());
+  const canUseGalaxiaSlash = () => Boolean(getService("galaxia")?.enableSlashCommand?.());
   function syncLumenTopbarUi() {
     const lumenBtn = container.querySelector("#lumen-session-btn");
     if (!lumenBtn) return;
@@ -1408,13 +1408,13 @@ export function initHerdrView(container, hooks = {}) {
     const hasSid = Boolean(store.herdr.selectedSessionId);
     lumenBtn.hidden = !isChat || !hasSid || !Boolean(getService("lumen"));
   }
-  function syncSwarmPluginUi() {
+  function syncGalaxiaPluginUi() {
     const isProjectHub = activeSubView.startsWith("project:");
-    const swarmOpenBtn = container.querySelector("#swarm-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = activeSubView.startsWith("swarm:") || isProjectHub || !canShowSwarmTopbar();
+    const galaxiaOpenBtn = container.querySelector("#galaxia-open");
+    if (galaxiaOpenBtn) galaxiaOpenBtn.hidden = activeSubView.startsWith("galaxia:") || isProjectHub || !canShowGalaxiaTopbar();
     syncLumenTopbarUi();
-    if (activeSubView.startsWith("swarm:") || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
-    else swarm?.sync();
+    if (activeSubView.startsWith("galaxia:") || isProjectHub || !isGalaxiaPluginActive()) galaxia?.close({ restore: false });
+    else galaxia?.sync();
   }
 
   let serviceSet="";
@@ -1424,12 +1424,12 @@ export function initHerdrView(container, hooks = {}) {
   };
   let irisStateSig = currentIrisSig();
   subscribeStore((topic) => {
-    if (topic === "nexus") {
+    if (topic === "stella") {
       scheduleSidebar();
     }
     if (topic === "agent-catalog") void refresh();
     if (topic === "plugins" || topic === "plugin:galaxia") {
-      syncSwarmPluginUi();
+      syncGalaxiaPluginUi();
     }
     if (topic === "plugins" || topic === "plugin:lumen") {
       syncLumenTopbarUi();
@@ -1461,7 +1461,7 @@ export function initHerdrView(container, hooks = {}) {
         const cur = past ? { id, agent: past.agent, model: detailsBySessionId.get(id)?.model || past.model }
           : store.herdr.agentSessions.find((s) => s.id === id);
         if (cur) mountChatComposerPickers(cur);
-      } else if (activeSubView.startsWith("swarm:")) {
+      } else if (activeSubView.startsWith("galaxia:")) {
         const fields = [...subpanelPaneEl.querySelectorAll("textarea,input")].map((e) => [e.id, e.name, e.value, e.checked]);
         renderSubpanel(activeSubView);
         subpanelPaneEl.querySelectorAll("textarea,input").forEach((e, i) => {
@@ -1620,7 +1620,7 @@ export function initHerdrView(container, hooks = {}) {
     const isChat = effectiveView === "chat";
     const isChief = effectiveView === "chief";
     const isProjectHub = effectiveView.startsWith("project:");
-    const isOrch = isChief || effectiveView.startsWith("swarm:");
+    const isOrch = isChief || effectiveView.startsWith("galaxia:");
     chatPaneEl.classList.toggle("is-hidden", !isChat);
     composerWrapEl.classList.toggle("is-hidden", !isChat);
     subpanelPaneEl.classList.toggle("is-hidden", isChat);
@@ -1645,12 +1645,12 @@ export function initHerdrView(container, hooks = {}) {
         el.querySelector("[data-open-project]")?.removeAttribute("aria-current");
       }
     }
-    const swarmOpenBtn = container.querySelector("#swarm-open");
+    const galaxiaOpenBtn = container.querySelector("#galaxia-open");
     const chiefDrawerBtn = container.querySelector("#chief-drawer-open");
-    if (swarmOpenBtn) swarmOpenBtn.hidden = (isOrch && !isChief) || isProjectHub || !canShowSwarmTopbar();
+    if (galaxiaOpenBtn) galaxiaOpenBtn.hidden = (isOrch && !isChief) || isProjectHub || !canShowGalaxiaTopbar();
     if (chiefDrawerBtn) chiefDrawerBtn.hidden = !isChief;
     syncLumenTopbarUi();
-    if ((isOrch && !isChief) || isProjectHub || !isSwarmPluginActive()) swarm?.close({ restore: false });
+    if ((isOrch && !isChief) || isProjectHub || !isGalaxiaPluginActive()) galaxia?.close({ restore: false });
     if (isProjectHub) closeLumenPopover({ restoreFocus: false });
 
     if (!isChat) {
@@ -1666,12 +1666,12 @@ export function initHerdrView(container, hooks = {}) {
           btn.classList.remove("is-active");
         }
         showChiefTitle();
-      } else if (effectiveView.startsWith("swarm:")) {
+      } else if (effectiveView.startsWith("galaxia:")) {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
           btn.classList.remove("is-active");
         }
-        const rid = effectiveView.slice(6);
-        const rm = (store.nexus.swarm_rooms || []).find((r) => r.id === rid);
+        const rid = effectiveView.slice(8);
+        const rm = (store.stella.swarm_rooms || []).find((r) => r.id === rid);
         activeTitleEl.textContent = rm?.title || "群聊";
       } else if (isProjectHub) {
         for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
@@ -1688,7 +1688,7 @@ export function initHerdrView(container, hooks = {}) {
         activeTitleEl.textContent = ({trees:"Git 工作树",hooks:"Agent Hooks"})[effectiveView] || navDef?.sub || navDef?.label || "";
       }
       renderSubpanel(effectiveView);
-      if ((!isOrch || isChief) && !isProjectHub && isSwarmPluginActive()) swarm?.sync();
+      if ((!isOrch || isChief) && !isProjectHub && isGalaxiaPluginActive()) galaxia?.sync();
     } else {
       for (const btn of navListEl.querySelectorAll(".harness-nav-item")) {
         btn.classList.toggle("is-active", btn.dataset.subview === "chat");
@@ -1723,10 +1723,10 @@ export function initHerdrView(container, hooks = {}) {
         liveItems.push({ id: s.id, agent: s.agent, status: "working", is_live: true });
       }
     }
-    for (const r of store.nexus?.swarm_rooms || []) {
+    for (const r of store.stella?.swarm_rooms || []) {
       for (const m of r.members || []) {
         if (m.status !== "working" || !m.agent_type) continue;
-        const sid = `swarm:${r.id}`;
+        const sid = `galaxia:${r.id}`;
         const key = `${sid}:${m.effective_id || m.id || m.agent_type}`;
         if (seenIds.has(key)) continue;
         seenIds.add(key);
@@ -1871,8 +1871,8 @@ export function initHerdrView(container, hooks = {}) {
 
   function mergeHiveRoomsSnapshot(rooms) {
     if (!Array.isArray(rooms)) return;
-    const priorHive = new Map((store.nexus.swarm_rooms || []).filter((r) => r.hive).map((r) => [r.id, r]));
-    store.nexus.swarm_rooms = rooms.map((r) => {
+    const priorHive = new Map((store.stella.swarm_rooms || []).filter((r) => r.hive).map((r) => [r.id, r]));
+    store.stella.swarm_rooms = rooms.map((r) => {
       const old = priorHive.get(r.id);
       if (!old) return r;
       const oldTime = Number(old.updated_at_ms || 0);
@@ -1882,16 +1882,16 @@ export function initHerdrView(container, hooks = {}) {
     });
   }
 
-  function applyNexusSnapshot(next, {syncPanel = true} = {}) {
+  function applyStellaSnapshot(next, {syncPanel = true} = {}) {
     if (!next) return;
-    applyNexusStateSnapshot(next, { mergeRooms: mergeHiveRoomsSnapshot, notify: false });
-    store.nexus.online = true;
-    store.nexus.error = "";
-    if (syncPanel) swarm?.sync();
+    applyStellaStateSnapshot(next, { mergeRooms: mergeHiveRoomsSnapshot, notify: false });
+    store.stella.online = true;
+    store.stella.error = "";
+    if (syncPanel) galaxia?.sync();
   }
 
-  function regularSwarmRooms() {
-    return (store.nexus.swarm_rooms || []).filter((r) => r && !r.hive);
+  function regularGalaxiaRooms() {
+    return (store.stella.swarm_rooms || []).filter((r) => r && !r.hive);
   }
 
   function roomFolderId(room, folderIdSet) {
@@ -1899,63 +1899,63 @@ export function initHerdrView(container, hooks = {}) {
     return fid && folderIdSet.has(fid) ? fid : null;
   }
 
-  function renderSwarmRoomRow(r, { projectBound = false } = {}) {
+  function renderGalaxiaRoomRow(r, { projectBound = false } = {}) {
     const rid = String(r.id || "");
-    const active = activeSubView === `swarm:${rid}` ? "is-active" : "";
+    const active = activeSubView === `galaxia:${rid}` ? "is-active" : "";
     const workingCount = (r.members || []).filter((m) => m.status === "working").length;
     const avatars = (r.members || [])
       .slice(0, 4)
       .map(
         (m) =>
-          `<span class="swarm-mini-ava ${m.status === "working" ? "is-working" : ""}">${m.avatar ? `<img class="swarm-avatar-img" src="${escapeHtml(m.avatar)}" alt="" />` : agentSvg(m.agent_type, customAgentIconByType)}</span>`
+          `<span class="galaxia-mini-ava ${m.status === "working" ? "is-working" : ""}">${m.avatar ? `<img class="galaxia-avatar-img" src="${escapeHtml(m.avatar)}" alt="" />` : agentSvg(m.agent_type, customAgentIconByType)}</span>`
       )
       .join("");
     const tip = projectBound
       ? `${r.title} · 项目统筹群聊${r.goal ? ` — ${r.goal}` : ""}`
       : r.title;
     return `
-      <div class="swarm-room-row ${projectBound ? "is-project-bound " : ""}${active}" data-swarm-room="${escapeHtml(rid)}" title="${escapeHtml(tip)}">
-        <div class="swarm-room-main">
-          <div class="swarm-room-avatars">${avatars}</div>
-          <span class="swarm-room-title">${escapeHtml(r.title)}</span>
-          ${projectBound ? `<span class="swarm-room-kind" title="项目统筹群聊">群聊</span>` : ""}
+      <div class="galaxia-room-row ${projectBound ? "is-project-bound " : ""}${active}" data-galaxia-room="${escapeHtml(rid)}" title="${escapeHtml(tip)}">
+        <div class="galaxia-room-main">
+          <div class="galaxia-room-avatars">${avatars}</div>
+          <span class="galaxia-room-title">${escapeHtml(r.title)}</span>
+          ${projectBound ? `<span class="galaxia-room-kind" title="项目统筹群聊">群聊</span>` : ""}
         </div>
-        <span class="swarm-room-meta">
-          ${r.hive ? `<span class="conv-age">${hiveProgress(r)}</span>` : workingCount > 0 ? `<span class="swarm-working-dot"></span>` : `<span class="conv-age">${(r.messages || []).length}</span>`}
-          <button class="icon-mini-btn swarm-room-del" type="button" data-swarm-del="${escapeHtml(rid)}" ${hiveBusy(r) ? "disabled" : ""} title="${hiveBusy(r) ? "蜂巢运行中" : "删除群聊"}">×</button>
+        <span class="galaxia-room-meta">
+          ${r.hive ? `<span class="conv-age">${hiveProgress(r)}</span>` : workingCount > 0 ? `<span class="galaxia-working-dot"></span>` : `<span class="conv-age">${(r.messages || []).length}</span>`}
+          <button class="icon-mini-btn galaxia-room-del" type="button" data-galaxia-del="${escapeHtml(rid)}" ${hiveBusy(r) ? "disabled" : ""} title="${hiveBusy(r) ? "Galaxia 协作运行中" : "删除群聊"}">×</button>
         </span>
       </div>
     `;
   }
 
   function renderOrchestratorSidebar() {
-    if (!chiefCardEl || !swarmListEl) return;
-    const chiefName = store.nexus.chief_name || "Stella";
-    const chiefAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
+    if (!chiefCardEl || !galaxiaListEl) return;
+    const chiefName = store.stella.chief_name || "Stella";
+    const chiefAvatar = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
     if (chiefAvatarEl && chiefAvatarEl.getAttribute("src") !== chiefAvatar) {
       chiefAvatarEl.setAttribute("src", chiefAvatar);
     }
     if (activeSubView === "chief") showChiefTitle();
     if (chiefNameEl) chiefNameEl.textContent = chiefName;
     if (chiefStatusEl) {
-      chiefStatusEl.textContent = store.nexus.thinking ? "思考中" : "就绪";
-      chiefStatusEl.classList.toggle("is-busy", Boolean(store.nexus.thinking));
+      chiefStatusEl.textContent = store.stella.thinking ? "思考中" : "就绪";
+      chiefStatusEl.classList.toggle("is-busy", Boolean(store.stella.thinking));
     }
     if (chiefSubEl) {
-      chiefSubEl.textContent = `${(store.nexus.memories || []).length} 记忆 · ${(store.nexus.missions || []).length} 任务`;
+      chiefSubEl.textContent = `${(store.stella.memories || []).length} 记忆 · ${(store.stella.missions || []).length} 任务`;
     }
     chiefCardEl.classList.toggle("is-active", activeSubView === "chief");
-    chiefCardEl.classList.toggle("is-busy", Boolean(store.nexus.thinking));
+    chiefCardEl.classList.toggle("is-busy", Boolean(store.stella.thinking));
 
     const folderIdSet = new Set(projectFolders.map((f) => f.id));
-    const rooms = regularSwarmRooms().filter((r) => !roomFolderId(r, folderIdSet));
-    const swarmSecEl = container.querySelector("#hub-swarm-section");
-    if (swarmSecEl) {
-      swarmSecEl.classList.toggle("is-empty", rooms.length === 0);
-      swarmSecEl.hidden = rooms.length === 0;
+    const rooms = regularGalaxiaRooms().filter((r) => !roomFolderId(r, folderIdSet));
+    const galaxiaSecEl = container.querySelector("#hub-galaxia-section");
+    if (galaxiaSecEl) {
+      galaxiaSecEl.classList.toggle("is-empty", rooms.length === 0);
+      galaxiaSecEl.hidden = rooms.length === 0;
     }
-    swarmListEl.innerHTML = rooms.length
-      ? rooms.map((r) => renderSwarmRoomRow(r)).join("")
+    galaxiaListEl.innerHTML = rooms.length
+      ? rooms.map((r) => renderGalaxiaRoomRow(r)).join("")
       : "";
   }
 
@@ -2035,7 +2035,7 @@ export function initHerdrView(container, hooks = {}) {
     // repaint when something visible actually changed.
     const sig = JSON.stringify([
       selectedSessionId, activeSubView, recentDirs, [...removedFolders],
-      regularSwarmRooms().map(r => [r.id, r.title, r.goal || "", r.project_dir || "", (r.messages || []).length, (r.members || []).filter(m => m.status === "working").length]),
+      regularGalaxiaRooms().map(r => [r.id, r.title, r.goal || "", r.project_dir || "", (r.messages || []).length, (r.members || []).filter(m => m.status === "working").length]),
       rows.map(r => [r.sid,r.key,r.time,r.created,r.session.title,r.session.cwd,r.session.model,r.session.branch,
         r.unread,r.attention,r.busy,r.waiting,r.draft,r.archived,r.memberCount]),
       sessions.map((s) => [s.id, s.agent, s.title, s.is_live, s.status, s.activity, s.updated_at, s.instance_id, s.exit_code]),
@@ -2044,7 +2044,7 @@ export function initHerdrView(container, hooks = {}) {
     sidebarSig = sig;
     renderLiveConnections();
 
-    // The sidebar, new-chat picker and swarm dialogs share one directory list.
+    // The sidebar, new-chat picker and galaxia dialogs share one directory list.
     const folderMap = new Map();
     const registerFolder = path => {
       const id = folderId(path);
@@ -2064,7 +2064,7 @@ export function initHerdrView(container, hooks = {}) {
     renderOrchestratorSidebar();
 
     const projectRoomsByFolder = new Map();
-    for (const r of regularSwarmRooms()) {
+    for (const r of regularGalaxiaRooms()) {
       const fid = roomFolderId(r, folderIdSet);
       if (!fid) continue;
       if (!projectRoomsByFolder.has(fid)) projectRoomsByFolder.set(fid, []);
@@ -2075,7 +2075,7 @@ export function initHerdrView(container, hooks = {}) {
         const boundRooms = projectRoomsByFolder.get(args.id) || [];
         if (boundRooms.length) {
           const roomRowsHtml = boundRooms
-            .map((r) => renderSwarmRoomRow(r, { projectBound: true }))
+            .map((r) => renderGalaxiaRoomRow(r, { projectBound: true }))
             .join("");
           const baseRows = args.rows === '<div class="library-empty">暂无会话</div>' ? "" : args.rows;
           return folderBlock({ ...args, rows: roomRowsHtml + baseRows });
@@ -2371,7 +2371,7 @@ export function initHerdrView(container, hooks = {}) {
         : -1;
       rows.splice(at < 0 ? rows.length : at, 0, { entry, index: -1, content: `ui:${wid}` });
     }
-    for (const call of swarmCalls(store.nexus.swarm_rooms, terminalHasTranscript!==null ? "terminal:"+sid : sid)) {
+    for (const call of galaxiaCalls(store.stella.swarm_rooms, terminalHasTranscript!==null ? "terminal:"+sid : sid)) {
       const at = rows.findIndex(r => (r.call?.created_at_ms || r.entry?.timestamp_ms ||
         Date.parse(r.turn?.timestamp)) > call.created_at_ms);
       const row = {
@@ -2425,7 +2425,7 @@ export function initHerdrView(container, hooks = {}) {
         ? turnText(prevRow.turn)
         : prevRow?.entry?.kind === "prompt" ? prevRow.entry.content : "";
       const afterSkillCommand = Boolean(prevText && isSkillCommandText(prevText));
-      const html = row.call ? swarmResult(row.call, renderSafeMarkdown)
+      const html = row.call ? galaxiaResult(row.call, renderSafeMarkdown)
         : row.turn ? renderTurnHtml(row.turn, bodies, terminalHasTranscript === null, { afterSkillCommand, sessionId: sid })
         : row.entry ? renderChatEntryHtml(row.entry, row.index, bodies, terminalHasTranscript === null, { afterSkillCommand, sessionId: sid })
         : `<div class="account-note herdr-earlier">${escapeHtml(row.note)}${row.earlier ? '<button type="button" class="btn btn-sm" data-load-earlier>加载更早消息</button>' : ""}</div>`;
@@ -2693,7 +2693,7 @@ export function initHerdrView(container, hooks = {}) {
     oldRunNote.hidden = !legacyRun(sid);
     syncAcpInstallNote(sid, chatSession, pastEntry);
     const displaySession = chatSession || (pastEntry && {id: sid, agent: pastEntry.agent, model: detailsBySessionId.get(sid)?.model || pastEntry.model});
-    swarm?.sync();
+    galaxia?.sync();
     setApprovalSession(composerSid);
     controls.update({sid: composerSid, chat: chatSession, past: pastEntry, term: termSession,
       connection: sid === subscribedSessionId ? store.herdr.wsStatus : termSession?.is_live ? "error" : "idle",
@@ -3040,7 +3040,7 @@ export function initHerdrView(container, hooks = {}) {
           if (sid) selectSession(sid);
         },
         openRoom: (rid) => {
-          if (rid) openSwarmRoom(rid);
+          if (rid) openGalaxiaRoom(rid);
         },
         openProject,
         avatar: (t) => agentSvg(t, customAgentIconByType),
@@ -3065,7 +3065,7 @@ export function initHerdrView(container, hooks = {}) {
         agentDisplayName: (t) => agentDisplayName(t, agentsCatalog),
         isSessionRunning: controls.active,
         openHerdrSession: (sid) => selectSession(sid),
-        openSwarmRoom: (rid) => switchSubView(`swarm:${rid}`),
+        openGalaxiaRoom: (rid) => switchSubView(`galaxia:${rid}`),
         openPlugins: hooks.openPlugins,
         getProjectFolders: () => projectFolders,
         onStateChange: ({feedUpdated = false} = {}) => {
@@ -3079,9 +3079,9 @@ export function initHerdrView(container, hooks = {}) {
       return;
     }
 
-    if (viewName.startsWith("swarm:")) {
-      const roomId = viewName.slice(6);
-      if (store.nexus.swarm_rooms?.find(r => r.id === roomId)?.hive) {
+    if (viewName.startsWith("galaxia:")) {
+      const roomId = viewName.slice(8);
+      if (store.stella.swarm_rooms?.find(r => r.id === roomId)?.hive) {
         renderHive(subpanelPaneEl, roomById(roomId), {
           markdown: renderSafeMarkdown,
           avatar: type => agentSvg(type, customAgentIconByType),
@@ -3092,8 +3092,8 @@ export function initHerdrView(container, hooks = {}) {
         });
         return;
       }
-      renderSwarmWorkspace(subpanelPaneEl, roomId, {
-        onSwarm: (goal, input) => launchHive(goal, input, viewName),
+      renderGalaxiaWorkspace(subpanelPaneEl, roomId, {
+        onGalaxia: (goal, input) => launchHive(goal, input, viewName),
         renderSafeMarkdown,
         agentSvg: (t) => agentSvg(t, customAgentIconByType),
         getProjectFolders: () => projectFolders,
@@ -3102,14 +3102,14 @@ export function initHerdrView(container, hooks = {}) {
         ensureAgentCatalog: (agentType) => ensureAgentCatalog(agentType),
         isAgentCatalogLoaded: (agentType) => isAgentCatalogLoaded(agentType),
         onRoomDeleted: (rid) => {
-          if (activeSubView === `swarm:${rid}`) {
+          if (activeSubView === `galaxia:${rid}`) {
             switchSubView("chief");
           }
         },
         onStateChange: () => {
           renderOrchestratorSidebar();
           if (activeSubView === viewName) {
-            const rm = (store.nexus.swarm_rooms || []).find((r) => r.id === roomId);
+            const rm = (store.stella.swarm_rooms || []).find((r) => r.id === roomId);
             if (!rm) {
               switchSubView("chief");
               return;
@@ -3666,7 +3666,7 @@ export function initHerdrView(container, hooks = {}) {
     const sessionObj = sessionFor(cleanSid);
     const title = sessionObj ? conversationTitle(sessionObj, cleanSid) : activeTitleEl?.textContent || cleanSid;
     syncSessionLumenIfOpen(container.querySelector("#lumen-session-btn"), cleanSid, cwd, title);
-    if (isSwarmPluginActive()) swarm?.sync();
+    if (isGalaxiaPluginActive()) galaxia?.sync();
   }
 
   async function selectSession(sessionId,automatic=false) {
@@ -4133,7 +4133,7 @@ export function initHerdrView(container, hooks = {}) {
   navListEl.addEventListener("click", (e) => {
     const btn = e.target.closest(".harness-nav-item[data-subview]");
     if (!btn) return;
-    if (btn.dataset.subview === "new_swarm") openCreateSwarmDialog();
+    if (btn.dataset.subview === "new_swarm") openCreateGalaxiaDialog();
     else openCurrentFolderChat();
   });
 
@@ -4141,13 +4141,13 @@ export function initHerdrView(container, hooks = {}) {
     const chip = e.target.closest(".live-conn-chip[data-sid]");
     if (!chip) return;
     const targetSid = chip.dataset.sid || "";
-    if (targetSid.startsWith("swarm:")) openSwarmRoom(targetSid.slice(6));
+    if (targetSid.startsWith("galaxia:")) openGalaxiaRoom(targetSid.slice(8));
     else selectSession(targetSid);
   });
 
   sessionListEl.addEventListener("click", (e) => {
-    if (e.target.closest("[data-swarm-del], [data-swarm-room]")) {
-      handleSwarmRowClick(e);
+    if (e.target.closest("[data-galaxia-del], [data-galaxia-room]")) {
+      handleGalaxiaRowClick(e);
       return;
     }
     const menu = e.target.closest("[data-chat-menu],[data-folder-menu],[data-section-menu]");
@@ -4198,14 +4198,14 @@ export function initHerdrView(container, hooks = {}) {
     if (row) {
       const sid = row.dataset.sid || row.dataset.past;
       const showMembers = e.target.closest("[data-chat-members]");
-      if (showMembers && swarm.isOpen() && activeSubView==="chat" && store.herdr.selectedSessionId===sid) {
-        swarm.close();
+      if (showMembers && galaxia.isOpen() && activeSubView==="chat" && store.herdr.selectedSessionId===sid) {
+        galaxia.close();
         return;
       }
       selectSession(sid);
       if (showMembers) {
         const session=sessionFor(sid);
-        swarm.open(session ? "native:"+conversationKey(session,sid) : null,"members");
+        galaxia.open(session ? "native:"+conversationKey(session,sid) : null,"members");
       }
       return;
     }
@@ -4585,7 +4585,7 @@ export function initHerdrView(container, hooks = {}) {
 
   api.listen("herdr-session-bound", ({payload}) => {
     if (bindNativeSession(payload?.session_id,payload?.agent_session_id)) {
-      swarm?.sync();
+      galaxia?.sync();
       renderSidebar();
       notifyStore("herdr");
     }
@@ -4802,10 +4802,10 @@ export function initHerdrView(container, hooks = {}) {
           if (scan === historyRequest) historyLoadedAt = 0;
         });
     }
-    const [sessionsRes, agentSessionsRes, nexusRes, activityRes, agentsRes] = await Promise.allSettled([
+    const [sessionsRes, agentSessionsRes, stellaRes, activityRes, agentsRes] = await Promise.allSettled([
       checkConnection(sequence),
       api.herdrAgentList(),
-      api.nexusLoadState(),
+      api.stellaLoadState(),
       api.scanHerdrActivity(),
       api.listAgents(),
     ]);
@@ -4814,7 +4814,7 @@ export function initHerdrView(container, hooks = {}) {
       agentsCatalog = agentsRes.value;
       store.herdr.agents = agentsRes.value;
     }
-    if (nexusRes.status === "fulfilled" && nexusRes.value) applyNexusSnapshot(nexusRes.value);
+    if (stellaRes.status === "fulfilled" && stellaRes.value) applyStellaSnapshot(stellaRes.value);
     const freshTerminals = sessionsRes.status === "fulfilled" && Array.isArray(sessionsRes.value);
     if (freshTerminals) updateTerminalRows(sessionsRes.value);
     if (revision === sessionRevision && agentSessionsRes.status === "fulfilled" && Array.isArray(agentSessionsRes.value)) {
@@ -4856,7 +4856,7 @@ export function initHerdrView(container, hooks = {}) {
       !subpanelPaneEl.querySelector("#new-chat-prompt")?.value &&
       agentPickerSignature !== currentAgentPickerSignature(getEnabledAgents());
     const isOrchMounted =
-      (activeSubView === "chief" || activeSubView.startsWith("swarm:")) &&
+      (activeSubView === "chief" || activeSubView.startsWith("galaxia:")) &&
       Boolean(subpanelPaneEl.querySelector(".orch-shell"));
 
     const selId = store.herdr.selectedSessionId;
@@ -4886,7 +4886,7 @@ export function initHerdrView(container, hooks = {}) {
         if (refreshNewChatPicker) {
           renderSubpanel(activeSubView);
         } else if (
-          (activeSubView === "chief" || activeSubView.startsWith("swarm:")) &&
+          (activeSubView === "chief" || activeSubView.startsWith("galaxia:")) &&
           !isOrchMounted
         ) {
           renderSubpanel(activeSubView);
@@ -4898,17 +4898,17 @@ export function initHerdrView(container, hooks = {}) {
       else if (refreshNewChatPicker) {
         renderSubpanel(activeSubView);
       } else if (
-        (activeSubView === "chief" || activeSubView.startsWith("swarm:")) &&
+        (activeSubView === "chief" || activeSubView.startsWith("galaxia:")) &&
         !isOrchMounted
       ) {
         renderSubpanel(activeSubView);
       }
     }
-    if (activeSubView.startsWith("swarm:") && (roomById(activeSubView.slice(6))?.hive || swarmCalls(store.nexus.swarm_rooms,activeSubView).length)) {
+    if (activeSubView.startsWith("galaxia:") && (roomById(activeSubView.slice(8))?.hive || galaxiaCalls(store.stella.swarm_rooms,activeSubView).length)) {
       subpanelPaneEl.__orchPaintSwarmFeed?.(true);
     }
-    if (activeSubView === "chief" && isSwarmPluginActive()) {
-      swarm?.sync();
+    if (activeSubView === "chief" && isGalaxiaPluginActive()) {
+      galaxia?.sync();
       subpanelPaneEl.__stellaStarmapCtrl?.syncActivity();
     }
     // Keep the open pane's transcript current without blocking the poll.
@@ -4937,8 +4937,8 @@ export function initHerdrView(container, hooks = {}) {
   retryBtn.addEventListener("click", refresh);
 
   function showChiefTitle() {
-    const name = store.nexus.chief_name || "Stella";
-    const src = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
+    const name = store.stella.chief_name || "Stella";
+    const src = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
     let button = activeTitleEl.querySelector(".chief-title-button");
     if (!button) {
       button = document.createElement("button");
@@ -4972,9 +4972,9 @@ export function initHerdrView(container, hooks = {}) {
 
   container.addEventListener("stella-open-chat", e => openChief(e.target));
 
-  function openSwarmRoom(roomId) {
+  function openGalaxiaRoom(roomId) {
     if (!roomId) return;
-    switchSubView(`swarm:${roomId}`);
+    switchSubView(`galaxia:${roomId}`);
     renderSidebar();
   }
 
@@ -4992,15 +4992,15 @@ export function initHerdrView(container, hooks = {}) {
           showChiefTitle();
           renderSubpanel("chief");
         }
-        notifyStore("nexus");
+        notifyStore("stella");
       },
     });
   });
 
-  function roomById(id) { return store.nexus.swarm_rooms?.find(r => r.id === id); }
+  function roomById(id) { return store.stella.swarm_rooms?.find(r => r.id === id); }
   function mergeHive(room) {
     const old = roomById(room.id);
-    if (!old) store.nexus.swarm_rooms.unshift(room);
+    if (!old) store.stella.swarm_rooms.unshift(room);
     else if (
       Number(room.updated_at_ms || 0) >= Number(old.updated_at_ms || 0) ||
       (room.messages || []).length >= (old.messages || []).length
@@ -5011,14 +5011,14 @@ export function initHerdrView(container, hooks = {}) {
   }
   const hiveLaunching = new Set();
   function defaultLeadAgent(origin) {
-    const session = origin && origin !== "chief" && !origin.startsWith("swarm:") ? sessionFor(origin) : null;
+    const session = origin && origin !== "chief" && !origin.startsWith("galaxia:") ? sessionFor(origin) : null;
     const enabled = getEnabledAgents();
     const match = session?.agent && enabled.find(a => a.agent_type === session.agent || a.agent_type === catalogKey(session.agent));
     return match?.agent_type || selectedNewChatAgent || enabled[0]?.agent_type || session?.agent || "";
   }
   function defaultHiveDir(origin) {
-    const group = origin?.startsWith("swarm:");
-    if (group) return roomById(origin.slice(6))?.project_dir || projectFolders[0]?.path || "";
+    const group = origin?.startsWith("galaxia:");
+    if (group) return roomById(origin.slice(8))?.project_dir || projectFolders[0]?.path || "";
     const session = origin && origin !== "chief" ? sessionFor(origin) : null;
     return session?.cwd || selectedLocalProject() || projectFolders[0]?.path || "";
   }
@@ -5027,7 +5027,7 @@ export function initHerdrView(container, hooks = {}) {
     const cleanCwd = String(cwd || "").trim();
     if (!cleanGoal) throw new Error("请输入任务目标。");
     if (!cleanCwd) throw new Error("请先选择项目目录。");
-    const group = origin?.startsWith("swarm:");
+    const group = origin?.startsWith("galaxia:");
     const fresh = !origin;
     const launchKey = origin || "new_chat";
     if (hiveLaunching.has(launchKey)) return null;
@@ -5047,7 +5047,7 @@ export function initHerdrView(container, hooks = {}) {
       }
       const deck = deckSelection(chosenLead);
       const sourceTitle = group
-        ? (roomById(origin.slice(6))?.title || "群聊")
+        ? (roomById(origin.slice(8))?.title || "群聊")
         : session
           ? conversationTitle(session, origin)
           : cleanGoal.slice(0, 48);
@@ -5079,7 +5079,7 @@ export function initHerdrView(container, hooks = {}) {
       } else {
         renderConversation();
       }
-      swarm.open(room.id, "board");
+      galaxia.open(room.id, "board");
       return room;
     } finally {
       hiveLaunching.delete(launchKey);
@@ -5096,7 +5096,7 @@ export function initHerdrView(container, hooks = {}) {
       }
       return;
     }
-    if (origin.startsWith("swarm:")) {
+    if (origin.startsWith("galaxia:")) {
       if (input?.setCustomValidity) {
         input.setCustomValidity(message);
         input.reportValidity?.();
@@ -5108,13 +5108,13 @@ export function initHerdrView(container, hooks = {}) {
     controls.setNotice(origin, message);
   }
   function launchHive(initial, input, origin) {
-    if (!isSwarmPluginActive() || !canUseSwarmSlash()) {
+    if (!isGalaxiaPluginActive() || !canUseGalaxiaSlash()) {
       notifyHiveLaunch(origin, input, "Galaxia 插件已停用或未启用 /galaxia 命令，请在插件面板中开启。");
       return;
     }
     const original = input?.value;
     const cleanGoal = String(initial || "").trim();
-    const group = origin?.startsWith("swarm:");
+    const group = origin?.startsWith("galaxia:");
     const fresh = !origin;
     const sid = fresh ? NEW_FILES : origin;
     if (input && !group && attachments.has(sid)) {
@@ -5137,7 +5137,7 @@ export function initHerdrView(container, hooks = {}) {
 
   registerFeatureNavigation(async (action,d,id)=>{
     const cwd=d.scope.cwd;
-    if(action==="stella"&&store.nexus.brainTurnId)throw Error("Stella 正在回复，请在这轮结束后再添加功能。");
+    if(action==="stella"&&store.stella.brainTurnId)throw Error("Stella 正在回复，请在这轮结束后再添加功能。");
     if(action==="room"&&!d.rooms.some(r=>r.id===id&&d.links.rooms.includes(id)))throw Error("此群聊已不在项目内");
     if(action==="session"&&!d.sessions.some(r=>r.id===id&&d.links.sessions.includes(id)))throw Error("会话已不在项目内");
     let created=null;
@@ -5153,12 +5153,12 @@ export function initHerdrView(container, hooks = {}) {
     if(created)return openById(created.id,true);
     if(action==="git")return openGit(cwd);
     if(action==="session")return openById(id,true);
-    if(action==="create")return openCreateSwarmDialog(d);
+    if(action==="create")return openCreateGalaxiaDialog(d);
     if(action==="stella"){stageFeature("stella",d);openChief();const input=subpanelPaneEl.querySelector("#chief-input");if(input)mountFeatureChip("stella",input);return;}
-    if(action==="room"){stageFeature("room:"+id,d);openSwarmRoom(id);}
+    if(action==="room"){stageFeature("room:"+id,d);openGalaxiaRoom(id);}
   });
-  function openCreateSwarmDialog(feature=null) {
-    openNewSwarmModal({
+  function openCreateGalaxiaDialog(feature=null) {
+    openNewGalaxiaModal({
       agentSvgFn: (t) => agentSvg(t, customAgentIconByType),
       projectFolders: feature?.scope ? [{path:feature.scope.cwd}] : projectFolders,
       getAgentModelOptions: (agentType) => catalogModelOptions(agentType),
@@ -5171,18 +5171,18 @@ export function initHerdrView(container, hooks = {}) {
         }
         sidebarSig = "";
         renderSidebar();
-        if (roomId) openSwarmRoom(roomId);
+        if (roomId) openGalaxiaRoom(roomId);
       },
     });
   }
 
-  newSwarmBtn?.addEventListener("click", openCreateSwarmDialog);
+  newGalaxiaBtn?.addEventListener("click", openCreateGalaxiaDialog);
 
-  async function handleSwarmRowClick(e) {
-    const delBtn = e.target.closest("[data-swarm-del]");
+  async function handleGalaxiaRowClick(e) {
+    const delBtn = e.target.closest("[data-galaxia-del]");
     if (delBtn) {
       e.stopPropagation();
-      const rid = delBtn.dataset.swarmDel;
+      const rid = delBtn.dataset.galaxiaDel;
       const room = roomById(rid);
       if (room?.hive && (hiveBusy(room) || !(await showConfirmDialog({
         title: "删除蜂巢记录",
@@ -5190,37 +5190,37 @@ export function initHerdrView(container, hooks = {}) {
         confirmLabel: "删除",
         danger: true,
       })))) return;
-      const nextState = await api.swarmDeleteRoom(rid);
-      applyNexusSnapshot(nextState);
+      const nextState = await api.galaxiaDeleteRoom(rid);
+      applyStellaSnapshot(nextState);
       sidebarSig = "";
-      if (activeSubView === `swarm:${rid}`) {
+      if (activeSubView === `galaxia:${rid}`) {
         switchSubView("chief");
       }
       renderSidebar();
-      notifyStore("nexus");
+      notifyStore("stella");
       return;
     }
-    const row = e.target.closest("[data-swarm-room]");
-    if (row) openSwarmRoom(row.dataset.swarmRoom);
+    const row = e.target.closest("[data-galaxia-room]");
+    if (row) openGalaxiaRoom(row.dataset.galaxiaRoom);
   }
 
-  swarmListEl?.addEventListener("click", handleSwarmRowClick);
+  galaxiaListEl?.addEventListener("click", handleGalaxiaRowClick);
 
-  api.listen("nexus-brain-delta", ({ payload }) => {
-    if (!store.nexus.thinking || !payload || payload.turn_id !== store.nexus.brainTurnId) return;
+  api.listen("stella-brain-delta", ({ payload }) => {
+    if (!store.stella.thinking || !payload || payload.turn_id !== store.stella.brainTurnId) return;
     if (payload.reset) {
-      store.nexus.streamingText = "";
+      store.stella.streamingText = "";
     } else if (typeof payload.accumulated === "string") {
-      store.nexus.streamingText = payload.accumulated;
+      store.stella.streamingText = payload.accumulated;
     } else if (typeof payload.delta === "string") {
-      store.nexus.streamingText += payload.delta;
+      store.stella.streamingText += payload.delta;
     }
     if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
   });
 
-  api.listen("nexus-brain-tool", ({ payload }) => {
-    if (!store.nexus.thinking || !payload || payload.turn_id !== store.nexus.brainTurnId) return;
-    const list = Array.isArray(store.nexus.streamingTools) ? [...store.nexus.streamingTools] : [];
+  api.listen("stella-brain-tool", ({ payload }) => {
+    if (!store.stella.thinking || !payload || payload.turn_id !== store.stella.brainTurnId) return;
+    const list = Array.isArray(store.stella.streamingTools) ? [...store.stella.streamingTools] : [];
     const id = String(payload.id || "");
     const item = {
       id,
@@ -5233,29 +5233,29 @@ export function initHerdrView(container, hooks = {}) {
     const idx = id ? list.findIndex((t) => t.id === id) : -1;
     if (idx >= 0) list[idx] = item;
     else list.push(item);
-    store.nexus.streamingTools = list;
+    store.stella.streamingTools = list;
     if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
   });
 
-  api.listen("swarm-delta", ({ payload }) => {
+  api.listen("galaxia-delta", ({ payload }) => {
     if (!payload || !payload.room_id || (!payload.member_id && !payload.agent_type)) return;
     const rid = payload.room_id;
     const key = payload.member_id || payload.agent_type;
-    if (!store.nexus.swarmStreaming) store.nexus.swarmStreaming = {};
-    if (!store.nexus.swarmStreaming[rid]) store.nexus.swarmStreaming[rid] = {};
+    if (!store.stella.galaxiaStreaming) store.stella.galaxiaStreaming = {};
+    if (!store.stella.galaxiaStreaming[rid]) store.stella.galaxiaStreaming[rid] = {};
     if (payload.done) {
-      delete store.nexus.swarmStreaming[rid][key];
+      delete store.stella.galaxiaStreaming[rid][key];
     } else if (typeof payload.accumulated === "string") {
-      store.nexus.swarmStreaming[rid][key] = payload.accumulated;
+      store.stella.galaxiaStreaming[rid][key] = payload.accumulated;
     } else if (typeof payload.delta === "string") {
-      store.nexus.swarmStreaming[rid][key] = (store.nexus.swarmStreaming[rid][key] || "") + payload.delta;
+      store.stella.galaxiaStreaming[rid][key] = (store.stella.galaxiaStreaming[rid][key] || "") + payload.delta;
     }
-    if (activeSubView === `swarm:${rid}`) subpanelPaneEl.__orchPaintSwarmFeed?.schedule?.();
+    if (activeSubView === `galaxia:${rid}`) subpanelPaneEl.__orchPaintSwarmFeed?.schedule?.();
   });
 
   function upsertDelegateFeed(payload) {
-    if (!Array.isArray(store.nexus.delegateFeed)) store.nexus.delegateFeed = [];
-    const feed = store.nexus.delegateFeed;
+    if (!Array.isArray(store.stella.delegateFeed)) store.stella.delegateFeed = [];
+    const feed = store.stella.delegateFeed;
     const sessionId = String(payload.session_id || "");
     const agent = String(payload.agent || "");
     const key = `${sessionId}::${agent}`;
@@ -5299,7 +5299,7 @@ export function initHerdrView(container, hooks = {}) {
     upsertDelegateFeed(payload);
     // Only Swarm's delegation card consumes these excerpts. Other Nexus
     // subscribers (including the starmap) have no changed data to paint.
-    if (activeSubView.startsWith("swarm:")) subpanelPaneEl.__orchPaintSwarmFeed?.schedule?.({delegates: true});
+    if (activeSubView.startsWith("galaxia:")) subpanelPaneEl.__orchPaintSwarmFeed?.schedule?.({delegates: true});
   });
 
   api.listen("hub-ui-render", ({ payload }) => {
@@ -5380,15 +5380,15 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
 
-  let nexusFrame = null;
-  function paintNexusSnapshot() {
-    nexusFrame = null;
-    swarm?.sync();
-    // Nexus subscribers include the sidebar, project hub and open starmaps.
-    notifyStore("nexus");
-    if (!store.nexus.thinking) renderOrchestratorSidebar();
+  let stellaFrame = null;
+  function paintStellaSnapshot() {
+    stellaFrame = null;
+    galaxia?.sync();
+    // Stella subscribers include the sidebar, project hub and open starmaps.
+    notifyStore("stella");
+    if (!store.stella.thinking) renderOrchestratorSidebar();
     if (activeSubView === "chat") renderConversation();
-    if (!store.nexus.thinking && (activeSubView === "chief" || activeSubView.startsWith("swarm:"))) {
+    if (!store.stella.thinking && (activeSubView === "chief" || activeSubView.startsWith("galaxia:"))) {
       const hasOpenPopover = Boolean(
         subpanelPaneEl.querySelector(".popover-select-menu:not(.is-hidden)")
       );
@@ -5398,7 +5398,7 @@ export function initHerdrView(container, hooks = {}) {
         document.activeElement.matches("input, textarea")
       );
       if (hasOpenPopover || editingInSub) {
-        if (typeof subpanelPaneEl.__orchPaintSwarmFeed === "function" && activeSubView.startsWith("swarm:")) {
+        if (typeof subpanelPaneEl.__orchPaintSwarmFeed === "function" && activeSubView.startsWith("galaxia:")) {
           subpanelPaneEl.__orchPaintSwarmFeed();
         } else if (typeof subpanelPaneEl.__orchPaintFeed === "function" && activeSubView === "chief") {
           subpanelPaneEl.__orchPaintFeed();
@@ -5409,16 +5409,16 @@ export function initHerdrView(container, hooks = {}) {
     }
   }
 
-  api.listen("hub-nexus-updated", ({ payload }) => {
+  api.listen("hub-stella-updated", ({ payload }) => {
     if (!payload) return;
     // Merge every packet in order. In particular, a later stale hive must
     // not displace newer steps just because both arrived in one frame.
-    if (!store.nexus.thinking) {
-      applyNexusSnapshot(payload, {syncPanel: false});
+    if (!store.stella.thinking) {
+      applyStellaSnapshot(payload, {syncPanel: false});
     } else if (Array.isArray(payload.swarm_rooms)) {
       mergeHiveRoomsSnapshot(payload.swarm_rooms);
     }
-    if (nexusFrame === null) nexusFrame = requestAnimationFrame(paintNexusSnapshot);
+    if (stellaFrame === null) stellaFrame = requestAnimationFrame(paintStellaSnapshot);
   });
 
   async function copyTextToClipboard(text) {
@@ -5544,7 +5544,7 @@ export function initHerdrView(container, hooks = {}) {
     if (projectForChanges(sid) === cwd && sessionFor(sid)) return reviewConversation(sid);
     closeCodePreview();
     closeLumenPopover({restoreFocus:false});
-    swarm?.close({restore:false});
+    galaxia?.close({restore:false});
     openGitReview({host:container.querySelector(".harness-workspace"),cwd,dock:true});
   }
   function reviewConversation(sid, initialFile="") {
@@ -5553,7 +5553,7 @@ export function initHerdrView(container, hooks = {}) {
     const same=()=>projectForChanges(sid)===cwd && Boolean(sessionFor(sid));
     const valid=()=>same() && !controls.active(sid) && !legacyRun(sid) &&
       (!sid.startsWith("past:") || detailsBySessionId.has(sid));
-    closeCodePreview();closeLumenPopover({restoreFocus:false});swarm?.close({restore:false});
+    closeCodePreview();closeLumenPopover({restoreFocus:false});galaxia?.close({restore:false});
     openGitReview({host:container.querySelector(".harness-workspace"),cwd,initialFile,dock:true,target:{
       id:sid,label:`${conversationTitle(session,sid)} · ${session.agent} · ${sid}`,same,valid,
       send:async text=>{
@@ -5566,7 +5566,7 @@ export function initHerdrView(container, hooks = {}) {
       }
     }});
   }
-  for(const selector of ["#swarm-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
+  for(const selector of ["#galaxia-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
   chatPaneEl.addEventListener("click", async (e) => {
     const review=e.target.closest("[data-git-review]");
     if(review){
@@ -5674,12 +5674,12 @@ export function initHerdrView(container, hooks = {}) {
     renderSidebar();
   }
 
-  function swarmScope() {
+  function galaxiaScope() {
     const sid=activeSubView==="chat" && store.herdr.selectedSessionId;
     const session=sid && sessionFor(sid);
     const term=sid && !session && store.herdr.sessions.find(t=>t.id===sid);
     const info=term && transcriptInfoBySessionId.get(sid);
-    const room=activeSubView.startsWith("swarm:") && roomById(activeSubView.slice(6));
+    const room=activeSubView.startsWith("galaxia:") && roomById(activeSubView.slice(8));
     const origin=room || activeSubView==="chief" ? activeSubView : term ? "terminal:"+sid : sid || null;
     const key=session ? conversationKey(session,sid) :
       info?.session_id ? catalogKey(term.agent)+":"+info.session_id : sid;
@@ -5693,7 +5693,7 @@ export function initHerdrView(container, hooks = {}) {
     if (room) for (const m of room.members || []) {
       if (m.agent_session_id) add(catalogKey(m.agent_type)+":"+m.agent_session_id,m.display_name,room.project_dir);
     }
-    const calls=origin ? swarmCalls(store.nexus.swarm_rooms,origin) : [];
+    const calls=origin ? galaxiaCalls(store.stella.swarm_rooms,origin) : [];
     const total=[...sources.keys()].reduce((n,k)=>n+memberCounts.get(k),room?.members?.length || 0)
       +calls.reduce((n,r)=>n+(r.members?.length || 0),0);
     const agent = session?.agent || term?.agent || "";
@@ -5708,9 +5708,9 @@ export function initHerdrView(container, hooks = {}) {
     };
   }
 
-  swarm=installSwarmPanel(container,{
+  galaxia=installGalaxiaPanel(container,{
     isSessionRunning: controls.active,
-    scope:swarmScope, avatar:type=>agentSvg(type,customAgentIconByType),
+    scope:galaxiaScope, avatar:type=>agentSvg(type,customAgentIconByType),
     markdown:renderSafeMarkdown, stamp:formatSessionStamp, showBody:showTimelineBody,
     transcript(turns) {
       const bodies=[];
@@ -5719,15 +5719,15 @@ export function initHerdrView(container, hooks = {}) {
         return renderTurnHtml(turn,bodies,false,{afterSkillCommand:isSkillCommandText(prev)});
       }).join("");
       const fragment=timelineFragment(html,bodies);
-      hydrateIris(fragment, makeIrisHydrateOptions(swarmScope()?.key || ""));
+      hydrateIris(fragment, makeIrisHydrateOptions(galaxiaScope()?.key || ""));
       fragment.querySelectorAll(".msg-actions").forEach(el=>el.remove());
       return fragment;
     },
     quote:quoteReference,
     openStarmap(roomId) {
-      const targetId = roomId || (store.nexus.swarm_rooms || []).find((r) => r.hive)?.id || (store.nexus.swarm_rooms || [])[0]?.id;
-      swarm?.close({ restore: false });
-      if (targetId) openSwarmRoom(targetId);
+      const targetId = roomId || (store.stella.swarm_rooms || []).find((r) => r.hive)?.id || (store.stella.swarm_rooms || [])[0]?.id;
+      galaxia?.close({ restore: false });
+      if (targetId) openGalaxiaRoom(targetId);
       else openChief();
     },
     copyCode:btn=>copyMessage(btn,btn.closest(".md-code-block")?.querySelector("pre code")?.textContent),
@@ -5735,7 +5735,7 @@ export function initHerdrView(container, hooks = {}) {
     update(room) {
       mergeHive(room);
       if (activeSubView==="chat") renderConversation();
-      else if (activeSubView.startsWith("swarm:")) subpanelPaneEl.__orchPaintSwarmFeed?.();
+      else if (activeSubView.startsWith("galaxia:")) subpanelPaneEl.__orchPaintSwarmFeed?.();
     },
   });
 
@@ -5749,12 +5749,12 @@ export function initHerdrView(container, hooks = {}) {
     void openSessionLumenPopover(btn, sid, cwd, sessionTitle);
   });
 
-  syncSwarmPluginUi();
+  syncGalaxiaPluginUi();
 
   function openProject(path) {
     rememberDir(path);
     renderSidebar();
     openFolderChat(folderId(path));
   }
-  return { refresh, openSwarmPanel:()=>{ if (isSwarmPluginActive()) swarm.open(); }, selectSession:openById, switchToNewChat, openChief, openSwarmRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
+  return { refresh, openGalaxiaPanel:()=>{ if (isGalaxiaPluginActive()) galaxia.open(); }, selectSession:openById, switchToNewChat, openChief, openGalaxiaRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
 }

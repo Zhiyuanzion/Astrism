@@ -82,11 +82,11 @@ function mountRecord(node, member, { transcript, quote }) {
   const meta = memberDisplayMeta(member);
   const titleText = meta.title;
   const subParts = [meta.badge && meta.badge !== titleText ? meta.badge : "", member.model || ""].filter(Boolean);
-  node.innerHTML = `<header class="swarm-reader-head"><button type="button" class="btn btn-sm" data-back>← 返回</button>
-    <div class="swarm-reader-title"><strong>${esc(titleText)}</strong>${subParts.length ? `<small>${esc(subParts.join(" · "))}</small>` : ""}</div>
+  node.innerHTML = `<header class="galaxia-reader-head"><button type="button" class="btn btn-sm" data-back>← 返回</button>
+    <div class="galaxia-reader-title"><strong>${esc(titleText)}</strong>${subParts.length ? `<small>${esc(subParts.join(" · "))}</small>` : ""}</div>
     <button type="button" class="btn btn-sm" data-reload>刷新记录</button></header>
-    <section class="swarm-transcript" aria-live="polite"></section>`;
-  const body = node.querySelector(".swarm-transcript");
+    <section class="galaxia-transcript" aria-live="polite"></section>`;
+  const body = node.querySelector(".galaxia-transcript");
   const reload = node.querySelector("[data-reload]");
   let request = 0;
   async function load(page) {
@@ -151,20 +151,20 @@ function mountRecord(node, member, { transcript, quote }) {
   load();
 }
 
-export function installSwarmPanel(container, hooks) {
-  const sidebar = container.querySelector("#swarm-panel");
-  const resizer = container.querySelector("#swarm-resizer");
-  const trigger = container.querySelector("#swarm-open");
+export function installGalaxiaPanel(container, hooks) {
+  const sidebar = container.querySelector("#galaxia-panel");
+  const resizer = container.querySelector("#galaxia-resizer");
+  const trigger = container.querySelector("#galaxia-open");
   const host = container.querySelector(".harness-workspace");
 
-  // Restore saved Swarm side pane width and wire smooth horizontal drag resizing.
-  const WIDTH_KEY = "astrism.swarmWidth";
-  const applySwarmWidth = (px, persist = false) => {
+  // Restore saved Galaxia side pane width and wire smooth horizontal drag resizing.
+  const WIDTH_KEY = "astrism.galaxiaWidth";
+  const applyGalaxiaWidth = (px, persist = false) => {
     const hostW = host?.clientWidth || 960;
     const minW = 280;
     const maxW = Math.max(minW, hostW - 280);
     const clamped = Math.round(Math.max(minW, Math.min(maxW, px)));
-    sidebar.style.setProperty("--swarm-width", `${clamped}px`);
+    sidebar.style.setProperty("--galaxia-width", `${clamped}px`);
     if (persist) {
       try {
         localStorage.setItem(WIDTH_KEY, String(clamped));
@@ -174,7 +174,7 @@ export function installSwarmPanel(container, hooks) {
   try {
     const saved = Number(localStorage.getItem(WIDTH_KEY));
     if (Number.isFinite(saved) && saved >= 280) {
-      sidebar.style.setProperty("--swarm-width", `${Math.round(saved)}px`);
+      sidebar.style.setProperty("--galaxia-width", `${Math.round(saved)}px`);
     }
   } catch {}
   if (resizer) {
@@ -191,7 +191,7 @@ export function installSwarmPanel(container, hooks) {
     });
     resizer.addEventListener("pointermove", (e) => {
       if (!dragging || e.pointerId !== dragging.id) return;
-      applySwarmWidth(dragging.startW + (dragging.startX - e.clientX), false);
+      applyGalaxiaWidth(dragging.startW + (dragging.startX - e.clientX), false);
     });
     const endDrag = (e) => {
       if (!dragging || (e.pointerId != null && e.pointerId !== dragging.id)) return;
@@ -202,12 +202,12 @@ export function installSwarmPanel(container, hooks) {
       try {
         resizer.releasePointerCapture(e.pointerId);
       } catch {}
-      if (finalW >= 280) applySwarmWidth(finalW, true);
+      if (finalW >= 280) applyGalaxiaWidth(finalW, true);
     };
     resizer.addEventListener("pointerup", endDrag);
     resizer.addEventListener("pointercancel", endDrag);
     resizer.addEventListener("dblclick", () => {
-      sidebar.style.removeProperty("--swarm-width");
+      sidebar.style.removeProperty("--galaxia-width");
       try {
         localStorage.removeItem(WIDTH_KEY);
       } catch {}
@@ -217,15 +217,15 @@ export function installSwarmPanel(container, hooks) {
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         const cur = sidebar.getBoundingClientRect().width;
-        applySwarmWidth(cur + (e.key === "ArrowLeft" ? 24 : -24), true);
+        applyGalaxiaWidth(cur + (e.key === "ArrowLeft" ? 24 : -24), true);
       }
     });
   }
-  sidebar.innerHTML = `<header class="swarm-panel-head">
-    <span class="swarm-head-brand">${icon("members", 16)}<strong class="swarm-head-title">Galaxia 实时协作</strong></span>
-    <span class="swarm-head-status" hidden><i class="swarm-head-dot"></i><span></span></span>
-    <button type="button" class="library-icon" data-swarm-refresh title="刷新协作" aria-label="刷新协作">↻</button>
-    <button type="button" class="library-icon" data-swarm-close title="关闭 Galaxia (Esc)" aria-label="关闭 Galaxia">${icon("close")}</button>
+  sidebar.innerHTML = `<header class="galaxia-panel-head">
+    <span class="galaxia-head-brand">${icon("members", 16)}<strong class="galaxia-head-title">Galaxia 实时协作</strong></span>
+    <span class="galaxia-head-status" hidden><i class="galaxia-head-dot"></i><span></span></span>
+    <button type="button" class="library-icon" data-galaxia-refresh title="刷新协作" aria-label="刷新协作">↻</button>
+    <button type="button" class="library-icon" data-galaxia-close title="关闭 Galaxia (Esc)" aria-label="关闭 Galaxia">${icon("close")}</button>
     </header>
     <div class="galaxia-mini-bar" id="galaxia-mini-bar">
       <div class="galaxia-mini-info">
@@ -233,16 +233,16 @@ export function installSwarmPanel(container, hooks) {
         <span class="galaxia-disp-pill" data-galaxia-disp-pill data-state="idle">待命</span>
       </div>
     </div>
-    <div class="swarm-panel-content"></div>`;
+    <div class="galaxia-panel-content"></div>`;
 
-  const pane = sidebar.querySelector(".swarm-panel-content");
-  const headTitle = sidebar.querySelector(".swarm-head-title");
-  const headStatus = sidebar.querySelector(".swarm-head-status");
+  const pane = sidebar.querySelector(".galaxia-panel-content");
+  const headTitle = sidebar.querySelector(".galaxia-head-title");
+  const headStatus = sidebar.querySelector(".galaxia-head-status");
   const headStatusText = headStatus.querySelector("span");
   const miniCountEl = sidebar.querySelector("[data-galaxia-count]");
   const miniPillEl = sidebar.querySelector("[data-galaxia-disp-pill]");
-  const closeBtn = sidebar.querySelector("[data-swarm-close]");
-  const refresh = sidebar.querySelector("[data-swarm-refresh]");
+  const closeBtn = sidebar.querySelector("[data-galaxia-close]");
+  const refresh = sidebar.querySelector("[data-galaxia-refresh]");
 
   const choices = new Map();
   let owner = "";
@@ -289,7 +289,7 @@ export function installSwarmPanel(container, hooks) {
     }
     const sessionId =
       run?.session_id ||
-      (ownerStr && !ownerStr.startsWith("swarm:") && !ownerStr.startsWith("chief") && ownerStr !== "new_chat"
+      (ownerStr && !ownerStr.startsWith("galaxia:") && !ownerStr.startsWith("chief") && ownerStr !== "new_chat"
         ? ownerStr.replace(/^(chat|session|past|native):/, "")
         : "");
     const projectPath = run?.project_dir || scope?.cwd || "";
@@ -465,7 +465,7 @@ export function installSwarmPanel(container, hooks) {
     const runs = scope.runs();
     const hasBusy = runs.some((r) => ["planning", "running", "working"].includes(r.hive?.status) || (r.hive?.steps || []).some((s) => ["pending", "planning", "working", "running"].includes(s.status)));
     trigger.querySelector("small").textContent = count || "";
-    trigger.classList.toggle("has-active-swarm", hasBusy);
+    trigger.classList.toggle("has-active-galaxia", hasBusy);
     trigger.dataset.busy = hasBusy ? "1" : "";
     trigger.title = hasBusy
       ? `Galaxia · 协作进行中（${count} 位成员）`
@@ -610,8 +610,8 @@ export function installSwarmPanel(container, hooks) {
     true
   );
   container.addEventListener("click", (e) => {
-    const button = e.target.closest("[data-open-swarm-call]");
-    if (button) open(button.dataset.openSwarmCall, "board");
+    const button = e.target.closest("[data-open-galaxia-call]");
+    if (button) open(button.dataset.openGalaxiaCall, "board");
   });
   document.addEventListener(
     "keydown",

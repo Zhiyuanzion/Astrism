@@ -49,7 +49,7 @@ try {
  api.herdrStatus=stub({online:true});
  api.listHerdrTerminals=async()=>rows;
  api.herdrAgentList=api.scanHerdrActivity=api.listAgentSessions=api.listAgents=stub([]);
- api.nexusLoadState=stub(null);
+ api.stellaLoadState=stub(null);
  api.unsubscribeHerdrStream=stub(null);
  const watches=[];
  api.subscribeHerdrStream=async (...args)=>{watches.push(args)};

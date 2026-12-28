@@ -26,7 +26,7 @@ pub(crate) fn normalize_refs(refs: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn next_message_seq(messages: &[SwarmMessage]) -> u32 {
+pub(crate) fn next_message_seq(messages: &[GalaxiaMessage]) -> u32 {
     messages
         .iter()
         .enumerate()
@@ -36,21 +36,21 @@ pub(crate) fn next_message_seq(messages: &[SwarmMessage]) -> u32 {
         .saturating_add(1)
 }
 
-pub(crate) fn message_ref_label(msg: &SwarmMessage, fallback_idx: Option<usize>) -> Option<String> {
+pub(crate) fn message_ref_label(msg: &GalaxiaMessage, fallback_idx: Option<usize>) -> Option<String> {
     msg.seq
         .map(format_ref_id)
         .or_else(|| fallback_idx.map(|i| format_ref_id((i + 1) as u32)))
         .or_else(|| (!msg.id.trim().is_empty()).then(|| msg.id.clone()))
 }
 
-pub(crate) fn latest_room_ref(room: &SwarmRoom) -> Option<String> {
+pub(crate) fn latest_room_ref(room: &GalaxiaRoom) -> Option<String> {
     let (idx, message) = room.messages.iter().enumerate().next_back()?;
     message_ref_label(message, Some(idx))
 }
 
 pub(crate) fn push_room_message(
-    room: &mut SwarmRoom,
-    mut msg: SwarmMessage,
+    room: &mut GalaxiaRoom,
+    mut msg: GalaxiaMessage,
 ) -> (String, u32, String) {
     let seq = msg.seq.unwrap_or_else(|| next_message_seq(&room.messages));
     msg.seq = Some(seq);
@@ -191,13 +191,13 @@ pub(super) async fn poll_room_stall(
     ctrl: &RunControl,
     now: u64,
 ) {
-    let running = |room: &SwarmRoom| {
+    let running = |room: &GalaxiaRoom| {
         room.hive
             .as_ref()
             .is_some_and(|run| run.status == "running" && !run.paused)
     };
     let active = {
-        let nexus = state.nexus_state.read().await;
+        let nexus = state.stella_state.read().await;
         nexus
             .swarm_rooms
             .iter()
@@ -215,7 +215,7 @@ pub(super) async fn poll_room_stall(
         idle_ms / 1000,
     );
     let saved = edit_state(state, |m| {
-        let room = swarm_room_mut(m, room_id)?;
+        let room = galaxia_room_mut(m, room_id)?;
         let run = room
             .hive
             .as_ref()
@@ -236,7 +236,7 @@ pub(super) async fn poll_room_stall(
                 .map(|step| step.id.clone()),
         );
         let msg = message(
-            nexus_id(),
+            stella_id(),
             "system",
             "失速监控",
             &text,

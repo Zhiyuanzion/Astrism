@@ -257,7 +257,7 @@ mod tests {
     fn injects_developer_instructions_only_when_requested() {
         let cfg = crate::plugins::agents::AgentPluginConfig::default();
         let req = spec(None, None, None, "compare");
-        let prompt = crate::mcp_bridge::intelligent_ui_system_prompt(true);
+        let prompt = crate::mcp_bridge::iris_ui_system_prompt(true);
 
         let enabled = super::super::turn_argv_for_with_options(
             "codex",

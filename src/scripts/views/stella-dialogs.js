@@ -2,15 +2,15 @@ import { api } from "../api.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, store } from "../store.js";
 import {
-  getPluginSwarmAgents, PRESET_AVATARS, renderMemberAvatarHtml, openAvatarPickerModal,
-  getSwarmMemberModelOptions, applyNexusStateSnapshot,
+  getPluginGalaxiaAgents, PRESET_AVATARS, renderMemberAvatarHtml, openAvatarPickerModal,
+  getGalaxiaMemberModelOptions, applyStellaStateSnapshot,
 } from "./stella-shared.js";
 
 export function openProfileModal({ onSaved } = {}) {
   const existing = document.getElementById("hub-profile-modal");
   if (existing) existing.remove();
 
-  let selectedAvatar = store.nexus.chief_avatar || DEFAULT_CHIEF_AVATAR;
+  let selectedAvatar = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
   const backdrop = document.createElement("div");
   backdrop.id = "hub-profile-modal";
   backdrop.className = "hub-modal-backdrop";
@@ -22,7 +22,7 @@ export function openProfileModal({ onSaved } = {}) {
       </div>
       <div class="inline-field">
         <label for="prof-name-input">主 Bot 称呼</label>
-        <input class="input" id="prof-name-input" type="text" value="${escapeHtml(store.nexus.chief_name || "Stella")}" placeholder="如：Stella / 主 Bot / Assistant" />
+        <input class="input" id="prof-name-input" type="text" value="${escapeHtml(store.stella.chief_name || "Stella")}" placeholder="如：Stella / 主 Bot / Assistant" />
       </div>
       <div class="inline-field">
         <label>选择头像</label>
@@ -80,14 +80,14 @@ export function openProfileModal({ onSaved } = {}) {
 
   backdrop.querySelector("#prof-save").addEventListener("click", async () => {
     const nextName = nameInput.value.trim() || "Stella";
-    const nextState = await api.nexusUpdateProfile(nextName, selectedAvatar);
-    applyNexusStateSnapshot(nextState);
+    const nextState = await api.stellaUpdateProfile(nextName, selectedAvatar);
+    applyStellaStateSnapshot(nextState);
     onSaved?.(nextState);
     close();
   });
 }
 
-export function openNewSwarmModal({
+export function openNewGalaxiaModal({
   agentSvgFn,
   projectFolders = [],
   getAgentModelOptions = null,
@@ -95,10 +95,10 @@ export function openNewSwarmModal({
   isAgentCatalogLoaded = null,
   onCreated,
 } = {}) {
-  const existing = document.getElementById("hub-swarm-modal");
+  const existing = document.getElementById("hub-galaxia-modal");
   if (existing) existing.remove();
 
-  const agents = getPluginSwarmAgents();
+  const agents = getPluginGalaxiaAgents();
   let chosenDir = projectFolders[0]?.path || "";
   let draftSeq = 1;
   const makeDraft = (agentId, overrides = {}) => {
@@ -131,15 +131,15 @@ export function openNewSwarmModal({
   ];
 
   const backdrop = document.createElement("div");
-  backdrop.id = "hub-swarm-modal";
+  backdrop.id = "hub-galaxia-modal";
   backdrop.className = "hub-modal-backdrop";
   backdrop.innerHTML = `
-    <div class="hub-modal swarm-create-modal" style="width:min(660px, 95vw);">
+    <div class="hub-modal galaxia-create-modal" style="width:min(660px, 95vw);">
       <div class="hub-modal-head">
         <h4>新建多 Agent 群聊</h4>
         <button class="icon-mini-btn" type="button" id="swm-close">✕</button>
       </div>
-      <div class="swarm-create-grid">
+      <div class="galaxia-create-grid">
         <div class="inline-field">
           <label for="swm-title-input">群聊名称</label>
           <input class="input" id="swm-title-input" type="text" placeholder="如：前后端联调群 / 漏洞排查群" value="协同工作群" />
@@ -154,11 +154,11 @@ export function openNewSwarmModal({
         <input class="input" id="swm-goal-input" type="text" placeholder="描述本次群聊协作要达成的目标..." />
       </div>
       <div class="inline-field">
-        <div class="swarm-builder-head">
+        <div class="galaxia-builder-head">
           <label>群聊成员编排 <span class="account-note">（支持添加复数个同类型 Agent，自定义名称、职责与头像）</span></label>
           <button class="btn btn-sm" type="button" id="swm-add-row" ${agents.length ? "" : "disabled"}>+ 添加成员</button>
         </div>
-        <div class="swarm-builder-list" id="swm-members"></div>
+        <div class="galaxia-builder-list" id="swm-members"></div>
       </div>
       <div class="hub-modal-foot">
         <button class="btn btn-sm" type="button" id="swm-cancel">取消</button>
@@ -195,19 +195,19 @@ export function openNewSwarmModal({
     membersHost.innerHTML = draftMembers
       .map(
         (row, idx) => `
-      <div class="swarm-builder-row" data-row-uid="${escapeHtml(row.uid)}">
-        <button type="button" class="swarm-avatar-btn" data-row-avatar="${escapeHtml(row.uid)}" title="点击自定义头像">
+      <div class="galaxia-builder-row" data-row-uid="${escapeHtml(row.uid)}">
+        <button type="button" class="galaxia-avatar-btn" data-row-avatar="${escapeHtml(row.uid)}" title="点击自定义头像">
           ${renderMemberAvatarHtml(row, agentSvgFn, "is-md")}
         </button>
-        <div class="swarm-builder-fields">
-          <div class="swarm-builder-top">
-            <div class="swarm-builder-agent" data-row-agent="${escapeHtml(row.uid)}" data-row-idx="${idx}"></div>
-            <input class="input input-sm swarm-builder-name" type="text" data-row-name="${escapeHtml(row.uid)}" value="${escapeHtml(row.display_name)}" placeholder="成员名称（如：后端架构师）" />
-            <div class="swarm-builder-model" data-row-model="${escapeHtml(row.uid)}" data-row-idx="${idx}"></div>
+        <div class="galaxia-builder-fields">
+          <div class="galaxia-builder-top">
+            <div class="galaxia-builder-agent" data-row-agent="${escapeHtml(row.uid)}" data-row-idx="${idx}"></div>
+            <input class="input input-sm galaxia-builder-name" type="text" data-row-name="${escapeHtml(row.uid)}" value="${escapeHtml(row.display_name)}" placeholder="成员名称（如：后端架构师）" />
+            <div class="galaxia-builder-model" data-row-model="${escapeHtml(row.uid)}" data-row-idx="${idx}"></div>
           </div>
-          <input class="input input-sm swarm-builder-role" type="text" data-row-role="${escapeHtml(row.uid)}" value="${escapeHtml(row.role)}" placeholder="成员职责（可选，留空不指定分工）" />
+          <input class="input input-sm galaxia-builder-role" type="text" data-row-role="${escapeHtml(row.uid)}" value="${escapeHtml(row.role)}" placeholder="成员职责（可选，留空不指定分工）" />
         </div>
-        <div class="swarm-builder-acts">
+        <div class="galaxia-builder-acts">
           <button type="button" class="icon-mini-btn" data-row-dup="${escapeHtml(row.uid)}" title="复制该成员">⧉</button>
           <button type="button" class="icon-mini-btn" data-row-del="${escapeHtml(row.uid)}" title="移除成员">✕</button>
         </div>
@@ -230,7 +230,7 @@ export function openNewSwarmModal({
           compact: true,
           searchable: true,
           dropDirection: dropDir,
-          options: getSwarmMemberModelOptions(row.agent_type, getAgentModelOptions),
+          options: getGalaxiaMemberModelOptions(row.agent_type, getAgentModelOptions),
           onChange: (val) => {
             row.model = val || "";
           },
@@ -367,7 +367,7 @@ export function openNewSwarmModal({
     if(createBtn.disabled)return;
     createBtn.disabled=true;
     try {
-    const nextState = await api.swarmCreateRoom(
+    const nextState = await api.galaxiaCreateRoom(
       title,
       memberSpecs.map((s) => s.agent_type),
       null,
@@ -375,7 +375,7 @@ export function openNewSwarmModal({
       memberSpecs,
       goal || null
     );
-    applyNexusStateSnapshot(nextState);
+    applyStellaStateSnapshot(nextState);
     const createdRoom = nextState.swarm_rooms?.[0];
     close();
     if (createdRoom) await onCreated?.(createdRoom.id);

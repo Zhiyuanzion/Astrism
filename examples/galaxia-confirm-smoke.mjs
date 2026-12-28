@@ -21,7 +21,7 @@ try {
   check(hiveBusy(room) && hiveStatus(room)==="awaiting_confirm","waiting room looks finished");
   const tree = {base:{path:"/demo",head:"a".repeat(40),branch:"main"},path:"/task checkout",branch:"astrism/123"};
   room.hive.pending_dispersion.tasks[1].worktree=tree;
-  store.nexus.swarm_rooms=[room];
+  store.stella.swarm_rooms=[room];
   const calls=[];
   window.__TAURI__={core:{invoke:async (cmd,args)=>{
     if (!cmd.startsWith("galaxia_")) return [];
@@ -29,7 +29,7 @@ try {
     return {...room,hive:{...room.hive,status:"running",pending_dispersion:null}};
   }}};
   const panel=mountGalaxiaStarmap(q("main"), {level:"session",room,roomId:room.id,projectPath:room.project_dir,
-      onRoomUpdate:next=>{store.nexus.swarm_rooms=[next]}});
+      onRoomUpdate:next=>{store.stella.swarm_rooms=[next]}});
   await tick();
   check(q("[data-disp-confirm]"),"the real HiveRun status must surface a waiting plan");
   check(q(".galaxia-disp-head").textContent.includes("只更新缓存"),"missing actual plan");
@@ -51,11 +51,11 @@ try {
     args.tasks[0].files_boundary.join()==="src/new.rs","edits reached the wrong task or scope");
   check(args.tasks[0].isolate && !("worktree" in args.tasks[0]),"only the decision may cross IPC");
   check(!q("[data-disp-confirm]"),"accepted plan still actionable");
-  store.nexus.swarm_rooms=[room];panel.refresh();
+  store.stella.swarm_rooms=[room];panel.refresh();
   const next=structuredClone(room);
   next.hive.pending_dispersion.id="plan-2";
   next.hive.pending_dispersion.tasks[0].task="replacement";
-  store.nexus.swarm_rooms=[next];
+  store.stella.swarm_rooms=[next];
   q("[data-disp-confirm]").click();await tick();
   check(calls.length===1 && q("[data-disp-field=task]").value==="replacement","stale click affected replacement");
   check(!q("[data-disp-field=isolate]").checked, "new plan inherited checkout consent");
@@ -68,7 +68,7 @@ try {
     {id:"step-1",agent:"codex",kind:"delegate",task:"完成任务",status:"done",worktree:tree,
       worktree_state:"retained",files_boundary:["src/new.rs"],result:"ok"}
   ]}};
-  store.nexus.swarm_rooms=[finished];panel.refresh();
+  store.stella.swarm_rooms=[finished];panel.refresh();
   q('[data-node-id="step-1"]').click();
   check(q("[data-task-worktree]")?.textContent.includes(tree.path) &&
     q(".galaxia-drawer-body").textContent.includes("src/new.rs"), "step lost checkout or scope");
@@ -76,7 +76,7 @@ try {
   const board=autonomousBoardHtml(finished,null,t=>t,"",new Set());
   check(board.includes(tree.branch) && board.includes(tree.path) && board.includes("已保留"),
     "board lost retained checkout");
-  store.nexus.swarm_rooms=[{...room,hive:null}];panel.refresh();
+  store.stella.swarm_rooms=[{...room,hive:null}];panel.refresh();
   check(!q("[data-disp-confirm]"),"ordinary group got an approval");
   panel.destroy();
   q("#result").textContent="PASS Galaxia real HiveRun, scoped edits, worktree consent, stale decision, retained checkout, rejection and regular group";
