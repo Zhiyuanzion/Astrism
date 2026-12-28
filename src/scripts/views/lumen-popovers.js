@@ -349,6 +349,8 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
   let closed = false;
   let modelSelectCtrl = null;
   let currentModelValue = "";
+  let currentProvider = "magpie";
+  let currentCliModel = "";
   let modelPickerMounted = false;
   let modelChangeListeners = [];
 
@@ -375,6 +377,15 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
   const mountModelPicker = (selectedValue = currentModelValue) => {
     if (!modelHost || closed) return;
     currentModelValue = String(selectedValue ?? "").trim();
+    if (["qoder", "codebuddy"].includes(currentProvider)) {
+      modelPickerMounted = true;
+      modelSelectCtrl = null;
+      modelHost.textContent = (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI")
+        + " · " + (currentCliModel || "CLI 默认模型");
+      modelHost.title = "在插件设置中修改合成提供方和模型";
+      return;
+    }
+    modelHost.removeAttribute("title");
     const gw = getService("modelGateway");
     const hasModels = Array.isArray(gw?.models) && gw.models.length > 0;
     modelPickerMounted = true;
@@ -490,16 +501,21 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
     bodyEl: panel.querySelector(".lumen-panel-body"),
     setStatus,
     setFillMode,
-    syncModel: (modelVal) => {
+    syncModel: (modelVal, routeSettings = {}) => {
       const normalized = String(modelVal || "").trim();
-      if (normalized !== currentModelValue || !modelPickerMounted) {
+      const provider = routeSettings.synthesis_provider || "magpie";
+      const cliModel = routeSettings.synthesis_cli_model || "";
+      const changed = provider !== currentProvider || cliModel !== currentCliModel;
+      currentProvider = provider;
+      currentCliModel = cliModel;
+      if (changed || normalized !== currentModelValue || !modelPickerMounted) {
         mountModelPicker(normalized);
       }
     },
     onModelChange: (fn) => {
       if (typeof fn === "function") modelChangeListeners.push(fn);
     },
-    getSelectedModel: () => currentModelValue,
+    getSelectedModel: () => currentProvider === "magpie" ? currentModelValue : (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI") + " · " + (currentCliModel || "CLI 默认模型"),
   };
 }
 
@@ -780,7 +796,7 @@ function createProjectLumenController({
 
     setFillMode?.(fillMode);
     if (data.settings && Object.prototype.hasOwnProperty.call(data.settings, "synthesis_model")) {
-      syncModel?.(synthesisModel);
+      syncModel?.(synthesisModel, data.settings);
     }
 
     const visibleDirty = showAllDirty ? dirtyFiles : dirtyFiles.slice(0, 10);
@@ -1145,6 +1161,8 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
   let closed = false;
   let modelSelectCtrl = null;
   let currentModelValue = "";
+  let currentProvider = "magpie";
+  let currentCliModel = "";
   let modelPickerMounted = false;
   const modelChangeListeners = [];
 
@@ -1171,6 +1189,15 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
   const mountModelPicker = (selectedValue = currentModelValue) => {
     if (!modelHost || closed) return;
     currentModelValue = String(selectedValue ?? "").trim();
+    if (["qoder", "codebuddy"].includes(currentProvider)) {
+      modelPickerMounted = true;
+      modelSelectCtrl = null;
+      modelHost.textContent = (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI")
+        + " · " + (currentCliModel || "CLI 默认模型");
+      modelHost.title = "在插件设置中修改合成提供方和模型";
+      return;
+    }
+    modelHost.removeAttribute("title");
     const gw = getService("modelGateway");
     const hasModels = Array.isArray(gw?.models) && gw.models.length > 0;
     modelPickerMounted = true;
@@ -1249,13 +1276,18 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
     isAlive: () => !closed && root.isConnected,
     setStatus,
     setFillMode,
-    syncModel: (modelVal) => {
+    syncModel: (modelVal, routeSettings = {}) => {
       const normalized = String(modelVal || "").trim();
-      if (normalized !== currentModelValue || !modelPickerMounted) {
+      const provider = routeSettings.synthesis_provider || "magpie";
+      const cliModel = routeSettings.synthesis_cli_model || "";
+      const changed = provider !== currentProvider || cliModel !== currentCliModel;
+      currentProvider = provider;
+      currentCliModel = cliModel;
+      if (changed || normalized !== currentModelValue || !modelPickerMounted) {
         mountModelPicker(normalized);
       }
     },
-    getSelectedModel: () => currentModelValue,
+    getSelectedModel: () => currentProvider === "magpie" ? currentModelValue : (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI") + " · " + (currentCliModel || "CLI 默认模型"),
     onModelChange: (fn) => {
       if (typeof fn === "function") modelChangeListeners.push(fn);
     },
@@ -1624,7 +1656,7 @@ export async function openSessionLumenPopover(
     data = sessionData;
     if (settingsState?.settings) {
       fillMode = normalizeFillMode(settingsState.settings.fill_mode ?? fillMode);
-      shell.syncModel(settingsState.settings.synthesis_model ?? "");
+      shell.syncModel(settingsState.settings.synthesis_model ?? "", settingsState.settings);
     }
     shell.setStatus(statusMsg, "ok");
     paint();

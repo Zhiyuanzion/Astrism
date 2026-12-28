@@ -168,7 +168,7 @@ function ensureProject(store, cwd) {
   return store.projects[key];
 }
 
-function buildPayload(project) {
+function buildPayload(project, params = {}) {
   const reqs = project.user_requirements || [];
   return {
     ...project,
@@ -179,7 +179,10 @@ function buildPayload(project) {
       max_prompt_chars: 2000,
       aster_compaction_percent: 60,
       fill_mode: "agent",
-      synthesis_model: "",
+      synthesis_model: params.synthesis_model || "",
+      synthesis_provider: params.synthesis_provider || "magpie",
+      synthesis_cli_path: params.synthesis_cli_path || "",
+      synthesis_cli_model: params.synthesis_cli_model || "",
     },
     stats: {
       dirty_count: (project.project_status?.dirty_files || []).length,
@@ -208,7 +211,7 @@ export function preview(command, params = {}) {
   const store = loadStore();
   switch (command) {
     case "getState":
-      return buildPayload(ensureProject(store, params.cwd));
+      return buildPayload(ensureProject(store, params.cwd), params);
     case "refreshProject": {
       const p = ensureProject(store, params.cwd);
       p.project_status.updated_at_ms = Date.now();
@@ -217,7 +220,7 @@ export function preview(command, params = {}) {
         p.project_status.summary = autoSummary(p);
       }
       saveStore(store);
-      return buildPayload(p);
+      return buildPayload(p, params);
     }
     case "upsertRequirement": {
       const p = ensureProject(store, params.cwd);
@@ -238,7 +241,7 @@ export function preview(command, params = {}) {
       if (!p.project_status.manual_summary) p.project_status.summary = autoSummary(p);
       p.updated_at_ms = now;
       saveStore(store);
-      return buildPayload(p);
+      return buildPayload(p, params);
     }
     case "deleteRequirement": {
       const p = ensureProject(store, params.cwd);
@@ -246,7 +249,7 @@ export function preview(command, params = {}) {
       if (!p.project_status.manual_summary) p.project_status.summary = autoSummary(p);
       p.updated_at_ms = Date.now();
       saveStore(store);
-      return buildPayload(p);
+      return buildPayload(p, params);
     }
     case "setSummary": {
       const p = ensureProject(store, params.cwd);
@@ -257,7 +260,7 @@ export function preview(command, params = {}) {
       p.project_status.updated_at_ms = Date.now();
       p.updated_at_ms = Date.now();
       saveStore(store);
-      return buildPayload(p);
+      return buildPayload(p, params);
     }
     case "recordTrail": {
       const p = ensureProject(store, params.cwd);
@@ -276,14 +279,14 @@ export function preview(command, params = {}) {
       p.work_trail = p.work_trail.slice(0, 120);
       p.updated_at_ms = now;
       saveStore(store);
-      return buildPayload(p);
+      return buildPayload(p, params);
     }
     case "clearTrail": {
       const p = ensureProject(store, params.cwd);
       p.work_trail = [];
       p.updated_at_ms = Date.now();
       saveStore(store);
-      return buildPayload(p);
+      return buildPayload(p, params);
     }
     case "listProjects":
       return {
@@ -400,7 +403,7 @@ export function preview(command, params = {}) {
       p.project_status.updated_at_ms = now;
       p.updated_at_ms = now;
       saveStore(store);
-      return buildPayload(p);
+      return buildPayload(p, params);
     }
     case "synthesizeSession": {
       const s = ensureSession(store, params.session_id, params.cwd);

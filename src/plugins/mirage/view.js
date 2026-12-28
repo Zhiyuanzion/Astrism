@@ -198,6 +198,9 @@ export function createState() {
         takeover_nexus: "true",
         unified_memory: "true",
         synthesis_model: "",
+        synthesis_provider: "magpie",
+        synthesis_cli_path: "",
+        synthesis_cli_model: "",
         auto_dream_minutes: 30,
         scan_agent_logs: "true",
         max_prompt_chars: 3200,
@@ -888,7 +891,11 @@ export function initMirageView(ctx, state) {
     `;
 
     const modelHost = tuningEl.querySelector("[data-mrg-model-picker]");
-    if (modelHost) {
+    if (modelHost && ["qoder", "codebuddy"].includes(s.synthesis_provider)) {
+      const provider = s.synthesis_provider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI";
+      modelHost.textContent = provider + " · " + (s.synthesis_cli_model || "CLI 默认模型");
+      modelHost.title = "在更多设置中修改合成提供方和模型";
+    } else if (modelHost) {
       mountPopoverSelect(modelHost, {
         value: curModel,
         options: buildGatewayModelOptions(curModel),
