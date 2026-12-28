@@ -122,6 +122,7 @@ async fn actual_alignment_approval_and_four_tier_galaxia_execution_use_native_ga
     let due=now_ms()+600_000;
     let server=tokio::spawn(async move{
         let mut post=0;
+        let mut seen_tiers=std::collections::BTreeSet::new();
         loop {
             let(stream,_)=listener.accept().await.unwrap();let(stream,path,payload)=request(stream).await;
             if path.starts_with("GET /v1/models"){respond(stream,"200 OK",models()).await;continue;}
@@ -144,7 +145,11 @@ async fn actual_alignment_approval_and_four_tier_galaxia_execution_use_native_ga
                     stop(json!({"questions":[],"plan":TIERS.iter().map(|tier|json!({"task":format!("Inspect {tier}"),"complexity":tier,"requires_write":false})).collect::<Vec<_>>(),"reply":"Review proposed plan","wake_at_ms":due}))
                 }
                 3..=6=>{
-                    let tier=TIERS[post-3];assert_eq!(payload["model"],format!("{tier}-model"));
+                    // Independent worker requests may reach the gateway in any order.
+                    let tier=payload["model"].as_str().and_then(|model|model.strip_suffix("-model"))
+                        .expect("worker should request a tier model");
+                    assert!(TIERS.contains(&tier),"unexpected worker tier: {tier}");
+                    assert!(seen_tiers.insert(tier.to_owned()),"duplicate worker tier: {tier}");
                     assert_eq!(payload["reasoning_effort"],if tier=="simple"{"low"}else{"high"});
                     stop(json!({"status":"complete","result":format!("Observed {tier} fixture facts")}))
                 }
@@ -152,6 +157,7 @@ async fn actual_alignment_approval_and_four_tier_galaxia_execution_use_native_ga
             };
             respond(stream,"200 OK",response).await;post+=1;if post==7{break;}
         }
+        assert_eq!(seen_tiers.len(),TIERS.len());
     });
     let t=trace(&sess);
     tokio::time::timeout(std::time::Duration::from_secs(20),align(None,&state,&sess,"Inspect existing behavior",Some("lead"),&t)).await.unwrap().unwrap();
