@@ -82,21 +82,9 @@ pub async fn herdr_get_transcript(
     instance_id: String,
 ) -> Result<Value, String> {
     let term = terminal::facts(&state, &terminal, &instance_id).await?;
-    // A remote pane can have the same working directory as a local agent.
-    if terminal.contains('/') {
-        return Ok(json!({"available": false, "reason": "远程终端使用已验证的屏幕输出"}));
-    }
     let session = session_from_terminal(&term);
     let agent = crate::commands::transcripts::agent_key_for_terminal(&term);
-    let created_ms = term["created_ms"].as_u64().unwrap_or_else(now_ms);
-    let state_word = term["status"]["state"].as_str();
-    match crate::commands::transcripts::load_detail(
-        &agent,
-        &session.project,
-        created_ms,
-        &session.title,
-        state_word,
-    ) {
+    match crate::commands::transcripts::panes::load_detail(&agent, &term, &session.title) {
         Some(transcript) => Ok(json!({
             "available": true,
             "source": transcript.source,
@@ -112,7 +100,7 @@ pub async fn herdr_get_transcript(
             "reason": if agent.is_empty() {
                 "该终端不是可识别的 agent"
             } else {
-                "未找到该 agent 的转录文件"
+                "无法验证此终端的转录归属，显示终端输出"
             },
         })),
     }
@@ -125,20 +113,12 @@ pub async fn herdr_activity_scan(state: State<'_, AppState>) -> Result<Value, St
     let mut rows = Vec::new();
     for session in facts {
         let Some(instance_id) = session.instance_id.as_deref() else { continue };
-        if session.id.contains('/') { continue; }
         let term = &session.raw;
         let agent = crate::commands::transcripts::agent_key_for_terminal(term);
         if agent.is_empty() {
             continue;
         }
-        let created_ms = term["created_ms"].as_u64().unwrap_or_else(now_ms);
-        let state_word = term["status"]["state"].as_str();
-        if let Some((activity, session_id)) = crate::commands::transcripts::load_activity(
-            &agent,
-            &session.project,
-            created_ms,
-            state_word,
-        ) {
+        if let Some((activity, session_id)) = crate::commands::transcripts::panes::load_activity(&agent, term) {
             rows.push(json!({
                 "terminal": session.id,
                 "instance_id": instance_id,
@@ -166,20 +146,12 @@ pub async fn activity_notify_loop(app: AppHandle) {
         last.retain(|key, _| facts.iter().any(|s| s.instance_id.as_ref() == Some(key)));
         for session in facts {
             let Some(instance_id) = session.instance_id.as_deref() else { continue };
-            if session.id.contains('/') { continue; }
             let term = &session.raw;
             let agent = crate::commands::transcripts::agent_key_for_terminal(term);
             if agent.is_empty() {
                 continue;
             }
-            let created_ms = term["created_ms"].as_u64().unwrap_or_else(now_ms);
-            let state_word = term["status"]["state"].as_str();
-            let Some((activity, _)) = crate::commands::transcripts::load_activity(
-                &agent,
-                &session.project,
-                created_ms,
-                state_word,
-            ) else {
+            let Some((activity, _)) = crate::commands::transcripts::panes::load_activity(&agent, term) else {
                 continue;
             };
             let previous = last.insert(instance_id.to_owned(), activity.clone());

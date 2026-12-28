@@ -7,10 +7,11 @@
 //! - Codex:    `~/.codex/sessions/<Y>/<M>/<D>/rollout-*.jsonl`
 //! - Claude:   `~/.claude/projects/<cwd-slug>/<session-id>.jsonl`
 //!
-//! Panes are matched to transcripts by working directory plus pane creation
-//! time; the newest candidate written after the pane started wins.
+//! Only a verified native session in the same project can supply pane history.
+//! Other terminals render their own Herdr screen.
 
 mod identity;
+pub(super) mod panes;
 pub mod message_pages;
 pub(super) use identity::{link_managed, recover_pending_codex};
 use super::herdr::AgentChatSession;
@@ -29,9 +30,6 @@ const MAX_ACTIVITY_BYTES: u64 = 256 * 1024;
 const MAX_LAST_MESSAGE_BYTES: u64 = 32 * 1024;
 const MAX_LAST_MESSAGE_CHARS: usize = 220;
 const MAX_TURNS: usize = 400;
-/// A transcript may start slightly before the pane does (agent boot).
-const MATCH_SLACK_MS: u64 = 120_000;
-
 #[derive(Debug, Clone)]
 pub struct PaneTranscript {
     pub source: String,
@@ -69,13 +67,6 @@ fn is_internal_session_cwd(cwd: &str) -> bool {
     l.contains("\\app.codeg\\chat-sessions\\")
         || l.ends_with("\\app.codeg\\chat-sessions")
         || l.contains("\\.codex\\visualizations\\")
-}
-
-fn normalize_cwd(cwd: &str) -> String {
-    cwd.trim()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
 }
 
 fn read_tail_from_file(file: &mut File, max_bytes: u64) -> std::io::Result<String> {
@@ -253,13 +244,6 @@ fn extract_last_assistant_message(agent: &str, tail: &str) -> Option<String> {
     None
 }
 
-fn first_line(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let mut line = String::new();
-    BufReader::new(file).read_line(&mut line).ok()?;
-    Some(line)
-}
-
 /// pi / omp encode a cwd as `--<cwd with : \ / replaced by ->--`.
 pub fn pi_slug(cwd: &str) -> String {
     let mut out = String::with_capacity(cwd.len() + 4);
@@ -277,27 +261,6 @@ pub fn claude_slug(cwd: &str) -> String {
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect()
-}
-
-fn newest_jsonl(dir: &Path, created_ms: u64) -> Option<PathBuf> {
-    let mut best: Option<(u128, PathBuf)> = None;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let mtime = mtime_ms(&meta);
-        if mtime + (MATCH_SLACK_MS as u128) >= created_ms as u128
-            && best.as_ref().map_or(true, |(m, _)| mtime > *m)
-        {
-            best = Some((mtime, path));
-        }
-    }
-    best.map(|(_, path)| path)
 }
 
 /// omp stores cwds under the home directory relative to it:
@@ -320,94 +283,6 @@ fn pi_home_slug(cwd: &str) -> Option<String> {
         slug.push(if matches!(ch, ':' | '\\' | '/') { '-' } else { ch });
     }
     Some(slug)
-}
-
-fn find_pi(cwd: &str, created_ms: u64, roots: &[&str]) -> Option<PathBuf> {
-    let home = home_dir()?;
-    let mut slugs = vec![pi_slug(cwd)];
-    if let Some(relative) = pi_home_slug(cwd) {
-        slugs.push(relative);
-    }
-    for root in roots {
-        for slug in &slugs {
-            let dir = home.join(root).join("agent").join("sessions").join(slug);
-            if let Some(path) = newest_jsonl(&dir, created_ms) {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-fn find_claude(cwd: &str, created_ms: u64) -> Option<PathBuf> {
-    let home = home_dir()?;
-    let dir = home
-        .join(".claude")
-        .join("projects")
-        .join(claude_slug(cwd));
-    newest_jsonl(&dir, created_ms)
-}
-
-fn codex_day_dirs(created_ms: u64) -> Vec<PathBuf> {
-    use chrono::{Datelike, Local, TimeZone};
-    let Some(base) = home_dir().map(|h| h.join(".codex").join("sessions")) else {
-        return Vec::new();
-    };
-    let Some(anchor) = Local.timestamp_millis_opt(created_ms as i64).single() else {
-        return Vec::new();
-    };
-    let mut dirs = Vec::new();
-    for offset in [-1i64, 0, 1] {
-        let day = anchor + chrono::Duration::days(offset);
-        dirs.push(
-            base.join(format!("{:04}", day.year()))
-                .join(format!("{:02}", day.month()))
-                .join(format!("{:02}", day.day())),
-        );
-    }
-    dirs
-}
-
-fn codex_cwd_matches(path: &Path, wanted: &str) -> bool {
-    let Some(line) = first_line(path) else { return false };
-    let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-        return false;
-    };
-    value["payload"]["cwd"]
-        .as_str()
-        .map(normalize_cwd)
-        .is_some_and(|cwd| cwd == wanted)
-}
-
-fn find_codex(cwd: &str, created_ms: u64) -> Option<PathBuf> {
-    let wanted = normalize_cwd(cwd);
-    for dir in codex_day_dirs(created_ms) {
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut best: Option<(u128, PathBuf)> = None;
-        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let mtime = mtime_ms(&meta);
-            if mtime + (MATCH_SLACK_MS as u128) < created_ms as u128 {
-                continue;
-            }
-            if best.as_ref().is_some_and(|(m, _)| mtime <= *m) {
-                continue;
-            }
-            if codex_cwd_matches(&path, &wanted) {
-                best = Some((mtime, path));
-            }
-        }
-        if let Some((_, path)) = best {
-            return Some(path);
-        }
-    }
-    None
 }
 
 /// Map a herdr terminal fact to the agent whose transcript we can read.
@@ -471,32 +346,6 @@ pub fn agent_key_for_terminal(term: &Value) -> String {
     }
     String::new()
 }
-
-static CACHE: LazyLock<Mutex<HashMap<String, PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn locate(agent: &str, cwd: &str, created_ms: u64) -> Option<(String, PathBuf)> {
-    let key = format!("{agent}|{cwd}|{created_ms}");
-    if let Some(path) = CACHE.lock().ok().and_then(|c| c.get(&key).cloned()) {
-        if path.is_file() {
-            return Some((agent.to_string(), path));
-        }
-    }
-    let found = match agent {
-        "pi" => find_pi(cwd, created_ms, &[".pi", ".omp"]).map(|p| ("pi".to_string(), p)),
-        "omp" => find_pi(cwd, created_ms, &[".omp", ".pi"]).map(|p| ("omp".to_string(), p)),
-        "codex" => find_codex(cwd, created_ms).map(|p| ("codex".to_string(), p)),
-        "claude" => find_claude(cwd, created_ms).map(|p| ("claude".to_string(), p)),
-        _ => None,
-    };
-    if let Some((_, path)) = &found {
-        if let Ok(mut guard) = CACHE.lock() {
-            guard.insert(key, path.clone());
-        }
-    }
-    found
-}
-
 
 fn block(
     block_type: &str,
@@ -1147,72 +996,6 @@ fn activity_of(turns: &[HerdrTurn], herdr_state: Option<&str>) -> String {
         _ => "done".to_string(),
     }
 }
-
-fn load(
-    agent: &str,
-    cwd: &str,
-    created_ms: u64,
-    title: &str,
-    herdr_state: Option<&str>,
-    max_bytes: u64,
-) -> Option<PaneTranscript> {
-    if agent.is_empty() || cwd.trim().is_empty() || cwd == "-" {
-        return None;
-    }
-    let (source, path) = locate(agent, cwd, created_ms)?;
-    let read_path = if source == "agy" {
-        agy_preferred_transcript_path(&path)
-    } else {
-        path.clone()
-    };
-    let text = read_tail(&read_path, max_bytes).ok()?;
-    let mut parsed = parse_for(&source, &text);
-    let total = parsed.turns.len();
-    if total == 0 {
-        return None;
-    }
-    if total > MAX_TURNS {
-        parsed.turns.drain(0..total - MAX_TURNS);
-    }
-    let activity = activity_of(&parsed.turns, herdr_state);
-    Some(PaneTranscript {
-        source: source.clone(),
-        session_id: parsed.session_id,
-        path,
-        detail: HerdrConversationDetail {
-            id: String::new(),
-            title: title.to_string(),
-            agent_type: agent.to_string(),
-            model: parsed.model,
-            total_turns: total,
-            turns: parsed.turns,
-        },
-        activity,
-    })
-}
-
-/// Full transcript for one pane, for the chat pane.
-pub fn load_detail(
-    agent: &str,
-    cwd: &str,
-    created_ms: u64,
-    title: &str,
-    herdr_state: Option<&str>,
-) -> Option<PaneTranscript> {
-    load(agent, cwd, created_ms, title, herdr_state, MAX_DETAIL_BYTES)
-}
-
-/// Cheap tail parse for sidebar status / notifications.
-pub fn load_activity(
-    agent: &str,
-    cwd: &str,
-    created_ms: u64,
-    herdr_state: Option<&str>,
-) -> Option<(String, Option<String>)> {
-    let transcript = load(agent, cwd, created_ms, "", herdr_state, MAX_ACTIVITY_BYTES)?;
-    Some((transcript.activity, transcript.session_id))
-}
-
 
 // ------------------------------------------------------- session history --
 
