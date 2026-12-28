@@ -3,6 +3,7 @@ import { getAgentCapabilities } from "../chat-display.js";
 import { api } from "../api.js";
 import { escapeHtml } from "../store.js";
 import { messageIcon } from "./herdr-messages.js";
+import { mountAsterEffort } from "./aster-effort.js";
 
 export const AGENT_CATALOG_CACHE = new Map();
 export const THINKING_LABELS = { none: "关闭", off: "无", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
@@ -144,6 +145,8 @@ export function catalogThinkingFor(agent, modelId) {
       return { embedded: false, levels };
     }
   }
+  // Aster is routed via Magpie: static plugin presets do not prove that a provider/model accepts an effort.
+  if (catalogKey(agent) === "native") return { embedded: false, levels: [] };
   if (Array.isArray(cap?.thinkingLevels) && cap.thinkingLevels.length) {
     return { embedded: false, levels: [...new Set(cap.thinkingLevels.filter(Boolean).map(String))] };
   }
@@ -176,8 +179,12 @@ export function modelChoice(agent, model, thinking) {
     }
   }
   if (cached?.thinkingEmbedded || cap?.thinkingEmbedded) return { model, thinking: null };
+  // Aster retains the exact stored/provider-specific value; opening a
+  // conversation must not silently convert legacy/unknown strengths to an
+  // unrelated level. The orbit explicitly marks undeclared levels.
+  if (catalogKey(agent) === "native") return { model, thinking: thinking || null };
   if (!entry) return { model, thinking: thinking || null };
-  const levels = Array.isArray(entry.thinking) ? entry.thinking : (cap?.thinkingLevels || []);
+  const levels = Array.isArray(entry.thinking) ? entry.thinking : (catalogKey(agent) === "native" ? [] : cap?.thinkingLevels || []);
   const selected = [thinking, entry.default_thinking].find((v) => v && levels.includes(v));
   return { model, thinking: selected || null };
 }
@@ -263,7 +270,7 @@ function groupEmbeddedModelOptions(options) {
   });
 }
 
-export function mountModelThinkingPopover(hostEl, { agent, options, currentModel, currentThinking, onChange }) {
+export function mountModelThinkingPopover(hostEl, { agent, options, currentModel, currentThinking, onChange, hypernova }) {
   if (!hostEl) return;
   const cached = catalogFor(agent);
   const cap = getAgentCapabilities(agent);
@@ -290,6 +297,8 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
   const list = menu.querySelector("[data-mtp-models]");
   const levelsHost = menu.querySelector("[data-mtp-think-section]");
   const flyout = menu.querySelector("[data-mtp-flyout]");
+  const isAster = catalogKey(agent) === "native";
+  let asterOrbit = null;
   let groupedEntries = [];
   let flyoutCloseTimer = null;
 
@@ -331,6 +340,8 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
 
   const paintSelection = () => {
     const selected = options.find((o) => o.value === currentModel);
+    const hn = isAster ? hypernova?.snapshot() : null;
+    trigger.classList.toggle("is-hypernova-mode", Boolean(hn?.enabled));
     const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
     const { levels } = catalogThinkingFor(agent, currentModel);
     const nativeDefault = cached?.models.find((m) => m.id === currentModel)?.default_thinking;
@@ -347,7 +358,26 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
           ? (PROBLEM_LABELS[cached?.problem] || "模型读取失败")
           : "默认模型";
       trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || cached?.configuredLabel || emptyLabel;
-      trigger.querySelector(".mtp-level").textContent = levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
+      trigger.querySelector(".mtp-level").textContent = isAster && hn?.enabled ? "Hypernova" : (isAster && currentThinking) || levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
+    }
+    if (isAster) {
+      levelsHost.hidden = false;
+      if (!asterOrbit) asterOrbit = mountAsterEffort(levelsHost, {
+        onEffort: effort => {
+          currentThinking = effort;
+          paintSelection();
+          onChange(currentModel, currentThinking, { preservePicker:true });
+        },
+        onHypernova: async enabled => {
+          await hypernova?.toggle(enabled);
+          if (hostEl.isConnected) paintSelection();
+        },
+        onSettings: () => hypernova?.settings(currentModel),
+      });
+      asterOrbit.paint({ levels, effort: currentThinking, hypernova:Boolean(hn?.enabled),
+        toggleDisabled: !hn || Boolean(hn.busy) || hn.disabled === true,
+        disabledReason: hn?.disabledReason || (!hn ? "该会话暂不支持 Hypernova" : "") });
+      return;
     }
     levelsHost.hidden = !levels.length;
     levelsHost.innerHTML = levels.length ? `<span>思考强度</span><div class="mtp-levels">${
@@ -483,7 +513,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     } else if (e.key === "Enter" && e.target === search) {
       e.preventDefault();
       (search.value.trim() ? list.querySelector("button") : list.querySelector(".is-active"))?.click();
-    } else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
+    } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aster-effort")) {
       e.preventDefault();
       const next = e.key === "ArrowDown";
       if (e.target === search) (next ? list.firstElementChild : list.lastElementChild)?.focus();
@@ -533,4 +563,5 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     trigger.focus({ preventScroll: true });
     onChange(currentModel, currentThinking);
   });
+  return { refresh:paintSelection };
 }

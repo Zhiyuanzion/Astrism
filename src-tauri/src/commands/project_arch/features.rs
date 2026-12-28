@@ -431,6 +431,11 @@ fn source_entries(root: &Path, refresh: bool, symbols: bool) -> Vec<Feature> {
 }
 
 fn declarations(root: &Path, refresh: bool) -> Result<(Vec<Feature>, String), String> {
+    // Child paths are canonicalized by validate_safe_path. Keep the project
+    // root in the same representation before containment checks and cache
+    // lookup (Windows canonical paths carry a verbatim prefix).
+    let canonical_root = validate_safe_path(&root.to_string_lossy(), false, true)?;
+    let root = canonical_root.as_path();
     let mut entries = vec![];
     let mut sources = vec![];
     if let Some(src) = read_local(root, MANIFEST) {
@@ -1125,10 +1130,24 @@ mod tests {
         let p = root.join("api.py");
         fs::write(&p, "@app.get('/health')\ndef ping(): pass\n").unwrap();
         let (first, rev) = declarations(root, true).unwrap();
+        assert_eq!(first.len(), 1);
         assert_eq!(first[0].title, "GET /health");
+        assert_eq!(first[0].evidence[0].path, "api.py");
+
+        // A noncanonical spelling also needs to share the real project root,
+        // cache and relative evidence. This exercises the prefix mismatch
+        // on all platforms rather than depending on the Windows temp prefix.
+        fs::create_dir(root.join("nested")).unwrap();
+        let alias = root.join("nested").join("..");
+        let (aliased, alias_rev) = declarations(&alias, false).unwrap();
+        assert_eq!(aliased.len(), 1);
+        assert_eq!(aliased[0].id, first[0].id);
+        assert_eq!(alias_rev, rev);
         fs::write(&p, "@app.post('/deliver')\ndef send(): pass\n").unwrap();
         let (next, rev2) = declarations(root, true).unwrap();
         assert_ne!(rev, rev2);
+        assert_eq!(next.len(), 1);
         assert_eq!(next[0].title, "POST /deliver");
+        assert_eq!(next[0].evidence[0].path, "api.py");
     }
 }

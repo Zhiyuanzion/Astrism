@@ -126,7 +126,7 @@ export function installComposerSuggestions({
       const choose = (thinking) => {
         const trigger = picker?.querySelector("[data-mtp-trigger]");
         if (trigger?.getAttribute("aria-expanded") !== "true") trigger?.click();
-        if (thinking) picker?.querySelector("[data-mtp-think-val].is-active, [data-mtp-think-val]")?.focus();
+        if (thinking) picker?.querySelector("[data-orbit-index][aria-checked='true'], [data-orbit-index]:not(:disabled), [data-mtp-think-val].is-active, [data-mtp-think-val]")?.focus();
       };
       list.push(
         ["model", "选择模型", () => choose(false), false, "panel"],

@@ -1408,6 +1408,7 @@ pub(crate) async fn agent_turn(
             prompt,
             limit,
             subagent_ext_path,
+            hypernova_worker:None,
         },
     )
     .await
@@ -2015,7 +2016,7 @@ async fn dispatch_chat_inner(
         }
         trace.set_transport("native-agent", None);
         trace.stage("Aster", "内置模型工具循环", "active", 0, "直接调用 Magpie", None);
-        let turn = Box::pin(super::native_agent::run(app, state, session, prompt, model, thinking, approval_mode.as_deref(), &trace));
+        let turn = Box::pin(super::hypernova::dispatch(app, state, session, prompt, model, thinking, approval_mode.as_deref(), &trace));
         let res = super::run_control::controlled(app, &session.id, turn).await;
         match &res {
             Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),

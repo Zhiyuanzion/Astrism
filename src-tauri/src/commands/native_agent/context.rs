@@ -221,11 +221,12 @@ pub(super) fn trace_request(
         "active",
         messages + schema,
         format!(
-            "{} · 消息 JSON {} 字 · {} 个工具 {} 字 · {}",
+            "{} · reasoning_effort {} · 消息 JSON {} 字 · {} 个工具 {} 字 · {}",
             payload
                 .get("model")
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
+            payload.get("reasoning_effort").and_then(Value::as_str).unwrap_or("模型默认/网关未发送"),
             messages,
             names.len(),
             schema,
@@ -275,6 +276,7 @@ fn name(d: &Value) -> &str {
 }
 
 impl Catalog {
+    pub(super) fn restricted(defs:Vec<Value>)->Self{Self{active:defs,deferred:vec![]}}
     pub fn new(defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig) -> Self {
         if !cfg.allowed_tools.trim().is_empty()
             || cfg

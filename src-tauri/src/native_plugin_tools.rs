@@ -1162,6 +1162,8 @@ async fn handle_galaxia_disperse(
             task,
             files_boundary: opt_str_vec(item, "files_boundary"),
             thinking: opt_str(item, "thinking"),
+            model: None,
+            hypernova_worker:None,
             permission_mode: opt_str(item, "permission_mode"),
             cwd: opt_str(item, "cwd"),
         });
