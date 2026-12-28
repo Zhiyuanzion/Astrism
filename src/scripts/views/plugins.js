@@ -32,7 +32,7 @@ const sample = {
   name: "工作便签",
   version: "1.0.0",
   author: "本地",
-  description: "记录项目线索，快速打开 Swarm 和新对话。",
+  description: "记录项目线索，快速打开 Galaxia 群聊和新对话。",
   icon: "note",
   notes: true,
   actions: [
@@ -49,7 +49,7 @@ function gatewayModelOptions(currentValue = "") {
   const opts = [
     {
       value: "",
-      label: "跟随中枢主脑模型",
+      label: "跟随 Stella 模型",
       sub: brainModel || "默认",
     },
   ];
@@ -394,7 +394,7 @@ export function initPluginPanel(container, host) {
           const ctrl = mountPopoverSelect(hostEl, {
             value: hiddenInput.value,
             options: gatewayModelOptions(hiddenInput.value),
-            placeholder: "跟随中枢主脑模型",
+            placeholder: "跟随 Stella 模型",
             searchable: true,
             dropDirection: "down",
             onChange: (val) => {
@@ -802,7 +802,7 @@ export function initPluginPanel(container, host) {
               mountPopoverSelect(hostEl, {
                 value: input.value,
                 options: gatewayModelOptions(input.value),
-                placeholder: "跟随中枢主脑模型",
+                placeholder: "跟随 Stella 模型",
                 searchable: true,
                 dropDirection: "down",
                 onChange: (val) => {

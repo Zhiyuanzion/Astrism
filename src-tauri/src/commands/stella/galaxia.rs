@@ -1,4 +1,4 @@
-//! Autonomous manager-style Swarm orchestration (Agents-as-Tools + Handoff).
+//! Autonomous manager-style Galaxia orchestration (Agents-as-Tools + Handoff).
 //!
 //! Each round is driven by the current `active_agent` (initially `lead_agent`).
 //! It receives the user goal, cwd, enabled agent plugin catalog, prior step
@@ -288,7 +288,7 @@ fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<&'static str, Strin
         return Err(format!("插件 {pid} 已停用，请在插件面板启用"));
     }
     if key == "native" && cfg.plugins.is_plugin_disabled("magpie") {
-        return Err("原生 Agent 需要启用 Magpie 模型网关".into());
+        return Err("Aureole 需要启用 Magpie 模型网关".into());
     }
     Ok(key)
 }
@@ -574,7 +574,7 @@ fn build_turn_argv(
     system_prompt: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let _ = check_agent_enabled(cfg, canonical)?;
-    if canonical == "native" { return Err("原生 Agent 不使用 CLI argv".into()); }
+    if canonical == "native" { return Err("Aureole 不使用 CLI argv".into()); }
     let spec_meta = agent_plugins::spec_for(canonical)
         .ok_or_else(|| format!("未注册的 Agent 插件：{canonical}"))?;
     let mut plugin_cfg = cfg.plugins.agent_config(canonical);

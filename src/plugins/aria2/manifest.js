@@ -7,7 +7,7 @@ export default {
   category: "下载",
   icon: "aria2",
   accent: "teal",
-  description: "添加、暂停和管理下载任务，在顶栏查看实时速度。为中枢提供下载和定时任务支持。",
+  description: "添加、暂停和管理下载任务，在顶栏查看实时速度。为 Stella 提供下载和定时任务支持。",
   permissions: [
     "view",
     "settings",

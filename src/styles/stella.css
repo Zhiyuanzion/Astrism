@@ -1,5 +1,5 @@
 /* =====================================================================
-   Nexus 总调度 (Conversational Chief Orchestrator View)
+   Stella 个人搭档 (Conversational Chief Orchestrator View)
    ===================================================================== */
 
 .stella-brain-bar {
@@ -751,7 +751,7 @@
 }
 
 /* =====================================================================
-   Swarm Prompt Fold (Transcript View) & Group Chat Polish
+   Galaxia Prompt Fold (Transcript View) & Group Chat Polish
    ===================================================================== */
 
 .galaxia-prompt-fold {
@@ -872,7 +872,7 @@
   white-space: pre-wrap;
 }
 
-/* Swarm Room Messages, Badges & Live States */
+/* Galaxia Room Messages, Badges & Live States */
 
 .galaxia-bot-head {
   flex-wrap: wrap;

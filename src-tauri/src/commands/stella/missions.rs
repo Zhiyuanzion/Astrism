@@ -36,7 +36,7 @@ fn store_step(
         .missions
         .iter_mut()
         .find(|mission| mission.id == mission_id)
-        .ok_or_else(|| "找不到 Nexus 任务".to_string())?;
+        .ok_or_else(|| "找不到 Stella 任务".to_string())?;
     mission.steps[step_index] = step;
     update_mission_status(mission);
     sync_message_steps(&mut nexus.messages, mission);
@@ -48,7 +48,7 @@ fn draft_message<'a>(nexus: &'a mut StellaState, message_id: &str) -> Result<&'a
         .messages
         .iter_mut()
         .find(|message| message.id == message_id)
-        .ok_or_else(|| "找不到 Nexus 消息".to_string())?;
+        .ok_or_else(|| "找不到 Stella 消息".to_string())?;
     match message.plan.as_ref().map(|plan| plan.status.as_str()) {
         Some("draft") => Ok(message),
         Some(_) => Err("该计划已处理".to_string()),
@@ -120,7 +120,7 @@ fn spawn_agent_step(
             Ok(_) => {
                 emit_update(&app, &state).await;
             }
-            Err(err) => eprintln!("保存 Nexus 派发结果失败: {err}"),
+            Err(err) => eprintln!("保存 Stella 派发结果失败: {err}"),
         }
     });
 }
@@ -210,7 +210,7 @@ pub async fn stella_dispatch_plan(
             }
             "swarm" => {
                 let room_title = if step.title.trim().is_empty() {
-                    "中枢协作群".to_string()
+                    "Stella 协作群".to_string()
                 } else {
                     step.title.trim().to_string()
                 };
@@ -354,7 +354,7 @@ pub async fn stella_toggle_memory_pin(
             .memories
             .iter_mut()
             .find(|memory| memory.id == id)
-            .ok_or_else(|| "找不到 Nexus 记忆".to_string())?;
+            .ok_or_else(|| "找不到 Stella 记忆".to_string())?;
         memory.pinned = !memory.pinned;
         new_pinned = memory.pinned;
         Ok(())
@@ -435,7 +435,7 @@ pub async fn stella_toggle_schedule(
             .schedules
             .iter_mut()
             .find(|schedule| schedule.id == id)
-            .ok_or_else(|| "找不到 Nexus 定时任务".to_string())?;
+            .ok_or_else(|| "找不到 Stella 定时任务".to_string())?;
         if enabled && !schedule.enabled {
             schedule.next_run_ms = next_run(now_ms(), schedule.interval_minutes);
         }
@@ -484,7 +484,7 @@ async fn run_schedule(
     let downloads = plugins::require_downloads(state).await;
     let (_, claimed) = update_state(state, |nexus| {
         let Some(schedule) = nexus.schedules.iter_mut().find(|schedule| schedule.id == id) else {
-            return if manual { Err("找不到 Nexus 定时任务".to_string()) } else { Ok(None) };
+            return if manual { Err("找不到 Stella 定时任务".to_string()) } else { Ok(None) };
         };
         if schedule.kind == "aria2" && downloads.is_err() {
             return if manual { downloads.map(|_| None) } else { Ok(None) };
@@ -558,7 +558,7 @@ pub fn spawn_stella_scheduler_loop(app: AppHandle) {
                 tokio::spawn(async move {
                     let state = app.state::<AppState>();
                     if let Err(err) = run_schedule(&app, &state, &id, false).await {
-                        eprintln!("运行 Nexus 定时任务 {id} 失败: {err}");
+                        eprintln!("运行 Stella 定时任务 {id} 失败: {err}");
                     }
                 });
             }

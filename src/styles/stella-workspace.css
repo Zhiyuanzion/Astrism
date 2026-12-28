@@ -1,5 +1,5 @@
 /* ============================================================
-   Unified Popover Select + Integrated Chief & Swarm Group Chat
+   Unified Popover Select + Integrated Stella & Galaxia Group Chat
    ============================================================ */
 
 .popover-select-wrap {
@@ -57,7 +57,7 @@
   overflow: hidden;
 }
 
-/* Herdr Sidebar: Chief Avatar Card + Swarm Room List */
+/* Herdr Sidebar: Stella Avatar Card + Galaxia Room List */
 
 .hub-chief-entry {
   margin: 6px 8px 4px;
@@ -315,7 +315,7 @@
   color: var(--danger);
 }
 
-/* Integrated Chief & Swarm Stage Inside #herdr-subpanel-pane */
+/* Integrated Stella & Galaxia Stage Inside #herdr-subpanel-pane */
 
 .subpanel-scroll.is-orch-mode {
   padding: 0;
@@ -793,7 +793,7 @@ img[src="assets/gijinka/stella.png"] {
   font-size: 12px;
 }
 
-/* Chief Profile & New Swarm Modals */
+/* Stella Profile & New Galaxia Room Modals */
 
 .chief-avatar-grid {
   display: grid;

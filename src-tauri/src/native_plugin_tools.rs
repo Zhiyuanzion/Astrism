@@ -560,7 +560,7 @@ pub(crate) fn native_definitions(cfg: &crate::plugins::PluginConfig) -> Vec<Valu
             }
         }
         let mut description = def["description"].as_str().unwrap_or_default().to_owned();
-        description.push_str("。项目目录与所属会话由当前原生 Agent 工作上下文提供，不接受跨项目路由。");
+        description.push_str("。项目目录与所属会话由 Aureole 当前工作上下文提供，不接受跨项目路由。");
         if matches!(name.as_str(), "galaxia_disperse" | "galaxia_handoff" | "lumen_update_state" | "iris_edit_intent") {
             description.push_str(" 实际变更或委派通过当前对话的逐次审批；preview_only 的色散预览不会派发任务。");
         }
@@ -602,7 +602,7 @@ pub(crate) fn validate_project_path(cwd: &Path, raw: &str) -> Result<(), String>
     let path = Path::new(raw);
     // Reject traversal even when a later canonicalization could resolve it.
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err("不允许路径跨出当前原生 Agent 项目".into());
+        return Err("不允许路径跨出当前 Aureole 项目".into());
     }
     let root = std::fs::canonicalize(cwd).map_err(|_| "当前项目目录不可访问".to_string())?;
     let path = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
@@ -615,7 +615,7 @@ pub(crate) fn validate_project_path(cwd: &Path, raw: &str) -> Result<(), String>
                 let resolved = std::fs::canonicalize(ancestor)
                     .map_err(|_| "无法安全解析文件路径".to_string())?;
                 if !resolved.starts_with(&root) {
-                    return Err("文件路径不在当前原生 Agent 项目内".into());
+                    return Err("文件路径不在当前 Aureole 项目内".into());
                 }
                 return Ok(());
             }
@@ -643,13 +643,13 @@ fn normalize_native_args(scope: &NativeScope, name: &str, args: Value) -> Result
     }
     if let Some(sid) = obj.remove("session_id") {
         if sid.as_str() != Some(session.as_str()) {
-            return Err("不能指定其它会话；使用当前原生 Agent 会话".into());
+            return Err("不能指定其它会话；使用当前 Aureole 会话".into());
         }
     }
     let project_tool = matches!(name, "galaxia_disperse" | "galaxia_handoff" | "lumen_get_state" | "lumen_update_state" | "iris_edit_intent" | "iris_project_features");
     if let Some(dir) = obj.remove("cwd") {
         if dir.as_str() != scope.cwd.as_deref() {
-            return Err("不能指定其它项目目录；使用当前原生 Agent 项目".into());
+            return Err("不能指定其它项目目录；使用当前 Aureole 项目".into());
         }
     }
     if project_tool {

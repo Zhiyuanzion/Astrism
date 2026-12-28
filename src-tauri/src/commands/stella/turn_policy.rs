@@ -1,7 +1,7 @@
 //! Route Stella's available read-only capabilities before contacting a model.
 //! This is a conservative capability gate, not a semantic intent classifier.
 //! An ambiguous utterance gets a normal answer or a clarification, never a
-//! broad discovery request. Native Agent's independent tool loop is unaffected.
+//! broad discovery request. Aureole's independent tool loop is unaffected.
 
 const GUIDE: &[&str] = &["query_astrism_guide"];
 const MEMORY: &[&str] = &["recall_memory"];

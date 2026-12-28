@@ -37,6 +37,11 @@ fn only_unambiguous_agent_progress_requests_skip_model_tool_selection() {
 
 #[test]
 fn stella_replaces_only_the_legacy_default_once() {
+    for legacy in ["中枢", "Nexus", "Muse"] {
+        let mut legacy_state: StellaState = serde_json::from_value(json!({"chief_name": legacy})).unwrap();
+        migrate_chief_avatar(&mut legacy_state);
+        assert_eq!(legacy_state.chief_name, "Stella");
+    }
     let gemini = "assets/gijinka/agy.png";
     let mut state: StellaState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();
     migrate_chief_avatar(&mut state);

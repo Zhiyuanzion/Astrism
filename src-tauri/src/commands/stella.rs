@@ -53,6 +53,9 @@ fn stella_id() -> String {
 }
 
 fn migrate_chief_avatar(state: &mut StellaState) {
+    if matches!(state.chief_name.trim(), "中枢" | "Nexus" | "Muse") {
+        state.chief_name = "Stella".to_string();
+    }
     // Older versions persisted the Gemini preset even when never selected.
     if !state.stella_avatar_migrated {
         if state.chief_avatar == "assets/gijinka/agy.png" || state.chief_avatar.is_empty() {
@@ -96,7 +99,7 @@ pub fn load_persisted_stella_state(path: &PathBuf) -> StellaState {
         }
     }
     if let Err(err) = ensure_orchestrator_docs_seeded(&orchestrator_docs_dir(path), &state) {
-        eprintln!("初始化中枢文档失败: {err}");
+        eprintln!("初始化 Stella 文档失败: {err}");
     }
     state
 }
@@ -208,14 +211,14 @@ fn trim_history(state: &mut StellaState) {
 
 fn persist_stella_state_trimmed(path: &PathBuf, snapshot: &StellaState) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(snapshot)
-        .map_err(|err| format!("序列化 Nexus 状态失败: {err}"))?;
+        .map_err(|err| format!("序列化 Stella 状态失败: {err}"))?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        fs::create_dir_all(parent).map_err(|err| format!("创建 Nexus 状态目录失败: {err}"))?;
+        fs::create_dir_all(parent).map_err(|err| format!("创建 Stella 状态目录失败: {err}"))?;
     }
-    write_atomic(path, &json).map_err(|err| format!("保存 Nexus 状态失败: {err}"))
+    write_atomic(path, &json).map_err(|err| format!("保存 Stella 状态失败: {err}"))
 }
 
 pub fn persist_stella_state(path: &PathBuf, state: &StellaState) -> Result<(), String> {
@@ -479,7 +482,7 @@ fn chief_system_prompt_for_stella(
     };
     let plan_section = if policy.permits_plan() {
         r#"
-用户明确要求执行任务时，给出简明方案及以下 stella-plan 供确认；确认前不要声称完成。
+用户明确要求执行任务时，给出简明方案及以下的执行计划代码块（stella-plan 格式）供确认；确认前不要声称完成。
 ```stella-plan
 {"summary":"简述方案","steps":[{"title":"步骤标题","kind":"agent|swarm|aria2|schedule|memory","target":"目标","cwd":"绝对目录(可选)","payload":"可执行指令","interval_minutes":60,"swarm_members":[{"agent_type":"codex","display_name":"成员名","role":"任务","model":""}]}]}
 ```"#
@@ -520,7 +523,7 @@ fn build_enabled_agent_roster(cfg: &crate::models::HubConfig) -> String {
             "✗"
         };
         if spec.agent_key == "native" {
-            parts.push(format!("{} (native){mark}", spec.display_name));
+            parts.push(format!("{}{mark}", spec.display_name));
         } else {
             parts.push(format!("{}{mark}", spec.agent_key));
         }
@@ -739,7 +742,7 @@ async fn agent_turn_reply(
     }
     if let Some(events) = &events {
         if !events.is_active().await {
-            return Err("Swarm 回复请求已取消".to_string());
+            return Err("Galaxia 群聊回复请求已取消".to_string());
         }
     }
     let _turn = keyed_lock(&PROMPT_LOCKS, format!("agent/{}", agent_session_id.unwrap_or(agent)))
@@ -748,7 +751,7 @@ async fn agent_turn_reply(
         .await;
 
     if let Some(events) = &events {
-        if !events.is_active().await { return Err("Swarm 回复请求已取消".into()); }
+        if !events.is_active().await { return Err("Galaxia 群聊回复请求已取消".into()); }
     }
     let task = super::herdr::agent_turn(
         state,
@@ -765,7 +768,7 @@ async fn agent_turn_reply(
     let result = if let Some(events) = &events {
         tokio::select! {
             biased;
-            _ = events.wait_inactive() => Err("Swarm 回复请求已取消，未自动重试".into()),
+            _ = events.wait_inactive() => Err("Galaxia 群聊回复请求已取消，未自动重试".into()),
             out = task => out,
         }
     } else {
@@ -823,7 +826,7 @@ pub async fn stella_update_profile(
 ) -> Result<StellaState, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("中枢名称不能为空".to_string());
+        return Err("Stella 名称不能为空".to_string());
     }
     edit_state(&state, |nexus| {
         nexus.chief_name = name.to_string();
@@ -850,7 +853,7 @@ pub async fn stella_write_doc(
         doc_name.as_str(),
         "SOUL.md" | "AGENTS.md" | "USER.md" | "MEMORY.md"
     ) {
-        return Err("未知的中枢文档".to_string());
+        return Err("未知的 Stella 文档".to_string());
     }
     let nexus = state.stella_state.write().await;
     let docs_dir = orchestrator_docs_dir(&state.stella_state_path);

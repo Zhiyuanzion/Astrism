@@ -1246,7 +1246,7 @@ pub fn build_turn_context_hooks(
     (system_tools_prompt, memory_ctx)
 }
 
-/// The native agent invokes in-process tools directly, so no MCP request will run the
+/// Aureole invokes in-process tools directly, so no MCP request will run the
 /// bridge hook. Evaluate the same blocking policy with trusted native metadata
 /// (and no prompt or arguments), including when a deferred plan is confirmed.
 pub(crate) async fn native_tool_checked(app: &AppHandle, sid: &str, cwd: &str, agent: &str, name: &str) -> Result<(), String> {

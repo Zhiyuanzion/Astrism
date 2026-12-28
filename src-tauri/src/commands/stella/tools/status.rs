@@ -535,7 +535,7 @@ async fn snapshot(state: &AppState, filter: Filters<'_>) -> Result<(String, Stri
         "observed_at_ms":now_ms(),"herdr_status":herdr_status,"herdr_observed_at_ms":herdr_observed,
         "panel_runtime_requested":!panel_ids.is_empty(),"panel_run_registry_available":turns.is_ok(),"approval_registry_available":pending.is_ok(),
         "acp_cache_available":retained.is_ok(),"matched_count":total,
-        "note":"各来源为独立时点快照，不同来源不是同一会话：terminal 是 Agent 自报/进程状态；panel_session 是本应用轮次/ACP 已确认事实；swarm/galaxia 是调度状态，不证明模型正输出。unknown/not_connected 或查无记录均不能推断空闲。时间为观察时刻或最后已知变更时刻，不代表持续进展。"
+        "note":"各来源为独立时点快照，不同来源不是同一会话：terminal 是 Agent 自报/进程状态；panel_session 是本应用轮次/ACP 已确认事实；swarm_member/galaxia 是 Galaxia 群聊与星图的调度状态，不证明模型正输出。unknown/not_connected 或查无记录均不能推断空闲。时间为观察时刻或最后已知变更时刻，不代表持续进展。"
     });
     let (out, count, truncated) = serialize_bounded_json_list(
         base.as_object().unwrap().clone(),

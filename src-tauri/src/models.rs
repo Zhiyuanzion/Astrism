@@ -301,7 +301,7 @@ pub struct StellaState {
 impl Default for StellaState {
     fn default() -> Self {
         Self {
-            chief_name: "中枢".to_string(),
+            chief_name: "Stella".to_string(),
             chief_avatar: "assets/gijinka/stella.png".to_string(),
             stella_avatar_migrated: true,
             brain_model: String::new(),

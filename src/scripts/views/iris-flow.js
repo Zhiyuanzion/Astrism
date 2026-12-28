@@ -1,4 +1,5 @@
 // All paths are directed and backed by call sites. Never walk import edges.
+import {mountPopoverSelect} from "../popover-select.js";
 const label = { call:"调用", ipc:"跨端命令", event:"事件通知", read:"读取", write:"写入", network:"请求", state:"共享状态" };
 const role = { command:"后端命令", listener:"事件监听", handler:"界面操作", entry:"初始化", read:"读取", write:"写入", network:"网络" };
 const base = p => p.split("/").at(-1);
@@ -171,9 +172,10 @@ export function createFlow({open,initial,onState}){
     seeking=true;search.placeholder="选择下游目标";target.textContent="取消";search.focus();suggestions();
   });
   target.title="沿调用方向查找从当前函数到目标函数的最短路径";
-  const picker=make("select","if-picker");
-  picker.setAttribute("aria-label","切换功能组");
-  picker.onchange=()=>selectGroup(Number(picker.value));
+  const picker=make("div","if-picker");
+  let pickerCtrl=null;
+  const closePopovers=()=>{for(const p of root.querySelectorAll(".popover-select-menu:not(.is-hidden)"))p.classList.add("is-hidden");};
+  document.addEventListener("click",closePopovers);
   const depthBtn=button("",()=>{depth=depth===2?1:2;draw()});
   search.placeholder="定位功能、函数、事件或文件";search.type="search";search.setAttribute("aria-label",search.placeholder);
   results.hidden=true;
@@ -374,7 +376,7 @@ export function createFlow({open,initial,onState}){
   }
   function draw(){
     back.disabled=!history.length;cycle.hidden=true;
-    picker.hidden=mode!=="map";picker.value=String(group);
+    picker.hidden=mode!=="map";pickerCtrl?.setValue(String(group));
     target.hidden=mode==="map";depthBtn.disabled=destination!==null;
     target.textContent=destination!==null?"退出路径":seeking?"取消":"追到…";
     if(!seeking)search.placeholder="定位功能、函数或文件";
@@ -400,8 +402,11 @@ export function createFlow({open,initial,onState}){
       data=g;model=g?.flow?indexFlow(g.flow):null;map=model?overview(model.points):null;
       focus=model?.points.find(p=>p.file===old?.file&&p.name===old?.name)?.id??model?.points[initial?.focus]?.id??model?.order[0]?.id??0;
       group=map?.list[initial?.group]?.id??map?.owner[focus]?.id??0;
-      picker.replaceChildren();
-      for(const g of map?.list||[])picker.add(new Option(g.name+" · "+g.members.length,g.id));
+      const groupOptions=(map?.list||[]).map(g=>({value:String(g.id),label:g.name+" · "+g.members.length}));
+      if(groupOptions.length){
+        pickerCtrl=mountPopoverSelect(picker,{value:String(group),options:groupOptions,placeholder:"切换功能组",compact:true,dropDirection:"down",onChange:(v)=>selectGroup(Number(v))});
+        picker.querySelector(".popover-select-trigger")?.setAttribute("aria-label","切换功能组");
+      }else{pickerCtrl=null;picker.replaceChildren();}
       if(!initial||!model?.points[destination])destination=null;
       history=[];activeEdge=null;selectedSite=null;initial=null;search.value="";results.hidden=true;draw();
     },
@@ -410,6 +415,6 @@ export function createFlow({open,initial,onState}){
         if(model.points[n.dataset.id].file.toLowerCase()===path.toLowerCase())n.animate([{boxShadow:"0 0 0 4px var(--gold)"},{boxShadow:"none"}],2200);
       }
     },
-    destroy(){resize.disconnect()}
+    destroy(){resize.disconnect();document.removeEventListener("click",closePopovers);}
   };
 }

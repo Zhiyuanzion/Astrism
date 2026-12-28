@@ -186,7 +186,7 @@ const mockState = {
       {
         id: "mem-2",
         tag: "协作规范",
-        content: "Swarm 群聊中可通过 @codex / @antigravity / @pi / @omp 拉起成员接力回复。",
+        content: "Galaxia 群聊中可通过 @codex / @antigravity / @pi / @omp 拉起成员接力回复。",
         pinned: true,
         created_at_ms: Date.now() - 2400_000,
       },
@@ -252,7 +252,7 @@ const mockState = {
     ],
   },
   docs: {
-    soul_md: "# SOUL.md — 中枢人格与准则\n\n- **身份**: 本地全能中枢总调度（私人参谋 + 工程协调者）。\n- **表达**: 结论先行、短句为主、中文汇报、技术标识符保留英文。\n- **边界**: 只在需要并行编排或修改系统状态时产出方案供确认；日常提问直接作答。",
+    soul_md: "# SOUL.md — Stella 人格与准则\n\n- **身份**: Stella，个人 AI 搭档（私人参谋 + 工程协调者）。\n- **表达**: 结论先行、短句为主、中文汇报、技术标识符保留英文。\n- **边界**: 只在需要并行编排或修改系统状态时产出方案供确认；日常提问直接作答。",
     agents_md: "# 协作规则\n\n根据用户目标和已启用的成员安排协作。未指定职责时不按 Agent 类型分配工作。群聊中可用 @成员显示名 点名。",
     user_md: "# USER.md — 操作者档案\n\n- 偏好简洁中文汇报。\n- 下载工具: aria2 (:6800)，网关: Magpie (:3425)，控制面: Herdr。",
     memory_md: "# MEMORY.md — 自动同步长期记忆\n\n- [架构偏好] (置顶) 改动后运行 cargo test 与 node --check，并记录验证范围。\n",
@@ -451,7 +451,7 @@ async function invokeCmd(cmd, args = {}) {
     case "herdr_agent_mentions": {
       const a = String(args.agent || "claude").toLowerCase();
       const items = [
-        { id: "astrism", label: "astrism", kind: "mcp", desc: "内置回环 MCP 服务（Swarm/UI）", source: "mcp" },
+        { id: "astrism", label: "astrism", kind: "mcp", desc: "内置回环 MCP 服务（Galaxia/UI）", source: "mcp" },
       ];
       if (a.includes("claude")) {
         items.unshift(
@@ -775,7 +775,7 @@ async function invokeCmd(cmd, args = {}) {
       if (msg) msg.plan = plan;
       mockState.stella.missions.unshift({
         id: `mis-${Date.now()}`,
-        goal: plan.summary || "Nexus 调度任务",
+        goal: plan.summary || "Stella 调度任务",
         status: "active",
         steps: plan.steps,
         created_at_ms: Date.now(),

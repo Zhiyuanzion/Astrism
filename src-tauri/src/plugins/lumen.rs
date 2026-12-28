@@ -217,7 +217,7 @@ pub struct SessionLumenState {
     pub active_work: ActiveWork,
     pub trail: Vec<WorkTrailEvent>,
     pub files: Vec<String>,
-    /// Runtime evidence maintained by the native Aureole turn, not a model summary.
+    /// Runtime evidence maintained by the Aureole turn, not a model summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aster_checkpoint: Option<aureole::Checkpoint>,
     pub updated_at_ms: u64,

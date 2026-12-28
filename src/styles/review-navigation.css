@@ -58,6 +58,24 @@
   color: var(--blue);
   background: color-mix(in srgb, var(--blue) 14%, transparent);
 }
+.herdr-change-source {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font: 500 11px/1.4 var(--font-mono);
+  background: color-mix(in srgb, var(--ink-soft) 10%, transparent);
+  color: var(--ink-soft);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.herdr-change-source.is-external {
+  font-family: var(--font-sans);
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+}
 .herdr-diff-stats {
   display: inline-flex;
   align-items: center;

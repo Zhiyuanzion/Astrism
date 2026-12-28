@@ -619,12 +619,36 @@
   flex: none;
 }
 .model-popover.mtp-menu {
-  width: min(366px, 56vw);
-  max-height: min(386px, 58vh);
-  border: 1px solid var(--line);
-  background: var(--surface-paper);
-  border-radius: 15px;
+  width: min(432px, 68vw);
+  max-height: min(460px, 66vh);
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  background: rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(22px) saturate(1.45);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45);
+  box-shadow: var(--shadow-lift), 0 0 0 1px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  border-radius: 16px;
   overflow: visible;
+}
+:root[data-theme="dark"] .model-popover.mtp-menu,
+:root[data-theme="dark"] .mtp-flyout {
+  background: rgba(20, 26, 38, 0.76);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: var(--shadow-lift), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .model-popover.mtp-menu,
+  :root[data-theme="auto"] .mtp-flyout {
+    background: rgba(20, 26, 38, 0.76);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: var(--shadow-lift), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+}
+:root[data-vibrancy="off"] .model-popover.mtp-menu,
+:root[data-vibrancy="off"] .mtp-flyout {
+  background: var(--surface-paper);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: var(--line);
 }
 .mtp-group-main {
   display: inline-flex;
@@ -660,12 +684,14 @@
   position: absolute;
   left: calc(100% + 6px);
   top: 6px;
-  min-width: 156px;
-  padding: 6px;
-  border-radius: 13px;
-  border: 1px solid var(--line);
-  background: var(--surface-paper);
-  box-shadow: var(--shadow-lift);
+  min-width: 168px;
+  padding: 7px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(22px) saturate(1.45);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45);
+  box-shadow: var(--shadow-lift), 0 0 0 1px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   z-index: 40;
 }
 .mtp-flyout.is-left {
@@ -677,7 +703,7 @@
 }
 .mtp-flyout-head {
   padding: 6px 10px 5px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink-muted);
 }
@@ -692,13 +718,13 @@
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 10px;
-  border-radius: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
   cursor: pointer;
   text-align: left;
   width: 100%;
@@ -716,36 +742,36 @@
   gap: 8px;
   align-items: center;
   color: var(--ink-muted);
-  font-size: 12px;
-  padding: 10px 14px;
+  font-size: 13px;
+  padding: 12px 16px;
 }
 .mtp-search { border-bottom: 1px solid var(--line); }
 .mtp-search input {
   flex: 1;
   border: 0;
   outline: 0;
-  padding: 4px 0;
+  padding: 5px 0;
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
 }
 .mtp-search:focus-within svg { color: var(--blue); }
 .mtp-menu .model-popover-list {
   position: relative;
   flex: 1 1 auto;
-  min-height: 50px;
+  min-height: 54px;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
   overscroll-behavior-x: none;
-  padding: 6px;
+  padding: 8px;
 }
 .mtp-menu .model-option-btn {
   flex: none;
-  padding: 8px 10px;
-  border-radius: 9px;
-  font-size: 13px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 13.5px;
 }
 .mtp-menu .model-option-btn:focus-visible {
   outline: 1px solid var(--blue);
@@ -1005,24 +1031,27 @@
 
 
 
-/* Aster discrete effort orbit — Slim 20px Capsule + Enlarged Blue-White Hypernova Star */
+/* Aureole discrete effort orbit — Enlarged Capsule + Vivid Gradient + Lively Hypernova Star */
 .mtp-menu [data-mtp-think-section].aureole-effort:not([hidden]) {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 8px;
+  padding: 13px 16px 14px;
 }
 .aureole-effort {
-  --aureole-orbit-start: #005bb0;
-  --aureole-orbit-end: #3898f5;
-  --aureole-orbit-ink: #005bb0;
+  --aureole-orbit-start: #0066ff;
+  --aureole-orbit-mid: #1698ff;
+  --aureole-orbit-end: #00d4ff;
+  --aureole-orbit-ink: #0060e6;
+  --aureole-orbit-glow: rgba(14, 148, 255, 0.36);
   --aureole-orbit-muted: var(--ink-muted);
   --star-dormant-hi: #9aa5b6;
   --star-dormant-lo: #636f82;
   --star-hi: #ffffff;
-  --star-mid: #288eff;
-  --star-lo: #004bb5;
-  --star-glow: rgba(12, 108, 235, 0.6);
+  --star-mid: #1ea8ff;
+  --star-lo: #0052e0;
+  --star-glow: rgba(0, 145, 255, 0.72);
 }
 .aureole-effort-head, .aureole-effort-detail {
   display: flex;
@@ -1031,26 +1060,35 @@
   gap: 8px;
 }
 .aureole-effort-head {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ink-muted);
-  height: 22px;
+  height: 24px;
 }
 .aureole-effort-head [data-orbit-label] {
   color: var(--aureole-orbit-ink);
-  background: var(--blue-soft);
-  font-size: 11px;
+  background: rgba(0, 128, 255, 0.13);
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1.5;
-  padding: 1px 8px;
+  padding: 2px 10px;
   border-radius: 999px;
-  transition: color 200ms var(--ease), background 200ms var(--ease);
+  transition: color 220ms var(--ease), background 220ms var(--ease), transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.aureole-effort.is-hypernova-entering .aureole-effort-head [data-orbit-label],
+.aureole-effort.is-hypernova-exiting .aureole-effort-head [data-orbit-label] {
+  animation: aster-badge-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes aster-badge-pop {
+  0% { transform: scale(0.9); }
+  55% { transform: scale(1.09); }
+  100% { transform: scale(1); }
 }
 .aureole-orbit-row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 42px;
+  gap: 9px;
+  height: 50px;
 }
 .aureole-orbit {
   touch-action: pan-y;
@@ -1062,15 +1100,15 @@
   align-items: center;
   flex: 1;
   min-width: 0;
-  height: 20px;
-  padding: 2px;
+  height: 26px;
+  padding: 3px;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(15, 23, 42, 0.14) 0%, rgba(15, 23, 42, 0.075) 100%);
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.13) 0%, rgba(15, 23, 42, 0.065) 100%);
   box-shadow:
-    inset 0 1.5px 3px rgba(15, 23, 42, 0.18),
-    inset 0 0 0 1px rgba(15, 23, 42, 0.12),
+    inset 0 1.5px 3px rgba(15, 23, 42, 0.16),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.11),
     0 1px 0 rgba(255, 255, 255, 0.9);
-  transition: box-shadow 220ms var(--ease), background 220ms var(--ease);
+  transition: box-shadow 260ms var(--ease), background 260ms var(--ease);
 }
 .aureole-orbit.is-single {
   justify-content: center;
@@ -1078,26 +1116,40 @@
 .aureole-orbit-track {
   position: absolute;
   pointer-events: none;
-  left: 2px;
-  right: 2px;
-  top: 2px;
-  bottom: 2px;
+  left: 3px;
+  right: 3px;
+  top: 3px;
+  bottom: 3px;
   overflow: hidden;
   border-radius: 999px;
-  transition: right 240ms var(--ease), box-shadow 240ms var(--ease);
+  transform-origin: left center;
+  transition:
+    right 420ms cubic-bezier(0.34, 1.42, 0.56, 1),
+    box-shadow 360ms var(--ease),
+    transform 360ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.aureole-orbit-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
 }
 .aureole-orbit-track > i {
   display: block;
   height: 100%;
   width: var(--orbit-progress, 0%);
   background-image:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.12) 100%),
-    linear-gradient(90deg, var(--aureole-orbit-start), var(--aureole-orbit-end));
+    linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(0, 42, 128, 0.09) 100%),
+    linear-gradient(90deg, var(--aureole-orbit-start) 0%, var(--aureole-orbit-mid) 52%, var(--aureole-orbit-end) 100%);
   box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.45),
-    inset 0 -1px 1px rgba(0, 0, 0, 0.14);
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.56),
+    inset 0 -1px 1px rgba(0, 42, 128, 0.12),
+    0 0 10px var(--aureole-orbit-glow);
   border-radius: 999px;
-  transition: width 240ms var(--ease);
+  transition: width 360ms cubic-bezier(0.22, 1.24, 0.36, 1), filter 260ms var(--ease);
 }
 .aureole-orbit.is-scrubbing .aureole-orbit-track > i {
   width: var(--orbit-preview, var(--orbit-progress));
@@ -1111,18 +1163,18 @@
   background: transparent;
   border: 0;
   padding: 0;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   position: relative;
   z-index: 1;
-  flex: 0 0 16px;
+  flex: 0 0 20px;
   cursor: pointer;
   color: var(--aureole-orbit-ink);
   display: grid;
   place-items: center;
   border-radius: 999px;
   transform: translateX(0);
-  transition: transform 240ms var(--ease);
+  transition: transform 280ms cubic-bezier(0.22, 1.24, 0.36, 1), opacity 220ms var(--ease);
 }
 .aureole-orbit-stop[hidden] {
   display: none !important;
@@ -1135,15 +1187,15 @@
   box-shadow: none;
 }
 .aureole-orbit-stop i {
-  width: 5px;
-  height: 5px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--aureole-orbit-muted) 72%, transparent);
   transition: transform 180ms var(--ease), background 180ms var(--ease), box-shadow 180ms var(--ease);
 }
 .aureole-orbit-stop.is-passed i {
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 0 4px rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.75);
 }
 .aureole-orbit-stop:not(:disabled):not(.is-selected):hover i {
   transform: scale(1.45);
@@ -1155,8 +1207,8 @@
 .aureole-orbit-stop svg {
   position: relative;
   z-index: 1;
-  width: 13.5px;
-  height: 13.5px;
+  width: 16.5px;
+  height: 16.5px;
   display: none;
 }
 .aureole-orbit-stop.is-selected {
@@ -1172,20 +1224,29 @@
 .aureole-orbit-stop.is-selected::before {
   content: "";
   position: absolute;
-  inset: -2px;
+  inset: -3px;
   border-radius: 50%;
-  background: linear-gradient(180deg, #ffffff 0%, #eef3fa 100%);
+  background: linear-gradient(180deg, #ffffff 0%, #eef5ff 100%);
   box-shadow:
-    0 1.5px 4px rgba(15, 23, 42, 0.3),
-    0 0 0 1px rgba(15, 23, 42, 0.1),
+    0 2px 5px rgba(15, 23, 42, 0.28),
+    0 0 0 1px rgba(0, 102, 255, 0.16),
     inset 0 1px 0 rgba(255, 255, 255, 1);
-  transition: transform 180ms var(--ease);
+  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.aureole-effort.is-hypernova-exiting .aureole-orbit-stop.is-selected::before,
+.aureole-effort.is-hypernova-exiting .aureole-orbit-stop.is-selected svg {
+  animation: aster-thumb-pop 380ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes aster-thumb-pop {
+  0% { transform: scale(0.45); opacity: 0; }
+  62% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
 .aureole-orbit-stop.is-selected:not(:disabled):hover::before {
-  transform: scale(1.05);
+  transform: scale(1.06);
 }
 .aureole-orbit.is-scrubbing .aureole-orbit-stop.is-selected::before {
-  transform: scale(1.07);
+  transform: scale(1.08);
 }
 .aureole-orbit-stop.is-selected svg {
   display: block;
@@ -1197,30 +1258,30 @@
   display: none;
 }
 .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
-  color: #564bc9;
-  background: rgba(102, 93, 214, 0.15);
+  color: #6b21e8;
+  background: linear-gradient(120deg, rgba(124, 58, 237, 0.16), rgba(224, 64, 251, 0.16));
 }
 .aureole-effort.is-max .aureole-orbit {
   box-shadow:
-    inset 0 1.5px 3px rgba(15, 23, 42, 0.16),
-    inset 0 0 0 1px rgba(102, 93, 214, 0.22),
-    0 0 12px rgba(114, 98, 228, 0.34);
+    inset 0 1.5px 3px rgba(15, 23, 42, 0.15),
+    inset 0 0 0 1px rgba(124, 58, 237, 0.24),
+    0 0 14px rgba(147, 51, 234, 0.42);
 }
 .aureole-effort.is-max .aureole-orbit-track > i {
   background-image:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.12) 100%),
-    linear-gradient(90deg, #3c75eb 0%, #6c5ce2 62%, #9a66f0 100%);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.4) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(45, 10, 110, 0.1) 100%),
+    linear-gradient(90deg, #2563ff 0%, #7c3aed 52%, #e040fb 100%);
 }
 .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
-  width: 14.5px;
-  height: 14.5px;
-  color: #5d51d4;
-  filter: drop-shadow(0 0 2px rgba(114, 134, 255, 0.58));
-  animation: aureole-galaxy-glow 3s ease-in-out infinite alternate;
+  width: 17.5px;
+  height: 17.5px;
+  color: #6d28d9;
+  filter: drop-shadow(0 0 2.5px rgba(168, 85, 247, 0.62));
+  animation: aster-galaxy-glow 3s ease-in-out infinite alternate;
 }
-@keyframes aureole-galaxy-glow {
-  from { opacity: 0.86; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1.04); }
+@keyframes aster-galaxy-glow {
+  from { opacity: 0.88; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1.05); }
 }
 .aureole-hypernova-toggle {
   appearance: none;
@@ -1232,8 +1293,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
+  width: 50px;
+  height: 50px;
   box-sizing: border-box;
   background: transparent;
   border: 0;
@@ -1241,6 +1302,25 @@
   padding: 0;
   flex: none;
   cursor: pointer;
+}
+.aureole-hypernova-toggle::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 2px solid rgba(30, 168, 255, 0.85);
+  box-shadow: 0 0 12px rgba(0, 168, 255, 0.65);
+  opacity: 0;
+  transform: scale(0.45);
+  pointer-events: none;
+}
+.aureole-effort.is-hypernova-entering .aureole-hypernova-toggle::after {
+  animation: aster-nova-ring 580ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes aster-nova-ring {
+  0% { opacity: 0.92; transform: scale(0.45); }
+  70% { opacity: 0.35; transform: scale(1.36); }
+  100% { opacity: 0; transform: scale(1.52); }
 }
 .aureole-hypernova-toggle:hover,
 .aureole-hypernova-toggle:active,
@@ -1251,48 +1331,103 @@
 }
 .aureole-hypernova-toggle .aureole-nova-four,
 .aureole-hypernova-toggle .aureole-nova-eight {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   line-height: 0;
+  pointer-events: none;
+}
+.aureole-hypernova-toggle .aureole-nova-four {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+  transition:
+    transform 340ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 220ms var(--ease);
 }
 .aureole-hypernova-toggle .aureole-nova-four svg {
   display: block;
-  width: 25px;
-  height: 25px;
+  width: 30px;
+  height: 30px;
   filter: drop-shadow(0 1px 1.5px rgba(15, 23, 42, 0.18));
-  transition: transform 180ms var(--ease), filter 180ms var(--ease);
+  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), filter 200ms var(--ease);
 }
 .aureole-hypernova-toggle:not(:disabled):not([aria-checked="true"]):hover .aureole-nova-four svg {
-  transform: scale(1.14);
-  filter: drop-shadow(0 0 4px rgba(100, 116, 139, 0.45));
+  transform: scale(1.16) rotate(12deg);
+  filter: drop-shadow(0 0 6px rgba(30, 148, 255, 0.45));
 }
-.aureole-hypernova-toggle .aureole-nova-eight,
-.aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-four {
-  display: none;
+.aureole-hypernova-toggle .aureole-nova-eight {
+  opacity: 0;
+  transform: scale(0.32) rotate(-60deg);
+  transition:
+    transform 360ms cubic-bezier(0.22, 1.32, 0.36, 1),
+    opacity 220ms var(--ease),
+    filter 280ms var(--ease);
 }
-.aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight svg {
+.aureole-hypernova-toggle .aureole-nova-eight svg {
   display: block;
-  width: 42px;
-  height: 42px;
+  width: 50px;
+  height: 50px;
+}
+.aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-four {
+  opacity: 0;
+  transform: scale(0.32) rotate(78deg);
 }
 .aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight {
-  display: flex;
-  filter: drop-shadow(0 1px 2px rgba(0, 62, 152, 0.34)) drop-shadow(0 0 8px var(--star-glow));
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+  filter: drop-shadow(0 1px 2.5px rgba(0, 72, 188, 0.38)) drop-shadow(0 0 10px var(--star-glow));
+}
+.aureole-effort.is-hypernova-entering .aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight {
+  animation: aster-nova-ignite 560ms cubic-bezier(0.22, 1.38, 0.36, 1);
+}
+@keyframes aster-nova-ignite {
+  0% { transform: scale(0.32) rotate(-72deg); opacity: 0.2; }
+  54% { transform: scale(1.18) rotate(12deg); opacity: 1; }
+  78% { transform: scale(0.95) rotate(-4deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
 }
 .aureole-effort.is-hypernova .aureole-effort-head [data-orbit-label] {
-  color: #0050a4;
-  background: linear-gradient(120deg, rgba(132, 202, 255, 0.42), rgba(20, 118, 228, 0.2));
+  color: #0058cc;
+  background: linear-gradient(120deg, rgba(41, 220, 255, 0.32), rgba(0, 128, 255, 0.2));
 }
 .aureole-effort.is-hypernova .aureole-orbit {
   background: transparent;
   box-shadow: none;
 }
 .aureole-effort.is-hypernova .aureole-orbit-track {
-  right: -31px;
+  right: -38px;
   box-shadow:
-    inset 0 0 0 1px rgba(0, 68, 168, 0.28),
-    0 0 12px rgba(18, 122, 245, 0.44);
+    inset 0 0 0 1px rgba(0, 110, 255, 0.34),
+    0 0 16px rgba(0, 150, 255, 0.56);
+}
+.aureole-effort.is-hypernova-entering .aureole-orbit-track {
+  animation: aster-track-breath 520ms cubic-bezier(0.22, 1.3, 0.36, 1);
+}
+@keyframes aster-track-breath {
+  0% { transform: scaleY(1); }
+  36% { transform: scaleY(1.16); }
+  72% { transform: scaleY(0.96); }
+  100% { transform: scaleY(1); }
+}
+.aureole-effort.is-hypernova-entering .aureole-orbit-track::after {
+  background: linear-gradient(90deg, transparent 0%, rgba(155, 238, 255, 0.32) 32%, rgba(255, 255, 255, 0.96) 54%, rgba(72, 214, 255, 0.42) 78%, transparent 100%);
+  animation: aster-nova-surge 560ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes aster-nova-surge {
+  0% { opacity: 0; transform: translateX(-85%) skewX(-18deg); }
+  22% { opacity: 1; }
+  80% { opacity: 0.85; }
+  100% { opacity: 0; transform: translateX(110%) skewX(-18deg); }
+}
+.aureole-effort.is-hypernova-exiting .aureole-orbit-track::after {
+  background: linear-gradient(90deg, transparent 0%, rgba(110, 216, 255, 0.38) 38%, rgba(255, 255, 255, 0.84) 55%, transparent 100%);
+  animation: aster-nova-recoil 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes aster-nova-recoil {
+  0% { opacity: 0.85; transform: translateX(90%) skewX(16deg); }
+  100% { opacity: 0; transform: translateX(-85%) skewX(16deg); }
 }
 .aureole-effort.is-hypernova .aureole-orbit-track::before {
   content: "";
@@ -1300,35 +1435,35 @@
   inset: 0;
   z-index: 1;
   border-radius: inherit;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.04) 40%, transparent 62%, rgba(4, 34, 98, 0.28) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.06) 40%, transparent 62%, rgba(0, 46, 140, 0.24) 100%);
   pointer-events: none;
 }
 .aureole-effort.is-hypernova .aureole-orbit-track > i {
   width: 100%;
-  background-color: #0850bd;
+  background-color: #0066ff;
   background-image:
-    radial-gradient(ellipse 28% 125% at 18% 42%, rgba(255, 255, 255, 0.94) 0%, rgba(148, 214, 255, 0.72) 40%, transparent 70%),
-    radial-gradient(ellipse 24% 130% at 74% 62%, rgba(242, 250, 255, 0.92) 0%, rgba(86, 184, 255, 0.66) 44%, transparent 72%),
-    radial-gradient(ellipse 36% 145% at 48% 55%, rgba(4, 42, 118, 0.88) 0%, rgba(10, 82, 188, 0.5) 54%, transparent 80%),
-    radial-gradient(ellipse 22% 115% at 62% 30%, rgba(235, 247, 255, 0.84) 0%, rgba(98, 196, 255, 0.48) 46%, transparent 74%),
-    linear-gradient(90deg, #0642a2 0%, #1474e8 36%, #3ea0ff 72%, #1c7ef2 100%);
+    radial-gradient(ellipse 28% 125% at 18% 42%, rgba(255, 255, 255, 0.96) 0%, rgba(142, 232, 255, 0.78) 40%, transparent 70%),
+    radial-gradient(ellipse 24% 130% at 74% 62%, rgba(242, 252, 255, 0.95) 0%, rgba(68, 212, 255, 0.72) 44%, transparent 72%),
+    radial-gradient(ellipse 36% 145% at 48% 55%, rgba(0, 62, 196, 0.82) 0%, rgba(0, 114, 245, 0.48) 54%, transparent 80%),
+    radial-gradient(ellipse 22% 115% at 62% 30%, rgba(235, 250, 255, 0.88) 0%, rgba(86, 220, 255, 0.56) 46%, transparent 74%),
+    linear-gradient(90deg, #0055ff 0%, #0095ff 36%, #29dcff 72%, #00a2ff 100%);
   background-size: 165% 210%, 185% 210%, 145% 200%, 175% 190%, 100% 100%;
   background-position: 0% 25%, 100% 75%, 35% 55%, 70% 20%, 0% 50%;
   box-shadow: none;
-  animation: aureole-nova-magma 8.5s ease-in-out infinite alternate;
+  animation: aster-nova-magma 7.5s ease-in-out infinite alternate;
 }
-@keyframes aureole-nova-magma {
+@keyframes aster-nova-magma {
   0% {
     background-position: 0% 22%, 100% 78%, 22% 38%, 75% 26%, 0% 50%;
-    filter: brightness(0.98) saturate(1.06);
+    filter: brightness(1) saturate(1.1);
   }
   50% {
     background-position: 64% 78%, 32% 22%, 76% 68%, 24% 74%, 0% 50%;
-    filter: brightness(1.07) saturate(1.14);
+    filter: brightness(1.09) saturate(1.2);
   }
   100% {
     background-position: 100% 30%, 0% 64%, 44% 26%, 82% 60%, 0% 50%;
-    filter: brightness(1) saturate(1.06);
+    filter: brightness(1.02) saturate(1.1);
   }
 }
 .aureole-effort.is-hypernova .aureole-orbit-stop i {
@@ -1340,9 +1475,9 @@
 }
 .aureole-effort-detail {
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-muted);
-  min-height: 26px;
+  min-height: 28px;
 }
 .aureole-effort-detail label {
   display: inline-flex;
@@ -1350,13 +1485,13 @@
   gap: 5px;
 }
 .aureole-effort-detail select {
-  max-width: 120px;
+  max-width: 132px;
   font: inherit;
   color: var(--ink);
   background: var(--surface-input);
   border: 1px solid var(--line-strong);
   border-radius: 6px;
-  padding: 2px 6px;
+  padding: 2px 7px;
 }
 .aureole-effort-detail [data-orbit-hint] {
   flex: 1;
@@ -1364,8 +1499,23 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .aureole-effort.is-max .aureole-orbit-stop.is-selected svg,
-  .aureole-effort.is-hypernova .aureole-orbit-track > i {
+  .aureole-effort.is-hypernova .aureole-orbit-track > i,
+  .aureole-effort.is-hypernova-entering .aureole-orbit-track,
+  .aureole-effort.is-hypernova-entering .aureole-orbit-track::after,
+  .aureole-effort.is-hypernova-exiting .aureole-orbit-track::after,
+  .aureole-effort.is-hypernova-entering .aureole-hypernova-toggle::after,
+  .aureole-effort.is-hypernova-entering .aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight,
+  .aureole-effort.is-hypernova-exiting .aureole-orbit-stop.is-selected::before,
+  .aureole-effort.is-hypernova-exiting .aureole-orbit-stop.is-selected svg,
+  .aureole-effort.is-hypernova-entering .aureole-effort-head [data-orbit-label],
+  .aureole-effort.is-hypernova-exiting .aureole-effort-head [data-orbit-label] {
     animation: none;
+  }
+  .aureole-orbit-track,
+  .aureole-orbit-track > i,
+  .aureole-hypernova-toggle .aureole-nova-four,
+  .aureole-hypernova-toggle .aureole-nova-eight {
+    transition-duration: 120ms;
   }
 }
 .hn-settings-dialog { width:min(540px,92vw); max-height:85vh; overflow:auto; }
@@ -1378,8 +1528,12 @@
 .hn-check { display:flex; align-items:center; gap:6px; margin-top:10px; color:var(--ink); font-size:12px; }
 .hn-settings-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px; margin-top:6px; }
 .hn-settings-error { color:var(--danger); font-size:12px; overflow-wrap:anywhere; }
-.hn-plan-body { max-height:min(210px,27vh); overflow:auto; font-size:12px; }
+.hn-plan-body { font-size:12px; }
+.hn-plan-scroll { max-height:min(210px,27vh); overflow:auto; }
+.hn-plan-actions { border-top:1px solid var(--line); padding-top:8px; margin-top:8px; }
 .hn-plan-head { cursor:default; }
+.galaxia-overview-plan .hn-plan-head { cursor:pointer; }
+.galaxia-overview-plan { margin:0 0 10px; max-width:none; width:auto; }
 .hn-plan-goal, .hn-questions { font-size:12px; margin:6px 0; color:var(--ink); overflow-wrap:anywhere; }
 .hn-questions ul { padding-left:18px; margin:3px 0; }
 .hn-step-meta { display:block; font-size:11px; color:var(--ink-muted); white-space:normal; overflow-wrap:anywhere; }
@@ -1392,15 +1546,20 @@
 .aureole-effort-detail [data-extra-label][hidden] { display:none; }
 
 :root[data-theme="dark"] .aureole-effort {
-  --aureole-orbit-start: #d872a4;
-  --aureole-orbit-end: #f2a8cc;
-  --aureole-orbit-ink: #f0a4ca;
+  --aureole-orbit-start: #ff4fa3;
+  --aureole-orbit-mid: #ff72bc;
+  --aureole-orbit-end: #ffa0dc;
+  --aureole-orbit-ink: #ff92d0;
+  --aureole-orbit-glow: rgba(255, 92, 178, 0.42);
   --star-dormant-hi: #a7b3c4;
   --star-dormant-lo: #626e82;
   --star-hi: #ffffff;
-  --star-mid: #74caff;
-  --star-lo: #1a76ef;
-  --star-glow: rgba(64, 174, 255, 0.88);
+  --star-mid: #6ce0ff;
+  --star-lo: #1278ff;
+  --star-glow: rgba(56, 192, 255, 0.92);
+}
+:root[data-theme="dark"] .aureole-effort-head [data-orbit-label] {
+  background: rgba(255, 102, 184, 0.18);
 }
 :root[data-theme="dark"] .aureole-orbit {
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.58) 0%, rgba(255, 255, 255, 0.06) 100%);
@@ -1414,37 +1573,37 @@
 }
 :root[data-theme="dark"] .aureole-orbit-stop.is-passed i {
   background: #ffffff;
-  box-shadow: 0 0 4px rgba(255, 255, 255, 0.65);
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.72);
 }
 :root[data-theme="dark"] .aureole-orbit-stop.is-selected::before {
   background: linear-gradient(180deg, #43506b 0%, #2a3347 100%);
   box-shadow:
-    0 1.5px 5px rgba(0, 0, 0, 0.65),
+    0 2px 6px rgba(0, 0, 0, 0.65),
     0 0 0 1px rgba(255, 255, 255, 0.24),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 :root[data-theme="dark"] .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
-  color: #f6ccfc;
-  background: linear-gradient(120deg, rgba(236, 122, 188, 0.3), rgba(166, 108, 248, 0.28));
+  color: #fad4ff;
+  background: linear-gradient(120deg, rgba(255, 76, 168, 0.34), rgba(168, 85, 247, 0.32));
 }
 :root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit {
   box-shadow:
     inset 0 1.5px 3px rgba(0, 0, 0, 0.55),
-    inset 0 0 0 1px rgba(224, 134, 232, 0.3),
-    0 0 15px rgba(218, 118, 224, 0.42);
+    inset 0 0 0 1px rgba(232, 134, 248, 0.34),
+    0 0 18px rgba(224, 96, 236, 0.48);
 }
 :root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit-track > i {
   background-image:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.16) 100%),
-    linear-gradient(90deg, #ec78b6 0%, #cd72ee 54%, #9462f8 100%);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(0, 0, 0, 0.14) 100%),
+    linear-gradient(90deg, #ff4ca8 0%, #c855ff 52%, #7c5cff 100%);
 }
 :root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
-  color: #f4ccff;
-  filter: drop-shadow(0 0 2.5px rgba(245, 152, 218, 0.78)) drop-shadow(0 0 6px rgba(168, 118, 252, 0.62));
+  color: #f8d4ff;
+  filter: drop-shadow(0 0 3px rgba(255, 132, 224, 0.82)) drop-shadow(0 0 7px rgba(168, 108, 255, 0.68));
 }
 :root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-effort-head [data-orbit-label] {
-  color: #d4eeff;
-  background: linear-gradient(120deg, rgba(132, 206, 255, 0.28), rgba(38, 134, 240, 0.22));
+  color: #d4f4ff;
+  background: linear-gradient(120deg, rgba(92, 232, 255, 0.3), rgba(30, 152, 255, 0.24));
 }
 :root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit {
   background: transparent;
@@ -1452,35 +1611,40 @@
 }
 :root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit-track {
   box-shadow:
-    inset 0 0 0 1px rgba(140, 212, 255, 0.26),
-    0 0 16px rgba(60, 170, 255, 0.58);
+    inset 0 0 0 1px rgba(140, 224, 255, 0.3),
+    0 0 20px rgba(46, 184, 255, 0.68);
 }
 :root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit-track::before {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 62%, rgba(6, 28, 72, 0.38) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.4) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 62%, rgba(6, 28, 72, 0.34) 100%);
 }
 :root[data-theme="dark"] .aureole-effort.is-hypernova .aureole-orbit-track > i {
-  background-color: #0e64d8;
+  background-color: #0066ff;
   background-image:
-    radial-gradient(ellipse 30% 135% at 18% 36%, rgba(255, 255, 255, 0.98) 0%, rgba(176, 230, 255, 0.78) 42%, transparent 72%),
-    radial-gradient(ellipse 26% 140% at 76% 68%, rgba(242, 251, 255, 0.95) 0%, rgba(108, 202, 255, 0.68) 46%, transparent 74%),
-    radial-gradient(ellipse 36% 150% at 48% 58%, rgba(6, 42, 118, 0.88) 0%, rgba(18, 98, 212, 0.48) 54%, transparent 80%),
-    radial-gradient(ellipse 24% 125% at 64% 26%, rgba(235, 248, 255, 0.88) 0%, rgba(122, 210, 255, 0.5) 48%, transparent 76%),
-    linear-gradient(90deg, #0b52be 0%, #2e94ff 38%, #6ac2ff 74%, #389cff 100%);
+    radial-gradient(ellipse 30% 135% at 18% 36%, rgba(255, 255, 255, 0.98) 0%, rgba(168, 238, 255, 0.82) 42%, transparent 72%),
+    radial-gradient(ellipse 26% 140% at 76% 68%, rgba(242, 252, 255, 0.96) 0%, rgba(92, 218, 255, 0.74) 46%, transparent 74%),
+    radial-gradient(ellipse 36% 150% at 48% 58%, rgba(4, 52, 168, 0.84) 0%, rgba(18, 112, 236, 0.48) 54%, transparent 80%),
+    radial-gradient(ellipse 24% 125% at 64% 26%, rgba(235, 250, 255, 0.9) 0%, rgba(112, 226, 255, 0.56) 48%, transparent 76%),
+    linear-gradient(90deg, #0062ff 0%, #1ea7ff 38%, #5ce8ff 74%, #26b8ff 100%);
 }
 :root[data-theme="dark"] .aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight {
-  filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.96)) drop-shadow(0 0 10px var(--star-glow));
+  filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.96)) drop-shadow(0 0 12px var(--star-glow));
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] .aureole-effort {
-    --aureole-orbit-start: #d872a4;
-    --aureole-orbit-end: #f2a8cc;
-    --aureole-orbit-ink: #f0a4ca;
+    --aureole-orbit-start: #ff4fa3;
+    --aureole-orbit-mid: #ff72bc;
+    --aureole-orbit-end: #ffa0dc;
+    --aureole-orbit-ink: #ff92d0;
+    --aureole-orbit-glow: rgba(255, 92, 178, 0.42);
     --star-dormant-hi: #a7b3c4;
     --star-dormant-lo: #626e82;
     --star-hi: #ffffff;
-    --star-mid: #74caff;
-    --star-lo: #1a76ef;
-    --star-glow: rgba(64, 174, 255, 0.88);
+    --star-mid: #6ce0ff;
+    --star-lo: #1278ff;
+    --star-glow: rgba(56, 192, 255, 0.92);
+  }
+  :root[data-theme="auto"] .aureole-effort-head [data-orbit-label] {
+    background: rgba(255, 102, 184, 0.18);
   }
   :root[data-theme="auto"] .aureole-orbit {
     background: linear-gradient(180deg, rgba(0, 0, 0, 0.58) 0%, rgba(255, 255, 255, 0.06) 100%);
@@ -1494,37 +1658,37 @@
   }
   :root[data-theme="auto"] .aureole-orbit-stop.is-passed i {
     background: #ffffff;
-    box-shadow: 0 0 4px rgba(255, 255, 255, 0.65);
+    box-shadow: 0 0 5px rgba(255, 255, 255, 0.72);
   }
   :root[data-theme="auto"] .aureole-orbit-stop.is-selected::before {
     background: linear-gradient(180deg, #43506b 0%, #2a3347 100%);
     box-shadow:
-      0 1.5px 5px rgba(0, 0, 0, 0.65),
+      0 2px 6px rgba(0, 0, 0, 0.65),
       0 0 0 1px rgba(255, 255, 255, 0.24),
       inset 0 1px 0 rgba(255, 255, 255, 0.22);
   }
   :root[data-theme="auto"] .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
-    color: #f6ccfc;
-    background: linear-gradient(120deg, rgba(236, 122, 188, 0.3), rgba(166, 108, 248, 0.28));
+    color: #fad4ff;
+    background: linear-gradient(120deg, rgba(255, 76, 168, 0.34), rgba(168, 85, 247, 0.32));
   }
   :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit {
     box-shadow:
       inset 0 1.5px 3px rgba(0, 0, 0, 0.55),
-      inset 0 0 0 1px rgba(224, 134, 232, 0.3),
-      0 0 15px rgba(218, 118, 224, 0.42);
+      inset 0 0 0 1px rgba(232, 134, 248, 0.34),
+      0 0 18px rgba(224, 96, 236, 0.48);
   }
   :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit-track > i {
     background-image:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.16) 100%),
-      linear-gradient(90deg, #ec78b6 0%, #cd72ee 54%, #9462f8 100%);
+      linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(0, 0, 0, 0.14) 100%),
+      linear-gradient(90deg, #ff4ca8 0%, #c855ff 52%, #7c5cff 100%);
   }
   :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
-    color: #f4ccff;
-    filter: drop-shadow(0 0 2.5px rgba(245, 152, 218, 0.78)) drop-shadow(0 0 6px rgba(168, 118, 252, 0.62));
+    color: #f8d4ff;
+    filter: drop-shadow(0 0 3px rgba(255, 132, 224, 0.82)) drop-shadow(0 0 7px rgba(168, 108, 255, 0.68));
   }
   :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-effort-head [data-orbit-label] {
-    color: #d4eeff;
-    background: linear-gradient(120deg, rgba(132, 206, 255, 0.28), rgba(38, 134, 240, 0.22));
+    color: #d4f4ff;
+    background: linear-gradient(120deg, rgba(92, 232, 255, 0.3), rgba(30, 152, 255, 0.24));
   }
   :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit {
     background: transparent;
@@ -1532,27 +1696,27 @@
   }
   :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit-track {
     box-shadow:
-      inset 0 0 0 1px rgba(140, 212, 255, 0.26),
-      0 0 16px rgba(60, 170, 255, 0.58);
+      inset 0 0 0 1px rgba(140, 224, 255, 0.3),
+      0 0 20px rgba(46, 184, 255, 0.68);
   }
   :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit-track::before {
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 62%, rgba(6, 28, 72, 0.38) 100%);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.4) 0%, rgba(255, 255, 255, 0.06) 44%, transparent 62%, rgba(6, 28, 72, 0.34) 100%);
   }
   :root[data-theme="auto"] .aureole-effort.is-hypernova .aureole-orbit-track > i {
-    background-color: #0e64d8;
+    background-color: #0066ff;
     background-image:
-      radial-gradient(ellipse 30% 135% at 18% 36%, rgba(255, 255, 255, 0.98) 0%, rgba(176, 230, 255, 0.78) 42%, transparent 72%),
-      radial-gradient(ellipse 26% 140% at 76% 68%, rgba(242, 251, 255, 0.95) 0%, rgba(108, 202, 255, 0.68) 46%, transparent 74%),
-      radial-gradient(ellipse 36% 150% at 48% 58%, rgba(6, 42, 118, 0.88) 0%, rgba(18, 98, 212, 0.48) 54%, transparent 80%),
-      radial-gradient(ellipse 24% 125% at 64% 26%, rgba(235, 248, 255, 0.88) 0%, rgba(122, 210, 255, 0.5) 48%, transparent 76%),
-      linear-gradient(90deg, #0b52be 0%, #2e94ff 38%, #6ac2ff 74%, #389cff 100%);
+      radial-gradient(ellipse 30% 135% at 18% 36%, rgba(255, 255, 255, 0.98) 0%, rgba(168, 238, 255, 0.82) 42%, transparent 72%),
+      radial-gradient(ellipse 26% 140% at 76% 68%, rgba(242, 252, 255, 0.96) 0%, rgba(92, 218, 255, 0.74) 46%, transparent 74%),
+      radial-gradient(ellipse 36% 150% at 48% 58%, rgba(4, 52, 168, 0.84) 0%, rgba(18, 112, 236, 0.48) 54%, transparent 80%),
+      radial-gradient(ellipse 24% 125% at 64% 26%, rgba(235, 250, 255, 0.9) 0%, rgba(112, 226, 255, 0.56) 48%, transparent 76%),
+      linear-gradient(90deg, #0062ff 0%, #1ea7ff 38%, #5ce8ff 74%, #26b8ff 100%);
   }
   :root[data-theme="auto"] .aureole-hypernova-toggle[aria-checked="true"] .aureole-nova-eight {
-    filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.96)) drop-shadow(0 0 10px var(--star-glow));
+    filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.96)) drop-shadow(0 0 12px var(--star-glow));
   }
 }
 
-/* Hypernova status stays visible in the closed Aster model picker; use
+/* Hypernova status stays visible in the closed Aureole model picker; use
    real text with a contrasting fallback, not a decorative image. */
 .model-picker-trigger.is-hypernova-mode .mtp-level {
   color:#316f9a;

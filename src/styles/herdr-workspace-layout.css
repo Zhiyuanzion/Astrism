@@ -156,7 +156,7 @@
 }
 
 .new-chat-stage .model-popover.mtp-menu {
-  max-height: min(386px, calc(50vh - 46px));
+  max-height: min(460px, calc(58vh - 36px));
 }
 
 .new-chat-stage .send-circle-btn {
@@ -237,7 +237,7 @@
     flex-basis: 66px;
   }
   .new-chat-stage .model-popover.mtp-menu {
-    width: min(366px, calc(100cqw - 28px));
+    width: min(432px, calc(100cqw - 24px));
   }
   .new-chat-stage .telemetry-popover {
     width: min(310px, calc(100cqw - 70px));

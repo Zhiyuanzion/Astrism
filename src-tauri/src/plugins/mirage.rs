@@ -1,7 +1,7 @@
 //! Mirage: long-term memory consolidation and hybrid retrieval.
 //! Scans Stella conversations, Galaxia rooms, legacy memories, and
-//! local Agent RollLog transcripts to synthesize a living user profile & structured
-//! memory items, taking over Nexus memory and injecting per-agent memory slices.
+//! local Agent session transcripts to synthesize a living user profile & structured
+//! memory items, taking over Stella memory and injecting per-agent memory slices.
 
 use crate::commands::stella::write_memory_md_raw;
 use crate::commands::{persist_config, transcripts, write_atomic};
@@ -1927,7 +1927,7 @@ fn build_cross_agent_brief(digest: &SourceDigest) -> String {
     }
     if let Some((role, text, _)) = digest.nexus_msgs.last() {
         lines.push(format!(
-            "- [nexus/{role}]：{}",
+            "- [stella/{role}]：{}",
             truncate_chars(&text.replace('\n', " "), 120)
         ));
     }
@@ -2189,7 +2189,7 @@ async fn try_llm_synthesis(
     };
     let mut raw_logs = String::new();
     if !digest.legacy_memories.is_empty() {
-        raw_logs.push_str("### 中枢历史静态记忆\n");
+        raw_logs.push_str("### Stella 历史静态记忆\n");
         for m in digest.legacy_memories.iter().take(20) {
             let anchor = format_ts_with_tz(m.created_at_ms, Some(&tz_fallback))
                 .map(|t| format!("[事件:{t} {tz_fallback}] "))
@@ -2203,7 +2203,7 @@ async fn try_llm_synthesis(
         }
     }
     if !digest.nexus_msgs.is_empty() {
-        raw_logs.push_str("\n### 中枢近期对话\n");
+        raw_logs.push_str("\n### Stella 近期对话\n");
         for (role, text, ts) in &digest.nexus_msgs {
             let anchor = format_ts_with_tz(*ts, Some(&tz_fallback))
                 .map(|t| format!("[事件:{t} {tz_fallback}] "))
@@ -2212,7 +2212,7 @@ async fn try_llm_synthesis(
         }
     }
     if !digest.swarm_msgs.is_empty() {
-        raw_logs.push_str("\n### Swarm 群聊摘录\n");
+        raw_logs.push_str("\n### Galaxia 群聊摘录\n");
         for (src, text, ts) in &digest.swarm_msgs {
             let anchor = format_ts_with_tz(*ts, Some(&tz_fallback))
                 .map(|t| format!("[事件:{t} {tz_fallback}] "))
@@ -2438,7 +2438,7 @@ fn apply_local_heuristic_consolidation(
     }
 
     let note = format!(
-        "本地启发巩固完成：扫描中枢 {} 条、Swarm {} 条、RollLog {} 会话",
+        "本地启发巩固完成：扫描 Stella {} 条、Galaxia {} 条、本地会话 {} 段",
         digest.nexus_msgs.len(),
         digest.swarm_msgs.len(),
         digest.scanned_rollout_sessions
@@ -3641,7 +3641,7 @@ fn invoke<'a>(
                         updated: 0,
                         expired: 0,
                         conflicts_resolved: 0,
-                        note: format!("从旧版中枢记忆导入 {added} 条新条目"),
+                        note: format!("从旧版 Stella 记忆导入 {added} 条新条目"),
                     },
                 );
                 guard.runs.truncate(MAX_RUNS);
@@ -3849,7 +3849,7 @@ mod tests {
         assert!(render_memory_block(&cfg, &mirage, "claude").is_none());
         assert!(render_memory_block(&cfg, &mirage, "codex").is_some());
 
-        // Disabling the plugin stops injection everywhere and releases Nexus takeover.
+        // Disabling the plugin stops injection everywhere and releases Stella takeover.
         cfg.set_plugin_disabled_for_test(PLUGIN_ID);
         assert!(!is_taking_over_stella(&cfg));
         assert!(render_memory_block(&cfg, &mirage, "codex").is_none());

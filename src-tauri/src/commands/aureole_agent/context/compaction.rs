@@ -129,12 +129,12 @@ impl Compactor {
             abbreviated+=1;
             estimate=self.estimate(messages,tools,model,thinking);
         }
-        if (removed>0 || abbreviated>0) && !messages.iter().any(|m|m["role"]=="system" && m["content"].as_str().is_some_and(|s|s.starts_with("<aster_context_compacted>"))) {
+        if (removed>0 || abbreviated>0) && !messages.iter().any(|m|m["role"]=="system" && m["content"].as_str().is_some_and(|s|s.starts_with("<aureole_context_compacted>")||s.starts_with("<aster_context_compacted>"))) {
             let index=messages.iter().position(|m|m["role"]!="system").unwrap_or(messages.len());
             let note=if self.managed {
-                "<aster_context_compacted>历史消息或旧工具轮已压缩；使用 Lumen 检查点继续，原会话文本可通过 read_context_history 定向查阅，旧文件内容/行锚点需重新读取，临时命令输出可通过已有 output_id 查询。</aster_context_compacted>"
+                "<aureole_context_compacted>历史消息或旧工具轮已压缩；使用 Lumen 检查点继续，原会话文本可通过 read_context_history 定向查阅，旧文件内容/行锚点需重新读取，临时命令输出可通过已有 output_id 查询。</aureole_context_compacted>"
             }else{
-                "<aster_context_compacted>旧只读工具轮已压缩；保持当前任务，需原文或精确行锚点时重新查询。本次无持久会话检查点。</aster_context_compacted>"
+                "<aureole_context_compacted>旧只读工具轮已压缩；保持当前任务，需原文或精确行锚点时重新查询。本次无持久会话检查点。</aureole_context_compacted>"
             };
             messages.insert(index,json!({"role":"system","content":note}));
         }

@@ -1076,7 +1076,7 @@ dialog.hive-modal {
 .galaxia-call-step { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
 .galaxia-call-step summary { cursor: pointer; }
 
-/* Draggable split handle & Right Swarm Side Pane */
+/* Draggable split handle & Right Galaxia Side Pane */
 body.is-resizing-col,
 body.is-resizing-col * {
   cursor: col-resize !important;

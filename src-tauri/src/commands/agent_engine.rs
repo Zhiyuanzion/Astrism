@@ -1,6 +1,6 @@
 //! Unified Agent Invocation Engine & Turn Trace Inspector.
 //!
-//! All agent calls across Astrism (main chat, Swarm rooms, Galaxia dispersion/handoff,
+//! All agent calls across Astrism (main chat, Galaxia rooms, Galaxia dispersion/handoff,
 //! missions, and Stella) report into this module so context injection, permission_mode
 //! overrides, transport selection, and fallback reasons stay consistent and observable.
 
@@ -322,7 +322,7 @@ impl TraceHandle {
 }
 
 /// Prepared turn context produced by the single unified engine.
-/// Used by interactive chat (`dispatch_chat_turn`), Swarm rooms, Missions, and Galaxia.
+/// Used by interactive chat (`dispatch_chat_turn`), Galaxia rooms, Missions, and Dispersion.
 pub(crate) struct PreparedTurnContext {
     pub custom_cmd: Option<String>,
     pub plugin_cfg: AgentPluginConfig,
@@ -505,7 +505,7 @@ pub(crate) async fn prepare_turn_context(
 }
 
 /// Request parameters for headless / non-chat-window invocations
-/// (Swarm rooms, Galaxia lead/workers/MCP, Missions, Background tasks).
+/// (Galaxia rooms, Galaxia lead/workers/MCP, Missions, Background tasks).
 pub(crate) struct HeadlessInvokeRequest<'a> {
     pub caller: &'a str,
     pub agent: &'a str,
@@ -522,7 +522,7 @@ pub(crate) struct HeadlessInvokeRequest<'a> {
 }
 
 /// Single unified headless execution engine.
-/// Routes Native Agent, Custom/Registry ACP plugins, and Built-in Agents through one
+/// Routes Aureole, Custom/Registry ACP plugins, and Built-in Agents through one
 /// consistent pipeline with full `permission_mode` support, context dedup commit, and tracing.
 pub(crate) async fn invoke_headless(
     state: &AppState,
@@ -543,7 +543,7 @@ pub(crate) async fn invoke_headless(
         req.prompt,
     );
 
-    // 1. Native Agent
+    // 1. Aureole
     if super::aureole_agent::is_native(req.agent) {
         trace.set_transport("native-agent", None);
         trace.stage(

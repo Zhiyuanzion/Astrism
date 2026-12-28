@@ -819,8 +819,8 @@ function renderCompactFoldHtml(text, srcAttrs = "") {
   return `<details class="turn-skill-fold turn-compact-fold"${srcAttrs}><summary class="turn-skill-fold-summary"><span class="turn-skill-fold-title">📦 上下文压缩摘要（点击展开）</span><svg class="turn-command-chip-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary><div class="md-body">${renderSafeMarkdown(clean)}</div></details>`;
 }
 
-const GALAXIA_MARKER_RE = /^\s*<!--\s*astrism:(?:swarm|galaxia)-room\b[^>]*-->\s*/i;
-const GALAXIA_MARKER_ROOM_RE = /^\s*<!--\s*astrism:(?:swarm|galaxia)-room\b[^>]*?\broom\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i;
+const GALAXIA_MARKER_RE = /^\s*<!--\s*astrism:galaxia-room\b[^>]*-->\s*/i;
+const GALAXIA_MARKER_ROOM_RE = /^\s*<!--\s*astrism:galaxia-room\b[^>]*?\broom\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i;
 const GALAXIA_TITLE_RE = /你在\s*(?:Galaxia|Swarm)\s*多\s*Agent\s*群聊「([^」]+)」中协同工作/;
 const GALAXIA_TITLE_ALT_RE = /群聊「([^」]+)」/;
 const GALAXIA_BOARD_SECTION_RE = /(?:^|\n)(?:最近看板消息|上次发言后的新消息|新增看板消息|增量看板消息)\s*(?:\n|$)/;
@@ -1028,7 +1028,7 @@ export function renderTurnHtml(turn, bodies, editable, options = {}) {
   flushTimeline();
 
   if (!inner.length) return "";
-  inner.push(changeCards(completed));
+  inner.push(changeCards(completed, { agent: turn.agent || options?.agent, model: turn.model || options?.model }));
   const timestamp = turn.timestamp ? formatTime(Date.parse(turn.timestamp) || Date.now()) : "";
   if (blocks.some((b) => b.block_type === "text" && b.text)) {
     const joined = blocks.filter((b) => b.block_type === "text" && b.text).map((b) => b.text).join("\n\n");
@@ -1231,11 +1231,13 @@ export function renderChatEntryHtml(entry, index, bodies, editable, options = {}
     const sid = options?.sessionId || "";
     const html = parts.map(part => partHtml(part, meta?.tools, bodies, false, sid)).join("");
     const textForEnhance = parts.filter((p) => p?.kind === "text" && p.text).map((p) => p.text).join("\n\n") || entry.content || "";
-    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(withTrailFiles(meta?.tools, meta?.trailFiles, meta?.trailCwd))}${msgActionsHtml({ meta: info, enhance: canOfferIrisEnhance(textForEnhance, parts) })}</div>`;
+    const sourceCtx = { agent: meta?.agent || options?.agent, model: meta?.model || options?.model };
+    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(withTrailFiles(meta?.tools, meta?.trailFiles, meta?.trailCwd), sourceCtx)}${msgActionsHtml({ meta: info, enhance: canOfferIrisEnhance(textForEnhance, parts) })}</div>`;
   }
   if (kind === "error" && entry.retryPrompt) {
     const cancelled = entry.content.startsWith("本轮已停止");
-    const toolCards = changeCards(withTrailFiles(entry.finishedTools?.filter(Boolean), entry.trailFiles, entry.trailCwd));
+    const sourceCtx = { agent: entry.agent || options?.agent, model: entry.model || options?.model };
+    const toolCards = changeCards(withTrailFiles(entry.finishedTools?.filter(Boolean), entry.trailFiles, entry.trailCwd), sourceCtx);
     const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies, false, options?.sessionId || "")).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";
     return `<div class="msg-error${partial || toolCards ? " herdr-has-partial" : ""}${cancelled ? " herdr-cancelled" : ""}" role="${cancelled ? "status" : "alert"}">
       <span>${escapeHtml(entry.content)}</span><button type="button" data-msg-retry>${cancelled ? "重新发送" : "重试"}</button>

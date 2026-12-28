@@ -98,6 +98,12 @@ const PLAN_MODE_INSTRUCTIONS: &str = "当前处于 Plan 模式（只读规划模
 
 const DEFAULT_MODE_INSTRUCTIONS: &str = "当前处于 Default 模式。按需使用工具，不要在普通对话、概念讨论或无需查证时主动读文件。优先基于合理假设直接推进，仅在关键取舍确实需要用户拍板时调用 request_user_input（不要把选择题写成纯文本列表）。";
 
+const HYPERNOVA_EXEC_INSTRUCTIONS: &str = "当前处于 Hypernova 持续协同执行模式（自动放行工作区读写与命令，无需中断等待审批）：\n\
+- 围绕当前步骤目标端到端自主推进：定位问题 → 实施修改 → 运行构建/测试验证 → 修复直到通过或明确阻塞，不要中途停下询问是否继续。\n\
+- 充分利用 Lumen（lumen_get_state / lumen_update_state / read_context_history）读写会话检查点、阶段结论与压缩前原文，保持长任务上下文连续，避免重复扫描。\n\
+- 当存在 2 个以上互不依赖的探索、代码审查或并行排查子任务时，可主动调用 galaxia_disperse 并行派发最多 4 个子代理协同完成（明确各自职责与 files_boundary，只读核查用 readonly），再汇总验证。\n\
+- 若收到时间预算收敛提醒，先将关键进展写入 Lumen 再输出清晰结果与剩余项。";
+
 pub(super) async fn messages(
     state: &AppState,
     cfg: &plugins::PluginConfig,
@@ -107,6 +113,7 @@ pub(super) async fn messages(
     readonly: bool,
     collaboration_mode: &str,
     goal:&str,
+    hypernova_exec: bool,
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
@@ -145,6 +152,9 @@ pub(super) async fn messages(
         DEFAULT_MODE_INSTRUCTIONS
     };
     add("协作模式", collab.to_owned());
+    if hypernova_exec && !readonly {
+        add("Hypernova 持续协同", HYPERNOVA_EXEC_INSTRUCTIONS.to_owned());
+    }
     add("项目约定与技能", project);
     let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {
         let mem = state.mirage_state.read().await;

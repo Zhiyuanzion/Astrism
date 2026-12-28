@@ -49,7 +49,7 @@ const FALLBACK_AGENT_LABELS = Object.fromEntries(
 );
 
 /**
- * Dynamically read Swarm-eligible agents from active Agent plugins (`agent:*` services)
+ * Dynamically read Galaxia-eligible agents from active Agent plugins (`agent:*` services)
  * merged with Herdr's enabled agent catalog (for custom non-builtin agents).
  */
 export function getPluginGalaxiaAgents() {

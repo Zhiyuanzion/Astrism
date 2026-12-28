@@ -55,14 +55,14 @@ const svg = (body, box = "0 0 24 24") => `<svg viewBox="${box}" aria-hidden="tru
 
 let starUid = 0;
 function starFour() {
-  const id = `aureole-sf-${++starUid}`;
+  const id = `aster-sf-${++starUid}`;
   return svg(
     `<defs><linearGradient id="${id}" x1="15%" y1="10%" x2="85%" y2="90%"><stop offset="0%" stop-color="var(--star-dormant-hi)"/><stop offset="100%" stop-color="var(--star-dormant-lo)"/></linearGradient></defs>` +
     `<path d="M12 2.4Q13.4 10.6 21.6 12Q13.4 13.4 12 21.6Q10.6 13.4 2.4 12Q10.6 10.6 12 2.4Z" fill="url(#${id})" stroke="none"/>`
   );
 }
 function starEight() {
-  const id = `aureole-se-${++starUid}`;
+  const id = `aster-se-${++starUid}`;
   return svg(
     `<defs><radialGradient id="${id}" cx="50%" cy="50%" r="52%"><stop offset="0%" stop-color="var(--star-hi)"/><stop offset="32%" stop-color="var(--star-mid)"/><stop offset="100%" stop-color="var(--star-lo)"/></radialGradient></defs>` +
     `<path d="M18 15.5 29.2 6.8 20.5 18 29.2 29.2 18 20.5 6.8 29.2 15.5 18 6.8 6.8Z" fill="url(#${id})" fill-opacity=".92" stroke="none"/>` +
@@ -98,6 +98,8 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
   const label = host.querySelector("[data-orbit-label]");
   let state = { levels: [], effort: null, hypernova: false, toggleDisabled: false };
   let lastLevels = "";
+  let prevHypernova = null;
+  let novaAnimTimer = 0;
 
   const visibleIndices = (levels) => STEPS.map((step, idx) => levels.includes(step.value) ? idx : -1).filter(idx => idx >= 0);
   const progressFor = (idx, visible) => {
@@ -105,13 +107,23 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
     const pos = visible.indexOf(idx);
     if (pos < 0) return "0%";
     if (visible.length === 1) return "100%";
-    if (pos === 0) return "16px";
+    if (pos === 0) return "20px";
     const r = pos / (visible.length - 1);
-    return `calc(16px + ${r} * (100% - 16px))`;
+    return `calc(20px + ${r} * (100% - 20px))`;
   };
   const centerForPos = (pos, count, trackWidth) => {
     if (count <= 1) return trackWidth / 2;
-    return 8 + (pos / (count - 1)) * (trackWidth - 16);
+    return 10 + (pos / (count - 1)) * (trackWidth - 20);
+  };
+
+  const triggerNovaTransition = (entering) => {
+    clearTimeout(novaAnimTimer);
+    host.classList.remove("is-hypernova-entering", "is-hypernova-exiting");
+    void host.offsetWidth;
+    host.classList.add(entering ? "is-hypernova-entering" : "is-hypernova-exiting");
+    novaAnimTimer = setTimeout(() => {
+      host.classList.remove("is-hypernova-entering", "is-hypernova-exiting");
+    }, entering ? 680 : 480);
   };
 
   const renderState = (previewIdx = null, dragX = null, trackW = 0) => {
@@ -121,6 +133,10 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
     const selected = previewIdx !== null ? previewIdx : savedSelected;
     const selectedPos = visible.indexOf(selected);
     const displayEffort = previewIdx !== null ? STEPS[previewIdx].value : effort;
+    if (prevHypernova !== null && prevHypernova !== hypernova) {
+      triggerNovaTransition(hypernova);
+    }
+    prevHypernova = hypernova;
     host.classList.toggle("is-hypernova", hypernova);
     host.classList.toggle("is-max", displayEffort === "max" && selected === 4 && !hypernova);
     orbit.classList.toggle("is-single", visible.length === 1);
@@ -203,8 +219,8 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
   const resolvePointer = (clientX) => {
     const visible = visibleIndices(state.levels);
     const r = track.getBoundingClientRect();
-    const w = Math.max(16, r.width);
-    const x = Math.max(8, Math.min(w - 8, clientX - r.left));
+    const w = Math.max(20, r.width);
+    const x = Math.max(10, Math.min(w - 10, clientX - r.left));
     let best = visible[0] ?? -1, dist = Infinity;
     visible.forEach((stepIdx, pos) => {
       const d = Math.abs(x - centerForPos(pos, visible.length, w));
@@ -240,7 +256,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings }) 
     const hit = resolvePointer(e.clientX);
     if (hit.idx < 0) return;
     drag.hit = hit;
-    orbit.style.setProperty("--orbit-preview", `${(hit.x + 8).toFixed(2)}px`);
+    orbit.style.setProperty("--orbit-preview", `${(hit.x + 10).toFixed(2)}px`);
     renderState(hit.idx, hit.x, hit.w);
   });
   orbit.addEventListener("pointerup", e => {

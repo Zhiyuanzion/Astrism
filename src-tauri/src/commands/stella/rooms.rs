@@ -276,7 +276,7 @@ pub(super) fn galaxia_room_mut<'a>(nexus: &'a mut StellaState, id: &str) -> Resu
     nexus.swarm_rooms
         .iter_mut()
         .find(|room| room.id == id)
-        .ok_or_else(|| "找不到 Swarm 群聊".to_string())
+        .ok_or_else(|| "找不到 Galaxia 群聊".to_string())
 }
 
 async fn edit_galaxia_room(
@@ -362,7 +362,7 @@ pub async fn galaxia_delete_room(
 ) -> Result<StellaState, String> {
     let next = edit_state(&state, |nexus| {
         if nexus.swarm_rooms.iter().any(|r| r.id == room_id && galaxia::busy(r)) {
-            return Err("蜂巢正在运行，暂不能删除".into());
+            return Err("Galaxia 协作正在运行，暂不能删除".into());
         }
         nexus.swarm_rooms.retain(|room| room.id != room_id);
         Ok(())
@@ -581,7 +581,7 @@ fn galaxia_member_mut<'a>(
                 .iter()
                 .position(|m| m.agent_type.eq_ignore_ascii_case(&norm))
         })
-        .ok_or_else(|| format!("Swarm 群聊中找不到成员 {key_trim}"))?;
+        .ok_or_else(|| format!("Galaxia 群聊中找不到成员 {key_trim}"))?;
     Ok(&mut room.members[pos])
 }
 
@@ -779,7 +779,7 @@ pub(super) fn galaxia_prompt_for_member(
             .join(" / ")
     };
     format!(
-        "{GALAXIA_PROMPT_MARKER}\n你是 {identity}。你在 Swarm 多 Agent 群聊「{}」中协同工作。各成员拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。\n{GALAXIA_SILENCE_RULE}{goal_note}\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}{live_section}{ping}\n请回应触发本轮的看板消息\n{}",
+        "{GALAXIA_PROMPT_MARKER}\n你是 {identity}。你在 Galaxia 多 Agent 群聊「{}」中协同工作。各成员拥有独立对话上下文，成员间仅共享项目文件夹（{}）与群内消息板。用简洁中文回复；如需其他群成员接力，请在回复中使用 {mention_hints} 点名。\n{GALAXIA_SILENCE_RULE}{goal_note}\n\n群聊成员与模型配置\n{roster}\n\n最近看板消息\n{board}{live_section}{ping}\n请回应触发本轮的看板消息\n{}",
         room.title,
         dir_note,
         format_trigger_line(trigger),
@@ -941,7 +941,7 @@ impl GalaxiaChain {
                 }
                 let reply = tokio::select! {
                     biased;
-                    _ = events.wait_inactive() => Err("Swarm 回复请求已取消，未自动重试".into()),
+                    _ = events.wait_inactive() => Err("Galaxia 群聊回复请求已取消，未自动重试".into()),
                     result = plugins::collaboration_chat(
                         &state,
                         &snapshot.brain_model,
@@ -1141,8 +1141,8 @@ impl GalaxiaChain {
                     }
                 }
                 Ok((_, _, Ok(None))) => {}
-                Ok((_, _, Err(err))) => eprintln!("保存 Swarm 回复失败: {err}"),
-                Err(err) => eprintln!("Swarm 回复任务异常: {err}"),
+                Ok((_, _, Err(err))) => eprintln!("保存 Galaxia 群聊回复失败: {err}"),
+                Err(err) => eprintln!("Galaxia 群聊回复任务异常: {err}"),
             }
         }
     }
@@ -1227,10 +1227,10 @@ pub async fn galaxia_proactive_ping(
             .swarm_rooms
             .iter()
             .find(|r| r.id == room_id)
-            .ok_or_else(|| "找不到 Swarm 群聊".to_string())?;
+            .ok_or_else(|| "找不到 Galaxia 群聊".to_string())?;
         galaxia_member_ref(room, &agent_type)
             .map(|m| m.effective_id().to_string())
-            .ok_or_else(|| format!("Swarm 群聊中找不到成员 {}", agent_type.trim()))?
+            .ok_or_else(|| format!("Galaxia 群聊中找不到成员 {}", agent_type.trim()))?
     };
     let turn = GalaxiaChain::responder_lock(&room_id, Some(&resolved_key))
         .await
@@ -1286,7 +1286,7 @@ pub async fn galaxia_proactive_ping(
                 .await
             }
             Ok(None) => {}
-            Err(err) => eprintln!("保存 Swarm 主动发言失败: {err}"),
+            Err(err) => eprintln!("保存 Galaxia 主动发言失败: {err}"),
         }
     });
     track_galaxia_task(&task_room_id, handle.abort_handle());

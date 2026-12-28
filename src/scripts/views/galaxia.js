@@ -14,7 +14,7 @@ import { getPendingDispersion, getDispersionMode, normalizeScopeList, submitDisp
 export { memberDisplayMeta, agentName, isAutonomousHive, hiveStatus, hiveBusy, hiveProgress, handoffChain, startAutonomousHive, openHive, galaxiaCalls, galaxiaResult } from "./galaxia-shared.js";
 export { mountHiveTopology } from "./galaxia-topology.js";
 
-export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRecord, stamp }) {
+export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRecord, stamp, onOverviewPlanMount }) {
   const native = room.hive.mode === "native";
   const projected = native || room.hive.mode === "group";
   const auto = isAutonomousHive(room);
@@ -74,7 +74,7 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
     </div>
     <section class="hive-feed"></section>
     <form class="hive-compose" ${projected ? "hidden" : ""}>
-      <textarea class="harness-textarea" rows="2" aria-label="蜂巢消息" maxlength="2000" placeholder="输入插话引导主代理调整方向，或切换为仅记笔记…"></textarea>
+      <textarea class="harness-textarea" rows="2" aria-label="Galaxia 协作消息" maxlength="2000" placeholder="输入插话引导主代理调整方向，或切换为仅记笔记…"></textarea>
       <div class="hive-toolbar"><select class="input" aria-label="发送模式">
         <option value="steer">插话引导（steer）</option>
         <option value="note">仅记笔记（note）</option>
@@ -290,7 +290,7 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
 
     feed.innerHTML =
       ui.tab === "overview"
-        ? overviewHtml(current, avatar, stamp)
+        ? `<section class="herdr-pinned-plan galaxia-overview-plan" id="galaxia-overview-plan" hidden aria-label="置顶计划"></section>${overviewHtml(current, avatar, stamp)}`
         : ui.tab === "board"
           ? native
             ? nativeBoardHtml(current, avatar, stamp, ui.boardQuery)
@@ -301,6 +301,7 @@ export function renderHive(pane, room, { avatar, markdown, onUpdate, tab, readRe
             ? membersHtml(current, avatar, stamp, ui.memberQuery)
             : renderHiveMap(current, avatar, ui);
 
+    if (ui.tab === "overview") onOverviewPlanMount?.(feed.querySelector("#galaxia-overview-plan"));
     if (ui.tab === "flow") mountHiveMapInteractions();
 
     if (openDetails.size) {

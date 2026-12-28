@@ -1,4 +1,5 @@
 import {api} from "../api.js";
+import {mountPopoverSelect} from "../popover-select.js";
 import {featureNavigate,refOf} from "./iris-feature-context.js";
 const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
 const stack=(...children)=>{const row=node("div",null,"iris-f-row");row.append(...children);return row;};
@@ -15,7 +16,9 @@ export function createFeatures({cwd,open,trace}){
     note.classList.add("iris-f-event");root.querySelector(".iris-f-event")?.remove();root.prepend(note);
   }
   const intent=({detail})=>activity(detail,false);
+  const closePopovers=()=>{for(const p of root.querySelectorAll(".popover-select-menu:not(.is-hidden)"))p.classList.add("is-hidden");};
   window.addEventListener("trail:intent",intent);
+  document.addEventListener("click",closePopovers);
   void api.listen("iris-feature-written",({payload})=>activity(payload,true)).then(off=>{if(closed)off();else offWritten=off;}).catch(()=>{});
   const call=(op,request={})=>api.irisFeatureCatalog(cwd(),op,request);
   function btn(text,fn,cls="iris-arch-btn"){
@@ -104,9 +107,13 @@ export function createFeatures({cwd,open,trace}){
         b.append(btn("解除关联",()=>inspect(rf,"unlink",{kind,target:x.id})));block.append(b);
       }
       if(!visible.length)block.append(node("small","尚未关联"));
-      const other=items.filter(x=>!ids.includes(x.id));if(other.length){const select=node("select");select.setAttribute("aria-label","选择"+label);
-        for(const x of other)select.add(new Option((x.agent==="native"?"Aureole · ":"")+(x.title||x.id),x.id));
-        block.append(stack(select,btn("关联",()=>inspect(rf,"link",{kind,target:select.value}))));}
+      const other=items.filter(x=>!ids.includes(x.id));if(other.length){
+        const options=other.map(x=>({value:x.id,label:(x.agent==="native"?"Aureole · ":"")+(x.title||x.id)}));
+        let selected=options[0].value;
+        const host=node("div",null,"iris-f-select");
+        mountPopoverSelect(host,{value:selected,options,placeholder:"选择"+label,dropDirection:"down",onChange:(v)=>{selected=v;}});
+        host.querySelector(".popover-select-trigger")?.setAttribute("aria-label","选择"+label);
+        block.append(stack(host,btn("关联",()=>inspect(rf,"link",{kind,target:selected}))));}
       parts.push(block);
     }
     linked("room",d.rooms||[],"项目群聊",true);linked("session",d.sessions||[],"Aureole / Agent 会话",true);linked("task",d.tasks||[],"项目任务",false);linked("requirement",d.requirements||[],"项目需求",false);
@@ -119,5 +126,5 @@ export function createFeatures({cwd,open,trace}){
     edit.append(title,purpose,stack(btn("保存修订",()=>inspect(rf,"correct",{title:title.value,purpose:purpose.value})),btn("恢复项目说明",()=>inspect(rf,"correct",{title:"",purpose:""}))));parts.push(edit);
     root.replaceChildren(...parts);root.scrollTop=0;
   }
-  return {root,load,invalidate(){++gen;catalog=null;detail=null;semanticOffset=0;semanticNotice="";root.replaceChildren();},destroy(){closed=true;++gen;offWritten?.();window.removeEventListener("trail:intent",intent);}};
+  return {root,load,invalidate(){++gen;catalog=null;detail=null;semanticOffset=0;semanticNotice="";root.replaceChildren();},destroy(){closed=true;++gen;offWritten?.();window.removeEventListener("trail:intent",intent);document.removeEventListener("click",closePopovers);}};
 }

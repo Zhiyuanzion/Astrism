@@ -1665,6 +1665,48 @@ pub(super) async fn bind_acp_session(
 
 #[tauri::command]
 pub async fn herdr_agent_list(state: State<'_, AppState>) -> Result<Vec<AgentChatSession>, String> {
+    let snapshot = state.agent_sessions.read().await.clone();
+    let pairs: Vec<(String, String)> = snapshot
+        .iter()
+        .filter_map(|s| {
+            s.agent_session_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .map(|id| (s.agent.clone(), id.to_string()))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Ok(snapshot);
+    }
+    let native_titles = tokio::task::spawn_blocking(move || {
+        super::transcripts::lookup_native_session_titles(&pairs)
+    })
+    .await
+    .unwrap_or_default();
+    if native_titles.is_empty() {
+        return Ok(snapshot);
+    }
+    let any_changed = snapshot.iter().any(|s| {
+        s.agent_session_id
+            .as_deref()
+            .and_then(|id| native_titles.get(id))
+            .map(|t| !t.is_empty() && t != &s.title)
+            .unwrap_or(false)
+    });
+    if !any_changed {
+        return Ok(snapshot);
+    }
+    let _ = update_agent_sessions(&state, |sessions| {
+        for s in sessions.iter_mut() {
+            if let Some(t) = s.agent_session_id.as_deref().and_then(|id| native_titles.get(id)) {
+                if !t.is_empty() && t != &s.title {
+                    s.title = t.clone();
+                }
+            }
+        }
+        Ok(())
+    })
+    .await;
     Ok(state.agent_sessions.read().await.clone())
 }
 
@@ -1688,7 +1730,7 @@ pub async fn herdr_agent_create(
         if cfg.plugins.is_plugin_disabled("magpie") {
             return Err("请先启用 Magpie 模型网关".into());
         }
-        if !Path::new(&cwd).is_dir() { return Err("原生 Agent 项目目录不存在".into()); }
+        if !Path::new(&cwd).is_dir() { return Err("Aureole 项目目录不存在".into()); }
     }
     let now = now_ms();
     static NATIVE_SESSIONS: AtomicU64 = AtomicU64::new(1);
@@ -2169,7 +2211,7 @@ pub async fn herdr_agent_send(
         // carry the previous model's override into the next request.
         .or_else(|| if model.is_none() { session.thinking.clone() } else { None });
 
-    let result = Box::pin(dispatch_chat_turn(
+    let mut result = Box::pin(dispatch_chat_turn(
         &app, &state, &session, &prompt, effective_model.as_deref(),
         effective_thinking.as_deref(), attachments, approval_mode, plan_acceptance,
     )).await;
@@ -2192,6 +2234,20 @@ pub async fn herdr_agent_send(
         Ok(v) => v["agent_session_id"].as_str().map(str::to_string),
         Err(_) => None,
     };
+    let effective_native_sid = agent_session_id_from_turn
+        .clone()
+        .or_else(|| session.agent_session_id.clone());
+    let native_title = if let Some(nsid) = effective_native_sid {
+        let agent_for_title = session.agent.clone();
+        tokio::task::spawn_blocking(move || {
+            super::transcripts::lookup_native_session_title(&agent_for_title, &nsid)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
 
     update_agent_sessions(&state, |sessions| {
         let s = sessions
@@ -2206,9 +2262,20 @@ pub async fn herdr_agent_send(
         if let Some(sid) = agent_session_id_from_turn {
             s.agent_session_id = Some(sid);
         }
+        if let Some(ref title) = native_title {
+            if !title.is_empty() && title != &s.title {
+                s.title = title.clone();
+            }
+        }
         Ok(())
     })
     .await?;
+
+    if let (Ok(v), Some(title)) = (&mut result, native_title) {
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("title".to_string(), serde_json::Value::String(title));
+        }
+    }
 
     result
 }

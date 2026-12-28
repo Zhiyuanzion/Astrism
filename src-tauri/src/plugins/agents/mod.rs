@@ -121,7 +121,7 @@ pub struct AgentPluginSpec {
     pub aliases: &'static [&'static str],
     /// Key emitted by `herdr_list_agents` and accepted by chat/herdr dispatch.
     pub dispatch_key: &'static str,
-    /// Canonical `GalaxiaMember.agent_type` used by Nexus/Swarm rooms.
+    /// Canonical `GalaxiaMember.agent_type` used by Galaxia group rooms.
     pub galaxia_agent_type: &'static str,
     /// Agent identifier in Magpie Library (`library.json`).
     pub magpie_id: &'static str,
@@ -414,7 +414,7 @@ pub fn apply_patch(
     if let Some(raw) = patch.lsp_servers {
         if spec.agent_key == "native" {
             cfg.lsp_servers = crate::commands::aureole_agent::lsp::normalize_config(&raw)?;
-        } else if !raw.trim().is_empty() { return Err("只有 Aureole 原生支持此 LSP 配置".into()); }
+        } else if !raw.trim().is_empty() { return Err("只有 Aureole 支持此 LSP 配置".into()); }
     }
     if let Some(extra_args) = patch.extra_args {
         let extra_args = extra_args.trim();

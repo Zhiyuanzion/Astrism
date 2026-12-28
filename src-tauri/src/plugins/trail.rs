@@ -117,7 +117,7 @@ impl Changes {
                 continue;
             }
             self.0.push(
-                json!({"path":rel,"kind":op,"note":"Trail · 本轮检测到磁盘变化，来源未确认"}),
+                json!({"path":rel,"kind":op,"source":"external","note":"Trail · 外部"}),
             );
             dirty = true;
         }

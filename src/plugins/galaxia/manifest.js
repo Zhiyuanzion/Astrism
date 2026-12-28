@@ -8,7 +8,7 @@ export default {
   icon: "galaxia",
   accent: "gold",
   description:
-    "多代理星图协作集群（Galaxia & Dispersion）：支持通过 Stella 主 Bot 或 /galaxia 发起色散拆解（确认后色散 / 全自动色散）、实时星图画布、Lumen 卫星态与子代理抽屉插话控制。",
+    "多代理星图协作集群（Galaxia & Dispersion）：支持通过 Stella 或 /galaxia 发起色散拆解（确认后色散 / 全自动色散）、实时星图画布、Lumen 卫星态与子代理抽屉插话控制。",
   permissions: ["settings", "commands", "services", "workspace"],
   services: ["galaxia"],
   fields: [
@@ -21,7 +21,7 @@ export default {
     },
     {
       key: "enableSlashCommand",
-      label: "允许在对话中输入 /galaxia（兼容 /swarm）发起协作 (true/false)",
+      label: "允许在对话中输入 /galaxia 发起协作 (true/false)",
       type: "text",
       default: "true",
       placeholder: "true 或 false",

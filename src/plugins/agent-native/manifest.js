@@ -5,7 +5,7 @@ export const AGENT_DEF = {
   galaxiaAgentType: "native", magpieId: "native", name: "Aureole", shortName: "Aureole",
   theme: { color: "#6989b8", badge: "A" }, accent: "blue", icon: "aster",
   avatar: "assets/agents/aster.svg",
-  description: "独立的内置 Agent，通过 Magpie 选择模型，在应用中执行 Astrism 原生工具；不启动 CLI、Herdr 或 MCP 服务。",
+  description: "独立的内置 Agent，通过 Magpie 选择模型，在应用中执行内置工具；不启动 CLI、Herdr 或 MCP 服务。",
   permissions: [
     { value: "confirm", label: "变更审批", hint: "只读自动执行；写入、命令和派发必须逐次确认。", danger: false },
     { value: "readonly", label: "只读", hint: "仅查询或渲染，不执行状态变更。", danger: false },
@@ -17,7 +17,7 @@ export const AGENT_DEF = {
   supportsCatalog: true, magpieMatchesAny: true,
 };
 const manifest = buildAgentManifest(AGENT_DEF);
-// Native has no CLI executable or startup arguments.
+// Aureole has no CLI executable or startup arguments.
 manifest.fields = manifest.fields.filter(f => f.key !== "cli_path" && f.key !== "extra_args");
 manifest.fields[0].placeholder = "留空采用逐次变更审批";
 manifest.fields[1].placeholder = "留空跟随 Magpie 模型";

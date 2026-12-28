@@ -201,17 +201,48 @@ function escapeDiff(diff) {
     (parsed.truncated ? "\n…差异预览已截断" : "") + "</pre></details>";
 }
 
-function card(kind, path, move, diff, note = "", snippets = []) {
+const CHANGE_AGENT_LABELS = {
+  native: "Aureole",
+  aureole: "Aureole",
+  codex: "Codex",
+  claude: "Claude Code",
+  gemini: "Gemini",
+  opencode: "OpenCode",
+  stella: "Stella",
+};
+
+function formatAgentName(agent) {
+  const raw = String(agent || "").trim();
+  if (!raw) return "";
+  return CHANGE_AGENT_LABELS[raw.toLowerCase()] || raw;
+}
+
+function resolveChangeSource({ file, tool, note, context }) {
+  const explicitSource = String(file?.source || tool?.source || "").trim().toLowerCase();
+  const isExternal = explicitSource === "external"
+    || (typeof note === "string" && note.startsWith("Trail ·"));
+  if (isExternal) return { label: "外部", isExternal: true };
+  const agent = formatAgentName(file?.agent || tool?.agent || context?.agent);
+  const model = String(file?.model || tool?.model || context?.model || "").trim();
+  const parts = [agent, model].filter(Boolean);
+  if (!parts.length) return { label: "外部", isExternal: true };
+  return { label: parts.join(" · "), isExternal: false };
+}
+
+function card(kind, path, move, diff, note = "", snippets = [], sourceInfo = null) {
   if (!kind || !safePath(path)) return null;
   const target = safePath(move) ? move : null;
   const hasDiff = typeof diff === "string" && diff.length > 0;
   const parsed = hasDiff ? parseUnifiedDiff(diff, 24000) : null;
   const key = reviewKey(kind, path, target, diff);
+  const sourceLabel = sourceInfo?.label || "";
+  const isExternal = Boolean(sourceInfo?.isExternal);
   cardRecordMemory.set(key, {
     kind,
     path: target || path,
     diff: hasDiff ? diff : "",
     note: typeof note === "string" ? note.trim() : "",
+    source: sourceLabel,
     snippets: Array.isArray(snippets) ? snippets : [],
   });
   if (cardRecordMemory.size > 400) {
@@ -224,7 +255,7 @@ function card(kind, path, move, diff, note = "", snippets = []) {
   const html = `<div class="herdr-file-change is-${status}" data-review-key="${escapeHtml(key)}" data-review-status="${status}">
     <div class="herdr-change-row"><small class="herdr-change-kind is-${cls}">${kind}</small>
       <span class="herdr-change-path" dir="ltr">${escapeHtml(path)}${target ? " → " + escapeHtml(target) : ""}</span>
-      ${typeof note === "string" && note.startsWith("Trail ·") ? "<small>磁盘变化 · 来源未确认</small>" : ""}
+      ${sourceLabel ? `<small class="herdr-change-source${isExternal ? " is-external" : ""}" title="修改来源">${escapeHtml(sourceLabel)}</small>` : ""}
       ${parsed ? statsBadgeHtml(parsed.added, parsed.removed) : ""}
       <button type="button" class="btn btn-sm herdr-review-btn is-${status}" data-review-toggle aria-label="${meta.aria}" aria-pressed="${status === "reviewed"}">${meta.label}</button>
       ${kind === "删除" ? "" : '<button type="button" class="btn btn-sm" data-open-change hidden>预览</button>'}
@@ -421,11 +452,11 @@ export function withTrailFiles(tools, files, cwd) {
     if (!key || seen.has(key)) return false;
     seen.add(key);
     return true;
-  });
-  return extra.length ? [...(tools || []), { name: "apply_patch", phase: "end", files: extra }] : tools || [];
+  }).map(file => ({ ...file, source: "external" }));
+  return extra.length ? [...(tools || []), { name: "apply_patch", phase: "end", source: "external", files: extra }] : tools || [];
 }
 
-export function changeCards(tools) {
+export function changeCards(tools, context = {}) {
   const cards = [];
   let totalAdded = 0;
   let totalRemoved = 0;
@@ -437,7 +468,9 @@ export function changeCards(tools) {
       const files = args.files;
       if (!Array.isArray(files)) continue;
       for (const f of files) {
-        const result = card(patch.get(f?.kind), f?.path, f?.move_path, f?.diff, f?.note || f?.description || commonNote);
+        const note = f?.note || f?.description || commonNote;
+        const sourceInfo = resolveChangeSource({ file: f, tool: t, note, context });
+        const result = card(patch.get(f?.kind), f?.path, f?.move_path, f?.diff, note, [], sourceInfo);
         if (result) {
           cards.push(result.html);
           totalAdded += result.added;
@@ -448,6 +481,7 @@ export function changeCards(tools) {
         }
       }
     } else if (isMultiFileEditsTool(name, args)) {
+      const sourceInfo = resolveChangeSource({ tool: t, note: commonNote, context });
       for (const ed of args.edits) {
         const kind = typeof ed?.create === "string" ? "写入" : "修改";
         const synthDiff = typeof ed?.create === "string"
@@ -456,7 +490,7 @@ export function changeCards(tools) {
         const snippets = typeof ed?.create === "string"
           ? [{ old: "", next: ed.create }]
           : (ed?.hunks || []).map(h => ({ old: h?.target || "", next: h?.replacement || "" })).filter(s => s.next);
-        const result = card(kind, ed?.path, null, synthDiff, commonNote, snippets);
+        const result = card(kind, ed?.path, null, synthDiff, commonNote, snippets, sourceInfo);
         if (result) {
           cards.push(result.html);
           totalAdded += result.added;
@@ -481,7 +515,8 @@ export function changeCards(tools) {
           if (typeof chRep === "string" && chRep.length) snippets.push({ old: typeof chOld === "string" ? chOld : "", next: chRep });
         }
       }
-      const result = card(direct.get(name), rawPath, null, synthDiff, commonNote, snippets);
+      const sourceInfo = resolveChangeSource({ tool: t, note: commonNote, context });
+      const result = card(direct.get(name), rawPath, null, synthDiff, commonNote, snippets, sourceInfo);
       if (result) {
         cards.push(result.html);
         totalAdded += result.added;
@@ -538,6 +573,7 @@ export function getChangeRecordForCard(key, cwd) {
   const rec = {
     relPath: rel,
     kind: saved.kind || "修改",
+    source: saved.source || "",
     added: 0,
     removed: 0,
     addedLines: new Set(),

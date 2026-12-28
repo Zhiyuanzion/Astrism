@@ -70,7 +70,7 @@ with sync_playwright() as pw:
     mode.click()
     expect(mode).to_have_text("Plan · 只读")
     page.evaluate("questions()")
-    panel=page.locator("[data-aureole-user-input]")
+    panel=page.locator("#herdr-user-input")
     submit=panel.get_by_role("button",name="提交回答")
     expect(submit).to_be_disabled()
     panel.locator("[data-aui-q='scope']").click()

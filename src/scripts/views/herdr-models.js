@@ -297,7 +297,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
   const list = menu.querySelector("[data-mtp-models]");
   const levelsHost = menu.querySelector("[data-mtp-think-section]");
   const flyout = menu.querySelector("[data-mtp-flyout]");
-  const isAster = catalogKey(agent) === "native";
+  const isAureole = catalogKey(agent) === "native";
   let aureoleOrbit = null;
   let groupedEntries = [];
   let flyoutCloseTimer = null;
@@ -340,7 +340,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
 
   const paintSelection = () => {
     const selected = options.find((o) => o.value === currentModel);
-    const hn = isAster ? hypernova?.snapshot() : null;
+    const hn = isAureole ? hypernova?.snapshot() : null;
     trigger.classList.toggle("is-hypernova-mode", Boolean(hn?.enabled));
     const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
     const { levels } = catalogThinkingFor(agent, currentModel);
@@ -358,9 +358,9 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
           ? (PROBLEM_LABELS[cached?.problem] || "模型读取失败")
           : "默认模型";
       trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || cached?.configuredLabel || emptyLabel;
-      trigger.querySelector(".mtp-level").textContent = isAster && hn?.enabled ? "Hypernova" : (isAster && currentThinking) || levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
+      trigger.querySelector(".mtp-level").textContent = isAureole && hn?.enabled ? "Hypernova" : (isAureole && currentThinking) || levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
     }
-    if (isAster) {
+    if (isAureole) {
       levelsHost.hidden = false;
       if (!aureoleOrbit) aureoleOrbit = mountAureoleEffort(levelsHost, {
         onEffort: effort => {
@@ -454,9 +454,17 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     if (options.length && problemMsg) list.insertAdjacentHTML("afterbegin", `<div class="account-note">${escapeHtml(problemMsg)}</div>`);
     list.scrollTop = 0;
   };
+  const fitMenuHeight = () => {
+    const tr = trigger.getBoundingClientRect();
+    const clip = trigger.closest(".new-chat-stage, .chat-stage, main");
+    const topEdge = Math.max(12, clip ? clip.getBoundingClientRect().top + 10 : 12);
+    const avail = Math.floor(tr.top - topEdge - 10);
+    menu.style.maxHeight = `${Math.max(210, Math.min(460, avail))}px`;
+  };
   const close = () => {
     hideFlyout();
     menu.classList.add("is-hidden");
+    menu.style.removeProperty("max-height");
     trigger.setAttribute("aria-expanded", "false");
   };
   paintSelection();
@@ -464,6 +472,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     event.stopPropagation();
     if (!menu.classList.contains("is-hidden")) return close();
     for (const p of document.querySelectorAll(".model-popover, .telemetry-popover")) p.classList.add("is-hidden");
+    fitMenuHeight();
     menu.classList.remove("is-hidden");
     trigger.setAttribute("aria-expanded", "true");
     search.value = "";

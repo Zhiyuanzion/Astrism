@@ -45,7 +45,7 @@ export default {
     {
       key: "fill_mode",
       label: "状态填充模式",
-      hint: "选择由 Agent 填写（Aureole 原生工具，其他 Agent 可通过 MCP）、指定模型自动填充，或两者共同维护",
+      hint: "选择由 Agent 填写（Aureole 内置工具，其他 Agent 可通过 MCP）、指定模型自动填充，或两者共同维护",
       type: "select",
       default: "agent",
       options: [

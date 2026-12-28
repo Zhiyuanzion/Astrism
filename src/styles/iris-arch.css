@@ -642,7 +642,8 @@
 }
 
 .if-root{grid-template-columns:minmax(0,1fr)}
-.if-picker{height:29px;max-width:44%;border:1px solid var(--line);border-radius:7px;background:var(--surface-paper);color:var(--ink);padding:0 5px;font:12px var(--font-mono)}
+.if-picker{max-width:44%}
+.if-picker .popover-select-trigger{max-width:100%;font-family:var(--font-mono)}
 .if-note{padding:7px;color:var(--danger)}
 .if-point small{align-items:center;gap:3px;overflow:hidden;white-space:nowrap}
 .if-point small span{margin-left:auto;opacity:.85}
@@ -670,6 +671,9 @@
 .iris-f-card:hover,.iris-f-card:focus-visible {border-color:var(--blue);background:var(--surface-hover)}
 .iris-f-card strong {font-size:16px}.iris-f-card>small:last-child {color:var(--blue)}
 .iris-f-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.iris-f-select {max-width:100%}
+.iris-f-select .popover-select-trigger {max-width:min(100%,340px)}
+.iris-f-select .popover-select-menu {width:min(360px,80vw);max-width:min(360px,80vw)}
 .iris-f-proof code {overflow-wrap:anywhere}.iris-f-error{color:var(--red);padding:10px;border:1px solid currentColor}
 .iris-features details>input,.iris-features details>textarea {display:block;width:min(100%,620px);margin:8px 0;padding:6px}
 .iris-feature-chip {display:block;border:1px solid var(--line);background:var(--blue-soft);color:var(--ink);border-radius:20px;padding:4px 10px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis}

@@ -86,14 +86,14 @@ async fn ensure_mcp_room(
             if m.swarm_rooms.iter().any(|r| matches_room(r) && r.hive.as_ref().is_some_and(|h| {
                 !matches!(h.status.as_str(), "completed" | "failed")
             })) {
-                // Do not share one RunControl between overlapping HTTP
-                // calls: a reconnect could execute edits twice, and one
-                // call's completion would unregister the other's cancel
-                // control. A single dispersion already supports parallel
-                // tasks; distinct project rooms remain independent.
                 return Err("当前会话的此项目已有协作正在执行，请等待结果或先中止该协作。并行子任务可放在同一个 tasks 数组中。".into());
             }
-            if let Some(room) = m.swarm_rooms.iter_mut().find(|r| matches_room(r)) {
+            if let Some(room) = m.swarm_rooms.iter_mut().find(|r| {
+                matches_room(r)
+                    && r.hive
+                        .as_ref()
+                        .is_some_and(|h| matches!(h.status.as_str(), "completed" | "failed"))
+            }) {
                 let run = room.hive.as_mut().unwrap();
                 run.turn = run.turn.saturating_add(1);
                 if run.max_turns != 0 && run.turn > run.max_turns {
@@ -253,32 +253,56 @@ pub(crate) async fn delegate_via_mcp_with_room(
     edit_state(state, |m| {
         let room = galaxia_room_mut(m, &room_id)?;
         ensure_member(room, &active_agent, Some("主代理（MCP 委派）"));
-        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
         room_concurrency = run.max_concurrency;
+        let task_summaries: Vec<(String, String)> = req
+            .tasks
+            .iter()
+            .map(|t| summarize_delegate_task(&t.task, &t.role, &t.id))
+            .collect();
+        let plan_title = {
+            let joined: Vec<&str> = task_summaries
+                .iter()
+                .take(2)
+                .map(|(title, _)| title.as_str())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if joined.is_empty() {
+                format!("并行任务（{} 项）", req.tasks.len())
+            } else if task_summaries.len() > 2 {
+                format!("{} 等 {} 项任务", joined.join(" / "), task_summaries.len())
+            } else {
+                joined.join(" / ")
+            }
+        };
         run.steps.push(HiveStep {
             id: plan_step_id.clone(),
             agent: active_agent.clone(),
             kind: "plan".into(),
             status: "done".into(),
             turn,
-            role: Some("MCP 委派规划".into()),
-            title: Some(format!("并行委派 {} 个子任务", req.tasks.len())),
+            role: Some("任务拆解".into()),
+            title: Some(plan_title),
+            task: Some(goal.clone()),
             result: Some(goal.clone()),
             started_at_ms: Some(plan_now),
             finished_at_ms: Some(plan_now),
             duration_ms: Some(0),
             ..Default::default()
         });
-        for (idx, t) in req.tasks.into_iter().enumerate() {
+        for ((idx, t), (short_title, clean_task)) in req.tasks.into_iter().enumerate().zip(task_summaries) {
             let step_id = format!("step-{}-t{turn}-mcp-d{idx}-{}", stella_id(), t.id);
             run.steps.push(HiveStep {
                 id: step_id.clone(),
                 agent: t.agent.clone(),
                 kind: "delegate".into(),
+                task_id: Some(t.id.clone()),
+                task: Some(clean_task),
+                files_boundary: t.files_boundary.clone(),
                 status: "pending".into(),
                 turn,
                 role: Some(t.role.clone()),
-                title: Some(format!("{} · {}", t.role, t.id)),
+                title: Some(short_title),
                 parent_id: Some(plan_step_id.clone()),
                 reason: Some(goal.clone()),
                 thinking:t.thinking.clone(),
@@ -355,7 +379,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                     let now = now_ms();
                     let _ = edit_state(state, |m| {
                         let room = galaxia_room_mut(m, &room_id)?;
-                        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
                             s.status = "error".into();
                             s.error = Some(err.clone());
@@ -394,7 +418,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 let room = galaxia_room_mut(m, &room_id)?;
                 ensure_member(room, canonical, Some(&task.role));
                 set_member_status(room, canonical, "working");
-                let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
                     s.agent = canonical.to_string();
                     s.status = "running".into();
@@ -475,7 +499,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                         let room = galaxia_room_mut(m, &room_id)?;
                         set_member_status(room, canonical, "waiting");
                         let msg_id = stella_id();
-                        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
                             s.status = "done".into();
                             if task.model.is_some(){s.thinking=actual_thinking.clone();}
@@ -515,7 +539,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                     let _ = edit_state(state, |m| {
                         let room = galaxia_room_mut(m, &room_id)?;
                         set_member_status(room, canonical, "waiting");
-                        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
                             s.status = "error".into();
                             s.error = Some(err.clone());
@@ -565,6 +589,54 @@ pub(crate) async fn delegate_via_mcp_with_room(
     }))
 }
 
+/// Extract a clean, human-readable (short_title, clean_task) pair from a delegated
+/// subagent prompt so Galaxia cards and overview rows show the concrete task rather
+/// than generic "委派" or internal Hypernova prompt boilerplate.
+fn summarize_delegate_task(raw: &str, role: &str, id: &str) -> (String, String) {
+    let mut text = raw.trim();
+    for prefix in ["已审核任务：", "已审核任务:", "任务：", "任务:"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.trim_start();
+        }
+    }
+    for marker in [
+        "\n\n前置已完成步骤摘要",
+        "\n前置已完成步骤摘要",
+        "\n\n请检查和分析",
+        "\n请检查和分析",
+        "\n\n请基于",
+        "\n请直接修改",
+    ] {
+        if let Some(idx) = text.find(marker) {
+            let head = text[..idx].trim();
+            if !head.is_empty() {
+                text = head;
+            }
+        }
+    }
+    let clean = text.trim().to_string();
+    let first_line = clean
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let short_title = if first_line.is_empty() {
+        format!("{role} · {id}")
+    } else if first_line.chars().count() > 48 {
+        let mut s: String = first_line.chars().take(48).collect();
+        s.push('…');
+        s
+    } else {
+        first_line.to_string()
+    };
+    let clean_task = if clean.is_empty() {
+        short_title.clone()
+    } else {
+        clean
+    };
+    (short_title, clean_task)
+}
+
 /// Entry point invoked by `mcp_bridge` when a主代理 calls `galaxia_handoff`.
 /// Validates target plugin, appends a `handoff` step and `handoff_chain` entry
 /// in `NexusState`, emits `hub-nexus-updated`, executes target agent, and returns result.
@@ -605,7 +677,7 @@ pub(crate) async fn handoff_via_mcp(
         ensure_member(room, &from_agent, Some("移交方"));
         ensure_member(room, target_canonical, Some(&req.role));
         set_member_status(room, target_canonical, "working");
-        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
         run.handoff_count = run.handoff_count.saturating_add(1);
         run.active_agent = Some(target_canonical.to_string());
         if run.handoff_chain.last().map(String::as_str) != Some(target_canonical) {
@@ -711,7 +783,7 @@ pub(crate) async fn handoff_via_mcp(
                 let room = galaxia_room_mut(m, &room_id)?;
                 set_member_status(room, target_canonical, "waiting");
                 let msg_id = stella_id();
-                let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
                     s.status = "done".into();
                     s.result = Some(reply.clone());
@@ -759,7 +831,7 @@ pub(crate) async fn handoff_via_mcp(
             let _ = edit_state(state, |m| {
                 let room = galaxia_room_mut(m, &room_id)?;
                 set_member_status(room, target_canonical, "waiting");
-                let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
                     s.status = "error".into();
                     s.error = Some(err.clone());

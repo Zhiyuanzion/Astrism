@@ -249,7 +249,7 @@
   }
 }
 
-/* swarm workspace: delegate feed card */
+/* Galaxia workspace: delegate feed card */
 .orch-delegate-card {
   /* Do not collapse to the border when the history fills the flex column. */
   flex-shrink: 0;

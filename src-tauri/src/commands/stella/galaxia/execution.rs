@@ -59,7 +59,7 @@ pub(super) async fn run_auto_loop(
             let room = galaxia_room_mut(m, &room_id)?;
             ensure_member(room, &active_agent, Some("主代理（自主规划）"));
             set_member_status(room, &active_agent, "working");
-            let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+            let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
             run.turn = turn;
             run.active_agent = Some(active_agent.clone());
             if !run.paused {
@@ -137,7 +137,7 @@ pub(super) async fn run_auto_loop(
                 let _ = edit_state(state, |m| {
                     let room = galaxia_room_mut(m, &room_id)?;
                     set_member_status(room, &active_agent, "waiting");
-                    let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                    let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                     if let Some(step) = find_step_mut(run, &plan_step_id) {
                         step.status = "error".into();
                         step.error = Some(err.clone());
@@ -185,7 +185,7 @@ pub(super) async fn run_auto_loop(
             let room = galaxia_room_mut(m, &room_id)?;
             set_member_status(room, &active_agent, "waiting");
             let msg_id = stella_id();
-            let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+            let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
             if let Some(step) = find_step_mut(run, &plan_step_id) {
                 step.status = "done".into();
                 step.result = Some(plan_note.clone());
@@ -245,7 +245,7 @@ pub(super) async fn run_auto_loop(
                         .collect();
                     edit_state(state, |m| {
                         let room = galaxia_room_mut(m, &room_id)?;
-                        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                         if ctrl.is_cancelled() || run.status == "cancelled" || room.project_dir != cwd {
                             return Err("任务已中止或项目已变化".into());
                         }
@@ -328,7 +328,7 @@ pub(super) async fn run_auto_loop(
                             }
                             edit_state(state, |m| {
                                 let room = galaxia_room_mut(m, &room_id)?;
-                                let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                                let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                                 run.pending_dispersion = None;
                                 run.status = "running".into();
                                 run.paused = false;
@@ -346,7 +346,7 @@ pub(super) async fn run_auto_loop(
                             };
                             edit_state(state, |m| {
                                 let room = galaxia_room_mut(m, &room_id)?;
-                                let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                                let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                                 run.pending_dispersion = None;
                                 run.status = "running".into();
                                 run.paused = false;
@@ -407,7 +407,7 @@ pub(super) async fn run_auto_loop(
                 let mut prepared = Vec::with_capacity(tasks.len());
                 edit_state(state, |m| {
                     let room = galaxia_room_mut(m, &room_id)?;
-                    let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                    let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                     for (idx, t) in tasks.into_iter().enumerate() {
                         let step_id = format!("step-{}-t{turn}-d{idx}-{}", stella_id(), t.id);
                         run.steps.push(HiveStep {
@@ -422,7 +422,14 @@ pub(super) async fn run_auto_loop(
                             status: "pending".into(),
                             turn,
                             role: Some(t.role.clone()),
-                            title: Some(format!("{} · {}", t.role, t.id)),
+                            title: Some({
+                                let first_line = t.task.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                                if first_line.is_empty() {
+                                    format!("{} · {}", t.role, t.id)
+                                } else {
+                                    first_line.chars().take(48).collect::<String>()
+                                }
+                            }),
                             parent_id: Some(plan_step_id.clone()),
                             reason: Some(plan.clone()),
                             thinking: t.thinking.clone(),
@@ -486,7 +493,7 @@ pub(super) async fn run_auto_loop(
                                 let now = now_ms();
                                 let _ = edit_state(state, |m| {
                                     let room = galaxia_room_mut(m, &room_id)?;
-                                    let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                                    let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
                                         s.status = "error".into();
                                         s.error = Some(err.clone());
@@ -530,7 +537,7 @@ pub(super) async fn run_auto_loop(
                             let room = galaxia_room_mut(m, &room_id)?;
                             ensure_member(room, canonical, Some(&task.role));
                             set_member_status(room, canonical, "working");
-                            let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                            let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                             if let Some(s) = find_step_mut(run, &step_id) {
                                 s.agent = canonical.to_string();
                                 s.status = "running".into();
@@ -618,7 +625,7 @@ pub(super) async fn run_auto_loop(
                                     let room = galaxia_room_mut(m, &room_id)?;
                                     set_member_status(room, canonical, "waiting");
                                     let msg_id = stella_id();
-                                    let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                                    let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
                                         s.status = "done".into();
                                         s.result = Some(output.clone());
@@ -667,7 +674,7 @@ pub(super) async fn run_auto_loop(
                                 let _ = edit_state(state, |m| {
                                     let room = galaxia_room_mut(m, &room_id)?;
                                     set_member_status(room, canonical, "waiting");
-                                    let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                                    let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
                                         s.status = "error".into();
                                         s.error = Some(err.clone());
@@ -756,7 +763,7 @@ pub(super) async fn run_auto_loop(
                         edit_state(state, |m| {
                             let room = galaxia_room_mut(m, &room_id)?;
                             ensure_member(room, target_canonical, Some(&role));
-                            let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                            let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                             run.handoff_count = handoff_count;
                             run.active_agent = Some(target_canonical.to_string());
                             run.handoff_chain.push(target_canonical.to_string());
@@ -815,7 +822,7 @@ pub(super) async fn run_auto_loop(
                     Err(err) => {
                         edit_state(state, |m| {
                             let room = galaxia_room_mut(m, &room_id)?;
-                            let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                            let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                             run.steps.push(HiveStep {
                                 id: step_id,
                                 agent: target_agent.clone(),
@@ -865,7 +872,7 @@ pub(super) async fn run_auto_loop(
                 edit_state(state, |m| {
                     let room = galaxia_room_mut(m, &room_id)?;
                     reset_all_members_waiting(room);
-                    let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+                    let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                     run.status = "completed".into();
                     run.paused = false;
                     run.summary = Some(summary.clone());
@@ -912,7 +919,7 @@ pub(super) async fn run_auto_loop(
     edit_state(state, |m| {
         let room = galaxia_room_mut(m, &room_id)?;
         reset_all_members_waiting(room);
-        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
         run.status = "completed".into();
         run.paused = false;
         run.summary = Some(summary.clone());
@@ -963,7 +970,7 @@ async fn save_worktree_state(
         if room.project_dir != project {
             return Err("任务所属项目已变化".into());
         }
-        let run = room.hive.as_mut().ok_or("蜂巢不存在")?;
+        let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
         let step = find_step_mut(run, step_id).ok_or("找不到独立任务")?;
         if step.worktree.as_ref() != Some(tree) {
             return Err("任务工作树已变化".into());

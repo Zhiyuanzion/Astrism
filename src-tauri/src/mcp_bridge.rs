@@ -2,7 +2,7 @@
 //!
 //! Binds strictly to `127.0.0.1:0`, requires a fresh per-launch 256-bit Bearer
 //! token on every `/mcp` request, rejects non-loopback `Origin` headers, and
-//! exposes Astrism's Swarm collaboration and Intelligent UI rendering tools
+//! exposes Astrism's Galaxia collaboration and Iris rendering tools
 //! to all managed coding agents with zero external crate dependencies.
 
 use crate::models::{now_ms, AppState};

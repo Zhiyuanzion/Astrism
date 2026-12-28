@@ -672,7 +672,7 @@ function openExpandedPreview(path, file, change) {
 }
 
 // =========================================================================
-// 1. Standalone Code Preview Side Panel (#code-preview-panel, beside Swarm)
+// 1. Standalone Code Preview Side Panel (#code-preview-panel, beside Galaxia)
 // =========================================================================
 
 export function closeCodePreview() {

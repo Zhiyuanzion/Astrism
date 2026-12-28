@@ -4,14 +4,14 @@
   "name": "工作便签",
   "version": "1.0.0",
   "author": "本地",
-  "description": "记录项目线索，快速打开 Swarm 和新对话。",
+  "description": "记录项目线索，快速打开 Galaxia 群聊和新对话。",
   "icon": "note",
   "notes": true,
   "actions": [
     {
       "type": "open",
       "target": "swarm",
-      "label": "查看 Swarm"
+      "label": "查看 Galaxia 群聊"
     },
     {
       "type": "open",

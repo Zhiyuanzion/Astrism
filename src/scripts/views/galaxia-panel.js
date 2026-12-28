@@ -1,4 +1,4 @@
-// One Swarm host for CLI children, group members and autonomous /swarm runs.
+// One Galaxia host for CLI children, group members and autonomous runs.
 // Native records are projections. They never enter the persisted room list.
 import { api } from "../api.js";
 import { getPendingDispersion } from "./galaxia-dispersion.js";
@@ -314,6 +314,44 @@ export function installGalaxiaPanel(container, hooks) {
     };
   }
 
+  function mountHiveView(run, tab) {
+    viewingRecord = false;
+    disposeStarmap();
+    renderHive(pane, run, {
+      avatar: hooks.avatar,
+      markdown: hooks.markdown,
+      stamp: hooks.stamp,
+      tab,
+      onOverviewPlanMount: hooks.onOverviewPlanMount,
+      onUpdate: (next) => {
+        if (next) {
+          hooks.update?.(next);
+          const sc = hooks.scope();
+          const updated = sc.runs().find((r) => r.id === next.id) || next;
+          current = updated;
+          updateHeader(updated, sc.title, sc.runs());
+          return updated;
+        }
+        const sc = hooks.scope();
+        const latest = sc.runs().find((r) => r.id === run.id) || current || run;
+        current = latest;
+        updateHeader(latest, sc.title, sc.runs());
+        return latest;
+      },
+      readRecord: (node, member) => {
+        if (!member?.key) return;
+        mountRecord(node, member, {
+          transcript: hooks.transcript,
+          quote: hooks.scope()?.canQuote
+            ? (text) => {
+                if (hooks.quote(text)) close({ restore: false });
+              }
+            : null,
+        });
+      },
+    });
+  }
+
   function mountDockedStarmap(ctx, { force = false } = {}) {
     viewingRecord = false;
     pane.__orchPaintSwarmFeed = null;
@@ -507,7 +545,28 @@ export function installGalaxiaPanel(container, hooks) {
     } else {
       updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
     }
-    mountDockedStarmap(starmapContext, { force: opening });
+    if (starmapContext.level === "session" && current) {
+      mountHiveView(current, tab);
+    } else if (starmapContext.level === "session" && hooks.hasPlan?.()) {
+      const planRoom = {
+        id: `plan:${starmapContext.sessionId || scope.owner || "session"}`,
+        title: starmapContext.sessionTitle || scope.title || "当前会话",
+        goal: starmapContext.sessionTitle || "",
+        session_id: starmapContext.sessionId || "",
+        project_dir: starmapContext.projectPath || "",
+        members: [],
+        messages: [],
+        hive: {
+          mode: "native",
+          status: "active",
+          lead_agent: starmapContext.agentType || "",
+          steps: [],
+        },
+      };
+      mountHiveView(planRoom, tab || "overview");
+    } else {
+      mountDockedStarmap(starmapContext, { force: opening });
+    }
     if (opening && !skipFocus) closeBtn.focus({ preventScroll: true });
   }
 
@@ -579,7 +638,12 @@ export function installGalaxiaPanel(container, hooks) {
       headTitle.textContent = `Galaxia · ${sLabel}`;
       headTitle.title = sLabel;
     }
-    mountDockedStarmap(starmapContext, { force: true });
+    const targetRun = inferredLevel === "session" ? (starmapContext.room || current) : null;
+    if (targetRun) {
+      mountHiveView(targetRun, detail.tab || "starmap");
+    } else {
+      mountDockedStarmap(starmapContext, { force: true });
+    }
     closeBtn.focus({ preventScroll: true });
   };
   window.addEventListener("galaxia:open-starmap", onOpenStarmapEvent);

@@ -1,4 +1,4 @@
-//! Read-only tools automatically executed by the Nexus chief ("中枢") during
+//! Read-only tools automatically executed by Stella during
 //! `nexus_ask_brain`. Every tool in this module is strictly read-only, bounded
 //! in output/time, and enforces sensitive-file/system-path protections.
 //! Write operations, shell builds/tests, downloads, schedules, and agent
@@ -269,17 +269,17 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "query_agent_status",
-                "description": "直接查询现有 Agent 实时状态：Herdr Agent 自报、面板轮次/待审批、ACP 保活、Swarm/Galaxia 调度；不读取聊天内容、不启动或询问 Agent。unknown 表示无法确认，不能推断空闲。项目按完整工作目录精确匹配。",
+                "description": "直接查询现有 Agent 实时状态：Herdr Agent 自报、面板轮次/待审批、ACP 保活、Galaxia 群聊/星图调度；不读取聊天内容、不启动或询问 Agent。unknown 表示无法确认，不能推断空闲。项目按完整工作目录精确匹配。",
                 "parameters": {
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
                         "kind": {"type":"string","enum":["all","panel_session","terminal","swarm_member","swarm_chief","galaxia_run","galaxia_step"],"description":"按状态来源过滤，默认 all。不同来源不是同一会话。"},
-                        "agent": {"type":"string","description":"可选 Agent 类型/别名（例如 codex、claude、native、antigravity）。"},
+                        "agent": {"type":"string","description":"可选 Agent 类型/别名（例如 codex、claude、aureole、antigravity）。"},
                         "project": {"type":"string","description":"可选完整且精确的项目/工作树目录，不是名称或子串。"},
-                        "session_id": {"type":"string","description":"可选面板会话 ID、已知原生会话 ID、Herdr 终端地址或明确的 Galaxia 步骤 ID。"},
-                        "room_id": {"type":"string","description":"可选 Swarm/Galaxia 房间 ID，仅查询该房间。"},
-                        "member_id": {"type":"string","description":"可选精确 Swarm 成员 ID，建议配合 room_id。"},
+                        "session_id": {"type":"string","description":"可选面板会话 ID、Aureole 会话 ID、Herdr 终端地址或明确的 Galaxia 步骤 ID。"},
+                        "room_id": {"type":"string","description":"可选 Galaxia 群聊房间 ID，仅查询该房间。"},
+                        "member_id": {"type":"string","description":"可选精确 Galaxia 成员 ID，建议配合 room_id。"},
                         "limit": {"type":"integer","minimum":1,"maximum":50,"description":"最多返回多少条，默认 20，待用户处理和活动任务优先。"}
                     }
                 }
@@ -304,7 +304,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "inspect_hub_state",
-                "description": "只读查看面板任务、定时、蜂巢等状态，默认返回计数摘要，不列出所有项目或记忆；需要详情时指定分区。",
+                "description": "只读查看面板任务、定时、Galaxia/群聊等状态，默认返回计数摘要，不列出所有项目或记忆；需要详情时指定分区。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -422,9 +422,9 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
             let label = match sec {
                 "missions" => "派发任务记录",
                 "schedules" => "定时任务",
-                "swarms" => "蜂巢群聊",
+                "swarms" => "群聊与 Galaxia 协作",
                 "memories" => "长期记忆",
-                "all" => "任务 / 定时 / 蜂巢 / 记忆",
+                "all" => "任务 / 定时 / 群聊与协作 / 记忆",
                 _ => "面板状态摘要",
             };
             ("查看面板状态".to_string(), label.to_string())
@@ -1846,7 +1846,7 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
         MAX_TOOL_OUTPUT_CHARS,
     );
     let detail = format!(
-        "任务 {} · 定时 {} · 蜂巢 {} · 记忆 {}{}",
+        "任务 {} · 定时 {} · 群聊/协作 {} · 记忆 {}{}",
         nexus.missions.len(),
         nexus.schedules.len(),
         nexus.swarm_rooms.len(),

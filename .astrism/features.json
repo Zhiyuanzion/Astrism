@@ -20,7 +20,7 @@
     },
     {
       "id": "swarm",
-      "title": "多 Agent 群聊",
+      "title": "Galaxia 群聊",
       "purpose": "在同一个项目内用 @ 指定成员，让多个独立会话围绕同一目标协作。",
       "evidence": [
         {
@@ -71,13 +71,13 @@
     },
     {
       "id": "aster",
-      "title": "Aureole 原生编程会话",
+      "title": "Aureole 编程会话",
       "purpose": "在本地工作树内调用读写、导航和协作工具，写入操作遵守审批。",
       "evidence": [
         {
           "path": "src-tauri/src/commands/aureole_agent.rs",
           "anchor": "pub(crate) async fn run(",
-          "note": "原生会话入口"
+          "note": "Aureole 会话入口"
         },
         {
           "path": "src-tauri/src/commands/aureole_hashline.rs",

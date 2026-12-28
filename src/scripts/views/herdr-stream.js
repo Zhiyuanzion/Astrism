@@ -134,8 +134,12 @@ export function createStreamRenderer({
     if (changesUpdated) {
       const changes = bubble.querySelector(".herdr-stream-changes");
       const cwd = projectForChanges(state.feed?.sid);
+      const sess = store.herdr.agentSessions?.find((s) => s.id === state.feed?.sid);
       const tools = withTrailFiles(entry.tools, entry.trailFiles, cwd);
-      changes.innerHTML = changeCards(tools);
+      changes.innerHTML = changeCards(tools, {
+        agent: entry.agent || sess?.agent,
+        model: entry.model || sess?.model,
+      });
       prepareChangeButtons(changes, cwd);
       if (cwd) {
         const list = extractTurnChanges(tools, cwd, entry.content || "");

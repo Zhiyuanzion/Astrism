@@ -190,10 +190,10 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
         <div class="dsh-settings-pane is-hidden" data-spane="modules">
           <div class="dsh-row">
             <div class="dsh-row-meta">
-              <div class="dsh-row-title">侧栏「中枢」总调度</div>
+              <div class="dsh-row-title">侧栏「Stella」个人搭档</div>
               <div class="dsh-row-desc">默认关闭；需要统一调度记忆与多代理时再开启</div>
             </div>
-            <button type="button" class="dsh-switch" data-uipref-switch="showChief" role="switch" aria-checked="false" aria-label="侧栏中枢"><span class="dsh-switch-thumb"></span></button>
+            <button type="button" class="dsh-switch" data-uipref-switch="showChief" role="switch" aria-checked="false" aria-label="侧栏 Stella"><span class="dsh-switch-thumb"></span></button>
           </div>
 
           <div class="dsh-row">
@@ -247,7 +247,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
                   <strong>Astrism</strong>
                   <span class="tag" id="settings-about-version">v0.1.0</span>
                 </div>
-                <div class="about-meta" id="settings-about-meta">Local AI Agent &amp; Swarm Workspace</div>
+                <div class="about-meta" id="settings-about-meta">Local AI Agent &amp; Galaxia Workspace</div>
               </div>
             </div>
             <button type="button" class="btn btn-sm" id="settings-copy-about">复制环境信息</button>

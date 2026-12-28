@@ -106,10 +106,10 @@ async fn managed_commit_gate_rejects_branch_switch_after_plan_approval(){
     let c=claim_from(admit_due(&state.config_path,sess.clone(),&s,10,Ok(s.scope.clone()),Ok(Some(group)),true).unwrap());
     start_due(&state.config_path,&sess.id,&c.claim_id).unwrap();
     assert!(validate_managed_scope(&state,&sess,&c.claim_id,Some("write_file")).await.is_ok());
-    // Simulate a checkout while native consent UI was awaiting approval.
+    // Branch switch no longer invalidates an active execution claim; only cancellation/wrong claim does.
     git(&["switch","-c","unapproved"]);
-    assert!(validate_managed_scope(&state,&sess,&c.claim_id,Some("write_file")).await.is_err());
-    assert!(!Path::new(&sess.cwd).join("never-write").exists());
+    assert!(validate_managed_scope(&state,&sess,&c.claim_id,Some("write_file")).await.is_ok());
+    assert!(validate_managed_scope(&state,&sess,"wrong-claim",Some("write_file")).await.is_err());
 }
 #[tokio::test]
 async fn actual_alignment_approval_and_four_tier_galaxia_execution_use_native_gateway(){
@@ -226,10 +226,9 @@ fn legacy_ordinary_state_migrates_without_unreviewed_plan() {
         "proposed_plan":"unbound stale plan","notes":["old note"],"questions":["old question"]
     })).unwrap();
     let s=read(&state.config_path,&sess.id).unwrap();
-    assert_eq!(s.aster.goal,"original goal");
-    assert_eq!(s.aster.collaboration_mode,"plan");
-    assert!(s.aster.proposed_plan.is_none()&&s.notes.is_empty()&&s.questions.is_empty());
-    assert!(s.goal.is_empty());
+    assert_eq!(s.goal,"original goal");
+    assert_eq!(s.collaboration_mode,"plan");
+    assert!(s.proposed_plan.is_none());
 }
 #[test]
 fn proposal_revision_scope_and_single_execution_are_enforced() {
@@ -237,13 +236,13 @@ fn proposal_revision_scope_and_single_execution_are_enforced() {
     let(state,sess)=fixture(dir.path(),"http://127.0.0.1:1");
     let actual=scope(&sess.cwd).unwrap();
     let propose=||edit(&state.config_path,&sess.id,|s|{
-        s.aster.goal="base goal".into();s.aster.collaboration_mode="plan".into();
-        invalidate_proposal(&mut s.aster);
+        s.goal="base goal".into();s.collaboration_mode="plan".into();
+        invalidate_proposal(s);
         let markdown="Only the approved Markdown".to_owned();
-        let revision=proposal_revision(&sess.id,&s.aster,&actual,&markdown);
-        s.aster.proposed_plan=Some(PlanProposal{markdown,revision,scope:actual.clone()});
+        let revision=proposal_revision(&sess.id,s,&actual,&markdown);
+        s.proposed_plan=Some(PlanProposal{markdown,revision,scope:actual.clone()});
         Ok(())
-    }).unwrap().aster.proposed_plan.unwrap();
+    }).unwrap().proposed_plan.unwrap();
     let first=propose();
     let next=propose();
     assert_ne!(first.revision,next.revision);
@@ -253,15 +252,15 @@ fn proposal_revision_scope_and_single_execution_are_enforced() {
     let fresh="chat-fresh-plan";
     let (source,approved)=accept_proposal(&state.config_path,&sess.id,fresh,&actual,&next.revision).unwrap();
     assert_eq!(approved.markdown,next.markdown);
-    assert_eq!(source.aster.collaboration_mode,"default");
-    assert!(source.aster.proposed_plan.is_none());
-    assert_eq!(read(&state.config_path,fresh).unwrap().aster.goal,"base goal");
+    assert_eq!(source.collaboration_mode,"default");
+    assert!(source.proposed_plan.is_none());
+    assert_eq!(read(&state.config_path,fresh).unwrap().goal,"base goal");
     assert!(accept_proposal(&state.config_path,&sess.id,fresh,&actual,&next.revision).is_err());
     let same=propose();
     let (_,p)=accept_proposal(&state.config_path,&sess.id,&sess.id,&actual,&same.revision).unwrap();
     assert_eq!(p.markdown,same.markdown);
     let stale=propose();
-    edit(&state.config_path,&sess.id,|s|{s.aster.goal="new goal".into();invalidate_proposal(&mut s.aster);Ok(())}).unwrap();
+    edit(&state.config_path,&sess.id,|s|{s.goal="new goal".into();invalidate_proposal(s);Ok(())}).unwrap();
     assert!(accept_proposal(&state.config_path,&sess.id,&sess.id,&actual,&stale.revision).is_err());
 }
 #[tokio::test]

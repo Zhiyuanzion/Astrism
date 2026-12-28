@@ -1152,8 +1152,8 @@ fn is_galaxia_group_chat_text(text: &str) -> bool {
     text.lines().any(|line| {
         let trimmed = line.trim_start();
         trimmed.starts_with("<!-- astrism:swarm-room")
-            || trimmed.starts_with("你在 Swarm 多 Agent 群聊「")
-            || (trimmed.starts_with("你是 ") && trimmed.contains("你在 Swarm 多 Agent 群聊「"))
+            || trimmed.contains("你在 Galaxia 多 Agent 群聊「")
+            || trimmed.contains("你在 Swarm 多 Agent 群聊「")
     })
 }
 
@@ -1371,6 +1371,9 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
                 if model.is_none() {
                     model = model_selector(&value).or_else(|| model_selector(&value["message"]));
                 }
+                if let Some(gen_title) = explicit_title_from_record(&value) {
+                    title = gen_title;
+                }
                 if title.is_empty() && value["type"].as_str() == Some("message") && !is_compaction_record(&value) {
                     let role = value["message"]["role"].as_str().unwrap_or("");
                     if role == "user" {
@@ -1487,6 +1490,142 @@ fn codex_thread_names(index: &str) -> HashMap<String, String> {
         }
     }
     names
+}
+
+fn explicit_title_from_record(value: &Value) -> Option<String> {
+    let raw = match value["type"].as_str() {
+        Some("custom-title") => value["customTitle"]
+            .as_str()
+            .or_else(|| value["custom_title"].as_str())
+            .or_else(|| value["title"].as_str()),
+        Some("ai-title") => value["aiTitle"]
+            .as_str()
+            .or_else(|| value["ai_title"].as_str())
+            .or_else(|| value["title"].as_str()),
+        Some("title") => value["title"].as_str().or_else(|| value["name"].as_str()),
+        Some("session_info") => value["name"].as_str().or_else(|| value["title"].as_str()),
+        _ => None,
+    }?;
+    let clean = title_from_text(raw);
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+fn latest_explicit_title_in_jsonl(text: &str) -> Option<String> {
+    let mut found = None;
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(t) = explicit_title_from_record(&value) {
+            found = Some(t);
+        }
+    }
+    found
+}
+
+fn find_transcript_path_for_session(agent: &str, agent_session_id: &str) -> Option<PathBuf> {
+    if let Ok(cache) = META_CACHE.lock() {
+        if let Some(path) = cache
+            .iter()
+            .find(|(_, (_, entry))| entry.agent == agent && entry.session_id == agent_session_id)
+            .map(|(p, _)| p.clone())
+        {
+            return Some(path);
+        }
+    }
+    for (root, root_agent) in session_roots() {
+        if root_agent != agent || !root.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        if agent == "agy" {
+            collect_agy_transcripts(&root, 200, &mut files);
+        } else {
+            let max_depth = if agent == "codex" { 4 } else { 8 };
+            collect_jsonl(&root, 0, max_depth, &mut files);
+        }
+        if let Some(p) = files.into_iter().find(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s == agent_session_id || s.contains(agent_session_id))
+                .unwrap_or(false)
+        }) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Read the agent-generated title for a single native session ID (e.g. Codex `session_index.jsonl`,
+/// Claude `custom-title`/`ai-title`/`summary`, Pi/OMP `title`/`session_info`).
+pub fn lookup_native_session_title(agent: &str, agent_session_id: &str) -> Option<String> {
+    let sid = agent_session_id.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    let canonical = crate::plugins::agents::canonical_key(agent.trim())
+        .map(str::to_string)
+        .unwrap_or_else(|| agent.trim().to_lowercase());
+    if canonical == "codex" {
+        for (root, root_agent) in session_roots() {
+            if root_agent != "codex" {
+                continue;
+            }
+            if let Ok(text) = read_tail(&root.with_file_name("session_index.jsonl"), MAX_DETAIL_BYTES) {
+                if let Some(name) = codex_thread_names(&text).remove(sid) {
+                    return Some(name);
+                }
+            }
+        }
+        return None;
+    }
+    let path = find_transcript_path_for_session(&canonical, sid)?;
+    let tail = read_tail(&path, 128 * 1024).ok()?;
+    latest_explicit_title_in_jsonl(&tail)
+}
+
+/// Batch version of `lookup_native_session_title` that reads Codex's `session_index.jsonl` at most once.
+pub fn lookup_native_session_titles(pairs: &[(String, String)]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if pairs.is_empty() {
+        return out;
+    }
+    let mut codex_names: Option<HashMap<String, String>> = None;
+    for (agent, raw_sid) in pairs {
+        let sid = raw_sid.trim();
+        if sid.is_empty() || out.contains_key(sid) {
+            continue;
+        }
+        let canonical = crate::plugins::agents::canonical_key(agent.trim())
+            .map(str::to_string)
+            .unwrap_or_else(|| agent.trim().to_lowercase());
+        if canonical == "codex" {
+            let map = codex_names.get_or_insert_with(|| {
+                let mut combined = HashMap::new();
+                for (root, root_agent) in session_roots() {
+                    if root_agent != "codex" {
+                        continue;
+                    }
+                    if let Ok(text) = read_tail(&root.with_file_name("session_index.jsonl"), MAX_DETAIL_BYTES) {
+                        combined.extend(codex_thread_names(&text));
+                    }
+                }
+                combined
+            });
+            if let Some(name) = map.get(sid) {
+                out.insert(sid.to_string(), name.clone());
+            }
+        } else if matches!(canonical.as_str(), "claude" | "pi" | "omp" | "agy") {
+            if let Some(path) = find_transcript_path_for_session(&canonical, sid) {
+                if let Ok(tail) = read_tail(&path, 128 * 1024) {
+                    if let Some(title) = latest_explicit_title_in_jsonl(&tail) {
+                        out.insert(sid.to_string(), title);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Use existing transcript metadata only; no directory traversal, transcript
@@ -2399,6 +2538,13 @@ mod tests {
         ]
         .join("\n");
         assert!(history_head("pi", &pi_swarm).is_none());
+
+        let pi_galaxia = [
+            r#"{"type":"session","id":"glx-pi","cwd":"D:/code/panel"}"#,
+            r#"{"type":"message","message":{"role":"user","content":"你在 Galaxia 多 Agent 群聊「重构」中协同工作。"}}"#,
+        ]
+        .join("\n");
+        assert!(history_head("pi", &pi_galaxia).is_none());
 
         let agy_swarm = [
             r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-26T01:00:00Z","content":"<USER_REQUEST>\n<!-- astrism:swarm-room -->\n你是 Antigravity\n</USER_REQUEST>"}"#,

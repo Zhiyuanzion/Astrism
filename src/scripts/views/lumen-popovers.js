@@ -103,7 +103,7 @@ function buildGatewayModelOptions(currentValue = "") {
   const opts = [
     {
       value: "",
-      label: "跟随中枢主脑模型",
+      label: "跟随 Stella 模型",
       sub: brainModel || "Magpie 默认",
     },
   ];
@@ -313,7 +313,7 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
     </header>
     <div class="lumen-panel-toolbar">
       <div class="lumen-model-picker" data-lumen-model-host title="选择 AI 自动填充模型（复用 Magpie 模型目录）"></div>
-      <button type="button" class="lumen-action-btn is-primary" data-lumen-ai-fill title="使用所选模型（留空跟随中枢默认）AI 自动填充">
+      <button type="button" class="lumen-action-btn is-primary" data-lumen-ai-fill title="使用所选模型（留空跟随 Stella 默认）AI 自动填充">
         ${ICONS.sparkle}
         <span>AI 填充</span>
       </button>
@@ -381,7 +381,7 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
     modelSelectCtrl = mountPopoverSelect(modelHost, {
       value: currentModelValue,
       options: buildGatewayModelOptions(currentModelValue),
-      placeholder: hasModels ? "跟随中枢主脑模型" : "跟随默认模型",
+      placeholder: hasModels ? "跟随 Stella 模型" : "跟随默认模型",
       searchable: true,
       compact: true,
       dropDirection: "down",
@@ -395,7 +395,7 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
           });
           for (const fn of modelChangeListeners) fn(currentModelValue);
           setStatus(
-            currentModelValue ? `已切换填充模型：${currentModelValue}` : "已切换为跟随中枢主脑模型",
+            currentModelValue ? `已切换填充模型：${currentModelValue}` : "已切换为跟随 Stella 模型",
             "ok",
           );
         } catch (err) {
@@ -1115,7 +1115,7 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
       <div class="lumen-panel-toolbar lumen-embedded-toolbar">
         <div class="lumen-model-picker" data-lumen-model-host title="选择 AI 自动填充模型（复用 Magpie 模型目录）"></div>
         <span class="lumen-badge lumen-mode-badge is-agent" data-lumen-mode-badge title="当前填充模式">Agent 填写</span>
-        <button type="button" class="lumen-action-btn is-primary" data-lumen-ai-fill title="使用所选模型（留空跟随中枢默认）AI 自动填充">
+        <button type="button" class="lumen-action-btn is-primary" data-lumen-ai-fill title="使用所选模型（留空跟随 Stella 默认）AI 自动填充">
           ${ICONS.sparkle}
           <span>AI 填充</span>
         </button>
@@ -1176,7 +1176,7 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
     modelSelectCtrl = mountPopoverSelect(modelHost, {
       value: currentModelValue,
       options: buildGatewayModelOptions(currentModelValue),
-      placeholder: hasModels ? "跟随中枢主脑模型" : "跟随默认模型",
+      placeholder: hasModels ? "跟随 Stella 模型" : "跟随默认模型",
       searchable: true,
       compact: true,
       dropDirection: "down",
@@ -1190,7 +1190,7 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
           });
           for (const fn of modelChangeListeners) fn(currentModelValue);
           setStatus(
-            currentModelValue ? `已切换填充模型：${currentModelValue}` : "已切换为跟随中枢主脑模型",
+            currentModelValue ? `已切换填充模型：${currentModelValue}` : "已切换为跟随 Stella 模型",
             "ok",
           );
         } catch (err) {
