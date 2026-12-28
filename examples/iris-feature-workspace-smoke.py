@@ -94,10 +94,10 @@ with sync_playwright() as pw:
     page.wait_for_function("window.sent.length===2")
     assert page.evaluate("window.sent[1]")==["room","room-main",None,ref]
     card()
-    modal.get_by_role("button",name="新建 Aster 会话").click()
+    modal.get_by_role("button",name="新建 Aureole 会话").click()
     page.wait_for_function("window.created && window.receipts.includes('link')")
     assert page.evaluate("window.created.slice(0,2)")==["native",cwd]
     assert len(page.evaluate("window.sent"))==2
     assert not errors,errors
     browser.close()
-print("PASS project → feature → verified source; stale source blocked; scoped Stella and room send only on click; explicitly linked Aster session")
+print("PASS project → feature → verified source; stale source blocked; scoped Stella and room send only on click; explicitly linked Aureole session")

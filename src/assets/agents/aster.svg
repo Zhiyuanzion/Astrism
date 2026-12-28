@@ -1,29 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <title>Aster</title>
+  <title>Aureole</title>
   <defs>
-    <linearGradient id="aster-main" x1="36" y1="24" x2="220" y2="232" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="50%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#1D4ED8"/>
+    <linearGradient id="halo" x1="48" y1="38" x2="207" y2="226" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38BDF8"/>
+      <stop offset=".44" stop-color="#2486E9"/>
+      <stop offset="1" stop-color="#2353CF"/>
     </linearGradient>
-    <linearGradient id="aster-sub" x1="48" y1="48" x2="208" y2="208" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0EA5E9"/>
-      <stop offset="100%" stop-color="#6366F1"/>
+    <linearGradient id="rim" x1="57" y1="45" x2="214" y2="181" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#DDF5FF"/>
+      <stop offset=".6" stop-color="#89CBFF"/>
+      <stop offset="1" stop-color="#3B82F6" stop-opacity=".08"/>
     </linearGradient>
-    <linearGradient id="aster-facet" x1="128" y1="76" x2="128" y2="180" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F0F9FF"/>
-      <stop offset="100%" stop-color="#BAE6FD"/>
+    <linearGradient id="glint" x1="198" y1="31" x2="226" y2="76" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A4E8FF"/>
+      <stop offset="1" stop-color="#3185ED"/>
     </linearGradient>
   </defs>
-  <!-- Subtle orbital precision ring -->
-  <circle cx="128" cy="128" r="84" stroke="#3B82F6" stroke-opacity="0.34" stroke-width="4" stroke-dasharray="12 12"/>
-  <!-- Secondary 45-deg prism rays -->
-  <path d="M128 42 L145 111 L214 128 L145 145 L128 214 L111 145 L42 128 L111 111 Z" transform="rotate(45 128 128)" fill="url(#aster-sub)" fill-opacity="0.62"/>
-  <!-- Primary 4-point Aster star -->
-  <path d="M128 16 L153 103 L240 128 L153 153 L128 240 L103 153 L16 128 L103 103 Z" fill="url(#aster-main)"/>
-  <!-- Faceted inner core -->
-  <path d="M128 78 L147 128 L128 178 L109 128 Z" fill="url(#aster-facet)" fill-opacity="0.9"/>
-  <circle cx="128" cy="128" r="11" fill="#1E3A8A"/>
-  <circle cx="128" cy="128" r="4.5" fill="#E0F2FE"/>
+  <!-- A bright eclipse ring, with an open crown and the light escaping it. -->
+  <circle cx="124" cy="132" r="105" stroke="#60A5FA" stroke-opacity=".36" stroke-width="4"/>
+  <path d="M201 76A91 91 0 1 1 166 47" stroke="url(#halo)" stroke-width="29" stroke-linecap="round"/>
+  <path d="M50 120A76 76 0 0 1 157 62" stroke="url(#rim)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M198 21Q202 44 225 48Q202 52 198 75Q194 52 171 48Q194 44 198 21Z" fill="url(#glint)" stroke="#2486E9" stroke-width="2.5" stroke-linejoin="round"/>
 </svg>

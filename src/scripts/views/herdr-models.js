@@ -145,7 +145,7 @@ export function catalogThinkingFor(agent, modelId) {
       return { embedded: false, levels };
     }
   }
-  // Aster is routed via Magpie: static plugin presets do not prove that a provider/model accepts an effort.
+  // Aureole is routed via Magpie: static plugin presets do not prove that a provider/model accepts an effort.
   if (catalogKey(agent) === "native") return { embedded: false, levels: [] };
   if (Array.isArray(cap?.thinkingLevels) && cap.thinkingLevels.length) {
     return { embedded: false, levels: [...new Set(cap.thinkingLevels.filter(Boolean).map(String))] };
@@ -179,7 +179,7 @@ export function modelChoice(agent, model, thinking) {
     }
   }
   if (cached?.thinkingEmbedded || cap?.thinkingEmbedded) return { model, thinking: null };
-  // Aster retains the exact stored/provider-specific value; opening a
+  // Aureole retains the exact stored/provider-specific value; opening a
   // conversation must not silently convert legacy/unknown strengths to an
   // unrelated level. The orbit explicitly marks undeclared levels.
   if (catalogKey(agent) === "native") return { model, thinking: thinking || null };

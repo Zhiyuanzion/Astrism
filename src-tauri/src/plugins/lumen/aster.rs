@@ -1,4 +1,4 @@
-//! Aster's deterministic context checkpoint in the existing Lumen session file.
+//! Aureole's deterministic context checkpoint in the existing Lumen session file.
 //! References point into the existing transcript; neither raw prompts nor tool
 //! arguments/results are copied into Lumen. A checkpoint cannot grant authority.
 use super::*;
@@ -55,7 +55,7 @@ fn checked_state_unlocked(config:&Path,sid:&str,scope:&Scope)->Result<SessionLum
         Err(e)=>return Err(format!("读取 Lumen 会话状态失败：{e}")),
     };
     if !matching(&s,sid,scope) {
-        return Err("Aster 会话的项目、工作树或分支已变化；请开启新的 Aster 会话，旧上下文未载入".into());
+        return Err("Aureole 会话的项目、工作树或分支已变化；请开启新的 Aureole 会话，旧上下文未载入".into());
     }
     Ok(s)
 }

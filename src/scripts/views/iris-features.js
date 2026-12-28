@@ -91,25 +91,25 @@ export function createFeatures({cwd,open,trace}){
     parts.push(stack(btn("让 Magpie 解读依据",async()=>{const tick=gen;const v=await call("explain",rf);if(!closed&&gen===tick)explain.textContent="AI 解读（非验证结果）："+v.explanation;}),node("small","仅点击时向所选模型发送此项依据")),explain);
     parts.push(node("h3","项目讨论"),node("p","放入下一条消息的上下文，不自动发送。"));
     async function navigate(act,id){const fresh=await current(d);await featureNavigate(act,fresh,id);}
-    parts.push(stack(btn("问 Stella",()=>navigate("stella")),btn("新建 Aster 会话",()=>navigate("aster")),btn("新建此项目群聊",()=>navigate("create")),btn("查看项目 Diff",()=>navigate("git"))));
+    parts.push(stack(btn("问 Stella",()=>navigate("stella")),btn("新建 Aureole 会话",()=>navigate("aster")),btn("新建此项目群聊",()=>navigate("create")),btn("查看项目 Diff",()=>navigate("git"))));
     function linked(kind,items,label,mayOpen){
       const block=node("section",null,"iris-f-group");block.append(node("h4",label));
       const key=({room:"rooms",session:"sessions",task:"tasks",requirement:"requirements"})[kind],ids=d.links[key]||[];
       const visible=items.filter(x=>ids.includes(x.id));
       for(const x of visible){const b=stack(node("span",x.title||x.id));
         if(x.members?.length)b.append(node("small",x.members.map(m=>m.name+" · "+(m.status||"未知")).join("，")));
-        if(x.agent)b.append(node("small",x.agent==="native"?"Aster":x.agent));
+        if(x.agent)b.append(node("small",x.agent==="native"?"Aureole":x.agent));
         if(x.status)b.append(node("small",x.status));
         if(mayOpen)b.append(btn(kind==="room"?"在群内讨论":"打开会话",()=>navigate(kind,x.id)));
         b.append(btn("解除关联",()=>inspect(rf,"unlink",{kind,target:x.id})));block.append(b);
       }
       if(!visible.length)block.append(node("small","尚未关联"));
       const other=items.filter(x=>!ids.includes(x.id));if(other.length){const select=node("select");select.setAttribute("aria-label","选择"+label);
-        for(const x of other)select.add(new Option((x.agent==="native"?"Aster · ":"")+(x.title||x.id),x.id));
+        for(const x of other)select.add(new Option((x.agent==="native"?"Aureole · ":"")+(x.title||x.id),x.id));
         block.append(stack(select,btn("关联",()=>inspect(rf,"link",{kind,target:select.value}))));}
       parts.push(block);
     }
-    linked("room",d.rooms||[],"项目群聊",true);linked("session",d.sessions||[],"Aster / Agent 会话",true);linked("task",d.tasks||[],"项目任务",false);linked("requirement",d.requirements||[],"项目需求",false);
+    linked("room",d.rooms||[],"项目群聊",true);linked("session",d.sessions||[],"Aureole / Agent 会话",true);linked("task",d.tasks||[],"项目任务",false);linked("requirement",d.requirements||[],"项目需求",false);
     parts.push(node("h3","与依据文件匹配的活动"),node("small","项目账本按目录记录，不证明活动发生在当前分支。准备修改是意图，不是写入。"));
     for(const ev of d.trail||[])parts.push(node("p",(ev.kind||"记录")+" · "+(ev.actor||"")+" · "+(ev.title||ev.detail||"")+" · "+(ev.files||[]).join("、")));
     for(const file of d.dirty_files||[])parts.push(node("p","Git 已记录的变更 · "+file+(d.status_at?" · "+new Date(d.status_at).toLocaleString():"")));

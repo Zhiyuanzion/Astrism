@@ -216,3 +216,82 @@ async fn cancel_live_routed_worker_marks_exact_room_and_prevents_replay(){
     assert!(start_due(&state.config_path,&sess.id,&claim.claim_id).is_err());
     server.abort();
 }
+
+#[test]
+fn legacy_ordinary_state_migrates_without_unreviewed_plan() {
+    let dir=tempfile::tempdir().unwrap();
+    let(state,sess)=fixture(dir.path(),"http://127.0.0.1:1");
+    write_file(&state_path(&state.config_path,&sess.id).unwrap(),&json!({
+        "session_id":sess.id,"enabled":false,"goal":"original goal","collaboration_mode":"plan",
+        "proposed_plan":"unbound stale plan","notes":["old note"],"questions":["old question"]
+    })).unwrap();
+    let s=read(&state.config_path,&sess.id).unwrap();
+    assert_eq!(s.aster.goal,"original goal");
+    assert_eq!(s.aster.collaboration_mode,"plan");
+    assert!(s.aster.proposed_plan.is_none()&&s.notes.is_empty()&&s.questions.is_empty());
+    assert!(s.goal.is_empty());
+}
+#[test]
+fn proposal_revision_scope_and_single_execution_are_enforced() {
+    let dir=tempfile::tempdir().unwrap();
+    let(state,sess)=fixture(dir.path(),"http://127.0.0.1:1");
+    let actual=scope(&sess.cwd).unwrap();
+    let propose=||edit(&state.config_path,&sess.id,|s|{
+        s.aster.goal="base goal".into();s.aster.collaboration_mode="plan".into();
+        invalidate_proposal(&mut s.aster);
+        let markdown="Only the approved Markdown".to_owned();
+        let revision=proposal_revision(&sess.id,&s.aster,&actual,&markdown);
+        s.aster.proposed_plan=Some(PlanProposal{markdown,revision,scope:actual.clone()});
+        Ok(())
+    }).unwrap().aster.proposed_plan.unwrap();
+    let first=propose();
+    let next=propose();
+    assert_ne!(first.revision,next.revision);
+    assert!(accept_proposal(&state.config_path,&sess.id,&sess.id,&actual,&first.revision).is_err());
+    let mut other=actual.clone();other.branch="different branch".into();
+    assert!(accept_proposal(&state.config_path,&sess.id,&sess.id,&other,&next.revision).is_err());
+    let fresh="chat-fresh-plan";
+    let (source,approved)=accept_proposal(&state.config_path,&sess.id,fresh,&actual,&next.revision).unwrap();
+    assert_eq!(approved.markdown,next.markdown);
+    assert_eq!(source.aster.collaboration_mode,"default");
+    assert!(source.aster.proposed_plan.is_none());
+    assert_eq!(read(&state.config_path,fresh).unwrap().aster.goal,"base goal");
+    assert!(accept_proposal(&state.config_path,&sess.id,fresh,&actual,&next.revision).is_err());
+    let same=propose();
+    let (_,p)=accept_proposal(&state.config_path,&sess.id,&sess.id,&actual,&same.revision).unwrap();
+    assert_eq!(p.markdown,same.markdown);
+    let stale=propose();
+    edit(&state.config_path,&sess.id,|s|{s.aster.goal="new goal".into();invalidate_proposal(&mut s.aster);Ok(())}).unwrap();
+    assert!(accept_proposal(&state.config_path,&sess.id,&sess.id,&actual,&stale.revision).is_err());
+}
+#[tokio::test]
+async fn note_during_alignment_invalidates_unseen_result() {
+    let dir=tempfile::tempdir().unwrap();
+    let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("http://{}",listener.local_addr().unwrap());
+    let(state,sess)=fixture(dir.path(),&url);
+    edit(&state.config_path,&sess.id,|s|{s.enabled=true;s.scope=scope(&sess.cwd)?;Ok(())}).unwrap();
+    let (entered,received)=tokio::sync::oneshot::channel();
+    let (release,wait_release)=tokio::sync::oneshot::channel();
+    let server=tokio::spawn(async move{
+        loop {
+            let(stream,_)=listener.accept().await.unwrap();let(stream,path,_)=request(stream).await;
+            if path.starts_with("GET /v1/models"){respond(stream,"200 OK",models()).await;continue;}
+            entered.send(()).unwrap();wait_release.await.unwrap();
+            respond(stream,"200 OK",stop(json!({"questions":[],"plan":[{"task":"old facts","complexity":"simple"}],"reply":"old plan"}))).await;
+            break;
+        }
+    });
+    let worker_state=state.clone();let worker_session=sess.clone();
+    let worker=tokio::spawn(async move{let t=trace(&worker_session);align(None,&worker_state,&worker_session,"Goal",Some("lead"),&t).await});
+    tokio::time::timeout(std::time::Duration::from_secs(15),received).await.unwrap().unwrap();
+    let old=read(&state.config_path,&sess.id).unwrap();assert!(old.claim_id.is_some());
+    let changed=edit(&state.config_path,&sess.id,|s|{revise_conditions(s,"new condition".into());Ok(())}).unwrap();
+    assert!(changed.claim_id.is_none());
+    release.send(()).unwrap();
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(15),worker).await.unwrap().unwrap().is_err());
+    let after=read(&state.config_path,&sess.id).unwrap();
+    assert_eq!(after.phase,"aligning");assert!(after.plan.is_empty()&&after.plan_revision.is_empty());
+    assert_eq!(after.notes,vec!["new condition"]);
+    server.await.unwrap();
+}

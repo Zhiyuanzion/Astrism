@@ -1,4 +1,4 @@
-"""Offline browser smoke through real Aster chat/new chat composer; mock only command I/O."""
+"""Offline browser smoke through real Aureole chat/new chat composer; mock only command I/O."""
 from pathlib import Path
 from shutil import which
 import os
@@ -68,7 +68,7 @@ with sync_playwright() as pw:
         return {id,agent,cwd,title,model,thinking,created_ms:2,updated_ms:2};
       };
       window.emitComplete=()=>emit({...hn,phase:"completed",lead_model:"full",lead_effort:"max",lead_actual_effort:null,lead_route_downgraded:true,plan:hn.plan.map(step=>({...step,status:"done",attempts:[{agent:"native",model:"full",effort:"high",status:"returned_with_downgrade",actual_model:"full",actual_effort:"low"}]}))});
-      store.herdr.agentSessions=[{id:sid,cwd:"C:\fixture",agent:"native",title:"Aster fixture",agent_session_id:"native-fixture",model:"full",thinking:"medium",created_ms:1,updated_ms:1},{id:other,cwd:"C:\fixture",agent:"codex",title:"Codex fixture",created_ms:1,updated_ms:1},{id:legacy,cwd:"C:\fixture",agent:"native",title:"Legacy fixture",model:"full",thinking:"legacy-custom",created_ms:1,updated_ms:1}];
+      store.herdr.agentSessions=[{id:sid,cwd:"C:\fixture",agent:"native",title:"Aureole fixture",agent_session_id:"native-fixture",model:"full",thinking:"medium",created_ms:1,updated_ms:1},{id:other,cwd:"C:\fixture",agent:"codex",title:"Codex fixture",created_ms:1,updated_ms:1},{id:legacy,cwd:"C:\fixture",agent:"native",title:"Legacy fixture",model:"full",thinking:"legacy-custom",created_ms:1,updated_ms:1}];
       for(const id of [sid,other,legacy])store.herdr.logsBySession.set(id,[{kind:"assistant",content:"fixture context"}]);
       api.herdrAgentList=async()=>store.herdr.agentSessions;
       window.view=initHerdrView(document.getElementById("app"));
@@ -108,6 +108,7 @@ with sync_playwright() as pw:
         screenshot_menu.screenshot(path=str(Path(screenshot_dir)/"aster-effort-earth-dark.png"))
         page.evaluate("document.documentElement.dataset.theme='light'")
     # Drag from Earth/High to Galaxy; release commits the enabled snapped tick.
+    committed_label=trigger.locator(".mtp-level").inner_text()
     start=orbit.locator(".aster-orbit-stop.is-selected").bounding_box()
     end=orbit.locator("[data-orbit-index='4']").bounding_box()
     page.mouse.move(start["x"]+start["width"]/2,start["y"]+start["height"]/2)
@@ -115,7 +116,11 @@ with sync_playwright() as pw:
     page.mouse.move(end["x"]+end["width"]/2,end["y"]+end["height"]/2,steps=8)
     expect(orbit.locator(".aster-orbit")).to_have_class("aster-orbit is-scrubbing")
     expect(orbit.locator("[data-orbit-index='4']")).to_have_attribute("aria-checked","false")
+    expect(orbit.locator("[data-orbit-index='2']")).to_have_attribute("aria-checked","true")
+    expect(orbit.locator("[data-orbit-index='4']")).to_have_class(re.compile(r"\bis-selected\b"))
+    expect(trigger.locator(".mtp-level")).to_have_text(committed_label)
     page.mouse.up()
+    expect(orbit.locator("[data-orbit-index='4']")).to_have_attribute("aria-checked","true")
     expect(orbit).to_have_class("aster-effort is-max")
     expect(orbit.locator("[data-orbit-label]")).to_have_text("Max")
     if screenshot_dir:
@@ -136,7 +141,15 @@ with sync_playwright() as pw:
     toggle.click()
     expect(toggle).to_have_attribute("aria-checked","true")
     expect(orbit.locator(".aster-nova-eight")).to_be_visible()
-    assert orbit.locator(".aster-nova-eight svg").evaluate("el=>getComputedStyle(el).width")=="36px"
+    assert orbit.locator(".aster-nova-eight svg").evaluate("el=>parseFloat(getComputedStyle(el).width)") >= 36
+    # The rail extends to the eight-point star using a CSS transition.
+    # Wait for the fused geometry, rather than racing an animation frame.
+    page.wait_for_function("""()=>{
+      const host=document.querySelector("#chat-model-picker .aster-effort");
+      const rail=host.querySelector(".aster-orbit-track").getBoundingClientRect();
+      const star=host.querySelector(".aster-nova-eight svg").getBoundingClientRect();
+      return Math.abs(rail.right-(star.left+star.width/2))<=1;
+    }""")
     rail=orbit.locator(".aster-orbit-track").bounding_box()
     star=orbit.locator(".aster-nova-eight svg").bounding_box()
     assert abs((rail["y"]+rail["height"]/2)-(star["y"]+star["height"]/2))<=1
@@ -177,10 +190,13 @@ with sync_playwright() as pw:
     expect(orbit.locator("[data-orbit-index='4']")).to_be_disabled()
     expect(orbit.locator("[data-orbit-index='2']")).to_be_enabled()
     start=orbit.locator("[data-orbit-index='2']").bounding_box()
-    end=orbit.locator("[data-orbit-index='4']").bounding_box()
+    # Unsupported stops are hidden in the compact rail. Drag all the way
+    # beyond the rail instead of trying to obtain a hidden element's geometry.
+    expect(orbit.locator("[data-orbit-index='4']")).to_be_hidden()
+    rail=orbit.locator(".aster-orbit-track").bounding_box()
     page.mouse.move(start["x"]+start["width"]/2,start["y"]+start["height"]/2)
     page.mouse.down()
-    page.mouse.move(end["x"]+end["width"]/2,end["y"]+end["height"]/2,steps=6)
+    page.mouse.move(rail["x"]+rail["width"]+8,start["y"]+start["height"]/2,steps=6)
     page.mouse.up()
     expect(orbit.locator("[data-orbit-label]")).to_have_text("High")
     expect(orbit.locator("[data-orbit-index='4']")).to_have_attribute("aria-checked","false")
@@ -211,6 +227,16 @@ with sync_playwright() as pw:
         cdp.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":a["x"]+(b["x"]-a["x"])*i/6,"y":a["y"]}]})
     cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
     expect(orbit.locator("[data-orbit-label]")).to_have_text("XHigh")
+    # Platform gesture cancellation must restore the committed tick, not
+    # persist the visual preview.
+    cdp.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[b]})
+    for i in range(1,7):
+        cdp.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":b["x"]+(a["x"]-b["x"])*i/6,"y":b["y"]}]})
+    expect(orbit.locator("[data-orbit-index='3']")).to_have_attribute("aria-checked","true")
+    expect(orbit.locator(".aster-orbit")).to_have_class("aster-orbit is-scrubbing")
+    cdp.send("Input.dispatchTouchEvent",{"type":"touchCancel","touchPoints":[]})
+    expect(orbit.locator("[data-orbit-label]")).to_have_text("XHigh")
+    expect(orbit.locator(".aster-orbit")).not_to_have_class("aster-orbit is-scrubbing")
     cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":False})
     cdp.detach()
     orbit.get_by_role("switch",name="Hypernova").click()
@@ -228,7 +254,7 @@ with sync_playwright() as pw:
     expect(dialog).to_have_count(0)
     page.evaluate("emitPlan()")
     plan=page.locator("#herdr-pinned-plan [data-hypernova-plan]")
-    expect(plan).to_contain_text("验证实际路由")
+    expect(page.locator("#herdr-hn-top")).to_contain_text("验证实际路由")
     expect(plan).to_contain_text("full · high")
     expect(plan).not_to_contain_text("实际思考")
     # Close picker without dismissing plan; approve exact revision → same chat transport.
@@ -294,5 +320,5 @@ with sync_playwright() as pw:
     order=page.evaluate('calls.filter(c=>c[1]==="chat-hn-new").map(c=>c[0])')
     assert order[:3]==["create","configure","send"], order
     assert not errors, errors
-    print("PASS: real Aster chat picker, five exact provider efforts, optional named extras, preserved legacy, keyboard, mouse/touch drag-snap, Max, Hypernova toggle/restore, reduced motion, group save, exact plan approval, completion-only report, active-stream exact cancellation, configure-before-first-send, and same-session send; Codex unchanged.")
+    print("PASS: real Aureole chat picker, five exact provider efforts, optional named extras, preserved legacy, keyboard, mouse/touch drag-snap, Max, Hypernova toggle/restore, reduced motion, group save, exact plan approval, completion-only report, active-stream exact cancellation, configure-before-first-send, and same-session send; Codex unchanged.")
     browser.close()

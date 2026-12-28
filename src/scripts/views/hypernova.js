@@ -50,7 +50,7 @@ export function createHypernovaController({ onUpdate, onError, onContinue }) {
     cancelling: sid => cancelling.has(sid),
     picker: (sid, canUse) => ({
       snapshot: () => {
-        if (!canUse) return {enabled:false,disabled:true,disabledReason:"请新建或打开 Aster 托管会话"};
+        if (!canUse) return {enabled:false,disabled:true,disabledReason:"请新建或打开 Aureole 托管会话"};
         if (!states.has(sid)) return { enabled:false,disabled:true,disabledReason:errors.get(sid) || "正在读取 Hypernova 状态" };
         return {...states.get(sid),busy:busy.has(sid) || cancelling.has(sid)};
       },
@@ -109,7 +109,7 @@ async function openHypernovaSettings({value,save}) {
   dlg.setAttribute("aria-labelledby","hn-settings-title");
   dlg.innerHTML = `<div class="hub-confirm-dialog hn-settings-dialog">
     <div class="hub-confirm-head"><h3 class="hub-confirm-title" id="hn-settings-title">Hypernova · 任务路由</h3></div>
-    <p class="account-note">为当前会话使用独立路由组或复用已有组。不改变 Aster 的全局默认模型。</p>
+    <p class="account-note">为当前会话使用独立路由组或复用已有组。不改变 Aureole 的全局默认模型。</p>
     <label class="hn-field">路由组<select class="input" data-hn-group><option value="">使用当前模型（按实际支持档位）</option></select></label>
     <div data-hn-group-edit hidden>
       <label class="hn-field">组名称<input class="input" type="text" data-hn-group-name maxlength="80"></label>
@@ -271,12 +271,12 @@ export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) 
   const callId = String(prompt.call_id || "");
   let drafts = userInputDrafts.get(callId);
   if (!drafts || typeof drafts !== "object") {
-    drafts = {};
+    drafts = Object.create(null);
     userInputDrafts.set(callId, drafts);
   }
   const qs = prompt.questions;
   host.innerHTML = `<div class="herdr-pinned-plan-head hn-plan-head" style="gap:8px">
-    <span class="herdr-pinned-plan-label">Aster 提问</span>
+    <span class="herdr-pinned-plan-label">Aureole 提问</span>
     <span class="herdr-pinned-plan-count">${qs.length} 题待确认</span>
     <span class="herdr-pinned-plan-current">选候选或手动输入后提交，立即继续本轮</span>
   </div>
@@ -315,6 +315,13 @@ export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) 
       <button type="button" class="btn btn-sm" data-aui-action="cancel">取消提问</button>
     </div>
   </div>`;
+  const submitButton=host.querySelector('[data-aui-action="submit"]');
+  let sending=false;
+  const refreshSubmit=()=>{submitButton.disabled=sending||!qs.every((q,i)=>{
+    const d=drafts[String(q.id||`q${i+1}`)];
+    return Boolean(d?.custom?.trim()||d?.selected?.trim());
+  });};
+  refreshSubmit();
   for (const btn of host.querySelectorAll("[data-aui-q][data-aui-opt]")) {
     btn.addEventListener("click", () => {
       const qid = btn.dataset.auiQ;
@@ -330,6 +337,7 @@ export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) 
           sibling.classList.toggle("btn-primary", sibling.dataset.auiOpt === d.selected);
         }
       }
+      refreshSubmit();
     });
   }
   for (const input of host.querySelectorAll("[data-aui-input]")) {
@@ -344,6 +352,7 @@ export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) 
           sibling.classList.toggle("btn-primary", !hasCustom && sibling.dataset.auiOpt === d.selected);
         }
       }
+      refreshSubmit();
     });
     input.addEventListener("keydown", e => {
       if (e.key === "Enter" && !e.isComposing && qs.length === 1) {
@@ -353,7 +362,7 @@ export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) 
     });
   }
   host.querySelector('[data-aui-action="submit"]')?.addEventListener("click", () => {
-    const answers = {};
+    const answers = Object.create(null);
     let answeredCount = 0;
     for (let i = 0; i < qs.length; i++) {
       const qid = String(qs[i].id || `q${i + 1}`);
@@ -364,9 +373,10 @@ export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) 
         answeredCount += 1;
       }
     }
-    if (!answeredCount) return;
-    userInputDrafts.delete(callId);
-    onSubmit?.(callId, answers);
+    if (answeredCount !== qs.length) return;
+    if(submitButton.disabled) return;
+    sending=true;refreshSubmit();
+    Promise.resolve(onSubmit?.(callId,answers)).then(ok=>{if(ok!==false)userInputDrafts.delete(callId);}).finally(()=>{sending=false;if(submitButton.isConnected)refreshSubmit();});
   });
   host.querySelector('[data-aui-action="cancel"]')?.addEventListener("click", () => {
     detachUserInputKeys();
@@ -405,14 +415,14 @@ export function renderAsterUserInput(host, prompt, { onSubmit, onCancel } = {}) 
 }
 
 export function renderHypernovaGoal(host, state, { busy, onClearGoal, onPlan } = {}) {
-  const goal = String(state?.goal || "").trim();
+  const goal = String((state?.enabled ? state.goal : state?.aster?.goal) || "").trim();
   if (!goal) {
     host.hidden = true;
     host.dataset.signature = "";
     return;
   }
   const enabled = Boolean(state?.enabled);
-  const inPlan = state?.collaboration_mode === "plan";
+  const inPlan = state?.aster?.collaboration_mode === "plan";
   const sig = JSON.stringify([goal, enabled, inPlan, Boolean(busy)]);
   if (host.dataset.signature === sig && !host.hidden) return;
   host.dataset.signature = sig;
@@ -429,14 +439,15 @@ export function renderHypernovaGoal(host, state, { busy, onClearGoal, onPlan } =
 }
 
 // Mounted into the bottom pinned plan panel above the composer.
-export function renderHypernovaPlan(host, state, { busy, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onSwarm, onAnswer, onNote, onExitPlan, onExecutePlan, onExecutePlanFresh, onRevisePlan }) {
+export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onSwarm, onAnswer, onNote, onExitPlan, onExecutePlan, onExecutePlanFresh, onRevisePlan }) {
   const phases=state?.phase;
-  const inPlanMode=Boolean(!state?.enabled && state?.collaboration_mode==="plan");
-  const proposedPlan=String(state?.proposed_plan||"").trim();
-  const plan=Array.isArray(state?.plan)?state.plan:[];
-  const questionItems=questionItemsOf(state);
-  const notes=Array.isArray(state?.notes)?state.notes:[];
-  const visible=Boolean(state?.enabled || inPlanMode || proposedPlan || questionItems.length || plan.length || notes.length);
+  const inPlanMode=Boolean(!state?.enabled && state?.aster?.collaboration_mode==="plan");
+  const proposal=state?.aster?.proposed_plan;
+  const proposedPlan=String(proposal?.markdown||"").trim();
+  const plan=state?.enabled&&Array.isArray(state?.plan)?state.plan:[];
+  const questionItems=state?.enabled?questionItemsOf(state):[];
+  const notes=state?.enabled&&Array.isArray(state?.notes)?state.notes:[];
+  const visible=Boolean(state?.enabled || inPlanMode || turnActive);
   if(!visible){host.hidden=true;host.dataset.signature="";return;}
   const qSig=JSON.stringify(questionItems);
   const draftKey=`${state.session_id}:${qSig}`;
@@ -446,29 +457,29 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
     questionDrafts.set(draftKey,drafts);
   }
   const noteDraft=noteDrafts.get(state.session_id)||"";
-  const sig=JSON.stringify([state,busy,cancelling,error]);
+  const sig=JSON.stringify([state,busy,turnActive,cancelling,error]);
   if(host.dataset.signature===sig&&!host.hidden)return;
   host.dataset.signature=sig; host.hidden=false;
-  const active=ACTIVE_PHASES.includes(phases);
+  const active=state.enabled&&ACTIVE_PHASES.includes(phases);
   const disabled=busy?" disabled":"";
   const hasWrites=plan.some(step=>step.requires_write);
-  const canApprove=phases==="awaiting_approval"&&state.plan_revision;
+  const canApprove=state.enabled&&phases==="awaiting_approval"&&state.plan_revision;
   const effortLabel = value => value === null ? "模型默认" : value === undefined ? "未报告档位" : String(value);
   const attemptMeta = attempt => {
     const downgraded = attempt.status==="returned_with_downgrade" ||
       (attempt.actual_model && attempt.actual_model!==attempt.model);
     if (downgraded) {
-      return [attempt.agent==="native"?"Aster":attempt.agent,
+      return [attempt.agent==="native"?"Aureole":attempt.agent,
         `请求：${attempt.model||"未报告模型"} / ${effortLabel(attempt.effort)}`,
         `实际：${attempt.actual_model||"未报告模型"} / ${effortLabel(attempt.actual_effort)}`,
         STATUS[attempt.status]||attempt.status,attempt.error].filter(Boolean).join(" · ");
     }
-    return [attempt.agent==="native"?"Aster":attempt.agent,attempt.model,attempt.effort,STATUS[attempt.status]||attempt.status,attempt.error].filter(Boolean).join(" · ");
+    return [attempt.agent==="native"?"Aureole":attempt.agent,attempt.model,attempt.effort,STATUS[attempt.status]||attempt.status,attempt.error].filter(Boolean).join(" · ");
   };
   const routeStatus = step => {
     const model=step.model||""; const effort=step.effort||"";
     const attempts=Array.isArray(step.attempts)?step.attempts:[];
-    return `<small class="hn-step-meta">${escapeHtml([TIERS[step.complexity]||step.complexity,step.agent==="native"?"Aster":step.agent,model,effort,step.requires_write?"需写入":null].filter(Boolean).join(" · "))}</small>
+    return `<small class="hn-step-meta">${escapeHtml([TIERS[step.complexity]||step.complexity,step.agent==="native"?"Aureole":step.agent,model,effort,step.requires_write?"需写入":null].filter(Boolean).join(" · "))}</small>
       ${attempts.map(attempt=>`<small class="hn-step-meta">${escapeHtml(attemptMeta(attempt))}</small>`).join("")}`;
   };
   const questionsHtml = questionItems.length ? `<div class="hn-questions">
@@ -498,9 +509,9 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
   const notesHtml = notes.length ? `<div style="margin:6px 0;padding:5px 8px;border-left:2px solid var(--line-strong);font-size:12px;color:var(--ink-soft)">
     <strong>中途补充：</strong>${notes.map(n => `<div>${escapeHtml(n)}</div>`).join("")}
   </div>` : "";
-  const interjectHtml = ((active || inPlanMode || questionItems.length || plan.length) && onNote)
+  const interjectHtml = ((state.enabled ? active && phases !== "executing" : turnActive) && onNote)
     ? `<div style="display:flex;gap:6px;align-items:center;margin:6px 0">
-        <input type="text" class="input" data-hn-note-input value="${escapeHtml(noteDraft)}" placeholder="中途插话/补充条件（不影响当前问题）…" style="flex:1;min-width:0;font-size:12px"${cancelling ? " disabled" : ""}>
+        <input type="text" class="input" data-hn-note-input value="${escapeHtml(noteDraft)}" placeholder="${state.enabled ? "补充条件（旧计划将失效，需要重新对齐）" : "中途补充（下一安全边界处理）"}" style="flex:1;min-width:0;font-size:12px"${cancelling ? " disabled" : ""}>
         <button type="button" class="btn btn-sm" data-hn-action="add-note"${cancelling ? " disabled" : ""}>插话</button>
       </div>`
     : "";
@@ -514,31 +525,35 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
         </div>
       </div>`
     : "";
-  const headLabel = state.enabled ? "Hypernova · 规划" : (inPlanMode ? "Plan 模式" : "对齐 / 计划");
+  const headLabel = state.enabled ? "Hypernova · 规划" : (inPlanMode ? "Plan 模式" : "Aureole · 执行中");
   const headCount = state.enabled ? (PHASES[phases]||phases||"等待目标") : (inPlanMode ? (proposedPlan ? "计划已就绪" : "只读规划中") : (PHASES[phases]||phases||"待继续"));
   const headMeta = state.enabled
     ? `${plan.filter(step=>step.status==="done").length}/${plan.length} · ${state.route_group?"专用路由组":"当前模型路由"}`
     : (inPlanMode ? "独立于思考档位 · 只读不修改文件" : "");
   host.innerHTML=`<div class="herdr-pinned-plan-head hn-plan-head"><span class="herdr-pinned-plan-label">${headLabel}</span><span class="herdr-pinned-plan-count">${escapeHtml(headCount)}</span><span class="herdr-pinned-plan-current">${escapeHtml(headMeta)}</span></div>
   <div class="herdr-pinned-plan-body hn-plan-body">
-    ${state.lead_route_downgraded?`<p class="hn-plan-goal" role="status">${escapeHtml(`主控 ${state.lead_model||""} · 请求思考：${effortLabel(state.lead_effort)} · 实际思考：${effortLabel(state.lead_actual_effort)}`)}</p>`:""}
+    ${state.enabled&&state.lead_route_downgraded?`<p class="hn-plan-goal" role="status">${escapeHtml(`主控 ${state.lead_model||""} · 请求思考：${effortLabel(state.lead_effort)} · 实际思考：${effortLabel(state.lead_actual_effort)}`)}</p>`:""}
     ${proposedPlanHtml}
     ${notesHtml}
     ${questionsHtml}
     ${interjectHtml}
     ${plan.length?`<section class="turn-plan" aria-label="Hypernova 计划"><ul>${plan.map(step=>`<li class="${step.status==="done"?"done":step.status==="running"?"doing":step.status==="failed"?"failed":"pending"}"><span class="tp-status">${escapeHtml(STATUS[step.status]||step.status||"待处理")}</span><span class="tp-title">${escapeHtml(step.task)}${routeStatus(step)}${step.result?`<small class="hn-step-meta">${escapeHtml(step.result)}</small>`:""}</span></li>`).join("")}</ul></section>`:""}
-    ${state.wake_at_ms?`<p class="hn-plan-goal">唤醒：${escapeHtml(new Date(state.wake_at_ms).toLocaleString())}</p>`:""}
+    ${state.enabled&&state.wake_at_ms?`<p class="hn-plan-goal">唤醒：${escapeHtml(new Date(state.wake_at_ms).toLocaleString())}</p>`:""}
     ${hasWrites&&!state.allow_workspace_writes?'<p role="status">计划包含写入：请先审核并配置写入权限。</p>':""}
     ${error||state.last_error?`<p class="hn-settings-error" role="alert">${escapeHtml(error||state.last_error)}</p>`:""}
     <div class="hn-settings-actions">${state.enabled?`<button class="btn btn-sm" data-hn-action="settings"${disabled}>路由设置</button>`:""}
     ${inPlanMode && onExitPlan ? `<button type="button" class="btn btn-sm" data-hn-action="exit-plan"${disabled}>退出 /plan</button>` : ""}
     ${canApprove?`<button class="btn btn-sm btn-primary" data-hn-action="approve"${disabled || (hasWrites&&!state.allow_workspace_writes?" disabled":"")}>审核通过并授权执行</button>`:""}
-    ${phases==="waiting"?`<button class="btn btn-sm" data-hn-action="wake"${disabled}>检查唤醒</button>`:""}
-    ${phases==="approved"?`<button class="btn btn-sm btn-primary" data-hn-action="continue"${disabled}>继续执行</button>`:""}
-    ${phases==="completed"?`<button class="btn btn-sm btn-primary" data-hn-action="report"${disabled}>生成 Iris Boost 报告</button>`:""}
-    ${state.swarm_room_id && onSwarm?`<button class="btn btn-sm" data-hn-action="swarm">打开项目群聊</button>`:""}
+    ${state.enabled&&phases==="waiting"?`<button class="btn btn-sm" data-hn-action="wake"${disabled}>检查唤醒</button>`:""}
+    ${state.enabled&&phases==="approved"?`<button class="btn btn-sm btn-primary" data-hn-action="continue"${disabled}>继续执行</button>`:""}
+    ${state.enabled&&phases==="completed"?`<button class="btn btn-sm btn-primary" data-hn-action="report"${disabled}>生成 Iris Boost 报告</button>`:""}
+    ${state.enabled&&state.swarm_room_id && onSwarm?`<button class="btn btn-sm" data-hn-action="swarm">打开项目群聊</button>`:""}
     ${active?`<button class="btn btn-sm" data-hn-action="cancel"${cancelling?" disabled":""}>${cancelling?"取消处理中…":"取消计划"}</button>`:""}</div>
   </div>`;
+  const answerButton=host.querySelector('[data-hn-action="submit-answers"]');
+  let answering=false;
+  const refreshAnswers=()=>{if(answerButton)answerButton.disabled=Boolean(busy||answering||!drafts.every(d=>d.custom.trim()||d.selected.trim()));};
+  refreshAnswers();
   for (const btn of host.querySelectorAll("[data-hn-q][data-hn-opt]")) {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.hnQ);
@@ -554,6 +569,7 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
           sibling.classList.toggle("btn-primary", sibling.dataset.hnOpt === d.selected);
         }
       }
+      refreshAnswers();
     });
   }
   for (const input of host.querySelectorAll("[data-hn-q-input]")) {
@@ -568,6 +584,7 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
           sibling.classList.toggle("btn-primary", !hasCustom && sibling.dataset.hnOpt === d.selected);
         }
       }
+      refreshAnswers();
     });
   }
   const noteInput = host.querySelector("[data-hn-note-input]");
@@ -586,9 +603,9 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
       const val = (d.custom.trim() || d.selected.trim());
       return val ? `${i + 1}. ${item.question}\n回答：${val}` : null;
     }).filter(Boolean);
-    if (!lines.length) return;
-    questionDrafts.delete(draftKey);
-    onAnswer?.(lines.join("\n\n"));
+    if (lines.length!==questionItems.length || answerButton?.disabled) return;
+    answering=true;refreshAnswers();
+    Promise.resolve(onAnswer?.(lines.join("\n\n"))).then(ok=>{if(ok!==false)questionDrafts.delete(draftKey);}).finally(()=>{answering=false;refreshAnswers();});
   };
   const submitNote = async () => {
     const val = (noteDrafts.get(state.session_id) || noteInput?.value || "").trim();
@@ -610,8 +627,8 @@ export function renderHypernovaPlan(host, state, { busy, cancelling, error, onAp
     "submit-answers":submitAnswers,
     "add-note":submitNote,
     "exit-plan":()=>onExitPlan?.(),
-    "execute-plan":()=>onExecutePlan?.(),
-    "execute-plan-fresh":()=>onExecutePlanFresh?.(),
+    "execute-plan":()=>onExecutePlan?.(proposal?.revision),
+    "execute-plan-fresh":()=>onExecutePlanFresh?.(proposal?.revision),
     "revise-plan":()=>onRevisePlan?.(),
   };
   for(const button of host.querySelectorAll("[data-hn-action]"))button.addEventListener("click",()=>map[button.dataset.hnAction]?.());

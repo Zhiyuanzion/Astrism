@@ -45,7 +45,7 @@ export default {
     {
       key: "fill_mode",
       label: "状态填充模式",
-      hint: "选择由 Agent 填写（Aster 原生工具，其他 Agent 可通过 MCP）、指定模型自动填充，或两者共同维护",
+      hint: "选择由 Agent 填写（Aureole 原生工具，其他 Agent 可通过 MCP）、指定模型自动填充，或两者共同维护",
       type: "select",
       default: "agent",
       options: [
@@ -87,7 +87,7 @@ export default {
     },
     {
       key: "aster_compaction_percent",
-      label: "Aster 自动压缩触发比例（%）",
+      label: "Aureole 自动压缩触发比例（%）",
       hint: "默认在模型上下文占用约 60% 时压缩旧消息；保留最近交互与 Lumen 检查点。无模型 token 用量时为估算，不限制执行轮数。",
       type: "number",
       min: 10,

@@ -121,7 +121,7 @@ fn configured_server(raw: &str, cwd: &str, file: &Path) -> Result<Server, String
         s.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
         && std::fs::canonicalize(&s.workspace).is_ok_and(|root| root == Path::new(cwd))
     });
-    let chosen = choices.next().ok_or("未配置此工作树与文件扩展名的 LSP。请在 Aster 插件设置的 LSP 服务器 JSON 中填写已安装的可信服务器和该工作树。")?;
+    let chosen = choices.next().ok_or("未配置此工作树与文件扩展名的 LSP。请在 Aureole 插件设置的 LSP 服务器 JSON 中填写已安装的可信服务器和该工作树。")?;
     if choices.next().is_some() { return Err("有多条 LSP 服务器配置匹配，请保留唯一一条".into()); }
     let exe = checked_executable(&chosen.program, Path::new(cwd))?;
     Ok(Server { program:exe.to_string_lossy().into_owned(), ..chosen })

@@ -206,7 +206,7 @@ pub(super) fn read(cwd: &str, args: Value) -> Result<String, String> {
         if serde_json::to_string(&page).map_err(|e| e.to_string())?.len() > MAX_PAGE_BYTES {
             if before == 0 {
                 // Single minified/blob line exceeds page budget: return a
-                // bounded preview so Aster can inspect and page past it.
+                // bounded preview so Aureole can inspect and page past it.
                 let prefix_budget = MAX_PAGE_BYTES / 3;
                 let mut preview = String::new();
                 for ch in text.chars() {
@@ -448,7 +448,7 @@ pub(super) fn prepare(cwd: &str, raw: &Value) -> Result<Prepared, String> {
 }
 
 pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared) -> Result<Value,String> {
-    // Serialize Aster file commits across conversations. External processes
+    // Serialize Aureole file commits across conversations. External processes
     // cannot be locked portably: repeat path and byte checks immediately before
     // same-directory rename; creation uses an atomic no-clobber operation.
     static WRITES: Mutex<()> = Mutex::new(());

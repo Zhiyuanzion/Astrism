@@ -25,7 +25,7 @@
 
 Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、并行协作、长期记忆和 Git 审阅整合在一个原生桌面窗口中。
 
-你可以继续使用熟悉的 Agent 和模型，也可以使用应用内置的 Aster Agent。Astrism 以项目为协作边界，帮助你减少切换终端、反复复制上下文和手动追踪任务的开销。模型、权限和协作方式由你选择，而不是由应用为不同 Agent 预先规定用途。
+你可以继续使用熟悉的 Agent 和模型，也可以使用应用内置的 Aureole Agent。Astrism 以项目为协作边界，帮助你减少切换终端、反复复制上下文和手动追踪任务的开销。模型、权限和协作方式由你选择，而不是由应用为不同 Agent 预先规定用途。
 
 ## Agent 生态
 
@@ -42,7 +42,7 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
   </table>
 </div>
 
-此外支持自定义 Agent，以及应用内置的 **Aster**。外部 Agent 需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。
+此外支持自定义 Agent，以及应用内置的 **Aureole**。外部 Agent 需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。
 
 ## 核心体验
 
@@ -50,7 +50,7 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 
 在同一个桌面窗口中新建、恢复和切换多个会话，查看流式输出、工具调用、运行状态和审批请求。支持的外部 Agent 可通过 Herdr 保活，并使用 ACP 解析结构化交互事件；原有 CLI 会话可继续使用。
 
-**Stella** 是随时可用的个人 AI 搭档，可以了解项目、回答操作问题、查看 Agent 实时状态并协助组织任务。**Aster** 是独立的应用内 Agent，拥有自己的会话、原生工具调用和审批流程，无需启动外部 CLI 或 MCP 服务。它通过配置的模型网关运行。
+**Stella** 是随时可用的个人 AI 搭档，可以了解项目、回答操作问题、查看 Agent 实时状态并协助组织任务。**Aureole** 是独立的应用内 Agent，拥有自己的会话、原生工具调用和审批流程，无需启动外部 CLI 或 MCP 服务。它通过配置的模型网关运行。
 
 ### 以项目为中心的协作
 
@@ -85,7 +85,7 @@ Stella 按需读取项目和记忆，不默认遍历所有项目。数据主要�
 ## 开始使用
 
 1. 从 [Releases](https://github.com/Zhiyuanzion/Astrism/releases) 获取已发布的版本，或按下方说明自行构建。
-2. 在首次启动引导或「插件」页面配置需要的 Agent；使用 Aster 或 Stella 前配置相应模型网关。
+2. 在首次启动引导或「插件」页面配置需要的 Agent；使用 Aureole 或 Stella 前配置相应模型网关。
 3. 添加一个项目文件夹，在项目下创建会话。
 4. 点击项目文件夹进入 Project Hub，通过 Worktree、群聊或星图组织并行工作。
 
@@ -121,15 +121,15 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 - [examples/](examples/)：插件示例与验证脚本
 
 
-## Aster 内置工具
+## Aureole 内置工具
 
-Aster 在当前项目工作树内直接调用文件、Git、项目/会话、Galaxia、Lumen、Mirage 和 Iris 工具，不依赖 MCP。文件读取 `read_file` 会返回 `行号:内容哈希|原文`、文件 revision 与分页信息；`write_file` 支持绑定 revision 的局部替换、插入、删除及显式新建。审批期间文件若被其他进程修改，需要重新读取、重新确认；不自动重定位旧锚点或覆盖已存在文件。支持 UTF-8、LF/CRLF，保留现有换行习惯。只读协作不会执行写入或命令。
+Aureole 在当前项目工作树内直接调用文件、Git、项目/会话、Galaxia、Lumen、Mirage 和 Iris 工具，不依赖 MCP。文件读取 `read_file` 会返回 `行号:内容哈希|原文`、文件 revision 与分页信息；`write_file` 支持绑定 revision 的局部替换、插入、删除及显式新建。审批期间文件若被其他进程修改，需要重新读取、重新确认；不自动重定位旧锚点或覆盖已存在文件。支持 UTF-8、LF/CRLF，保留现有换行习惯。只读协作不会执行写入或命令。
 
-Aster 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天默认常驻文件、Git 和命令工具，通过 `load_tools` 加载计划更新、项目会话和插件工具。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aster 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
+Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天默认常驻文件、Git 和命令工具，通过 `load_tools` 加载计划更新、项目会话和插件工具。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aureole 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
 
-### Aster 原生 LSP（可选）
+### Aureole 原生 LSP（可选）
 
-Aster 的 `lsp_query` 支持定义、引用、Hover 和文件符号查询，通过 stdio 的 LSP JSON-RPC 而非 MCP。插件管理 → Aster → **LSP 语言服务器（可信工作树 · JSON）** 配置已经安装的语言服务器。例如：
+Aureole 的 `lsp_query` 支持定义、引用、Hover 和文件符号查询，通过 stdio 的 LSP JSON-RPC 而非 MCP。插件管理 → Aureole → **LSP 语言服务器（可信工作树 · JSON）** 配置已经安装的语言服务器。例如：
 
 ```json
 [

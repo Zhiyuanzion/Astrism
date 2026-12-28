@@ -1,8 +1,8 @@
 import { buildAgentManifest } from "../agents/factory.js";
 
 export const AGENT_DEF = {
-  key: "native", aliases: ["aster", "astrism-aster", "astrism aster", "astrism-native", "astrism native"], dispatchKey: "native",
-  swarmAgentType: "native", magpieId: "native", name: "Aster", shortName: "Aster",
+  key: "native", aliases: ["aureole", "astrism-aureole", "astrism aureole", "aster", "astrism-aster", "astrism aster", "astrism-native", "astrism native"], dispatchKey: "native",
+  swarmAgentType: "native", magpieId: "native", name: "Aureole", shortName: "Aureole",
   theme: { color: "#6989b8", badge: "A" }, accent: "blue", icon: "aster",
   avatar: "assets/agents/aster.svg",
   description: "独立的内置 Agent，通过 Magpie 选择模型，在应用中执行 Astrism 原生工具；不启动 CLI、Herdr 或 MCP 服务。",

@@ -1,4 +1,4 @@
-//! Hypernova: an explicit, per-Aster-session alignment/approval/execution state
+//! Hypernova: an explicit, per-Aureole-session alignment/approval/execution state
 //! machine. It is not a thinking level and never grants new tool permissions.
 use crate::commands::{herdr::AgentChatSession, agent_engine::TraceHandle};
 use crate::models::{now_ms,AppState};
@@ -84,13 +84,42 @@ pub struct QuestionItem{
 #[serde(default)]
 struct Scope{cwd:String,git_dir:String,branch:String}
 
+/// Base conversation state is independent of Hypernova's execution claim.
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(default)]
+pub struct AsterSessionState {
+    pub goal:String,
+    pub collaboration_mode:String,
+    pub proposed_plan:Option<PlanProposal>,
+    generation:String,
+}
+impl Default for AsterSessionState {
+    fn default()->Self {Self{goal:String::new(),collaboration_mode:default_collab_mode(),proposed_plan:None,generation:String::new()}}
+}
+#[derive(Debug,Clone,Serialize,Deserialize)]
+pub struct PlanProposal {
+    pub markdown:String,
+    pub revision:String,
+    scope:Scope,
+}
+#[derive(Debug,Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanAcceptance {
+    pub source_session_id:String,
+    pub revision:String,
+}
+fn invalidate_proposal(s:&mut AsterSessionState){
+    s.proposed_plan=None;s.generation=nonce();
+}
+fn proposal_revision(id:&str,s:&AsterSessionState,scope:&Scope,markdown:&str)->String{
+    let bytes=serde_json::to_vec(&json!({"session":id,"generation":s.generation,"goal":s.goal,"scope":scope,"markdown":markdown})).unwrap_or_default();
+    Sha256::digest(bytes).iter().map(|b|format!("{b:02x}")).collect()
+}
 #[derive(Debug,Clone,Serialize,Deserialize)]
 #[serde(default)]
 pub struct HypernovaState{
     pub session_id:String,pub enabled:bool,
-    #[serde(default="default_collab_mode")]
-    pub collaboration_mode:String,
-    pub proposed_plan:Option<String>,
+    pub aster:AsterSessionState,
     pub phase:String,pub goal:String,
     pub questions:Vec<String>,pub question_items:Vec<QuestionItem>,pub notes:Vec<String>,
     pub plan:Vec<PlanStep>,pub plan_revision:String,
@@ -101,7 +130,7 @@ pub struct HypernovaState{
     approved_revision:Option<String>,claim_id:Option<String>,claim_started:bool,
 }
 impl Default for HypernovaState{
-    fn default()->Self{Self{session_id:String::new(),enabled:false,collaboration_mode:default_collab_mode(),proposed_plan:None,phase:idle(),goal:String::new(),questions:vec![],question_items:vec![],notes:vec![],plan:vec![],
+    fn default()->Self{Self{session_id:String::new(),enabled:false,aster:AsterSessionState::default(),phase:idle(),goal:String::new(),questions:vec![],question_items:vec![],notes:vec![],plan:vec![],
         plan_revision:String::new(),network_allowed:false,allow_workspace_writes:false,route_group:None,
         wake_at_ms:None,last_error:None,updated_at_ms:0,lead_model:None,lead_effort:None,lead_actual_effort:None,lead_route_downgraded:false,alignment_source:None,swarm_room_id:None,swarm_turn:None,
         scope:Scope::default(),answers:vec![],routes:BTreeMap::new(),group_snapshot:None,approved_revision:None,claim_id:None,claim_started:false}}
@@ -138,7 +167,23 @@ fn write_file<T:Serialize>(path:&Path,value:&T)->Result<(),String>{
     crate::commands::write_atomic(path,&serde_json::to_vec_pretty(value).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
 }
 fn read_unlocked(config:&Path,id:&str)->Result<HypernovaState,String>{
-    let value:HypernovaState=read_file(&state_path(config,id)?)?.unwrap_or_else(||HypernovaState{session_id:id.into(),..Default::default()});
+    let value:HypernovaState=match read_file::<Value>(&state_path(config,id)?)? {
+        Some(raw)=>{
+            let mut state:HypernovaState=serde_json::from_value(raw.clone()).map_err(|_|"会话状态损坏")?;
+            if raw.get("aster").is_none(){
+                // Old persisted plans were never scope/revision-bound. Retain
+                // the goal and mode, but require a new reviewed proposal.
+                if !state.enabled {
+                    state.aster.goal=std::mem::take(&mut state.goal);
+                    state.aster.collaboration_mode=if raw["collaboration_mode"]=="plan" {"plan"}else{"default"}.into();
+                    state.questions.clear();state.question_items.clear();state.notes.clear();state.answers.clear();
+                    state.plan.clear();state.plan_revision.clear();state.approved_revision=None;
+                }
+            }
+            state
+        },
+        None=>HypernovaState{session_id:id.into(),..Default::default()},
+    };
     if value.session_id!=id{return Err("Hypernova 会话标识不匹配".into());}Ok(value)
 }
 fn read(config:&Path,id:&str)->Result<HypernovaState,String>{
@@ -147,7 +192,7 @@ fn read(config:&Path,id:&str)->Result<HypernovaState,String>{
 fn edit(config:&Path,id:&str,f:impl FnOnce(&mut HypernovaState)->Result<(),String>)->Result<HypernovaState,String>{
     let _g=IO.lock().unwrap_or_else(|e|e.into_inner());
     let mut s=read_unlocked(config,id)?;
-    f(&mut s)?;s.updated_at_ms=now_ms();write_file(&state_path(config,id)?,&s)?;Ok(s)
+    f(&mut s)?;s.updated_at_ms=now_ms().max(s.updated_at_ms.saturating_add(1));write_file(&state_path(config,id)?,&s)?;Ok(s)
 }
 fn emit(app:Option<&AppHandle>,s:&HypernovaState){if let Some(app)=app{let _=app.emit(EVENT,s);}}
 fn groups_unlocked(config:&Path)->Result<Vec<RouteGroup>,String>{Ok(read_file(&base(config).join("groups.json"))?.unwrap_or_default())}
@@ -157,7 +202,7 @@ fn current_group(config:&Path,id:Option<&str>)->Result<Option<RouteGroup>,String
 }
 async fn session(state:&AppState,id:&str)->Result<AgentChatSession,String>{
     let s=state.agent_sessions.read().await.iter().find(|s|s.id==id).cloned().ok_or("找不到会话")?;
-    if !super::native_agent::is_native(&s.agent){return Err("Hypernova 仅支持 Aster 原生会话".into());}
+    if !super::native_agent::is_native(&s.agent){return Err("Hypernova 仅支持 Aureole 原生会话".into());}
     Ok(s)
 }
 fn scope(cwd:&str)->Result<Scope,String>{
@@ -185,6 +230,20 @@ fn invalidate(s:&mut HypernovaState){
     s.phase=if s.goal.is_empty(){idle()}else{"aligning".into()};
     s.last_error=None;
 }
+fn revise_conditions(s:&mut HypernovaState,note:String){
+    s.notes.push(note);
+    invalidate(s);s.plan.clear();s.questions.clear();s.question_items.clear();
+    s.last_error=Some("条件已更新，发送消息继续对齐，旧计划已失效".into());
+}
+fn reset_task(s:&mut HypernovaState){
+    invalidate(s);s.answers.clear();s.questions.clear();s.question_items.clear();s.notes.clear();
+    s.plan.clear();s.wake_at_ms=None;s.swarm_room_id=None;s.swarm_turn=None;
+    s.lead_model=None;s.lead_effort=None;s.lead_actual_effort=None;s.lead_route_downgraded=false;
+    s.alignment_source=None;s.routes.clear();
+}
+fn active_turn(id:&str)->Result<bool,String>{
+    Ok(super::run_control::herdr_running_turns()?.iter().any(|r|r.session_id==id))
+}
 fn revision(s:&HypernovaState)->String{
     let plan:Vec<_>=s.plan.iter().map(|t|json!({"id":t.id,"task":t.task,"complexity":t.complexity,"requires_write":t.requires_write})).collect();
     let bytes=serde_json::to_vec(&json!({"session":s.session_id,"scope":s.scope,"goal":s.goal,"answers":s.answers,"notes":s.notes,
@@ -203,6 +262,7 @@ pub async fn hypernova_configure(app:AppHandle,state:State<'_,AppState>,session_
     let sess=session(&state,&session_id).await?;
     let actual=session_scope(&sess).await?;
     recover_interrupted(&state.config_path,&session_id)?;
+    if patch.enabled.is_some()&&active_turn(&session_id)?{return Err("请等待当前会话完成后切换模式".into());}
     if let Some(Some(ref id))=patch.route_group{current_group(&state.config_path,Some(id))?;}
     let result=edit(&state.config_path,&session_id,|s|{
         if s.phase=="executing"{return Err("执行中；请先取消 Hypernova".into());}
@@ -212,6 +272,12 @@ pub async fn hypernova_configure(app:AppHandle,state:State<'_,AppState>,session_
         if let Some(v)=patch.allow_workspace_writes{s.allow_workspace_writes=v;}
         if let Some(v)=patch.route_group{s.route_group=v;}
         if let Some(v)=patch.wake_at_ms{s.wake_at_ms=v;}
+        if before.0!=s.enabled{
+            s.goal.clear();reset_task(s);
+            if s.enabled {s.wake_at_ms=patch.wake_at_ms.flatten();}
+            // Base Plan is independent but an old proposal is no longer valid.
+            invalidate_proposal(&mut s.aster);
+        }
         if before!=(s.enabled,s.network_allowed,s.allow_workspace_writes,s.route_group.clone(),s.wake_at_ms)||s.scope!=actual{
             invalidate(s);s.scope=actual;
         }
@@ -225,14 +291,22 @@ pub async fn hypernova_add_note(app:AppHandle,state:State<'_,AppState>,session_i
     let note=note.trim().to_owned();
     if note.is_empty(){return Err("补充说明不能为空".into());}
     let _=session(&state,&session_id).await?;
+    let running=active_turn(&session_id)?;
     let result=edit(&state.config_path,&session_id,|s|{
-        if matches!(s.phase.as_str(),"completed"|"failed"|"cancelled"){
-            return Err("当前任务已结束，无法补充说明".into());
+        if !s.enabled {
+            if !running{return Err("当前没有执行中的 Aureole 轮次，请直接发送消息".into());}
+            // The ordinary turn already invalidated the previous proposal.
+            // Its live queue only accepts notes before its completion gate.
+            super::native_agent::user_input::push_live_note(&session_id,note.clone())?;
+            return Ok(())
         }
-        s.notes.push(note.clone());
+        if s.phase=="executing"{return Err("请先取消执行，再修改条件并重新审核计划".into());}
+        if matches!(s.phase.as_str(),"completed"|"failed"|"cancelled"){
+            return Err("当前任务已结束，请发送新的任务".into());
+        }
+        revise_conditions(s,note.clone());
         Ok(())
     })?;
-    super::native_agent::user_input::push_live_note(&session_id, note);
     emit(Some(&app),&result);Ok(result)
 }
 #[tauri::command]
@@ -241,14 +315,14 @@ pub async fn hypernova_set_goal(app:AppHandle,state:State<'_,AppState>,session_i
     let sess=session(&state,&session_id).await?;
     let actual=session_scope(&sess).await?;
     let result=edit(&state.config_path,&session_id,|s|{
-        if s.phase=="executing"{return Err("执行中；请先取消 Hypernova".into());}
-        s.goal=goal.clone();
-        s.scope=actual;
-        if s.goal.is_empty(){
-            s.questions.clear();s.question_items.clear();s.notes.clear();s.answers.clear();
-            if !s.enabled{s.phase=idle();}
-        }else if s.enabled&&matches!(s.phase.as_str(),"idle"|"completed"|"failed"|"cancelled"){
-            s.phase="aligning".into();
+        if s.enabled {
+            if s.phase=="executing"{return Err("执行中；请先取消 Hypernova".into());}
+            if s.goal!=goal||s.scope!=actual{
+                s.goal=goal.clone();s.scope=actual;reset_task(s);
+            }
+        }else if s.aster.goal!=goal{
+            if active_turn(&session_id)?{return Err("请等待当前会话完成，或使用插话补充本轮".into());}
+            s.aster.goal=goal.clone();invalidate_proposal(&mut s.aster);
         }
         Ok(())
     })?;
@@ -259,10 +333,13 @@ pub async fn hypernova_set_mode(app:AppHandle,state:State<'_,AppState>,session_i
     let mode=mode.trim().to_ascii_lowercase();
     if !matches!(mode.as_str(),"default"|"plan"){return Err("协作模式仅支持 default 或 plan".into());}
     let _=session(&state,&session_id).await?;
+    if active_turn(&session_id)?{return Err("请等待当前会话完成后切换模式".into());}
     let result=edit(&state.config_path,&session_id,|s|{
-        if s.phase=="executing"{return Err("执行中；请先取消 Hypernova".into());}
-        s.collaboration_mode=mode.clone();
-        if mode=="default"{s.proposed_plan=None;}
+        if s.enabled{return Err("请先退出 Hypernova，再切换基础协作模式".into());}
+        if active_turn(&session_id)?{return Err("请等待当前会话完成后切换模式".into());}
+        if s.aster.collaboration_mode!=mode{
+            s.aster.collaboration_mode=mode.clone();invalidate_proposal(&mut s.aster);
+        }
         Ok(())
     })?;
     emit(Some(&app),&result);Ok(result)
@@ -453,26 +530,64 @@ pub(crate) async fn run_due(app:&AppHandle,state:&AppState,claim:DueClaim)->Resu
     result
 }
 
+fn accept_proposal(config:&Path,source_id:&str,target_id:&str,actual:&Scope,revision_id:&str)->Result<(HypernovaState,PlanProposal),String>{
+    let _g=IO.lock().unwrap_or_else(|e|e.into_inner());
+    let mut source=read_unlocked(config,source_id)?;
+    let proposal=source.aster.proposed_plan.clone().ok_or("没有当前已审阅计划")?;
+    if (source_id!=target_id&&active_turn(source_id)?)||source.enabled||source.aster.collaboration_mode!="plan"||proposal.scope!=*actual||
+        proposal.revision!=revision_id||proposal_revision(source_id,&source.aster,actual,&proposal.markdown)!=revision_id {
+        return Err("计划版本或当前工作树已变化，请重新规划".into());
+    }
+    if source_id!=target_id {
+        let mut target=read_unlocked(config,target_id)?;
+        if target.enabled||target.aster.collaboration_mode!="default"||target.aster.proposed_plan.is_some()||!target.aster.generation.is_empty(){
+            return Err("新会话已配置其他协作任务".into());
+        }
+        target.aster.goal=source.aster.goal.clone();
+        invalidate_proposal(&mut target.aster);
+        target.updated_at_ms=now_ms().max(target.updated_at_ms.saturating_add(1));
+        write_file(&state_path(config,target_id)?,&target)?;
+    }
+    source.aster.collaboration_mode="default".into();
+    invalidate_proposal(&mut source.aster);
+    source.updated_at_ms=now_ms().max(source.updated_at_ms.saturating_add(1));
+    write_file(&state_path(config,source_id)?,&source)?;
+    Ok((source,proposal))
+}
 pub(crate) async fn dispatch(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,model:Option<&str>,
-    thinking:Option<&str>,mode:Option<&str>,trace:&TraceHandle)->Result<Value,String>{
-    let s=recover_interrupted(&state.config_path,&session.id)?;
+    thinking:Option<&str>,mode:Option<&str>,acceptance:Option<PlanAcceptance>,trace:&TraceHandle)->Result<Value,String>{
+    let mut s=recover_interrupted(&state.config_path,&session.id)?;
+    if let Some(accepted)=acceptance{
+        let source=self::session(state,&accepted.source_session_id).await?;
+        let actual=session_scope(session).await?;
+        if session_scope(&source).await?!=actual{return Err("源计划与执行会话工作树不同".into());}
+        if source.id!=session.id&&active_turn(&source.id)?{return Err("源计划会话正在更新".into());}
+        let (source_state,proposal)=accept_proposal(&state.config_path,&source.id,&session.id,&actual,&accepted.revision)?;
+        emit(Some(app),&source_state);
+        s=read(&state.config_path,&session.id)?;
+        if source.id!=session.id{emit(Some(app),&s);}
+        let exact_prompt=format!("请执行以下已确认的实施计划（版本 {}）：\n\n{}",proposal.revision,proposal.markdown);
+        return super::native_agent::run_with_collab(app,state,session,&exact_prompt,model,thinking,mode,"default",&s.aster.goal,trace).await;
+    }
     if !s.enabled{
-        let mut enriched=String::new();
-        if !s.goal.trim().is_empty(){
-            enriched.push_str(&format!("[当前会话目标]\n{}\n",s.goal.trim()));
-        }
-        if !s.notes.is_empty(){
-            enriched.push_str(&format!("[用户补充说明]\n{}\n",s.notes.join("\n")));
-        }
-        let final_prompt=if enriched.is_empty(){prompt.to_owned()}else{format!("{enriched}\n{prompt}")};
-        let collab=if s.collaboration_mode=="plan"{"plan"}else{"default"};
-        let result=super::native_agent::run_with_collab(app,state,session,&final_prompt,model,thinking,mode,collab,trace).await;
-        if collab=="plan" {
-            if let Ok(ref val)=result {
-                if let Some(plan_md)=val["reply"].as_str().and_then(extract_proposed_plan) {
-                    if let Ok(updated)=edit(&state.config_path,&session.id,|n|{n.proposed_plan=Some(plan_md);Ok(())}) {
-                        emit(Some(app),&updated);
-                    }
+        let collab=if s.aster.collaboration_mode=="plan"{"plan"}else{"default"};
+        let prepared=edit(&state.config_path,&session.id,|n|{
+            if n.enabled||n.aster.collaboration_mode!=collab{return Err("协作模式已变化，请重新发送".into());}
+            invalidate_proposal(&mut n.aster);Ok(())
+        })?;
+        let actual=if collab=="plan"{Some(session_scope(session).await?)}else{None};
+        emit(Some(app),&prepared);
+        let result=super::native_agent::run_with_collab(app,state,session,prompt,model,thinking,mode,collab,&prepared.aster.goal,trace).await;
+        if let (Some(scope),Ok(val))=(actual,result.as_ref()) {
+            if let Some(plan_md)=val["reply"].as_str().and_then(extract_proposed_plan) {
+                if session_scope(session).await?==scope {
+                    if let Ok(updated)=edit(&state.config_path,&session.id,|n|{
+                        if n.enabled||n.aster.collaboration_mode!="plan"||n.aster.generation!=prepared.aster.generation{
+                            return Err("规划条件已变化，旧计划不再有效".into());
+                        }
+                        let revision=proposal_revision(&session.id,&n.aster,&scope,&plan_md);
+                        n.aster.proposed_plan=Some(PlanProposal{markdown:plan_md,revision,scope});Ok(())
+                    }){emit(Some(app),&updated);}
                 }
             }
         }

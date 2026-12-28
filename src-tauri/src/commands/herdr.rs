@@ -1132,7 +1132,7 @@ pub(crate) async fn run_agent_terminal(
     model: Option<&str>,
 ) -> Result<String, String> {
     if super::native_agent::is_native(agent_type) {
-        return Err("Aster 是应用内代理，请通过新建对话使用，不启动终端".into());
+        return Err("Aureole 是应用内代理，请通过新建对话使用，不启动终端".into());
     }
 
     let custom_cmd = {
@@ -1920,9 +1920,10 @@ async fn dispatch_chat_turn(
     app: &AppHandle, state: &AppState, session: &AgentChatSession, prompt: &str,
     model: Option<&str>, thinking: Option<&str>, attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
+    plan_acceptance: Option<super::hypernova::PlanAcceptance>,
 ) -> Result<Value, String> {
     let mut run = crate::agent_hooks::Run::begin_checked(app, session).await?;
-    let mut result = Box::pin(dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode)).await;
+    let mut result = Box::pin(dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode, plan_acceptance)).await;
     if let Some(watch) = run.trail.take() {
         let files = watch.finish().await;
         if let Ok(value) = &mut result {
@@ -1946,7 +1947,9 @@ async fn dispatch_chat_inner(
     thinking: Option<&str>,
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
+    plan_acceptance: Option<super::hypernova::PlanAcceptance>,
 ) -> Result<Value, String> {
+    if plan_acceptance.is_some()&&!super::native_agent::is_native(&session.agent){return Err("仅 Aureole 支持执行已审阅计划".into());}
     let canonical = crate::plugins::agents::canonical_key(&session.agent).unwrap_or(&session.agent);
     let trace = super::agent_engine::TraceHandle::start(
         "chat",
@@ -1967,13 +1970,13 @@ async fn dispatch_chat_inner(
             }
         }
         if attachments.as_ref().is_some_and(|items| !items.is_empty()) {
-            let err = "Aster 当前仅支持文本输入".to_string();
+            let err = "Aureole 当前仅支持文本输入".to_string();
             trace.finish_err(&err);
             return Err(err);
         }
         trace.set_transport("native-agent", None);
-        trace.stage("Aster", "内置模型工具循环", "active", 0, "直接调用 Magpie", None);
-        let turn = Box::pin(super::hypernova::dispatch(app, state, session, prompt, model, thinking, approval_mode.as_deref(), &trace));
+        trace.stage("Aureole", "内置模型工具循环", "active", 0, "直接调用 Magpie", None);
+        let turn = Box::pin(super::hypernova::dispatch(app, state, session, prompt, model, thinking, approval_mode.as_deref(), plan_acceptance, &trace));
         let res = super::run_control::controlled(app, &session.id, turn).await;
         match &res {
             Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
@@ -2141,6 +2144,7 @@ pub async fn herdr_agent_send(
     thinking: Option<String>,
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
+    plan_acceptance: Option<super::hypernova::PlanAcceptance>,
 ) -> Result<Value, String> {
     let session = state
         .agent_sessions
@@ -2167,7 +2171,7 @@ pub async fn herdr_agent_send(
 
     let result = Box::pin(dispatch_chat_turn(
         &app, &state, &session, &prompt, effective_model.as_deref(),
-        effective_thinking.as_deref(), attachments, approval_mode,
+        effective_thinking.as_deref(), attachments, approval_mode, plan_acceptance,
     )).await;
 
     if let Err(err) = &result {
@@ -2237,7 +2241,7 @@ fn validate_native_cwd(cwd: &str) -> Result<PathBuf, String> {
 
 fn build_native_agent_argv(session: &AgentChatSession) -> Result<Vec<String>, String> {
     if super::native_agent::is_native(&session.agent) {
-        return Err("Aster 在 Astrism 内运行，没有外部 CLI".into());
+        return Err("Aureole 在 Astrism 内运行，没有外部 CLI".into());
     }
     let key = normalize_agent_key(&session.agent);
     let agent = validate_native_cli_token(&key, "代理名称")?;
