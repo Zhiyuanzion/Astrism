@@ -30,6 +30,8 @@ with sync_playwright() as pw:
       const {api}=await import("/scripts/api.js");
       const {store}=await import("/scripts/store.js");
       const {initHerdrView}=await import("/scripts/views/herdr.js");
+      window.browserCalls=[];
+      api.browserPanel=async(sid,action,extra={})=>{browserCalls.push([sid,action,extra]);return {url:"http://localhost:3000"};};
       window.sideCalls=[]; window.mainCalls=[]; window.cancelCalls=[];
       api.herdrAgentCatalog=async()=>({source:"fixture",models:[{id:"full",label:"Full",thinking:["high"]}]});
       api.hypernovaGet=async id=>({session_id:id,enabled:false,phase:"idle",plan:[],notes:[],questions:[],collaboration_mode:"default",updated_at_ms:1});
@@ -52,6 +54,19 @@ with sync_playwright() as pw:
       window.view=initHerdrView(document.getElementById("app"));
       await view.selectSession("chat-main");
     }""")
+    page.locator("#library-more").click()
+    page.get_by_role("menuitem",name="开发浏览器",exact=True).click()
+    browser_panel=page.locator("#dev-browser-panel")
+    expect(browser_panel).to_be_visible()
+    page.wait_for_function("browserCalls.some(c=>c[1]==='open')")
+    browser_panel.locator("[data-browser-url]").fill("http://localhost:3000")
+    browser_panel.get_by_role("button",name="打开",exact=True).click()
+    page.wait_for_function("browserCalls.some(c=>c[1]==='navigate'&&c[2].url==='http://localhost:3000')")
+    browser_panel.get_by_role("button",name="刷新",exact=True).click()
+    page.wait_for_function("browserCalls.some(c=>c[1]==='reload')")
+    browser_panel.get_by_role("button",name="关闭浏览器").click()
+    expect(browser_panel).to_be_hidden()
+    page.wait_for_function("browserCalls.some(c=>c[1]==='close'&&c[0]==='chat-main')")
     expect(page.locator("#herdr-sidechat-open")).to_be_hidden()
     expect(page.locator("#library-more")).to_be_visible()
     main=page.locator("#herdr-prompt-input")

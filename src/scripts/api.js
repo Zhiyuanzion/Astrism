@@ -1122,6 +1122,7 @@ async function invokeCmd(cmd, args = {}) {
 }
 
 export const api = {
+  browserPanel: (sessionId, action, extra={}) => invokeCmd("browser_panel",{sessionId,action,...extra}),
   bridgeStatus: () => invokeCmd("hub_mcp_info"),
   agentEngineListTraces: () => invokeCmd("agent_engine_list_traces"),
   agentEngineClearTraces: () => invokeCmd("agent_engine_clear_traces"),

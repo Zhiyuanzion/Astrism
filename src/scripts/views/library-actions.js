@@ -48,6 +48,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   // of rendering individual toolbar buttons.
   const topbarActions = [
     ["#herdr-sidechat-open", "旁聊"],
+    ["#dev-browser-open", "开发浏览器"],
     ["#lumen-session-btn", "Lumen"],
     ["#galaxia-open", "Galaxia"],
     ["#chief-starmap-open", "星图"],
