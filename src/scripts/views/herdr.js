@@ -1,3 +1,4 @@
+import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
 import { openArchModal } from "./iris-arch.js";
 import { flyStellaAvatar } from "./stella-avatar.js";
 import { createStreamRenderer } from "./herdr-stream.js";
@@ -14,7 +15,7 @@ import {
   agentPermissionFor, agentServiceKey,
 } from "../chat-display.js";
 import { api } from "../api.js";
-import { openCodePreview, closeCodePreview, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
+import { openCodePreview, closeCodePreview, closeProjectFiles, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
   createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
   NEW_FILES,
@@ -4015,7 +4016,7 @@ export function initHerdrView(container, hooks = {}) {
             onSelect: () => openFolderChat(folder.id),
           },
           {
-            label: "项目逻辑图",
+            label: "Iris 功能地图",
             onSelect: () => openLogic(folder.path),
           },
           {
@@ -4684,14 +4685,40 @@ export function initHerdrView(container, hooks = {}) {
     });
   }
 
-  function openCreateSwarmDialog() {
+  registerFeatureNavigation(async (action,d,id)=>{
+    const cwd=d.scope.cwd;
+    if(action==="stella"&&store.nexus.brainTurnId)throw Error("Stella 正在回复，请在这轮结束后再添加功能。");
+    if(action==="room"&&!d.rooms.some(r=>r.id===id&&d.links.rooms.includes(id)))throw Error("此群聊已不在项目内");
+    if(action==="session"&&!d.sessions.some(r=>r.id===id&&d.links.sessions.includes(id)))throw Error("会话已不在项目内");
+    let created=null;
+    if(action==="aster"){
+      created=await api.herdrAgentCreate("native",cwd,"Iris · "+d.title,null,null);
+      if(!created?.id)throw Error("Aster 会话未创建");
+      registerChat(created);
+      try{await api.irisFeatureCatalog(cwd,"link",{...refOf(d),kind:"session",target:created.id});}
+      catch(e){throw Error("Aster 空会话已创建，但功能未关联："+String(e?.message||e));}
+      setDraft(created.id,"请用 iris_project_features 查看本会话关联的功能「"+d.title+"」，说明其实现依据。");
+    }
+    document.querySelector("dialog.iris-arch-dialog")?.close();closeProjectFiles();
+    if(created)return openById(created.id,true);
+    if(action==="git")return openGit(cwd);
+    if(action==="session")return openById(id,true);
+    if(action==="create")return openCreateSwarmDialog(d);
+    if(action==="stella"){stageFeature("stella",d);openChief();const input=subpanelPaneEl.querySelector("#chief-input");if(input)mountFeatureChip("stella",input);return;}
+    if(action==="room"){stageFeature("room:"+id,d);openSwarmRoom(id);}
+  });
+  function openCreateSwarmDialog(feature=null) {
     openNewSwarmModal({
       agentSvgFn: (t) => agentSvg(t, customAgentIconByType),
-      projectFolders,
+      projectFolders: feature?.scope ? [{path:feature.scope.cwd}] : projectFolders,
       getAgentModelOptions: (agentType) => catalogModelOptions(agentType),
       ensureAgentCatalog: (agentType) => ensureAgentCatalog(agentType),
       isAgentCatalogLoaded: (agentType) => isAgentCatalogLoaded(agentType),
-      onCreated: (roomId) => {
+      onCreated: async (roomId) => {
+        if(feature?.scope&&roomId){
+          try{const d=await api.irisFeatureCatalog(feature.scope.cwd,"link",{...refOf(feature),kind:"room",target:roomId});stageFeature("room:"+roomId,d);}
+          catch(e){await showAlertDialog({title:"已创建群聊，但功能未关联",message:String(e?.message||e)});return;}
+        }
         sidebarSig = "";
         renderSidebar();
         if (roomId) openSwarmRoom(roomId);

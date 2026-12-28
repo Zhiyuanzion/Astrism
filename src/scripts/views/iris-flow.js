@@ -392,6 +392,7 @@ export function createFlow({open,initial,onState}){
   }
   const resize=new ResizeObserver(()=>draw());resize.observe(plot);
   return {root,draw,state,
+    openAt(file,line){const found=model?.points.filter(p=>p.file===file&&p.line===line);if(found?.length!==1)return false;go(found[0].id);return true;},
     setMode(next){if(next!==mode){remember();destination=null;seeking=false;results.hidden=true;if(next==="flow"&&map?.list[group]&&map.owner[focus]?.id!==group)focus=model.order.find(q=>map.owner[q.id].id===group).id;mode=next;activeEdge=null;selectedSite=null;}draw()},
     setData(g){
       if(data===g)return;

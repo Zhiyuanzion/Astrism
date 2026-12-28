@@ -1,3 +1,4 @@
+import {pendingFeature,clearFeature,mountFeatureChip} from "./iris-feature-context.js";
 import { getService } from "../plugins/services.js";
 import {
   gateway, downloads, dreaming, gatewayModels, KIND_LABELS, STEP_STATUS_MAP,
@@ -90,6 +91,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const stopBtn = paneEl.querySelector("#chief-stop-btn");
   const defaultHint = inputEl.placeholder;
   inputEl.value = chiefDraft;
+  mountFeatureChip("stella",inputEl);
   inputEl.addEventListener("input", () => { chiefDraft = inputEl.value; });
   function syncChiefControls() {
     const busy = !!chiefTurn;
@@ -697,6 +699,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   }
 
   async function runChief(clean) {
+    const feature=pendingFeature("stella");
     const turn = { id: newChiefId(), stopping: false, next: "" };
     chiefTurn = turn;
     store.nexus.brainTurnId = turn.id;
@@ -709,13 +712,16 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       paintFeed();
     } else onStateChange?.();
     try {
-      const res = await api.nexusAskBrain(clean, buildLiveContextSnapshot(), {
+      const res = await api.nexusAskBrain(clean, feature?null:buildLiveContextSnapshot(), {
+        cwd:feature?.cwd,irisFeature:feature?.reference,
         turnId: turn.id,
         // Local-only metadata for an explicit project lookup; not prompt context.
-        knownProjects: (getProjectFolders?.() || []).filter(f => f.path).map(f => ({path:f.path,name:f.name || ""})),
+        knownProjects: feature?[]:(getProjectFolders?.() || []).filter(f => f.path).map(f => ({path:f.path,name:f.name || ""})),
       });
+      if(feature)clearFeature("stella",feature);
       applyNexusStateSnapshot(res?.state || await api.nexusLoadState());
     } catch (err) {
+      if(feature&&!chiefDraft)chiefDraft=clean;
       store.nexus.messages.push({
         id: "err-" + turn.id, role: "nexus",
         content: "调用失败 " + String(err?.message || err), timestamp_ms: Date.now(),

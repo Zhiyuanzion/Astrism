@@ -38,7 +38,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("back","后退 (Ctrl+[)","back")}
     ${iconButton("forward","前进 (Ctrl+])","forward")}</div>`);
   bar.insertAdjacentHTML("beforeend",`<div class="library-nav">
-    <button type="button" class="library-icon project-action" id="library-logic" title="项目逻辑图 · 功能与调用关系" hidden>逻辑图</button>
+    <button type="button" class="library-icon project-action" id="library-logic" title="Iris 项目功能地图 · 用途、实现与讨论" hidden>功能地图</button>
     <button type="button" class="library-icon project-action" id="library-git" title="Git · Commit / Push / 开 PR" hidden>Git</button>
     ${iconButton("files","浏览项目文件 (Ctrl+Shift+E)","folder")}
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}

@@ -1145,6 +1145,8 @@ pub struct ChatCompletionTurn {
     pub tool_calls: Vec<ToolCallItem>,
     #[allow(dead_code)]
     pub finish_reason: Option<String>,
+    /// Provider-reported input token count, when the gateway returns usage.
+    pub prompt_tokens: Option<usize>,
 }
 
 #[derive(Default)]
@@ -1153,9 +1155,17 @@ struct StreamAccumulator {
     finish_reason: Option<String>,
     done: bool,
     stream_error: Option<String>,
+    prompt_tokens: Option<usize>,
 }
 
 impl StreamAccumulator {
+    fn ingest_usage(&mut self,event:&Value) {
+        if let Some(n)=event["usage"]["prompt_tokens"].as_u64()
+            .or_else(||event["usage"]["input_tokens"].as_u64())
+            .and_then(|n| usize::try_from(n).ok()).filter(|n|*n>0) {
+            self.prompt_tokens=Some(n);
+        }
+    }
     fn ingest_tool_calls(&mut self, list: &[Value]) {
         for (pos, tc) in list.iter().enumerate() {
             let idx = tc
@@ -1230,6 +1240,7 @@ fn chat_stream_deltas(
             acc.done = true;
         }
         if let Some(event) = data.and_then(|data| serde_json::from_str::<Value>(data).ok()) {
+            acc.ingest_usage(&event);
             if let Some(error) = event.get("error").filter(|e| !e.is_null()) {
                 acc.stream_error = Some(error["message"].as_str().unwrap_or("模型接口报告流错误").to_string());
             }
@@ -1677,6 +1688,7 @@ pub(super) async fn stream_chat_with_tools(
     let mut complete_json_response = false;
     if accumulated.trim().is_empty() && acc.tool_calls.is_empty() {
         if let Ok(parsed) = serde_json::from_slice::<Value>(&raw_buf) {
+            acc.ingest_usage(&parsed);
             let choice = &parsed["choices"][0];
             complete_json_response = choice["message"].is_object();
             if parsed.get("error").is_some_and(|e| !e.is_null()) {
@@ -1704,11 +1716,13 @@ pub(super) async fn stream_chat_with_tools(
         return Err(format!("Magpie 模型未完成响应（{}）", acc.finish_reason.as_deref().unwrap_or_default()));
     }
     let finish_reason = acc.finish_reason.clone();
+    let prompt_tokens = acc.prompt_tokens;
     let tool_calls = acc.finish();
     Ok(ChatCompletionTurn {
         content: accumulated,
         tool_calls,
         finish_reason,
+        prompt_tokens,
     })
 }
 
@@ -1720,6 +1734,16 @@ mod tests {
         parse_usage_summary,
     };
     use serde_json::json;
+
+    #[test]
+    fn reported_prompt_tokens_survive_split_stream_usage_event() {
+        let input=b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":600,\"completion_tokens\":20}}\n\ndata: [DONE]\n\n";
+        let mut acc=super::StreamAccumulator::default();
+        let mut pending=Vec::new();
+        for part in input.chunks(7) {super::chat_stream_deltas(&mut pending,part,&mut acc);}
+        assert_eq!(acc.prompt_tokens,Some(600));
+        assert!(acc.done);
+    }
 
     #[test]
     fn handles_split_utf8_and_unterminated_gateway_events() {

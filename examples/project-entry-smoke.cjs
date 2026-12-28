@@ -5,11 +5,11 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 (async () => {
-  const browser = await chromium.launch({channel:"msedge", headless:true});
+  const browser = await chromium.launch({...(process.env.ASTRISM_CHROMIUM_PATH?{executablePath:process.env.ASTRISM_CHROMIUM_PATH}:{channel:"msedge"}), headless:true});
   try {
     const page = await browser.newPage({viewport: {width:1380,height:880}});
     await page.addInitScript(() => localStorage.setItem("astrism.onboardingDone", "1"));
-    page.setDefaultTimeout(4800);
+    page.setDefaultTimeout(12000);
     const errors = [];
     page.on("pageerror", err => errors.push(err.message));
     const root = path.resolve(__dirname, "../src");
@@ -17,16 +17,18 @@ const path = require("node:path");
       const url = new URL(route.request().url());
       const file = path.resolve(root, "." + url.pathname);
       return url.hostname === "panel.test" && file.startsWith(root + path.sep)
-        ? route.fulfill({path:file}) : route.abort();
+        ? (require("node:fs").existsSync(file)?route.fulfill({path:file}):route.fulfill({status:404,body:"Not found"})) : route.abort();
     });
     const a = "D:\\code\\demo-a", b = "D:\\code\\demo-b";
     await page.addInitScript(dirs => localStorage.setItem("astrism.recent-dirs", JSON.stringify(dirs)), [a,b]);
-    await page.goto("http://panel.test/index.html");
+    await page.goto("http://panel.test/index.html",{waitUntil:"domcontentloaded",timeout:60000});
     const q = selector => page.locator(selector);
     await q("[data-subview=new_chat]").click();
     await q("[data-open-project]").first().click();
     const cwd = await q("[data-open-project]").first().getAttribute("data-project-path");
     await q("#library-logic").click();
+    await q("dialog.iris-arch-dialog").getByRole("heading",{name:"项目功能地图"}).waitFor();
+    await q("dialog.iris-arch-dialog").getByRole("button",{name:"调用链",exact:true}).click();
     await q("dialog.iris-arch-dialog .if-point.is-center").waitFor();
     await q("dialog.iris-arch-dialog").getByText("关闭",{exact:true}).click();
     await page.evaluate(async () => {

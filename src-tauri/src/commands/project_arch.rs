@@ -6,6 +6,7 @@
 //! Chinese summaries/relations via Magpie, and caches results in Lumen.
 
 mod flow;
+pub mod features;
 use crate::models::{now_ms, AppState};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};

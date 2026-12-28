@@ -65,12 +65,59 @@ pub(super) fn subject_after_project_opt_out(message: &str) -> Option<&str> {
     })
 }
 
+pub(super) fn is_read_continuation(message: &str) -> bool {
+    matches!(message.trim().to_lowercase().as_str(), "继续查" | "再查一下" | "再看看" | "继续核实" | "再检查一下" | "check again" | "look again" | "continue checking")
+}
+
+// Secondary intents are read-only. Applying the original classifier to distinct
+// clauses lets a composed request retain its first, narrow route; it never
+// promotes an ordinary conversation into a plan or delegates authority to the
+// model. A local explanation may require evidence if the user expressly requests
+// inspection of a selected/named project, not merely "解释 Git 是什么".
+pub(super) fn additional_read_purposes(message: &str, has_project: bool, named_project: bool) -> Vec<TurnPolicy> {
+    let m = message.trim().to_lowercase();
+    if subject_after_project_opt_out(&m).is_some()
+        || contains_any(&m, &["不要查", "别查", "不用查", "无需查", "不需要查", "别看", "不要看", "不用看", "不要检索", "别检索", "不需要检索", "不要扫描", "别读", "不要读", "不要回忆", "别回忆", "别搜索", "不要搜索", "don't check", "do not check", "don't read", "do not read", "don't look", "do not look", "without", "no need"]) {
+        return Vec::new();
+    }
+    let mut purposes = Vec::new();
+    for clause in m.split(['，', ',', '；', ';', '。', '\n']) {
+        let mut pieces = vec![clause];
+        for separator in ["并且", "同时", "然后", "还要", "也要", "以及", " and ", " then ", " also "] {
+            // Keep the leading verb on either side when necessary: the full
+            // clause below is also evaluated and explicit project-read wording
+            // is recognized even when "再查" connects two requests.
+            pieces = pieces.into_iter().flat_map(|p| p.split(separator)).collect();
+        }
+        pieces.push(clause);
+        for part in pieces {
+            let p = TurnPolicy::classify(part, None, has_project, false);
+            if !matches!(p, TurnPolicy::Conversation | TurnPolicy::Plan) && !purposes.contains(&p) {
+                purposes.push(p);
+            }
+        }
+    }
+
+    // Read and target signals must co-occur in a clause. A mention of a
+    // project in one conversational statement plus "看看你" in another is
+    // not a request to inspect that project.
+    for clause in m.split(['，', ',', '；', ';', '。', '\n']) {
+        let local_evidence = contains_any(clause, &["源码", "代码", "文件", "目录", "仓库", "readme", "src/", "src-tauri", "source", "file", "files", "directory", "directories", "repo", "repository", "diff", "git", "分支", "提交"]);
+        let explicit_read = contains_any(clause, &["查", "看", "核实", "检查", "读取", "搜索", "找", "inspect", "check", "read", "find", "look", "search", "show"]);
+        let scoped_local = named_project || has_project && contains_any(clause, &["当前项目", "这个项目", "本项目", "项目代码", "项目源码", "当前仓库", "current project", "this project", "current repo", "this repo"]);
+        if local_evidence && explicit_read && scoped_local && !purposes.contains(&TurnPolicy::Project) {
+            purposes.push(TurnPolicy::Project);
+        }
+    }
+    purposes
+}
+
 impl TurnPolicy {
     pub(super) fn classify(message: &str, previous_user: Option<&str>, has_project: bool, named_project: bool) -> Self {
         let m = message.trim().to_lowercase();
         // Explicit continuation of a prior lookup can inherit its *read* scope.
         // Bare acknowledgements never inherit an executable plan or tool set.
-        if matches!(m.as_str(), "继续查" | "再查一下" | "再看看" | "继续核实" | "再检查一下" | "check again" | "look again" | "continue checking") {
+        if is_read_continuation(&m) {
             return match previous_user.map(|s| Self::classify(s, None, has_project, named_project)) {
                 Some(Self::Guide) => Self::Guide,
                 Some(Self::Recall) => Self::Recall,
@@ -83,7 +130,7 @@ impl TurnPolicy {
         let status_only = subject_after_project_opt_out(&m);
         let subject = status_only.unwrap_or(&m);
         let any = |terms: &[&str]| contains_any(subject, terms);
-        let deny_lookup = any(&["不要查", "别查", "不用查", "无需查", "不需要查", "别看", "不要看", "不用看", "不要检索", "别检索", "不需要检索", "不要扫描", "don't check", "do not check"]);
+        let deny_lookup = any(&["不要查", "别查", "不用查", "无需查", "不需要查", "别看", "不要看", "不用看", "不要检索", "别检索", "不需要检索", "不要扫描", "别读", "不要读", "不要搜索", "别搜索", "不要回忆", "别回忆", "don't check", "do not check", "don't read", "do not read", "don't search", "do not search"]);
         if deny_lookup { return Self::Conversation; }
         let deny_changes = any(&["不要执行", "别执行", "不要修改", "别修改", "不要改", "别改", "只读", "don't run", "do not run", "do not modify", "read only", "read-only"]);
         let read = any(&["查", "看", "检查", "核实", "读取", "列", "找", "搜索", "有哪些", "多少", "在哪", "check", "look", "list", "read", "find", "search", "inspect", "show", "where"]);
@@ -110,7 +157,7 @@ impl TurnPolicy {
             return Self::Plan;
         }
         if memory { return Self::Recall; }
-        let session = any(&["会话记录", "聊天记录", "对话记录", "历史会话", "会话列表", "转录", "session history", "chat history", "sessions", "transcript"]);
+        let session = any(&["会话记录", "聊天记录", "对话记录", "历史会话", "会话列表", "会话内容", "聊天内容", "读会话", "转录", "session history", "chat history", "session content", "read session", "sessions", "transcript"]);
         if session && !explanation { return Self::Sessions; }
 
         if (local && (read || status) || has_project && read && any(&["这里", "这个", "当前", "check this", "inspect this"])) && !explanation { return Self::Project; }
