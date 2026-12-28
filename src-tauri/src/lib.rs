@@ -558,6 +558,7 @@ pub fn run() {
             commands::hypernova::hypernova_add_note,
             commands::hypernova::hypernova_set_goal,
             commands::hypernova::hypernova_set_mode,
+            commands::side_chat::aureole_side_chat,
             commands::aureole_agent::user_input::aureole_user_input_pending,
             commands::aureole_agent::user_input::aureole_user_input_resolve,
             herdr_stage_attachment,

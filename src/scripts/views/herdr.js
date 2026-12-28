@@ -1,3 +1,4 @@
+import { installSideChat } from "./side-chat.js";
 import { createHypernovaController, renderAureoleUserInput, renderHypernovaGoal, renderHypernovaPlan, renderHypernovaQuestions } from "./hypernova.js";
 import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
 import { openArchModal } from "./iris-arch.js";
@@ -278,6 +279,9 @@ export function initHerdrView(container, hooks = {}) {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
             <span>Lumen</span>
           </button>
+          <button type="button" class="btn btn-sm" id="herdr-sidechat-open" hidden aria-controls="herdr-sidechat" aria-expanded="false" title="打开独立旁聊">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8M8 11h5"/></svg><span>旁聊</span>
+          </button>
           <button type="button" class="btn btn-sm" id="galaxia-open" aria-controls="galaxia-panel" aria-expanded="false">
             ${icon("members",15)} <span>Galaxia</span><small></small>
           </button>
@@ -332,6 +336,21 @@ export function initHerdrView(container, hooks = {}) {
       </div>
       <div class="galaxia-resizer" id="galaxia-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
       <aside id="galaxia-panel" hidden aria-label="Galaxia 实时协作"></aside>
+      <aside id="herdr-sidechat" hidden aria-label="旁聊">
+        <header class="sidechat-header">
+          <strong>旁聊</strong>
+          <button type="button" class="btn btn-sm" data-sidechat-new title="基于当前主会话重新开始旁聊">新旁聊</button>
+          <button type="button" class="icon-mini-btn" data-sidechat-close aria-label="关闭旁聊">×</button>
+        </header>
+        <div class="sidechat-meta" data-sidechat-meta></div>
+        <div class="sidechat-feed" data-sidechat-feed aria-live="polite"></div>
+        <div class="sidechat-composer">
+          <div role="status" class="sidechat-status" data-sidechat-status></div>
+          <textarea class="harness-textarea" data-sidechat-input aria-label="旁聊消息" placeholder="问个问题…" rows="3"></textarea>
+          <button type="button" class="btn btn-sm" data-sidechat-stop hidden>停止旁聊</button>
+          <button type="button" class="btn btn-sm btn-primary" data-sidechat-send>发送</button>
+        </div>
+      </aside>
       </div>
     </div>
   `;
@@ -1342,6 +1361,25 @@ export function initHerdrView(container, hooks = {}) {
     }
     return visibleMessages(sid,detail);
   }
+  const sideChat = installSideChat(container, {
+    capture: async session => {
+      const pending = activeStreams.get(session.id)?.entry;
+      const partial = pending?.content?.trim();
+      const snapshot = await readReference({sid:session.id, session});
+      if (partial) snapshot.push({role:"assistant",text:"[进行中的回答片段] "+partial});
+      return snapshot;
+    },
+    send: (...args) => api.aureoleSideChat(...args),
+    cancel: async sid => {
+      const id = "side-chat:" + sid;
+      const running = (await api.runningHerdrTurns()).find(turn => turn.session_id === id);
+      if (!running) throw new Error("旁聊尚未开始或已经结束");
+      return api.cancelHerdrTurn(id, running.run_id);
+    },
+    selection: composerSelection,
+    quote: quoteReference,
+    copy: (button, text) => copyMessage(button, text),
+  });
   function quoteReference(text) {
     const box = activeSubView === "new_chat" ? subpanelPaneEl.querySelector("#new-chat-prompt") :
       activeSubView.startsWith("galaxia:") ? subpanelPaneEl.querySelector("#galaxia-input") :
@@ -1662,6 +1700,7 @@ export function initHerdrView(container, hooks = {}) {
     const effectiveView = viewName === "temp_chat" ? "new_chat" : viewName;
     disposeProjectHub();
     activeSubView = effectiveView;
+    if (effectiveView !== "chat") sideChat.sync(null);
     library.topState();
     const isChat = effectiveView === "chat";
     const isChief = effectiveView === "chief";
@@ -2734,6 +2773,7 @@ export function initHerdrView(container, hooks = {}) {
     const isChatSid = String(sid || "").startsWith("chat-");
     const isPastSid = String(sid || "").startsWith("past:");
     const chatSession = isChatSid ? store.herdr.agentSessions.find((s) => s.id === sid) : null;
+    sideChat.sync(chatSession && catalogKey(chatSession.agent) === "native" ? chatSession : null);
     const termSession = !isChatSid && !isPastSid ? store.herdr.sessions.find((s) => s.id === sid) : null;
     const pastEntry = isPastSid ? historySessions.find((h) => `past:${h.id}` === sid) : null;
 

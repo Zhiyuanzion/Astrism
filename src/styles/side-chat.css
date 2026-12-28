@@ -1,0 +1,40 @@
+/* Independent side conversation, aligned with the workspace's other panels. */
+#herdr-sidechat-open[hidden], #herdr-sidechat[hidden] { display: none !important; }
+#herdr-sidechat-open { flex: none; gap: 5px; color: var(--ink-soft); }
+#herdr-sidechat-open[aria-expanded=true] {
+  color: var(--blue); background: var(--blue-soft); border-color: var(--blue);
+}
+#herdr-sidechat {
+  display: flex; flex-direction: column; min-height: 0; flex: none;
+  width: clamp(300px, 38%, 440px); max-width: calc(100% - 240px);
+  margin-left: 8px; border: 1px solid var(--line-subtle, var(--line));
+  border-radius: 12px; overflow: hidden;
+  background: var(--surface-canvas, var(--surface-panel));
+  color: var(--ink); box-shadow: var(--shadow-canvas, none);
+}
+.sidechat-header {
+  min-height: 40px; display: flex; flex: none; align-items: center; gap: 8px;
+  padding: 0 12px; border-bottom: 1px solid var(--line);
+  background: var(--surface-topbar);
+}
+.sidechat-header strong { margin-right: auto; font-size: 13px; }
+.sidechat-meta { color: var(--ink-muted); font-size: 11px; padding: 8px 12px; overflow-wrap: anywhere; }
+.sidechat-feed { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; }
+.sidechat-empty { margin: 16px 4px; color: var(--ink-muted); font-size: 13px; line-height: 1.65; }
+.sidechat-message { margin: 0 0 14px; overflow-wrap: anywhere; font-size: 13px; }
+.sidechat-message > strong { display: block; font-size: 11px; color: var(--ink-muted); margin-bottom: 6px; }
+.sidechat-message.is-user { background: var(--surface-paper); border: 1px solid var(--line-subtle, var(--line)); border-radius: 10px; padding: 10px; }
+.sidechat-message.is-user .md-body { white-space: pre-wrap; }
+.sidechat-message .md-body { max-width: 100%; min-width: 0; }
+.sidechat-message .md-code-block, .sidechat-message pre { max-width: 100%; overflow: auto; }
+.sidechat-actions { display: flex; justify-content: flex-end; margin-top: 7px; }
+.sidechat-composer { margin: 0 10px 10px; border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; gap: 5px; }
+.sidechat-composer .harness-textarea { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; padding: 6px; }
+.sidechat-composer [data-sidechat-send] { justify-self: end; }
+.sidechat-status { font-size: 11px; color: var(--ink-muted); overflow-wrap: anywhere; }
+.sidechat-status:empty { display: none; }
+@container swarm-workspace (max-width: 650px) {
+  #herdr-sidechat { position: absolute; inset: 0 8px 8px auto; width: min(92%, 420px); max-width: none; z-index: 16; }
+}
+.sidechat-composer [data-sidechat-stop] { justify-self: end; }
+.sidechat-composer [hidden] { display: none !important; }
