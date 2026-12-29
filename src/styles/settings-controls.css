@@ -1253,20 +1253,17 @@
   display: none;
 }
 .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
-  color: #0052d9;
-  background: linear-gradient(120deg, rgba(0, 102, 255, 0.16), rgba(0, 200, 255, 0.18));
+  color: var(--aureole-orbit-ink);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--aureole-orbit-start) 16%, transparent), color-mix(in srgb, var(--aureole-orbit-end) 18%, transparent));
 }
 .aureole-effort.is-max .aureole-orbit {
-  box-shadow: 0 0 12px rgba(14, 148, 255, 0.34);
-}
-.aureole-effort.is-max .aureole-orbit-track > i {
-  background-image: linear-gradient(90deg, #0055ff 0%, #1698ff 52%, #00d4ff 100%);
+  box-shadow: 0 0 12px var(--aureole-orbit-glow);
 }
 .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
   width: 17.5px;
   height: 17.5px;
-  color: #005ce6;
-  filter: drop-shadow(0 0 2.5px rgba(14, 148, 255, 0.62));
+  color: var(--aureole-orbit-ink);
+  filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--aureole-orbit-mid) 62%, transparent));
   animation: aster-galaxy-glow 3s ease-in-out infinite alternate;
 }
 .aureole-effort.is-peak .aureole-effort-head [data-orbit-label] {
@@ -1843,18 +1840,15 @@
     0 0 0 1px rgba(255, 255, 255, 0.16);
 }
 :root[data-theme="dark"] .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
-  color: #d4f0ff;
-  background: linear-gradient(120deg, rgba(14, 148, 255, 0.3), rgba(56, 189, 248, 0.26));
+  color: color-mix(in srgb, var(--aureole-orbit-end) 65%, white);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--aureole-orbit-start) 30%, transparent), color-mix(in srgb, var(--aureole-orbit-end) 26%, transparent));
 }
 :root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit {
-  box-shadow: 0 0 14px rgba(38, 166, 255, 0.42);
-}
-:root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit-track > i {
-  background-image: linear-gradient(90deg, #0066ff 0%, #1ea7ff 52%, #5ce8ff 100%);
+  box-shadow: 0 0 14px var(--aureole-orbit-glow);
 }
 :root[data-theme="dark"] .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
-  color: #93ddff;
-  filter: drop-shadow(0 0 3px rgba(92, 232, 255, 0.85)) drop-shadow(0 0 7px rgba(30, 152, 255, 0.72));
+  color: var(--aureole-orbit-ink);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--aureole-orbit-end) 85%, transparent)) drop-shadow(0 0 7px color-mix(in srgb, var(--aureole-orbit-mid) 72%, transparent));
 }
 :root[data-theme="dark"] .aureole-effort.is-peak .aureole-effort-head [data-orbit-label] {
   color: #e0d7ff;
@@ -1928,18 +1922,15 @@
       0 0 0 1px rgba(255, 255, 255, 0.16);
   }
   :root[data-theme="auto"] .aureole-effort.is-max .aureole-effort-head [data-orbit-label] {
-    color: #d4f0ff;
-    background: linear-gradient(120deg, rgba(14, 148, 255, 0.3), rgba(56, 189, 248, 0.26));
+    color: color-mix(in srgb, var(--aureole-orbit-end) 65%, white);
+    background: linear-gradient(120deg, color-mix(in srgb, var(--aureole-orbit-start) 30%, transparent), color-mix(in srgb, var(--aureole-orbit-end) 26%, transparent));
   }
   :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit {
-    box-shadow: 0 0 14px rgba(38, 166, 255, 0.42);
-  }
-  :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit-track > i {
-    background-image: linear-gradient(90deg, #0066ff 0%, #1ea7ff 52%, #5ce8ff 100%);
+    box-shadow: 0 0 14px var(--aureole-orbit-glow);
   }
   :root[data-theme="auto"] .aureole-effort.is-max .aureole-orbit-stop.is-selected svg {
-    color: #93ddff;
-    filter: drop-shadow(0 0 3px rgba(92, 232, 255, 0.85)) drop-shadow(0 0 7px rgba(30, 152, 255, 0.72));
+    color: var(--aureole-orbit-ink);
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--aureole-orbit-end) 85%, transparent)) drop-shadow(0 0 7px color-mix(in srgb, var(--aureole-orbit-mid) 72%, transparent));
   }
   :root[data-theme="auto"] .aureole-effort.is-peak .aureole-effort-head [data-orbit-label] {
     color: #e0d7ff;
