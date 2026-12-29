@@ -388,6 +388,8 @@ async function invokeCmd(cmd, args = {}) {
       if (s) s.title = String(args.title || s.title);
       return null;
     }
+    case "aureole_side_chat":
+      return { reply: `[Mock] 旁聊：${String(args.prompt || "")}`, actual_model: args.model };
     case "herdr_agent_send": {
       const sid = args.sessionId;
       const sess = mockState.agentSessions.find((x) => x.id === sid);
@@ -1160,6 +1162,8 @@ export const api = {
   putAttachment: (terminal, id, instanceId) => invokeCmd("herdr_put_attachment", { terminal, id, instanceId }),
   herdrAgentSend: (sessionId, prompt, model = null, thinking = null, attachments = null, approvalMode = null, planAcceptance = null) =>
     invokeCmd("herdr_agent_send", { sessionId, prompt, model, thinking, attachments, approvalMode, ...(planAcceptance ? {planAcceptance} : {}) }),
+  aureoleSideChat: (sessionId, model, thinking, snapshot, history, prompt) =>
+    invokeCmd("aureole_side_chat", { sessionId, model, thinking, snapshot, history, prompt }),
   herdrAgentCatalog: (agent) => invokeCmd("herdr_agent_catalog", { agent }),
   hypernovaGet: (sessionId) => invokeCmd("hypernova_get", { sessionId }),
   hypernovaConfigure: (sessionId, patch) => invokeCmd("hypernova_configure", { sessionId, patch }),

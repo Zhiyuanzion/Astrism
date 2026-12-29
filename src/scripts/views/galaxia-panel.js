@@ -494,7 +494,8 @@ export function installGalaxiaPanel(container, hooks) {
     pane.replaceChildren();
     pane.__orchPaintSwarmFeed = null;
     current = null;
-    if (restore) (previousFocus?.isConnected && previousFocus.offsetHeight ? previousFocus : trigger).focus({ preventScroll: true });
+    if (restore) (previousFocus?.isConnected && previousFocus.offsetHeight ? previousFocus :
+      trigger.offsetHeight ? trigger : container.querySelector("#library-more"))?.focus({ preventScroll: true });
   }
 
   function sync({ id, tab, opening = false, skipFocus = false } = {}) {

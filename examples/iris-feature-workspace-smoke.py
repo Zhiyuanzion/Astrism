@@ -48,13 +48,16 @@ with sync_playwright() as pw:
       const create=api.herdrAgentCreate;api.herdrAgentCreate=async (...args)=>{window.created=args;return create(...args);};
     }""",cwd)
     modal=page.locator("dialog.iris-arch-dialog")
+    def open_map():
+        page.locator("#library-more").click()
+        page.get_by_role("menuitem",name="功能地图",exact=True).click()
     def card():
         project.click()
-        page.locator("#library-logic").click()
+        open_map()
         modal.get_by_role("heading",name="项目功能地图").wait_for()
         modal.locator("[data-feature-id=health]").click()
         modal.get_by_role("heading",name="健康检查").wait_for()
-    project.click();page.locator("#library-logic").click()
+    project.click();open_map()
     modal.get_by_role("button",name="理解项目",exact=True).click()
     modal.get_by_text("本页将发给已配置的 Magpie 模型的资料",exact=True).wait_for()
     assert "understand" not in page.evaluate("window.receipts")

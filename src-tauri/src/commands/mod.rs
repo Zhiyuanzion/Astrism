@@ -1,4 +1,5 @@
 pub(crate) mod aureole_agent;
+pub(crate) mod side_chat;
 pub(crate) mod hypernova;
 pub mod agent_engine;
 pub mod agents;
