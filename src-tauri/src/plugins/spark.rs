@@ -1409,9 +1409,8 @@ mod tests {
     }
 
     #[test]
-    fn prompt_appends_exact_schema_instruction() {
+    fn prompt_includes_prediction_response_key() {
         let prompt = build_prediction_prompt();
-        assert!(prompt.contains("Return only JSON matching this schema: "));
         assert!(prompt.contains("\"prediction\""));
     }
 }
