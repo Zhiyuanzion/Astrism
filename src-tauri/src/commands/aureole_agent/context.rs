@@ -323,7 +323,7 @@ impl Catalog {
         let (active, deferred) = defs.into_iter().partition(|d| {
             let key = name(d);
             WORKTREE_READS.contains(&key)
-                || matches!(key, "write_file" | "run_command" | "read_command_output" | "lsp_query" | "request_user_input")
+                || matches!(key, "write_file" | "run_command" | "read_command_output" | "lsp_query" | "request_user_input" | "read_skill")
         });
         let mut this = Self { active, deferred };
         this.refresh();

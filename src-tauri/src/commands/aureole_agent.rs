@@ -285,6 +285,12 @@ fn local_defs() -> Vec<Value> {
         json!({"type":"function","function":{"name":"read_command_output","description":"分页继续读取当前会话已批准执行的 run_command 输出（stdout/stderr）。",
             "parameters":{"type":"object","properties":{"output_id":{"type":"string"},"stream":{"type":"string","enum":["stdout","stderr"]},"offset":{"type":"integer","minimum":0},"max_bytes":{"type":"integer","minimum":1}},"required":["output_id"],"additionalProperties":false}}}),
     ]);
+    let skills = crate::builtin_skills::AUREOLE_SKILLS;
+    let descriptions = skills.iter().map(|skill| format!("{}: {}", skill.id, skill.description())).collect::<Vec<_>>().join("; ");
+    defs.push(json!({"type":"function","function":{"name":"read_skill",
+        "description":format!("按需阅读一个内置技能的指导全文。用户显式请求 /技能名时，或确实适合当前任务时调用；不改变权限，不强制执行。可用技能：{descriptions}"),
+        "parameters":{"type":"object","properties":{"name":{"type":"string","enum":skills.iter().map(|skill|skill.id).collect::<Vec<_>>()}},
+        "required":["name"],"additionalProperties":false}}}));
     defs.push(lsp::definition());
     defs
 }
@@ -506,6 +512,11 @@ async fn command(session_id: &str, cwd: &str, args: &Value) -> Result<Value, Str
 async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut args: Value) -> Result<String,String> {
     // Native is bound to its current worktree; Stella performs explicitly
     // requested cross-project discovery in the global workspace.
+    if name == "read_skill" {
+        let id = args["name"].as_str().ok_or("缺少技能名称")?;
+        let skill = crate::builtin_skills::aureole_skill(id).ok_or("未找到内置技能")?;
+        return Ok(compact(json!({"name":skill.id,"content":skill.content})));
+    }
     if name == "lsp_query" {
         let config = {
             let cfg = state.config.read().await;
@@ -610,6 +621,16 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
     {
         let cfg = state.config.read().await;
         super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
+    }
+    if name=="webdev" {
+        let app=app.ok_or("没有桌面开发浏览器")?;
+        if super::webdev::mutating(&args) {
+            if readonly{return Err("当前为只读模式".into());}
+            if !auto_approve && !super::approvals::native_consent(app,session,name,&args.to_string()).await? {
+                return Err("用户拒绝此浏览器操作".into());
+            }
+        }
+        return super::webdev::execute(app,&session.id,args).await.map(compact);
     }
     if native::plugin_for(name).is_some() {
         if matches!(name,"lumen_get_state"|"lumen_update_state"|"galaxia_disperse"|"galaxia_handoff"|"iris_edit_intent"|"iris_project_features"){
@@ -803,6 +824,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
     let thinking = exact_thinking(thinking,&plugin_cfg);
     let hypernova_exec = matches!(policy, RunPolicy::HypernovaWrite { .. });
     let mut defs = local_defs();
+    if cfg!(target_os="windows") && app.is_some() && matches!(policy,RunPolicy::Normal) {defs.push(super::webdev::definition());}
     defs.extend(native::native_definitions(&cfg));
     if !cfg.is_plugin_disabled("lumen") { defs.push(context::history_definition()); }
     let mut defs = filter_defs(defs, &plugin_cfg, readonly)?;
@@ -1238,6 +1260,26 @@ mod tests {
         }
         assert_eq!(&headless.iter().find(|d|d["function"]["name"] == "read_file").unwrap()["function"]["parameters"], read);
 
+    }
+
+    #[tokio::test]
+    async fn packaged_skills_are_discoverable_and_loaded_on_demand() {
+        let cfg = plugins::agents::AgentPluginConfig::default();
+        let catalog = context::Catalog::new(local_defs(), &cfg);
+        let skill_def = catalog.active.iter().find(|d| d["function"]["name"] == "read_skill").unwrap();
+        let schema = &skill_def["function"];
+        assert!(schema["description"].as_str().unwrap().contains("diagnosing-bugs"));
+        assert!(!schema["description"].as_str().unwrap().contains("# Diagnosing bugs"));
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(dir.path(), HubConfig::default());
+        for skill in crate::builtin_skills::AUREOLE_SKILLS {
+            let result = base_call(&state, &Default::default(), "read_skill", json!({"name":skill.id})).await.unwrap();
+            let loaded: Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(loaded["name"], skill.id);
+            assert_eq!(loaded["content"], skill.content);
+        }
+        assert!(base_call(&state, &Default::default(), "read_skill", json!({"name":"../secret"})).await.is_err());
+        assert!(base_call(&state, &Default::default(), "read_skill", json!({"name":"nonexistent"})).await.is_err());
     }
 
     #[tokio::test]

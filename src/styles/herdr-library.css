@@ -488,3 +488,11 @@
   .project-hub-topbar-slot { gap:3px; }
   .library-icon.project-action { padding-inline:3px; }
 }
+
+#dev-browser-panel { flex: 1 0 45%; min-width: 280px; display:flex; flex-direction:column; margin-left:8px; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--surface-paper); }
+#dev-browser-panel[hidden] {display:none}
+#dev-browser-panel header,#dev-browser-panel form {display:flex; gap:4px; align-items:center; padding:6px 8px; border-bottom:1px solid var(--line);}
+#dev-browser-panel header strong {flex:1;font-size:13px;}
+#dev-browser-panel input {flex:1;min-width:0;color:var(--ink);background:var(--surface-hover);border:1px solid var(--line);border-radius:5px;padding:4px 7px;}
+#dev-browser-panel [data-browser-status] {padding:4px 8px;color:var(--ink-muted);font-size:11px;}
+#dev-browser-panel [data-browser-page] {flex:1;min-height:0;background:var(--surface-paper);}

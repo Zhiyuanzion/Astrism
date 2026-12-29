@@ -505,7 +505,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({let handler: fn(tauri::ipc::Invoke<tauri::Wry>)->bool = tauri::generate_handler![
             hub_load_config,
             hub_save_config,
             herdr_approvals_pending,
@@ -559,6 +559,7 @@ pub fn run() {
             commands::hypernova::hypernova_set_goal,
             commands::hypernova::hypernova_set_mode,
             commands::side_chat::aureole_side_chat,
+            commands::webdev::browser_panel,
             commands::aureole_agent::user_input::aureole_user_input_pending,
             commands::aureole_agent::user_input::aureole_user_input_resolve,
             herdr_stage_attachment,
@@ -631,7 +632,10 @@ pub fn run() {
             galaxia_clear_room,
             galaxia_post_message,
             galaxia_proactive_ping
-        ])
+        ]; move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            if invoke.message.webview().label() == "astrism-dev-browser" {invoke.resolver.reject("开发浏览器不能调用应用命令");true}
+            else {handler(invoke)}
+        }})
         .run(tauri::generate_context!())
         .expect("error while running Astrism");
 }

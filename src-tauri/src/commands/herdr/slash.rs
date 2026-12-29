@@ -358,6 +358,14 @@ pub(super) fn collect_agent_slash_commands(
 
     let mut budget = MAX_SLASH_SCAN_FILES;
     match key {
+        "native" => {
+            if let Some(project) = cwd {
+                scan_skill_dirs(&project.join(".agents").join("skills"), &mut budget, &mut commands, &mut seen);
+            }
+            for skill in crate::builtin_skills::AUREOLE_SKILLS {
+                push_slash_cmd(&mut commands, &mut seen, skill.id, skill.description(), false, "skill", None);
+            }
+        }
         "claude" => {
             for (cmd, desc) in [
                 ("/compact", "压缩当前对话上下文"),
