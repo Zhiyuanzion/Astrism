@@ -158,7 +158,7 @@ pub(super) fn definition() -> Value {
     })
 }
 
-fn parse_questions(args: &Value) -> Result<Vec<UserInputQuestion>, String> {
+pub(super) fn parse_questions(args: &Value) -> Result<Vec<UserInputQuestion>, String> {
     if args.as_object().map_or(true, |o| o.len()!=1 || !o.contains_key("questions")) {
         return Err("request_user_input 参数只能包含 questions".into());
     }
@@ -256,7 +256,7 @@ pub fn aureole_user_input_pending() -> Vec<PendingUserInput> {
         .unwrap_or_default()
 }
 
-fn validate_answers(questions: &[UserInputQuestion], answers: HashMap<String, Vec<String>>) -> Result<UserInputResponse,String> {
+pub(super) fn validate_answers(questions: &[UserInputQuestion], answers: HashMap<String, Vec<String>>) -> Result<UserInputResponse,String> {
     if answers.len() != questions.len() {
         return Err("请回答每道问题，不得包含未知问题".into());
     }

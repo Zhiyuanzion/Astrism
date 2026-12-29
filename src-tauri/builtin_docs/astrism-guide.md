@@ -51,6 +51,13 @@ Windows 会话右上角「··· → 开发浏览器」打开独立 WebView2 面
 
 「··· → 旁聊」在主任务运行时开启独立临时讨论，仅继承打开时的可见上下文，不会自动插入主对话；可单独停止，点击引用才把回答加入主会话未发送草稿。
 
+## aureole-cli-terminal | Aureole 终端客户端与项目终端
+关键词：终端|TUI|CLI|Aureole|PowerShell|PTY|命令行|aureole.exe|会话恢复|项目终端
+
+Windows 发布构建同时提供独立控制台程序 aureole.exe；从项目目录启动，使用 --models 查看可用 Magpie 模型，-C 项目目录 --model 模型ID 启动对话。--sessions 列出终端会话，--resume 会话ID 恢复，/help 查看交互命令。终端复用 Aureole 原生工具、按需 Skill、流式输出、Lumen 上下文、Hook 和交互审批；权限默认继承原配置，也能明确指定 confirm、readonly、acceptEdits、yolo。CLI 只读取桌面配置，拥有独立会话元数据。当前为逐行交互，Iris 图形、Galaxia 派发及开发浏览器仍使用桌面版。
+
+Astrism 桌面项目对话的「··· → 项目终端」启动本地 Shell（Windows 默认 PowerShell），支持真实 PTY/ConPTY、ANSI 颜色、键盘输入、Ctrl+C、调整大小。终端独立于 Agent 会话，按来源对话保活；切换对话或视图不会结束，返回时恢复终端与滚动历史。显式关闭面板才结束该 Shell；有意分离的后台进程可能继续运行。此终端由人直接操作，Aureole 仍使用原生 run_command 工具。
+
 ## galaxia | Galaxia 三级星图与 Dispersion 分光
 关键词：Galaxia|Dispersion|星图|分光|色散|子代理|委派|协作|并行|confirm|auto|3分钟
 

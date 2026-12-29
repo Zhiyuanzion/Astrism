@@ -333,6 +333,7 @@ pub fn run() {
             CURRENT_DARK_MODE.store(initial_dark, Ordering::Release);
 
             app.manage(agent_hooks::Hooks::new(config_dir.join("agent-hooks.json")));
+            app.manage(commands::project_terminal::Terminals::default());
             let mcp = match tauri::async_runtime::block_on(
                 mcp_bridge::McpBridge::start_for_app(app.handle().clone()),
             ) {
@@ -402,6 +403,7 @@ pub fn run() {
                                 commands::herdr::acp_transport::shutdown_all_relays(&state),
                             )
                             .await;
+                            quit_app.state::<commands::project_terminal::Terminals>().shutdown().await;
                             quit_app.exit(0);
                         });
                     }
@@ -560,6 +562,8 @@ pub fn run() {
             commands::hypernova::hypernova_set_mode,
             commands::side_chat::aureole_side_chat,
             commands::webdev::browser_panel,
+            commands::project_terminal::project_terminal_open,
+            commands::project_terminal::project_terminal_action,
             commands::aureole_agent::user_input::aureole_user_input_pending,
             commands::aureole_agent::user_input::aureole_user_input_resolve,
             herdr_stage_attachment,
@@ -639,3 +643,6 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Astrism");
 }
+
+/// Run the independent Aureole terminal frontend.
+pub fn run_aureole_tui() -> Result<(), String> { commands::aureole_agent::tui::run() }

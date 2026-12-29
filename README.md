@@ -55,6 +55,7 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 ### 以项目为中心的协作
 
 - **Project Hub**：围绕同一个项目查看文件夹、会话、工作树和任务状态。
+- **项目终端**：在项目对话的「更多操作」中打开独立本地 Shell（Windows 默认 PowerShell），支持交互式程序、ANSI 颜色、键盘输入和调整尺寸。终端以当前对话的工作目录启动，不占用 Agent 自己的终端；切换对话时终端继续运行，回到原对话即可继续操作；显式关闭终端会结束 Shell。
 - **Galaxia 群聊**：创建项目绑定的群聊，通过 @ 提及组织多个 Agent 交流，成员保留独立会话与按需共享的上下文。
 - **Galaxia / Dispersion**：通过总星图、项目星图与对话星图观察任务关系，将目标拆分为可并行推进的任务，支持确认或自动委派。
 
@@ -139,6 +140,25 @@ Aureole 的 `lsp_query` 支持定义、引用、Hover 和文件符号查询，�
 ```
 
 程序、项目均须为真实绝对路径，一条语言/扩展名和工作树组合只能匹配一个服务器。每个工作树必须单独明确配置；不会自动安装、启动项目内程序或读取项目自定义的服务器启动配置。语言服务器本身是用户授权的本机进程，可能执行索引、构建或读取项目配置，不是 OS 沙箱；请仅配置受信的程序和项目。Windows 使用真实 .exe，不能使用 .cmd、.bat、Shell 包装。工具路径严格限当前工作树，过滤跨工作树定义/引用，拒绝服务器要求的工作区编辑/执行命令。模型使用 0 基 UTF-16 行列位置；单次查询 45 秒，结束正常 shutdown/exit 或超时回收。首次索引太慢时可能超时，按需重试；不保留常驻服务器。未配置时明确报错，可继续使用文件、文本搜索等工具。
+
+### Aureole 终端客户端（TUI）
+
+不启动 Astrism 桌面窗口，也能在终端中运行 Aureole。终端客户端复用同一模型网关、项目工具、Hashline 修改、LSP、Lumen 会话压缩与自定义工具 Hooks，而非另外实现一套 Agent。先在 Astrism 中配置 Magpie，或用 `--config` 指定已有配置文件。
+
+```powershell
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
+# 查看可选模型
+src-tauri/target/release/aureole.exe --models
+# 在指定目录启动会话
+src-tauri/target/release/aureole.exe -C D:/code/project --model MODEL_ID
+# 列出、恢复终端会话
+src-tauri/target/release/aureole.exe --sessions
+src-tauri/target/release/aureole.exe --resume chat-tui-SESSION_ID
+```
+
+支持流式回复、工具状态、计划列表、交互式提问和逐次写入/命令确认；默认沿用 Aureole 权限设置，也可通过 `--permission confirm` 或 `--permission readonly` 覆盖本次启动；显式选择 `acceptEdits` 自动批准文件修改，`yolo` 自动批准变更及本地命令。命令将在项目中作为本地进程运行，不是操作系统沙箱。按 `Ctrl+C` 中断并退出，下一次可以恢复记录；输入 `/help` 查看命令。配置只读取，不覆盖桌面配置；终端拥有独立的会话元数据，不能直接恢复桌面面板的会话。异常终止后，如同一会话提示锁定，需确认没有其他进程占用再删除对应的 `.lock` 文件。
+
+当前版本的终端界面为逐行交互，不含全屏窗口布局。Iris 功能/源码查询可用，但图形渲染、桌面浏览器及需要桌面面板的 Galaxia 派发仍需 Astrism 桌面端。
 
 ## 许可证
 

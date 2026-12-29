@@ -243,7 +243,7 @@ pub async fn plugin_configure(
     Ok(plugin.info(&cfg))
 }
 
-async fn invoke(state: &AppState, id: &str, command: &str, params: Value) -> Result<Value, String> {
+pub(crate) async fn invoke(state: &AppState, id: &str, command: &str, params: Value) -> Result<Value, String> {
     let plugin = registered(id)?;
     let (cfg, mut changed) = permit(state, plugin, Some(command)).await?;
     tokio::select! {
