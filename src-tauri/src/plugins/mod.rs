@@ -24,7 +24,7 @@ use tauri::{
 use tokio::sync::watch;
 
 const API_VERSION: u32 = 1;
-const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, "magpie"];
+const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, "magpie", "local-llm", "aria2"];
 const PLUGINS: &[Plugin] = &[
     gateway::PLUGIN,
     magpie::PLUGIN,
@@ -32,7 +32,6 @@ const PLUGINS: &[Plugin] = &[
     aria2::PLUGIN,
     lumen::PLUGIN,
     mirage::PLUGIN,
-    spark::PLUGIN,
     trail::PLUGIN,
     agents::claude::PLUGIN,
     agents::codex::PLUGIN,

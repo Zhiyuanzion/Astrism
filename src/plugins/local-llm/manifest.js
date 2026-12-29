@@ -8,6 +8,7 @@ export default {
   name: "本地推理",
   version: "1.0.0",
   apiVersion: 1,
+  defaultDisabled: true,
   author: "Astrism",
   category: "模型服务",
   icon: "local-llm",

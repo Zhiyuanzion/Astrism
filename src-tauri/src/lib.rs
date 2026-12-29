@@ -78,6 +78,23 @@ fn load_persisted_config(path: &PathBuf) -> HubConfig {
     if let Ok(content) = std::fs::read_to_string(path) {
         if let Ok(mut cfg) = serde_json::from_str::<HubConfig>(&content) {
             migrate_legacy_plugin_ids(&mut cfg);
+            // Spark is not bundled in this pre-release. Release any legacy
+            // Codex setting takeover while retaining the user's saved policies.
+            if cfg.plugins.spark.codex_original_setting.is_some() {
+                let mut restored = cfg.clone();
+                restored.plugins.enabled_plugins.remove("spark");
+                restored.plugins.disabled_plugins.insert("spark".into());
+                match plugins::spark::sync_codex_takeover(&mut restored.plugins) {
+                    Ok(()) => {
+                        if let Ok(data) = serde_json::to_vec_pretty(&restored) {
+                            if commands::write_atomic(path, &data).is_ok() {
+                                cfg = restored;
+                            }
+                        }
+                    }
+                    Err(err) => eprintln!("恢复 Spark 的 Codex 设置失败: {err}"),
+                }
+            }
             return cfg;
         }
     }

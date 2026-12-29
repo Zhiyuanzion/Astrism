@@ -9,7 +9,6 @@ import trail from "./trail/manifest.js";
 import iris from "./iris/manifest.js";
 import lumen from "./lumen/manifest.js";
 import mirage from "./mirage/manifest.js";
-import spark from "./spark/manifest.js";
 import galaxia from "./galaxia/manifest.js";
 import stella from "./stella/manifest.js";
 import swarmRooms from "./swarm-rooms/manifest.js";
@@ -61,11 +60,6 @@ export const bundled = [
     load: () => import("./mirage/index.js"),
     preview: () => import("./mirage/preview.js"),
     style: new URL("./mirage/style.css", import.meta.url).href,
-  },
-  {
-    manifest: spark,
-    load: () => import("./spark/index.js"),
-    preview: () => import("./spark/preview.js"),
   },
   {
     manifest: galaxia,
