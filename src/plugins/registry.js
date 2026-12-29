@@ -2,6 +2,7 @@
 // only its manifest. Modules, service requests and CSS are loaded on activation.
 import { adapterManifest } from "./agent-adapter/manifest.js";
 import gateway from "./magpie/manifest.js";
+import localLlm from "./local-llm/manifest.js";
 import downloads from "./aria2/manifest.js";
 import trail from "./trail/manifest.js";
 import iris from "./iris/manifest.js";
@@ -23,6 +24,12 @@ export const bundled = [
     load: () => import("./magpie/index.js"),
     preview: () => import("./magpie/preview.js"),
     style: new URL("./magpie/style.css", import.meta.url).href,
+  },
+  {
+    manifest: localLlm,
+    load: () => import("./local-llm/index.js"),
+    preview: () => import("./local-llm/preview.js"),
+    style: new URL("./local-llm/style.css", import.meta.url).href,
   },
   {
     manifest: downloads,

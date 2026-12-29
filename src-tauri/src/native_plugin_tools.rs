@@ -580,8 +580,8 @@ pub(crate) fn native_definitions(cfg: &crate::plugins::PluginConfig) -> Vec<Valu
         }
         let mut description = def["description"].as_str().unwrap_or_default().to_owned();
         description.push_str("。项目目录与所属会话由 Aureole 当前工作上下文提供，不接受跨项目路由。");
-        if matches!(name.as_str(), "galaxia_disperse" | "galaxia_handoff" | "lumen_update_state" | "iris_edit_intent") {
-            description.push_str(" 实际变更或委派通过当前对话的逐次审批；preview_only 的色散预览不会派发任务。");
+        if name == "galaxia_disperse" {
+            description.push_str(" preview_only 仅预览，不派发任务。");
         }
         Some(json!({"type":"function","function":{
             "name":name,

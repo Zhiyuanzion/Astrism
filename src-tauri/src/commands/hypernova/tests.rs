@@ -150,6 +150,7 @@ async fn actual_alignment_approval_and_four_tier_galaxia_execution_use_native_ga
                         .expect("worker should request a tier model");
                     assert!(TIERS.contains(&tier),"unexpected worker tier: {tier}");
                     assert!(seen_tiers.insert(tier.to_owned()),"duplicate worker tier: {tier}");
+                    assert!(payload["messages"].to_string().contains(&format!("Inspect {tier}")));
                     assert_eq!(payload["reasoning_effort"],if tier=="simple"{"low"}else{"high"});
                     stop(json!({"status":"complete","result":format!("Observed {tier} fixture facts")}))
                 }

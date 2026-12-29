@@ -484,7 +484,7 @@ export function renderAureoleUserInput(host, prompt, { onSubmit, onCancel } = {}
     if (host.hidden || !host.isConnected || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
     const tag = String(document.activeElement?.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || document.activeElement?.isContentEditable) return;
-    if (e.key >= "1" && e.key <= "4") {
+    if (/^[1-9]$/.test(e.key)) {
       const optIdx = Number(e.key) - 1;
       const targetQ = qs[stepIdx];
       if (!targetQ || !Array.isArray(targetQ.options) || optIdx >= targetQ.options.length) return;

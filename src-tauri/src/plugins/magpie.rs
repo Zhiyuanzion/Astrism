@@ -1147,6 +1147,7 @@ pub struct ChatCompletionTurn {
     pub finish_reason: Option<String>,
     /// Provider-reported input token count, when the gateway returns usage.
     pub prompt_tokens: Option<usize>,
+    pub cached_tokens: Option<usize>,
 }
 
 #[derive(Default)]
@@ -1156,10 +1157,18 @@ struct StreamAccumulator {
     done: bool,
     stream_error: Option<String>,
     prompt_tokens: Option<usize>,
+    cached_tokens: Option<usize>,
 }
 
 impl StreamAccumulator {
     fn ingest_usage(&mut self,event:&Value) {
+        let usage = &event["usage"];
+        if let Some(n) = usage["prompt_tokens_details"]["cached_tokens"].as_u64()
+            .or_else(|| usage["input_tokens_details"]["cached_tokens"].as_u64())
+            .or_else(|| usage["prompt_cache_hit_tokens"].as_u64())
+            .and_then(|n| usize::try_from(n).ok()) {
+            self.cached_tokens = Some(n);
+        }
         if let Some(n)=event["usage"]["prompt_tokens"].as_u64()
             .or_else(||event["usage"]["input_tokens"].as_u64())
             .and_then(|n| usize::try_from(n).ok()).filter(|n|*n>0) {
@@ -1320,7 +1329,8 @@ pub(super) async fn stream_chat(
 }
 
 const MAX_REFUSED_PARAM_RETRIES: usize = 2;
-const DROPPABLE_PARAMS: [&str; 4] = [
+const DROPPABLE_PARAMS: [&str; 5] = [
+    "stream_options",
     "reasoning_effort",
     "tool_choice",
     "parallel_tool_calls",
@@ -1360,6 +1370,7 @@ fn record_refused_params(base_url: &str, model: &str, params: &[&'static str]) {
 
 fn droppable_param(name: &str) -> Option<&'static str> {
     match name.trim().to_ascii_lowercase().as_str() {
+        "stream_options" | "stream_options.include_usage" => Some("stream_options"),
         "reasoning_effort" => Some("reasoning_effort"),
         "tool_choice" => Some("tool_choice"),
         "parallel_tool_calls" => Some("parallel_tool_calls"),
@@ -1412,13 +1423,13 @@ fn scan_refused_params_text(text: &str, out: &mut HashSet<&'static str>) {
     });
     let is_unsupported_re = IS_UNSUPPORTED_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:^|[\s"'`\\:(])(reasoning_effort|tool_choice|parallel_tool_calls|tools)(?:["'`\\)]|\s)+(?:is|are)\s+(?:not\s+supported|unsupported|not\s+permitted|not\s+allowed)\b"#,
+            r#"(?i)(?:^|[\s"'`\\:(])(stream_options|reasoning_effort|tool_choice|parallel_tool_calls|tools)(?:["'`\\)]|\s)+(?:is|are)\s+(?:not\s+supported|unsupported|not\s+permitted|not\s+allowed)\b"#,
         )
         .expect("valid is_unsupported regex")
     });
     let direct_re = DIRECT_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:does\s+not|doesn'?t|do\s+not|don'?t)\s+support\s+(?:the\s+)?(?:param(?:eter)?\s+)?["'`\\]*(reasoning_effort|tool_choice|parallel_tool_calls|tools)["'`\\]*\b"#,
+            r#"(?i)(?:does\s+not|doesn'?t|do\s+not|don'?t)\s+support\s+(?:the\s+)?(?:param(?:eter)?\s+)?["'`\\]*(stream_options|reasoning_effort|tool_choice|parallel_tool_calls|tools)["'`\\]*\b"#,
         )
         .expect("valid direct regex")
     });
@@ -1554,6 +1565,9 @@ fn apply_refused_params_to_payload(
     has_tool_history: bool,
 ) -> Vec<&'static str> {
     let mut dropped = Vec::new();
+    if refused.contains("stream_options") && payload.remove("stream_options").is_some() {
+        dropped.push("stream_options");
+    }
     if refused.contains("reasoning_effort") && payload.remove("reasoning_effort").is_some() {
         dropped.push("reasoning_effort");
     }
@@ -1618,7 +1632,11 @@ pub(super) async fn stream_chat_with_tools(
             payload.insert("tools".to_string(), json!(t));
             payload.insert("tool_choice".to_string(), json!("auto"));
         }
+        if delta_sink.include_usage() {
+            payload.insert("stream_options".into(), json!({"include_usage":true}));
+        }
         apply_refused_params_to_payload(&mut payload, &refused, has_tool_history);
+        let sent_stream_options = payload.contains_key("stream_options");
         let sent_reasoning_effort = payload.contains_key("reasoning_effort");
         let sent_parallel_tool_calls = payload.contains_key("parallel_tool_calls");
         let sent_tool_choice_auto =
@@ -1651,6 +1669,7 @@ pub(super) async fn stream_chat_with_tools(
             let mut newly_refused = Vec::new();
             for param in detected {
                 let present_and_droppable = match param {
+                    "stream_options" => sent_stream_options,
                     "reasoning_effort" => sent_reasoning_effort,
                     "parallel_tool_calls" => sent_parallel_tool_calls,
                     "tool_choice" => sent_tool_choice_auto,
@@ -1750,12 +1769,14 @@ pub(super) async fn stream_chat_with_tools(
     }
     let finish_reason = acc.finish_reason.clone();
     let prompt_tokens = acc.prompt_tokens;
+    let cached_tokens = acc.cached_tokens.filter(|&c| prompt_tokens.is_some_and(|n| c <= n));
     let tool_calls = acc.finish();
     Ok(ChatCompletionTurn {
         content: accumulated,
         tool_calls,
         finish_reason,
         prompt_tokens,
+        cached_tokens,
     })
 }
 
@@ -1770,12 +1791,29 @@ mod tests {
 
     #[test]
     fn reported_prompt_tokens_survive_split_stream_usage_event() {
-        let input=b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":600,\"completion_tokens\":20}}\n\ndata: [DONE]\n\n";
+        let input=b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":600,\"prompt_tokens_details\":{\"cached_tokens\":480},\"completion_tokens\":20}}\n\ndata: [DONE]\n\n";
         let mut acc=super::StreamAccumulator::default();
         let mut pending=Vec::new();
         for part in input.chunks(7) {super::chat_stream_deltas(&mut pending,part,&mut acc);}
         assert_eq!(acc.prompt_tokens,Some(600));
+        assert_eq!(acc.cached_tokens,Some(480));
         assert!(acc.done);
+    }
+
+    #[test]
+    fn usage_distinguishes_zero_from_missing_and_stream_options_can_be_declined() {
+        let mut acc = super::StreamAccumulator::default();
+        acc.ingest_usage(&json!({"usage":{"prompt_tokens":42}}));
+        assert_eq!(acc.cached_tokens, None);
+        acc.ingest_usage(&json!({"usage":{"prompt_tokens_details":{"cached_tokens":0}}}));
+        assert_eq!(acc.cached_tokens, Some(0));
+        acc.ingest_usage(&json!({"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":40}}}));
+        assert_eq!((acc.prompt_tokens, acc.cached_tokens), (Some(50), Some(40)));
+        let refused = super::parse_refused_params("Unsupported parameter: stream_options");
+        assert_eq!(refused, ["stream_options"]);
+        let mut payload = json!({"stream_options":{"include_usage":true},"tools":[{}]});
+        super::apply_refused_params_to_payload(payload.as_object_mut().unwrap(), &refused.into_iter().collect(), true);
+        assert_eq!(payload, json!({"tools":[{}]}));
     }
 
     #[test]

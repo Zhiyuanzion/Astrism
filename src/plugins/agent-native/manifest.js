@@ -8,6 +8,8 @@ export const AGENT_DEF = {
   description: "独立的内置 Agent，通过 Magpie 选择模型，在应用中执行内置工具；不启动 CLI、Herdr 或 MCP 服务。",
   permissions: [
     { value: "confirm", label: "变更审批", hint: "只读自动执行；写入、命令和派发必须逐次确认。", danger: false },
+    { value: "acceptEdits", label: "自动编辑", hint: "文件写入自动执行，命令、插件变更和派发仍需确认。", danger: false },
+    { value: "auto", label: "自动执行", hint: "文件写入、本机命令、插件变更和派发均不逐次询问。命令不在沙箱内运行。", danger: true },
     { value: "readonly", label: "只读", hint: "仅查询或渲染，不执行状态变更。", danger: false },
   ],
   thinkingLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],

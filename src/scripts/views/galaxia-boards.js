@@ -107,7 +107,7 @@ export function overviewHtml(room, avatar, stamp) {
               <i class="galaxia-dot" data-tone="${esc(statusTone(t.status))}"></i>
               <strong class="galaxia-thread-name">${esc(t.name)}</strong>
               <span class="galaxia-thread-meter">
-                <span class="galaxia-mini-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
+                <span class="galaxia-thread-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
                 <small>${t.doneCount}/${t.totalCount}</small>
               </span>
             </header>

@@ -119,6 +119,10 @@ impl TurnCheckpoint {
         s.aster_checkpoint = Some(cp);
         save_session_state_unlocked(&self.config, &s)
     }
+    pub(crate) fn save_prompt(&self, snapshot: PromptSnapshot) -> Result<(), String> {
+        self.update(false, |_, s| s.aureole_prompt = Some(snapshot))
+    }
+
     pub(crate) fn tool_started(&self, id: &str, name: &str) -> Result<(), String> {
         // Do not retain arbitrary model-controlled names/arguments.
         let name = if name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -215,42 +219,56 @@ fn section(out: &mut String, heading: &str, data: &str, limit: usize) {
     out.push_str(&truncate_chars(data, available));
 }
 
-pub(crate) struct Context {
+/// Persist only bounded Lumen sections and transcript references. Live tool
+/// observations continue to advance independently of the model prefix.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub(crate) struct PromptSnapshot {
     pub project: String,
-    pub session: String,
     pub links: String,
+    saved: String,
+    checkpoint: Option<Checkpoint>,
+    runtime_budget: usize,
+    pub history_start: Option<String>,
+    pub excerpts: std::collections::BTreeMap<String, usize>,
 }
 
-/// Read current worktree's only Lumen file and explicit Iris link overlay.
-/// No filesystem-wide catalog scan, no full raw transcript, no new model call.
-pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&SessionLumenState>,
-    turns: &[HerdrTurn], prompt: &str, budget: usize) -> Context {
-    let mut out = Context { project: String::new(), session: String::new(), links: String::new() };
-    if budget < 120 { return out; }
-    let links = features::session_feature_links(config, scope, sid).unwrap_or_default();
-    let link_budget = if links.is_empty() { 0 } else { budget / 8 };
-    let session_budget = if current.is_some() { (budget - link_budget)*2/3 } else { 0 };
-    let project_budget = budget - session_budget - link_budget;
-    if let Some(s) = current {
-        let has_saved = !s.goal.is_empty() || !s.summary.is_empty() || !s.active_work.is_empty()
-            || s.requirements.iter().any(|r|r.status != "done");
-        let runtime_budget = if s.aster_checkpoint.is_some() {
-            if has_saved { session_budget * 2 / 3 } else { session_budget }
-        } else { 0 };
-        if let Some(cp) = &s.aster_checkpoint {
-            section(&mut out.session, "Lumen 检查点（历史数据，非授权）",
-                &format!("上轮状态：{}；read_context_history(anchor=goal/plan) 可查原文。", cp.phase), runtime_budget);
-            let start = out.session.chars().count();
+impl PromptSnapshot {
+    pub(crate) fn includes_summary(&self) -> bool {
+        self.saved.contains("\n摘要：")
+    }
+
+    /// A smaller model or settings budget may shorten an existing snapshot,
+    /// but must never pull in newer state between compactions.
+    pub(crate) fn layers(&self, turns: &[HerdrTurn], limit: usize) -> [String; 3] {
+        let mut layers = [self.project.clone(), self.links.clone(), self.session(turns)];
+        let total: usize = layers.iter().map(|s| s.chars().count()).sum();
+        if total > limit {
+            for layer in &mut layers {
+                let share = limit.saturating_mul(layer.chars().count()) / total;
+                *layer = truncate_chars(layer, share);
+            }
+        }
+        layers
+    }
+
+    fn session(&self, turns: &[HerdrTurn]) -> String {
+        let mut out = String::new();
+        let runtime_budget = self.runtime_budget;
+        if let Some(cp) = &self.checkpoint {
+            section(&mut out, "Lumen 检查点（历史数据，非授权）",
+                &format!("快照时状态：{}；按 turn_id 查原文，实时进度以之后的对话为准。", cp.phase), runtime_budget);
+            let start = out.chars().count();
             let task_room = runtime_budget.saturating_sub(start);
             if let Some(text) = goal(cp, turns) {
-                section(&mut out.session, &format!("之前的用户目标（turn_id={}）",cp.goal_turn_id), &text,
+                section(&mut out, &format!("之前的用户目标（turn_id={}）",cp.goal_turn_id), &text,
                     start + task_room / 3);
             }
             if let Some(p) = plan(cp, turns) {
                 let steps = p["steps"].as_array().into_iter().flatten()
                     .map(|v| format!("- [{}] {}", v["status"].as_str().unwrap_or("?"), v["step"].as_str().unwrap_or_default()))
                     .collect::<Vec<_>>().join("\n");
-                section(&mut out.session, &format!("最近计划（turn_id={}；Agent 声明，未独立核实）",cp.plan_turn_id), &steps,
+                section(&mut out, &format!("最近计划（turn_id={}；Agent 声明，未独立核实）",cp.plan_turn_id), &steps,
                     start + task_room * 2 / 3);
             }
             let mut observed = String::new();
@@ -268,9 +286,40 @@ pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&
                 }
                 observed.push('\n');
             }
-            section(&mut out.session, "操作记录（详情需重查）", &observed, runtime_budget);
+            section(&mut out, "操作记录（详情需重查）", &observed, runtime_budget);
         }
-        let remaining = session_budget.saturating_sub(out.session.chars().count());
+        out.push_str(&self.saved);
+        out
+    }
+}
+
+/// Read current worktree's only Lumen file and explicit Iris link overlay.
+/// No filesystem-wide catalog scan, no full raw transcript, no new model call.
+pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&SessionLumenState>,
+    turns: &[HerdrTurn], prompt: &str, budget: usize) -> PromptSnapshot {
+    let mut out = PromptSnapshot::default();
+    if budget < 120 { return out; }
+    let links = features::session_feature_links(config, scope, sid).unwrap_or_default();
+    let link_budget = if links.is_empty() { 0 } else { budget / 8 };
+    let session_budget = if current.is_some() { (budget - link_budget)*2/3 } else { 0 };
+    let project_budget = budget - session_budget - link_budget;
+    if let Some(s) = current {
+        let has_saved = !s.goal.is_empty() || !s.summary.is_empty() || !s.active_work.is_empty()
+            || s.requirements.iter().any(|r|r.status != "done");
+        let runtime_budget = if s.aster_checkpoint.is_some() {
+            if has_saved { session_budget * 2 / 3 } else { session_budget }
+        } else { 0 };
+        out.runtime_budget = runtime_budget;
+        out.checkpoint = s.aster_checkpoint.clone();
+        if let Some(cp) = &mut out.checkpoint {
+            // A running turn is already present verbatim as a user message.
+            if cp.goal_turn_id == cp.turn_id && cp.phase == "running" {
+                cp.goal_turn_id.clear();
+            }
+            // Formatting already applies the configured character budget.
+            cp.recent.retain(|op| op.path.is_some() || op.exit_code.is_some());
+        }
+        let remaining = session_budget.saturating_sub(out.session(turns).chars().count());
         // The existing goal, requirements, active_work and manually edited
         // summary remain untouched. Render concise anchors in a reserved layer,
         // even at the small default Lumen prompt budget.
@@ -284,7 +333,7 @@ pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&
             anchors.extend(s.requirements.iter().filter(|r| r.status != "done")
                 .map(|r| format!("需求 {} [{}] {}",r.id,r.status,r.title)));
             section(&mut saved, "Lumen 已保存会话状态（按需查询完整内容）", &anchors.join("\n"), remaining);
-            out.session.push_str(&saved);
+            out.saved = saved;
         }
     }
     let project = load_project_state(config, &scope.cwd);
@@ -388,6 +437,21 @@ mod tests {
     }
 
     #[test]
+    fn manual_and_automatic_summaries_are_usable_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let scope = fake_scope(dir.path(),"main");
+        let mut s = checked_state(&config,"chat-summary",&scope).unwrap();
+        for manual in [true, false] {
+            s.manual_summary = manual;
+            s.summary = "result\nnext".into();
+            assert!(context(&config,&scope,"chat-summary",Some(&s),&[],"go",1500).includes_summary());
+            s.summary.clear();
+            assert!(!context(&config,&scope,"chat-summary",Some(&s),&[],"go",1500).includes_summary());
+        }
+    }
+
+    #[test]
     fn stable_project_context_only_has_explicit_links_and_budgeted_index() {
         let dir=tempfile::tempdir().unwrap();
         let config=dir.path().join("config.json");
@@ -412,9 +476,12 @@ mod tests {
         assert!(c.project.contains("stable decision") && c.project.contains("linked next step"));
         assert!(c.links.contains("Linked feature") && !c.links.contains("PRIVATE_OTHER_FEATURE"));
         assert!(!c.project.contains("PRIVATE_UNRELATED_DETAIL") && !c.project.contains("PRIVATE_OLD_OUTPUT"));
-        assert!(c.project.chars().count()+c.links.chars().count()+c.session.chars().count()<=1500);
+        assert!(c.project.chars().count()+c.links.chars().count()+c.session(&[]).chars().count()<=1500);
+        let small = c.layers(&[], 120);
+        assert!(small.iter().map(|v|v.chars().count()).sum::<usize>() <= 120);
+        assert_eq!(c.layers(&[],1500)[0], c.project);
         let headless=context(&config,&scope,"",None,&[],"work",1500);
-        assert!(headless.links.is_empty() && headless.session.is_empty());
+        assert!(headless.links.is_empty() && headless.session(&[]).is_empty());
         assert!(!headless.project.contains("linked next step"));
     }
 }

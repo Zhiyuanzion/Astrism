@@ -93,10 +93,10 @@ fn project_context(cwd: &str, rule_limit: usize) -> String {
 
 const PLAN_MODE_INSTRUCTIONS: &str = "当前处于 Plan 模式（只读规划模式，禁止文件修改或执行变更命令）。\n\
 按需决定是否使用只读工具查看项目文件，不要机械地先扫描目录或读无关文件。\n\
-若存在需要用户决定的偏好、范围或方案权衡，直接调用 request_user_input 工具即时提问（每轮 1-3 题，每题 2-4 个互斥候选选项，推荐项放第一位并注明 (推荐)，系统自动附带自由输入栏）；不要把选择题写成纯文本列表。\n\
+若存在需要用户决定的偏好、范围或方案权衡，直接调用 request_user_input 工具即时提问，可提供选项或让用户自由回答。\n\
 当方案已足够清晰时，在回复中用 <proposed_plan>\\n...\\n</proposed_plan> 包裹最终的 Markdown 实施计划，等待用户确认后再切回 Default 模式执行。";
 
-const DEFAULT_MODE_INSTRUCTIONS: &str = "当前处于 Default 模式。按需使用工具，不要在普通对话、概念讨论或无需查证时主动读文件。优先基于合理假设直接推进，仅在关键取舍确实需要用户拍板时调用 request_user_input（不要把选择题写成纯文本列表）。";
+const DEFAULT_MODE_INSTRUCTIONS: &str = "当前处于 Default 模式。按需使用工具，不要在普通对话、概念讨论或无需查证时主动读文件。优先基于合理假设直接推进，仅在关键取舍确实需要用户拍板时调用 request_user_input。";
 
 const HYPERNOVA_EXEC_INSTRUCTIONS: &str = "当前处于 Hypernova 持续协同执行模式（自动放行工作区读写与命令，无需中断等待审批）：\n\
 - 围绕当前步骤目标端到端自主推进：定位问题 → 实施修改 → 运行构建/测试验证 → 修复直到通过或明确阻塞，不要中途停下询问是否继续。\n\
@@ -104,31 +104,48 @@ const HYPERNOVA_EXEC_INSTRUCTIONS: &str = "当前处于 Hypernova 持续协同�
 - 当存在 2 个以上互不依赖的探索、代码审查或并行排查子任务时，可主动调用 galaxia_disperse 并行派发最多 4 个子代理协同完成（明确各自职责与 files_boundary，只读核查用 readonly），再汇总验证。\n\
 - 若收到时间预算收敛提醒，先将关键进展写入 Lumen 再输出清晰结果与剩余项。";
 
+use plugins::lumen::aureole::{PromptSnapshot, TurnCheckpoint};
+
+#[derive(Default)]
+pub(super) struct History {
+    covered: usize,
+    summary_chars: usize,
+    ids: Vec<String>,
+    excerpts: std::collections::BTreeMap<String, usize>,
+}
+
+pub(super) struct Prepared {
+    pub messages: Vec<Value>,
+    pub history: History,
+    pub initial: Option<PromptSnapshot>,
+}
+
 pub(super) async fn messages(
     state: &AppState,
     cfg: &plugins::PluginConfig,
     session: &AgentChatSession,
     prompt: &str,
     turns: &[HerdrTurn],
-    readonly: bool,
+    permission: &str,
     collaboration_mode: &str,
     goal:&str,
     hypernova_exec: bool,
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
-) -> Result<Vec<Value>, String> {
+) -> Result<Prepared, String> {
     let cwd = session.cwd.clone();
     let project = tokio::task::spawn_blocking(move || project_context(&cwd, budget.rules))
         .await
         .map_err(|e| e.to_string())?;
-    let mode = if readonly {
-        "只读任务，仅查证和展示，不进行修改或派发。"
-    } else {
-        hashline::INSTRUCTION
+    let mode = match permission {
+        "readonly" => "只读任务，仅查证和展示，不进行修改或派发。".to_owned(),
+        "auto" => format!("{}\n自动执行模式，按任务直接调用工具。",hashline::INSTRUCTION),
+        "acceptEdits" => format!("{}\n自动编辑模式，文件写入直接执行，其他变更由系统请求确认。",hashline::INSTRUCTION),
+        _ => format!("{}\n变更操作由系统请求确认，无需提前询问。",hashline::INSTRUCTION),
     };
     let system = format!("{SYSTEM}\n{mode}\n当前工作目录: {}", session.cwd);
-    trace.set_permission_mode(if readonly { "readonly" } else { "confirm" });
+    trace.set_permission_mode(permission);
     let mut out = Vec::new();
     let mut add = |name: &str, content: String| {
         if !content.trim().is_empty() {
@@ -152,7 +169,7 @@ pub(super) async fn messages(
         DEFAULT_MODE_INSTRUCTIONS
     };
     add("协作模式", collab.to_owned());
-    if hypernova_exec && !readonly {
+    if hypernova_exec && permission != "readonly" {
         add("Hypernova 持续协同", HYPERNOVA_EXEC_INSTRUCTIONS.to_owned());
     }
     add("项目约定与技能", project);
@@ -169,20 +186,45 @@ pub(super) async fn messages(
         None
     };
     add("Mirage", memory.unwrap_or_default());
+    let mut initial = None;
+    let mut retained = turns;
+    let mut window = History::default();
     if let Some((scope, current)) = lumen {
-        let layers = plugins::lumen::aureole::context(
-            &state.config_path, scope, &session.id, current, turns, prompt,
-            budget.lumen.min(cfg.lumen.max_prompt_chars));
-        add("Lumen · 会话检查点/已保存会话状态", layers.session);
-        add("Lumen · 项目摘要/需求索引", layers.project);
-        add("Lumen · Iris 已关联功能索引", layers.links);
+        let limit = budget.lumen.min(cfg.lumen.max_prompt_chars);
+        // Headless workers do not own the parent session's transcript.
+        let frozen = current.and_then(|s| s.aureole_prompt.as_ref())
+            .filter(|_| !turns.is_empty())
+            .filter(|s| s.history_start.as_ref().is_none_or(|id| turns.iter().any(|t| &t.id == id)));
+        if let Some(s) = frozen {
+            if let Some(start) = s.history_start.as_ref().and_then(|id| turns.iter().position(|t| &t.id == id)) {
+                retained = &turns[start..];
+            }
+            window.excerpts = s.excerpts.clone();
+        }
+        let snapshot = match frozen {
+            Some(s) => s,
+            None => initial.insert(plugins::lumen::aureole::context(
+                &state.config_path, scope, &session.id, current, turns, prompt, limit)),
+        };
+        let [project, links, session] = snapshot.layers(turns, limit);
+        add("Lumen · 项目摘要/需求索引", project);
+        add("Lumen · Iris 已关联功能索引", links);
+        add("Lumen · 会话快照", session);
+        if snapshot.history_start.is_some() {
+            add("Lumen · 压缩边界", compaction::NOTE.to_owned());
+        }
     } else {
-        trace.stage("Lumen", "跳过", "skipped", 0, "插件未启用", None);
+        trace.stage("Lumen", "跳过", "skipped", 0, "插件未启用或没有适用内容", None);
     }
-    // With Lumen enabled, defer history compaction until the *entire*
-    // request (including current prompt and schemas) reaches its threshold.
-    // Disabled Lumen retains the legacy recent-history path.
-    let history = history_messages(turns, if lumen.is_some() { usize::MAX } else { budget.history });
+    let (ids, history): (Vec<_>, Vec<_>) = history_entries(
+        retained, if lumen.is_some() { usize::MAX } else { budget.history }
+    ).into_iter().map(|(id, mut m)| {
+        if let Some(&keep) = window.excerpts.get(&id) {
+            compaction::excerpt(&mut m, keep);
+        }
+        (id, m)
+    }).unzip();
+    window.ids = ids;
     let chars = history
         .iter()
         .filter_map(|m| m["content"].as_str())
@@ -204,29 +246,64 @@ pub(super) async fn messages(
         format!("[当前置顶目标（用户设定，不覆盖本轮明确要求）]\n{}\n[本轮用户消息]\n{prompt}",goal.trim())
     };
     out.push(json!({"role":"user","content":current}));
-    Ok(out)
+    Ok(Prepared { messages: out, history: window, initial })
 }
 
-pub(super) fn refresh_lumen_session(
-    state:&AppState,cfg:&plugins::PluginConfig,session:&AgentChatSession,
-    scope:&crate::commands::project_arch::features::Scope,turns:&[HerdrTurn],
-    prompt:&str,budget:Budget,trace:&TraceHandle,messages:&mut Vec<Value>,
-) -> Result<(),String> {
-    let current=plugins::lumen::aureole::checked_state(&state.config_path,&session.id,scope)?;
-    let ctx=plugins::lumen::aureole::context(&state.config_path,scope,&session.id,Some(&current),turns,prompt,
-        budget.lumen.min(cfg.lumen.max_prompt_chars));
-    // The already injected layer has an implementation-owned heading.
-    // Replace it, don't duplicate historical goal/plan/observations.
-    let previous=messages.iter().position(|m|m["role"]=="system" &&
-        m["content"].as_str().is_some_and(|s|s.starts_with("\nLumen 检查点")||s.starts_with("\nLumen 已保存会话状态")));
-    if let Some(i)=previous { messages.remove(i); }
-    if !ctx.session.is_empty() {
-        trace.stage("Lumen · 会话检查点","压缩前刷新","injected",ctx.session.chars().count(),
-            "当前会话已保存的用户目标/计划/真实工具状态",None);
-        let index=messages.iter().position(|m|m["role"]!="system").unwrap_or(messages.len());
-        messages.insert(index,json!({"role":"system","content":ctx.session}));
+pub(super) fn is_lumen_layer(m: &Value) -> bool {
+    m["role"] == "system" && m["content"].as_str().is_some_and(|s|
+        s.starts_with("\nLumen") || s.starts_with("\n需求 ") || s.starts_with("\nIris 当前会话关联功能索引")
+        || s.starts_with("<aureole_context_compacted>") || s.starts_with("<aster_context_compacted>"))
+}
+
+impl History {
+    // Lumen's counter indexes the full transcript, including omitted empty
+    // replies. Translate via IDs; never count a partial exchange as covered.
+    fn covered_messages(&self, turns: &[HerdrTurn], n: usize) -> usize {
+        let Some(prefix) = turns.get(..n) else { return 0 };
+        let Some(first) = self.ids.first() else { return 0 };
+        let Some(start) = prefix.iter().position(|t| &t.id == first) else { return 0 };
+        let mut matched = 0;
+        let mut complete = 0;
+        for t in &prefix[start..] {
+            if self.ids.get(matched) == Some(&t.id) {
+                matched += 1;
+                if t.role == "assistant" { complete = matched; }
+            }
+        }
+        complete
     }
-    Ok(())
+
+    pub(super) fn candidate(
+        &mut self, config: &Path, sid: &str, scope: &crate::commands::project_arch::features::Scope,
+        turns: &[HerdrTurn], prompt: &str, limit: usize,
+    ) -> Result<PromptSnapshot, String> {
+        let current = plugins::lumen::aureole::checked_state(config, sid, scope)?;
+        let snapshot = plugins::lumen::aureole::context(config, scope, sid, Some(&current), turns, prompt, limit);
+        self.summary_chars = limit;
+        self.covered = if snapshot.includes_summary() {
+            self.covered_messages(turns, current.summarized_turns)
+        } else { 0 };
+        Ok(snapshot)
+    }
+
+    pub(super) fn commit(
+        &self, mut snapshot: PromptSnapshot, turns: &[HerdrTurn], limit: usize,
+        trace: &TraceHandle, messages: &mut Vec<Value>, cp: &TurnCheckpoint, user_id: &str,
+    ) -> Result<(), String> {
+        snapshot.history_start = Some(self.ids.first().map_or(user_id, String::as_str).to_owned());
+        snapshot.excerpts.clone_from(&self.excerpts);
+        let layers = snapshot.layers(turns, limit);
+        cp.save_prompt(snapshot)?;
+        messages.retain(|m| !is_lumen_layer(m));
+        let index = messages.iter().position(|m|m["role"]!="system").unwrap_or(messages.len());
+        let chars = layers.iter().map(|s| s.chars().count()).sum();
+        messages.splice(index..index, layers.into_iter().filter(|s|!s.trim().is_empty())
+            .chain(std::iter::once(compaction::NOTE.to_owned()))
+            .map(|content|json!({"role":"system","content":content})));
+        trace.stage("Lumen · 会话快照","压缩后刷新","injected",chars,
+            "保留目标、计划、未解决操作、已保存需求与关联功能，后续回合复用",None);
+        Ok(())
+    }
 }
 
 pub(super) fn trace_request(
@@ -272,7 +349,11 @@ pub(super) fn check_response(
     trace: &TraceHandle,
 ) -> Result<(), String> {
     if let Some(n)=turn.prompt_tokens {
-        trace.stage("Magpie","输入用量","active",0,format!("网关返回 prompt_tokens={n}（用于下一轮占用估算校准）"),None);
+        let cache = match turn.cached_tokens {
+            Some(c) => format!("缓存命中 {c}/{n}（{:.1}%），未命中 {} token", 100.0*c as f64/n as f64, n-c),
+            None => "网关未报告缓存命中量".into(),
+        };
+        trace.stage("Magpie","输入用量","active",0,format!("prompt_tokens={n} · {cache}"),None);
     }
     trace.stage(
         "Magpie",
@@ -336,7 +417,7 @@ impl Catalog {
             return;
         }
         self.active.push(json!({"type":"function","function":{
-            "name":"load_tools","description":"按需启用本轮扩展工具，传入所需名称，下一轮即可调用。不会执行工具。包括计划更新、项目、产品指南、会话、记忆、状态、协作和可视化，以列表为准。",
+            "name":"load_tools","description":"按需查看扩展工具参数。已知参数可直接调用列表中的工具，无需预加载。",
             "parameters":{"type":"object","properties":{"names":{"type":"array","minItems":1,"items":{"type":"string","enum":names}}},"required":["names"],"additionalProperties":false}
         }}));
     }
@@ -346,6 +427,11 @@ impl Catalog {
         self.deferred.retain(enabled);
         self.refresh();
     }
+    // The filtered catalog already enforces plugin, user and mode settings.
+    // Deferred schemas are an input-size optimization, not a second ACL.
+    pub fn available(&self, key: &str) -> bool {
+        self.active.iter().chain(&self.deferred).any(|d| name(d)==key)
+    }
     pub fn activate(&mut self, args: &Value) -> Result<String, String> {
         let names = args["names"]
             .as_array()
@@ -353,9 +439,9 @@ impl Catalog {
             .ok_or("请提供工具名称数组")?;
         if names
             .iter()
-            .any(|n| !self.deferred.iter().any(|d| Some(name(d)) == n.as_str()))
+            .any(|n| !n.as_str().is_some_and(|key| self.available(key)))
         {
-            return Err("工具未启用或已加载".into());
+            return Err("工具未启用".into());
         }
         let (new, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred)
             .into_iter()
@@ -437,6 +523,17 @@ pub(super) fn compact_results(messages: &mut [Value], mut remaining: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coverage_uses_original_ids_and_stops_at_a_complete_exchange() {
+        let turns = [("user","old"),("assistant","prev"),("user","u"),("assistant","empty"),
+            ("assistant","a"),("user","next"),("assistant","reply")]
+            .map(|(role,id)|turn(role,id.into(),vec![]));
+        let h = History { ids: ["u","a","next","reply"].map(String::from).to_vec(), ..Default::default() };
+        for (n,want) in [(0,0),(2,0),(3,0),(4,0),(5,2),(6,2),(7,4),(8,0)] {
+            assert_eq!(h.covered_messages(&turns,n),want);
+        }
+    }
+
     #[test]
     fn project_rules_are_bounded_refreshed_and_prefer_agents() {
         let dir =

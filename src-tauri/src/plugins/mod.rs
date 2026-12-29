@@ -3,6 +3,7 @@
 pub mod agents;
 mod cli_synthesis;
 mod aria2;
+pub(crate) mod local_llm;
 pub mod lumen;
 pub(crate) mod magpie;
 pub mod mirage;
@@ -27,6 +28,7 @@ const API_VERSION: u32 = 1;
 const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID];
 const PLUGINS: &[Plugin] = &[
     magpie::PLUGIN,
+    local_llm::PLUGIN,
     aria2::PLUGIN,
     lumen::PLUGIN,
     mirage::PLUGIN,
@@ -52,6 +54,8 @@ pub struct PluginConfig {
     // overwrite these, even if made from a stale webview.
     #[serde(flatten)]
     pub(crate) magpie: magpie::Config,
+    #[serde(flatten)]
+    pub(crate) local_llm: local_llm::Config,
     #[serde(flatten)]
     aria2: aria2::Config,
     #[serde(default)]
@@ -297,6 +301,7 @@ pub(crate) async fn download(state: &AppState, url: &str) -> Result<String, Stri
 }
 
 pub(crate) trait DeltaSink: Sync {
+    fn include_usage(&self) -> bool { false }
     fn request(&self, _payload: &serde_json::Map<String, Value>) {}
     fn require_complete(&self) -> bool { false }
     fn emit<'a>(&'a self, delta: &'a str, accumulated: &'a str) -> BoxFuture<'a, ()>;

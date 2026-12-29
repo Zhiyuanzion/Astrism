@@ -114,7 +114,7 @@ export default {
     {
       key: "aster_compaction_percent",
       label: "Aureole 自动压缩触发比例（%）",
-      hint: "默认在模型上下文占用约 60% 时压缩旧消息；保留最近交互与 Lumen 检查点。无模型 token 用量时为估算，不限制执行轮数。",
+      hint: "默认在上下文占用约 60% 时压缩旧消息，保留最近交互。Aureole 首轮建立 Lumen 快照，之后仅在实际压缩后刷新。启用模型自动填写时，只在发生压缩的回合结束后尝试生成摘要。",
       type: "number",
       min: 10,
       max: 95,

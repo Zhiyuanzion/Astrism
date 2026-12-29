@@ -13,7 +13,7 @@ use std::{
 const MAX_PAGE_LINES: usize = 300;
 const MAX_PAGE_BYTES: usize = 20_000;
 
-pub(super) const INSTRUCTION: &str = "修改文件时先用 read_file 获取 revision 与行锚点（行号:哈希），再调用 write_file mode=edit。所有编辑基于同一 revision、同一原始行号；不要猜测或复用过期哈希。若文件已变化，重新读取后才能请求新的审批。创建新文件用 mode=create；写入大文件时可用 mode=create 创建首块，再用 mode=append 基于最新 revision 分块追加。";
+pub(super) const INSTRUCTION: &str = "修改文件时先用 read_file 获取 revision 与行锚点（行号:哈希），再调用 write_file mode=edit。所有编辑基于同一 revision、同一原始行号；不要猜测或复用过期哈希。若文件已变化，重新读取后再编辑。创建新文件用 mode=create；写入大文件时可用 mode=create 创建首块，再用 mode=append 基于最新 revision 分块追加。";
 
 pub(super) fn read_definition() -> Value {
     json!({"type":"function","function":{
@@ -31,7 +31,7 @@ pub(super) fn read_definition() -> Value {
 pub(super) fn write_definition() -> Value {
     json!({"type":"function","function":{
         "name":"write_file",
-        "description":"逐次审批创建新文件、分块追加大文件，或基于 read_file revision 局部编辑现有 UTF-8 文件。mode=create: content 为新文件原文，不覆盖。mode=append: 基于 revision 向现有文件末尾分块追加 content，返回新 revision 以便继续分块写入。mode=edit: 提供 revision 和 edits；replace/delete 用 start、可选 end（含首尾）；insert_before/insert_after 用 start；insert_empty 仅空文件，不传锚点。lines 是新行数组，不含换行符；哈希锚点必须原样复制，所有操作针对原始快照，互不冲突。保留现有 LF/CRLF 和文件末尾换行习惯（空文件默认 LF 且末尾换行），可显式指定 final_newline；末行为空行时必须有换行符。出错时不执行任何编辑。",
+        "description":"创建新文件、分块追加大文件，或基于 read_file revision 局部编辑现有 UTF-8 文件。mode=create: content 为新文件原文，不覆盖。mode=append: 基于 revision 向现有文件末尾分块追加 content，返回新 revision 以便继续分块写入。mode=edit: 提供 revision 和 edits；replace/delete 用 start、可选 end（含首尾）；insert_before/insert_after 用 start；insert_empty 仅空文件，不传锚点。lines 是新行数组，不含换行符；哈希锚点必须原样复制，所有操作针对原始快照，互不冲突。保留现有 LF/CRLF 和文件末尾换行习惯（空文件默认 LF 且末尾换行），可显式指定 final_newline；末行为空行时必须有换行符。出错时不执行任何编辑。",
         "parameters":{"type":"object","properties":{
             "path":{"type":"string"},
             "mode":{"type":"string","enum":["create","edit","append"]},

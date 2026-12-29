@@ -2,24 +2,19 @@
 <svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
   <title>Aureole</title>
   <defs>
-    <linearGradient id="halo" x1="48" y1="38" x2="207" y2="226" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#38BDF8"/>
-      <stop offset=".44" stop-color="#2486E9"/>
-      <stop offset="1" stop-color="#2353CF"/>
+    <linearGradient id="aureole-ring" x1="44" y1="52" x2="206" y2="218" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38D6FF"/>
+      <stop offset="42%" stop-color="#0A84FF"/>
+      <stop offset="78%" stop-color="#2554EB"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
     </linearGradient>
-    <linearGradient id="rim" x1="57" y1="45" x2="214" y2="181" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#DDF5FF"/>
-      <stop offset=".6" stop-color="#89CBFF"/>
-      <stop offset="1" stop-color="#3B82F6" stop-opacity=".08"/>
-    </linearGradient>
-    <linearGradient id="glint" x1="198" y1="31" x2="226" y2="76" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#A4E8FF"/>
-      <stop offset="1" stop-color="#3185ED"/>
+    <linearGradient id="aureole-star" x1="162" y1="28" x2="224" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="48%" stop-color="#0EA5FF"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
     </linearGradient>
   </defs>
-  <!-- A bright eclipse ring, with an open crown and the light escaping it. -->
-  <circle cx="124" cy="132" r="105" stroke="#60A5FA" stroke-opacity=".36" stroke-width="4"/>
-  <path d="M201 76A91 91 0 1 1 166 47" stroke="url(#halo)" stroke-width="29" stroke-linecap="round"/>
-  <path d="M50 120A76 76 0 0 1 157 62" stroke="url(#rim)" stroke-width="5" stroke-linecap="round"/>
-  <path d="M198 21Q202 44 225 48Q202 52 198 75Q194 52 171 48Q194 44 198 21Z" fill="url(#glint)" stroke="#2486E9" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Sculpted tapered eclipse halo with a radiant four-point crown star -->
+  <path d="M213.77 129.44A94 94 0 1 1 126.56 42.23A9.03 9.03 0 0 1 125.30 60.25A65 65 0 1 0 195.75 130.70A9.03 9.03 0 0 1 213.77 129.44Z" fill="url(#aureole-ring)"/>
+  <path d="M194 22C199.21 44.39 211.61 56.79 234 62C211.61 67.21 199.21 79.61 194 102C188.79 79.61 176.39 67.21 154 62C176.39 56.79 188.79 44.39 194 22Z" fill="url(#aureole-star)"/>
 </svg>

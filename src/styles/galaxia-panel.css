@@ -352,10 +352,10 @@ dialog.hive-modal {
 .galaxia-thread-meter {
   margin-left: auto; display: inline-flex; align-items: center; gap: 7px; flex: none;
 }
-.galaxia-mini-bar {
+.galaxia-thread-bar {
   width: 44px; height: 4px; border-radius: 999px; background: var(--line); overflow: hidden;
 }
-.galaxia-mini-bar i { display: block; height: 100%; background: var(--success); border-radius: 999px; }
+.galaxia-thread-bar i { display: block; height: 100%; background: var(--success); border-radius: 999px; }
 .galaxia-thread-meter small { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
 .galaxia-thread-list { display: grid; }
 .galaxia-thread-row {

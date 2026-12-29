@@ -226,6 +226,8 @@ pub struct SessionLumenState {
     /// Runtime evidence maintained by the Aureole turn, not a model summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aster_checkpoint: Option<aureole::Checkpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) aureole_prompt: Option<aureole::PromptSnapshot>,
     pub updated_at_ms: u64,
 }
 
@@ -667,6 +669,7 @@ pub fn save_session_state(
             }
         }
         merged.aster_checkpoint = latest.aster_checkpoint;
+        merged.aureole_prompt = latest.aureole_prompt;
     }
     save_session_state_unlocked(config_path, &merged)
 }
@@ -4306,6 +4309,13 @@ fn should_refresh_git(cwd: &str) -> bool {
     true
 }
 
+pub(crate) const AUREOLE_COMPACTED: &str = "AureoleCompacted";
+
+fn should_auto_synthesize(event: &str, agent: &str, fill_mode: &str, result: &str) -> bool {
+    result != "cancelled" && matches!(fill_mode, "model" | "both")
+        && if agent == "native" { event == AUREOLE_COMPACTED } else { event == "TurnEnd" }
+}
+
 /// Built-in Agent lifecycle hook handler invoked from `agent_hooks.rs`.
 /// Runs asynchronously and never blocks the agent turn or user hooks.
 pub(crate) fn on_lifecycle_hook(
@@ -4383,8 +4393,8 @@ pub(crate) fn on_lifecycle_hook(
                     }
                 }
             }
-            "TurnEnd" => {
-                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git && should_refresh_git(&cwd) {
+            "TurnEnd" | AUREOLE_COMPACTED => {
+                if event == "TurnEnd" && !cwd.is_empty() && plugin_cfg.lumen.auto_track_git && should_refresh_git(&cwd) {
                     let cp = config_path.clone();
                     let cwd_c = cwd.clone();
                     if let Ok(Ok(updated)) =
@@ -4394,7 +4404,7 @@ pub(crate) fn on_lifecycle_hook(
                     }
                 }
                 let fill_mode = plugin_cfg.lumen.fill_mode.as_str();
-                if matches!(fill_mode, "model" | "both") && result != "cancelled" {
+                if should_auto_synthesize(&event, &agent, fill_mode, &result) {
                     let key = format!("turn:{sid}:{cwd}");
                     let acquired = {
                         let mut guard = AUTO_SYNTH_INFLIGHT
@@ -4467,6 +4477,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn native_synthesis_only_runs_after_compaction() {
+        for mode in ["model", "both"] {
+            assert!(!should_auto_synthesize("TurnEnd","native",mode,"ok"));
+            assert!(should_auto_synthesize(AUREOLE_COMPACTED,"native",mode,"ok"));
+            assert!(!should_auto_synthesize(AUREOLE_COMPACTED,"native",mode,"cancelled"));
+            assert!(should_auto_synthesize("TurnEnd","claude",mode,"ok"));
+        }
+        assert!(!should_auto_synthesize(AUREOLE_COMPACTED,"native","agent","ok"));
     }
 
     #[test]

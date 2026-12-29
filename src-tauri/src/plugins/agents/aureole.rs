@@ -4,6 +4,8 @@ use crate::plugins::Plugin;
 
 pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption { value: "confirm", label: "变更审批", hint: "查询自动执行；文件写入、命令或插件变更仅本次确认", danger: false },
+    PermissionOption { value: "acceptEdits", label: "自动编辑", hint: "文件写入自动执行，命令、插件变更和派发仍需确认", danger: false },
+    PermissionOption { value: "auto", label: "自动执行", hint: "文件写入、本机命令、插件变更和派发均不逐次询问。命令不在沙箱内运行", danger: true },
     PermissionOption { value: "readonly", label: "只读", hint: "仅查询和展示，不执行变更或派发", danger: false },
 ];
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {

@@ -99,15 +99,14 @@ pub(super) fn definition() -> Value {
         "type": "function",
         "function": {
             "name": "request_user_input",
-            "description": "向用户提出 1-3 个简短的结构化问题（每题建议提供 2-4 个互斥候选选项，首项为推荐项并注明推荐理由；系统会自动提供自由输入栏），阻塞等待用户作答后立即返回结构化答案继续本轮。",
+            "description": "向用户提出结构化问题，可提供选项或自由输入，用户提交后返回答案。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "questions": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 3,
-                        "description": "要向用户提出的问题列表（1-3 题）。",
+                        "description": "要向用户提出的问题列表。",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -117,7 +116,7 @@ pub(super) fn definition() -> Value {
                                 },
                                 "header": {
                                     "type": "string",
-                                    "description": "简短标签（最多 12 字），用于显示在问题上方。"
+                                    "description": "简短标签，用于显示在问题上方。"
                                 },
                                 "question": {
                                     "type": "string",
@@ -133,8 +132,7 @@ pub(super) fn definition() -> Value {
                                 },
                                 "options": {
                                     "type": "array",
-                                    "maxItems": 4,
-                                    "description": "2-4 个互斥候选选项；推荐项放第一位并在 label 末尾注明 (推荐)。",
+                                    "description": "可选的候选答案。",
                                     "items": {
                                         "type": "object",
                                         "properties": {
@@ -167,16 +165,13 @@ pub(super) fn parse_questions(args: &Value) -> Result<Vec<UserInputQuestion>, St
         .and_then(Value::as_array)
         .filter(|arr| !arr.is_empty())
         .ok_or("request_user_input 需要至少 1 个问题（questions 数组）")?;
-    if raw.len() > 3 {
-        return Err("request_user_input 单次最多支持 3 个问题".into());
-    }
     let mut questions = Vec::with_capacity(raw.len());
     let mut ids = HashSet::new();
     for (idx, item) in raw.iter().enumerate() {
         let mut q: UserInputQuestion = serde_json::from_value(item.clone())
             .map_err(|e| format!("问题 #{} 参数格式无效: {e}", idx + 1))?;
         q.id = q.id.trim().to_owned();
-        if q.id.is_empty() || q.id.len() > 64 || !q.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        if q.id.is_empty()
             || matches!(q.id.as_str(), "__proto__" | "constructor" | "prototype") || !ids.insert(q.id.clone()) {
             return Err(format!("问题 #{} 需要唯一、非空且安全的 id", idx+1));
         }
@@ -185,18 +180,16 @@ pub(super) fn parse_questions(args: &Value) -> Result<Vec<UserInputQuestion>, St
         }
         q.header = q.header.trim().to_owned();
         q.question = q.question.trim().to_owned();
-        if q.question.is_empty() || q.question.chars().count() > 2000 || q.header.chars().count() > 64 {
+        if q.question.is_empty() {
             return Err(format!("问题 #{} 内容无效", idx + 1));
         }
+        if q.options.as_ref().is_some_and(Vec::is_empty) { q.options = None; }
         if let Some(opts) = &mut q.options {
-            if !(2..=4).contains(&opts.len()) {
-                return Err(format!("问题 #{} 需要 2-4 项互斥选项（开放式问题可省略 options）",idx+1));
-            }
             let mut labels=HashSet::new();
             for o in opts.iter_mut() {
                 o.label = o.label.trim().to_owned();
                 o.description = o.description.trim().to_owned();
-                if o.label.is_empty() || o.label.chars().count()>300 || o.description.chars().count()>1000 || !labels.insert(o.label.clone()) {
+                if o.label.is_empty() || !labels.insert(o.label.clone()) {
                     return Err(format!("问题 #{} 的选项必须唯一且非空",idx+1));
                 }
             }
@@ -265,7 +258,7 @@ pub(super) fn validate_answers(questions: &[UserInputQuestion], answers: HashMap
         let vals=answers.get(&q.id).ok_or("缺少必答问题的回答")?;
         if vals.len()!=1 {return Err("每道问题只允许一个回答".into());}
         let answer=vals[0].trim();
-        if answer.is_empty() || answer.chars().count()>4000 {return Err("回答为空或过长".into());}
+        if answer.is_empty() {return Err("回答不能为空".into());}
         if q.is_secret {return Err("不支持敏感输入".into());}
         if !q.is_other && !q.options.as_ref().is_some_and(|opts|opts.iter().any(|o|o.label==answer)){
             return Err("回答必须选择提供的选项".into());
@@ -408,6 +401,17 @@ mod tests {
         assert_eq!(drain_live_notes(sid),vec!["new requirement"]);
         assert!(turn.finish_if_empty());
         PENDING.lock().unwrap().remove("test-other");
+    }
+
+    #[test]
+    fn supports_multiple_questions_and_variable_option_counts() {
+        let questions: Vec<_> = [0,1,5,8].into_iter().map(|n| {
+            let options: Vec<_> = (0..n).map(|i|json!({"label":format!("item {i}")})).collect();
+            json!({"id":format!("问题 {n}"),"question":"选择方案","options":options})
+        }).collect();
+        let parsed = parse_questions(&json!({"questions":questions})).unwrap();
+        assert_eq!(parsed.len(),4);
+        assert_eq!(parsed[3].options.as_ref().unwrap().len(),8);
     }
 
     #[test]
