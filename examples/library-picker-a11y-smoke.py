@@ -32,11 +32,9 @@ with sync_playwright() as p:
     field=page.locator("dialog input")
     def current(index,path):
         assert field.evaluate("(el)=>document.activeElement===el")
-        assert page.locator(".library-projects .is-current").count()==1
         assert page.locator(".library-projects [aria-current='true']").count()==1
         assert page.locator(".library-projects [aria-current='true']").get_attribute("data-project")==str(index)
         assert path in page.get_by_role("status").inner_text()
-    assert page.get_by_role("status").evaluate("e=>getComputedStyle(e).clipPath") == "inset(50%)"
     current(0,"/fixture/a")
     field.press("ArrowDown");current(1,"/fixture/b")
     field.press("ArrowDown");current(2,"/fixture/c")

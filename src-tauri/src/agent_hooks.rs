@@ -1350,69 +1350,76 @@ mod tests {
         dir
     }
 
-    fn shell_rule(script: &str, matcher: Option<&str>) -> Rule {
-        #[cfg(windows)]
-        let (program, args) = (
-            format!(
-                r"{}\System32\WindowsPowerShell\v1.0\powershell.exe",
-                std::env::var("SystemRoot").unwrap()
-            ),
-            vec!["-NoProfile", "-NonInteractive", "-Command", script],
-        );
-        #[cfg(not(windows))]
-        let (program, args) = ("/bin/sh".to_string(), vec!["-c", script]);
+    // Reuse the test executable as a real child process. No PowerShell,
+    // shell quoting, startup profile or platform-dependent script.
+    fn fixture_rule(matcher: Option<&str>) -> Rule {
         Rule {
             enabled: true,
-            program,
-            args: args.into_iter().map(str::to_owned).collect(),
+            program: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+            args: ["--exact", "agent_hooks::tests::hook_fixture_process", "--ignored", "--nocapture"]
+                .into_iter().map(str::to_owned).collect(),
             matcher: matcher.map(str::to_owned),
         }
     }
 
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn hook_fixture_process() {
+        use std::io::Write;
+        let Ok(raw) = std::env::var("ASTRISM_HOOK_EVENT") else { return };
+        let payload: Value = serde_json::from_str(&raw).expect("hook event must be JSON");
+        assert!(std::env::var_os("ASTRISM_MCP_TOKEN").is_none());
+        assert!(std::env::var_os("ASTRISM_MCP_URL").is_none());
+        if let Some(cwd) = payload["cwd"].as_str().filter(|s| !s.is_empty()) {
+            let mut capture = std::fs::OpenOptions::new().create(true).append(true)
+                .open(Path::new(cwd).join("events.jsonl")).expect("open hook capture");
+            writeln!(capture, "{payload}").unwrap();
+        }
+        if payload["tool"] == "danger_exec" {
+            // The hook protocol accepts a JSON decision on the last stdout line.
+            println!("\n{}", json!({"block": true, "reason": "dangerous command"}));
+            std::io::stdout().flush().unwrap();
+        }
+        // Exit only this explicitly launched fixture; libtest would otherwise
+        // append its own result line after the hook's JSON decision.
+        std::process::exit(0);
+    }
+
+    fn captured_events(dir: &Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("events.jsonl"))
+            .expect("successful hook must produce a capture")
+            .lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
     #[tokio::test]
     async fn runs_only_enabled_events_in_order() {
-        let dir = temp_dir("hooks-order");
-        let path = dir.join("agent-hooks.json");
-        let hooks = Hooks::new(path);
-        #[cfg(windows)]
-        let script =
-            "if (($env:ASTRISM_HOOK_EVENT | ConvertFrom-Json).agent -ne 'fixture') {exit 2}";
-        #[cfg(not(windows))]
-        let script = "test -n \"$ASTRISM_HOOK_EVENT\"";
-        let rule = shell_rule(script, None);
-        {
-            let mut reg = hooks.registry.lock().unwrap();
-            for key in ["SessionStart", "ToolCall", "SessionEnd"] {
-                reg.file_rules.insert(key.into(), vec![rule.clone()]);
-                reg.rules.insert(key.into(), vec![rule.clone()]);
-                reg.entries.insert(
-                    key.into(),
-                    vec![RuleEntry {
-                        rule: rule.clone(),
-                        source: MAIN_SOURCE_NAME.into(),
-                    }],
-                );
-            }
-            validate(&reg.rules).unwrap();
-            reg.fingerprint = Some(compute_fingerprint(&hooks.path, &hooks.hooks_dir));
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-hooks.json");
+        let mut rules = Rules::new();
+        let enabled = ["SessionStart", "ToolCall", "SessionEnd"];
         for event in EVENTS {
-            hooks.fire(event, "test", "fixture", "", "", "");
+            let mut rule = fixture_rule(None);
+            rule.enabled = enabled.contains(&event);
+            rules.insert(event.into(), vec![rule]);
         }
-        tokio::time::timeout(Duration::from_secs(23), async {
-            while hooks.registry.lock().unwrap().recent.len() < 3 {
-                tokio::time::sleep(Duration::from_millis(40)).await
+        std::fs::write(&path, serde_json::to_vec(&rules).unwrap()).unwrap();
+        let hooks = Hooks::new(path);
+        for event in EVENTS {
+            hooks.fire(event, "test", "fixture", dir.path().to_str().unwrap(), "", "");
+        }
+        // Bound the wait by the actual per-child deadline, not an assumed
+        // PowerShell startup time or fixed sleeps between individual events.
+        tokio::time::timeout(HOOK_TIMEOUT * 3 + Duration::from_secs(5), async {
+            while hooks.registry.lock().unwrap().recent.len() < enabled.len() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        })
-        .await
-        .unwrap();
+        }).await.expect("hook worker did not finish");
         let reg = hooks.registry.lock().unwrap();
-        assert_eq!(reg.recent[0]["event"], "SessionEnd");
-        assert_eq!(reg.recent[1]["event"], "ToolCall");
-        assert_eq!(reg.recent[2]["event"], "SessionStart");
-        assert!(reg.recent.iter().all(|r| r["status"] == "成功"));
-        drop(reg);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(reg.recent.iter().all(|r| r["status"] == "成功"),
+            "hook subprocesses: {:?}", reg.recent);
+        let events = captured_events(dir.path());
+        assert_eq!(events.iter().map(|v| v["event"].as_str().unwrap()).collect::<Vec<_>>(), enabled);
+        assert!(events.iter().all(|v| v["agent"] == "fixture" && v["session_id"] == "test"));
     }
 
     #[test]
@@ -1493,21 +1500,12 @@ mod tests {
         let dir = temp_dir("hooks-block");
         let path = dir.join("agent-hooks.json");
 
-        #[cfg(windows)]
-        let block_script = "Write-Output '{\"block\":true,\"reason\":\"dangerous command\"}'";
-        #[cfg(not(windows))]
-        let block_script = "echo '{\"block\":true,\"reason\":\"dangerous command\"}'";
-        #[cfg(windows)]
-        let allow_script = "Write-Output '{\"block\":false}'";
-        #[cfg(not(windows))]
-        let allow_script = "echo '{\"block\":false}'";
-
         let mut rules = Rules::new();
         rules.insert(
             "ToolCall".into(),
             vec![
-                shell_rule(allow_script, Some("^read_")),
-                shell_rule(block_script, Some("^danger_")),
+                fixture_rule(Some("^read_")),
+                fixture_rule(Some("^danger_")),
             ],
         );
         std::fs::write(&path, serde_json::to_vec_pretty(&rules).unwrap()).unwrap();
@@ -1557,7 +1555,7 @@ mod tests {
 
         // 1. Add a valid drop-in file.
         let f1 = d_dir.join("10-first.json");
-        let rule_a = shell_rule("exit 0", Some("^alpha$"));
+        let rule_a = fixture_rule(Some("^alpha$"));
         let mut r1 = Rules::new();
         r1.insert("ToolCall".into(), vec![rule_a]);
         std::fs::write(&f1, serde_json::to_vec_pretty(&r1).unwrap()).unwrap();
@@ -1574,7 +1572,7 @@ mod tests {
         // 2. Add a second valid file + one broken file (error surfaced without crashing or dropping valid files).
         let f2 = d_dir.join("20-second.json");
         let mut r2 = Rules::new();
-        r2.insert("ToolCall".into(), vec![shell_rule("exit 0", Some("^beta$"))]);
+        r2.insert("ToolCall".into(), vec![fixture_rule(Some("^beta$"))]);
         std::fs::write(&f2, serde_json::to_vec_pretty(&r2).unwrap()).unwrap();
 
         let bad = d_dir.join("99-bad.json");
@@ -1592,7 +1590,7 @@ mod tests {
 
         // 3. Modify the first file.
         let mut r1_mod = Rules::new();
-        r1_mod.insert("ToolCall".into(), vec![shell_rule("exit 0", Some("^gamma$"))]);
+        r1_mod.insert("ToolCall".into(), vec![fixture_rule(Some("^gamma$"))]);
         std::fs::write(&f1, serde_json::to_vec_pretty(&r1_mod).unwrap()).unwrap();
         hooks.refresh_if_changed();
         {
@@ -1625,59 +1623,43 @@ mod tests {
 
     #[tokio::test]
     async fn privacy_red_line_excludes_prompt_args_and_mcp_credentials() {
-        let dir = temp_dir("hooks-privacy");
-        let path = dir.join("agent-hooks.json");
-        let capture = dir.join("captured.txt");
-        let cap_str = capture.to_string_lossy().replace('\'', "''");
-
-        #[cfg(windows)]
-        let script = format!(
-            "Set-Content -Path '{cap_str}' -Value ($env:ASTRISM_HOOK_EVENT + '|' + $env:ASTRISM_MCP_TOKEN + '|' + $env:ASTRISM_MCP_URL)"
-        );
-        #[cfg(not(windows))]
-        let script = format!(
-            "printf '%s|%s|%s' \"$ASTRISM_HOOK_EVENT\" \"$ASTRISM_MCP_TOKEN\" \"$ASTRISM_MCP_URL\" > '{cap_str}'"
-        );
-
+        // Seed credentials only inside a dedicated test process, never mutate
+        // shared environment variables in the parallel Rust test runner.
+        if std::env::var_os("ASTRISM_TEST_HOOK_PRIVACY").is_none() {
+            let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent_hooks::tests::privacy_red_line_excludes_prompt_args_and_mcp_credentials", "--nocapture"])
+                .env("ASTRISM_TEST_HOOK_PRIVACY", "1")
+                .env("ASTRISM_MCP_TOKEN", "fixture-secret-token")
+                .env("ASTRISM_MCP_URL", "http://127.0.0.1:9999/mcp")
+                .output().await.unwrap();
+            assert!(output.status.success(), "isolated hook fixture failed: {}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        assert_eq!(std::env::var("ASTRISM_MCP_TOKEN").unwrap(), "fixture-secret-token");
+        assert_eq!(std::env::var("ASTRISM_MCP_URL").unwrap(), "http://127.0.0.1:9999/mcp");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-hooks.json");
         let mut rules = Rules::new();
-        rules.insert("ToolCall".into(), vec![shell_rule(&script, None)]);
-        std::fs::write(&path, serde_json::to_vec_pretty(&rules).unwrap()).unwrap();
-
-        let payload = build_payload("ToolCall", "sess-1", "codex", "/repo", "edit_file", "");
-        let obj = payload.as_object().unwrap();
-        assert!(!obj.contains_key("prompt"));
-        assert!(!obj.contains_key("args"));
-        assert!(!obj.contains_key("tool_args"));
-        assert!(!obj.contains_key("input"));
-
-        let prev_token = std::env::var_os("ASTRISM_MCP_TOKEN");
-        let prev_url = std::env::var_os("ASTRISM_MCP_URL");
-        std::env::set_var("ASTRISM_MCP_TOKEN", "secret-token-xyz");
-        std::env::set_var("ASTRISM_MCP_URL", "http://127.0.0.1:9999/mcp");
-
+        rules.insert("ToolCall".into(), vec![fixture_rule(None)]);
+        std::fs::write(&path, serde_json::to_vec(&rules).unwrap()).unwrap();
         let hooks = Hooks::new(path);
-        hooks
-            .eval_event_async("ToolCall", "sess-1", "codex", "/repo", "edit_file", "")
-            .await
-            .unwrap();
-
-        match prev_token {
-            Some(v) => std::env::set_var("ASTRISM_MCP_TOKEN", v),
-            None => std::env::remove_var("ASTRISM_MCP_TOKEN"),
+        hooks.eval_event_async("ToolCall", "sess-1", "codex", dir.path().to_str().unwrap(), "edit_file", "")
+            .await.unwrap();
+        // An allow result alone doesn't prove the hook actually ran.
+        let reg = hooks.registry.lock().unwrap();
+        assert_eq!(reg.recent.len(), 1);
+        assert_eq!(reg.recent[0]["status"], "成功", "hook result: {:?}", reg.recent);
+        let events = captured_events(dir.path());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["tool"], "edit_file");
+        assert_eq!(events[0]["session_id"], "sess-1");
+        for field in ["prompt", "args", "tool_args", "input"] {
+            assert!(events[0].get(field).is_none(), "unexpected hook field: {field}");
         }
-        match prev_url {
-            Some(v) => std::env::set_var("ASTRISM_MCP_URL", v),
-            None => std::env::remove_var("ASTRISM_MCP_URL"),
-        }
-
-        let captured = std::fs::read_to_string(&capture).unwrap();
-        assert!(captured.contains("\"tool\":\"edit_file\""));
-        assert!(!captured.contains("secret-token-xyz"));
+        let captured = events[0].to_string();
+        assert!(!captured.contains("fixture-secret-token"));
         assert!(!captured.contains("127.0.0.1:9999"));
-        assert!(!captured.contains("\"prompt\""));
-        assert!(!captured.contains("\"args\""));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
