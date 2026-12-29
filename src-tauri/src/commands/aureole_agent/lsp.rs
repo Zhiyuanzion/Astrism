@@ -1,6 +1,5 @@
-//! Native, stdio-only LSP client. No model-selected executable, automatic
-//! discovery/install, project configuration, workspace edits or server commands.
-use super::{base_tools, ensure_trusted_root, target_path};
+//! Native stdio LSP client, using configured or installed language servers.
+use super::{base_tools, command_cwd, resolve_command_program};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, process::Stdio, time::Duration};
@@ -13,10 +12,10 @@ const MAX_ITEMS: usize = 80;
 const IO_IDLE: Duration = crate::commands::herdr::COLLABORATION_IDLE_LIMIT;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Server {
     language: String,
     extensions: Vec<String>,
+    #[serde(default)]
     workspace: String,
     program: String,
     #[serde(default)]
@@ -25,41 +24,27 @@ struct Server {
 
 fn servers(raw: &str) -> Result<Vec<Server>, String> {
     if raw.trim().is_empty() { return Ok(vec![]); }
-    if raw.len() > 32 * 1024 { return Err("LSP 配置过长".into()); }
-    let entries: Vec<Server> = serde_json::from_str(raw).map_err(|_| "LSP 配置必须是语言服务器 JSON 数组".to_string())?;
-    if entries.len() > 32 { return Err("LSP 配置最多包含 32 条服务器记录".into()); }
-    for s in &entries {
-        let p = Path::new(&s.program);
-        let w = Path::new(&s.workspace);
-        let valid_id = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '.'));
-        if !valid_id(&s.language) || s.extensions.is_empty() || s.extensions.len() > 24
-            || s.extensions.iter().any(|e| !valid_id(e) || e.starts_with('.'))
-            || !p.is_absolute() || !w.is_absolute()
-            || s.program.chars().any(char::is_control) || s.workspace.chars().any(char::is_control)
-            || s.args.len() > 64 || s.args.iter().any(|a| a.len() > 4096 || a.chars().any(char::is_control))
-        { return Err("LSP 配置需包含 language、extensions（无前导点）、绝对 workspace/program 和 argv 数组".into()); }
-        #[cfg(windows)]
-        if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
-            return Err("Windows LSP program 必须是实际 .exe（不能使用 .cmd/.bat 或 Shell 包装）".into());
+    let mut entries: Vec<Server> = serde_json::from_str(raw).map_err(|_| "LSP 配置必须是语言服务器 JSON 数组".to_string())?;
+    for s in &mut entries {
+        s.language = s.language.trim().to_owned();
+        s.program = s.program.trim().to_owned();
+        s.workspace = s.workspace.trim().to_owned();
+        s.extensions = s.extensions.iter().map(|e| e.trim().trim_start_matches('.').to_owned()).filter(|e| !e.is_empty()).collect();
+        if s.language.is_empty() || s.program.is_empty() || s.extensions.is_empty() {
+            return Err("LSP 配置需包含 language、extensions 和 program".into());
         }
     }
     Ok(entries)
 }
 pub(crate) fn normalize_config(raw: &str) -> Result<String, String> {
-    let mut entries = servers(raw)?;
-    for server in &mut entries {
-        let workspace = base_tools::validate_safe_path(&server.workspace, false, true)?;
-        let exe = checked_executable(&server.program,&workspace)?;
-        server.workspace = workspace.to_string_lossy().into_owned();
-        server.program = exe.to_string_lossy().into_owned();
-    }
+    let entries = servers(raw)?;
     if entries.is_empty() { Ok(String::new()) }
     else { serde_json::to_string(&entries).map_err(|_| "无法编码 LSP 配置".into()) }
 }
 
 pub(super) fn definition() -> Value {
     json!({"type":"function","function":{
-        "name":"lsp_query", "description":"用用户已配置的本机 LSP 查询当前工作树的代码语义。definition 跳定义、references 查引用、hover 查看类型/文档、document_symbols 枚举文件符号。path 为工作树内已有源文件。line/character 从 0 开始，character 是 UTF-16 码元，不是 UTF-8 字节；document_symbols 不需要位置。不自动安装或选择服务器，不修改文件。",
+        "name":"lsp_query", "description":"使用已安装或用户配置的 LSP 查询代码语义。definition 跳定义、references 查引用、hover 查看类型/文档、document_symbols 枚举文件符号。path 可为相对路径或绝对路径；结果包含工作树外的依赖定义。line/character 从 0 开始，character 是 UTF-16 码元，不是 UTF-8 字节；document_symbols 不需要位置。不修改文件。",
         "parameters":{"type":"object","additionalProperties":false,
         "required":["operation","path"],"properties":{
             "operation":{"type":"string","enum":["definition","references","hover","document_symbols"]},
@@ -70,14 +55,11 @@ pub(super) fn definition() -> Value {
 }
 
 fn document(cwd: &str, raw: &str) -> Result<PathBuf, String> {
-    let lexical = target_path(cwd, raw)?;
-    let real = base_tools::validate_safe_path(&lexical.to_string_lossy(), true, false)?;
-    if !real.starts_with(Path::new(cwd)) { return Err("LSP 文档不在当前工作树内".into()); }
-    if real.strip_prefix(cwd).ok().is_some_and(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
-        return Err("LSP 不读取 Git 内部文件".into());
-    }
-    Ok(real)
+    let p = Path::new(raw);
+    let path = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd).join(p) };
+    base_tools::validate_safe_path(&path.to_string_lossy(), true, false)
 }
+
 fn file_uri(path: &Path) -> Result<String, String> {
     // canonicalize on Windows emits the verbatim UNC/drive form. url handles
     // ordinary drive paths and UNC, not the Win32 verbatim prefix.
@@ -108,35 +90,67 @@ fn position(text: &str, args: &Value) -> Result<Value, String> {
     if units != ch { return Err("character 超出本行或位于 UTF-16 代理对中间".into()); }
     Ok(json!({"line":line,"character":ch}))
 }
-pub(super) fn available(raw:&str, cwd:&str)->bool {
-    servers(raw).is_ok_and(|entries|entries.iter().any(|s| {
-        std::fs::canonicalize(&s.workspace).is_ok_and(|root| root == Path::new(cwd))
-            && checked_executable(&s.program, Path::new(cwd)).is_ok()
-    }))
+pub(super) fn available(_raw: &str, cwd: &str) -> bool {
+    // Missing configuration or an uninstalled server should be an actionable
+    // tool result, not an invisible tool. Discovery is lazy, just on query.
+    Path::new(cwd).is_dir()
+}
+
+fn in_path(program: &str) -> Option<PathBuf> {
+    let resolved = resolve_command_program(program);
+    if resolved.is_absolute() && resolved.is_file() { return Some(resolved); }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join(program))
+        .find(|p| p.is_file()).and_then(|p| std::path::absolute(p).ok())
+}
+
+fn program_for(program: &str, cwd: &Path) -> PathBuf {
+    let p = Path::new(program);
+    if p.is_absolute() { p.to_path_buf() }
+    else if p.components().count() > 1 { cwd.join(p) }
+    else { in_path(program).unwrap_or_else(|| p.to_path_buf()) }
+}
+
+fn installed_server(ext: &str) -> Option<Server> {
+    let (language, program, args): (&str, &str, &[&str]) = match ext {
+        "rs" => ("rust", "rust-analyzer", &[]),
+        "py" | "pyi" => ("python", "pyright-langserver", &["--stdio"]),
+        "go" => ("go", "gopls", &[]),
+        "ts" => ("typescript", "typescript-language-server", &["--stdio"]),
+        "tsx" => ("typescriptreact", "typescript-language-server", &["--stdio"]),
+        "js" | "mjs" | "cjs" => ("javascript", "typescript-language-server", &["--stdio"]),
+        "jsx" => ("javascriptreact", "typescript-language-server", &["--stdio"]),
+        "c" => ("c", "clangd", &[]),
+        "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" => ("cpp", "clangd", &[]),
+        "lua" => ("lua", "lua-language-server", &[]),
+        "sh" | "bash" => ("shellscript", "bash-language-server", &["start"]),
+        "json" => ("json", "vscode-json-language-server", &["--stdio"]),
+        "yaml" | "yml" => ("yaml", "yaml-language-server", &["--stdio"]),
+        _ => return None,
+    };
+    Some(Server { language: language.into(), extensions: vec![ext.into()], workspace: String::new(),
+        program: in_path(program)?.to_string_lossy().into_owned(), args: args.iter().map(|s| (*s).to_owned()).collect() })
 }
 
 fn configured_server(raw: &str, cwd: &str, file: &Path) -> Result<Server, String> {
-    let ext = file.extension().and_then(|s| s.to_str()).unwrap_or("");
-    let mut choices = servers(raw)?.into_iter().filter(|s| {
-        s.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
-        && std::fs::canonicalize(&s.workspace).is_ok_and(|root| root == Path::new(cwd))
-    });
-    let chosen = choices.next().ok_or("未配置此工作树与文件扩展名的 LSP。请在 Aureole 插件设置的 LSP 服务器 JSON 中填写已安装的可信服务器和该工作树。")?;
-    if choices.next().is_some() { return Err("有多条 LSP 服务器配置匹配，请保留唯一一条".into()); }
-    let exe = checked_executable(&chosen.program, Path::new(cwd))?;
-    Ok(Server { program:exe.to_string_lossy().into_owned(), ..chosen })
-}
-fn checked_executable(program:&str, workspace:&Path) -> Result<PathBuf,String> {
-    let exe = std::fs::canonicalize(program).map_err(|_| "配置的 LSP 可执行文件不存在")?;
-    let stem=exe.file_stem().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !exe.is_file() || exe.starts_with(workspace)
-        || matches!(stem.as_str(),"cmd"|"powershell"|"pwsh"|"sh"|"bash"|"zsh"|"fish"|"dash"|"env"|"busybox") {
-        return Err("LSP 必须是工作树之外的已安装可信程序，禁止 Shell 和项目内服务器".into());
+    let ext = file.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let root = std::fs::canonicalize(cwd).map_err(|_| "当前项目目录不存在")?;
+    let mut chosen: Option<(usize, Server)> = None;
+    for s in servers(raw)? {
+        if !s.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)) { continue; }
+        let rank = if s.workspace.is_empty() { 0 } else {
+            let Ok(scope) = std::fs::canonicalize(Path::new(cwd).join(&s.workspace)) else { continue; };
+            if !root.starts_with(&scope) { continue; }
+            scope.components().count()
+        };
+        // The most specific configured workspace wins. In a tie, preserve the
+        // user's list order. A blank workspace is a reusable global default.
+        if chosen.as_ref().is_none_or(|(best, _)| rank > *best) { chosen = Some((rank, s)); }
     }
-    // Windows resolves executable symlinks; also check the target extension.
-    #[cfg(windows)]
-    if !exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) { return Err("LSP 可执行文件必须是 .exe".into()); }
-    Ok(exe)
+    let mut server = chosen.map(|(_, s)| s).or_else(|| installed_server(&ext))
+        .ok_or_else(|| format!("没有找到 .{ext} 的 LSP 服务器。请安装对应语言服务器并加入 PATH，或在 Aureole 的 LSP 设置中配置。"))?;
+    server.program = program_for(&server.program, &root).to_string_lossy().into_owned();
+    Ok(server)
 }
 
 async fn read_packet(reader: &mut (impl AsyncRead + Unpin)) -> Result<Value,String> {
@@ -215,10 +229,6 @@ impl<R: AsyncRead+Unpin, W: AsyncWrite+Unpin> Client<R,W> {
     }
 }
 
-fn capability(caps: &Value, operation: &str) -> bool {
-    let key = match operation {"definition"=>"definitionProvider","references"=>"referencesProvider","hover"=>"hoverProvider",_=>"documentSymbolProvider"};
-    caps[key] == true || caps[key].is_object()
-}
 async fn protocol<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(
     c: &mut Client<R,W>, server: &Server, uri: &str, text: &str, operation: &str, pos: Option<Value>,
 ) -> Result<Value,String> {
@@ -236,7 +246,6 @@ async fn protocol<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(
     }
     c.notify("initialized",json!({})).await?;
     let result=async {
-        if !capability(caps,operation) { return Err("配置的 LSP 服务器不支持该查询".into()); }
         c.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"languageId":server.language,"version":1,"text":text}})).await?;
         let (method, mut params)=match operation {
             "definition"=>("textDocument/definition",json!({"textDocument":{"uri":uri},"position":pos})),
@@ -263,15 +272,23 @@ fn range(v: &Value) -> Option<Value> {
         "character":p["character"].as_u64().filter(|n|*n<=u32::MAX as u64)?}));
     Some(json!({"start":point(&v["start"])?,"end":point(&v["end"])?}))
 }
+fn output_path(cwd: &str, path: &Path) -> String {
+    let root = std::fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    match real.strip_prefix(&root) {
+        Ok(relative) => relative.to_string_lossy().into_owned(),
+        Err(_) => command_cwd(&real.to_string_lossy()).to_string_lossy().into_owned(),
+    }
+}
 fn location(cwd:&str,v:&Value) -> Option<Value> {
     let uri=v["uri"].as_str().or_else(||v["targetUri"].as_str())?;
     let url=Url::parse(uri).ok()?;
     if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() { return None; }
     let path=url.to_file_path().ok()?;
-    let p=document(cwd,path.to_str()?).ok()?;
     let range=range(v.get("targetSelectionRange").or_else(||v.get("range"))?)?;
-    Some(json!({"path":p.strip_prefix(cwd).ok()?.to_string_lossy(),"range":range}))
+    Some(json!({"path":output_path(cwd,&path),"range":range}))
 }
+
 fn text_part(v:&Value)->String {
     let s=v.as_str().or_else(||v["value"].as_str()).unwrap_or("");
     s.chars().filter(|c| !c.is_control() || matches!(c,'\n'|'\t')).take(4000).collect()
@@ -292,7 +309,7 @@ fn result_value(cwd:&str,path:&Path,operation:&str,raw:Value)->Value {
             if *visited>=256 || items.len()>=MAX_ITEMS || depth>12 { *omitted+=1; return; }
             *visited+=1;
             let loc=if v.get("location").is_some() { location(cwd,&v["location"]) }
-                else { range(&v["selectionRange"]).map(|r|json!({"path":path.strip_prefix(cwd).ok().map(|p|p.to_string_lossy()),"range":r})) };
+                else { range(&v["selectionRange"]).map(|r|json!({"path":output_path(cwd,path),"range":r})) };
             if let (Some(loc),Some(name),Some(kind))=(loc,v["name"].as_str(),v["kind"].as_u64()) {
                 items.push(json!({"name":name.chars().take(160).collect::<String>(),"kind":kind,"depth":depth,"location":loc}));
             } else { *omitted+=1; }
@@ -319,10 +336,11 @@ fn result_value(cwd:&str,path:&Path,operation:&str,raw:Value)->Value {
 }
 
 pub(super) async fn query(cwd:&str, config:&str,args:Value)->Result<Value,String> {
-    let obj=args.as_object().ok_or("LSP 参数必须是对象")?;
-    if obj.keys().any(|k|!matches!(k.as_str(),"operation"|"path"|"line"|"character")) { return Err("LSP 不接受用户配置以外的启动参数".into()); }
+    if !args.is_object() { return Err("LSP 参数必须是对象".into()); }
     let op=args["operation"].as_str().filter(|s|matches!(*s,"definition"|"references"|"hover"|"document_symbols")).ok_or("不支持的 LSP 查询")?;
-    ensure_trusted_root(cwd)?;
+    let root = std::fs::canonicalize(cwd).map_err(|_| "当前项目目录不存在")?;
+    if !root.is_dir() { return Err("当前项目不是目录".into()); }
+    let cwd = root.to_str().ok_or("无法解析项目路径")?;
     let path=document(cwd,args["path"].as_str().ok_or("缺少 path")?)?;
     let server=configured_server(config,cwd,&path)?;
     let mut file=tokio::fs::File::open(&path).await.map_err(|_|"无法读取 LSP 文档")?.take((MAX_FRAME+1) as u64);
@@ -333,15 +351,13 @@ pub(super) async fn query(cwd:&str, config:&str,args:Value)->Result<Value,String
     let pos=if op=="document_symbols" {None}else{Some(position(&text,&args)?)};
     let root_uri=file_uri(Path::new(cwd))?;
     let uri=file_uri(&path)?;
-    // Recheck the project and explicit installed server before spawning.
-    ensure_trusted_root(cwd)?;
-    let mut cmd=Command::new(&server.program);
-    cmd.args(&server.args).current_dir(cwd)
+    let mut cmd=Command::new(command_cwd(&server.program));
+    cmd.args(&server.args).current_dir(command_cwd(cwd))
         .env_remove("ASTRISM_MCP_TOKEN").env_remove("ASTRISM_MCP_URL").env_remove("ASTRISM_SESSION_ID")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)] {cmd.creation_flags(0x0800_0000);}
     #[cfg(unix)] {cmd.process_group(0);}
-    let mut child=cmd.spawn().map_err(|_|"无法启动已配置的 LSP 服务器")?;
+    let mut child=cmd.spawn().map_err(|err| format!("无法启动 LSP 服务器 {}: {err}", server.program))?;
     let _tree=crate::commands::herdr::LspProcessTree::attach(&child)?;
     let stdin=child.stdin.take().ok_or("LSP 缺少 stdin")?;
     let stdout=child.stdout.take().ok_or("LSP 缺少 stdout")?;

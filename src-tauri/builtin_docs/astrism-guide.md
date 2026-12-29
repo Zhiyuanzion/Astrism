@@ -40,7 +40,7 @@ Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话�
 Aureole 的 read_file 返回当前工作树 UTF-8 文本的行号、内容哈希和整文件 revision；分页时使用 next_line 并传入同一 revision。write_file 需逐次审批，现有文件必须使用 mode=edit、revision 及行锚点执行替换/插入/删除，新文件使用 mode=create，不覆盖现有文件。保留 LF/CRLF；文件发生变化或锚点失配时先重新读取，不模糊匹配、不绕过审批。Stella 的读文件工具仍保持原有格式。
 Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天默认常驻文件、Git 和命令工具，通过 `load_tools` 加载计划更新、项目会话和插件工具。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aureole 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
 
-Aureole 的可选 lsp_query 通过原生 stdio LSP 查询定义、引用、Hover、文件符号；语言服务器在「插件 → Aureole → LSP 语言服务器（可信工作树 · JSON）」显式配置已安装的可信绝对程序和工作树及扩展名。查询行列是 0 基 UTF-16，单次最长约 45 秒，当前每次启动并关闭服务器，不常驻索引。LSP 客户端不执行服务端的编辑或命令请求，但服务器本身是本机进程，不是 OS 沙箱。只读协作支持上述查询；未配置或不支持时明确失败，退回文件或文本搜索。
+Aureole 的 lsp_query 通过原生 stdio LSP 查询定义、引用、Hover、文件符号。自动查找 PATH 中常见语言服务器，也可在「插件 → Aureole → LSP 语言服务器（JSON）」配置程序、参数、语言和扩展名，workspace 可省略（全局）或指定目录。支持项目相对路径、命令和绝对路径，外部依赖定义和引用返回绝对路径。查询行列是 0 基 UTF-16，当前每次启动并关闭服务器，不常驻索引；未安装对应服务器时提示安装或配置。
 
 ## aureole-skills-webdev | 内置 Skills 与开发浏览器
 关键词：Aureole|Skill|技能|grill-me|grill-with-docs|diagnosing-bugs|code-review|handoff|improve-codebase-architecture|旁聊|浏览器|WebDev|localhost|DOM|控制台|网络|截图

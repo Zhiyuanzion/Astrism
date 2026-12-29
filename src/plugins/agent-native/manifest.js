@@ -25,10 +25,10 @@ manifest.fields[0].placeholder = "留空采用逐次变更审批";
 manifest.fields[1].placeholder = "留空跟随 Magpie 模型";
 manifest.fields.push({
   key: "lsp_servers",
-  label: "LSP 语言服务器（可信工作树 · JSON）",
+  label: "LSP 语言服务器（JSON）",
   type: "text",
   default: "",
-  placeholder: '[{"language":"rust","extensions":["rs"],"workspace":"D:/repo","program":"C:/Tools/rust-analyzer.exe","args":[]}]',
-  hint: "可配置多种语言；仅在明确匹配的工作树启动已安装的可信程序。服务器自身可索引/执行构建，请只对可信项目配置。留空禁用；不自动安装，不执行 LSP 写入/命令请求。",
+  placeholder: '[{"language":"rust","extensions":["rs"],"program":"rust-analyzer","args":[]}]',
+  hint: "留空时自动识别 PATH 中常见语言服务器；可配置任意语言、程序路径或命令及参数。workspace 可省略（所有项目），也可为指定目录。项目内服务器和命令包装器均可使用。",
 });
 export default manifest;
