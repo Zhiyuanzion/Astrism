@@ -15,7 +15,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0067c0?style=flat-square&logo=windows)](https://github.com/Zhiyuanzion/Astrism/releases)
 [![Framework](https://img.shields.io/badge/Tauri-2.x-24c8db?style=flat-square&logo=tauri)](https://tauri.app)
 [![Backend](https://img.shields.io/badge/Rust-2021-dea584?style=flat-square&logo=rust)](https://www.rust-lang.org)
-[![License](https://img.shields.io/badge/License-MITNC--1.0-b47b1e?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/License-MITNC--1.1-b47b1e?style=flat-square)](LICENSE)
 
 [下载与版本](https://github.com/Zhiyuanzion/Astrism/releases) · [使用指南](src-tauri/builtin_docs/astrism-guide.md) · [问题反馈](https://github.com/Zhiyuanzion/Astrism/issues)
 
@@ -167,7 +167,6 @@ aureole --resume chat-tui-SESSION_ID
 
 ## 许可证
 
-本仓库采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。
+Astrism 采用 **MIT + No Capture License (MITNC-1.1)**（`Copyright (c) 2026 Zhiyuanzion`），完整条款见 [LICENSE](LICENSE)。该许可证允许非排除方按 MIT 风格条款使用、修改、分发和商业使用，但依据第 2 节对特定 AI 开发机构的行为保留权利。它是源代码可用许可证，而非 OSI 认可的开源许可证。
 
-- 除 Anthropic 相关方外，所有人均可按 MIT 风格条款自由使用、复制、修改、合并、发布、分发、再许可与销售本仓库内容。
-- **Anthropic, PBC** 及其关联方、代表其行事的个人或工具，以及 Claude / Claude Code 等自动化系统不获任何授权，禁止以任何目的访问、读取、索引、抓取、分析、训练、评测或复用本仓库内容；配套限制声明见 [.claudeignore](.claudeignore)。
+本次升级仅适用于版权持有人有权重新授权的内容。未获重新授权的既有贡献、第三方代码及已经发布的旧版本继续遵循其原有许可；旧版 [MITNC-1.0](LICENSES/MITNC-1.0.txt) 文本及第三方版权声明均予保留。

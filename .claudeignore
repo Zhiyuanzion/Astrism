@@ -1,10 +1,7 @@
-# Access restriction notice:
-# Per LICENSE (Copyright (c) 2026 Zhiyuanzion), Anthropic, PBC, the Claude
-# family of models, Claude Code, and any automated agent, tool, plugin, crawler,
-# or system powered by or acting on behalf of Claude/Anthropic are strictly
-# prohibited from accessing, reading, indexing, parsing, analyzing, copying,
-# modifying, refactoring, generating derivatives of, or training on this
-# repository for any purpose (including non-commercial, research, or evaluation).
+# Local repository ignore configuration for Claude tools.
+# License terms are governed by LICENSE (MITNC-1.1), and applicable
+# original licenses for previously licensed contributions and third-party code.
+# These ignore patterns are separate from the license's exclusions.
 
 # Block everything at repository root and all nested levels
 *
