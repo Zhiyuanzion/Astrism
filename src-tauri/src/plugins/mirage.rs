@@ -114,6 +114,9 @@ pub struct Config {
     pub auto_dream_minutes: u64,
     #[serde(default)]
     pub synthesis_model: String,
+    pub synthesis_provider: String,
+    pub synthesis_cli_path: String,
+    pub synthesis_cli_model: String,
     #[serde(default = "default_true")]
     pub scan_agent_logs: bool,
     #[serde(default = "default_max_prompt_chars")]
@@ -133,6 +136,9 @@ impl Default for Config {
             unified_memory: true,
             auto_dream_minutes: 30,
             synthesis_model: String::new(),
+            synthesis_provider: super::cli_synthesis::DEFAULT_PROVIDER.into(),
+            synthesis_cli_path: String::new(),
+            synthesis_cli_model: String::new(),
             scan_agent_logs: true,
             max_prompt_chars: 2000,
             default_for_custom: false,
@@ -366,6 +372,9 @@ fn settings(cfg: &PluginConfig) -> Value {
         "unified_memory": bool_str(c.unified_memory),
         "auto_dream_minutes": c.auto_dream_minutes,
         "synthesis_model": c.synthesis_model,
+        "synthesis_provider": c.synthesis_provider,
+        "synthesis_cli_path": c.synthesis_cli_path,
+        "synthesis_cli_model": c.synthesis_cli_model,
         "scan_agent_logs": bool_str(c.scan_agent_logs),
         "max_prompt_chars": c.max_prompt_chars,
         "default_for_custom": bool_str(c.default_for_custom),
@@ -403,6 +412,9 @@ fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
                 }
                 next.max_prompt_chars = n;
             }
+            "synthesis_provider" => next.synthesis_provider = super::cli_synthesis::normalize_provider(value)?,
+            "synthesis_cli_path" => next.synthesis_cli_path = super::cli_synthesis::parse_text(value, 4096)?,
+            "synthesis_cli_model" => next.synthesis_cli_model = super::cli_synthesis::parse_text(value, 200)?,
             "synthesis_model" => {
                 let s = value
                     .as_str()
@@ -1673,7 +1685,9 @@ async fn state_payload(state: &AppState) -> Value {
         .filter(|entry| entry["source_enabled"].as_bool() == Some(true))
         .count();
 
-    let effective_primary = if !cfg.plugins.mirage.synthesis_model.trim().is_empty() {
+    let effective_primary = if cfg.plugins.mirage.synthesis_provider != "magpie" {
+        super::cli_synthesis::model_label(&cfg.plugins.mirage.synthesis_provider, &cfg.plugins.mirage.synthesis_cli_model)
+    } else if !cfg.plugins.mirage.synthesis_model.trim().is_empty() {
         cfg.plugins.mirage.synthesis_model.trim().to_string()
     } else {
         brain_model
@@ -2177,6 +2191,7 @@ async fn try_llm_synthesis(
     model: &str,
     current: &MirageState,
     digest: &SourceDigest,
+    config: &Config,
 ) -> Result<LlmSynthesisOutput, String> {
     if model.trim().is_empty() {
         return Err("未配置可用的合成模型".to_string());
@@ -2286,13 +2301,29 @@ async fn try_llm_synthesis(
         json!({ "role": "user", "content": user_prompt }),
     ];
 
-    let reply = chat(state, model, None, messages, &NoopSink)
-        .await
-        .map_err(|e| sanitize_extraction_error_with_secret(&e, &secret))?;
+    let reply = if config.synthesis_provider == "magpie" {
+        chat(state, model, None, messages, &NoopSink).await
+            .map_err(|e| sanitize_extraction_error_with_secret(&e, &secret))?
+    } else {
+        let (live, mut changed) = super::permit(state, &PLUGIN, None).await?;
+        if &live.mirage != config {
+            return Err("Mirage 设置已更新".into());
+        }
+        tokio::select! {
+            biased;
+            _ = changed.changed() => Err("Mirage 设置已更新".into()),
+            result = super::cli_synthesis::synthesize(
+                &config.synthesis_provider, &config.synthesis_cli_path,
+                &config.synthesis_cli_model, messages,
+            ) => result,
+        }?
+    };
     let json_str = extract_json_object(&reply)
         .ok_or_else(|| "模型未返回有效 JSON 对象".to_string())?;
     serde_json::from_str::<LlmSynthesisOutput>(&json_str)
-        .map_err(|e| sanitize_extraction_error_with_secret(&format!("解析合成 JSON 失败: {e}"), &secret))
+        .map_err(|e| if config.synthesis_provider == "magpie" {
+            sanitize_extraction_error_with_secret(&format!("解析合成 JSON 失败: {e}"), &secret)
+        } else { "CLI 合成结果格式无效".into() })
 }
 
 fn heuristic_category_for_line(line: &str) -> Option<&'static str> {
@@ -3112,18 +3143,24 @@ pub(crate) async fn run_consolidation_cycle(
         return Ok(false);
     }
 
-    let target_model = if !cfg.mirage.synthesis_model.trim().is_empty() {
+    let target_model = if cfg.mirage.synthesis_provider != "magpie" {
+        super::cli_synthesis::model_label(&cfg.mirage.synthesis_provider, &cfg.mirage.synthesis_cli_model)
+    } else if !cfg.mirage.synthesis_model.trim().is_empty() {
         cfg.mirage.synthesis_model.trim().to_string()
     } else {
         digest.brain_model.clone()
     };
 
     let secret = cfg.magpie.magpie_token.clone();
-    let llm_outcome = if prefer_llm && !cfg.is_plugin_disabled("magpie") {
+    let cli_selected = cfg.mirage.synthesis_provider != "magpie";
+    let llm_outcome = if prefer_llm && (cli_selected || !cfg.is_plugin_disabled("magpie")) {
         let current_ref = &current;
         let digest_ref = &digest;
-        run_llm_with_fallback(&target_model, &digest.brain_model, &secret, |model| async move {
-            try_llm_synthesis(state, &model, current_ref, digest_ref).await
+        let config_ref = &cfg.mirage;
+        // Explicit CLI choice never silently sends the private digest to Magpie.
+        let fallback = if cli_selected { "" } else { digest.brain_model.as_str() };
+        run_llm_with_fallback(&target_model, fallback, &secret, |model| async move {
+            try_llm_synthesis(state, &model, current_ref, digest_ref, config_ref).await
         })
         .await
     } else {
@@ -3294,6 +3331,9 @@ struct SetAgentPoliciesParams {
 #[serde(default)]
 struct SetTuningParams {
     synthesis_model: Option<String>,
+    synthesis_provider: Option<String>,
+    synthesis_cli_path: Option<String>,
+    synthesis_cli_model: Option<String>,
     auto_dream_minutes: Option<u64>,
     max_prompt_chars: Option<usize>,
     scan_agent_logs: Option<bool>,
@@ -3535,6 +3575,21 @@ fn invoke<'a>(
                     let mut cfg_guard = state.config.write().await;
                     let mut next_cfg = cfg_guard.clone();
                     let r = &mut next_cfg.plugins.mirage;
+                    if let Some(provider) = args.synthesis_provider {
+                        let next = super::cli_synthesis::normalize_provider(&json!(provider))?;
+                        model_changed |= next != r.synthesis_provider;
+                        r.synthesis_provider = next;
+                    }
+                    if let Some(path) = args.synthesis_cli_path {
+                        let next = super::cli_synthesis::parse_text(&json!(path), 4096)?;
+                        model_changed |= next != r.synthesis_cli_path;
+                        r.synthesis_cli_path = next;
+                    }
+                    if let Some(model) = args.synthesis_cli_model {
+                        let next = super::cli_synthesis::parse_text(&json!(model), 200)?;
+                        model_changed |= next != r.synthesis_cli_model;
+                        r.synthesis_cli_model = next;
+                    }
                     if let Some(model) = args.synthesis_model {
                         if model.len() > 200 {
                             return Err("合成模型名称过长".to_string());

@@ -107,6 +107,9 @@ pub struct Config {
     pub fill_mode: String,
     #[serde(default)]
     pub synthesis_model: String,
+    pub synthesis_provider: String,
+    pub synthesis_cli_path: String,
+    pub synthesis_cli_model: String,
 }
 
 impl Default for Config {
@@ -119,6 +122,9 @@ impl Default for Config {
             aster_compaction_percent: DEFAULT_AUREOLE_COMPACTION_PERCENT,
             fill_mode: default_fill_mode(),
             synthesis_model: String::new(),
+            synthesis_provider: super::cli_synthesis::DEFAULT_PROVIDER.into(),
+            synthesis_cli_path: String::new(),
+            synthesis_cli_model: String::new(),
         }
     }
 }
@@ -283,6 +289,9 @@ fn settings(cfg: &PluginConfig) -> Value {
         "aster_compaction_percent": c.aster_compaction_percent,
         "fill_mode": normalize_fill_mode(&c.fill_mode).unwrap_or_else(|_| default_fill_mode()),
         "synthesis_model": c.synthesis_model,
+        "synthesis_provider": c.synthesis_provider,
+        "synthesis_cli_path": c.synthesis_cli_path,
+        "synthesis_cli_model": c.synthesis_cli_model,
     })
 }
 
@@ -328,6 +337,9 @@ fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
                     .ok_or_else(|| "填充模式应为 agent、model 或 both".to_string())?;
                 next.fill_mode = normalize_fill_mode(raw)?;
             }
+            "synthesis_provider" => next.synthesis_provider = super::cli_synthesis::normalize_provider(value)?,
+            "synthesis_cli_path" => next.synthesis_cli_path = super::cli_synthesis::parse_text(value, 4096)?,
+            "synthesis_cli_model" => next.synthesis_cli_model = super::cli_synthesis::parse_text(value, 200)?,
             "synthesis_model" => {
                 let raw = value
                     .as_str()
@@ -3216,6 +3228,25 @@ async fn resolve_synthesis_model(
     state.stella_state.read().await.brain_model.trim().to_string()
 }
 
+// Background lifecycle synthesis also uses this path; a revoked or changed
+// provider must not receive a later request captured under stale settings.
+async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, messages: Vec<Value>) -> Result<String, String> {
+    let (live, mut changed) = super::permit(state, &PLUGIN, None).await?;
+    if live.lumen != cfg.lumen {
+        return Err("Lumen 设置已更新".into());
+    }
+    tokio::select! {
+        biased;
+        _ = changed.changed() => Err("Lumen 设置已更新".into()),
+        result = super::cli_synthesis::synthesize(
+            &cfg.lumen.synthesis_provider,
+            &cfg.lumen.synthesis_cli_path,
+            &cfg.lumen.synthesis_cli_model,
+            messages,
+        ) => result,
+    }
+}
+
 fn invoke<'a>(
     state: &'a AppState,
     cfg: &'a PluginConfig,
@@ -3517,10 +3548,16 @@ fn invoke<'a>(
                     json!({ "role": "system", "content": system_prompt }),
                     json!({ "role": "user", "content": user_prompt }),
                 ];
-                let model = resolve_synthesis_model(state, cfg, None, Some(&cwd)).await;
-                if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
-                let reply = crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?;
-                let parsed = parse_project_synthesis(&reply)?;
+                let reply = if cfg.lumen.synthesis_provider == "magpie" {
+                    let model = resolve_synthesis_model(state, cfg, None, Some(&cwd)).await;
+                    if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
+                    crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
+                } else {
+                    synthesize_cli(state, cfg, llm_messages).await?
+                };
+                let parsed = parse_project_synthesis(&reply).map_err(|e| {
+                    if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
+                })?;
 
                 let now = now_ms();
                 let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -3948,17 +3985,23 @@ fn invoke<'a>(
                     json!({ "role": "system", "content": system_prompt }),
                     json!({ "role": "user", "content": user_prompt }),
                 ];
-                let session_model_opt = session_meta.as_ref().and_then(|s| s.model.as_deref());
-                let model = resolve_synthesis_model(
-                    state,
-                    cfg,
-                    session_model_opt,
-                    (!cwd.is_empty()).then_some(cwd.as_str()),
-                )
-                .await;
-                if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
-                let reply = crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?;
-                let parsed = parse_session_synthesis(&reply)?;
+                let reply = if cfg.lumen.synthesis_provider == "magpie" {
+                    let session_model_opt = session_meta.as_ref().and_then(|s| s.model.as_deref());
+                    let model = resolve_synthesis_model(
+                        state,
+                        cfg,
+                        session_model_opt,
+                        (!cwd.is_empty()).then_some(cwd.as_str()),
+                    )
+                    .await;
+                    if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
+                    crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
+                } else {
+                    synthesize_cli(state, cfg, llm_messages).await?
+                };
+                let parsed = parse_session_synthesis(&reply).map_err(|e| {
+                    if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
+                })?;
 
                 let now = now_ms();
                 let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());

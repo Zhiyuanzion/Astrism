@@ -1,6 +1,7 @@
 //! Host for compiled plugins. These are the only plugin commands exposed to the
 //! webview. The same capability check also covers tray actions and Stella jobs.
 pub mod agents;
+mod cli_synthesis;
 mod aria2;
 pub mod lumen;
 pub(crate) mod magpie;

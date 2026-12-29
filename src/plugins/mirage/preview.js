@@ -216,6 +216,9 @@ function defaultPreviewData() {
     max_prompt_chars: 3200,
     auto_dream_minutes: 30,
     synthesis_model: "",
+    synthesis_provider: "magpie",
+    synthesis_cli_path: "",
+    synthesis_cli_model: "",
     scan_agent_logs: true,
     apply_agents: { ...DEFAULT_MAP },
     source_agents: { ...DEFAULT_MAP },
@@ -448,6 +451,9 @@ function buildStatePayload(data) {
       unified_memory: data.unified_memory ? "true" : "false",
       auto_dream_minutes: Number(data.auto_dream_minutes ?? 30),
       synthesis_model: String(data.synthesis_model ?? ""),
+      synthesis_provider: data.synthesis_provider || "magpie",
+      synthesis_cli_path: String(data.synthesis_cli_path ?? ""),
+      synthesis_cli_model: String(data.synthesis_cli_model ?? ""),
       scan_agent_logs: data.scan_agent_logs ? "true" : "false",
       max_prompt_chars: Number(data.max_prompt_chars ?? 3200),
       default_for_custom: data.default_for_custom ? "true" : "false",
@@ -478,6 +484,9 @@ function buildStatePayload(data) {
 
 export function preview(command, params = {}) {
   const data = loadStore();
+  for (const key of ["synthesis_provider", "synthesis_cli_path", "synthesis_cli_model"]) {
+    if (params[key] !== undefined) data[key] = String(params[key]).trim();
+  }
 
   switch (command) {
     case "state":
