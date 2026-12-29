@@ -1,5 +1,8 @@
 //! Terminal frontend for the same native Aureole tool loop. No Herdr or MCP
 //! process is required. CLI metadata is separate from desktop panel records.
+mod env;
+mod screen;
+use screen::{ContextInfo, Message};
 use super::{load, run_inner_policy, user_input, RunPolicy};
 use crate::{
     agent_hooks::Hooks,
@@ -11,13 +14,22 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
 use tokio::sync::{oneshot, RwLock};
 
-const HELP: &str = "Aureole terminal\nUsage: aureole --model MODEL [-C PROJECT] [--thinking LEVEL] [--permission confirm|readonly|acceptEdits|yolo] [--config FILE]\n       aureole --resume SESSION_ID [--config FILE]\n       aureole --models [--config FILE]\n       aureole --sessions [--config FILE]\n\nInteractive commands: /help, /history, /model MODEL, /permission confirm|readonly|acceptEdits|yolo|inherit, /quit. Ctrl+C interrupts and exits.";
+const HELP: &str = "Aureole terminal\n\
+Usage: aureole [--plain] [--model MODEL] [-C PROJECT] [--thinking LEVEL] [--permission confirm|readonly|acceptEdits|auto|yolo] [--config FILE]\n\
+       aureole --resume SESSION_ID [--config FILE]\n\
+       aureole --models [--config FILE]\n\
+       aureole --sessions [--config FILE]\n\
+       aureole --install-path | --uninstall-path\n\
+       aureole --set-env KEY=VALUE | --unset-env KEY\n\n\
+Environment defaults: AUREOLE_CONFIG, AUREOLE_MODEL, AUREOLE_THINKING, AUREOLE_PERMISSION.\n\
+Shortcuts: / slash commands, Shift+Tab cycle mode, ↑/↓ prompt history, Shift+Enter or Ctrl+J newline, PgUp/PgDn scroll, Esc interrupt, Ctrl+L clear, Ctrl+C/Ctrl+D exit.\n\
+Commands: /model, /mode, /thinking, /resume, /new, /env, /clear, /history, /help, /exit.";
 
 #[derive(Default, Debug)]
 struct Options {
@@ -29,7 +41,12 @@ struct Options {
     resume: Option<String>,
     models: bool,
     sessions: bool,
+    install_path: bool,
+    uninstall_path: bool,
+    set_env: Option<String>,
+    unset_env: Option<String>,
     help: bool,
+    plain: bool,
 }
 
 impl Options {
@@ -39,6 +56,7 @@ impl Options {
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("Missing value for {arg}"));
             match arg.as_str() {
+                "--plain" => opts.plain = true,
                 "--config" => opts.config = Some(value()?.into()),
                 "-C" | "--project" => opts.project = Some(value()?.into()),
                 "-m" | "--model" => opts.model = Some(value()?),
@@ -47,21 +65,42 @@ impl Options {
                 "--resume" => opts.resume = Some(value()?),
                 "--models" => opts.models = true,
                 "--sessions" => opts.sessions = true,
+                "--install-path" | "--add-to-path" => opts.install_path = true,
+                "--uninstall-path" | "--remove-from-path" => opts.uninstall_path = true,
+                "--set-env" => opts.set_env = Some(value()?),
+                "--unset-env" => opts.unset_env = Some(value()?),
                 "-h" | "--help" => opts.help = true,
                 _ => return Err(format!("Unknown option: {arg}. Use --help.")),
             }
         }
-        if usize::from(opts.resume.is_some()) + usize::from(opts.models) + usize::from(opts.sessions) > 1 {
-            return Err("Choose one of --resume, --models or --sessions".into());
+        let exclusive = usize::from(opts.resume.is_some())
+            + usize::from(opts.models)
+            + usize::from(opts.sessions)
+            + usize::from(opts.install_path)
+            + usize::from(opts.uninstall_path)
+            + usize::from(opts.set_env.is_some())
+            + usize::from(opts.unset_env.is_some());
+        if exclusive > 1 {
+            return Err("Choose only one of --resume, --models, --sessions, --install-path, --uninstall-path, --set-env or --unset-env".into());
         }
         Ok(opts)
+    }
+
+    fn is_oneshot(&self) -> bool {
+        self.help
+            || self.models
+            || self.sessions
+            || self.install_path
+            || self.uninstall_path
+            || self.set_env.is_some()
+            || self.unset_env.is_some()
     }
 }
 
 fn permission(raw: &str) -> Result<String, String> {
     match raw {
-        "confirm" | "readonly" | "acceptEdits" | "yolo" | "inherit" => Ok(raw.to_owned()),
-        _ => Err("Permission must be confirm, readonly, acceptEdits, yolo or inherit".into()),
+        "confirm" | "readonly" | "acceptEdits" | "auto" | "yolo" | "inherit" => Ok(raw.to_owned()),
+        _ => Err("Permission must be confirm, readonly, acceptEdits, auto, yolo or inherit".into()),
     }
 }
 
@@ -85,6 +124,10 @@ fn safe_text(s: &str) -> String {
 }
 
 pub(super) fn write_output(s: &str) {
+    if screen::enabled() {
+        screen::send(Message::Output(safe_text(s)));
+        return;
+    }
     let mut out = io::stdout().lock();
     let _ = out.write_all(safe_text(s).as_bytes());
     let _ = out.flush();
@@ -116,7 +159,12 @@ pub(super) fn show_plan(plan: &Value) {
 
 // Use one short-lived OS thread per prompt rather than Tokio's blocking
 // stdin, which can hold runtime shutdown open on Ctrl+C.
-async fn read_line(prompt: &str) -> Result<Option<String>, String> {
+async fn read_line(prompt: &'static str) -> Result<Option<String>, String> {
+    if screen::enabled() {
+        let (tx, rx) = oneshot::channel();
+        screen::send(Message::Prompt(prompt, tx));
+        return rx.await.map_err(|_| "Terminal closed".into());
+    }
     write_output(prompt);
     let (tx, rx) = oneshot::channel();
     std::thread::spawn(move || {
@@ -130,6 +178,9 @@ async fn read_line(prompt: &str) -> Result<Option<String>, String> {
 }
 
 pub(super) async fn confirm(name: &str, detail: &str) -> Result<bool,String> {
+    if screen::enabled() {
+        return Ok(screen::confirm_dialog(name.to_owned(), detail.to_owned()).await);
+    }
     write_output(&format!("\nApproval required: {name}\n{detail}\n"));
     Ok(read_line("Execute this operation? [y/N] ").await?
         .is_some_and(|s| matches!(s.trim().to_lowercase().as_str(), "y" | "yes")))
@@ -153,7 +204,7 @@ pub(super) async fn ask(args: &Value) -> Result<String,String> {
                 .and_then(|i| i.checked_sub(1))
                 .and_then(|i|q.options.as_ref()?.get(i))
                 .map(|o|o.label.clone()).unwrap_or_else(||input.trim().to_owned());
-            if answer.is_empty() || answer.chars().count()>4000 ||
+            if answer.is_empty() ||
                 (!q.is_other && !q.options.as_ref().is_some_and(|ops|ops.iter().any(|o|o.label==answer))) {
                 write_output("Please enter a valid answer.\n");
                 continue;
@@ -244,31 +295,100 @@ fn history(state: &AppState,session: &AgentChatSession) -> Result<(),String> {
     Ok(())
 }
 
+fn validate_project(session:&AgentChatSession)->Result<(),String>{
+    let root = crate::commands::stella::tools::validate_safe_path(&session.cwd, false, true)?;
+    if root != PathBuf::from(&session.cwd) {
+        return Err("The session project has changed; start a new session.".into());
+    }
+    Ok(())
+}
+
+fn sessions(dir:&Path)->Result<Vec<AgentChatSession>,String>{
+    let mut entries=Vec::new();
+    if dir.is_dir(){
+        for file in std::fs::read_dir(dir).map_err(|e|e.to_string())?.flatten(){
+            let path=file.path();
+            if path.extension().and_then(|e|e.to_str())!=Some("json"){continue;}
+            if let Some(id)=path.file_stem().and_then(|s|s.to_str()){
+                if let Ok(s)=load_session(dir,id){entries.push(s);}
+            }
+        }
+    }
+    entries.sort_by_key(|s|std::cmp::Reverse(s.updated_ms));
+    Ok(entries)
+}
+
+async fn model_ids(state:&Arc<AppState>)->Result<Vec<String>,String>{
+    let models=plugins::invoke(state,"magpie","models",serde_json::json!({})).await?;
+    Ok(models.as_array().ok_or("Magpie returned no model list")?.iter()
+        .filter_map(|m|m["id"].as_str().map(String::from)).collect())
+}
+
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn format_env_status(in_path: bool) -> String {
+    let dir = env::current_exe_dir()
+        .map(|p| env::clean_display_path(&p))
+        .unwrap_or_else(|e| format!("<error: {e}>"));
+    let path_line = if in_path {
+        format!("  PATH:               ✓ Installed ({dir})")
+    } else {
+        format!("  PATH:               Not installed ({dir})")
+    };
+    let read = |k: &str| {
+        env::get_user_env(k)
+            .ok()
+            .flatten()
+            .or_else(|| env_nonempty(k))
+            .unwrap_or_else(|| "(unset)".into())
+    };
+    format!(
+        "Environment & PATH status:\n{path_line}\n  AUREOLE_CONFIG:     {}\n  AUREOLE_MODEL:      {}\n  AUREOLE_THINKING:   {}\n  AUREOLE_PERMISSION: {}\n\nTip: use `/env set KEY=VALUE` or `/env unset KEY` to persist user variables.\n",
+        read("AUREOLE_CONFIG"),
+        read("AUREOLE_MODEL"),
+        read("AUREOLE_THINKING"),
+        read("AUREOLE_PERMISSION"),
+    )
+}
+
 async fn main_loop(opts: Options) -> Result<(),String> {
     if opts.help {write_output(&format!("{HELP}\n"));return Ok(());}
-    let config_path = match opts.config { Some(p)=>p,None=>default_config()? };
+    if opts.install_path {
+        write_output(&format!("✓ {}\n", env::install_to_user_path()?));
+        return Ok(());
+    }
+    if opts.uninstall_path {
+        write_output(&format!("✓ {}\n", env::uninstall_from_user_path()?));
+        return Ok(());
+    }
+    if let Some(raw) = opts.set_env {
+        let (k, v) = env::parse_key_value(&raw)?;
+        write_output(&format!("✓ {}\n", env::set_user_env(&k, &v)?));
+        return Ok(());
+    }
+    if let Some(key) = opts.unset_env {
+        write_output(&format!("✓ {}\n", env::unset_user_env(&key)?));
+        return Ok(());
+    }
+    let config_path = match opts.config.or_else(|| env_nonempty("AUREOLE_CONFIG").map(PathBuf::from)) {
+        Some(p) => p,
+        None => default_config()?,
+    };
     let config_path = std::fs::canonicalize(&config_path)
         .map_err(|e|format!("Cannot find config {}: {e}. Set up Magpie in Astrism or use --config FILE.", config_path.display()))?;
     let dir = config_path.parent().ok_or("Missing configuration directory")?.join("tui_sessions");
     if opts.sessions {
-        if dir.is_dir() {
-            for file in std::fs::read_dir(&dir).map_err(|e|e.to_string())?.flatten() {
-                if file.path().extension().and_then(|e|e.to_str())!=Some("json"){continue;}
-                if let Some(id)=file.path().file_stem().and_then(|s|s.to_str()) {
-                    if let Ok(s)=load_session(&dir,id){write_output(&format!("{}  {}  {}\n", s.id,s.model.unwrap_or_default(),s.cwd));}
-                }
-            }
-        }
+        for s in sessions(&dir)? {write_output(&format!("{}  {}  {}\n",s.id,s.model.unwrap_or_default(),s.cwd));}
         return Ok(());
     }
     let state=state(config_path)?;
     if opts.models {
-        let models=plugins::invoke(&state,"magpie","models",serde_json::json!({})).await?;
-        for model in models.as_array().ok_or("Magpie returned no model list")? {
-            if let Some(id)=model["id"].as_str(){write_output(&format!("{id}\n"));}
-        }
+        for id in model_ids(&state).await? {write_output(&format!("{id}\n"));}
         return Ok(());
     }
+    let resumed=opts.resume.is_some();
     let mut session=if let Some(id)=opts.resume {
         let s=load_session(&dir,&id)?;
         if let Some(p)=opts.project {
@@ -289,27 +409,77 @@ async fn main_loop(opts: Options) -> Result<(),String> {
             created_ms:now, updated_ms:now,
         }
     };
-    let root = crate::commands::stella::tools::validate_safe_path(&session.cwd, false, true)?;
-    if root != PathBuf::from(&session.cwd) {
-        return Err("The session project has changed; start a new session.".into());
+    validate_project(&session)?;
+    if let Some(m)=opts.model.or_else(|| if resumed { None } else { env_nonempty("AUREOLE_MODEL") }) {
+        session.model=Some(m);
     }
-    if let Some(m)=opts.model {session.model=Some(m);}
-    if let Some(t)=opts.thinking {session.thinking=Some(t);}
-    let mut mode=opts.permission.unwrap_or("inherit".into());
-    if session.model.as_deref().is_none_or(|m|m.trim().is_empty()){
+    if session.model.as_deref().is_none_or(|m| m.trim().is_empty()) {
+        // Auto-select a sensible default model: most recent TUI session -> Stella brain model -> first Magpie model.
+        let recent = sessions(&dir)
+            .ok()
+            .and_then(|list| list.into_iter().find_map(|s| s.model.filter(|m| !m.trim().is_empty())));
+        let fallback = if let Some(m) = recent {
+            Some(m)
+        } else {
+            let brain = state.stella_state.read().await.brain_model.trim().to_owned();
+            if !brain.is_empty() {
+                Some(brain)
+            } else {
+                model_ids(&state).await.ok().and_then(|mut ids| if ids.is_empty() { None } else { Some(ids.remove(0)) })
+            }
+        };
+        if let Some(m) = fallback {
+            session.model = Some(m);
+        }
+    }
+    if let Some(t)=opts.thinking.or_else(|| if resumed { None } else { env_nonempty("AUREOLE_THINKING") }) {
+        session.thinking=Some(t);
+    }
+    let env_perm = match env_nonempty("AUREOLE_PERMISSION") {
+        Some(raw) => Some(permission(&raw)?),
+        None => None,
+    };
+    let mut mode=opts.permission.or(env_perm).unwrap_or_else(|| "inherit".into());
+    if !screen::enabled() && session.model.as_deref().is_none_or(|m|m.trim().is_empty()){
         return Err("Select a model with --model MODEL (list available IDs with --models).".into());
     }
     std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-    let _lock=SessionLock::acquire(&dir,&session.id)?;
-    save_session(&dir,&session)?;
+    let mut _lock=SessionLock::acquire(&dir,&session.id)?;
+    if session.model.is_some(){save_session(&dir,&session)?;}
     let hooks=Arc::new(Hooks::new(state.config_path.parent().unwrap().join("agent-hooks.json")));
-    if mode=="yolo" {write_output("YOLO: file changes and local commands will execute without confirmation.\n");}
+    let mut in_path = tokio::task::spawn_blocking(env::is_current_exe_in_user_path)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false);
+    if matches!(mode.as_str(),"auto"|"yolo") {write_output("YOLO: file changes and local commands will execute without confirmation.\n");}
     if mode=="acceptEdits" {write_output("acceptEdits: file changes do not prompt; local commands and plugin mutations still require approval.\n");}
-    write_output(&format!("\nAureole | {}\nProject: {}\nSession: {}\nPermissions: {} (inherits Astrism configuration when unspecified)\n/help for commands. Ctrl+C interrupts and exits.\n",session.model.as_deref().unwrap_or_default(),session.cwd,session.id,mode));
+    if screen::enabled() {
+        if resumed {
+            history(&state,&session)?;
+            write_output(&format!("Resumed {} · permissions: {mode}\n", session.id));
+        }
+    } else {
+        write_output(&format!("\n✦ AUREOLE | {}\nProject: {}\nSession: {}\nPermissions: {} (inherits Astrism configuration when unspecified)\n/help for commands. Ctrl+C interrupts and exits.\n",session.model.as_deref().unwrap_or_default(),session.cwd,session.id,mode));
+    }
     loop {
+        if screen::enabled() {
+            let effective = {
+                let cfg = state.config.read().await;
+                let plugin = cfg.plugins.agent_config("native");
+                super::permission_mode(plugins::agents::resolve_permission_mode(Some(&mode), &plugin))
+            };
+            let status = if mode == "inherit" {effective.to_owned()} else {mode.clone()};
+            screen::send(Message::Context(ContextInfo {
+                project: session.cwd.clone(),
+                model: session.model.clone().unwrap_or_default(),
+                thinking: session.thinking.clone().unwrap_or_default(),
+                mode: status,
+            }));
+        }
         let line=tokio::select!{
-            line=read_line("\nYou > ")=>line?,
-            _=tokio::signal::ctrl_c()=>{write_output("\nExiting.\n");return Ok(());}
+            line=read_line(screen::CHAT)=>line?,
+            _=screen::interrupted()=>{write_output("\nExiting.\n");return Ok(());}
         };
         let Some(line)=line else {return Ok(());};
         let prompt=line.trim();
@@ -317,12 +487,244 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         if matches!(prompt,"/quit"|"/exit"){return Ok(());}
         if prompt=="/help"{write_output(&format!("{HELP}\n"));continue;}
         if prompt=="/history"{history(&state,&session)?;continue;}
+        if prompt=="/clear" && screen::enabled() {screen::send(Message::Reset);continue;}
+        if prompt=="/new" {
+            let now = now_ms();
+            let next_id = format!("chat-tui-{now}-{}", std::process::id());
+            let next_lock = SessionLock::acquire(&dir, &next_id)?;
+            _lock = next_lock;
+            session = AgentChatSession {
+                id: next_id,
+                agent: "native".into(),
+                cwd: session.cwd.clone(),
+                agent_session_id: None,
+                prior_session_id: None,
+                transport: None,
+                registry_id: None,
+                model: session.model.clone(),
+                thinking: session.thinking.clone(),
+                title: "Aureole terminal".into(),
+                created_ms: now,
+                updated_ms: now,
+            };
+            if session.model.is_some() { save_session(&dir, &session)?; }
+            if screen::enabled() { screen::send(Message::Reset); }
+            else { write_output(&format!("Started new session {}\n", session.id)); }
+            continue;
+        }
+        if prompt=="/__cycle_mode" {
+            let effective = if mode == "inherit" {
+                let cfg = state.config.read().await;
+                let plugin = cfg.plugins.agent_config("native");
+                super::permission_mode(plugins::agents::resolve_permission_mode(Some(&mode), &plugin)).to_owned()
+            } else {
+                mode.clone()
+            };
+            mode = match effective.as_str() {
+                "confirm" => "acceptEdits",
+                "acceptEdits" => "auto",
+                "auto" | "yolo" => "readonly",
+                _ => "confirm",
+            }
+            .to_owned();
+            continue;
+        }
+        if prompt=="/install-path" {
+            match tokio::task::spawn_blocking(env::install_to_user_path).await {
+                Ok(Ok(msg)) => { in_path = true; write_output(&format!("✓ {msg}\n")); }
+                Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                Err(e) => write_output(&format!("Error: {e}\n")),
+            }
+            continue;
+        }
+        if prompt=="/uninstall-path" {
+            match tokio::task::spawn_blocking(env::uninstall_from_user_path).await {
+                Ok(Ok(msg)) => { in_path = false; write_output(&format!("✓ {msg}\n")); }
+                Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                Err(e) => write_output(&format!("Error: {e}\n")),
+            }
+            continue;
+        }
+        if let Some(rest) = prompt.strip_prefix("/env ") {
+            let rest = rest.trim();
+            if rest == "status" {
+                let st = tokio::task::spawn_blocking(move || format_env_status(in_path))
+                    .await
+                    .unwrap_or_else(|e| format!("Error: {e}\n"));
+                write_output(&st);
+            } else if let Some(kv) = rest.strip_prefix("set ") {
+                match env::parse_key_value(kv.trim()) {
+                    Ok((k, v)) => match tokio::task::spawn_blocking(move || env::set_user_env(&k, &v)).await {
+                        Ok(Ok(msg)) => write_output(&format!("✓ {msg}\n")),
+                        Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                        Err(e) => write_output(&format!("Error: {e}\n")),
+                    },
+                    Err(e) => write_output(&format!("Error: {e}\n")),
+                }
+            } else if let Some(key) = rest.strip_prefix("unset ") {
+                let k = key.trim().to_owned();
+                match tokio::task::spawn_blocking(move || env::unset_user_env(&k)).await {
+                    Ok(Ok(msg)) => write_output(&format!("✓ {msg}\n")),
+                    Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                    Err(e) => write_output(&format!("Error: {e}\n")),
+                }
+            } else {
+                write_output("Usage: /env | /env status | /env set KEY=VALUE | /env unset KEY\n");
+            }
+            continue;
+        }
+        if prompt=="/env" {
+            if screen::enabled() {
+                let exe_dir = env::current_exe_dir()
+                    .map(|p| env::clean_display_path(&p))
+                    .unwrap_or_default();
+                let mut items = Vec::new();
+                if in_path {
+                    items.push(("uninstall_path".into(), format!("Remove Aureole from user PATH  ({exe_dir})")));
+                } else {
+                    items.push(("install_path".into(), format!("Add Aureole to user PATH  ({exe_dir})")));
+                }
+                if let Some(m) = session.model.as_deref().filter(|s| !s.is_empty()) {
+                    items.push(("save_model".into(), format!("Save AUREOLE_MODEL = {m}")));
+                }
+                if mode != "inherit" {
+                    items.push(("save_perm".into(), format!("Save AUREOLE_PERMISSION = {mode}")));
+                }
+                let cfg_disp = env::clean_display_path(&state.config_path);
+                items.push(("save_config".into(), format!("Save AUREOLE_CONFIG = {cfg_disp}")));
+                items.push(("status".into(), "Show current PATH & AUREOLE_* status".into()));
+                if let Some(choice) = screen::choose("Environment & PATH", items).await {
+                    match choice.as_str() {
+                        "install_path" => match tokio::task::spawn_blocking(env::install_to_user_path).await {
+                            Ok(Ok(msg)) => { in_path = true; write_output(&format!("✓ {msg}\n")); }
+                            Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                            Err(e) => write_output(&format!("Error: {e}\n")),
+                        },
+                        "uninstall_path" => match tokio::task::spawn_blocking(env::uninstall_from_user_path).await {
+                            Ok(Ok(msg)) => { in_path = false; write_output(&format!("✓ {msg}\n")); }
+                            Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                            Err(e) => write_output(&format!("Error: {e}\n")),
+                        },
+                        "save_model" => if let Some(m) = session.model.clone() {
+                            match tokio::task::spawn_blocking(move || env::set_user_env("AUREOLE_MODEL", &m)).await {
+                                Ok(Ok(msg)) => write_output(&format!("✓ {msg}\n")),
+                                Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                                Err(e) => write_output(&format!("Error: {e}\n")),
+                            }
+                        },
+                        "save_perm" => {
+                            let p = mode.clone();
+                            match tokio::task::spawn_blocking(move || env::set_user_env("AUREOLE_PERMISSION", &p)).await {
+                                Ok(Ok(msg)) => write_output(&format!("✓ {msg}\n")),
+                                Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                                Err(e) => write_output(&format!("Error: {e}\n")),
+                            }
+                        }
+                        "save_config" => {
+                            let c = env::clean_display_path(&state.config_path);
+                            match tokio::task::spawn_blocking(move || env::set_user_env("AUREOLE_CONFIG", &c)).await {
+                                Ok(Ok(msg)) => write_output(&format!("✓ {msg}\n")),
+                                Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                                Err(e) => write_output(&format!("Error: {e}\n")),
+                            }
+                        }
+                        "status" => {
+                            let st = tokio::task::spawn_blocking(move || format_env_status(in_path))
+                                .await
+                                .unwrap_or_else(|e| format!("Error: {e}\n"));
+                            write_output(&st);
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                write_output(&format_env_status(in_path));
+            }
+            continue;
+        }
+        if screen::enabled() && matches!(prompt, "/model" | "/models") {
+            let models=tokio::select! {
+                result=model_ids(&state)=>result,
+                _=screen::interrupted()=>return Ok(()),
+            };
+            match models {
+                Ok(ids)=>{
+                    let items=ids.into_iter().map(|id|(id.clone(),id)).collect();
+                    if let Some(model)=screen::choose("Models",items).await {
+                        session.model=Some(model);
+                        save_session(&dir,&session)?;
+                    }
+                }
+                Err(e)=>write_output(&format!("Error: {e}\nUse /model MODEL_ID to enter a model manually.\n"))
+            }
+            continue;
+        }
+        if screen::enabled() && matches!(prompt, "/resume" | "/sessions") {
+            let items=sessions(&dir)?.into_iter().filter(|s|s.id!=session.id)
+                .map(|s|(s.id.clone(),format!("{}  {}  {}",s.id,s.model.unwrap_or_default(),s.cwd.trim_start_matches(r"\\?\")))).collect();
+            if let Some(id)=screen::choose("Resume session",items).await {
+                let open=||{
+                    let next_lock=SessionLock::acquire(&dir,&id)?;
+                    let next=load_session(&dir,&id)?;
+                    validate_project(&next)?;
+                    Ok::<_,String>((next_lock,next))
+                };
+                match open() {
+                    Ok((next_lock,next))=>{
+                        _lock=next_lock;
+                        session=next;
+                        screen::send(Message::Reset);
+                        history(&state,&session)?;
+                        write_output(&format!("Resumed {} · permissions: {mode}\n",session.id));
+                    }
+                    Err(e)=>write_output(&format!("Error: {e}\n")),
+                }
+            }
+            continue;
+        }
+        if screen::enabled() && matches!(prompt, "/mode" | "/permission") {
+            let items = vec![
+                ("confirm".into(), "confirm      Ask before edits and commands".into()),
+                ("acceptEdits".into(), "acceptEdits  Auto-approve file edits; ask before commands".into()),
+                ("auto".into(), "auto         Auto-approve edits and local commands".into()),
+                ("readonly".into(), "readonly     Read-only inspection".into()),
+                ("yolo".into(), "yolo         Unrestricted local execution".into()),
+                ("inherit".into(), "inherit      Follow Astrism desktop settings".into()),
+            ];
+            if let Some(chosen) = screen::choose("Permission mode", items).await {
+                mode = chosen;
+            }
+            continue;
+        }
+        if screen::enabled() && prompt == "/thinking" {
+            let items = vec![
+                ("off".into(), "off     Disable extra reasoning".into()),
+                ("low".into(), "low     Fast, light reasoning".into()),
+                ("medium".into(), "medium  Balanced reasoning".into()),
+                ("high".into(), "high    Deep reasoning".into()),
+            ];
+            if let Some(chosen) = screen::choose("Thinking effort", items).await {
+                session.thinking = if chosen == "off" { None } else { Some(chosen) };
+                if session.model.is_some() { save_session(&dir, &session)?; }
+            }
+            continue;
+        }
+        if let Some(level) = prompt.strip_prefix("/thinking ") {
+            let lv = level.trim();
+            session.thinking = if lv.is_empty() || lv == "off" { None } else { Some(lv.to_owned()) };
+            if session.model.is_some() { save_session(&dir, &session)?; }
+            continue;
+        }
         if let Some(model)=prompt.strip_prefix("/model ") {
             if !model.trim().is_empty(){session.model=Some(model.trim().into());save_session(&dir,&session)?;}
             continue;
         }
-        if let Some(raw)=prompt.strip_prefix("/permission ") {
-            match permission(raw.trim()) {Ok(p)=>{mode=p;write_output(&format!("Permissions: {mode}\n"));if mode=="yolo"{write_output("YOLO: local commands and mutations now run without confirmation.\n");}},Err(e)=>write_output(&format!("{e}\n"))}
+        if let Some(raw)=prompt.strip_prefix("/permission ").or_else(|| prompt.strip_prefix("/mode ")) {
+            match permission(raw.trim()) {Ok(p)=>{mode=p;write_output(&format!("Permissions: {mode}\n"));if matches!(mode.as_str(),"auto"|"yolo"){write_output("YOLO: local commands and mutations now run without confirmation.\n");}},Err(e)=>write_output(&format!("{e}\n"))}
+            continue;
+        }
+        if session.model.as_deref().is_none_or(|m|m.trim().is_empty()) {
+            write_output("No model selected. Type /model to choose one.\n");
             continue;
         }
         let trace=TraceHandle::start("terminal","native","native",&session.cwd,&session.id,session.model.as_deref(),session.thinking.as_deref(),prompt);
@@ -338,9 +740,15 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         };
         let result=tokio::select! {
             result=turn=>result,
-            _=tokio::signal::ctrl_c()=>{
+            _=screen::interrupted()=>{
                 trace.finish_cancelled();
                 let _=hooks.eval_event_async("TurnEnd",&session.id,"native",&session.cwd,"","cancelled").await;
+                if screen::enabled() {
+                    write_output("\nTurn interrupted. You can continue this session.\n");
+                    session.updated_ms=now_ms();
+                    save_session(&dir,&session)?;
+                    continue;
+                }
                 write_output("\nTurn interrupted. Resume this session with --resume.\n");
                 return Ok(());
             }
@@ -356,7 +764,10 @@ async fn main_loop(opts: Options) -> Result<(),String> {
 
 pub(crate) fn run()->Result<(),String>{
     let opts=Options::parse(std::env::args().skip(1))?;
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?.block_on(main_loop(opts))
+    let fullscreen=!(opts.is_oneshot() || opts.plain)
+        && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?;
+    if fullscreen {runtime.block_on(screen::run(opts))} else {runtime.block_on(main_loop(opts))}
 }
 
 #[cfg(test)]
@@ -368,6 +779,11 @@ mod tests {
         assert_eq!(opts.model.as_deref(),Some("demo"));
         assert_eq!(opts.permission.as_deref(),Some("readonly"));
         assert!(Options::parse(["--resume","chat-tui-a","--models"].into_iter().map(String::from)).is_err());
+        assert!(Options::parse(["--install-path","--uninstall-path"].into_iter().map(String::from)).is_err());
+        let env_opts=Options::parse(["--set-env","AUREOLE_MODEL=gpt-5"].into_iter().map(String::from)).unwrap();
+        assert_eq!(env_opts.set_env.as_deref(), Some("AUREOLE_MODEL=gpt-5"));
+        assert!(env_opts.is_oneshot());
+        assert!(Options::parse(["--install-path"].into_iter().map(String::from)).unwrap().install_path);
         assert!(session_path(Path::new("sessions"),"../evil").is_err());
         assert_eq!(safe_text("x\x1b[31m\n"),"x[31m\n");
     }

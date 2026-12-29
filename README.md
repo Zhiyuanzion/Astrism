@@ -147,18 +147,23 @@ Aureole 的 `lsp_query` 支持定义、引用、Hover 和文件符号查询，�
 
 ```powershell
 cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
+# 将 aureole 所在目录写入当前用户 PATH（之后可直接运行 aureole）
+src-tauri/target/release/aureole.exe --install-path
+# 写入/移除用户环境变量（支持 AUREOLE_CONFIG / AUREOLE_MODEL / AUREOLE_THINKING / AUREOLE_PERMISSION 或自定义 KEY=VALUE）
+aureole --set-env AUREOLE_MODEL=MODEL_ID
+aureole --unset-env AUREOLE_MODEL
 # 查看可选模型
-src-tauri/target/release/aureole.exe --models
+aureole --models
 # 在指定目录启动会话
-src-tauri/target/release/aureole.exe -C D:/code/project --model MODEL_ID
+aureole -C D:/code/project --model MODEL_ID
 # 列出、恢复终端会话
-src-tauri/target/release/aureole.exe --sessions
-src-tauri/target/release/aureole.exe --resume chat-tui-SESSION_ID
+aureole --sessions
+aureole --resume chat-tui-SESSION_ID
 ```
 
-支持流式回复、工具状态、计划列表、交互式提问和逐次写入/命令确认；默认沿用 Aureole 权限设置，也可通过 `--permission confirm` 或 `--permission readonly` 覆盖本次启动；显式选择 `acceptEdits` 自动批准文件修改，`yolo` 自动批准变更及本地命令。命令将在项目中作为本地进程运行，不是操作系统沙箱。按 `Ctrl+C` 中断并退出，下一次可以恢复记录；输入 `/help` 查看命令。配置只读取，不覆盖桌面配置；终端拥有独立的会话元数据，不能直接恢复桌面面板的会话。异常终止后，如同一会话提示锁定，需确认没有其他进程占用再删除对应的 `.lock` 文件。
+支持流式回复、工具状态、计划列表、交互式提问和逐次写入/命令确认；启动时自动沿用最近会话或默认模型，无需先手动选模型即可直接输入；默认沿用 Aureole 权限设置，也可通过 `--permission confirm` 或 `--permission readonly` 覆盖本次启动；显式选择 `acceptEdits` 自动批准文件修改，`auto` 或 `yolo` 自动批准变更及本地命令。命令将在项目中作为本地进程运行，不是操作系统沙箱。全屏模式下输入 `/` 弹出实时命令补全菜单（`/model`、`/mode`、`/thinking`、`/resume`、`/new`、`/env`、`/clear`、`/help`、`/exit`），`Shift+Tab` 快速切换权限模式，`↑`/`↓` 浏览历史输入，`Shift+Enter` 或 `Ctrl+J` 换行，`PgUp`/`PgDn` 滚动历史，`Ctrl+L` 清屏；运行中可先写下一条草稿，按 `Esc` 或 `Ctrl+C` 中断当前任务后继续会话。空闲时 `Ctrl+C` 或 `Ctrl+D` 或 `/exit` 退出；普通命令行模式 `Ctrl+C` 中断并退出。配置只读取，不覆盖桌面配置；终端拥有独立的会话元数据，不能直接恢复桌面面板的会话。异常终止后，如同一会话提示锁定，需确认没有其他进程占用再删除对应的 `.lock` 文件。
 
-当前版本的终端界面为逐行交互，不含全屏窗口布局。Iris 功能/源码查询可用，但图形渲染、桌面浏览器及需要桌面面板的 Galaxia 派发仍需 Astrism 桌面端。
+交互式终端默认进入全屏 TUI，支持滚动对话、固定多行输入框、流式回复、模型选择和会话恢复；需要普通命令行时使用 `--plain`。Iris 功能/源码查询可用，但图形渲染、桌面浏览器及需要桌面面板的 Galaxia 派发仍需 Astrism 桌面端。
 
 ## 许可证
 
