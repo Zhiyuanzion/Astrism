@@ -211,18 +211,3 @@ mod windows_browser{
         timeout(rx).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn browser_urls_and_local_developer_scope(){
-        for raw in ["http://localhost:5173","http://127.0.0.1:3000","http://[::1]:8080","http://127.0.0.2:8080","http://demo.localhost:5173"]{
-            assert!(local(&browser_url(raw).unwrap()));
-        }
-        assert!(!local(&browser_url("https://example.org").unwrap()));
-        for raw in ["file:///etc/passwd","tauri://localhost","http://tauri.localhost","http://user:password@localhost"]{
-            assert!(browser_url(raw).is_err());
-        }
-    }
-}

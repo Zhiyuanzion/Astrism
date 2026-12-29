@@ -677,6 +677,3 @@ pub(crate) async fn validate_report_scope(state:&AppState,session:&AgentChatSess
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

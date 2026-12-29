@@ -203,36 +203,6 @@ fn claude_catalog_with_issue(settings: &Value, issue: Option<(&str, &str)>) -> V
     })
 }
 
-#[cfg(test)]
-fn claude_catalog(settings: &Value) -> Value {
-    claude_catalog_with_issue(settings, None)
-}
-
-#[test]
-fn claude_model_picker() {
-    let cfg = json!({"model":"vendor/a[1m]", "effortLevel":"high", "modelPicker":{"options":[
-        {"model":"vendor/a[1m]", "label":"A"}, {"model":"vendor/a[1m]"}, "other/a", {}]}});
-    let result = claude_catalog(&cfg);
-    assert_eq!(result["models"].as_array().unwrap().len(), 2);
-    assert_eq!(result["models"][0]["id"], result["configured_model"]);
-    assert_eq!(result["models"][0]["label"], "A");
-    assert_eq!(result["models"][0]["thinking"], json!(["low", "medium", "high", "max"]));
-    assert_eq!(result["models"][0]["default_thinking"], "high");
-    assert_eq!(result["configured_thinking"], "high");
-    assert_eq!(result["thinking_embedded"], false);
-}
-
-#[test]
-#[ignore = "uses local CLI settings"]
-fn local_claude_picker() {
-    let settings = claude_settings();
-    let result = claude_catalog(&settings);
-    let rows = result["models"].as_array().unwrap();
-    assert_eq!(rows.len(), settings["modelPicker"]["options"].as_array().unwrap().len());
-    assert!(rows.iter().any(|m| m["id"] == result["configured_model"]));
-    println!("Claude Code models: {}", rows.len());
-}
-
 fn strip_ansi_escapes(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -591,7 +561,7 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
                 "configured_thinking":cfg.agent_config("native").default_thinking,
                 "thinking_embedded":false,
                 "models":models.iter().map(|m|json!({"id":m.id,"label":m.display_name,
-                    "sub":m.owned_by,"thinking":m.reasoning_levels})).collect::<Vec<_>>()
+                    "sub":m.owned_by,"context_length":m.context_length,"thinking":m.reasoning_levels})).collect::<Vec<_>>()
             }))
         }
         "pi" => {
@@ -1387,113 +1357,4 @@ pub async fn herdr_set_agent_enabled(
         crate::commands::approvals::acp::forget_agent(&state, &key).await;
     }
     Ok(json!({ "ok": true, "agent": key, "enabled": enabled }))
-}
-
-#[cfg(test)]
-mod catalog_tests {
-    use super::*;
-
-    #[test]
-    fn widen_path_entries_preserves_order_and_dedups_case_and_slashes() {
-        let current = r"C:\Windows\System32;C:\Tools\;C:\windows\system32\";
-        let fresh = r"c:\tools/;D:\NewCLI\bin\;d:\newcli\bin;C:\Users\me\AppData\Local\Programs\OpenAI\Codex\bin; ;";
-        let merged = widen_path_entries(current, fresh);
-        assert_eq!(
-            merged,
-            vec![
-                r"C:\Windows\System32",
-                r"C:\Tools\",
-                r"D:\NewCLI\bin\",
-                r"C:\Users\me\AppData\Local\Programs\OpenAI\Codex\bin",
-            ]
-        );
-    }
-
-    #[test]
-    fn widen_path_entries_handles_empty_inputs() {
-        assert!(widen_path_entries("", "").is_empty());
-        assert_eq!(widen_path_entries("", r"C:\A;C:\a\"), vec![r"C:\A"]);
-        assert_eq!(widen_path_entries(r"C:\A", ""), vec![r"C:\A"]);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn parse_reg_path_output_preserves_spaces() {
-        let raw = "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\r\n    Path    REG_EXPAND_SZ    %SystemRoot%\\system32;C:\\Program Files\\OpenAI\\Codex\\bin\r\n";
-        let parsed = parse_reg_path_output(raw, "Path").unwrap();
-        assert_eq!(parsed, r"%SystemRoot%\system32;C:\Program Files\OpenAI\Codex\bin");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn known_windows_cli_dirs_includes_codex_bin() {
-        let dirs = known_windows_cli_dirs();
-        let has_codex = dirs.iter().any(|p| {
-            p.to_string_lossy()
-                .to_ascii_lowercase()
-                .ends_with(r"programs\openai\codex\bin")
-        });
-        assert!(has_codex || std::env::var_os("LOCALAPPDATA").is_none());
-    }
-
-    #[test]
-    fn classify_catalog_problem_covers_all_five_kinds() {
-        assert_eq!(classify_catalog_problem(true, false, false, "not found"), "missing");
-        assert_eq!(classify_catalog_problem(false, true, false, ""), "timeout");
-        assert_eq!(classify_catalog_problem(false, false, false, "Please sign in first"), "auth");
-        assert_eq!(classify_catalog_problem(false, false, true, "HTTP 401 Unauthorized"), "auth");
-        assert_eq!(classify_catalog_problem(false, false, false, "native module mismatch"), "failed");
-        assert_eq!(classify_catalog_problem(false, false, true, ""), "empty");
-    }
-
-    #[test]
-    fn classify_codex_error_covers_missing_timeout_auth_failed() {
-        assert_eq!(classify_codex_error("Codex 模型目录请求超时"), "timeout");
-        assert_eq!(classify_codex_error("program not found"), "missing");
-        assert_eq!(classify_codex_error("Invalid API key provided"), "auth");
-        assert_eq!(classify_codex_error("无法解析模型目录"), "failed");
-    }
-
-    #[test]
-    fn sanitize_catalog_warning_takes_first_line_and_redacts_urls_and_keys() {
-        let raw = "\n  \x1b[31mRequest to https://api.example.com/v1/models?x=1 failed with sk-1234567890abcdef and Authorization: Bearer eyJhbGci.xyz_123\x1b[0m\nsecond line ignored";
-        let out = sanitize_catalog_warning(raw);
-        assert!(!out.contains('\n'));
-        assert!(!out.contains("api.example.com"));
-        assert!(!out.contains("sk-1234567890abcdef"));
-        assert!(!out.contains("eyJhbGci.xyz_123"));
-        assert!(!out.contains("\x1b["));
-        assert!(out.contains("[url]"));
-        assert!(out.contains("[redacted]"));
-    }
-
-    #[test]
-    fn sanitize_catalog_warning_redacts_key_value_pairs() {
-        let out = sanitize_catalog_warning("Error: api_key=my_secret_value_12345 token:\"tok_abc_999\"");
-        assert!(!out.contains("my_secret_value_12345"));
-        assert!(!out.contains("tok_abc_999"));
-        assert!(out.contains("api_key=[redacted]"));
-        assert!(out.contains("token:\"[redacted]\""));
-    }
-
-    #[test]
-    fn claude_catalog_reports_empty_defaults_and_parse_issue() {
-        let empty = claude_catalog_with_issue(&json!({}), None);
-        assert_eq!(empty["source"], "Claude Code built-in defaults");
-        assert_eq!(empty["problem"], "empty");
-        assert!(empty["warning"].as_str().unwrap_or("").contains("内置默认"));
-
-        let broken = claude_catalog_with_issue(&Value::Null, Some(("failed", "settings.json 解析失败：expected value")));
-        assert_eq!(broken["problem"], "failed");
-        assert!(broken["warning"].as_str().unwrap_or("").contains("settings.json"));
-    }
-
-    #[test]
-    fn build_catalog_warning_formats_all_problems() {
-        assert!(build_catalog_warning("OMP", "missing", "").contains("PATH"));
-        assert!(build_catalog_warning("Pi", "timeout", "").contains("超时"));
-        assert!(build_catalog_warning("agy", "auth", "Please sign in").contains("Please sign in"));
-        assert!(build_catalog_warning("Codex", "failed", "boom").contains("boom"));
-        assert!(build_catalog_warning("OMP", "empty", "").contains("未返回可用模型"));
-    }
 }

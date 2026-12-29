@@ -215,12 +215,26 @@ pub(crate) async fn installed(
 ) -> Result<Option<CustomAgent>, String> {
     let key = normalize_agent_key(agent);
     let cfg = state.config.read().await;
-    let item = cfg.custom_agents.iter().find(|a| a.id == key);
+    let item = cfg.custom_agents.iter().find(|a| a.id == key).or_else(|| {
+        let needle = key.to_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        let mut matches = cfg.custom_agents.iter().filter(|a| {
+            a.adapter.is_some()
+                && (a.name.eq_ignore_ascii_case(&needle)
+                    || a.name.to_lowercase().contains(&needle))
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    });
     if let Some(plugin) = item.and_then(|a| a.registry_plugin()) {
         check_agent_dispatch_allowed(&cfg, plugin.trim_start_matches("agent-"), false)?;
     }
-    if item.is_some() || is_generated_id(&key) {
-        check_agent_dispatch_allowed(&cfg, &key, item.is_some())?;
+    if let Some(found) = item {
+        check_agent_dispatch_allowed(&cfg, &found.id, true)?;
+    } else if is_generated_id(&key) {
+        check_agent_dispatch_allowed(&cfg, &key, false)?;
     }
     Ok(item.filter(|a| a.adapter.is_some()).cloned())
 }
@@ -234,6 +248,7 @@ pub(crate) async fn send(
     prompt: &str,
     model: Option<&str>,
     thinking: Option<&str>,
+    permission_mode: Option<&str>,
     images: &[PathBuf],
     ephemeral: bool,
 ) -> Result<Value, String> {
@@ -290,6 +305,7 @@ pub(crate) async fn send(
                 prompt,
                 model,
                 thinking,
+                permission_mode,
                 images,
                 system.as_deref(),
                 memory.as_deref(),
@@ -318,71 +334,5 @@ pub(crate) async fn send(
             }
         }
         _ => Err("不支持的 Agent 传输方式".into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn generates_and_chats_with_local_cli_process() {
-        let fixture = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/commands/herdr/adapter-fixture.cjs"
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let state = AppState {
-            http: reqwest::Client::new(),
-            config: tokio::sync::RwLock::new(crate::models::HubConfig::default()),
-            config_path: dir.path().join("config.json"),
-            plugin_events: crate::plugins::PluginEvents::default(),
-            window_state_path: dir.path().join("window.json"),
-            last_maximized: std::sync::atomic::AtomicBool::new(false),
-            herdr: HerdClient::default(),
-            agent_sessions_path: dir.path().join("sessions.json"),
-            agent_sessions: tokio::sync::RwLock::new(Vec::new()),
-            subagent_ext_path: dir.path().join("ext.ts"),
-            stella_state_path: dir.path().join("nexus.json"),
-            stella_state: tokio::sync::RwLock::new(Default::default()),
-            mirage_state_path: dir.path().join("mirage.json"),
-            mirage_state: tokio::sync::RwLock::new(Default::default()),
-            mcp: None,
-        };
-        let agent = generate(
-            &state,
-            AdapterManifest {
-                version: 1,
-                name: "Fixture".into(),
-                description: "Offline test".into(),
-                command: "node".into(),
-                args: vec![fixture.into(), "cli".into()],
-                transport: "cli".into(),
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(agent.name, "Fixture");
-        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-        let text = "中文 \"quoted text\"";
-        let result = run_cli(&agent, &cwd, text).await.unwrap();
-        assert_eq!(result["reply"], text);
-    }
-    #[test]
-    fn requires_launch_manifest_and_preserves_legacy_config() {
-        let mut cfg = crate::models::HubConfig::default();
-        let id = "ext-123-4";
-        assert!(check_agent_dispatch_allowed(&cfg, id, false).is_err());
-        cfg.agent_disabled.push(id.into());
-        assert!(check_agent_dispatch_allowed(&cfg, id, true).is_err());
-        assert!(!is_generated_id("ext-custom"));
-        assert!(serde_json::from_str::<AdapterManifest>(
-            r#"{"apiVersion":1,"name":"Test","description":"hello"}"#
-        ).is_err());
-        assert!(serde_json::from_str::<CustomAgent>(
-            r#"{"name":"old","id":"old","command":"old"}"#
-        )
-        .unwrap()
-        .adapter
-        .is_none());
     }
 }

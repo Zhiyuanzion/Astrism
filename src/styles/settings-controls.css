@@ -2132,3 +2132,76 @@
 .aureole-effort-detail [data-orbit-default][aria-pressed="true"] {
   color: var(--aureole-orbit-ink);
 }
+
+/* Antigravity Orchestrator dual Plan + Execute sliders */
+.agy-orch-dual {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 6px;
+  border-top: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+}
+.agy-orch-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agy-orch-lane + .agy-orch-lane {
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle, rgba(15, 23, 42, 0.08));
+}
+.agy-orch-lane-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.agy-orch-tag {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--blue);
+  background: var(--blue-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex: none;
+}
+.agy-orch-select {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.14));
+  background: var(--surface-paper, rgba(255, 255, 255, 0.72));
+  color: var(--ink-main);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+.agy-orch-select:focus-visible {
+  border-color: var(--blue);
+}
+.agy-orch-orbit.aureole-effort {
+  padding: 0;
+  border-top: 0;
+  gap: 2px;
+}
+.agy-orch-orbit .aureole-effort-head {
+  height: 18px;
+  font-size: 11px;
+}
+.agy-orch-orbit .aureole-effort-head > span:first-child {
+  display: none;
+}
+.agy-orch-orbit .aureole-effort-detail {
+  display: none;
+}
+:root[data-theme="dark"] .agy-orch-dual,
+:root[data-theme="dark"] .agy-orch-lane + .agy-orch-lane {
+  border-color: rgba(255, 255, 255, 0.1);
+}
+:root[data-theme="dark"] .agy-orch-select {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: rgba(255, 255, 255, 0.14);
+}

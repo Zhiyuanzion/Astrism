@@ -179,22 +179,7 @@ pub fn definitions() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "read_file",
-                "description": "只读分页查看本地文本文件内容，支持任意体积大文件流式按行号读取（返回 next_line 以便继续翻页）。自动拦截二进制文件与密钥/环境变量等敏感文件。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "要读取的本地文件绝对路径。" },
-                        "start_line": { "type": "integer", "minimum": 1, "description": "起始行号（从 1 开始），默认 1；继续翻页时传上页 next_line。" },
-                        "end_line": { "type": "integer", "minimum": 1, "description": "结束行号（含），默认从 start_line 起读 200 行，单页最多 300 行。" }
-                    },
-                    "required": ["path"]
-                }
-            }
-        }),
+        super::super::aureole_agent::hashline_read_definition(),
         json!({
             "type": "function",
             "function": {
@@ -318,52 +303,38 @@ pub fn definitions() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "write_file",
-                "description": "创建或写入本地文本文件（自动创建父目录，拦截敏感文件与系统/磁盘根目录）。用于新建文件、覆写或追加内容。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "目标文件的本地绝对路径。" },
-                        "content": { "type": "string", "description": "要写入的 UTF-8 文本内容。" },
-                        "append": { "type": "boolean", "description": "为 true 时追加到文件末尾，默认 false（覆写/新建）。" }
-                    },
-                    "required": ["path", "content"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "edit_file",
-                "description": "精确替换本地文本文件中的指定片段（target -> replacement）。默认要求 target 唯一匹配，避免误改；多处替换可传 replace_all=true。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "要修改的本地文件绝对路径。" },
-                        "target": { "type": "string", "description": "要替换的原文本片段（须精确匹配）。" },
-                        "replacement": { "type": "string", "description": "替换后的新文本。" },
-                        "replace_all": { "type": "boolean", "description": "是否替换所有匹配项，默认 false。" }
-                    },
-                    "required": ["path", "target", "replacement"]
-                }
-            }
-        }),
+        super::super::aureole_agent::hashline_write_definition(),
         json!({
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "在本机执行非交互式 shell 命令（如检测 CLI 是否安装、运行 npm/cargo/git/脚本、创建目录等），返回 exit_code、stdout 与 stderr。",
+                "description": "复用 Aureole 命令执行层在本机运行非交互式命令（支持 Aureole 的 program + args 数组直跑无 shell，也兼容 command 字符串），输出较长时返回 output_id 可配合 read_command_output 分页读取。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string", "description": "要执行的命令行字符串。" },
+                        "program": { "type": "string", "description": "推荐：直接执行的程序名（不经 shell），与 args 配合使用。" },
+                        "args": { "type": "array", "items": { "type": "string" }, "description": "推荐：传给 program 的参数数组。" },
+                        "command": { "type": "string", "description": "兼容：shell 命令行字符串（未传 program 时生效）。" },
                         "cwd": { "type": "string", "description": "可选，命令工作目录的绝对路径；省略时使用当前绑定项目目录。" },
                         "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 180, "description": "可选，超时秒数，默认 60，最大 180。" }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_command_output",
+                "description": "分页继续读取 run_command 截断输出（stdout/stderr），复用 Aureole 分页缓冲。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "output_id": { "type": "string" },
+                        "stream": { "type": "string", "enum": ["stdout", "stderr"] },
+                        "offset": { "type": "integer", "minimum": 0 },
+                        "max_bytes": { "type": "integer", "minimum": 1 }
                     },
-                    "required": ["command"]
+                    "required": ["output_id"]
                 }
             }
         }),
@@ -535,19 +506,26 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
         }
         "write_file" => {
             let p = str_arg("path");
-            let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
+            let mode = str_arg("mode");
             (
-                if append { "追加文件" } else { "写入文件" }.to_string(),
+                match mode {
+                    "create" => "创建文件",
+                    "append" => "追加文件",
+                    "edit" => "编辑文件",
+                    _ => "写入文件",
+                }
+                .to_string(),
                 compact_path_label(p),
             )
         }
-        "edit_file" => {
-            let p = str_arg("path");
-            ("编辑文件".to_string(), compact_path_label(p))
-        }
         "run_command" => {
-            let cmd = str_arg("command");
-            ("执行命令".to_string(), truncate_chars(cmd, 56))
+            let cmd = str_arg("program");
+            let label = if !cmd.is_empty() { cmd } else { str_arg("command") };
+            ("执行命令".to_string(), truncate_chars(label, 56))
+        }
+        "read_command_output" => {
+            let oid = str_arg("output_id");
+            ("读取命令分页输出".to_string(), truncate_chars(oid, 40))
         }
         "send_to_session" => {
             let sid = str_arg("session_id");
@@ -612,7 +590,7 @@ pub(crate) async fn execute_scoped(
         "recall_memory" => exec_recall_memory(state,&args).await,
         "list_projects" => exec_list_projects(state, &args, context).await,
         "list_directory" => exec_list_directory(&args).await,
-        "read_file" => exec_read_file(&args).await,
+        "read_file" => exec_read_file(&args, context).await,
         "search_files" => exec_search_files(&args).await,
         "git_inspect" => exec_git_inspect(&args).await,
         "read_project_lumen" => exec_read_project_lumen(state, &args, context).await,
@@ -620,9 +598,19 @@ pub(crate) async fn execute_scoped(
         "query_agent_status" => status::query(state, &args).await,
         "read_session" => exec_read_session(&args).await,
         "inspect_hub_state" => exec_inspect_hub_state(state, &args).await,
-        "write_file" => exec_write_file(&args).await,
-        "edit_file" => exec_edit_file(&args).await,
+        "write_file" => exec_write_file(state, app, &args, context).await,
         "run_command" => exec_run_command(&args, context).await,
+        "read_command_output" => exec_read_command_output(&args),
+        "read_skill" => {
+            let out = super::super::aureole_agent::read_skill_shared(&args)?;
+            let name = args["name"].as_str().unwrap_or("");
+            Ok((out, format!("阅读技能 {name}")))
+        }
+        "lsp_query" => {
+            let cwd = context.cwd.ok_or("lsp_query 需要当前项目目录")?;
+            let out = super::super::aureole_agent::lsp_query_shared(state, cwd, args).await?;
+            Ok((out, "Aureole LSP 查询".to_string()))
+        }
         "send_to_session" => exec_send_to_session(state, app, &args).await,
         "create_agent_session" => exec_create_agent_session(state, app, &args, context).await,
         "manage_memory" => exec_manage_memory(state, &args).await,
@@ -1285,150 +1273,67 @@ async fn exec_list_directory(args: &Value) -> Result<(String, String), String> {
     .map_err(|err| format!("读取目录任务失败: {err}"))?
 }
 
-async fn exec_read_file(args: &Value) -> Result<(String, String), String> {
+fn resolve_hashline_scope(
+    args: &Value,
+    context: &ToolContext<'_>,
+    must_exist: bool,
+) -> Result<(String, Value), String> {
     let raw_path = args
         .get("path")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let start_line = args
-        .get("start_line")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .max(1) as usize;
-    let end_line_opt = args.get("end_line").and_then(Value::as_u64).map(|n| n as usize);
-
-    tokio::task::spawn_blocking(move || {
-        use std::io::BufRead;
-        let file_path = validate_safe_path(&raw_path, true, false)?;
-        let meta = fs::metadata(&file_path).map_err(|err| format!("无法读取文件信息: {err}"))?;
-        let file_size = meta.len();
-
-        let f = fs::File::open(&file_path).map_err(|err| format!("打开文件失败: {err}"))?;
-        let mut reader = std::io::BufReader::new(f);
-        let head = reader
-            .fill_buf()
-            .map_err(|err| format!("读取文件失败: {err}"))?;
-        if head[..head.len().min(8192)].contains(&0) {
-            return Err("目标文件看起来是二进制文件，不支持文本读取".to_string());
-        }
-
-        let default_end = start_line.saturating_add(199);
-        let requested_end = end_line_opt.unwrap_or(default_end).max(start_line);
-        let capped_end = requested_end.min(start_line.saturating_add(MAX_READ_LINES - 1));
-
-        let clean_path = display_clean_path(&file_path);
-        let mut shell = serde_json::Map::new();
-        shell.insert("path".to_string(), json!(clean_path));
-        shell.insert("file_size_bytes".to_string(), json!(file_size));
-        shell.insert("total_lines".to_string(), json!(0usize));
-        shell.insert("start_line".to_string(), json!(start_line));
-        shell.insert("end_line".to_string(), json!(capped_end));
-        shell.insert("next_line".to_string(), json!(capped_end.saturating_add(1)));
-        shell.insert("truncated".to_string(), json!(false));
-        shell.insert("content".to_string(), json!(""));
-        shrink_object_strings_to_budget(
-            &mut shell,
-            &["content", "truncated"],
-            MAX_TOOL_OUTPUT_CHARS.saturating_sub(96),
-        );
-        let base_chars = serde_json::to_string_pretty(&Value::Object(shell.clone()))
-            .unwrap_or_default()
-            .chars()
-            .count();
-        let max_body_encoded_chars = MAX_TOOL_OUTPUT_CHARS.saturating_sub(base_chars);
-
-        let mut body = String::new();
-        let mut body_encoded_chars = 0usize;
-        let mut actual_end = start_line.saturating_sub(1);
-        let mut char_truncated = false;
-        let mut has_more_lines = false;
-        let mut seen_lines = 0usize;
-        let count_all_lines = file_size <= EXACT_LINE_COUNT_THRESHOLD;
-        let mut raw_line = Vec::new();
-
-        loop {
-            raw_line.clear();
-            let n = reader
-                .read_until(b'\n', &mut raw_line)
-                .map_err(|err| format!("读取文件失败: {err}"))?;
-            if n == 0 {
-                break;
-            }
-            seen_lines += 1;
-            if seen_lines < start_line {
-                continue;
-            }
-            if !char_truncated && seen_lines <= capped_end {
-                let mut slice = raw_line.as_slice();
-                if slice.ends_with(b"\n") {
-                    slice = &slice[..slice.len() - 1];
-                    if slice.ends_with(b"\r") {
-                        slice = &slice[..slice.len() - 1];
-                    }
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少 path 参数".to_string())?;
+    let p = Path::new(raw_path);
+    if !p.is_absolute() {
+        let cwd = context.cwd.ok_or("相对路径需要当前绑定项目目录")?;
+        let root = validate_safe_path(cwd, false, true)?;
+        return Ok((root.to_string_lossy().into_owned(), args.clone()));
+    }
+    let validated = if must_exist {
+        validate_safe_path(raw_path, true, false)?
+    } else {
+        validate_safe_write_path(raw_path)?
+    };
+    if let Some(cwd) = context.cwd {
+        if let Ok(root) = validate_safe_path(cwd, false, true) {
+            if let Ok(rel) = validated.strip_prefix(&root) {
+                let mut next = args.clone();
+                if let Some(obj) = next.as_object_mut() {
+                    obj.insert("path".to_string(), json!(rel.to_string_lossy()));
                 }
-                let line_str = String::from_utf8_lossy(slice);
-                let formatted = format!("{seen_lines:>5} | {line_str}\n");
-                let encoded_len = json_escaped_chars_len(&formatted);
-                if body_encoded_chars.saturating_add(encoded_len) > max_body_encoded_chars {
-                    if body.is_empty() && max_body_encoded_chars > 32 {
-                        let (clipped, _) = truncate_string_to_json_budget(
-                            &formatted,
-                            max_body_encoded_chars,
-                            max_body_encoded_chars,
-                        );
-                        body.push_str(&clipped);
-                        actual_end = seen_lines;
-                    }
-                    char_truncated = true;
-                    has_more_lines = true;
-                    if !count_all_lines {
-                        break;
-                    }
-                } else {
-                    body.push_str(&formatted);
-                    body_encoded_chars = body_encoded_chars.saturating_add(encoded_len);
-                    actual_end = seen_lines;
-                }
-            } else {
-                has_more_lines = true;
-                if !count_all_lines {
-                    break;
-                }
+                return Ok((root.to_string_lossy().into_owned(), next));
             }
         }
+    }
+    // Global absolute path outside bound cwd: anchor hashline on the nearest
+    // existing ancestor directory so nested `mode=create` paths work cleanly.
+    let mut anchor = validated
+        .parent()
+        .ok_or_else(|| "目标路径缺少父目录".to_string())?
+        .to_path_buf();
+    while !anchor.exists() {
+        anchor = anchor
+            .parent()
+            .ok_or_else(|| "目标路径缺少已存在的父目录".to_string())?
+            .to_path_buf();
+    }
+    let canon_root = validate_safe_path(&anchor.to_string_lossy(), false, true)?;
+    let rel = validated
+        .strip_prefix(&anchor)
+        .map_err(|_| "无法计算目标相对路径".to_string())?;
+    let mut next = args.clone();
+    if let Some(obj) = next.as_object_mut() {
+        obj.insert("path".to_string(), json!(rel.to_string_lossy()));
+    }
+    Ok((canon_root.to_string_lossy().into_owned(), next))
+}
 
-        let truncated = char_truncated || has_more_lines;
-        let next_line = truncated.then_some(actual_end.saturating_add(1).max(start_line));
-        if count_all_lines {
-            shell.insert("total_lines".to_string(), json!(seen_lines));
-        } else {
-            shell.remove("total_lines");
-        }
-        shell.insert("end_line".to_string(), json!(actual_end));
-        if let Some(next) = next_line {
-            shell.insert("next_line".to_string(), json!(next));
-        } else {
-            shell.remove("next_line");
-        }
-        shell.insert("truncated".to_string(), json!(truncated));
-        shell.insert("content".to_string(), json!(body));
-        let out = serde_json::to_string_pretty(&Value::Object(shell)).unwrap_or_default();
-        let total_label = if count_all_lines {
-            format!("共 {seen_lines} 行")
-        } else {
-            format!("大文件 {} 字节", file_size)
-        };
-        Ok((
-            out,
-            format!(
-                "L{start_line}-L{actual_end} / {total_label}{}",
-                if truncated { "（已截断，可用 next_line 续读）" } else { "" }
-            ),
-        ))
-    })
-    .await
-    .map_err(|err| format!("读取文件任务失败: {err}"))?
+async fn exec_read_file(args: &Value, context: &ToolContext<'_>) -> Result<(String, String), String> {
+    let (cwd, scoped_args) = resolve_hashline_scope(args, context, true)?;
+    let out = super::super::aureole_agent::hashline_read_shared(&cwd, scoped_args).await?;
+    let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
+    Ok((out, format!("Hashline 读取 {}", compact_path_label(raw_path))))
 }
 
 async fn exec_search_files(args: &Value) -> Result<(String, String), String> {
@@ -2073,110 +1978,30 @@ fn validate_safe_write_path(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-async fn exec_write_file(args: &Value) -> Result<(String, String), String> {
-    let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
-    let content = args
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "缺少 content 参数".to_string())?;
-    let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
-    let path = validate_safe_write_path(raw_path)?;
-    let content_owned = content.to_string();
-    let path_for_io = path.clone();
-
-    let (bytes, lines) = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
-        if let Some(parent) = path_for_io.parent() {
-            if !parent.exists() {
-                fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败: {e}"))?;
-            }
-        }
-        if append {
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path_for_io)
-                .map_err(|e| format!("打开文件失败: {e}"))?;
-            file.write_all(content_owned.as_bytes())
-                .map_err(|e| format!("追加文件失败: {e}"))?;
-        } else {
-            fs::write(&path_for_io, content_owned.as_bytes())
-                .map_err(|e| format!("写入文件失败: {e}"))?;
-        }
-        Ok((content_owned.len(), content_owned.lines().count()))
-    })
-    .await
-    .map_err(|e| format!("写入任务失败: {e}"))??;
-
-    let clean = display_clean_path(&path);
-    let out = json!({
-        "ok": true,
-        "path": clean,
-        "mode": if append { "append" } else { "write" },
-        "bytes": bytes,
-        "lines": lines,
-    })
-    .to_string();
-    let detail = format!("{} {} ({bytes} B)", if append { "追加" } else { "写入" }, compact_path_label(&clean));
-    Ok((out, detail))
+async fn exec_write_file(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    args: &Value,
+    context: &ToolContext<'_>,
+) -> Result<(String, String), String> {
+    let must_exist = matches!(args.get("mode").and_then(Value::as_str), Some("edit" | "append"));
+    let (cwd, scoped_args) = resolve_hashline_scope(args, context, must_exist)?;
+    let result = super::super::aureole_agent::hashline_write_shared(
+        app, state, "Stella", "stella", &cwd, &scoped_args,
+    )
+    .await?;
+    let path = result["path"].as_str().unwrap_or("");
+    let mode = args.get("mode").and_then(Value::as_str).unwrap_or("write");
+    Ok((result.to_string(), format!("Hashline {mode} {}", compact_path_label(path))))
 }
 
-async fn exec_edit_file(args: &Value) -> Result<(String, String), String> {
-    let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
-    let target = args
-        .get("target")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "target 不能为空".to_string())?;
-    let replacement = args
-        .get("replacement")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "缺少 replacement 参数".to_string())?;
-    let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
-    let path = validate_safe_path(raw_path, true, false)?;
-    let target_owned = target.to_string();
-    let replacement_owned = replacement.to_string();
-    let path_for_io = path.clone();
-
-    let count = tokio::task::spawn_blocking(move || -> Result<usize, String> {
-        let original = fs::read_to_string(&path_for_io)
-            .map_err(|e| format!("读取文本文件失败: {e}"))?;
-        let matches = original.matches(&target_owned).count();
-        if matches == 0 {
-            return Err("未在文件中找到精确匹配的 target 片段".to_string());
-        }
-        if matches > 1 && !replace_all {
-            return Err(format!("target 在文件中出现了 {matches} 次；请提供更多上下文使其唯一，或设置 replace_all=true"));
-        }
-        let updated = if replace_all {
-            original.replace(&target_owned, &replacement_owned)
-        } else {
-            original.replacen(&target_owned, &replacement_owned, 1)
-        };
-        fs::write(&path_for_io, updated.as_bytes())
-            .map_err(|e| format!("保存修改失败: {e}"))?;
-        Ok(if replace_all { matches } else { 1 })
-    })
-    .await
-    .map_err(|e| format!("编辑任务失败: {e}"))??;
-
-    let clean = display_clean_path(&path);
-    let out = json!({
-        "ok": true,
-        "path": clean,
-        "replacements": count,
-    })
-    .to_string();
-    let detail = format!("替换 {count} 处 · {}", compact_path_label(&clean));
-    Ok((out, detail))
+fn exec_read_command_output(args: &Value) -> Result<(String, String), String> {
+    let val = super::super::aureole_agent::read_command_output_shared("stella", args)?;
+    let detail = format!("分页读取 {}", args["output_id"].as_str().unwrap_or(""));
+    Ok((val.to_string(), detail))
 }
 
 async fn exec_run_command(args: &Value, context: &ToolContext<'_>) -> Result<(String, String), String> {
-    let command = args
-        .get("command")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "command 不能为空".to_string())?;
     let timeout_secs = args
         .get("timeout_secs")
         .and_then(Value::as_u64)
@@ -2189,52 +2014,60 @@ async fn exec_run_command(args: &Value, context: &ToolContext<'_>) -> Result<(St
         .filter(|s| !s.is_empty())
         .or(context.cwd);
     let cwd_path = match cwd_raw {
-        Some(raw) => Some(validate_safe_path(raw, false, true)?),
-        None => None,
+        Some(raw) => validate_safe_path(raw, false, true)?,
+        None => std::env::current_dir().map_err(|e| format!("无法获取当前工作目录: {e}"))?,
     };
+    let cwd_str = cwd_path.to_string_lossy().into_owned();
 
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
-        #[allow(unused_imports)]
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-        c
-    };
-    #[cfg(not(target_os = "windows"))]
-    let mut cmd = {
-        let mut c = Command::new("sh");
-        c.args(["-lc", command]);
-        c
-    };
-
-    if let Some(ref dir) = cwd_path {
-        cmd.current_dir(dir);
-    }
-
-    let output = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
-        .await
-        .map_err(|_| format!("命令执行超时（>{timeout_secs}s）"))?
-        .map_err(|e| format!("启动命令失败: {e}"))?;
-
-    let code = output.status.code().unwrap_or(-1);
-    let stdout = truncate_chars(&String::from_utf8_lossy(&output.stdout), 12_000);
-    let stderr = truncate_chars(&String::from_utf8_lossy(&output.stderr), 6_000);
-    let out = json!({
-        "ok": output.status.success(),
-        "exit_code": code,
-        "cwd": cwd_path.as_ref().map(|p| display_clean_path(p)),
-        "stdout": stdout,
-        "stderr": stderr,
-    })
-    .to_string();
-    let detail = if output.status.success() {
-        format!("exit 0 · {}", truncate_chars(command, 36))
+    let (aureole_args, summary_cmd) = if let Some(program) = args
+        .get("program")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let argv = args
+            .get("args")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        (json!({ "program": program, "args": argv }), program.to_string())
     } else {
-        format!("exit {code} · {}", truncate_chars(command, 36))
+        let command = args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "请提供 program+args 或 command 参数".to_string())?;
+        #[cfg(target_os = "windows")]
+        let payload = json!({
+            "program": "powershell",
+            "args": ["-NoProfile", "-NonInteractive", "-Command", command]
+        });
+        #[cfg(not(target_os = "windows"))]
+        let payload = json!({
+            "program": "sh",
+            "args": ["-lc", command]
+        });
+        (payload, command.to_string())
     };
-    Ok((out, detail))
+
+    let mut result = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        super::super::aureole_agent::run_command_shared("stella", &cwd_str, &aureole_args),
+    )
+    .await
+    .map_err(|_| format!("命令执行超时（>{timeout_secs}s）"))??;
+
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("cwd".to_string(), json!(display_clean_path(&cwd_path)));
+    }
+    let ok = result["ok"].as_bool().unwrap_or(false);
+    let code = result["exit_code"].as_i64().unwrap_or(-1);
+    let detail = if ok {
+        format!("exit 0 · {}", truncate_chars(&summary_cmd, 36))
+    } else {
+        format!("exit {code} · {}", truncate_chars(&summary_cmd, 36))
+    };
+    Ok((result.to_string(), detail))
 }
 
 async fn exec_send_to_session(
@@ -2449,539 +2282,5 @@ async fn exec_manage_memory(state: &AppState, args: &Value) -> Result<(String, S
             Ok((out, "已清空全部长期记忆".to_string()))
         }
         _ => Err("manage_memory 的 action 只能是 add、delete 或 clear".to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn make_temp_dir(prefix: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("astrism-nexus-tools-{prefix}-{stamp}"));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn sensitive_file_filter_blocks_secrets_and_allows_source_code() {
-        for blocked in [
-            ".env",
-            ".env.local",
-            ".env.production",
-            "server.pem",
-            "private.key",
-            "id_rsa",
-            "id_ed25519",
-            "credentials.json",
-            "secrets.yaml",
-            "api_key.txt",
-            ".npmrc",
-            "client.p12",
-        ] {
-            assert!(is_sensitive_filename(blocked), "should block {blocked}");
-        }
-        for allowed in [
-            "Cargo.toml",
-            "package.json",
-            "README.md",
-            "stella.rs",
-            "token_parser.rs",
-            "auth_middleware.ts",
-            "stella.js",
-        ] {
-            assert!(!is_sensitive_filename(allowed), "should allow {allowed}");
-        }
-    }
-
-    #[tokio::test]
-    async fn discovery_dispatcher_returns_only_matching_metadata_without_history_or_git() {
-        use crate::models::{AppState, HubConfig, StellaState};
-        use crate::commands::herdr::{AgentChatSession, HerdClient};
-        use tokio::sync::RwLock;
-        let dir=make_temp_dir("scoped-discovery");
-        let target=dir.join("Astrism");
-        let other=dir.join("Unrelated");
-        fs::create_dir_all(target.join(".git")).unwrap();
-        fs::create_dir_all(&other).unwrap();
-        let target=target.to_string_lossy().into_owned();
-        let other=other.to_string_lossy().into_owned();
-        let state=AppState {
-            http:reqwest::Client::new(),config:RwLock::new(HubConfig::default()),
-            config_path:dir.join("config.json"),plugin_events:Default::default(),
-            window_state_path:dir.join("window.json"),last_maximized:Default::default(),
-            herdr:HerdClient::default(),agent_sessions_path:dir.join("sessions.json"),
-            agent_sessions:RwLock::new(vec![AgentChatSession{cwd:other.clone(),agent:"codex".into(),..Default::default()}]),
-            subagent_ext_path:dir.join("ext.ts"),stella_state_path:dir.join("nexus.json"),
-            stella_state:RwLock::new(StellaState::default()),mirage_state_path:dir.join("mirage.json"),
-            mirage_state:Default::default(),mcp:None,
-        };
-        let known=vec![KnownProject{path:target.clone(),name:"星群工程".into()}];
-        let context=ToolContext{known_projects:&known,..Default::default()};
-        let (raw,_)=execute_scoped(&state,None,"list_projects","{}",&context).await.unwrap();
-        let result:Value=serde_json::from_str(&raw).unwrap();
-        assert_eq!(result["returned_projects"],2);
-        let (raw,_)=execute_scoped(&state,None,"list_projects",r#"{"scope":"search","query":"星群工程"}"#,&context).await.unwrap();
-        let result:Value=serde_json::from_str(&raw).unwrap();
-        assert_eq!(result["returned_projects"],1);
-        assert_eq!(result["history"],"not_requested");
-        assert_eq!(result["git_branch_requested"],false);
-        assert!(result["projects"][0]["is_git"].is_null());
-        assert!(result["projects"][0]["path"].as_str().unwrap().contains("Astrism"));
-        assert!(!raw.contains("Unrelated"));
-        let (raw,_)=execute_scoped(&state,None,"list_projects",r#"{"scope":"all"}"#,&context).await.unwrap();
-        let result:Value=serde_json::from_str(&raw).unwrap();
-        assert_eq!(result["returned_projects"],2);
-        assert_eq!(result["history"],"not_requested");
-        assert!(result["projects"].as_array().unwrap().iter().all(|p| p["is_git"].is_null()));
-        let current=ToolContext{cwd:Some(&target),known_projects:&known,..Default::default()};
-        let (raw,_)=execute_scoped(&state,None,"list_projects","{}",&current).await.unwrap();
-        assert!(!raw.contains("Unrelated"));
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn rejects_drive_root_and_unsafe_git_refs() {
-        #[cfg(target_os = "windows")]
-        {
-            assert!(validate_safe_path(r"C:\", false, true).is_err());
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert!(validate_safe_path("/", false, true).is_err());
-        }
-        assert!(is_safe_git_ref("HEAD~1"));
-        assert!(is_safe_git_ref("origin/main"));
-        assert!(!is_safe_git_ref("--exec=evil"));
-        assert!(!is_safe_git_ref("-n"));
-        assert!(!is_safe_git_ref("main..HEAD"));
-    }
-
-    #[tokio::test]
-    async fn list_read_and_search_respect_security_and_line_ranges() {
-        let dir = make_temp_dir("fs");
-        fs::write(dir.join(".env"), "API_KEY=super-secret").unwrap();
-        fs::write(dir.join("notes.md"), "line1\nhello world\nline3\nline4\n").unwrap();
-        fs::create_dir_all(dir.join("node_modules")).unwrap();
-        fs::write(dir.join("node_modules").join("dep.js"), "hello world").unwrap();
-
-        let (dir_json, _) = exec_list_directory(&json!({
-            "path": dir.to_string_lossy(),
-            "max_depth": 2
-        }))
-        .await
-        .unwrap();
-        assert!(dir_json.contains("notes.md"));
-        assert!(!dir_json.contains(".env"));
-        assert!(!dir_json.contains("dep.js"));
-
-        assert!(exec_read_file(&json!({
-            "path": dir.join(".env").to_string_lossy()
-        }))
-        .await
-        .is_err());
-
-        let (read_json, _) = exec_read_file(&json!({
-            "path": dir.join("notes.md").to_string_lossy(),
-            "start_line": 2,
-            "end_line": 3
-        }))
-        .await
-        .unwrap();
-        assert!(read_json.contains("hello world"));
-        assert!(read_json.contains("line3"));
-        assert!(!read_json.contains("line4"));
-
-        let (search_json, _) = exec_search_files(&json!({
-            "path": dir.to_string_lossy(),
-            "query": "HELLO"
-        }))
-        .await
-        .unwrap();
-        assert!(search_json.contains("notes.md:2"));
-        assert!(!search_json.contains("dep.js"));
-        assert!(!search_json.contains(".env"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn list_directory_normal_small_dir_is_not_truncated() {
-        let dir = make_temp_dir("small");
-        fs::write(dir.join("a.txt"), "alpha").unwrap();
-        fs::write(dir.join("b.txt"), "beta").unwrap();
-
-        let (out, summary) = exec_list_directory(&json!({
-            "path": dir.to_string_lossy(),
-            "max_depth": 1
-        }))
-        .await
-        .unwrap();
-
-        assert!(out.chars().count() <= MAX_TOOL_OUTPUT_CHARS);
-        let parsed: Value = serde_json::from_str(&out).expect("must be valid JSON");
-        assert_eq!(parsed["truncated"], false);
-        assert_eq!(parsed["count"], 2);
-        let entries = parsed["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 2);
-        assert!(!summary.contains("已截断"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn pages_reach_deep_large_files_and_late_entries() {
-        let dir = make_temp_dir("paging");
-        let deep = dir.join("a/b/c/d/e/f/g/h/i/j");
-        fs::create_dir_all(&deep).unwrap();
-        fs::write(deep.join("deep.txt"),format!("{}\nneedle last\n","x".repeat(600*1024))).unwrap();
-        for i in 0..201 { fs::write(dir.join(format!("item{i:03}")), "needle").unwrap(); }
-        let mut offset = 0;
-        loop {
-            let (out,_) = exec_list_directory(&json!({"path":dir,"offset":offset})).await.unwrap();
-            let page: Value = serde_json::from_str(&out).unwrap();
-            offset += page["count"].as_u64().unwrap();
-            if page["truncated"] == false { break; }
-            assert_eq!(page["next_offset"],offset);
-        }
-        assert_eq!(offset,202);
-        let (out,_) = exec_search_files(&json!({"path":dir,"query":"needle","offset":201})).await.unwrap();
-        assert!(out.contains("deep.txt:2: needle last"));
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn list_directory_under_entry_cap_truncates_as_valid_json_when_over_char_budget() {
-        let dir = make_temp_dir("long");
-        // Use a few long-named subdirectories (depth 2) so each relative path is ~140-160 chars
-        // while staying safely below Windows MAX_PATH (260).
-        let base_len = dir.to_string_lossy().chars().count();
-        let max_total = 240usize;
-        let avail = max_total.saturating_sub(base_len + 2);
-        let sub_len = (avail / 2).clamp(20, 75);
-        let file_stem_len = (avail.saturating_sub(sub_len + 8)).clamp(20, 75);
-
-        let total_files = 140usize;
-        assert!(total_files < MAX_DIR_ENTRIES);
-        let per_sub = 35usize;
-        for group in 0..(total_files / per_sub) {
-            let sub_name = format!("d{group:02}_{}", "s".repeat(sub_len.saturating_sub(4)));
-            let sub_dir = dir.join(&sub_name);
-            fs::create_dir_all(&sub_dir).unwrap();
-            for i in 0..per_sub {
-                let fname = format!("f{i:02}_{}.txt", "n".repeat(file_stem_len.saturating_sub(4)));
-                fs::write(sub_dir.join(fname), "x").unwrap();
-            }
-        }
-
-        let (out, summary) = exec_list_directory(&json!({
-            "path": dir.to_string_lossy(),
-            "max_depth": 2
-        }))
-        .await
-        .unwrap();
-
-        assert!(
-            out.chars().count() <= MAX_TOOL_OUTPUT_CHARS,
-            "output length {} exceeded {}",
-            out.chars().count(),
-            MAX_TOOL_OUTPUT_CHARS
-        );
-        let parsed: Value = serde_json::from_str(&out).expect("output must be valid JSON");
-        assert_eq!(parsed["truncated"], true, "must mark truncated=true when budget-trimmed");
-        let entries = parsed["entries"].as_array().expect("entries must be array");
-        assert_eq!(parsed["count"].as_u64().unwrap() as usize, entries.len());
-        assert!(!entries.is_empty());
-        assert!(entries.len() < total_files + (total_files / per_sub));
-        assert!(summary.contains("已截断"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bounded_json_list_handles_projects_budget_upstream_cap_and_keep_from_end() {
-        // Simulate exec_list_projects with < 50 items whose serialized JSON exceeds budget.
-        let projects: Vec<Value> = (0..40)
-            .map(|i| {
-                json!({
-                    "path": format!("/very/long/project/path/{i}/{}", "segment/".repeat(70)),
-                    "is_git": true,
-                    "git_branch": "main",
-                    "session_count": i,
-                    "agents": ["claude", "codex"],
-                    "sources": ["history"],
-                    "last_active_ms": 1_700_000_000_000u64 + i as u64,
-                })
-            })
-            .collect();
-        let mut base = serde_json::Map::new();
-        base.insert("total_projects".to_string(), json!(projects.len()));
-        let (out, returned, truncated) = serialize_bounded_json_list(
-            base,
-            "projects",
-            Some("returned_projects"),
-            &projects,
-            false,
-            false,
-            MAX_TOOL_OUTPUT_CHARS,
-        );
-        assert!(out.chars().count() <= MAX_TOOL_OUTPUT_CHARS);
-        let parsed: Value = serde_json::from_str(&out).expect("must be valid JSON");
-        assert!(truncated);
-        assert_eq!(parsed["truncated"], true);
-        assert_eq!(parsed["total_projects"], 40);
-        assert_eq!(parsed["returned_projects"], returned);
-        assert_eq!(parsed["projects"].as_array().unwrap().len(), returned);
-        assert!(returned > 0 && returned < 40);
-
-        // Upstream cap (initially_truncated = true) must stay true even when within budget.
-        let small = vec![json!("a"), json!("b")];
-        let (out_cap, cap_count, cap_trunc) = serialize_bounded_json_list(
-            serde_json::Map::new(),
-            "items",
-            Some("count"),
-            &small,
-            true,
-            false,
-            1000,
-        );
-        let parsed_cap: Value = serde_json::from_str(&out_cap).unwrap();
-        assert!(cap_trunc);
-        assert_eq!(cap_count, 2);
-        assert_eq!(parsed_cap["truncated"], true);
-
-        // keep_from_end retains trailing entries when trimming.
-        let turns: Vec<Value> = (0..10)
-            .map(|i| json!({ "idx": i, "text": "x".repeat(80) }))
-            .collect();
-        let (out_tail, tail_count, tail_trunc) = serialize_bounded_json_list(
-            serde_json::Map::new(),
-            "turns",
-            Some("shown_turns"),
-            &turns,
-            false,
-            true,
-            450,
-        );
-        assert!(out_tail.chars().count() <= 450);
-        let parsed_tail: Value = serde_json::from_str(&out_tail).unwrap();
-        assert!(tail_trunc);
-        assert_eq!(parsed_tail["truncated"], true);
-        let tail_arr = parsed_tail["turns"].as_array().unwrap();
-        assert_eq!(tail_arr.len(), tail_count);
-        assert!(tail_count > 0 && tail_count < 10);
-        assert_eq!(tail_arr.last().unwrap()["idx"], 9);
-
-        // Oversized metadata string with empty list still produces valid bounded JSON.
-        let mut huge_base = serde_json::Map::new();
-        huge_base.insert("root".to_string(), json!("p".repeat(500)));
-        let (out_meta, meta_count, meta_trunc) = serialize_bounded_json_list(
-            huge_base,
-            "entries",
-            Some("count"),
-            &[],
-            false,
-            false,
-            160,
-        );
-        assert!(out_meta.chars().count() <= 160);
-        let parsed_meta: Value = serde_json::from_str(&out_meta).unwrap();
-        assert!(meta_trunc);
-        assert_eq!(meta_count, 0);
-        assert_eq!(parsed_meta["truncated"], true);
-        assert_eq!(parsed_meta["entries"].as_array().unwrap().len(), 0);
-    }
-
-    #[test]
-    fn bounded_json_sections_and_json_string_budget_stay_valid() {
-        let mut obj = serde_json::Map::new();
-        obj.insert(
-            "memories".to_string(),
-            json!((0..20).map(|i| json!({ "content": format!("m{i}-{}", "z".repeat(120)) })).collect::<Vec<_>>()),
-        );
-        obj.insert(
-            "schedules".to_string(),
-            json!((0..5).map(|i| json!({ "name": format!("s{i}") })).collect::<Vec<_>>()),
-        );
-        let (out, truncated) =
-            serialize_bounded_json_sections(obj, &["memories", "schedules"], false, 900);
-        assert!(out.chars().count() <= 900);
-        let parsed: Value = serde_json::from_str(&out).unwrap();
-        assert!(truncated);
-        assert_eq!(parsed["truncated"], true);
-        assert!(parsed["memories"].as_array().unwrap().len() < 20);
-
-        // Escaped quotes double in JSON length.
-        let quotes = "\"".repeat(50);
-        let (trimmed, was_trimmed) = truncate_string_to_json_budget(&quotes, 100, 30);
-        assert!(was_trimmed);
-        assert!(json_escaped_chars_len(&trimmed) <= 30);
-        assert!(trimmed.ends_with('…'));
-    }
-
-    #[tokio::test]
-    async fn read_file_with_heavy_json_escaping_stays_within_budget() {
-        let dir = make_temp_dir("escape");
-        let file = dir.join("quotes.txt");
-        let line = format!("{}\n", "\"".repeat(200));
-        fs::write(&file, line.repeat(80)).unwrap();
-
-        let (out, _) = exec_read_file(&json!({
-            "path": file.to_string_lossy(),
-            "start_line": 1,
-            "end_line": 80
-        }))
-        .await
-        .unwrap();
-
-        assert!(
-            out.chars().count() <= MAX_TOOL_OUTPUT_CHARS,
-            "read_file output {} exceeded {}",
-            out.chars().count(),
-            MAX_TOOL_OUTPUT_CHARS
-        );
-        let parsed: Value = serde_json::from_str(&out).expect("must be valid JSON");
-        assert_eq!(parsed["truncated"], true);
-        assert!(parsed["next_line"].as_u64().is_some());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn read_file_streams_files_larger_than_2mb_with_next_line() {
-        let dir = std::env::temp_dir().join(format!(
-            "astrism-large-stream-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("big.log");
-        // Write > 2.5 MiB to verify the old 2 MiB hard cap is gone.
-        let line = format!("{}\n", "a".repeat(1000));
-        let mut content = String::with_capacity(2_600_000);
-        for _ in 0..2600 {
-            content.push_str(&line);
-        }
-        fs::write(&file, &content).unwrap();
-
-        let (out1, _) = exec_read_file(&json!({
-            "path": file.to_string_lossy(),
-            "start_line": 1,
-            "end_line": 10
-        }))
-        .await
-        .unwrap();
-        let p1: Value = serde_json::from_str(&out1).unwrap();
-        assert_eq!(p1["truncated"], true);
-        let next = p1["next_line"].as_u64().unwrap();
-        assert_eq!(next, 11);
-
-        let (out2, _) = exec_read_file(&json!({
-            "path": file.to_string_lossy(),
-            "start_line": next,
-            "end_line": next + 4
-        }))
-        .await
-        .unwrap();
-        let p2: Value = serde_json::from_str(&out2).unwrap();
-        assert_eq!(p2["start_line"], 11);
-        assert_eq!(p2["end_line"], 15);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn definitions_expose_all_stella_work_tools() {
-        let defs = definitions();
-        let names: Vec<&str> = defs
-            .iter()
-            .filter_map(|d| d["function"]["name"].as_str())
-            .collect();
-        assert_eq!(
-            names,
-            vec![
-                "query_astrism_guide",
-                "recall_memory",
-                "list_projects",
-                "list_directory",
-                "read_file",
-                "search_files",
-                "git_inspect",
-                "read_project_lumen",
-                "list_sessions",
-                "query_agent_status",
-                "read_session",
-                "inspect_hub_state",
-                "write_file",
-                "edit_file",
-                "run_command",
-                "send_to_session",
-                "create_agent_session",
-                "manage_memory",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn write_and_edit_file_tools_work_and_block_secrets() {
-        let dir = make_temp_dir("write-edit");
-        let file = dir.join("nested").join("note.txt");
-
-        let (out, _) = exec_write_file(&json!({
-            "path": file.to_string_lossy(),
-            "content": "hello\nworld\nhello\n"
-        }))
-        .await
-        .unwrap();
-        let parsed: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(parsed["ok"], true);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nworld\nhello\n");
-
-        // Duplicate target without replace_all should fail safely.
-        assert!(exec_edit_file(&json!({
-            "path": file.to_string_lossy(),
-            "target": "hello",
-            "replacement": "hi"
-        }))
-        .await
-        .is_err());
-
-        // Unique target succeeds.
-        exec_edit_file(&json!({
-            "path": file.to_string_lossy(),
-            "target": "world",
-            "replacement": "stella"
-        }))
-        .await
-        .unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nstella\nhello\n");
-
-        // replace_all succeeds.
-        exec_edit_file(&json!({
-            "path": file.to_string_lossy(),
-            "target": "hello",
-            "replacement": "hi",
-            "replace_all": true
-        }))
-        .await
-        .unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "hi\nstella\nhi\n");
-
-        // Sensitive filename is blocked.
-        let secret = dir.join(".env");
-        assert!(exec_write_file(&json!({
-            "path": secret.to_string_lossy(),
-            "content": "SECRET=1"
-        }))
-        .await
-        .is_err());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

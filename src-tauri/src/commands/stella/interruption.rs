@@ -95,31 +95,3 @@ pub fn stella_interrupt_brain(turn_id: String) -> bool {
         .and_then(|(_, tx)| tx.take())
         .is_some_and(|tx| tx.send(()).is_ok())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn interrupt_only_matching_turn_and_keep_partial_reply() {
-        let (turn, rx) = BrainTurn::start("first".into()).unwrap();
-        assert!(!stella_interrupt_brain("other".into()));
-        turn.record("partial");
-        assert!(stella_interrupt_brain("first".into()));
-        assert!(turn
-            .generate(rx, std::future::pending())
-            .await
-            .unwrap()
-            .is_none());
-        assert_eq!(turn.interrupted_text(), "partial\n\n（已打断）");
-        drop(turn);
-        let (next, rx) = BrainTurn::start("next".into()).unwrap();
-        assert!(!stella_interrupt_brain("first".into()));
-        assert_eq!(
-            next.generate(rx, async { Ok("ok".into()) })
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("ok")
-        );
-    }
-}

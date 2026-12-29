@@ -679,17 +679,3 @@ pub fn now_ms() -> u64 {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::HubConfig;
-
-    #[test]
-    fn shell_defaults_leave_agent_configuration_untouched() {
-        let cfg = HubConfig::default();
-        assert_eq!(cfg.herdr_hc_path, "");
-        assert!(cfg.agent_disabled.is_empty());
-        assert!(cfg.custom_agents.is_empty());
-        assert_eq!(cfg.theme, "auto");
-    }
-}

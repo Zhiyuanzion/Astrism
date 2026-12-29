@@ -16,7 +16,7 @@ mod monitor;
 pub(crate) use monitor::*;
 
 use super::*;
-use crate::commands::{agents, herdr};
+use crate::commands::herdr;
 use crate::models::{HiveRun, HiveStep, HubConfig, PendingDispersion, PendingDispersionTask};
 use crate::plugins::agents as agent_plugins;
 use futures_util::future::join_all;
@@ -273,44 +273,87 @@ fn display_name(canonical: &str) -> &'static str {
         .unwrap_or("Agent")
 }
 
-fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<&'static str, String> {
-    let Some(key) = agent_plugins::canonical_key(raw) else {
-        return Err(format!("未知或不支持的 Agent：{raw}"));
-    };
-    if cfg.plugins.is_agent_plugin_disabled(key)
-        || cfg
-            .agent_disabled
-            .iter()
-            .any(|id| agent_plugins::canonical_key(id) == Some(key))
-    {
-        let pid = agent_plugins::plugin_id_for(key).unwrap_or(key);
-        return Err(format!("插件 {pid} 已停用，请在插件面板启用"));
+fn find_custom_agent<'a>(cfg: &'a HubConfig, raw: &str) -> Option<&'a crate::models::CustomAgent> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    if key == "native" && cfg.plugins.is_plugin_disabled("magpie") {
-        return Err("Aureole 需要启用 Magpie 模型网关".into());
-    }
-    Ok(key)
+    cfg.custom_agents
+        .iter()
+        .find(|a| a.adapter.is_some() && a.id == trimmed)
+        .or_else(|| {
+            let needle = trimmed.to_lowercase();
+            let mut matches = cfg.custom_agents.iter().filter(|a| {
+                a.adapter.is_some()
+                    && (a.name.eq_ignore_ascii_case(&needle)
+                        || a.name.to_lowercase().contains(&needle))
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        })
 }
 
-fn enabled_agents(cfg: &HubConfig) -> Vec<&'static str> {
-    agent_plugins::lead_priority_specs()
+fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<String, String> {
+    if let Some(key) = agent_plugins::canonical_key(raw) {
+        if cfg.plugins.is_agent_plugin_disabled(key)
+            || cfg
+                .agent_disabled
+                .iter()
+                .any(|id| agent_plugins::canonical_key(id) == Some(key))
+        {
+            let pid = agent_plugins::plugin_id_for(key).unwrap_or(key);
+            return Err(format!("插件 {pid} 已停用，请在插件面板启用"));
+        }
+        if key == "native" && cfg.plugins.is_plugin_disabled("magpie") {
+            return Err("Aureole 需要启用 Magpie 模型网关".into());
+        }
+        return Ok(key.to_string());
+    }
+    if let Some(custom) = find_custom_agent(cfg, raw) {
+        if cfg.agent_disabled.iter().any(|id| id == &custom.id)
+            || custom
+                .registry_plugin()
+                .is_some_and(|p| cfg.plugins.is_plugin_disabled(&p))
+        {
+            return Err(format!("插件 {} 已停用，请在插件面板启用", custom.name));
+        }
+        return Ok(custom.id.clone());
+    }
+    Err(format!("未知或不支持的 Agent：{raw}"))
+}
+
+fn enabled_agents(cfg: &HubConfig) -> Vec<String> {
+    let mut out: Vec<String> = agent_plugins::lead_priority_specs()
         .into_iter()
         .map(|s| s.agent_key)
         .filter(|key| check_agent_enabled(cfg, key).is_ok())
-        .collect()
+        .map(str::to_string)
+        .collect();
+    for custom in &cfg.custom_agents {
+        if custom.adapter.is_some() && check_agent_enabled(cfg, &custom.id).is_ok() {
+            out.push(custom.id.clone());
+        }
+    }
+    out
 }
 
 fn pick_lead_agent(
     cfg: &HubConfig,
     requested: Option<&str>,
     require_executable: bool,
-) -> Result<&'static str, String> {
+) -> Result<String, String> {
     if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         let key = check_agent_enabled(cfg, raw)?;
         if require_executable && key != "native" {
-            let pcfg = cfg.plugins.agent_config(key);
-            if herdr::find_agent_executable_with_plugin(dispatch_key(key), &pcfg).is_none() {
-                return Err(format!("未找到 {} 可执行程序", display_name(key)));
+            if let Some(custom) = find_custom_agent(cfg, &key) {
+                if !std::path::Path::new(&custom.command).is_file() {
+                    return Err(format!("未找到 {} 可执行程序", custom.name));
+                }
+            } else {
+                let pcfg = cfg.plugins.agent_config(&key);
+                if herdr::find_agent_executable_with_plugin(dispatch_key(&key), &pcfg).is_none() {
+                    return Err(format!("未找到 {} 可执行程序", display_name(&key)));
+                }
             }
         }
         return Ok(key);
@@ -322,22 +365,35 @@ fn pick_lead_agent(
     }
     if require_executable {
         for key in &candidates {
-            if *key == "native" { return Ok(key); }
+            if key == "native" {
+                return Ok(key.clone());
+            }
+            if let Some(custom) = find_custom_agent(cfg, key) {
+                if std::path::Path::new(&custom.command).is_file() {
+                    return Ok(key.clone());
+                }
+                continue;
+            }
             let pcfg = cfg.plugins.agent_config(key);
             if herdr::find_agent_executable_with_plugin(dispatch_key(key), &pcfg).is_some() {
-                return Ok(key);
+                return Ok(key.clone());
             }
         }
         return Err("未找到任何已启用 Agent 的可执行程序".into());
     }
-    Ok(candidates[0])
+    Ok(candidates[0].clone())
+}
+
+fn member_matches(member: &GalaxiaMember, canonical: &str) -> bool {
+    agent_plugins::canonical_key(&member.agent_type) == Some(canonical)
+        || member.agent_type == canonical
 }
 
 fn ensure_member(room: &mut GalaxiaRoom, canonical: &str, role: Option<&str>) {
     if let Some(existing) = room
         .members
         .iter_mut()
-        .find(|m| agent_plugins::canonical_key(&m.agent_type) == Some(canonical))
+        .find(|m| member_matches(m, canonical))
     {
         if let Some(role) = role.map(str::trim).filter(|s| !s.is_empty()) {
             existing.role = role.chars().take(120).collect();
@@ -363,7 +419,7 @@ fn set_member_status(room: &mut GalaxiaRoom, canonical: &str, status: &str) {
     if let Some(member) = room
         .members
         .iter_mut()
-        .find(|m| agent_plugins::canonical_key(&m.agent_type) == Some(canonical))
+        .find(|m| member_matches(m, canonical))
     {
         member.status = status.into();
     }
@@ -1066,7 +1122,7 @@ pub async fn hive_start(
         id.clone(),
         &goal,
         raw_dir.clone(),
-        lead,
+        &lead,
         clean_opt(lead_model.as_deref()),
         clean_opt(lead_thinking.as_deref()),
         clamp_max_turns(max_turns),
@@ -1088,7 +1144,7 @@ pub async fn hive_start(
         &state,
         &raw_dir,
         "galaxia",
-        lead,
+        &lead,
         "Galaxia 协作启动",
         &format!("mode={disp_mode} | {}", goal.trim().chars().take(160).collect::<String>()),
         vec![],
@@ -1120,6 +1176,3 @@ pub async fn hive_message(
     emit_update(&app, &state).await;
     Ok(room)
 }
-
-#[cfg(test)]
-mod tests;

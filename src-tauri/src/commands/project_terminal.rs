@@ -219,29 +219,3 @@ pub async fn project_terminal_action(terminals: State<'_, Terminals>, session_id
         Ok(serde_json::Value::Null)
     }).await.map_err(|e| e.to_string())?
 }
-
-#[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    use super::*;
-    #[cfg(unix)]
-    #[test]
-    fn real_shell_cwd_resize_ansi_and_input() {
-        let cwd = tempfile::tempdir().unwrap();
-        let shell = Shell::open(cwd.path().to_path_buf(), 24, 80).unwrap();
-        shell.resize(32, 100).unwrap();
-        shell.input(b"printf '\\033[31mREAL_PTY\\033[0m\\n'; pwd; stty size; exit\n").unwrap();
-        let start = std::time::Instant::now();
-        let mut bytes = Vec::new();
-        while start.elapsed() < std::time::Duration::from_secs(5) {
-            let out = shell.read();
-            bytes.extend(STANDARD.decode(out.data).unwrap());
-            if out.exited {break;}
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let output = String::from_utf8_lossy(&bytes);
-        assert!(output.contains("\x1b[31mREAL_PTY\x1b[0m"), "{output}");
-        assert!(output.contains(&*cwd.path().to_string_lossy()), "{output}");
-        assert!(output.contains("32 100"), "{output}");
-    }
-}

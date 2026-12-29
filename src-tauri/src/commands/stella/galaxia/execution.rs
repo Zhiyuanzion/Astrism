@@ -537,13 +537,26 @@ pub(super) async fn run_auto_loop(
 
                         let started = now_ms();
                         ctrl.record_progress(started).await;
+                        let member_model = {
+                            let nexus = state.stella_state.read().await;
+                            nexus
+                                .swarm_rooms
+                                .iter()
+                                .find(|r| r.id == room_id)
+                                .and_then(|r| {
+                                    r.members
+                                        .iter()
+                                        .find(|m| member_matches(m, &canonical))
+                                        .and_then(|m| m.model.clone())
+                                })
+                        };
                         let _ = edit_state(state, |m| {
                             let room = galaxia_room_mut(m, &room_id)?;
-                            ensure_member(room, canonical, Some(&task.role));
-                            set_member_status(room, canonical, "working");
+                            ensure_member(room, &canonical, Some(&task.role));
+                            set_member_status(room, &canonical, "working");
                             let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                             if let Some(s) = find_step_mut(run, &step_id) {
-                                s.agent = canonical.to_string();
+                                s.agent = canonical.clone();
                                 s.status = "running".into();
                                 s.started_at_ms = Some(started);
                             }
@@ -566,19 +579,19 @@ pub(super) async fn run_auto_loop(
                         let worker_prompt = build_worker_prompt(
                             &goal,
                             worker_cwd,
-                            canonical,
+                            &canonical,
                             &task.role,
                             &boundary_note,
                             handoff_ctx_ref.as_deref(),
                         );
                         let worker_meta = AgentTurnMeta {
-                            model: None,
+                            model: member_model,
                             thinking: task.thinking.clone(),
                             permission_mode: task.permission_mode.clone(),
                         };
                         let result = if let Some(tree) = &task.worktree {
                             execute_isolated_worker(
-                                state, app, &ctrl, &room_id, &step_id, canonical,
+                                state, app, &ctrl, &room_id, &step_id, &canonical,
                                 &cwd, tree, &worker_meta, &worker_prompt,
                             ).await
                         } else {
@@ -588,7 +601,7 @@ pub(super) async fn run_auto_loop(
                                 &ctrl,
                                 &room_id,
                                 &step_id,
-                                canonical,
+                                &canonical,
                                 &task.role,
                                 &cwd,
                                 &worker_meta,
@@ -605,7 +618,7 @@ pub(super) async fn run_auto_loop(
                         if is_run_cancelled(state, &room_id, &ctrl).await {
                             let _ = edit_state(state, |m| {
                                 if let Ok(room) = galaxia_room_mut(m, &room_id) {
-                                    set_member_status(room, canonical, "waiting");
+                                    set_member_status(room, &canonical, "waiting");
                                     if let Some(run) = room.hive.as_mut() {
                                         if let Some(s) = find_step_mut(run, &step_id) {
                                             if matches!(s.status.as_str(), "running" | "pending") {
@@ -627,7 +640,7 @@ pub(super) async fn run_auto_loop(
                             Ok(output) => {
                                 let _ = edit_state(state, |m| {
                                     let room = galaxia_room_mut(m, &room_id)?;
-                                    set_member_status(room, canonical, "waiting");
+                                    set_member_status(room, &canonical, "waiting");
                                     let msg_id = stella_id();
                                     let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
@@ -640,9 +653,9 @@ pub(super) async fn run_auto_loop(
                                     let msg = message(
                                         msg_id,
                                         "agent",
-                                        display_name(canonical),
+                                        display_name(&canonical),
                                         &output,
-                                        Some(canonical.to_string()),
+                                        Some(canonical.clone()),
                                         vec![],
                                     );
                                     push_room_message(
@@ -657,7 +670,7 @@ pub(super) async fn run_auto_loop(
                                     state,
                                     worker_cwd,
                                     "galaxia",
-                                    canonical,
+                                    &canonical,
                                     &format!("子任务完成 · {}", task.role),
                                     &output.chars().take(240).collect::<String>(),
                                     task.files_boundary.clone(),
@@ -665,7 +678,7 @@ pub(super) async fn run_auto_loop(
                                 ObservationEntry {
                                     turn,
                                     kind: "delegate".into(),
-                                    agent: canonical.to_string(),
+                                    agent: canonical.clone(),
                                     role: task.role,
                                     status: "done".into(),
                                     detail: match &task.worktree {
@@ -677,7 +690,7 @@ pub(super) async fn run_auto_loop(
                             Err(err) => {
                                 let _ = edit_state(state, |m| {
                                     let room = galaxia_room_mut(m, &room_id)?;
-                                    set_member_status(room, canonical, "waiting");
+                                    set_member_status(room, &canonical, "waiting");
                                     let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                                     if let Some(s) = find_step_mut(run, &step_id) {
                                         s.status = "error".into();
@@ -691,7 +704,7 @@ pub(super) async fn run_auto_loop(
                                         "调度",
                                         &format!(
                                             "{}（{}）未完成：{err}",
-                                            display_name(canonical),
+                                            display_name(&canonical),
                                             task.role
                                         ),
                                         None,
@@ -709,7 +722,7 @@ pub(super) async fn run_auto_loop(
                                     state,
                                     worker_cwd,
                                     "galaxia",
-                                    canonical,
+                                    &canonical,
                                     &format!("子任务失败 · {}", task.role),
                                     &err,
                                     task.files_boundary.clone(),
@@ -757,7 +770,7 @@ pub(super) async fn run_auto_loop(
                     Ok(target_canonical) => {
                         handoff_count += 1;
                         let from = active_agent.clone();
-                        active_agent = target_canonical.to_string();
+                        active_agent = target_canonical.clone();
                         active_meta = AgentTurnMeta {
                             model: None,
                             thinking: thinking.clone(),
@@ -766,14 +779,14 @@ pub(super) async fn run_auto_loop(
                         latest_handoff_context = (!context.trim().is_empty()).then(|| context.clone());
                         edit_state(state, |m| {
                             let room = galaxia_room_mut(m, &room_id)?;
-                            ensure_member(room, target_canonical, Some(&role));
+                            ensure_member(room, &target_canonical, Some(&role));
                             let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                             run.handoff_count = handoff_count;
-                            run.active_agent = Some(target_canonical.to_string());
-                            run.handoff_chain.push(target_canonical.to_string());
+                            run.active_agent = Some(target_canonical.clone());
+                            run.handoff_chain.push(target_canonical.clone());
                             run.steps.push(HiveStep {
                                 id: step_id,
-                                agent: target_canonical.to_string(),
+                                agent: target_canonical.clone(),
                                 kind: "handoff".into(),
                                 status: "done".into(),
                                 turn,
@@ -781,7 +794,7 @@ pub(super) async fn run_auto_loop(
                                 title: Some(format!(
                                     "{} → {}",
                                     display_name(&from),
-                                    display_name(target_canonical)
+                                    display_name(&target_canonical)
                                 )),
                                 parent_id: Some(plan_step_id),
                                 reason: Some(reason.clone()),
@@ -800,10 +813,10 @@ pub(super) async fn run_auto_loop(
                                 &format!(
                                     "{} 将控制权移交给 {}（{role}）：{reason}",
                                     display_name(&from),
-                                    display_name(target_canonical)
+                                    display_name(&target_canonical)
                                 ),
-                                Some(target_canonical.to_string()),
-                                vec![target_canonical.to_string()],
+                                Some(target_canonical.clone()),
+                                vec![target_canonical.clone()],
                             );
                             push_room_message(
                                 room,
@@ -817,7 +830,7 @@ pub(super) async fn run_auto_loop(
                         observations.push(ObservationEntry {
                             turn,
                             kind: "handoff".into(),
-                            agent: target_canonical.to_string(),
+                            agent: target_canonical,
                             role,
                             status: "done".into(),
                             detail: format!("由 {from} 移交原因：{reason}\n交接上下文：{context}"),

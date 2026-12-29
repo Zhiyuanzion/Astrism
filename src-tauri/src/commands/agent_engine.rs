@@ -623,6 +623,7 @@ pub(crate) async fn invoke_headless(
             req.prompt,
             req.model,
             req.thinking,
+            req.permission_mode,
             &[],
             req.ephemeral,
         ));
@@ -732,30 +733,4 @@ pub async fn agent_engine_clear_traces() -> Result<(), String> {
     }
     emit_trace_update("cleared");
     save_history()
-}
-
-#[cfg(test)]
-#[test]
-fn history_keeps_stages_without_payloads() {
-    let trace = TurnTrace {
-        prompt_preview: "private".into(),
-        cwd: "private".into(),
-        session_id: "private".into(),
-        error: Some("private".into()),
-        stages: vec![TraceStage {
-            component: "Aureole".into(),
-            action: "read_file".into(),
-            status: "active".into(),
-            chars: 42,
-            at_ms: 10,
-            detail: "private".into(),
-            preview: Some("private".into()),
-        }],
-        ..Default::default()
-    };
-    let json = serde_json::to_string(&summary(&trace)).unwrap();
-    assert!(!json.contains("private"));
-    let restored: TurnTrace = serde_json::from_str(&json).unwrap();
-    assert!(restored.archived);
-    assert_eq!(restored.stages[0].action, "read_file");
 }

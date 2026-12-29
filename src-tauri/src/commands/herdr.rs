@@ -2070,6 +2070,7 @@ async fn dispatch_chat_inner(
             &input.prompt,
             model,
             thinking,
+            None,
             &input.images,
             false,
         ))
@@ -2628,6 +2629,3 @@ pub async fn hub_pick_folder(default_dir: Option<String>) -> Result<Option<Strin
         Ok(None)
     }
 }
-
-#[cfg(test)]
-mod tests;

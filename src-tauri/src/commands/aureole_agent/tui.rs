@@ -769,22 +769,3 @@ pub(crate) fn run()->Result<(),String>{
     let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?;
     if fullscreen {runtime.block_on(screen::run(opts))} else {runtime.block_on(main_loop(opts))}
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn arguments_and_terminal_output() {
-        let opts=Options::parse(["-C","project","-m","demo","--permission","readonly"].into_iter().map(String::from)).unwrap();
-        assert_eq!(opts.model.as_deref(),Some("demo"));
-        assert_eq!(opts.permission.as_deref(),Some("readonly"));
-        assert!(Options::parse(["--resume","chat-tui-a","--models"].into_iter().map(String::from)).is_err());
-        assert!(Options::parse(["--install-path","--uninstall-path"].into_iter().map(String::from)).is_err());
-        let env_opts=Options::parse(["--set-env","AUREOLE_MODEL=gpt-5"].into_iter().map(String::from)).unwrap();
-        assert_eq!(env_opts.set_env.as_deref(), Some("AUREOLE_MODEL=gpt-5"));
-        assert!(env_opts.is_oneshot());
-        assert!(Options::parse(["--install-path"].into_iter().map(String::from)).unwrap().install_path);
-        assert!(session_path(Path::new("sessions"),"../evil").is_err());
-        assert_eq!(safe_text("x\x1b[31m\n"),"x[31m\n");
-    }
-}

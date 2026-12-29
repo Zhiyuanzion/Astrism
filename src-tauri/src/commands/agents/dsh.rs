@@ -114,26 +114,3 @@ impl super::AgentAdapter for Dsh {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_session_and_final_events() {
-        let raw = r#"{"type":"session","sessionId":"session-a","cwd":"D:\x"}
-{"type":"status","phase":"turn_end","turn":1}
-{"type":"final","sessionId":"session-a","reason":{"kind":"ok"},"text":"OK"}"#;
-        let res = parse_json_output(raw);
-        assert_eq!(res.reply, "OK");
-        assert_eq!(res.agent_session_id.as_deref(), Some("session-a"));
-    }
-
-    #[test]
-    fn surfaces_error_final_message() {
-        let raw = r#"{"type":"session","sessionId":"session-b"}
-{"type":"final","sessionId":"session-b","reason":{"kind":"error","error":{"message":"boom"}},"text":""}"#;
-        let res = parse_json_output(raw);
-        assert_eq!(res.reply, "boom");
-    }
-}

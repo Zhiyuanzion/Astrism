@@ -1,4 +1,5 @@
 import { buildAgentManifest } from "../agents/factory.js";
+import { codexPicker } from "./picker.js";
 
 export const AGENT_DEF = {
   key: "codex",
@@ -40,6 +41,24 @@ export const AGENT_DEF = {
   supportsNativeSystemPrompt: true,
   supportsCatalog: true,
   magpieProviderPattern: /codex|openai|chatgpt/i,
+  picker: codexPicker,
+  extraFields: [
+    {
+      key: "fast_mode",
+      label: "快速模式 (Fast Mode)",
+      type: "checkbox",
+      default: false,
+      hint: "启用 Codex service_tier=fast，提升响应速度（会消耗更多额度）。",
+    },
+    {
+      key: "acp_adapter_path",
+      label: "本地 ACP 适配器",
+      type: "select",
+      options: [{ value: "", label: "自动（优先官方 ACP，未安装时回退 CLI）" }],
+      default: "",
+      hint: "指定本机 ACP 可执行文件后将通过 Herdr 保活 + ACP 传输运行；留空自动使用官方 ACP 连接或回退 CLI。",
+    },
+  ],
 };
 
 export default buildAgentManifest(AGENT_DEF);

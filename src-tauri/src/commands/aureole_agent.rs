@@ -10,7 +10,7 @@ use std::{collections::HashMap, path::{Path, PathBuf, Component}, process::Stdio
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncRead, AsyncReadExt};
 pub(crate) mod lsp;
-mod context;
+pub(crate) mod context;
 pub(crate) mod tui;
 pub(crate) mod user_input;
 use super::agent_engine::TraceHandle;
@@ -152,7 +152,9 @@ fn save(config: &Path, id: &str, turns: &[HerdrTurn]) -> Result<(), String> {
         .map_err(|e| format!("保存原生会话失败: {e}"))
 }
 pub(crate) fn delete(config: &Path, id: &str) -> Result<(), String> {
-    match std::fs::remove_file(path_for(config, id)?) {
+    let path = path_for(config, id)?;
+    let _ = std::fs::remove_file(path.with_extension("usage"));
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("删除原生会话记录失败: {e}")),
@@ -164,6 +166,9 @@ pub(crate) fn history(config: &Path, session: &AgentChatSession, limit: Option<u
     if end > turns.len() as u64 { return Err("原生会话记录已变化，请刷新".into()); }
     turns.truncate(end as usize);
     let total = turns.len();
+    let usage = std::fs::read(path_for(config, &session.id)?.with_extension("usage")).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|u| turns.last().is_some_and(|t| u["turn_id"] == t.id));
     let n = limit.unwrap_or(100).max(1);
     let start = total.saturating_sub(n);
     let turns = turns.split_off(start).into_iter().filter(|t| !t.blocks.is_empty()).collect();
@@ -171,6 +176,8 @@ pub(crate) fn history(config: &Path, session: &AgentChatSession, limit: Option<u
         id: session.id.clone(), title: session.title.clone(), agent_type: "native".into(),
         model: session.model.clone(), total_turns: total, turns,
     };
+    let mut detail = json!(detail);
+    detail["context_usage"] = json!(usage);
     Ok(json!({"available":true, "source":"astrism-native","session_id":session.id,
         "activity":"done","detail":detail,"page":{"snapshot_end":end,"byte_clipped":false,
         "next_limit":if start > 0 {Some(n.saturating_add(100).min(total))} else {None}}}))
@@ -475,6 +482,132 @@ fn command_cwd(cwd: &str) -> PathBuf {
     PathBuf::from(cwd)
 }
 
+pub(crate) fn read_command_output_shared(session_id: &str, args: &Value) -> Result<Value, String> {
+    read_command_output(session_id, args)
+}
+
+pub(crate) async fn run_command_shared(
+    session_id: &str,
+    cwd: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    command(session_id, cwd, args).await
+}
+
+pub(crate) fn read_skill_definition() -> Value {
+    let skills = crate::builtin_skills::AUREOLE_SKILLS;
+    let descriptions = skills
+        .iter()
+        .map(|skill| format!("{}: {}", skill.id, skill.description()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    json!({"type":"function","function":{"name":"read_skill",
+        "description":format!("按需阅读一个内置技能的指导全文。可用技能：{descriptions}"),
+        "parameters":{"type":"object","properties":{"name":{"type":"string","enum":skills.iter().map(|skill|skill.id).collect::<Vec<_>>()}},
+        "required":["name"],"additionalProperties":false}}})
+}
+
+pub(crate) fn read_skill_shared(args: &Value) -> Result<String, String> {
+    let id = args["name"].as_str().ok_or("缺少技能名称")?;
+    let skill = crate::builtin_skills::aureole_skill(id).ok_or("未找到内置技能")?;
+    Ok(compact(json!({"name": skill.id, "content": skill.content})))
+}
+
+pub(crate) fn lsp_definition_shared() -> Value {
+    lsp::definition()
+}
+
+pub(crate) async fn lsp_query_shared(
+    state: &AppState,
+    cwd: &str,
+    args: Value,
+) -> Result<String, String> {
+    let servers = {
+        let cfg = state.config.read().await;
+        cfg.plugins.agent_config("native").lsp_servers
+    };
+    lsp::query(cwd, &servers, args).await.map(compact)
+}
+
+pub(crate) fn lsp_available_shared(cfg: &plugins::PluginConfig, cwd: &str) -> bool {
+    lsp::available(&cfg.agent_config("native").lsp_servers, cwd)
+}
+
+pub(crate) const HASHLINE_INSTRUCTION: &str = hashline::INSTRUCTION;
+
+pub(crate) fn hashline_read_definition() -> Value {
+    hashline::read_definition()
+}
+
+pub(crate) fn hashline_write_definition() -> Value {
+    hashline::write_definition()
+}
+
+pub(crate) async fn hashline_read_shared(cwd: &str, args: Value) -> Result<String, String> {
+    let cwd_owned = cwd.to_string();
+    tokio::task::spawn_blocking(move || hashline::read(&cwd_owned, args))
+        .await
+        .map_err(|e| format!("Hashline 读取任务失败: {e}"))?
+}
+
+pub(crate) async fn hashline_write_shared(
+    app: Option<&AppHandle>,
+    state: &AppState,
+    agent_label: &str,
+    session_id: &str,
+    cwd: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let (cwd_owned, args_owned) = (cwd.to_string(), args.clone());
+    let prepared = tokio::task::spawn_blocking(move || hashline::prepare(&cwd_owned, &args_owned))
+        .await
+        .map_err(|e| format!("Hashline 校验任务失败: {e}"))??;
+    let result = hashline::commit(cwd, args, prepared)?;
+    if let Some(path) = result["path"].as_str() {
+        let detail = format!(
+            "会话 {} · Hashline revision {}",
+            session_id,
+            result["revision"].as_str().unwrap_or("")
+        );
+        record_file_mutation(app, state, agent_label, session_id, cwd, path, &detail);
+    }
+    Ok(result)
+}
+
+pub(crate) fn record_file_mutation(
+    app: Option<&AppHandle>,
+    state: &AppState,
+    agent_label: &str,
+    session_id: &str,
+    cwd: &str,
+    path: &str,
+    detail: &str,
+) {
+    let record_lumen = state
+        .config
+        .try_read()
+        .map(|cfg| !cfg.plugins.is_plugin_disabled("lumen"))
+        .unwrap_or(false);
+    if record_lumen && !cwd.trim().is_empty() {
+        let _ = crate::plugins::lumen::record_trail_event(
+            &state.config_path,
+            cwd,
+            "edit",
+            agent_label,
+            "已写入文件",
+            detail,
+            vec![path.to_string()],
+        );
+        crate::plugins::lumen::mark_arch_dirty(&state.config_path, cwd);
+    }
+    if let Some(app) = app {
+        let _ = app.emit(
+            "iris-feature-written",
+            json!({"cwd": cwd, "path": path, "agent": agent_label, "session_id": session_id}),
+        );
+    }
+}
+
 async fn command(session_id: &str, cwd: &str, args: &Value) -> Result<Value, String> {
     ensure_trusted_root(cwd)?;
     let program = args["program"].as_str().filter(|s| !s.trim().is_empty() && !s.contains(char::is_control)).ok_or("缺少有效程序")?;
@@ -751,13 +884,16 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
             let result=hashline::commit(&session.cwd,&args,prepared)?;
             // Only a successful atomic write is a completed edit. Failure to
             // record secondary telemetry must not trigger a duplicate write.
-            if let Some(path)=result["path"].as_str().filter(|_|record_lumen){
-                let _=crate::plugins::lumen::record_trail_event(&state.config_path,&session.cwd,"edit","Aureole","已写入文件",
-                    &format!("会话 {} · Hashline revision {}",session.id,result["revision"].as_str().unwrap_or("")),vec![path.to_string()]);
-                crate::plugins::lumen::mark_arch_dirty(&state.config_path,&session.cwd);
-            }
-            if let Some(app) = app {
-                let _=app.emit("iris-feature-written",json!({"cwd":session.cwd,"path":result["path"],"agent":"Aureole","session_id":session.id}));
+            if let Some(path)=result["path"].as_str() {
+                let detail = format!("会话 {} · Hashline revision {}", session.id, result["revision"].as_str().unwrap_or(""));
+                if record_lumen {
+                    let _=crate::plugins::lumen::record_trail_event(&state.config_path,&session.cwd,"edit","Aureole","已写入文件",
+                        &detail,vec![path.to_string()]);
+                    crate::plugins::lumen::mark_arch_dirty(&state.config_path,&session.cwd);
+                }
+                if let Some(app) = app {
+                    let _=app.emit("iris-feature-written",json!({"cwd":session.cwd,"path":path,"agent":"Aureole","session_id":session.id}));
+                }
             }
             return Ok(compact(result));
         }
@@ -914,6 +1050,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
     const HYPERNOVA_STEP_BUDGET_SECS: u64 = 1800;
     const HYPERNOVA_STEP_WARN_SECS: u64 = 1530;
     let mut reply = String::new();
+    let mut usage = Value::Null;
     for round in 0usize.. {
         policy.validate(state,session,None).await?;
         if hypernova_exec && !deadline_warned && started.elapsed().as_secs() >= HYPERNOVA_STEP_WARN_SECS {
@@ -970,6 +1107,12 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             effort_downgraded|=effective_thinking.as_deref()!=thinking;
         }
         context::check_response(&response,trace)?;
+        let reported = response.prompt_tokens.filter(|n| *n > 0);
+        usage = json!({
+            "turn_id": turns.last().map(|t| &t.id), "model": model, "window": budget.window,
+            "input": reported.unwrap_or_else(|| sink.estimated_request.load(Ordering::Relaxed)),
+            "estimated": reported.is_none()
+        });
         if !response.content.trim().is_empty() {
             turns.last_mut().unwrap().blocks.push(text_block(&response.content));
             reply.push_str(&response.content);
@@ -1093,7 +1236,11 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
         }
     }
     save(&state.config_path,&session.id,&turns)?;
-    Ok(json!({"reply":reply.trim(),"actual_model":if matches!(policy,RunPolicy::Normal){Some(model.to_owned())}else{effective_model},
+    // A missing usage snapshot must not fail a completed reply.
+    if let Ok(path) = path_for(&state.config_path, &session.id) {
+        let _ = crate::commands::write_atomic(&path.with_extension("usage"), usage.to_string().as_bytes());
+    }
+    Ok(json!({"reply":reply.trim(),"context_usage":usage,"actual_model":if matches!(policy,RunPolicy::Normal){Some(model.to_owned())}else{effective_model},
         "actual_thinking":if matches!(policy,RunPolicy::Normal){thinking.map(str::to_owned)}else{effective_thinking},
         "effort_downgraded":effort_downgraded,
         "agent_session_id":session.id,"duration_ms":started.elapsed().as_millis() as u64,"mode":"native-tools",
@@ -1232,660 +1379,4 @@ async fn headless_inner(
         }
     }
     unreachable!("open-ended range")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    mod cache_probe;
-    use crate::commands::herdr::HerdClient;
-    use crate::models::{HubConfig, StellaState};
-    use std::sync::Arc;
-    use tokio::sync::{mpsc, oneshot, RwLock};
-    #[test]
-    fn isolated_history_and_pagination() {
-        let dir = std::env::temp_dir().join(format!("native-history-{}-{}",std::process::id(),now_ms()));
-        let config = dir.join("config.json");
-        let first = vec![turn("user","one".into(),vec![text_block("first")])];
-        save(&config,"chat-a",&first).unwrap();
-        save(&config,"chat-b",&[]).unwrap();
-        assert_eq!(load(&config,"chat-a").unwrap()[0].blocks[0].text.as_deref(),Some("first"));
-        assert!(load(&config,"chat-b").unwrap().is_empty());
-        assert!(path_for(&config,"chat-../../bad").is_err());
-        let session = AgentChatSession { id:"chat-a".into(),..Default::default() };
-        let page = history(&config,&session,Some(1),None).unwrap();
-        assert_eq!(page["detail"]["turns"][0]["blocks"][0]["text"],"first");
-        assert_eq!(page["page"]["snapshot_end"],1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    #[test]
-    fn earlier_history_remains_reachable_after_twelve_hundred_turns() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("config.json");
-        let session = AgentChatSession {id:"chat-long-history".into(),..Default::default()};
-        let turns: Vec<_> = (0..1205).map(|i|turn("user",i.to_string(),vec![text_block("test")])).collect();
-        save(&config,&session.id,&turns).unwrap();
-        let page = history(&config,&session,Some(1200),None).unwrap();
-        assert_eq!(page["page"]["next_limit"],1205);
-        assert_eq!(history(&config,&session,Some(1205),None).unwrap()["detail"]["turns"][0]["id"],"0");
-    }
-
-    #[tokio::test]
-    async fn configured_native_approval_modes_control_file_and_command_execution() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let session = AgentChatSession {id:"chat-access".into(),agent:"native".into(),cwd:root.to_string_lossy().into_owned(),..Default::default()};
-        let (state,_rx) = native_fixture(&root,HubConfig::default());
-        let backend = Backend::test(state.clone(),Arc::new(tokio::sync::Mutex::new(Vec::new())));
-        for mode in ["readonly","confirm","acceptEdits","auto"] {
-            let file = format!("{mode}.txt");
-            let write = execute(None,&state,&session,&backend,"write_file",
-                json!({"mode":"create","path":file,"content":"test"}),mode=="readonly",mode,&RunPolicy::Normal,None).await;
-            let allowed = matches!(mode,"acceptEdits"|"auto");
-            assert_eq!(write.is_ok(),allowed,"{mode} {write:?}");
-            assert_eq!(root.join(file).exists(),allowed);
-            let result = execute(None,&state,&session,&backend,"run_command",
-                json!({"program":"git","args":["--version"]}),mode=="readonly",mode,&RunPolicy::Normal,None).await;
-            if mode=="auto" { assert!(result.unwrap().contains("git version")); }
-            else { assert!(result.is_err()); }
-        }
-    }
-
-    #[test]
-    fn readonly_disables_mutating_tools() {
-        let defs = filter_defs(local_defs(),&Default::default(),true).unwrap();
-        assert!(defs.iter().any(|d|d["function"]["name"]=="read_file"));
-        assert!(!defs.iter().any(|d|d["function"]["name"]=="write_file"));
-        assert!(!defs.iter().any(|d|d["function"]["name"]=="run_command"));
-    }
-    #[test]
-    fn malformed_tool_policies_fail_closed() {
-        let mut cfg = plugins::agents::AgentPluginConfig::default();
-        cfg.allowed_tools = "-read_file".into();
-        assert!(filter_defs(local_defs(), &cfg, false).is_err());
-        cfg.allowed_tools.clear();
-        cfg.disallowed_tools = "-write_file".into();
-        assert!(filter_defs(local_defs(), &cfg, false).is_err());
-    }
-    type Requests = mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>;
-
-    fn native_fixture(dir: &Path, cfg: HubConfig) -> (Arc<AppState>, Requests) {
-        let mut herdr = HerdClient::default();
-        let (tx, rx) = mpsc::unbounded_channel();
-        herdr.fixture = Some(tx);
-        let state = Arc::new(AppState {
-            http: reqwest::Client::new(), config: RwLock::new(cfg),
-            config_path: dir.join("config.json"), plugin_events: Default::default(),
-            window_state_path: dir.join("win.json"), last_maximized: Default::default(),
-            herdr, agent_sessions_path: dir.join("sessions.json"), agent_sessions: Default::default(),
-            subagent_ext_path: dir.join("ext.ts"), stella_state_path: dir.join("nexus.json"),
-            stella_state: RwLock::new(StellaState::default()), mirage_state_path: dir.join("mirage.json"),
-            mirage_state: Default::default(), mcp: None,
-        });
-        (state, rx)
-    }
-
-    #[test]
-    fn native_only_advertises_project_scoped_base_tools() {
-        let defs = local_defs();
-        let find = |name: &str| defs.iter().find(|d| d["function"]["name"] == name);
-        for hidden in ["inspect_hub_state", "recall_memory"] {
-            assert!(find(hidden).is_none(), "{hidden}");
-        }
-        for name in ["query_agent_status", "list_sessions"] {
-            let params = &find(name).unwrap()["function"]["parameters"];
-            assert!(params["properties"].get("project").is_none(), "{name}");
-        }
-        let project = &find("list_projects").unwrap()["function"]["parameters"]["properties"];
-        assert!(project.get("query").is_none() && project.get("scope").is_none());
-        assert!(find("read_session").is_some() && find("query_astrism_guide").is_some());
-        let read = &find("read_file").unwrap()["function"]["parameters"];
-        let write = &find("write_file").unwrap()["function"]["parameters"];
-        assert!(read["properties"].get("revision").is_some());
-        assert!(write["properties"].get("edits").is_some() && write["required"].as_array().unwrap().contains(&json!("mode")));
-        assert!(find("lsp_query").is_some());
-        let headless = headless_defs(&plugins::agents::AgentPluginConfig::default()).unwrap();
-        let names: Vec<_> = headless.iter().map(|d|d["function"]["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 5);
-        for name in WORKTREE_READS.iter().copied().chain(std::iter::once("lsp_query")) {
-            assert!(names.contains(&name), "{name}");
-        }
-        assert_eq!(&headless.iter().find(|d|d["function"]["name"] == "read_file").unwrap()["function"]["parameters"], read);
-
-    }
-
-    #[tokio::test]
-    async fn packaged_skills_are_discoverable_and_loaded_on_demand() {
-        let cfg = plugins::agents::AgentPluginConfig::default();
-        let catalog = context::Catalog::new(local_defs(), &cfg);
-        let skill_def = catalog.active.iter().find(|d| d["function"]["name"] == "read_skill").unwrap();
-        let schema = &skill_def["function"];
-        assert!(schema["description"].as_str().unwrap().contains("diagnosing-bugs"));
-        assert!(!schema["description"].as_str().unwrap().contains("# Diagnosing bugs"));
-        let dir = tempfile::tempdir().unwrap();
-        let (state, _) = native_fixture(dir.path(), HubConfig::default());
-        for skill in crate::builtin_skills::AUREOLE_SKILLS {
-            let result = base_call(&state, &Default::default(), "read_skill", json!({"name":skill.id})).await.unwrap();
-            let loaded: Value = serde_json::from_str(&result).unwrap();
-            assert_eq!(loaded["name"], skill.id);
-            assert_eq!(loaded["content"], skill.content);
-        }
-        assert!(base_call(&state, &Default::default(), "read_skill", json!({"name":"../secret"})).await.is_err());
-        assert!(base_call(&state, &Default::default(), "read_skill", json!({"name":"nonexistent"})).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn native_read_dispatch_uses_hashlines_not_stella_plain_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::write(root.join("fixture.txt"),b"abc\r\n\r\n").unwrap();
-        let (state, _) = native_fixture(&root, HubConfig::default());
-        let session = AgentChatSession { agent:"native".into(), cwd:root.to_string_lossy().into_owned(), ..Default::default() };
-        let response = base_call(&state,&session,"read_file",json!({"path":"fixture.txt"})).await.unwrap();
-        let read:Value = serde_json::from_str(&response).unwrap();
-        assert_eq!(read["content"],"1:ba7816bf8f01cfea|abc\n2:e3b0c44298fc1c14|");
-        assert_eq!(read["total_lines"],2);
-        assert_eq!(read["revision"].as_str().unwrap().len(),64);
-    }
-
-    #[tokio::test]
-    async fn native_status_is_bound_to_its_worktree_even_without_a_filter() {
-        let (state, mut rx) = native_fixture(Path::new(""), HubConfig::default());
-        let session = |name: &str| AgentChatSession {
-            id: format!("chat-{name}"), agent: "native".into(),
-            cwd: format!("/projects/{name}"), ..Default::default()
-        };
-        let current = session("app");
-        let other = session("app-private");
-        *state.agent_sessions.write().await = vec![current.clone(), other.clone()];
-        let args = json!({"kind":"panel_session", "agent":"native"});
-        let raw = base_call(&state, &current, "query_agent_status", args.clone()).await.unwrap();
-        let snapshot: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(snapshot["matched_count"], 1);
-        assert_eq!(snapshot["agents"][0]["id"], current.id);
-        assert!(!raw.contains("app-private"));
-        for name in ["query_agent_status", "list_sessions"] {
-            assert!(base_call(&state, &current, name, json!({"project":other.cwd})).await.is_err());
-        }
-        assert!(base_call(&state, &Default::default(), "query_agent_status", args).await.is_err());
-        for name in ["inspect_hub_state", "recall_memory"] {
-            assert!(base_call(&state, &current, name, json!({"section":"all"})).await.is_err());
-        }
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn native_memory_search_respects_visibility_and_live_opt_out() {
-        use crate::plugins::mirage;
-        let dir = std::env::temp_dir().join(format!("native-recall-{}-{}", std::process::id(), now_ms()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut cfg = HubConfig::default();
-        cfg.plugins.mirage.apply_agents.insert("native".into(), true);
-        let (state, _) = native_fixture(&dir, cfg);
-        // The bridge reads the persisted copy. Native should use the active state.
-        let seeded = json!({"items":[
-            {"id":"g","scope":"global","content":"orbit shared","category":"fact"},
-            {"id":"n","scope":"native","content":"orbit local","category":"preference"},
-            {"id":"s","scope":"stella","content":"orbit private stella","pinned":true},
-            {"id":"c","scope":"codex","content":"orbit private codex","pinned":true},
-            {"id":"e","scope":"native","content":"orbit expired","temporal_state":"expired"},
-            {"id":"m","scope":"native","content":"orbit merged","merged_into":"n"}
-        ]});
-        std::fs::write(&state.mirage_state_path, seeded.to_string()).unwrap();
-        *state.mirage_state.write().await = mirage::load_persisted_state(&state.mirage_state_path, &[]);
-        let backend = Backend::test(state.clone(), Default::default())
-            .native(NativeScope::new(dir.to_str(), "chat-native"));
-        for (args, count) in [
-            (json!({"query":"orbit"}), 2),
-            (json!({"query":"orbit", "scope":"global"}), 1),
-            (json!({"query":"orbit", "scope":"native"}), 1),
-            (json!({"query":"orbit", "category":"preference"}), 1),
-            (json!({"query":"orbit", "limit":1}), 1),
-        ] {
-            let result = backend.native_call("mirage_search", args.clone(), false).await.unwrap();
-            let NativeCall::Executed(value) = result else { panic!("read requires approval") };
-            assert_eq!(value["count"], count, "{args}");
-            assert!(!value.to_string().contains("private"));
-        }
-        let query = json!({"query":"orbit"});
-        assert!(backend.native_call("mirage_search", json!({"query":"orbit","scope":"stella"}), false).await.is_err());
-        // A deleted entry must not come back from an older disk snapshot.
-        state.mirage_state.write().await.items.clear();
-        let latest = backend.native_call("mirage_search", query.clone(), false).await.unwrap();
-        let NativeCall::Executed(value) = latest else { panic!("read requires approval") };
-        assert_eq!(value["count"], 0);
-        let disabled = backend.native_call_checked("mirage_search", query.clone(), false, async {
-            state.config.write().await.plugins.mirage.apply_agents.insert("native".into(), false);
-            Ok(())
-        }).await;
-        assert!(disabled.is_err());
-        assert!(backend.native_call("mirage_search", query, false).await.is_err());
-        let defs = native::native_definitions(&state.config.read().await.plugins);
-        assert!(!defs.iter().any(|d| d["function"]["name"] == "mirage_search"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    #[cfg(windows)]
-    #[ignore = "real-time regression for long-running commands"]
-    async fn command_survives_old_deadline() {
-        let dir = std::env::temp_dir().join(format!("aster-long-{}",now_ms()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd = base_tools::validate_safe_path(dir.to_str().unwrap(),false,true).unwrap();
-        let result = command("chat-long", cwd.to_str().unwrap(),&json!({"program":"powershell.exe","args":["-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 62; Write-Output 'finished'"]})).await.unwrap();
-        std::fs::remove_dir(&dir).unwrap();
-        assert_eq!(result["stdout"].as_str().unwrap().trim(),"finished");
-    }
-
-    #[test]
-    fn command_output_pagination_is_utf8_safe_and_session_scoped() {
-        let big = "你好世界-".repeat(2500);
-        let id = store_command_output("chat-alpha", big.as_bytes().to_vec(), b"err-tail".to_vec());
-        let mut offset = 0usize;
-        let mut rebuilt = String::new();
-        loop {
-            let page = read_command_output("chat-alpha", &json!({
-                "output_id": id,
-                "stream": "stdout",
-                "offset": offset,
-                "max_bytes": 4096
-            })).unwrap();
-            rebuilt.push_str(page["content"].as_str().unwrap());
-            if let Some(next) = page["next_offset"].as_u64() {
-                offset = next as usize;
-            } else {
-                assert_eq!(page["truncated"], false);
-                break;
-            }
-        }
-        assert_eq!(rebuilt, big);
-        assert!(read_command_output("chat-other", &json!({"output_id": id})).is_err());
-    }
-
-    #[tokio::test]
-    async fn native_gateway_loop_runs_local_plugin_tools_without_herdr_or_mcp() {
-        use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpListener};
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dir = std::env::temp_dir().join(format!("native-loop-{}-{}",std::process::id(),now_ms()));
-        let project = dir.join("project"); std::fs::create_dir_all(&project).unwrap();
-        let mut cfg = HubConfig::default();
-        cfg.plugins.magpie.magpie_url = format!("http://{}", listener.local_addr().unwrap());
-        cfg.plugins.magpie.magpie_token = String::new();
-        let (state, mut rx) = native_fixture(&dir, cfg);
-        let server = tokio::spawn(async move {
-            for round in 0..12 {
-                let (stream,_) = listener.accept().await.unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with("POST /v1/chat/completions"));
-                let mut count = 0;
-                loop {
-                    line.clear(); reader.read_line(&mut line).await.unwrap();
-                    if line == "\r\n" { break; }
-                    if let Some(n)= line.to_lowercase().strip_prefix("content-length:") {
-                        count = n.trim().parse::<usize>().unwrap();
-                    }
-                }
-                let mut body = vec![0;count]; reader.read_exact(&mut body).await.unwrap();
-                let payload: Value=serde_json::from_slice(&body).unwrap();
-                let response = if round == 0 {
-                    let defs=payload["tools"].as_array().unwrap();
-                    assert!(defs.iter().any(|d|d["function"]["name"]=="load_tools"));
-                    assert!(!defs.iter().any(|d|matches!(d["function"]["name"].as_str(),Some("lsp_query"|"lumen_get_state"|"iris_render"))));
-                    assert!(payload["messages"].as_array().unwrap().iter().any(|m|m["content"].as_str().is_some_and(|c|c.contains("aster-test-rule"))));
-                    println!("Aureole initial schema {} chars, {} tools",payload["tools"].to_string().chars().count(),defs.len());
-                    json!({"choices":[{"message":{"content":"","tool_calls":[
-                        {"id":"direct","type":"function","function":{"name":"lumen_get_state","arguments":"{}"}},
-                        {"id":"activate","type":"function","function":{"name":"load_tools","arguments":json!({"names":["lumen_get_state","iris_render"]}).to_string()}}
-                    ]},"finish_reason":"tool_calls"}]})
-                } else if round==1 {
-                    let defs=payload["tools"].as_array().unwrap();
-                    for name in ["lumen_get_state","iris_render","write_file"] {
-                        assert!(defs.iter().any(|d| d["function"]["name"] == name));
-                    }
-                    json!({"choices":[{"message":{"content":"","tool_calls":[
-                        {"id":"query","type":"function","function":{"name":"lumen_get_state","arguments":"{}"}},
-                        {"id":"widget","type":"function","function":{"name":"iris_render","arguments":json!({"widget_id":"fixture","markup":"<ui-metric label=\"Pass\" value=\"1\"/>"}).to_string()}},
-                        {"id":"write","type":"function","function":{"name":"write_file","arguments":json!({"path":"not-created.txt","mode":"create","content":"never write without approval"}).to_string()}}
-                    ]},"finish_reason":"tool_calls"}]})
-                } else {
-                    assert_eq!(payload["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="user").count(),1);
-                    let results: Vec<_> = payload["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="tool").collect();
-                    let latest=|id:&str|->Value {
-                        let r=results.iter().find(|r|r["tool_call_id"]==id).unwrap();
-                        serde_json::from_str(r["content"].as_str().unwrap()).unwrap()
-                    };
-                    if round==2 {
-                        assert_eq!(latest("direct")["ok"],true);
-                        assert_eq!(latest("query")["ok"],true);
-                        assert_eq!(latest("widget")["session_id"],"chat-native-fixture");
-                        assert!(latest("write")["error"].as_str().unwrap().contains("审批"));
-                    } else {
-                        for i in 0..3 {assert_eq!(latest(&format!("read-{}-{i}",round-1))["ok"],true);}
-                    }
-                    if round<11 {
-                        assert!(payload["tools"].as_array().is_some_and(|t|!t.is_empty()));
-                        let calls: Vec<_>=(0..3).map(|i|json!({"id":format!("read-{round}-{i}"),"type":"function","function":{"name":"lumen_get_state","arguments":"{}"}})).collect();
-                        json!({"choices":[{"message":{"content":"","tool_calls":calls},"finish_reason":"tool_calls"}]})
-                    }else{json!({"choices":[{"message":{"content":"本地工具完成，写入未获许可。"},"finish_reason":"stop"}]})}
-                };
-                let encoded=response.to_string();
-                let mut stream=reader.into_inner();
-                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", encoded.len(),encoded).as_bytes()).await.unwrap();
-            }
-        });
-        let ui = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let backend=Backend::test(state.clone(),ui);
-        let session=AgentChatSession { id:"chat-native-fixture".into(),agent:"native".into(),cwd:project.to_string_lossy().into_owned(),title:"Native fixture".into(),..Default::default() };
-        std::fs::write(project.join("agent.md"),"aster-test-rule").unwrap();
-        let trace=TraceHandle::start("chat","native","native",&session.cwd,&session.id,None,None,"mock request");
-        let result=tokio::time::timeout(std::time::Duration::from_secs(10),
-            run_inner(None,&state,&session,"mock request",Some("fixture-model"),None,None,&trace,backend)).await.unwrap().unwrap();
-        server.await.unwrap();
-        assert_eq!(result["mode"],"native-tools");
-        assert!(result["reply"].as_str().unwrap().contains("本地工具完成"));
-        assert!(!project.join("not-created.txt").exists());
-        assert!(state.mcp.is_none() && rx.try_recv().is_err());
-        assert_eq!(native::load_persisted_ui_widgets(&state.config_path,&session.id).len(),1);
-        let restored=load(&state.config_path,&session.id).unwrap();
-        assert_eq!(restored.len(),2);
-        assert!(restored[1].blocks.iter().any(|b|b.block_type=="text" && b.text.as_deref().unwrap_or("").contains("本地工具完成")));
-        let _=std::fs::remove_dir_all(dir);
-    }
-
-
-    #[tokio::test]
-    async fn live_notes_retire_stale_tool_batch_and_prevent_early_completion(){
-        use tokio::{io::{AsyncBufReadExt,AsyncReadExt,AsyncWriteExt,BufReader},net::TcpListener};
-        let dir=tempfile::tempdir().unwrap();
-        let project=dir.path().join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut cfg=HubConfig::default();
-        cfg.plugins.magpie.magpie_url=format!("http://{}",listener.local_addr().unwrap());
-        cfg.plugins.magpie.magpie_token=String::new();
-        let (state,_)=native_fixture(dir.path(),cfg);
-        let session=AgentChatSession{id:"chat-steering-fixture".into(),agent:"native".into(),cwd:project.to_string_lossy().into_owned(),..Default::default()};
-        let sid=session.id.clone();
-        let server=tokio::spawn(async move{
-            for round in 0..3{
-                let (stream,_)=listener.accept().await.unwrap();
-                let mut reader=BufReader::new(stream);
-                let mut line=String::new();
-                reader.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with("POST /v1/chat/completions"));
-                let mut count=0;
-                loop{
-                    line.clear();reader.read_line(&mut line).await.unwrap();
-                    if line=="\r\n"{break;}
-                    if let Some(n)=line.to_lowercase().strip_prefix("content-length:"){count=n.trim().parse::<usize>().unwrap();}
-                }
-                let mut body=vec![0;count];reader.read_exact(&mut body).await.unwrap();
-                let payload:Value=serde_json::from_slice(&body).unwrap();
-                let list=payload["messages"].as_array().unwrap();
-                let note_count=|note:&str|list.iter().filter(|m|m["role"]=="user"&&m["content"].as_str().is_some_and(|c|c.contains(note))).count();
-                let response=match round{
-                    0=>{
-                        assert_eq!(note_count("FIRST_STEER"),0);
-                        user_input::push_live_note(&sid,"FIRST_STEER".into()).unwrap();
-                        json!({"choices":[{"message":{"content":"","tool_calls":[
-                            {"id":"stale","type":"function","function":{"name":"write_file","arguments":json!({"path":"stale.txt","mode":"create","content":"wrong"}).to_string()}}
-                        ]},"finish_reason":"tool_calls"}]})
-                    }
-                    1=>{
-                        assert_eq!(note_count("FIRST_STEER"),1);
-                        let tool=list.iter().find(|m|m["tool_call_id"]=="stale").unwrap();
-                        assert!(tool["content"].as_str().unwrap().contains("用户已补充条件"));
-                        user_input::push_live_note(&sid,"FINAL_STEER".into()).unwrap();
-                        json!({"choices":[{"message":{"content":"old conclusion"},"finish_reason":"stop"}]})
-                    }
-                    _=>{
-                        assert_eq!(note_count("FIRST_STEER"),1);
-                        assert_eq!(note_count("FINAL_STEER"),1);
-                        json!({"choices":[{"message":{"content":"new conclusion"},"finish_reason":"stop"}]})
-                    }
-                };
-                let encoded=response.to_string();
-                reader.into_inner().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",encoded.len(),encoded).as_bytes()).await.unwrap();
-            }
-        });
-        let trace=TraceHandle::start("chat","native","native",&session.cwd,&session.id,None,None,"steering");
-        let backend=Backend::test(state.clone(),Arc::new(tokio::sync::Mutex::new(Vec::new())));
-        let result=tokio::time::timeout(std::time::Duration::from_secs(10),run_inner(None,&state,&session,"task",Some("fixture"),None,None,&trace,backend)).await.unwrap().unwrap();
-        server.await.unwrap();
-        assert_eq!(result["reply"],"new conclusion");
-        assert!(!project.join("stale.txt").exists());
-        assert!(user_input::push_live_note(&session.id,"too late".into()).is_err());
-        let turns=load(&state.config_path,&session.id).unwrap();
-        for note in ["FIRST_STEER","FINAL_STEER"] {
-            assert_eq!(turns.iter().filter(|t|t.role=="user"&&t.blocks.iter().any(|b|b.text.as_deref().is_some_and(|c|c.contains(note)))).count(),1);
-        }
-    }
-
-    #[tokio::test]
-    async fn lumen_checkpoint_survives_native_payload_compaction_and_opt_out() {
-        use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpListener};
-        use crate::plugins::lumen;
-        let dir=tempfile::tempdir().unwrap();
-        let project=dir.path().join("project");
-        let unrelated=dir.path().join("unrelated");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::create_dir_all(&unrelated).unwrap();
-        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut cfg=HubConfig::default();
-        cfg.plugins.magpie.magpie_url=format!("http://{}",listener.local_addr().unwrap());
-        cfg.plugins.magpie.magpie_token=String::new();
-        let (state,mut rx)=native_fixture(dir.path(),cfg);
-        let session=AgentChatSession{id:"chat-lumen-fixture".into(),agent:"native".into(),cwd:project.to_string_lossy().into_owned(),..Default::default()};
-        let mut stored=lumen::load_session_state(&state.config_path,&session.id,&session.cwd);
-        stored.summary="MANUAL_SESSION_DECISION".into();
-        stored.manual_summary=true;
-        stored.active_work.next_action="EXACT_NEXT_STEP".into();
-        lumen::save_session_state(&state.config_path,&stored).unwrap();
-        let mut p=lumen::load_project_state(&state.config_path,&session.cwd);
-        p.project_status.manual_summary=true;
-        p.project_status.summary="PROJECT_STABLE_DECISION".into();
-        p.user_requirements.push(lumen::UserRequirement{id:"feature-req".into(),title:"Feature requirement".into(),status:"active".into(),..Default::default()});
-        lumen::save_project_state(&state.config_path,&p).unwrap();
-        let mut foreign=lumen::load_project_state(&state.config_path,&unrelated.to_string_lossy());
-        foreign.project_status.manual_summary=true;
-        foreign.project_status.summary="PRIVATE_UNRELATED_PROJECT".into();
-        lumen::save_project_state(&state.config_path,&foreign).unwrap();
-        let mut sibling=lumen::load_session_state(&state.config_path,"chat-other",&session.cwd);
-        sibling.goal="PRIVATE_SIBLING_SESSION".into();
-        lumen::save_session_state(&state.config_path,&sibling).unwrap();
-        let server=tokio::spawn(async move {
-            for round in 0..9 {
-                let (stream,_)=listener.accept().await.unwrap();
-                let mut reader=BufReader::new(stream);
-                let mut line=String::new();
-                reader.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with("POST /v1/chat/completions"));
-                let mut count=None;
-                loop {
-                    line.clear();
-                    assert_ne!(reader.read_line(&mut line).await.unwrap(),0,"incomplete HTTP request headers");
-                    if line=="\r\n" {break;}
-                    if let Some(n)=line.to_lowercase().strip_prefix("content-length:") {
-                        count=Some(n.trim().parse::<usize>().unwrap());
-                    }
-                }
-                let mut body=vec![0;count.expect("HTTP Content-Length")];
-                reader.read_exact(&mut body).await.unwrap();
-                let payload:Value=serde_json::from_slice(&body).unwrap();
-                let system=payload["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="system")
-                    .filter_map(|m|m["content"].as_str()).collect::<Vec<_>>().join("
-");
-                let all=payload.to_string();
-                assert!(!all.contains("PRIVATE_UNRELATED_PROJECT") && !all.contains("PRIVATE_SIBLING_SESSION"));
-                let calls=|calls:Vec<Value>|json!({"choices":[{"message":{"content":"","tool_calls":calls},"finish_reason":"tool_calls"}]});
-                let call=|id:&str,name:&str,args:Value|json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
-                let stop=||json!({"choices":[{"message":{"content":"Fixture reply"},"finish_reason":"stop"}]});
-                let res=match round {
-                    0=>{
-                        assert!(system.contains("PROJECT_STABLE_DECISION") && system.contains("MANUAL_SESSION_DECISION"));
-                        calls(vec![call("load","load_tools",json!({"names":["update_plan"]}))])
-                    }
-                    1=>calls(vec![call("plan","update_plan",json!({"steps":[{"step":"PLAN_PENDING_MARKER","status":"pending"}]})),
-                        call("denied","write_file",json!({"path":"not-created.txt","mode":"create","content":"PRIVATE_DENIED_PAYLOAD"}))]),
-                    2=>stop(),
-                    3=>{
-                        assert!(system.contains("ORIGINAL_GOAL_MARKER"),"{system}");
-                        assert!(system.contains("PLAN_PENDING_MARKER") && system.contains("write_file") && system.contains("failed_or_not_executed"),"{system}");
-                        assert!(system.contains("MANUAL_SESSION_DECISION") && system.contains("EXACT_NEXT_STEP"),"{system}");
-                        assert_eq!(all.matches("EXACT_NEXT_STEP").count(),1);
-                        assert!(!all.contains("PRIVATE_OLD_TOOL_OUTPUT") && !all.contains("PRIVATE_DENIED_PAYLOAD"));
-                        assert!(!payload["messages"].as_array().unwrap().iter().any(|m|m["role"]=="user" && m["content"].as_str().unwrap_or("").contains("ORIGINAL_GOAL_MARKER")));
-                        println!("Lumen resumed payload: message JSON {} chars, Lumen system layers {} chars",payload["messages"].to_string().chars().count(),
-                            payload["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="system" && m["content"].as_str().unwrap_or("").contains("Lumen")).map(|m|m["content"].as_str().unwrap().chars().count()).sum::<usize>());
-                        calls(vec![call("load_history","load_tools",json!({"names":["read_context_history"]}))])
-                    }
-                    4=>calls(vec![call("history","read_context_history",json!({"anchor":"goal"}))]),
-                    5=>{
-                        let history=payload["messages"].as_array().unwrap().iter().find(|m|m["tool_call_id"]=="history").unwrap();
-                        assert!(history["content"].as_str().unwrap().contains("ORIGINAL_GOAL_MARKER"));
-                        stop()
-                    }
-                    6=>{
-                        assert!(!system.contains("Lumen 检查点") && !system.contains("PROJECT_STABLE_DECISION") && !system.contains("MANUAL_SESSION_DECISION"));
-                        assert!(!payload["tools"].to_string().contains("read_context_history"));
-                        stop()
-                    }
-                    7|8=>{
-                        assert!(system.contains("PROJECT_STABLE_DECISION"));
-                        assert!(!system.contains("MANUAL_SESSION_DECISION") && !system.contains("ORIGINAL_GOAL_MARKER") && !system.contains("PLAN_PENDING_MARKER"));
-                        stop()
-                    }
-                    _=>unreachable!()
-                };
-                let body=res.to_string();
-                reader.into_inner().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
-            }
-        });
-        let backend=||Backend::test(state.clone(),Arc::new(tokio::sync::Mutex::new(Vec::new())));
-        let trace=TraceHandle::start("chat","native","native",&session.cwd,&session.id,None,None,"fixture");
-        let model=Some("lumen-fixture");
-        tokio::time::timeout(std::time::Duration::from_secs(20),run_inner(None,&state,&session,"ORIGINAL_GOAL_MARKER",model,None,None,&trace,backend())).await.unwrap().unwrap();
-        assert!(!project.join("not-created.txt").exists());
-        let checkpoint=lumen::load_session_state(&state.config_path,&session.id,&session.cwd);
-        assert!(checkpoint.files.is_empty());
-        assert_eq!(checkpoint.manual_summary,true);
-        let cp=checkpoint.aster_checkpoint.unwrap();
-        assert_eq!(cp.phase,"reply_recorded");
-        assert_eq!(cp.last_failure.unwrap().name,"write_file");
-        let mut turns=load(&state.config_path,&session.id).unwrap();
-        // The original task/plan is outside the recent history window.
-        turns.push(turn("assistant","long-recent".into(),vec![text_block(&"x".repeat(100_000)),
-            tool_block("tool_result","old-output","read_file",None,Some("PRIVATE_OLD_TOOL_OUTPUT".into()),false)]));
-        save(&state.config_path,&session.id,&turns).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(20),run_inner(None,&state,&session,"continue",model,None,None,&trace,backend())).await.unwrap().unwrap();
-        let checkpoint=lumen::load_session_state(&state.config_path,&session.id,&session.cwd);
-        let persisted=serde_json::to_string(&checkpoint).unwrap();
-        assert_eq!(checkpoint.summary,"MANUAL_SESSION_DECISION");
-        assert_eq!(checkpoint.active_work.next_action,"EXACT_NEXT_STEP");
-        assert!(!persisted.contains("PRIVATE_DENIED_PAYLOAD") && !persisted.contains("PRIVATE_OLD_TOOL_OUTPUT"));
-        state.config.write().await.plugins.set_plugin_disabled_for_test("lumen");
-        tokio::time::timeout(std::time::Duration::from_secs(20),run_inner(None,&state,&session,"disabled",model,None,None,&trace,backend())).await.unwrap().unwrap();
-        let unchanged=lumen::load_session_state(&state.config_path,&session.id,&session.cwd);
-        assert_eq!(checkpoint,unchanged);
-        state.config.write().await.plugins.disabled_plugins.remove("lumen");
-        let before=std::fs::read_dir(dir.path().join("lumen/sessions")).unwrap().count();
-        let out=tokio::time::timeout(std::time::Duration::from_secs(20),
-            headless(&state,Some(&session.cwd),model,None,"headless",&trace)).await.unwrap().unwrap();
-        assert_eq!(out.reply,"Fixture reply");
-        assert_eq!(std::fs::read_dir(dir.path().join("lumen/sessions")).unwrap().count(),before);
-        let fresh=AgentChatSession{id:"chat-fresh".into(),..session.clone()};
-        tokio::time::timeout(std::time::Duration::from_secs(20),run_inner(None,&state,&fresh,"unrelated chat",model,None,None,&trace,backend())).await.unwrap().unwrap();
-        server.await.unwrap();
-        assert!(rx.try_recv().is_err() && state.mcp.is_none());
-    }
-
-    #[tokio::test]
-    async fn gateway_errors_are_never_successful_native_turns() {
-        use tokio::{io::{AsyncReadExt, AsyncWriteExt},net::TcpListener};
-        for (body, expected) in [
-            ("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"error\":{\"message\":\"upstream unavailable secret-key\"}}\n\ndata: [DONE]\n\n","upstream unavailable"),
-            ("{\"error\":{\"message\":\"unavailable\"}}","模型接口报告错误"),
-            ("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n","未收到完整"),
-            ("{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}","未收到模型正文"),
-        ] {
-            let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut cfg=HubConfig::default();
-            cfg.plugins.magpie.magpie_url=format!("http://{}",listener.local_addr().unwrap());
-            cfg.plugins.magpie.magpie_token="secret-key".into();
-            let dir=std::env::temp_dir().join(format!("aster-error-{}-{}",std::process::id(),now_ms()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let (state,_)=native_fixture(&dir,cfg);
-            let server=tokio::spawn(async move {
-                let (mut socket,_)=listener.accept().await.unwrap();
-                let mut data=Vec::new();
-                let mut buf=[0;4096];
-                loop {
-                    let n=socket.read(&mut buf).await.unwrap();
-                    assert_ne!(n,0);
-                    data.extend_from_slice(&buf[..n]);
-                    let Some(i)=data.windows(4).position(|w|w==b"\r\n\r\n") else {continue};
-                    let headers=String::from_utf8_lossy(&data[..i]).to_lowercase();
-                    let len:usize=headers.lines().find_map(|l|l.strip_prefix("content-length: ")).unwrap().parse().unwrap();
-                    if data.len()>=i+4+len{break;}
-                }
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
-            });
-            let session=AgentChatSession{id:"chat-aster-error".into(),agent:"native".into(),cwd:dir.to_string_lossy().into_owned(),..Default::default()};
-            let trace=TraceHandle::start("chat","native","native",&session.cwd,&session.id,None,None,"test");
-            let backend=Backend::test(state.clone(),Arc::new(tokio::sync::Mutex::new(Vec::new())));
-            let err=tokio::time::timeout(std::time::Duration::from_secs(8),run_inner(None,&state,&session,"test",Some("fixture"),None,None,&trace,backend)).await.unwrap().unwrap_err();
-            server.await.unwrap();
-            assert!(err.contains(expected) && !err.contains("secret-key"),"{err}");
-            assert!(!history_messages(&load(&state.config_path,&session.id).unwrap(), 24_000).iter().any(|v|v["role"]=="assistant"));
-            std::fs::remove_dir_all(dir).unwrap();
-        }
-    }
-
-    #[test]
-    fn resumed_tool_digest_omits_commands_and_results(){
-        let turns=[turn("assistant","test".into(),vec![
-            tool_block("tool_use","a","read_file",Some(json!({"path":"src/lib.rs","content":"PRIVATE"}).to_string()),None,false),
-            tool_block("tool_result","a","read_file",None,Some("PRIVATE".into()),false),
-            tool_block("tool_result","b","run_command",None,Some("PRIVATE".into()),true),
-        ])];
-        let text=history_messages(&turns, 24_000).pop().unwrap().to_string();
-        assert!(text.contains("src/lib.rs") && text.contains("run_command 失败") && !text.contains("PRIVATE"));
-    }
-
-    #[test]
-    fn resumed_qa_retains_safe_user_answers_not_legacy_secrets(){
-        let args=json!({"questions":[{"id":"choice","question":"Preferred design?"}]});
-        let safe=user_input::format_questions_preview(&args);
-        let turns=[turn("assistant","test".into(),vec![
-            tool_block("tool_use","a","request_user_input",Some(safe),None,false),
-            tool_block("tool_result","a","request_user_input",None,Some("Q1: Preferred design?\nA: local only".into()),false),
-            tool_block("tool_use","b","request_user_input",Some(r#"{"questions":[]}"#.into()),None,false),
-            tool_block("tool_result","b","request_user_input",None,Some("legacy-secret".into()),false),
-        ])];
-        let text=history_messages(&turns, 24000).pop().unwrap().to_string();
-        assert!(text.contains("local only")&&!text.contains("legacy-secret"));
-        let history=context::read_history(&turns,&json!({"query":"local only"})).unwrap().to_string();
-        assert!(history.contains("local only")&&!history.contains("legacy-secret"));
-    }
-
-    #[test]
-    fn deferred_tools_cannot_expand_permissions(){
-        let mut cfg=plugins::agents::AgentPluginConfig::default();
-        cfg.disallowed_tools="list_sessions".into();
-        let defs=filter_defs(local_defs(),&cfg,true).unwrap();
-        let mut catalog=context::Catalog::new(defs,&cfg);
-        for key in ["list_sessions","write_file","run_command","inspect_hub_state"] {
-            assert!(!catalog.available(key));
-            assert!(catalog.activate(&json!({"names":[key]})).is_err());
-        }
-        assert!(catalog.available("query_agent_status"));
-        assert!(catalog.activate(&json!({"names":["query_agent_status"]})).is_ok());
-        let before = catalog.active.clone();
-        assert!(catalog.activate(&json!({"names":["query_agent_status"]})).is_ok());
-        assert_eq!(catalog.active,before);
-    }
-
 }

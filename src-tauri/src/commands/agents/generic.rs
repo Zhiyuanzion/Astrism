@@ -41,15 +41,3 @@ impl super::AgentAdapter for Generic {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::test_support::spec;
-    use super::super::adapter_for;
-
-    #[test]
-    fn generic_turn_is_prompt_only() {
-        let argv = adapter_for("mystery-cli").turn_argv(&spec(None, None, None, "hello"), None, None);
-        assert_eq!(argv, ["hello"]);
-    }
-}

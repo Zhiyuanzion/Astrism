@@ -79,21 +79,7 @@ export function buildAgentManifest(def) {
         default: "",
         placeholder: def.cliPlaceholder || `留空自动探测 ${def.key}`,
       },
-      ...(def.key === "codex" ? [{
-        key: "fast_mode",
-        label: "快速模式 (Fast Mode)",
-        type: "checkbox",
-        default: false,
-        hint: "启用 Codex service_tier=fast，提升响应速度（会消耗更多额度）。",
-      }] : []),
-      ...(["codex", "claude", "pi"].includes(def.key) ? [{
-        key: "acp_adapter_path",
-        label: "本地 ACP 适配器",
-        type: "select",
-        options: [{ value: "", label: "自动（优先官方 ACP，未安装时回退 CLI）" }],
-        default: "",
-        hint: "指定本机 ACP 可执行文件后将通过 Herdr 保活 + ACP 传输运行；留空自动使用官方 ACP 连接或回退 CLI。",
-      }] : []),
+      ...(Array.isArray(def.extraFields) ? def.extraFields : []),
       {
         key: "allowed_tools",
         label: "允许的工具",

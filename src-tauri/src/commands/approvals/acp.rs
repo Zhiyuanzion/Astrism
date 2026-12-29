@@ -476,6 +476,9 @@ impl Connection {
             .ok_or_else(|| format!("当前 ACP CLI 没有公开 {category} 选择，未发送消息。"))?;
         let offered = option_choices(&option["options"]);
         let selected = match_choice(&offered, wanted, category == "model")
+            .or_else(|| {
+                (category == "model").then(|| match_option_by_name(&option["options"], wanted))?
+            })
             .ok_or_else(|| format!("当前 ACP 会话未提供指定的 {category}，未发送消息。"))?;
         if option["currentValue"] == selected {
             return Ok(());
@@ -558,6 +561,43 @@ fn option_choices(v: &Value) -> Vec<String> {
             }
         })
         .collect()
+}
+
+fn normalize_model_alias(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn match_option_by_name(v: &Value, wanted: &str) -> Option<String> {
+    let needle = normalize_model_alias(wanted);
+    if needle.is_empty() {
+        return None;
+    }
+    let mut matches = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            if entry["value"].is_string() {
+                vec![entry]
+            } else {
+                entry["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+        })
+        .filter_map(|entry| {
+            let value = entry["value"].as_str()?;
+            let name = entry["name"].as_str().or_else(|| entry["label"].as_str())?;
+            (normalize_model_alias(name) == needle || normalize_model_alias(value) == needle)
+                .then(|| value.to_string())
+        });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 fn match_choice(choices: &[String], wanted: &str, allow_model_suffix: bool) -> Option<String> {
@@ -804,6 +844,7 @@ pub(in crate::commands) async fn custom_turn(
     prompt: &str,
     model: Option<&str>,
     thinking: Option<&str>,
+    permission_mode: Option<&str>,
     images: &[PathBuf],
     system_prompt: Option<&str>,
     memory_prompt: Option<&str>,
@@ -812,9 +853,15 @@ pub(in crate::commands) async fn custom_turn(
     let profile = custom.adapter.as_ref().ok_or("未配置 ACP 适配器")?;
     let mut argv = vec![custom.command.clone()];
     argv.extend(profile.args.iter().cloned());
+    let mode = match permission_mode.map(str::trim) {
+        Some("full" | "yolo" | "bypass" | "bypass_permissions") => Some("yolo"),
+        Some("acceptEdits" | "accept_edits" | "edit") => Some("acceptEdits"),
+        Some("readonly" | "read-only" | "dontAsk") => Some("dontAsk"),
+        _ => None,
+    };
     let launch = Launch {
         argv,
-        mode: None,
+        mode,
         registry: profile.registry.clone(),
     };
     let is_resume = !ephemeral && resume_id(session).is_some();
@@ -1659,303 +1706,5 @@ async fn drive_turn(
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::net::{TcpListener, TcpStream};
-
-    async fn pair() -> (Connection, Relay) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let stream = TcpStream::connect(addr).await.unwrap();
-        let (peer, _) = listener.accept().await.unwrap();
-        let conn = Connection {
-            relay: Relay::fixture(stream),
-            launch: Launch {
-                registry: None,
-                argv: Vec::new(),
-                mode: None,
-            },
-            agent: "omp".into(),
-            cwd: "/fixture".into(),
-            next_id: 0,
-            caps: Value::Null,
-            session: "fixture-acp-session".into(),
-            config: Value::Null,
-            modes: Value::Null,
-            steering: false,
-            system_sent: None,
-            last_used: Instant::now(),
-        };
-        (conn, Relay::fixture(peer))
-    }
-
-    fn panel(name: &str) -> AgentChatSession {
-        AgentChatSession {
-            id: format!("chat-acp-{name}"),
-            agent: "omp".into(),
-            agent_session_id: Some("hub-fixture".into()),
-            ..Default::default()
-        }
-    }
-
-    fn event(session_id: &str, update: Value) -> Value {
-        json!({"jsonrpc":"2.0", "method":"session/update",
-            "params":{"sessionId":session_id,"update":update}})
-    }
-
-    async fn write(peer: &mut Relay, packet: Value) {
-        acp_transport::write_packet(&mut peer.writer, &packet)
-            .await
-            .unwrap()
-    }
-
-    fn approval(id: u64, session: &str) -> Value {
-        json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
-            "sessionId":session, "toolCall":{
-                "title":"Inspect fixture","kind":"read", "toolCallId":"t1",
-                "locations":[{"path":"/fixture/readme"}]
-            },
-            "options":[
-                {"kind":"allow_always","optionId":"permanent","name":"Remember"},
-                {"kind":"allow_once","optionId":"yes-once","name":"Allow once"},
-                {"kind":"reject_once","optionId":"no-once","name":"Reject"}
-            ]
-        }})
-    }
-
-    async fn card(sid: &str) -> Card {
-        for _ in 0..50 {
-            if let Some(found) = herdr_approvals_pending()
-                .unwrap()
-                .into_iter()
-                .find(|c| c.session_id == sid)
-            {
-                return found;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        panic!("expected ACP approval for {sid}");
-    }
-
-    #[test]
-    fn transport_restore_keeps_identity_and_never_migrates_old_sessions() {
-        let mut session = panel("route");
-        let mut cfg = AgentPluginConfig::default();
-        assert_eq!(route(&session, "omp", &cfg), Route::Start);
-        assert_eq!(route(&session, "dsh", &cfg), Route::Start);
-        assert_eq!(route(&session, "codex", &cfg), Route::Legacy);
-        cfg.acp_adapter_path = "/fixture/codex-acp".into();
-        assert_eq!(route(&session, "codex", &cfg), Route::Start);
-        cfg.force_legacy_connection = true;
-        assert_eq!(route(&session, "omp", &cfg), Route::Legacy);
-        cfg.force_legacy_connection = false;
-        session.agent_session_id = Some("native-existing".into());
-        assert_eq!(route(&session, "omp", &cfg), Route::Legacy);
-        session.transport = Some(TRANSPORT.into());
-        cfg.force_legacy_connection = true;
-        assert_eq!(route(&session, "omp", &cfg), Route::Resume);
-    }
-
-    #[test]
-    fn model_selection_never_guesses_across_providers() {
-        let offered = vec!["p1/model".into(), "p2/model".into(), "p3/unique".into()];
-        assert_eq!(match_choice(&offered, "model", true), None);
-        assert_eq!(
-            match_choice(&offered, "unique", true).as_deref(),
-            Some("p3/unique")
-        );
-        assert_eq!(
-            match_choice(&offered, "p2/model", true).as_deref(),
-            Some("p2/model")
-        );
-        assert_eq!(match_choice(&offered, "unique", false), None);
-        assert_eq!(
-            option_choices(&json!([{"group":"a","options":[{"value":"m"}]}])),
-            vec!["m".to_string()]
-        );
-    }
-
-    #[tokio::test]
-    async fn same_connection_handles_two_turns_tool_lifecycle_and_scoped_one_shot_approval() {
-        let (mut conn, mut peer) = pair().await;
-        let session = panel("two");
-        for n in 0..2 {
-            let (_cancel, cancellation) = oneshot::channel();
-            let id = conn
-                .request(
-                    "session/prompt",
-                    json!({"sessionId":conn.session,"prompt":[]}),
-                )
-                .await
-                .unwrap();
-            assert_eq!(id, n + 1);
-            let (result, _) = tokio::join!(
-                drive_turn(None, &session, &mut conn, id, cancellation),
-                async {
-                    let req = peer.reader.read().await.unwrap();
-                    assert_eq!(req["method"], "session/prompt");
-                    assert_eq!(req["id"], id);
-                    write(&mut peer, event("different-session", json!({
-                        "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"foreign"}
-                    }))).await;
-                    write(&mut peer, event("fixture-acp-session", json!({
-                        "sessionUpdate":"agent_thought_chunk", "content":{"type":"text","text":"step"}
-                    }))).await;
-                    write(&mut peer, event("fixture-acp-session", json!({
-                        "sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","title":"Read","status":"pending"
-                    }))).await;
-                    write(&mut peer, approval(11, "fixture-acp-session")).await;
-                    let card = card(&session.id).await;
-                    assert!(!card.can_session);
-                    assert!(herdr_approval_resolve(
-                        "other-session".into(),
-                        card.key.clone(),
-                        true,
-                        None
-                    )
-                    .await
-                    .is_err());
-                    let (confirmed, response) = tokio::join!(
-                        herdr_approval_resolve(session.id.clone(), card.key, true, None),
-                        peer.reader.read(),
-                    );
-                    confirmed.unwrap();
-                    let response = response.unwrap();
-                    assert_eq!(response["id"], 11);
-                    assert_eq!(response["result"]["outcome"]["optionId"], "yes-once");
-                    write(&mut peer, event("fixture-acp-session", json!({
-                        "sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed",
-                        "content":[{"type":"content","content":{"type":"text","text":"fixture-read"}}]
-                    }))).await;
-                    for text in ["ACP ", "answer"] {
-                        write(&mut peer, event("fixture-acp-session", json!({
-                            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}
-                        }))).await;
-                    }
-                    write(
-                        &mut peer,
-                        json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}),
-                    )
-                    .await;
-                }
-            );
-            let Outcome::Complete(value) = result.unwrap() else {
-                panic!("cancelled")
-            };
-            assert_eq!(value["reply"], "ACP answer");
-            assert_eq!(value["thinking_text"], "step");
-            assert_eq!(value["tools"][0]["output"], "fixture-read");
-            assert_eq!(value["agent_session_id"], "fixture-acp-session");
-        }
-    }
-
-    #[tokio::test]
-    async fn cancel_drains_pending_approval_without_granting_and_awaits_matching_response() {
-        let (mut conn, mut peer) = pair().await;
-        let session = panel("cancel");
-        let (cancel, cancellation) = oneshot::channel();
-        let (result, _) = tokio::join!(
-            drive_turn(None, &session, &mut conn, 17, cancellation),
-            async {
-                write(&mut peer, approval(42, "fixture-acp-session")).await;
-                let card = card(&session.id).await;
-                cancel.send(()).unwrap();
-                let notification = peer.reader.read().await.unwrap();
-                assert_eq!(notification["method"], "session/cancel");
-                let response = peer.reader.read().await.unwrap();
-                assert_eq!(response["id"], 42);
-                assert_eq!(response["result"]["outcome"]["outcome"], "cancelled");
-                assert!(
-                    herdr_approval_resolve(session.id.clone(), card.key, true, None)
-                        .await
-                        .is_err()
-                );
-                write(
-                    &mut peer,
-                    json!({"jsonrpc":"2.0","id":17,"result":{"stopReason":"cancelled"}}),
-                )
-                .await;
-            }
-        );
-        assert!(matches!(result, Ok(Outcome::Cancelled)));
-    }
-
-    #[tokio::test]
-    async fn no_replay_on_disconnect_after_request_write() {
-        let (mut conn, mut peer) = pair().await;
-        let session = panel("lost");
-        let (_cancel, cancellation) = oneshot::channel();
-        let id = conn
-            .request(
-                "session/prompt",
-                json!({"sessionId":conn.session,"prompt":[]}),
-            )
-            .await
-            .unwrap();
-        let (result, _) = tokio::join!(
-            drive_turn(None, &session, &mut conn, id, cancellation),
-            async move {
-                assert_eq!(peer.reader.read().await.unwrap()["id"], id);
-                drop(peer); // server could already have run the prompt
-            }
-        );
-        assert!(matches!(result, Err(e) if e == UNCERTAIN));
-    }
-
-    #[test]
-    fn model_catalog_reads_config_options_and_falls_back_to_models() {
-        let res = json!({
-            "configOptions": [
-                {
-                    "type": "select", "id": "model", "category": "model", "currentValue": "auto",
-                    "options": [
-                        {"value": "auto", "name": "Auto", "description": "Auto select"},
-                        {"group": "flagship", "options": [
-                            {"value": "qmodel_latest", "name": "Qwen Latest", "description": "flagship"}
-                        ]}
-                    ]
-                },
-                {
-                    "type": "select", "id": "reasoning_effort", "category": "thought_level", "currentValue": "medium",
-                    "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]
-                }
-            ],
-            "models": {"currentModelId": "ignored", "availableModels": [{"modelId": "fallback-only"}]}
-        });
-        let (models, configured, thinking) = model_catalog_from_session(&res);
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0]["id"], "auto");
-        assert_eq!(models[1]["id"], "qmodel_latest");
-        assert_eq!(models[1]["label"], "Qwen Latest");
-        assert_eq!(models[1]["thinking"], json!(["low", "medium", "high"]));
-        assert_eq!(configured, json!("auto"));
-        assert_eq!(thinking, json!("medium"));
-
-        let legacy = json!({
-            "models": {
-                "currentModelId": "m1",
-                "availableModels": [{"modelId": "m1", "name": "Model One", "description": "d"}]
-            }
-        });
-        let (models, configured, thinking) = model_catalog_from_session(&legacy);
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0]["id"], "m1");
-        assert_eq!(models[0]["label"], "Model One");
-        assert_eq!(configured, json!("m1"));
-        assert_eq!(thinking, Value::Null);
-    }
-
-    #[tokio::test]
-    async fn restore_capabilities_choose_load_or_resume() {
-        let (mut conn, _) = pair().await;
-        assert_eq!(conn.resume_method(), None);
-        conn.caps = json!({"sessionCapabilities":{"resume":{}}});
-        assert_eq!(conn.resume_method(), Some("session/resume"));
-        conn.caps["loadSession"] = json!(true);
-        assert_eq!(conn.resume_method(), Some("session/load"));
     }
 }

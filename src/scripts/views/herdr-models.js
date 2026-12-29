@@ -1,4 +1,5 @@
-import { agentDispatchKey } from "../../plugins/agents/shared.js";
+import { agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.js";
+import { agyPicker, isOrchestratorModel, parseEmbeddedEffortOption } from "../../plugins/agent-agy/picker.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import { api } from "../api.js";
 import { escapeHtml } from "../store.js";
@@ -16,46 +17,13 @@ const PROBLEM_LABELS = {
 };
 const EMPTY_CATALOG_RETRY_MS = 30_000;
 
-let codexFastState = { loaded: false, enabled: false, busy: false, pending: null };
-const codexFastListeners = new Set();
-function notifyCodexFast() {
-  for (const fn of [...codexFastListeners]) fn();
-}
-async function ensureCodexFastMode() {
-  if (codexFastState.loaded) return codexFastState.enabled;
-  if (codexFastState.pending) return codexFastState.pending;
-  codexFastState.pending = (async () => {
-    try {
-      const list = await api.pluginList();
-      const codex = Array.isArray(list) ? list.find((p) => p?.id === "agent-codex") : null;
-      codexFastState.enabled = Boolean(codex?.settings?.fast_mode);
-      codexFastState.loaded = true;
-    } catch {
-      // Ignore transient load error; allow retry on next mount.
-    } finally {
-      codexFastState.pending = null;
-      notifyCodexFast();
-    }
-    return codexFastState.enabled;
-  })();
-  return codexFastState.pending;
-}
-async function toggleCodexFastMode() {
-  if (codexFastState.busy) return;
-  const prev = codexFastState.enabled;
-  const next = !prev;
-  codexFastState.busy = true;
-  codexFastState.enabled = next;
-  codexFastState.loaded = true;
-  notifyCodexFast();
-  try {
-    await api.pluginConfigure("agent-codex", { settings: { fast_mode: next } });
-  } catch {
-    codexFastState.enabled = prev;
-  } finally {
-    codexFastState.busy = false;
-    notifyCodexFast();
+function resolvePicker(agent, options = []) {
+  const fromDef = resolveAgentDef(agent, { fuzzy: true })?.picker || null;
+  if (fromDef) return fromDef;
+  if (Array.isArray(options) && options.some((o) => isOrchestratorModel(o?.value || o?.id, o?.label))) {
+    return agyPicker;
   }
+  return null;
 }
 
 function catalogProblemMessage(cached) {
@@ -208,10 +176,11 @@ export function modelChoice(agent, model, thinking) {
   const cached = catalogFor(agent);
   // Old transcripts may store only the model part of provider/model.
   const models = cached?.models || [];
+  const picker = resolvePicker(agent, models);
   let entry = models.find((m) => m.id === model);
-  if (!entry && catalogKey(agent) === "antigravity") {
-    const matches = models.filter((m) => m.label?.toLowerCase() === model.toLowerCase());
-    if (matches.length === 1) model = matches[0].id;
+  if (!entry && picker?.matchModel) {
+    entry = picker.matchModel(models, model);
+    if (entry) model = entry.id;
   }
   if (!entry && ["pi", "omp"].includes(catalogKey(agent))) {
     const matches = models.filter((m) => m.id.endsWith("/" + model));
@@ -219,6 +188,10 @@ export function modelChoice(agent, model, thinking) {
       entry = matches[0];
       model = entry.id;
     }
+  }
+  if (picker?.normalizeChoice) {
+    const opts = models.map((m) => ({ value: m.id, label: m.label || m.id, sub: m.sub || "", thinking: m.thinking }));
+    return picker.normalizeChoice(model, thinking, opts);
   }
   if (cached?.thinkingEmbedded || cap?.thinkingEmbedded) return { model, thinking: null };
   // Aureole retains the exact stored/provider-specific value; opening a
@@ -231,98 +204,17 @@ export function modelChoice(agent, model, thinking) {
   return { model, thinking: selected || null };
 }
 
-const EMBEDDED_EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
-const EMBEDDED_EFFORT_DISPLAY = {
-  off: "Off",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "XHigh",
-  max: "Max",
-  ultra: "Ultra",
-};
-
-function parseEmbeddedEffortOption(option) {
-  const rawLabel = String(option?.label || option?.value || "").trim();
-  const parenMatch = rawLabel.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
-  if (parenMatch) {
-    const baseLabel = parenMatch[1].trim() || rawLabel;
-    const rawVariant = parenMatch[2].trim();
-    const effortKey = rawVariant.toLowerCase();
-    const isEffort = Object.prototype.hasOwnProperty.call(EMBEDDED_EFFORT_DISPLAY, effortKey);
-    return {
-      baseLabel,
-      effortKey,
-      effortLabel: isEffort ? EMBEDDED_EFFORT_DISPLAY[effortKey] : rawVariant,
-      flyoutTitle: isEffort ? "Thinking effort" : "Variant",
-      isEffort,
-    };
-  }
-  const idMatch = String(option?.value || "").match(/^(.*?)-(off|minimal|low|medium|high|xhigh|max|ultra)$/i);
-  if (idMatch) {
-    const effortKey = idMatch[2].toLowerCase();
-    return {
-      baseLabel: rawLabel,
-      effortKey,
-      effortLabel: EMBEDDED_EFFORT_DISPLAY[effortKey] || idMatch[2],
-      flyoutTitle: "Thinking effort",
-      isEffort: true,
-    };
-  }
-  return null;
-}
-
-function groupEmbeddedModelOptions(options) {
-  const groups = [];
-  const byBase = new Map();
-  for (const opt of options) {
-    const parsed = parseEmbeddedEffortOption(opt);
-    if (!parsed) {
-      groups.push({ grouped: false, option: opt });
-      continue;
-    }
-    const key = parsed.baseLabel.toLowerCase();
-    let grp = byBase.get(key);
-    if (!grp) {
-      grp = {
-        grouped: true,
-        baseLabel: parsed.baseLabel,
-        sub: opt.sub || "",
-        flyoutTitle: parsed.flyoutTitle,
-        isEffort: parsed.isEffort,
-        variants: [],
-      };
-      byBase.set(key, grp);
-      groups.push(grp);
-    }
-    grp.variants.push({ ...opt, effortKey: parsed.effortKey, effortLabel: parsed.effortLabel });
-  }
-  return groups.map((g) => {
-    if (!g.grouped) return g;
-    if (g.variants.length <= 1) return { grouped: false, option: g.variants[0] };
-    if (g.isEffort) {
-      g.variants.sort((a, b) => {
-        const ia = EMBEDDED_EFFORT_ORDER.indexOf(a.effortKey);
-        const ib = EMBEDDED_EFFORT_ORDER.indexOf(b.effortKey);
-        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-      });
-    }
-    return g;
-  });
-}
-
 export function mountModelThinkingPopover(hostEl, { agent = "", options = [], currentModel, currentThinking, onChange, hypernova, thinkingForModel = null, emptyLabel: customEmptyLabel = "" }) {
   if (!hostEl) return;
   const customMode = typeof thinkingForModel === "function";
   const cached = customMode ? null : catalogFor(agent);
   const cap = customMode ? null : getAgentCapabilities(agent);
+  const picker = customMode ? null : resolvePicker(agent, options);
   const isEmbedded = !customMode && Boolean(cached?.thinkingEmbedded || cap?.thinkingEmbedded);
   const isAureole = !customMode && catalogKey(agent) === "native";
-  const isCodex = !customMode && catalogKey(agent) === "codex";
   hostEl.innerHTML = `
     <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
-      <span class="model-picker-label"></span><span class="mtp-level"></span><span class="mtp-fast-badge" data-mtp-fast-badge hidden title="Codex 快速模式已开启">⚡</span>
+      <span class="model-picker-label"></span><span class="mtp-level"></span><span class="mtp-fast-badge" data-mtp-fast-badge hidden>⚡</span>
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
     <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
@@ -333,14 +225,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       </div>
       <div class="model-popover-list" data-mtp-models></div>
       <div data-mtp-think-section></div>
-      ${isCodex ? `<div class="codex-fast-row" data-codex-fast-row>
-        <div class="codex-fast-copy">
-          <span class="codex-fast-title"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M13 2 4.5 13.2h6.2L9.8 22l9.7-11.8h-6.3L13 2Z"/></svg>快速模式</span>
-          <span class="codex-fast-sub">service_tier=fast · 更快响应</span>
-        </div>
-        <button type="button" role="switch" aria-checked="false" class="codex-fast-switch" data-codex-fast-toggle aria-label="开启 Codex 快速模式"><i></i></button>
-      </div>` : ""}
-      <div class="mtp-flyout is-hidden" data-mtp-flyout role="menu" aria-label="Thinking effort"></div>
+      <div data-mtp-plugin-footer></div>
     </div>`;
   const trigger = hostEl.querySelector("[data-mtp-trigger]");
   trigger.disabled = !customMode && (!cached || cached.source === "pending");
@@ -348,71 +233,11 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   const search = menu.querySelector("input");
   const list = menu.querySelector("[data-mtp-models]");
   const levelsHost = menu.querySelector("[data-mtp-think-section]");
-  const flyout = menu.querySelector("[data-mtp-flyout]");
-  const fastBadge = trigger.querySelector("[data-mtp-fast-badge]");
-  const fastToggle = menu.querySelector("[data-codex-fast-toggle]");
-  const fastRow = menu.querySelector("[data-codex-fast-row]");
+  const footerHost = menu.querySelector("[data-mtp-plugin-footer]");
   let aureoleOrbit = null;
   let ordinaryOrbit = null;
   let groupedEntries = [];
-  let flyoutCloseTimer = null;
-  const paintFastMode = () => {
-    if (!isCodex) return;
-    const on = Boolean(codexFastState.enabled);
-    if (fastBadge) fastBadge.hidden = !on;
-    trigger.classList.toggle("is-fast-mode", on);
-    if (fastRow) fastRow.classList.toggle("is-on", on);
-    if (fastToggle) {
-      fastToggle.setAttribute("aria-checked", String(on));
-      fastToggle.disabled = codexFastState.busy;
-    }
-  };
-  if (isCodex) {
-    const onFastSync = () => {
-      if (!hostEl.isConnected) { codexFastListeners.delete(onFastSync); return; }
-      paintFastMode();
-    };
-    codexFastListeners.add(onFastSync);
-    fastToggle?.addEventListener("click", (e) => { e.stopPropagation(); toggleCodexFastMode(); });
-    paintFastMode();
-    ensureCodexFastMode();
-  }
-
-  const hideFlyout = () => {
-    clearTimeout(flyoutCloseTimer);
-    flyout.classList.add("is-hidden");
-    flyout.innerHTML = "";
-    list.querySelectorAll(".model-option-btn.is-flyout-open").forEach((el) => el.classList.remove("is-flyout-open"));
-  };
-
-  const openFlyoutFor = (groupIdx, rowEl) => {
-    clearTimeout(flyoutCloseTimer);
-    const entry = groupedEntries[groupIdx];
-    if (!entry?.grouped) return hideFlyout();
-    list.querySelectorAll(".model-option-btn.is-flyout-open").forEach((el) => el.classList.remove("is-flyout-open"));
-    rowEl.classList.add("is-flyout-open");
-    flyout.innerHTML = `
-      <div class="mtp-flyout-head">${escapeHtml(entry.flyoutTitle || "Thinking effort")}</div>
-      <div class="mtp-flyout-list">${entry.variants
-        .map((v) => {
-          const active = v.value === currentModel;
-          return `<button type="button" class="mtp-flyout-opt${active ? " is-active" : ""}" role="menuitemradio" aria-checked="${active}" data-mtp-model-val="${escapeHtml(v.value)}" title="${escapeHtml(v.value)}">
-            <span>${escapeHtml(v.effortLabel)}</span>
-            ${active ? messageIcon("done") : ""}
-          </button>`;
-        })
-        .join("")}</div>`;
-    flyout.classList.remove("is-hidden");
-    // Position vertically aligned with the hovered row, flipping left if right space is tight.
-    const menuRect = menu.getBoundingClientRect();
-    const rowRect = rowEl.getBoundingClientRect();
-    const flyW = flyout.offsetWidth || 164;
-    const flipLeft = menuRect.right + flyW + 14 > window.innerWidth;
-    flyout.classList.toggle("is-left", flipLeft);
-    const rawTop = rowRect.top - menuRect.top - 6;
-    const maxTop = Math.max(6, menu.clientHeight - flyout.offsetHeight - 6);
-    flyout.style.top = `${Math.max(6, Math.min(rawTop, maxTop))}px`;
-  };
+  const pluginAddon = picker?.mount ? picker.mount({ hostEl, trigger, footerHost, api }) : null;
 
   const paintSelection = () => {
     const selected = options.find((o) => o.value === currentModel);
@@ -420,16 +245,16 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     trigger.classList.toggle("is-hypernova-mode", Boolean(hn?.enabled));
     trigger.classList.toggle("is-persistent-mode", !hn?.enabled && currentThinking === "persistent");
     trigger.classList.toggle("is-ultra-mode", !hn?.enabled && currentThinking === "ultra");
-    paintFastMode();
-    const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
+    pluginAddon?.paint?.();
     const levels = customMode ? (thinkingForModel(currentModel) || []) : catalogThinkingFor(agent, currentModel).levels;
     const nativeDefault = cached?.models.find((m) => m.id === currentModel)?.default_thinking;
     const problemMsg = customMode ? "" : catalogProblemMessage(cached);
     const baseTitle = currentModel || customEmptyLabel || "使用 Agent 默认模型";
     trigger.title = problemMsg ? `${baseTitle} — ${problemMsg}` : baseTitle;
-    if (parsedSelected) {
-      trigger.querySelector(".model-picker-label").textContent = parsedSelected.baseLabel;
-      trigger.querySelector(".mtp-level").textContent = parsedSelected.effortLabel;
+    const formatted = picker?.formatTrigger ? picker.formatTrigger(selected, currentModel, currentThinking, options) : null;
+    if (formatted) {
+      trigger.querySelector(".model-picker-label").textContent = formatted.label;
+      trigger.querySelector(".mtp-level").textContent = formatted.level || "";
     } else {
       const emptyLabel = trigger.disabled
         ? "读取模型中…"
@@ -458,34 +283,57 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         disabledReason: hn?.disabledReason || (!hn ? "该会话暂不支持 Hypernova" : "") });
       return;
     }
-    // Embedded-effort catalogs already encode the effort in the model ID.
-    // Reuse those exact variant IDs, never manufacture a new one.
-    const embeddedGroup = isEmbedded && groupEmbeddedModelOptions(options).find(
-      g => g.grouped && g.isEffort && g.variants.some(v => v.value === currentModel)
+    if (picker?.paintEffort) {
+      const handled = picker.paintEffort({
+        levelsHost,
+        currentModel,
+        currentThinking,
+        options,
+        mountOrbit: mountAureoleEffort,
+        onUpdate: (nextModel, nextThinking, meta) => {
+          currentModel = nextModel;
+          currentThinking = nextThinking;
+          paintSelection();
+          onChange(currentModel, currentThinking, meta);
+        },
+      });
+      if (handled) {
+        ordinaryOrbit = null;
+        return;
+      }
+    }
+    // Embedded-effort catalogs encode effort in the model ID; reuse exact variant IDs.
+    const groups = picker?.groupOptions ? picker.groupOptions(options) : [];
+    const embeddedGroup = isEmbedded && groups.find(
+      (g) => g.grouped && g.isEffort && g.variants.some((v) => v.value === currentModel)
     );
-    const ordinaryLevels = embeddedGroup ? embeddedGroup.variants.map(v => v.effortKey) : levels;
+    const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
+    const ordinaryLevels = embeddedGroup ? embeddedGroup.variants.map((v) => v.effortKey) : levels;
     levelsHost.hidden = !ordinaryLevels.length;
     if (!ordinaryLevels.length) return;
-    if (!ordinaryOrbit) ordinaryOrbit = mountAureoleEffort(levelsHost, {
-      ordinary: true,
-      codex: isCodex,
-      onEffort: effort => {
-        if (isEmbedded) {
-          const group = groupEmbeddedModelOptions(options).find(
-            g => g.grouped && g.isEffort && g.variants.some(v => v.value === currentModel)
-          );
-          const variant = group?.variants.find(v => v.effortKey === effort);
-          if (!variant) return;
-          currentModel = variant.value;
-          currentThinking = null;
-        } else {
-          currentThinking = effort;
-        }
-        paintSelection();
-        if (isEmbedded) paintModels();
-        onChange(currentModel, currentThinking, { preservePicker:true });
-      },
-    });
+    if (!ordinaryOrbit || !levelsHost.querySelector(".aureole-orbit")) {
+      levelsHost.innerHTML = "";
+      ordinaryOrbit = mountAureoleEffort(levelsHost, {
+        ordinary: true,
+        ...(picker?.orbitOptions || {}),
+        onEffort: (effort) => {
+          if (isEmbedded && picker?.groupOptions) {
+            const group = picker.groupOptions(options).find(
+              (g) => g.grouped && g.isEffort && g.variants.some((v) => v.value === currentModel)
+            );
+            const variant = group?.variants.find((v) => v.effortKey === effort);
+            if (!variant) return;
+            currentModel = variant.value;
+            currentThinking = null;
+          } else {
+            currentThinking = effort;
+          }
+          paintSelection();
+          if (isEmbedded) paintModels();
+          onChange(currentModel, currentThinking, { preservePicker: true });
+        },
+      });
+    }
     ordinaryOrbit.paint({
       levels: ordinaryLevels,
       effort: embeddedGroup ? parsedSelected?.effortKey : currentThinking,
@@ -493,7 +341,6 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     });
   };
   const paintModels = () => {
-    hideFlyout();
     const query = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = options.filter((o) => {
       const haystack = `${o.label} ${o.value} ${o.sub}`.toLowerCase();
@@ -506,8 +353,8 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         ? "使用 Agent 默认模型"
         : "没有找到匹配的模型";
 
-    if (isEmbedded && matches.length) {
-      groupedEntries = groupEmbeddedModelOptions(matches);
+    if (isEmbedded && picker?.groupOptions && matches.length) {
+      groupedEntries = picker.groupOptions(matches);
       menu.querySelector("[data-mtp-count]").textContent = String(groupedEntries.length);
       list.innerHTML = groupedEntries
         .map((entry, idx) => {
@@ -529,14 +376,13 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
             entry.variants.find((v) => v.effortKey === "medium") ||
             entry.variants[0];
           const active = Boolean(activeVariant);
-          return `<button type="button" class="model-option-btn is-group ${active ? "is-active" : ""}" aria-pressed="${active}" aria-haspopup="menu"
+          return `<button type="button" class="model-option-btn is-group ${active ? "is-active" : ""}" aria-pressed="${active}"
             title="${escapeHtml(defaultVariant.value)}" data-mtp-group-idx="${idx}" data-mtp-model-val="${escapeHtml(defaultVariant.value)}">
             <span class="mtp-group-main">
               <span class="mtp-group-title">${escapeHtml(entry.baseLabel)}</span>
               <span class="mtp-group-effort">${escapeHtml(defaultVariant.effortLabel)}</span>
             </span>
             ${active ? messageIcon("done") : ""}
-            <span class="mtp-group-chevron" aria-hidden="true">›</span>
           </button>`;
         })
         .join("");
@@ -565,10 +411,9 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     const clip = trigger.closest(".new-chat-stage, .chat-stage, main");
     const topEdge = Math.max(12, clip ? clip.getBoundingClientRect().top + 10 : 12);
     const avail = Math.floor(tr.top - topEdge - 10);
-    menu.style.maxHeight = `${Math.max(210, Math.min(460, avail))}px`;
+    menu.style.maxHeight = `${Math.max(240, Math.min(520, avail))}px`;
   };
   const close = () => {
-    hideFlyout();
     menu.classList.add("is-hidden");
     menu.style.removeProperty("max-height");
     trigger.setAttribute("aria-expanded", "false");
@@ -577,7 +422,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   trigger.addEventListener("click", (event) => {
     event.stopPropagation();
     if (!menu.classList.contains("is-hidden")) return close();
-    for (const p of document.querySelectorAll(".model-popover, .telemetry-popover")) p.classList.add("is-hidden");
+    for (const p of document.querySelectorAll(".model-popover, .telemetry-popover, .context-popover")) p.classList.add("is-hidden");
     fitMenuHeight();
     menu.classList.remove("is-hidden");
     trigger.setAttribute("aria-expanded", "true");
@@ -588,47 +433,16 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     if (active) list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
   });
   search.addEventListener("input", paintModels);
-  list.addEventListener("mouseover", (e) => {
-    const groupBtn = e.target.closest("[data-mtp-group-idx]");
-    if (groupBtn) {
-      openFlyoutFor(Number(groupBtn.dataset.mtpGroupIdx), groupBtn);
-    } else if (e.target.closest(".model-option-btn")) {
-      hideFlyout();
-    }
-  });
-  list.addEventListener("mouseleave", () => {
-    flyoutCloseTimer = setTimeout(() => {
-      if (!flyout.matches(":hover")) hideFlyout();
-    }, 140);
-  });
-  flyout.addEventListener("mouseenter", () => clearTimeout(flyoutCloseTimer));
-  flyout.addEventListener("mouseleave", () => {
-    flyoutCloseTimer = setTimeout(() => {
-      if (!list.matches(":hover")) hideFlyout();
-    }, 140);
-  });
   menu.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.key === "Escape") {
       e.preventDefault();
       close();
       trigger.focus();
-    } else if (e.key === "ArrowRight") {
-      const groupBtn = e.target.closest?.("[data-mtp-group-idx]");
-      if (groupBtn) {
-        e.preventDefault();
-        openFlyoutFor(Number(groupBtn.dataset.mtpGroupIdx), groupBtn);
-        flyout.querySelector("button")?.focus();
-      }
-    } else if (e.key === "ArrowLeft" && e.target.closest?.("[data-mtp-flyout]")) {
-      e.preventDefault();
-      const openBtn = list.querySelector(".model-option-btn.is-flyout-open");
-      hideFlyout();
-      openBtn?.focus();
     } else if (e.key === "Enter" && e.target === search) {
       e.preventDefault();
       (search.value.trim() ? list.querySelector("button") : list.querySelector(".is-active"))?.click();
-    } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aureole-effort")) {
+    } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aureole-effort, .agy-orch-dual")) {
       e.preventDefault();
       const next = e.key === "ArrowDown";
       if (e.target === search) (next ? list.firstElementChild : list.lastElementChild)?.focus();
@@ -637,31 +451,14 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   });
   menu.addEventListener("click", (e) => {
     e.stopPropagation();
-    const flyoutOpt = e.target.closest("[data-mtp-flyout] [data-mtp-model-val]");
-    if (flyoutOpt) {
-      currentModel = flyoutOpt.dataset.mtpModelVal;
-      currentThinking = null;
-      paintSelection();
-      close();
-      trigger.focus({ preventScroll: true });
-      onChange(currentModel, currentThinking);
-      return;
-    }
+    if (e.target.closest?.(".agy-orch-dual")) return;
     const groupBtn = e.target.closest("[data-mtp-group-idx]");
     if (groupBtn) {
-      const idx = Number(groupBtn.dataset.mtpGroupIdx);
-      const entry = groupedEntries[idx];
-      const alreadyActive = entry?.variants?.some((v) => v.value === currentModel);
-      if (alreadyActive || !flyout.classList.contains("is-hidden")) {
-        openFlyoutFor(idx, groupBtn);
-        return;
-      }
       currentModel = groupBtn.dataset.mtpModelVal;
       currentThinking = null;
       paintSelection();
-      close();
-      trigger.focus({ preventScroll: true });
-      onChange(currentModel, currentThinking);
+      paintModels();
+      onChange(currentModel, currentThinking, { preservePicker: true });
       return;
     }
     const modelBtn = e.target.closest("[data-mtp-model-val]");
@@ -674,14 +471,19 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         if (currentThinking && !nextLevels.includes(currentThinking)) currentThinking = null;
       } else {
         const defaults = agentDefaultModel(agent);
-        currentThinking = currentModel === defaults.model ? defaults.thinking : modelChoice(agent, currentModel, null).thinking;
+        currentThinking = currentModel === defaults.model ? defaults.thinking : modelChoice(agent, currentModel, currentThinking).thinking;
       }
     }
     if (thinkBtn) currentThinking = thinkBtn.dataset.mtpThinkVal || null;
     paintSelection();
+    paintModels();
+    if (picker && isOrchestratorModel(currentModel)) {
+      onChange(currentModel, currentThinking, { preservePicker: true });
+      return;
+    }
     close();
     trigger.focus({ preventScroll: true });
     onChange(currentModel, currentThinking);
   });
-  return { refresh:paintSelection };
+  return { refresh: paintSelection };
 }

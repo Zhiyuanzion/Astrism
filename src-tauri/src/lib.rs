@@ -1,5 +1,5 @@
 mod agent_hooks;
-mod worktrees;
+pub mod worktrees;
 mod review_git;
 pub mod builtin_skills;
 pub mod commands;

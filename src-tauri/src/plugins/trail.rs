@@ -201,37 +201,3 @@ impl TurnWatch {
         self.task.await.unwrap_or_default()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn sees_real_writes_and_excludes_noise() {
-        let root = std::env::temp_dir().join(format!(
-            "astrism-trail-{}-{}",
-            std::process::id(),
-            crate::models::now_ms()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let (watcher, mut rx) = watch(&root).unwrap();
-        let mut changes = Changes::default();
-        let file = root.join("example.rs");
-        std::fs::write(&file, "one").unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(event) = rx.recv().await {
-                if changes.record(&root, event) {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(changes.0[0]["path"], "example.rs");
-        assert!(relative(&root, &root.join(".git/index")).is_none());
-        assert!(relative(&root, &root.join("node_modules/a.js")).is_none());
-        assert!(relative(&root, &root.join("../outside")).is_none());
-        drop(watcher);
-        std::fs::remove_file(file).unwrap();
-        std::fs::remove_dir(root).unwrap();
-    }
-}

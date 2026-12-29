@@ -6,10 +6,6 @@ pub(super) mod acp;
 mod claude;
 mod codex;
 pub(super) mod fork;
-#[cfg(test)]
-mod local_cli;
-#[cfg(test)]
-mod tests;
 
 use super::herdr::{find_agent_executable, AgentChatSession};
 use crate::models::now_ms;

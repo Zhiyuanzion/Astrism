@@ -35,6 +35,15 @@ fn build_plugin_catalog_text(cfg: &HubConfig) -> String {
             default_think
         ));
     }
+    for custom in &cfg.custom_agents {
+        if custom.adapter.is_none() || check_agent_enabled(cfg, &custom.id).is_err() {
+            continue;
+        }
+        lines.push(format!(
+            "- `{}`（{}）｜自定义 ACP 插件｜权限：`default / acceptEdits / yolo / readonly`",
+            custom.id, custom.name
+        ));
+    }
     if lines.is_empty() {
         "（当前没有已启用的 Agent 插件）".into()
     } else {

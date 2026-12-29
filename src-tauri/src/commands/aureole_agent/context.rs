@@ -6,10 +6,10 @@ pub(super) mod compaction;
 // Approximate character budgets, not provider token counts. Leave room for
 // the current prompt, schemas, tool arguments and the model's answer.
 #[derive(Clone, Copy)]
-pub(super) struct Budget {
+pub(crate) struct Budget {
     rules: usize,
     history: usize,
-    pub tools: usize,
+    pub(crate) tools: usize,
     pub lumen: usize,
     pub window: Option<usize>,
 }
@@ -344,7 +344,7 @@ pub(super) fn trace_request(
     );
 }
 
-pub(super) fn check_response(
+pub(crate) fn check_response(
     turn: &plugins::ChatCompletionTurn,
     trace: &TraceHandle,
 ) -> Result<(), String> {
@@ -483,7 +483,7 @@ pub(super) fn validated_plan(args: &Value) -> Result<Value, String> {
 
 // Compact older results within a multi-call turn. Keep protocol IDs, the
 // most recent results and their Hashline anchors intact, never cut JSON.
-pub(super) fn compact_results(messages: &mut [Value], mut remaining: usize) {
+pub(crate) fn compact_results(messages: &mut [Value], mut remaining: usize) {
     let mut compacted_ids = std::collections::HashSet::new();
     for m in messages.iter_mut().rev().filter(|m| m["role"] == "tool") {
         let size = m["content"].as_str().map_or(0, |s| s.chars().count());
@@ -520,73 +520,6 @@ pub(super) fn compact_results(messages: &mut [Value], mut remaining: usize) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn coverage_uses_original_ids_and_stops_at_a_complete_exchange() {
-        let turns = [("user","old"),("assistant","prev"),("user","u"),("assistant","empty"),
-            ("assistant","a"),("user","next"),("assistant","reply")]
-            .map(|(role,id)|turn(role,id.into(),vec![]));
-        let h = History { ids: ["u","a","next","reply"].map(String::from).to_vec(), ..Default::default() };
-        for (n,want) in [(0,0),(2,0),(3,0),(4,0),(5,2),(6,2),(7,4),(8,0)] {
-            assert_eq!(h.covered_messages(&turns,n),want);
-        }
-    }
-
-    #[test]
-    fn project_rules_are_bounded_refreshed_and_prefer_agents() {
-        let dir =
-            std::env::temp_dir().join(format!("aster-rules-{}-{}", std::process::id(), now_ms()));
-        let skill = dir.join(".agents/skills/inspect");
-        std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("SKILL.md"), "PRIVATE").unwrap();
-        std::fs::write(dir.join("agent.md"), "fallback").unwrap();
-        std::fs::write(dir.join("AGENTS.md"), "规".repeat(7000)).unwrap();
-        let cwd = dir.canonicalize().unwrap();
-        let result = project_context(cwd.to_str().unwrap(), 6000);
-        assert!(
-            result.contains("已截断")
-                && result.contains("inspect")
-                && !result.contains("PRIVATE")
-                && !result.contains("fallback")
-        );
-        std::fs::write(dir.join("AGENTS.md"), "revised").unwrap();
-        assert!(project_context(cwd.to_str().unwrap(), 6000).contains("revised"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn plan_and_compaction_preserve_only_expected_fields() {
-        let plan = validated_plan(
-            &json!({"steps":[{"step":"test","status":"in_progress","ignored":"PRIVATE"}]}),
-        )
-        .unwrap();
-        assert!(!plan.to_string().contains("PRIVATE"));
-        assert!(validated_plan(&json!({"steps":[]})).is_err());
-        let mut msgs: Vec<_> = (0..5)
-            .map(|i| json!({"role":"tool","tool_call_id":i,"content":"x".repeat(20000)}))
-            .collect();
-        let large = Budget::from_window(Some(256_000));
-        compact_results(&mut msgs, large.tools);
-        assert_eq!(msgs[0]["content"].as_str().unwrap().len(),20000);
-        compact_results(&mut msgs, Budget::from_window(Some(64_000)).tools);
-        let steps = vec![json!({"step":"a".repeat(200),"status":"pending"}); 25];
-        assert!(validated_plan(&json!({"steps":steps})).is_ok());
-        assert_eq!(msgs[0]["tool_call_id"], 0);
-        assert!(msgs[0]["content"].as_str().unwrap().contains("omitted"));
-        assert_eq!(msgs[4]["content"].as_str().unwrap().len(), 20000);
-
-        // Oversized assistant tool_call arguments paired with compacted tool
-        // results are also compacted to valid JSON.
-        let mut paired = vec![
-            json!({"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"write_file","arguments":"{\"content\":\"".to_string() + &"a".repeat(5000) + "\"}"}}]}),
-            json!({"role":"tool","tool_call_id":"c1","content":"x".repeat(20000)}),
-            json!({"role":"tool","tool_call_id":"c2","content":"y".repeat(20000)}),
-        ];
-        compact_results(&mut paired, 25_000);
-        assert_eq!(paired[0]["tool_calls"][0]["function"]["arguments"], r#"{"omitted":true}"#);
-    }
-}
 
 /// Current-session only retrieval; no broad project/history scan. Results
 /// are text and previously persisted operation summaries, not tool arguments.

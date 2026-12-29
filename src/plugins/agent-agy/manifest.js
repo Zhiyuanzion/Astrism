@@ -1,4 +1,5 @@
 import { buildAgentManifest } from "../agents/factory.js";
+import { agyPicker } from "./picker.js";
 
 export const AGENT_DEF = {
   key: "agy",
@@ -40,6 +41,7 @@ export const AGENT_DEF = {
   supportsNativeSystemPrompt: false,
   supportsCatalog: true,
   magpieProviderPattern: /agy|antigravity/i,
+  picker: agyPicker,
 };
 
 export default buildAgentManifest(AGENT_DEF);

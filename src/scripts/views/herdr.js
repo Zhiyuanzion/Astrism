@@ -8,6 +8,7 @@ import { openArchModal } from "./iris-arch.js";
 import { flyStellaAvatar } from "./stella-avatar.js";
 import { createStreamRenderer } from "./herdr-stream.js";
 import { installComposerSuggestions } from "./herdr-suggestions.js";
+import { renderContextRing } from "./herdr-context-ring.js";
 import { openGitReview, closeGitReview } from "./git-review.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
@@ -324,6 +325,7 @@ export function initHerdrView(container, hooks = {}) {
                 <select id="chat-permissions" hidden></select>
               </div>
               <div class="composer-foot-right">
+                <div class="composer-context-wrap" id="chat-context-ring"></div>
                 <div class="composer-telemetry-wrap" id="chat-telemetry-capsule"></div>
                 <button type="button" class="btn btn-sm" id="herdr-steer" title="向当前轮次插话 (Alt+Enter)" hidden>插话</button>
                 <button class="send-circle-btn" id="herdr-send-btn" title="发送消息" disabled>
@@ -1484,6 +1486,17 @@ export function initHerdrView(container, hooks = {}) {
 
   function renderTelemetryCapsule(host,agent,model) {
     if (!host) return;
+    const ctxHost = host.previousElementSibling?.classList?.contains("composer-context-wrap")
+      ? host.previousElementSibling
+      : null;
+    if (ctxHost) {
+      const isNewChat = ctxHost.id === "new-chat-context-ring";
+      const sid = isNewChat ? "" : store.herdr.selectedSessionId;
+      const logs = sid ? (store.herdr.logsBySession.get(sid) || []) : [];
+      const history = sid?.startsWith("past:") ? detailsBySessionId : chatHistoryDetailBySessionId;
+      const detail = sid ? history.get(sid) : null;
+      try { renderContextRing(ctxHost, { agent, model, logs, detail }); } catch (e) { console.warn(e); }
+    }
     const slot=getService("agentTelemetry");
     if (!slot) return host.replaceChildren();
     try {slot.render(host,agent,model);} catch (e) {host.replaceChildren();console.warn(e);}
@@ -3348,6 +3361,7 @@ export function initHerdrView(container, hooks = {}) {
                   <div class="model-picker-wrap" id="new-chat-model-picker"></div>
                 </div>
                 <div class="composer-foot-right">
+                  <div class="composer-context-wrap" id="new-chat-context-ring"></div>
                   <div class="composer-telemetry-wrap" id="new-chat-telemetry-capsule"></div>
                   <button class="send-circle-btn" type="submit" title="发送消息" ${enabledAgents.length ? "" : "disabled"}>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -3436,6 +3450,7 @@ export function initHerdrView(container, hooks = {}) {
           loadAgentCatalog(agentType).then(() => {
             if (!newChatPickerHost.isConnected || selectedNewChatAgent !== agentType) return;
             mountNewChatPicker();
+            renderTelemetryCapsule(subpanelPaneEl.querySelector("#new-chat-telemetry-capsule"), agentType, deckSelection(agentType).model);
           });
         }
       }
@@ -3995,6 +4010,7 @@ export function initHerdrView(container, hooks = {}) {
         cost: res.cost_usd,
         tools: pending.tools.length ? pending.tools : (res.tools || []).filter(Boolean),
         tokens: res.tokens_out,
+        contextUsage: res.context_usage,
         tps: res.tok_per_sec,
       };
       const diskFiles = res.trail_files || pending.trailFiles;
@@ -4438,9 +4454,9 @@ export function initHerdrView(container, hooks = {}) {
   addFolderBtn.addEventListener("click", () => openAddFolderModal());
 
   document.addEventListener("click", (e) => {
-    for (const p of container.querySelectorAll(".model-popover:not(.popover-select-menu):not(#herdr-slash-menu):not(#herdr-mention-menu), .telemetry-popover")) {
+    for (const p of container.querySelectorAll(".model-popover:not(.popover-select-menu):not(#herdr-slash-menu):not(#herdr-mention-menu), .telemetry-popover, .context-popover")) {
       p.classList.add("is-hidden");
-      p.parentElement?.querySelector("[data-mtp-trigger]")?.setAttribute("aria-expanded", "false");
+      p.parentElement?.querySelector("[data-mtp-trigger], [data-ctx-trigger]")?.setAttribute("aria-expanded", "false");
     }
     dismissOutside(e.target);
   });
@@ -5027,7 +5043,7 @@ export function initHerdrView(container, hooks = {}) {
 
     const hasOpenSubPopover = Boolean(
       subpanelPaneEl.querySelector(
-        ".popover-select-menu:not(.is-hidden), .model-popover:not(.is-hidden), .telemetry-popover:not(.is-hidden)"
+        ".popover-select-menu:not(.is-hidden), .model-popover:not(.is-hidden), .telemetry-popover:not(.is-hidden), .context-popover:not(.is-hidden)"
       )
     );
     const isTypingInSub = Boolean(

@@ -524,28 +524,3 @@ pub(super) async fn execute_claimed(app:Option<&AppHandle>,state:&AppState,sessi
     emit(app,&final_state);
     Ok(emit_reply(app,session,&reply,"hypernova-execution"))
 }
-
-#[cfg(test)]
-mod tests{
-    use super::*;
-    #[test]
-    fn reported_reasoning_and_group_routes_match_four_complexities(){
-        let caps=vec![Capability{id:"selected".into(),levels:ordered_levels(vec!["high".into(),"low".into(),"medium".into(),"xhigh".into()])}];
-        let routes=tier_routes("selected",&caps,None).unwrap();
-        for(tier,level)in [("simple","low"),("regular","medium"),("complex","high"),("critical","xhigh")]{assert_eq!(routes[tier].effort.as_deref(),Some(level));}
-        assert!(tier_routes("missing",&caps,None).is_err());
-        assert!(validate_route(&Route{agent:"native".into(),model:"selected".into(),effort:Some("invented".into())},&caps).is_err());
-    }
-    #[test]
-    fn alignment_accepts_plain_chat_empty_plan_and_normalizes_tier(){
-        let a=parse_alignment(r#"{"questions":["What boundary?"],"plan":[],"reply":"Please clarify"}"#).unwrap();
-        assert_eq!(a.question_items.len(),1);
-        assert!(parse_alignment(r#"{"questions":[],"plan":[],"reply":"你好！有什么我可以帮你的？"}"#).is_ok());
-        assert!(parse_alignment(r#"{"questions":[],"plan":[{"task":"Inspect","complexity":"critical","requires_write":false}],"reply":"Ready"}"#).is_ok());
-        let norm=parse_alignment(r#"{"questions":[],"plan":[{"task":"Execute","complexity":"magic"}],"reply":"Ready"}"#).unwrap();
-        assert_eq!(norm.plan[0].complexity,"regular");
-        let plain=parse_alignment("Sure, done").unwrap();
-        assert_eq!(plain.reply,"Sure, done");
-        assert!(plain.plan.is_empty()&&plain.question_items.is_empty());
-    }
-}

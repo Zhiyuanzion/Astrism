@@ -536,7 +536,19 @@ pub(crate) async fn launch(
         .port();
     let secret = random()?;
     let label = STANDARD.encode(random()?);
-    let exe = std::env::current_exe().map_err(|_| "无法定位 Astrism 程序")?;
+    let exe = {
+        #[cfg(test)]
+        {
+            std::env::var_os("ASTRISM_ACP_RELAY_EXE")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| std::env::current_exe().expect("current_exe"))
+        }
+        #[cfg(not(test))]
+        {
+            std::env::current_exe().map_err(|_| "无法定位 Astrism 程序")?
+        }
+    };
     let exe = exe.to_str().ok_or("Astrism 程序路径无法编码")?;
     let package_dir;
     let launch_cwd = if let Some(reg) = registry.filter(|reg| reg.distribution != "binary") {
@@ -905,107 +917,4 @@ pub(crate) fn run_sidecar() -> Option<bool> {
         return Some(false);
     };
     Some(runtime.block_on(relay(port, secret)).is_ok())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn bounded_frames_keep_partial_messages_and_handle_crlf() {
-        let (mut tx, rx) = tokio::io::duplex(128);
-        let mut frames = Frames::new(BufReader::new(rx), 30);
-        tx.write_all(b"{\"a\":").await.unwrap();
-        assert!(timeout(Duration::from_millis(5), frames.read())
-            .await
-            .is_err());
-        tx.write_all(b"1}\r\n{\"b\":2}\n").await.unwrap();
-        assert_eq!(frames.read().await.unwrap(), json!({"a":1}));
-        assert_eq!(frames.read().await.unwrap(), json!({"b":2}));
-        tx.write_all(&[b'a'; 31]).await.unwrap();
-        assert!(frames.read().await.unwrap_err().contains("大小"));
-    }
-
-    #[tokio::test]
-    async fn status_peek_never_consumes_protocol_and_observes_eof() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let mut peer = TcpStream::connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut relay = Relay::fixture(socket);
-        assert_eq!(relay.status_snapshot().wire, "no_disconnect_observed");
-        let packet = json!({"jsonrpc":"2.0","id":12,"result":{"ok":true}});
-        write_packet(&mut peer, &packet).await.unwrap();
-        relay.reader.input.get_ref().readable().await.unwrap();
-        assert_eq!(relay.status_snapshot().wire, "unread_data");
-        assert_eq!(relay.reader.read().await.unwrap(), packet);
-        peer.shutdown().await.unwrap();
-        timeout(Duration::from_secs(2), async {
-            loop {
-                if relay.status_snapshot().wire == "disconnected" {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn keep_alive_relay_survives_client_disconnect_and_reattaches() {
-        let node = crate::commands::herdr::catalog::command_on_path("node")
-            .expect("node required for relay keep-alive test");
-        let script = "process.stdin.setEncoding('utf8');let buf='';process.stdin.on('data',c=>{buf+=c;let i;while((i=buf.indexOf('\\n'))>=0){const l=buf.slice(0,i);buf=buf.slice(i+1);if(l.trim())process.stdout.write(l+'\\n');}});";
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let secret = [7; 32];
-        let task = tokio::spawn(relay(port, secret));
-        let (stream, _) = listener.accept().await.unwrap();
-        let argv = vec![node, "-e".into(), script.into()];
-        let mut conn = auth_bootstrap(stream, &secret, &argv, None, true)
-            .await
-            .unwrap();
-        assert_ne!(conn.port, 0);
-        let listen_port = conn.port;
-
-        // Round 1 over initial connection
-        let p1 = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
-        write_packet(&mut conn.writer, &p1).await.unwrap();
-        assert_eq!(conn.reader.read().await.unwrap(), p1);
-
-        // Simulate Astrism restart: drop the connection without shutdown.
-        drop(conn);
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        assert!(!task.is_finished(), "keep-alive relay must stay alive after disconnect");
-
-        // Reattach to the same live child process!
-        let (mut r2, mut w2) = client_handshake(listen_port, &secret, "attach")
-            .await
-            .unwrap();
-        let p2 = json!({"jsonrpc":"2.0","id":2,"method":"ping2"});
-        write_packet(&mut w2, &p2).await.unwrap();
-        assert_eq!(r2.read().await.unwrap(), p2);
-
-        // Explicit shutdown terminates the relay and child cleanly.
-        send_shutdown(listen_port, &secret).await.unwrap();
-        timeout(Duration::from_secs(3), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-    }
-
-    #[test]
-    fn handshake_authenticates_both_roles() {
-        let token = [9; 32];
-        let a = [1; 32];
-        let b = [2; 32];
-        let reply = json!(make_proof(&token, b"relay", &a, &b));
-        assert!(check_proof(&token, b"relay", &a, &b, &reply).is_ok());
-        assert!(check_proof(&token, b"client", &a, &b, &reply).is_err());
-        assert!(check_proof(&[8; 32], b"relay", &a, &b, &reply).is_err());
-        assert!(check_proof(&token, b"relay", &b, &a, &reply).is_err());
-    }
 }

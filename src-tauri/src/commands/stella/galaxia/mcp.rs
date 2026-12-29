@@ -61,10 +61,10 @@ async fn ensure_mcp_room(
 ) -> Result<(String, Arc<RunControl>, u32, String), String> {
     let cfg = state.config.read().await.clone();
     let lead_canonical = caller_agent
-        .and_then(agent_plugins::canonical_key)
-        .or_else(|| fallback_agent.and_then(agent_plugins::canonical_key))
-        .or_else(|| enabled_agents(&cfg).first().copied())
-        .unwrap_or("codex");
+        .and_then(|raw| check_agent_enabled(&cfg, raw).ok())
+        .or_else(|| fallback_agent.and_then(|raw| check_agent_enabled(&cfg, raw).ok()))
+        .or_else(|| enabled_agents(&cfg).into_iter().next())
+        .unwrap_or_else(|| "codex".to_string());
     let clean_sid = clean_opt(session_id);
     let clean_goal = {
         let g: String = goal_hint.trim().chars().take(4000).collect();
@@ -117,7 +117,7 @@ async fn ensure_mcp_room(
             id.clone(),
             &clean_goal,
             cwd.trim().to_string(),
-            lead_canonical,
+            &lead_canonical,
             None,
             None,
             DEFAULT_MAX_TURNS,
@@ -418,11 +418,11 @@ pub(crate) async fn delegate_via_mcp_with_room(
             ctrl.record_progress(started).await;
             let _ = edit_state(state, |m| {
                 let room = galaxia_room_mut(m, &room_id)?;
-                ensure_member(room, canonical, Some(&task.role));
-                set_member_status(room, canonical, "working");
+                ensure_member(room, &canonical, Some(&task.role));
+                set_member_status(room, &canonical, "working");
                 let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
-                    s.agent = canonical.to_string();
+                    s.agent = canonical.clone();
                     s.status = "running".into();
                     s.started_at_ms = Some(started);
                 }
@@ -443,7 +443,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 )
             };
             let worker_prompt =
-                build_worker_prompt(&goal, task_cwd, canonical, &task.role, &boundary_note, None);
+                build_worker_prompt(&goal, task_cwd, &canonical, &task.role, &boundary_note, None);
             let meta = AgentTurnMeta {
                 model: task.model.clone(),
                 thinking: task.thinking.clone(),
@@ -453,14 +453,14 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 // Hypernova chooses a concrete Magpie model and effort. Use
                 // the same checked Galaxia headless path but preserve its
                 // actual gateway route, rather than inventing model metadata.
-                execute_agent_turn_checked_result(state,canonical,task_cwd,&meta,&worker_prompt,&ctrl,task.hypernova_worker.as_ref()).await
+                execute_agent_turn_checked_result(state,&canonical,task_cwd,&meta,&worker_prompt,&ctrl,task.hypernova_worker.as_ref()).await
                     .map(|r|(r.reply.trim().to_owned(),r.actual_model,r.actual_thinking))
                     .map_err(|err|match err{
                         TurnExecutionError::EmptyOutput=>"未收到有效输出".into(),
                         TurnExecutionError::Failed(e)=>e,
                     })
             }else{
-                execute_agent_turn_with_nudge(state,app,&ctrl,&room_id,&step_id,canonical,&task.role,task_cwd,&meta,
+                execute_agent_turn_with_nudge(state,app,&ctrl,&room_id,&step_id,&canonical,&task.role,task_cwd,&meta,
                     &worker_prompt,vec![step_id.clone()],&mut EmptyTurnNudgeTracker::default()).await
                     .map(|reply|(reply,None,None))
             };
@@ -471,7 +471,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
             if is_run_cancelled(state, &room_id, &ctrl).await {
                 let _ = edit_state(state, |m| {
                     if let Ok(room) = galaxia_room_mut(m, &room_id) {
-                        set_member_status(room, canonical, "waiting");
+                        set_member_status(room, &canonical, "waiting");
                         if let Some(run) = room.hive.as_mut() {
                             if let Some(s) = find_step_mut(run, &step_id) {
                                 s.status = "skipped".into();
@@ -499,7 +499,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 Ok((reply,actual_model,actual_thinking)) => {
                     let _ = edit_state(state, |m| {
                         let room = galaxia_room_mut(m, &room_id)?;
-                        set_member_status(room, canonical, "waiting");
+                        set_member_status(room, &canonical, "waiting");
                         let msg_id = stella_id();
                         let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
@@ -513,9 +513,9 @@ pub(crate) async fn delegate_via_mcp_with_room(
                         let msg = message(
                             msg_id,
                             "agent",
-                            display_name(canonical),
+                            display_name(&canonical),
                             &reply,
-                            Some(canonical.to_string()),
+                            Some(canonical.clone()),
                             vec![],
                         );
                         let refs = latest_room_ref(room).into_iter().collect();
@@ -540,7 +540,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 Err(err) => {
                     let _ = edit_state(state, |m| {
                         let room = galaxia_room_mut(m, &room_id)?;
-                        set_member_status(room, canonical, "waiting");
+                        set_member_status(room, &canonical, "waiting");
                         let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                         if let Some(s) = find_step_mut(run, &step_id) {
                             s.status = "error".into();
@@ -552,7 +552,7 @@ pub(crate) async fn delegate_via_mcp_with_room(
                             stella_id(),
                             "system",
                             "调度",
-                            &format!("{}（{}）未完成：{err}", display_name(canonical), task.role),
+                            &format!("{}（{}）未完成：{err}", display_name(&canonical), task.role),
                             None,
                             vec![],
                         );
@@ -656,7 +656,7 @@ pub(crate) async fn handoff_via_mcp(
         req.session_id.as_deref(),
         req.source_title.as_deref(),
         req.caller_agent.as_deref(),
-        Some(target_canonical),
+        Some(target_canonical.as_str()),
         &req.reason,
         &req.cwd,
     )
@@ -677,17 +677,17 @@ pub(crate) async fn handoff_via_mcp(
     let (_, (handoff_chain, handoff_msg_ref)) = update_state(state, |m| {
         let room = galaxia_room_mut(m, &room_id)?;
         ensure_member(room, &from_agent, Some("移交方"));
-        ensure_member(room, target_canonical, Some(&req.role));
-        set_member_status(room, target_canonical, "working");
+        ensure_member(room, &target_canonical, Some(&req.role));
+        set_member_status(room, &target_canonical, "working");
         let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
         run.handoff_count = run.handoff_count.saturating_add(1);
-        run.active_agent = Some(target_canonical.to_string());
-        if run.handoff_chain.last().map(String::as_str) != Some(target_canonical) {
-            run.handoff_chain.push(target_canonical.to_string());
+        run.active_agent = Some(target_canonical.clone());
+        if run.handoff_chain.last().map(String::as_str) != Some(target_canonical.as_str()) {
+            run.handoff_chain.push(target_canonical.clone());
         }
         run.steps.push(HiveStep {
             id: step_id.clone(),
-            agent: target_canonical.to_string(),
+            agent: target_canonical.clone(),
             kind: "handoff".into(),
             status: "running".into(),
             turn,
@@ -695,7 +695,7 @@ pub(crate) async fn handoff_via_mcp(
             title: Some(format!(
                 "{} → {}",
                 display_name(&from_agent),
-                display_name(target_canonical)
+                display_name(&target_canonical)
             )),
             reason: Some(req.reason.clone()),
             thinking: req.thinking.clone(),
@@ -711,12 +711,12 @@ pub(crate) async fn handoff_via_mcp(
             &format!(
                 "{} 通过 MCP 将任务移交给 {}（{}）：{}",
                 display_name(&from_agent),
-                display_name(target_canonical),
+                display_name(&target_canonical),
                 req.role,
                 req.reason
             ),
-            Some(target_canonical.to_string()),
-            vec![target_canonical.to_string()],
+            Some(target_canonical.clone()),
+            vec![target_canonical.clone()],
         );
         let refs = latest_room_ref(room).into_iter().collect();
         let (_, _, handoff_msg_ref) =
@@ -730,7 +730,7 @@ pub(crate) async fn handoff_via_mcp(
     let prompt = build_worker_prompt(
         &req.reason,
         &req.cwd,
-        target_canonical,
+        &target_canonical,
         &req.role,
         &req.context,
         Some(&req.context),
@@ -746,7 +746,7 @@ pub(crate) async fn handoff_via_mcp(
         &ctrl,
         &room_id,
         &step_id,
-        target_canonical,
+        &target_canonical,
         &req.role,
         &req.cwd,
         &meta,
@@ -762,7 +762,7 @@ pub(crate) async fn handoff_via_mcp(
     if is_run_cancelled(state, &room_id, &ctrl).await {
         let _ = edit_state(state, |m| {
             if let Ok(room) = galaxia_room_mut(m, &room_id) {
-                set_member_status(room, target_canonical, "waiting");
+                set_member_status(room, &target_canonical, "waiting");
                 if let Some(run) = room.hive.as_mut() {
                     if let Some(s) = find_step_mut(run, &step_id) {
                         s.status = "skipped".into();
@@ -783,7 +783,7 @@ pub(crate) async fn handoff_via_mcp(
         Ok(reply) => {
             let _ = edit_state(state, |m| {
                 let room = galaxia_room_mut(m, &room_id)?;
-                set_member_status(room, target_canonical, "waiting");
+                set_member_status(room, &target_canonical, "waiting");
                 let msg_id = stella_id();
                 let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
@@ -796,9 +796,9 @@ pub(crate) async fn handoff_via_mcp(
                 let msg = message(
                     msg_id,
                     "agent",
-                    display_name(target_canonical),
+                    display_name(&target_canonical),
                     &reply,
-                    Some(target_canonical.to_string()),
+                    Some(target_canonical.clone()),
                     vec![],
                 );
                 push_room_message(
@@ -813,7 +813,7 @@ pub(crate) async fn handoff_via_mcp(
                 state,
                 app,
                 &room_id,
-                format!("已移交 {} 并完成执行", display_name(target_canonical)),
+                format!("已移交 {} 并完成执行", display_name(&target_canonical)),
                 true,
             )
             .await;
@@ -832,7 +832,7 @@ pub(crate) async fn handoff_via_mcp(
         Err(err) => {
             let _ = edit_state(state, |m| {
                 let room = galaxia_room_mut(m, &room_id)?;
-                set_member_status(room, target_canonical, "waiting");
+                set_member_status(room, &target_canonical, "waiting");
                 let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
                 if let Some(s) = find_step_mut(run, &step_id) {
                     s.status = "error".into();
@@ -844,7 +844,7 @@ pub(crate) async fn handoff_via_mcp(
                     stella_id(),
                     "system",
                     "移交",
-                    &format!("{} 执行失败：{err}", display_name(target_canonical)),
+                    &format!("{} 执行失败：{err}", display_name(&target_canonical)),
                     None,
                     vec![],
                 );

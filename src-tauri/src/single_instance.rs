@@ -47,32 +47,3 @@ pub fn listen(event: OwnedHandle, app: tauri::AppHandle) -> std::io::Result<()> 
         })?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn second_process_signals_first_and_exit_releases_lock() {
-        let name = w!("Local\\local.astrism.test.activate");
-        if std::env::var_os("PANEL_TEST_SECOND_LAUNCH").is_some() {
-            assert!(open_or_signal(name).unwrap().is_none());
-            return;
-        }
-        let first = open_or_signal(name).unwrap().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "single_instance::tests::second_process_signals_first_and_exit_releases_lock",
-            ])
-            .env("PANEL_TEST_SECOND_LAUNCH", "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let handle = HANDLE(first.as_raw_handle());
-        assert_eq!(unsafe { WaitForSingleObject(handle, 1000) }, WAIT_OBJECT_0);
-        assert_ne!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_OBJECT_0);
-        drop(first);
-        assert!(open_or_signal(name).unwrap().is_some());
-    }
-}

@@ -41,6 +41,16 @@ export const AGENT_DEF = {
   supportsNativeSystemPrompt: true,
   supportsCatalog: true,
   magpieProviderPattern: /claude|anthropic/i,
+  extraFields: [
+    {
+      key: "acp_adapter_path",
+      label: "本地 ACP 适配器",
+      type: "select",
+      options: [{ value: "", label: "自动（优先官方 ACP，未安装时回退 CLI）" }],
+      default: "",
+      hint: "指定本机 ACP 可执行文件后将通过 Herdr 保活 + ACP 传输运行；留空自动使用官方 ACP 连接或回退 CLI。",
+    },
+  ],
 };
 
 export default buildAgentManifest(AGENT_DEF);
