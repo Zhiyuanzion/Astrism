@@ -61,7 +61,7 @@ export default {
       type: "select",
       default: "magpie",
       options: [
-        { value: "magpie", label: "Magpie" },
+        { value: "magpie", label: "Astrism 模型网关" },
         { value: "qoder", label: "Qoder CLI" },
         { value: "codebuddy", label: "CodeBuddy CLI" },
       ],

@@ -220,7 +220,7 @@ fn state(config_path: PathBuf) -> Result<Arc<AppState>, String> {
     let dir = config_path.parent().ok_or("Missing configuration directory")?;
     // Do not silently replace invalid existing credentials/settings with defaults.
     let raw = std::fs::read_to_string(&config_path).map_err(|e|
-        format!("Cannot read Astrism configuration {}: {e}. Configure Magpie in Astrism or pass --config FILE.", config_path.display()))?;
+        format!("Cannot read Astrism configuration {}: {e}. Configure the model gateway in Astrism or pass --config FILE.", config_path.display()))?;
     let mut cfg = serde_json::from_str::<crate::models::HubConfig>(&raw)
         .map_err(|e| format!("Invalid Astrism configuration: {e}"))?;
     crate::migrate_legacy_plugin_ids(&mut cfg);
@@ -319,9 +319,7 @@ fn sessions(dir:&Path)->Result<Vec<AgentChatSession>,String>{
 }
 
 async fn model_ids(state:&Arc<AppState>)->Result<Vec<String>,String>{
-    let models=plugins::invoke(state,"magpie","models",serde_json::json!({})).await?;
-    Ok(models.as_array().ok_or("Magpie returned no model list")?.iter()
-        .filter_map(|m|m["id"].as_str().map(String::from)).collect())
+    Ok(plugins::gateway::models(state).await?.into_iter().map(|m|m.id).collect())
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
@@ -377,7 +375,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         None => default_config()?,
     };
     let config_path = std::fs::canonicalize(&config_path)
-        .map_err(|e|format!("Cannot find config {}: {e}. Set up Magpie in Astrism or use --config FILE.", config_path.display()))?;
+        .map_err(|e|format!("Cannot find config {}: {e}. Set up the model gateway in Astrism or use --config FILE.", config_path.display()))?;
     let dir = config_path.parent().ok_or("Missing configuration directory")?.join("tui_sessions");
     if opts.sessions {
         for s in sessions(&dir)? {write_output(&format!("{}  {}  {}\n",s.id,s.model.unwrap_or_default(),s.cwd));}
@@ -414,7 +412,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         session.model=Some(m);
     }
     if session.model.as_deref().is_none_or(|m| m.trim().is_empty()) {
-        // Auto-select a sensible default model: most recent TUI session -> Stella brain model -> first Magpie model.
+        // Auto-select a sensible default model: most recent TUI session -> Stella brain model -> first gateway model.
         let recent = sessions(&dir)
             .ok()
             .and_then(|list| list.into_iter().find_map(|s| s.model.filter(|m| !m.trim().is_empty())));

@@ -40,7 +40,7 @@ pub(super) fn observation_budgets(
     let window = model_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .and_then(|model| crate::plugins::magpie::context_window(&cfg.plugins.magpie.magpie_url, model));
+        .and_then(|model| crate::plugins::gateway::selected_context_window(&cfg.plugins, model));
     let total_chars = window.unwrap_or(96_000);
     let total_history = (total_chars / 4).max(12_000);
     let per_entry = (total_history / 6).max(1_600);
@@ -304,8 +304,8 @@ fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<String, String> {
             let pid = agent_plugins::plugin_id_for(key).unwrap_or(key);
             return Err(format!("插件 {pid} 已停用，请在插件面板启用"));
         }
-        if key == "native" && cfg.plugins.is_plugin_disabled("magpie") {
-            return Err("Aureole 需要启用 Magpie 模型网关".into());
+        if key == "native" && !crate::plugins::gateway::available(&cfg.plugins) {
+            return Err("Aureole 需要配置模型网关".into());
         }
         return Ok(key.to_string());
     }

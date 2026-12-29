@@ -86,18 +86,6 @@ pub struct MagpieHistoryRow {
     pub resets_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MagpieModelItem {
-    pub id: String,
-    pub display_name: String,
-    pub magpie_label: String,
-    pub owned_by: String,
-    pub context_length: Option<u64>,
-    pub reasoning: bool,
-    pub reasoning_levels: Vec<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MagpieHistoryResponse {
     pub items: Vec<Value>,

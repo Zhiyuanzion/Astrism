@@ -155,7 +155,7 @@ export function catalogThinkingFor(agent, modelId) {
       return { embedded: false, levels };
     }
   }
-  // Aureole is routed via Magpie: static plugin presets do not prove that a provider/model accepts an effort.
+  // Aureole uses the model gateway: static plugin presets do not prove that a provider/model accepts an effort.
   if (catalogKey(agent) === "native") return { embedded: false, levels: [] };
   if (Array.isArray(cap?.thinkingLevels) && cap.thinkingLevels.length) {
     return { embedded: false, levels: [...new Set(cap.thinkingLevels.filter(Boolean).map(String))] };

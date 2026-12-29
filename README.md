@@ -95,7 +95,8 @@ Worktree 不会自动为所有群聊成员创建，也不是安全沙箱。推�
 | **Mirage** | 长期记忆、中英文检索与可预览、可溯源的记忆整理 |
 | **Iris** | 项目功能地图：从用途追到源码，在同一项目内继续讨论；支持交互式可视化与实时编辑跟随 |
 | **Spark** | 利用已有上下文辅助输入预测 |
-| **Magpie** | 模型网关、模型目录与用量查看 |
+| **模型网关** | 原生直连 OpenAI 兼容 API、共享模型目录、服务端实际返回的本机 Token 用量 |
+| **Magpie（可选）** | 已接入供应商的订阅额度、消耗趋势与资源库管理，默认关闭 |
 | **Agent Hooks / MCP Bridge** | 生命周期联动、工具扩展和可配置的审批规则 |
 
 <div align="center">
@@ -164,9 +165,15 @@ Aureole 的 `lsp_query` 支持定义、引用、Hover 和文件符号查询，�
 
 省略 `workspace` 即为全局配置；指定目录的配置优先，支持 PATH 命令、绝对路径和项目相对路径。定义和引用可返回外部依赖的绝对路径；工作树内路径仍为相对路径。使用 0 基 UTF-16 行列位置。服务器每次查询启动并关闭，不自动安装；未找到相应服务器时会提示安装或配置。
 
+### 配置模型网关
+
+在插件面板的「模型网关」设置中填写 OpenAI 兼容服务的 API Base URL（如 `https://api.openai.com/v1`）与 API Key；本地服务无需认证时可留空 Key。不提供模型目录的服务可另外填写模型 ID（逗号分隔）。保存后在 Stella、Aureole 等功能的原有模型选择器中选择直连模型。可选的 Magpie 设置仍然保留；启用后其模型也会出现在共享目录中。
+
+用量面板统计 Astrism 本机完成的模型请求，以及服务端返回的输入、输出和缓存 Token。没有返回用量字段的响应会标记为无数据，不会估算订阅额度、费用或外部 CLI 的使用量。Hypernova 的专用 Magpie 路由保持原样。
+
 ### Aureole 终端客户端（TUI）
 
-不启动 Astrism 桌面窗口，也能在终端中运行 Aureole。终端客户端复用同一模型网关、项目工具、Hashline 修改、LSP、Lumen 会话压缩与自定义工具 Hooks，而非另外实现一套 Agent。先在 Astrism 中配置 Magpie，或用 `--config` 指定已有配置文件。
+不启动 Astrism 桌面窗口，也能在终端中运行 Aureole。终端客户端复用同一模型网关、项目工具、Hashline 修改、LSP、Lumen 会话压缩与自定义工具 Hooks，而非另外实现一套 Agent。先在 Astrism 中配置模型网关（也可单独启用 Magpie），或用 `--config` 指定已有配置文件。
 
 ```powershell
 cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole

@@ -972,7 +972,7 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
 async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &AgentChatSession,
     prompt: &str, model: Option<&str>, thinking: Option<&str>, mode: Option<&str>, collaboration_mode: &str, goal:&str,
     trace:&TraceHandle, backend: Backend, policy:RunPolicy) -> Result<Value, String> {
-    plugins::require_gateway(state).await?;
+    plugins::require_model_gateway(state).await?;
     let prompt = prompt.trim();
     if prompt.is_empty() { return Err("消息不能为空".into()); }
     let root = base_tools::validate_safe_path(&session.cwd, false, true)?;
@@ -1010,7 +1010,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
     let mut turns = load(&state.config_path, &session.id)?;
     let user_id = format!("{}-{}", session.id, now_ms());
     let assistant_id = format!("{user_id}-assistant");
-    let _ = plugins::magpie::ensure_context_window(&state.http, &cfg.magpie, model).await;
+    let _ = plugins::gateway::warm_context_window(&state.http, &cfg, model).await;
     let budget = context::Budget::for_model(&cfg,model);
     let lumen_scope = if !cfg.is_plugin_disabled("lumen") {
         let root = root.clone();
@@ -1300,7 +1300,7 @@ async fn headless_inner(
     worker: Option<&super::hypernova::WorkerScope>,
     stream: Option<(&AppHandle, &str)>,
 ) -> Result<AgentTurnResult, String> {
-    plugins::require_gateway(state).await?;
+    plugins::require_model_gateway(state).await?;
     let cfg = {
         let cfg = state.config.read().await;
         super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
@@ -1323,7 +1323,7 @@ async fn headless_inner(
     // autonomous read-only Hypernova workers to built-in reads.
     if hypernova_worker{defs.retain(|d|d["function"]["name"]!="lsp_query");}
     if !lsp::available(&plugin_cfg.lsp_servers,&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
-    let _ = plugins::magpie::ensure_context_window(&state.http, &cfg.magpie, &model).await;
+    let _ = plugins::gateway::warm_context_window(&state.http, &cfg, &model).await;
     let budget = context::Budget::for_model(&cfg,&model);
     let lumen_scope = if !cfg.is_plugin_disabled("lumen") {
         Some(tokio::task::spawn_blocking(move || super::project_arch::features::scope(&root))

@@ -998,7 +998,7 @@ pub(crate) async fn stella_ask_brain(
         return Err("Stella 插件已停用，请在插件面板启用".to_string());
     }
     let (turn_state, cancel) = BrainTurn::start(turn_id.unwrap_or_else(stella_id))?;
-    plugins::require_gateway(&state).await?;
+    plugins::require_model_gateway(&state).await?;
     let message = message.trim();
     if message.is_empty() {
         return Err("消息不能为空".to_string());
@@ -1016,12 +1016,12 @@ pub(crate) async fn stella_ask_brain(
         timestamp_ms: now_ms(),
         ..StellaMessage::default()
     };
-    let (magpie_cfg, brain_model_for_window) = {
+    let (gateway_cfg, brain_model_for_window) = {
         let cfg = state.config.read().await;
         let model = state.stella_state.read().await.brain_model.clone();
-        (cfg.plugins.magpie.clone(), model)
+        (cfg.plugins.clone(), model)
     };
-    let model_window = plugins::magpie::ensure_context_window(&state.http, &magpie_cfg, &brain_model_for_window).await;
+    let model_window = plugins::gateway::warm_context_window(&state.http, &gateway_cfg, &brain_model_for_window).await;
     let (snapshot, history_msgs) = update_state(&state, |nexus| {
         if nexus.brain_model.trim().is_empty() { return Err("请先为 Stella 选择模型".into()); }
         let history=nexus.messages.iter().filter(|m|m.iris_feature_key==feature_key).cloned().collect::<Vec<_>>();

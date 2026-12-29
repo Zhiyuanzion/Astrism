@@ -2215,7 +2215,7 @@ async fn try_llm_synthesis(
     if model.trim().is_empty() {
         return Err("未配置可用的合成模型".to_string());
     }
-    let secret = state.config.read().await.plugins.magpie.magpie_token.clone();
+    let secret = super::gateway::selected_secret(&state.config.read().await.plugins, model);
     let tz_fallback = if digest.time_zone.trim().is_empty() {
         local_time_zone_offset()
     } else {
@@ -3059,13 +3059,13 @@ pub(crate) async fn run_consolidation_cycle(
         digest.brain_model.clone()
     };
 
-    let secret = cfg.magpie.magpie_token.clone();
+    let secret = super::gateway::selected_secret(&cfg, &target_model);
     let cli_selected = cfg.mirage.synthesis_provider != "magpie";
-    let llm_outcome = if prefer_llm && (cli_selected || !cfg.is_plugin_disabled("magpie")) {
+    let llm_outcome = if prefer_llm && (cli_selected || super::gateway::available(&cfg)) {
         let current_ref = &current;
         let digest_ref = &digest;
         let config_ref = &cfg.mirage;
-        // Explicit CLI choice never silently sends the private digest to Magpie.
+        // Explicit CLI choice never silently sends the private digest to the model gateway.
         let fallback = if cli_selected { "" } else { digest.brain_model.as_str() };
         run_llm_with_fallback(&target_model, fallback, &secret, |model| async move {
             try_llm_synthesis(state, &model, current_ref, digest_ref, config_ref).await

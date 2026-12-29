@@ -1726,8 +1726,8 @@ pub(crate) async fn create_agent_session_internal(
     if super::aureole_agent::is_native(&agent) {
         let cfg = state.config.read().await;
         check_agent_dispatch_allowed(&cfg, &agent, false)?;
-        if cfg.plugins.is_plugin_disabled("magpie") {
-            return Err("请先启用 Magpie 模型网关".into());
+        if !crate::plugins::gateway::available(&cfg.plugins) {
+            return Err("请先配置模型网关".into());
         }
         if !Path::new(&cwd).is_dir() { return Err("Aureole 项目目录不存在".into()); }
     }

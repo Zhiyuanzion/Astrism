@@ -3,6 +3,7 @@ export default {
   name: "Magpie",
   version: "1.0.0",
   apiVersion: 1,
+  defaultDisabled: true,
   author: "Astrism",
   category: "模型服务",
   icon: "magpie",
@@ -22,7 +23,7 @@ export default {
   ],
   commands: ["quotas", "models", "history", "test", "libraryOverview", "libraryAction"],
   events: ["hub-agy-quota-updated"],
-  services: ["modelGateway", "agentTelemetry"],
+  services: ["agentTelemetry"],
   fields: [
     { key: "url", label: "网关地址", type: "url", reloadOnChange: true, default: "http://127.0.0.1:3425" },
     {

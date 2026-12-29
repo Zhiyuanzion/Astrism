@@ -373,7 +373,7 @@ export function buildLiveContextSnapshot() {
   const liveCount = (store.herdr.sessions || []).filter(s => s.is_live).length;
   return [
     `Herdr: ${store.herdr.online ? "在线" : "离线"}; 活跃终端: ${liveCount}`,
-    gateway() ? "模型额度: "+gateway().summary() : "模型网关插件未启用",
+    gateway() ? "模型用量: "+gateway().summary() : "模型网关插件未启用",
     downloads() ? "下载服务: "+downloads().summary() : "下载服务未启用，请勿生成下载计划",
   ].join("\n");
 }
@@ -467,7 +467,7 @@ export function getGalaxiaMemberReasoningOptions(agentType, getAgentReasoningOpt
   return opts;
 }
 
-/// Only the agent's own CLI catalog is offered here — never the shared Magpie
+/// Only the agent's own CLI catalog is offered here — never the shared gateway
 /// gateway list (each agent accepts only the ids it printed itself).
 export function getGalaxiaMemberModelOptions(agentType, getAgentModelOptions) {
   const out = [{ value: "", label: "默认模型", sub: "跟随 Agent" }];

@@ -36,26 +36,5 @@ export function activate(ctx) {
       })),
   );
   ctx.services.provide("agentTelemetry", telemetry(ctx, state));
-  ctx.services.provide("modelGateway", {
-    name: ctx.manifest.name,
-    open: ctx.open,
-    refresh: ctx.refresh,
-    loadModels,
-    get online() {
-      return state.online;
-    },
-    get models() {
-      return state.models;
-    },
-    summary() {
-      return (
-        state.items
-          .filter((x) => x.enabled !== false && !x.error && x.min_remaining_pct != null)
-          .slice(0, 10)
-          .map((x) => `${x.display_name || x.provider} ${x.min_remaining_pct.toFixed(0)}%`)
-          .join(" | ") || "暂无数据"
-      );
-    },
-  });
   return { refresh: view.refresh, poll: 30000 };
 }

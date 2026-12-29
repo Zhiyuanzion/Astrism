@@ -1203,7 +1203,7 @@ pub async fn galaxia_post_message(
             Some(crate::commands::project_arch::features::resolve_context(&state,&cwd,reference).await?)
         },None=>None
     };
-    let gateway = plugins::require_gateway(&state).await;
+    let gateway = plugins::require_model_gateway(&state).await;
     let anchor_id = stella_id();
     let (snapshot, targets) = update_state(&state, |nexus| {
         let room = galaxia_room_mut(nexus, &room_id)?;

@@ -3327,7 +3327,7 @@ export function initHerdrView(container, hooks = {}) {
               .map((a) => {
                 const isAct = a.agent_type === curAgent;
                 const isLive = Boolean(a.liveGroup);
-                const statusTip = a.builtin ? (a.available ? "Aureole · Magpie" : "请先启用模型网关") : isLive
+                const statusTip = a.builtin ? (a.available ? "Aureole · 模型网关" : "请先配置模型网关") : isLive
                   ? "终端已就绪"
                   : a.available
                     ? "发送时自动启动终端"
@@ -3408,7 +3408,7 @@ export function initHerdrView(container, hooks = {}) {
         attachments.bind(promptEl, NEW_FILES, selectedNewChatAgent);
         const agent = enabledAgents.find((a) => a.agent_type === selectedNewChatAgent);
         if (!agent) return;
-        const identitySub = agent.builtin ? (agent.available ? "Aureole · Magpie" : "请先启用模型网关") : agent.liveGroup
+        const identitySub = agent.builtin ? (agent.available ? "Aureole · 模型网关" : "请先配置模型网关") : agent.liveGroup
           ? "终端已就绪"
           : agent.available
             ? "发送时启动终端"

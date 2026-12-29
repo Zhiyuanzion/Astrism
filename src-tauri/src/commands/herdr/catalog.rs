@@ -551,13 +551,11 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
         .unwrap_or_else(|| normalize_agent_key(&agent));
     match key.as_str() {
         "native" => {
-            crate::plugins::require_gateway(&state).await?;
+            crate::plugins::require_model_gateway(&state).await?;
             let cfg = state.config.read().await.plugins.clone();
-            let models = crate::plugins::magpie::magpie_list_models(
-                &state, cfg.magpie.magpie_url.clone(), Some(cfg.magpie.magpie_token.clone()).filter(|x|!x.is_empty())
-            ).await?;
+            let models = crate::plugins::gateway::models(&state).await?;
             let configured = models.first().map(|m|m.id.clone());
-            Ok(json!({"source":"Magpie · Aureole","configured_model":configured,
+            Ok(json!({"source":"Astrism · Aureole","configured_model":configured,
                 "configured_thinking":cfg.agent_config("native").default_thinking,
                 "thinking_embedded":false,
                 "models":models.iter().map(|m|json!({"id":m.id,"label":m.display_name,
@@ -1193,7 +1191,7 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
     let executable = if builtin { None } else { find_agent_executable_with_plugin(id, &plugin_cfg) };
     let registry = cfg.registry_connection(id).filter(|a| !plugin_cfg.force_legacy_connection
         && plugin_cfg.acp_adapter_path.is_empty() && Path::new(&a.command).is_file());
-    let available = if builtin { !cfg.plugins.is_plugin_disabled("magpie") } else { executable.is_some() || registry.is_some() };
+    let available = if builtin { crate::plugins::gateway::available(&cfg.plugins) } else { executable.is_some() || registry.is_some() };
     let legacy_disabled = cfg
         .agent_disabled
         .iter()

@@ -5,7 +5,7 @@ export const AGENT_DEF = {
   galaxiaAgentType: "native", magpieId: "native", name: "Aureole", shortName: "Aureole",
   theme: { color: "#6989b8", badge: "A" }, accent: "blue", icon: "aster",
   avatar: "assets/agents/aster.svg",
-  description: "独立的内置 Agent，通过 Magpie 选择模型，在应用中执行内置工具；不启动 CLI、Herdr 或 MCP 服务。",
+  description: "独立的内置 Agent，通过 Astrism 模型网关选择模型，在应用中执行内置工具；不启动 CLI、Herdr 或 MCP 服务。",
   permissions: [
     { value: "confirm", label: "变更审批", hint: "只读自动执行；写入、命令和派发必须逐次确认。", danger: false },
     { value: "acceptEdits", label: "自动编辑", hint: "文件写入自动执行，命令、插件变更和派发仍需确认。", danger: false },
@@ -22,7 +22,7 @@ const manifest = buildAgentManifest(AGENT_DEF);
 // Aureole has no CLI executable or startup arguments.
 manifest.fields = manifest.fields.filter(f => f.key !== "cli_path" && f.key !== "extra_args");
 manifest.fields[0].placeholder = "留空采用逐次变更审批";
-manifest.fields[1].placeholder = "留空跟随 Magpie 模型";
+manifest.fields[1].placeholder = "留空跟随网关模型";
 manifest.fields.push({
   key: "lsp_servers",
   label: "LSP 语言服务器（JSON）",

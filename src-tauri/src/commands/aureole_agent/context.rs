@@ -15,7 +15,7 @@ pub(crate) struct Budget {
 }
 impl Budget {
     pub fn for_model(cfg: &plugins::PluginConfig, model: &str) -> Self {
-        Self::from_window(plugins::magpie::context_window(&cfg.magpie.magpie_url, model))
+        Self::from_window(plugins::gateway::selected_context_window(cfg, model))
     }
 
     fn from_window(window: Option<usize>) -> Self {

@@ -6,6 +6,7 @@ mod aria2;
 pub(crate) mod local_llm;
 pub mod lumen;
 pub(crate) mod magpie;
+pub(crate) mod gateway;
 pub mod mirage;
 pub mod spark;
 pub mod trail;
@@ -23,8 +24,9 @@ use tauri::{
 use tokio::sync::watch;
 
 const API_VERSION: u32 = 1;
-const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID];
+const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, "magpie"];
 const PLUGINS: &[Plugin] = &[
+    gateway::PLUGIN,
     magpie::PLUGIN,
     local_llm::PLUGIN,
     aria2::PLUGIN,
@@ -52,6 +54,7 @@ pub struct PluginConfig {
     // overwrite these, even if made from a stale webview.
     #[serde(flatten)]
     pub(crate) magpie: magpie::Config,
+    pub(crate) gateway: gateway::Config,
     #[serde(flatten)]
     pub(crate) local_llm: local_llm::Config,
     #[serde(flatten)]
@@ -276,6 +279,10 @@ pub async fn plugin_invoke(
 pub(crate) async fn require_gateway(state: &AppState) -> Result<(), String> {
     magpie::PLUGIN.check(&state.config.read().await.plugins, None)
 }
+pub(crate) async fn require_model_gateway(state: &AppState) -> Result<(), String> {
+    if gateway::available(&state.config.read().await.plugins) { Ok(()) }
+    else { Err("请先配置 Astrism 模型网关，或启用 Magpie".into()) }
+}
 pub(crate) async fn require_downloads(state: &AppState) -> Result<(), String> {
     aria2::PLUGIN.check(&state.config.read().await.plugins, None)
 }
@@ -308,7 +315,7 @@ pub(crate) trait DeltaSink: Sync {
     }
 }
 
-pub(crate) use magpie::ChatCompletionTurn;
+pub(crate) use gateway::ChatCompletionTurn;
 
 pub(crate) async fn chat(
     state: &AppState,
@@ -317,12 +324,7 @@ pub(crate) async fn chat(
     messages: Vec<Value>,
     sink: &dyn DeltaSink,
 ) -> Result<String, String> {
-    let (cfg, mut changed) = permit(state, &magpie::PLUGIN, None).await?;
-    tokio::select! {
-        biased;
-        _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
-        response=magpie::stream_chat(&state.http,&cfg.magpie,model,effort,messages,None,sink)=>response,
-    }
+    Ok(gateway::complete(state,model,effort,messages,None,sink).await?.content)
 }
 
 pub(crate) async fn chat_with_tools(
@@ -333,12 +335,7 @@ pub(crate) async fn chat_with_tools(
     tools: Option<&[Value]>,
     sink: &dyn DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
-    let (cfg, mut changed) = permit(state, &magpie::PLUGIN, None).await?;
-    tokio::select! {
-        biased;
-        _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
-        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,None,sink)=>response,
-    }
+    gateway::complete(state,model,effort,messages,tools,sink).await
 }
 
 /// Collaboration uses the same gateway permission guard, but no total HTTP
@@ -363,12 +360,7 @@ pub(crate) async fn collaboration_chat_with_tools(
     tools: Option<&[Value]>,
     sink: &dyn DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
-    let (cfg, mut changed) = permit(state, &magpie::PLUGIN, None).await?;
-    tokio::select! {
-        biased;
-        _=changed.changed()=>Err("模型网关已停用或配置已更新".into()),
-        response=magpie::stream_chat_with_tools(&state.http,&cfg.magpie,model,effort,messages,tools,None,sink)=>response,
-    }
+    gateway::complete(state,model,effort,messages,tools,sink).await
 }
 
 pub(super) fn collaboration_http_client() -> &'static reqwest::Client {

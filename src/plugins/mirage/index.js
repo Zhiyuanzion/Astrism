@@ -118,7 +118,7 @@ export async function activate(ctx) {
     void view.refresh();
   });
 
-  // Refresh the reused gateway model picker whenever Magpie loads or updates models.
+  // Refresh the reused gateway model picker whenever the gateway loads or updates models.
   const unsubStore = subscribeStore((topic) => {
     if (topic === "plugin:modelGateway" || topic === "plugins" || topic === "stella") {
       view.refreshModelPicker();
