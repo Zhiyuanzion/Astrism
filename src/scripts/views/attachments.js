@@ -1,4 +1,5 @@
 import { api } from "../api.js";
+import { appendFileActions, openFileContextMenu, releaseFilePreview, renderFileContent } from "./file-preview.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import {
   BUILTIN_AGENT_DEFS,
@@ -11,7 +12,6 @@ const MiB = 1024 * 1024;
 const MAX_FILES = 8;
 const MAX_ONE = 8 * MiB;
 const MAX_TOTAL = 20 * MiB;
-const MAX_TEXT_PREVIEW = 65536;
 const ID = /^[a-f0-9]{64}$/;
 const RASTER = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const SUPPORTED_ATTACHMENT_NAMES = BUILTIN_AGENT_DEFS.filter((d) => d.supportsAttachments)
@@ -88,12 +88,6 @@ function readBase64(blob) {
   });
 }
 
-function decode(data) {
-  const raw = atob(data);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  return bytes;
-}
 
 // Do not put multi-megabyte data URLs into the session store, DOM history,
 // localStorage or model prompts. Only opaque, integrity-checked IDs cross turns.
@@ -149,17 +143,17 @@ function parseCodexExternalAttachments(text) {
   }
   const files = [];
   const seen = new Set();
-  const pushImage = (rawPath, explicitName = "") => {
+  const pushFile = (rawPath, explicitName = "", imageOnly = true) => {
     if (files.length >= MAX_FILES) return;
     const path = String(rawPath || "").trim();
     if (!path) return;
     const name = String(explicitName || "").trim() || baseFileName(path);
     const mime = guessImageMime(name) || guessImageMime(path);
-    if (!mime) return;
+    if (!mime && imageOnly) return;
     const key = normalizeLocalPathKey(path);
     if (seen.has(key)) return;
     seen.add(key);
-    files.push({ id: "", name, mime, size: 0, path, external: true, imported: true });
+    files.push({ id: "", name, mime: mime || "application/octet-stream", size: 0, path, external: true, imported: true });
   };
 
   let body = text;
@@ -168,22 +162,19 @@ function parseCodexExternalAttachments(text) {
     if (reqMatch) {
       const header = body.slice(0, reqMatch.index);
       body = body.slice(reqMatch.index + reqMatch[0].length);
-      const sectionRe = /^## ([^\r\n:]+):\r?\n([^\r\n]+)(?:\r?\n([^\r\n]+))?/gm;
+      const sectionRe = /^## ([^\r\n:]+):\r?\n([^\r\n]+)/gm;
       let m;
       while ((m = sectionRe.exec(header)) !== null) {
         const fname = m[1].trim();
         const fpath = m[2].trim();
-        const flag = (m[3] || "").trim();
-        if (/^Image attachment:\s*true$/i.test(flag) || guessImageMime(fname) || guessImageMime(fpath)) {
-          pushImage(fpath, fname);
-        }
+        if (fpath && !/^Image attachment:/i.test(fpath)) pushFile(fpath, fname, false);
       }
     }
   }
 
   const imageTagRe = /(?:^|\r?\n)<image\s+name=\[Image #\d+\]\s+path="([^"]+)">\r?\n?<\/image>(?=\r?\n|$)/g;
   let stripped = body.replace(imageTagRe, (_, rawPath) => {
-    pushImage(rawPath);
+    pushFile(rawPath);
     return "";
   });
   stripped = stripped.trim();
@@ -268,40 +259,20 @@ export async function showAttachmentPreview(item) {
   head.append(label, close);
   const body = node("div", "panel-file-body", "正在读取…");
   const foot = node("footer");
-  const status = node("span", "", item.size ? sizeLabel(item.size) : "本地图片");
+  const status = node("span", "", item.size ? sizeLabel(item.size) : "本地文件");
   status.setAttribute("role", "status");
   foot.append(status);
   dialog.append(head, body, foot);
   document.body.append(dialog);
-  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.addEventListener("close", () => { releaseFilePreview(body); dialog.remove(); }, { once: true });
   dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
   dialog.showModal();
   try {
-    const { name, mime, data, path, size } = await resolvePreview(item);
+    const file = item.external && item.path ? await api.localFilePreview(item.path) : await resolvePreview(item);
+    const { path, size } = file;
     if (!dialog.open) return;
     if (size) status.textContent = sizeLabel(size);
-    body.replaceChildren();
-    if (RASTER.has(mime)) {
-      const image = node("img");
-      image.alt = name;
-      image.onerror = () => { body.textContent = "图片无法解码，请检查文件格式。"; };
-      image.src = imageSrc(mime, data);
-      body.append(image);
-    } else {
-      const bytes = decode(data);
-      const sample = bytes.subarray(0, MAX_TEXT_PREVIEW);
-      let content = null;
-      if (!sample.includes(0) && mime !== "application/pdf") {
-        try {
-          content = new TextDecoder("utf-8", { fatal: true }).decode(sample, { stream: bytes.length > sample.length });
-        } catch { /* binary or non-UTF-8 */ }
-      }
-      if (content === null) body.textContent = "不支持内嵌预览此格式。";
-      else {
-        body.append(node("pre", "", content));
-        if (sample.length < bytes.length) status.textContent += " · 预览前 64 KiB";
-      }
-    }
+    renderFileContent(body, file, { includeText:true });
     if (path) {
       const copy = button("btn btn-sm", "复制文件路径", "复制路径");
       copy.onclick = async () => {
@@ -309,6 +280,7 @@ export async function showAttachmentPreview(item) {
         catch { status.textContent = path; }
       };
       foot.append(copy);
+      appendFileActions(foot, () => path);
     }
     if (ID.test(item.id)) {
       const save = button("btn btn-sm btn-primary", "另存到下载目录，不覆盖同名文件", "保存到下载");
@@ -366,6 +338,15 @@ function fileCard(item, remove) {
   const text = node("b", "panel-file-label", item.name);
   preview.append(icon, text);
   preview.onclick = () => showAttachmentPreview(item);
+  preview.addEventListener("contextmenu", async e => {
+    if (item.path) { openFileContextMenu(e,item.path,() => showAttachmentPreview(item)); return; }
+    if (!ID.test(item.id)) return;
+    e.preventDefault();
+    try {
+      const file = await resolvePreview(item);
+      if (file.path && preview.isConnected) openFileContextMenu(e,file.path,() => showAttachmentPreview(item));
+    } catch { /* Preview click reports the original read error. */ }
+  });
   wrap.append(preview);
   if (remove) {
     const del = button("panel-file-remove", "移除 " + item.name, "×");

@@ -1,3 +1,4 @@
+import { relativeProjectFile } from "./file-preview.js";
 import { escapeHtml } from "../store.js";
 
 // File-change evidence is limited to successfully completed, structured
@@ -550,18 +551,7 @@ export function changeCards(tools, context = {}) {
 // offer paths that can be expressed as a clean project-relative path. The
 // native project viewer is still responsible for validating its directory grant.
 export function changeRelativePath(cwd, path) {
-  if (!safePath(cwd) || !safePath(path)) return null;
-  const win = /^[a-z]:[\\/]/i.test(cwd);
-  if (!win || /[:*?"<>|]/.test(cwd.slice(2))) return null;
-  const root = cwd.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "");
-  if (!root || /^[a-z]:$/i.test(root)) return null;
-  let rel = path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "");
-  const prefix = root + "/";
-  if (rel.toLowerCase().startsWith(prefix.toLowerCase())) {
-    rel = rel.slice(prefix.length);
-  }
-  if (/[:*?"<>|]/.test(rel) || rel.split("/").some(s => !s || s === "." || s === ".." || /[. ]$/.test(s))) return null;
-  return rel;
+  return relativeProjectFile(cwd, path);
 }
 
 export function getChangeRecordForCard(key, cwd) {

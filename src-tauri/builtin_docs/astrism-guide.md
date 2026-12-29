@@ -42,6 +42,11 @@ Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时
 
 Aureole 的 lsp_query 通过原生 stdio LSP 查询定义、引用、Hover、文件符号。自动查找 PATH 中常见语言服务器，也可在「插件 → Aureole → LSP 语言服务器（JSON）」配置程序、参数、语言和扩展名，workspace 可省略（全局）或指定目录。支持项目相对路径、命令和绝对路径，外部依赖定义和引用返回绝对路径。查询行列是 0 基 UTF-16，当前每次启动并关闭服务器，不常驻索引；未安装对应服务器时提示安装或配置。
 
+## file-preview | 项目文件和对话文件预览
+关键词：文件预览|图片|PDF|Word|Excel|PPT|本地链接|文件管理器|默认应用|浏览器打开
+
+单击项目文件树或对话里的文件链接即可预览源码、常见图片、PDF 页面以及 DOCX/XLSX/PPTX 的正文、表格和幻灯片文字。右键能打开、复制完整路径、使用默认浏览器打开；预览内可定位到文件管理器或使用默认应用打开原文件。Office 内嵌预览侧重内容查看，完整排版与编辑使用原应用。
+
 ## aureole-skills-webdev | 内置 Skills 与开发浏览器
 关键词：Aureole|Skill|技能|grill-me|grill-with-docs|diagnosing-bugs|code-review|handoff|improve-codebase-architecture|旁聊|浏览器|WebDev|localhost|DOM|控制台|网络|截图
 

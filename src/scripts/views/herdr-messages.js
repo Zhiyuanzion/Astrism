@@ -6,26 +6,16 @@ import { withTrailFiles, changeCards } from "./herdr-changes.js";
 import { escapeHtml, formatTime } from "../store.js";
 
 function normalizeLocalLinkPath(rawTarget) {
-  const raw = String(rawTarget || "").trim();
-  if (!raw || /^(?:javascript|vbscript|data|blob|mailto):/i.test(raw)) return "";
-  let clean = raw;
-  if (/^file:\/\/\//i.test(clean)) {
-    clean = clean.replace(/^file:\/\/\//i, "");
-    try { clean = decodeURIComponent(clean); } catch { /* keep raw */ }
-  } else if (/^file:\/\//i.test(clean)) {
-    clean = clean.replace(/^file:\/\//i, "");
-    try { clean = decodeURIComponent(clean); } catch { /* keep raw */ }
+  const entities={"&amp;":"&","&lt;":"<","&gt;":">","&quot;":"\"","&#39;":"'"};
+  let raw=String(rawTarget||"").trim().replace(/&(?:amp|lt|gt|quot);|&#39;/g,m=>entities[m]);
+  if(raw.startsWith("<")&&raw.endsWith(">"))raw=raw.slice(1,-1);
+  if(!raw||raw.startsWith("#")||/[\x00-\x1f]/.test(raw))return "";
+  if(/^file:\/\//i.test(raw)){
+    try{const url=new URL(raw);let p=decodeURIComponent(url.pathname);if(url.hostname&&url.hostname!=="localhost")p="//"+url.hostname+p;else if(/^\/[a-z]:\//i.test(p))p=p.slice(1);return p;}catch{return "";}
   }
-  const hashIdx = clean.indexOf("#");
-  if (hashIdx > 0) clean = clean.slice(0, hashIdx);
-  if (/^\/[a-zA-Z]:[\\/]/.test(clean)) {
-    clean = clean.slice(1);
-    try { clean = decodeURIComponent(clean); } catch { /* keep raw */ }
-  }
-  if (/^[a-zA-Z]:[\\/]/.test(clean) || /^\.{1,2}[\\/]/.test(clean) || /^[^:\s\\/](?:[^\s]*)[\\/][^\s]+$/.test(clean)) {
-    return clean;
-  }
-  return "";
+  if(/^[a-z][a-z0-9+.-]*:/i.test(raw)&&!(/^[a-z]:[\\/]/i.test(raw)))return "";
+  raw=raw.replace(/#L\d+(?:-L?\d+)?$/, "");
+  try{return decodeURIComponent(raw);}catch{return raw;}
 }
 
 function renderInlineMarkdown(escapedLine) {
@@ -41,11 +31,12 @@ function renderInlineMarkdown(escapedLine) {
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
     return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   });
-  s = s.replace(/!?\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, target) => {
+  s = s.replace(/!?\[([^\]]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/g, (full,label,target) => {
     if (/^https?:\/\//i.test(target)) return full;
     const localPath = normalizeLocalLinkPath(target);
     if (!localPath) return full;
-    return `<button type="button" class="md-local-link" data-local-path="${localPath}" title="${localPath}">${label}</button>`;
+    const safePath = escapeHtml(localPath);
+    return pushSpan(`<button type="button" class="md-local-link" data-local-path="${safePath}" title="${safePath}">${label}</button>`);
   });
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");

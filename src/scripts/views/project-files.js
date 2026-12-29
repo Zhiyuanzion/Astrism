@@ -4,6 +4,7 @@ import { getService } from "../plugins/services.js";
 import { changeRelativePath, renderDiffElement } from "./herdr-changes.js";
 import { isProMode } from "../ui-prefs.js";
 import { mountIrisArch, openArchModal } from "./iris-arch.js";
+import { localFilePath, absoluteFilePath, openFileContextMenu, appendFileActions, releaseFilePreview, renderFileContent } from "./file-preview.js";
 
 // Two independent IDE panels:
 // 1. #project-files-dock   — full-height right-hand project file tree + Iris architecture graph tab
@@ -220,7 +221,7 @@ export async function handleTrailIntent(payload, isCurrent) {
       try {
         const token = await ensureToken(root);
         const snap = await api.projectFilesPreview(token, rel);
-        if (isCurrent() && editIntents.get(k) === intent && snap?.kind === "text" && typeof snap.text === "string" && !preEditSnapshots.has(k)) {
+        if (isCurrent() && editIntents.get(k) === intent && !snap?.truncated && snap?.kind === "text" && typeof snap.text === "string" && !preEditSnapshots.has(k)) {
           preEditSnapshots.set(k, { text: snap.text, atMs: Date.now() });
         }
       } catch {
@@ -248,12 +249,7 @@ export async function handleTrailIntent(payload, isCurrent) {
 
 
 
-function localPath(value) {
-  if (typeof value !== "string") return "";
-  const path = value.replaceAll("/", "\\").replace(/\\+$/, "");
-  if (!/^[a-z]:\\[^\\]/i.test(path) || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(path)) return "";
-  return path.slice(3).split("\\").every(s => s && !/[. ]$|[:*?"<>|]/.test(s)) ? path : "";
-}
+const localPath = localFilePath;
 
 function node(tag, value, className) {
   const el = document.createElement(tag);
@@ -274,8 +270,8 @@ function fileBadge(name) {
   if (["js", "mjs", "cjs", "jsx", "ts", "tsx"].includes(ext)) return { cls: "is-js", tag: ext };
   if (["css", "scss", "less", "html", "svg", "vue", "svelte"].includes(ext)) return { cls: "is-web", tag: ext };
   if (["json", "toml", "yaml", "yml", "xml", "ini"].includes(ext)) return { cls: "is-cfg", tag: ext };
-  if (["md", "txt", "rst"].includes(ext)) return { cls: "is-doc", tag: ext };
-  if (["png", "jpg", "jpeg", "webp", "gif", "ico"].includes(ext)) return { cls: "is-img", tag: ext };
+  if (["md", "txt", "rst", "pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt"].includes(ext)) return { cls: "is-doc", tag: ext };
+  if (["png", "jpg", "jpeg", "webp", "gif", "ico", "bmp", "avif"].includes(ext)) return { cls: "is-img", tag: ext };
   if (["py", "sh", "ps1", "bat", "cmd"].includes(ext)) return { cls: "is-script", tag: ext };
   return { cls: "is-plain", tag: "" };
 }
@@ -468,23 +464,10 @@ function renderIrisEditBanner(intent, relPath, liveDiff, viewMode, { onToggleDif
 
 function renderCodePreview(area, file, relPath, change, viewMode = "code", opts = {}) {
   const { intent = null, snapshotText = null, onToggleLiveDiff = null, onDismissIntent = null } = opts;
-  if (file.kind === "image" && /^image\/(png|jpeg|webp)$/.test(file.mime)) {
-    const img = node("img");
-    img.alt = "项目图片";
-    img.addEventListener("error", () => {
-      if (area.contains(img)) hint(area, "无法解码此图片");
-    });
-    img.src = "data:" + file.mime + ";base64," + file.data;
-    area.replaceChildren(img);
-    return;
-  }
-
-  if (file.kind !== "text" || typeof file.text !== "string") {
-    hint(area, file.reason || "该文件仅显示基本信息");
-    return;
-  }
+  if (renderFileContent(area, file)) return;
 
   const wrap = node("div", null, "pf-editor-wrap");
+  if (file.truncated) wrap.append(node("p", "已显示部分内容，可使用默认应用打开完整文件。", "pf-hint"));
   const liveDiff =
     typeof snapshotText === "string" ? computeLineDiff(snapshotText, file.text) : null;
 
@@ -653,15 +636,16 @@ function openExpandedPreview(path, file, change) {
   const copyBtn = dlg.querySelector("[data-copy]");
   copyBtn.onclick = async () => {
     try {
-      await api.copyText(path);
+      await api.copyText(file.path || path);
       copyBtn.textContent = "已复制";
       setTimeout(() => { copyBtn.textContent = "复制路径"; }, 1200);
     } catch {
       copyBtn.textContent = "复制失败";
     }
   };
+  if (file.path) { const bar=node("div",null,"cp-file-actions");appendFileActions(bar,()=>file.path);dlg.insertBefore(bar,previewArea); }
   dlg.querySelector("[data-close]").onclick = () => dlg.close();
-  dlg.addEventListener("close", () => dlg.remove(), { once: true });
+  dlg.addEventListener("close", () => { releaseFilePreview(previewArea); dlg.remove(); }, { once: true });
   document.body.append(dlg);
   dlg.showModal();
 }
@@ -698,23 +682,23 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
 
   const panel = node("aside", null, workspace ? "code-preview-panel" : "code-preview-panel is-floating");
   panel.id = "code-preview-panel";
-  panel.setAttribute("aria-label", "代码预览");
+  panel.setAttribute("aria-label", "文件预览");
   panel.tabIndex = -1;
 
   panel.innerHTML =
     '<header class="cp-head">' +
       '<div class="cp-head-brand">' +
-        '<span class="cp-title">代码预览</span>' +
+        '<span class="cp-title">文件预览</span>' +
         '<code class="cp-path" dir="ltr"></code>' +
         '<small class="cp-size"></small>' +
       '</div>' +
       '<div class="cp-actions">' +
         '<button type="button" class="pf-icon-btn" data-pro-only data-arch title="打开项目功能与调用关系">逻辑图</button>' +
         '<button type="button" class="pf-icon-btn" data-mode title="切换完整代码 / 仅看差异" hidden>差异</button>' +
-        '<button type="button" class="pf-icon-btn" data-copy title="复制相对路径" disabled>复制</button>' +
+        '<button type="button" class="pf-icon-btn" data-copy title="复制完整路径" disabled>复制</button>' +
         '<button type="button" class="pf-icon-btn" data-expand title="放大查看" disabled>放大</button>' +
         '<button type="button" class="pf-icon-btn" data-reload title="重新读取文件">↻</button>' +
-        '<button type="button" class="pf-icon-btn" data-close aria-label="关闭代码预览" title="关闭 (Esc)">×</button>' +
+        '<button type="button" class="pf-icon-btn" data-close aria-label="关闭文件预览" title="关闭 (Esc)">×</button>' +
       '</div>' +
     '</header>' +
     '<div class="cp-tabs" hidden></div>' +
@@ -733,6 +717,9 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   const reloadBtn = $("[data-reload]");
   const followBtn = createFollowToggleButton();
   actionsEl.insertBefore(followBtn, archBtn);
+  const fileBar = node("div",null,"cp-file-actions");
+  appendFileActions(fileBar, () => currentData?.path || absoluteFilePath(root,currentFile));
+  panel.insertBefore(fileBar,tabsEl);
 
   let closed = false;
   let currentFile = "";
@@ -751,7 +738,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     const ik = intentKey(key, currentFile);
     const intent = editIntents.get(ik) || null;
     const snap = preEditSnapshots.get(ik);
-    const snapshotText = snap && typeof snap.text === "string" ? snap.text : null;
+    const snapshotText = !currentData.truncated && snap && typeof snap.text === "string" ? snap.text : null;
 
     modeBtn.hidden = !(ch?.diffs?.length || (snapshotText !== null && snapshotText !== currentData.text));
     modeBtn.textContent = viewMode === "code" ? "差异" : "代码";
@@ -832,6 +819,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
       copyBtn.disabled = true;
       expandBtn.disabled = true;
       copyBtn.textContent = "复制";
+      releaseFilePreview(previewEl);
       hint(previewEl, "正在读取…");
     }
     renderTabs();
@@ -849,7 +837,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
       expandBtn.disabled = false;
       if (fromIntent && !preserveViewMode) {
         const snap = preEditSnapshots.get(intentKey(key, clean));
-        if (snap && file.kind === "text" && typeof file.text === "string" && snap.text !== file.text) {
+        if (snap && !file.truncated && file.kind === "text" && typeof file.text === "string" && snap.text !== file.text) {
           viewMode = "liveDiff";
         }
       }
@@ -883,6 +871,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     closed = true;
     ++reading;
     followButtons.delete(followBtn);
+    releaseFilePreview(previewEl);
     resizer.remove();
     panel.remove();
     if (activePreview?.panel === panel) activePreview = null;
@@ -959,7 +948,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     }
   };
   copyBtn.onclick = async () => {
-    const path = currentFile;
+    const path = currentData?.path || absoluteFilePath(root,currentFile);
     const req = reading;
     try {
       await api.copyText(path);
@@ -998,7 +987,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     onChangesUpdated,
     refreshBanner: renderCurrent,
     getCurrentFile: () => currentFile,
-    getCurrentText: () => (currentData?.kind === "text" && typeof currentData.text === "string" ? currentData.text : null),
+    getCurrentText: () => (currentData?.kind === "text" && !currentData.truncated && typeof currentData.text === "string" ? currentData.text : null),
   };
   await openFile(rel, opts);
 }
@@ -1390,6 +1379,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
             void openCodePreview(root, entryPath);
           });
         }
+        row.addEventListener("contextmenu", e => openFileContextMenu(e, absoluteFilePath(root,entryPath), () => row.click()));
         frag.append(row);
 
         if (isOpen) appendDir(entryPath, depth + 1);
@@ -1405,7 +1395,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
     if (visibleCount > 0) listEl.replaceChildren(frag);
     else hint(listEl, term ? "没有匹配的文件" : "没有可显示的文件");
     countEl.textContent = visibleCount + " 项" +
-      (rootTruncated ? " · 目录过大，仅显示部分结果" : " · 点击文件在独立代码面板预览");
+      (rootTruncated ? " · 目录过大，仅显示部分结果" : " · 点击文件在独立面板预览");
   }
 
   async function revealInTree(relPath) {

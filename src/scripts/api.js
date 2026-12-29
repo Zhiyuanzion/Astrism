@@ -1227,6 +1227,11 @@ export const api = {
   projectFilesList: (token, relative) => invokeCmd("project_files_list", { token, relative }),
   projectFilesPreview: (token, relative) => invokeCmd("project_files_preview", { token, relative }),
   projectFilesRevoke: (token) => invokeCmd("project_files_revoke", { token }),
+  localFilePreview: (path) => invokeCmd("local_file_preview", { path }),
+  localFileChunk: (path, offset) => invokeCmd("local_file_chunk", { path, offset }),
+  localPdfPage: (path, data, page) => invokeCmd("local_pdf_page", { path: path || null, data: path ? null : data, page }),
+  attachmentDocumentPreview: (name, data) => invokeCmd("attachment_document_preview", { name, data }),
+  localFileAction: (path, action) => invokeCmd("local_file_action", { path, action }),
   irisFeatureCatalog: (cwd,operation="list",request={}) => invokeCmd("iris_feature_catalog",{cwd,operation,request}),
   irisScanProjectArch: (cwd, { forceRefresh = false, useAi = false } = {}) =>
     invokeCmd("iris_scan_project_arch", { cwd, forceRefresh, useAi }),

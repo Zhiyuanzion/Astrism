@@ -21,6 +21,7 @@ import {
   agentPermissionFor, agentServiceKey,
 } from "../chat-display.js";
 import { api } from "../api.js";
+import { absoluteFilePath, openFileContextMenu } from "./file-preview.js";
 import { openCodePreview, closeCodePreview, closeProjectFiles, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
   createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
@@ -5749,6 +5750,28 @@ export function initHerdrView(container, hooks = {}) {
     }});
   }
   for(const selector of ["#galaxia-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
+  function localLinkTarget(path) {
+    const cwd = activeSubView.startsWith("galaxia:") ? roomById(activeSubView.slice(8))?.project_dir : selectedLocalProject() || (activeSubView === "chat" ? sessionFor(store.herdr.selectedSessionId)?.cwd : null);
+    return { cwd, relative: changeRelativePath(cwd,path), absolute: absoluteFilePath(cwd,path) };
+  }
+  async function openLocalLink(path,target=localLinkTarget(path)) {
+    try {
+      if(target.relative && target.cwd) await openProjectFiles(target.cwd,target.relative);
+      else if(target.absolute) await showAttachmentPreview({name:target.absolute.replaceAll("\\","/").split("/").pop(),path:target.absolute,external:true,size:0});
+      else controls?.setNotice?.("找不到文件所在的项目目录。可右键复制路径。" );
+    } catch(err) { controls?.setNotice?.(String(err?.message||err)); }
+  }
+  container.addEventListener("contextmenu", e => {
+    const link=e.target.closest(".md-local-link[data-local-path]");
+    if(!link)return;
+    const path=link.dataset.localPath||"",target=localLinkTarget(path);
+    if(target.absolute)openFileContextMenu(e,target.absolute,()=>openLocalLink(path,target));
+  });
+  container.addEventListener("click", e => {
+    const link=e.target.closest(".md-local-link[data-local-path]");
+    if (!link) return; e.preventDefault(); e.stopPropagation();
+    if(link.dataset.localPath)void openLocalLink(link.dataset.localPath);
+  },true);
   chatPaneEl.addEventListener("click", async (e) => {
     const review=e.target.closest("[data-git-review]");
     if(review){
@@ -5757,34 +5780,6 @@ export function initHerdrView(container, hooks = {}) {
     }
     const earlier = e.target.closest("[data-load-earlier]");
     if (earlier) { await loadEarlier(earlier); return; }
-    const localLink = e.target.closest(".md-local-link[data-local-path]");
-    if (localLink) {
-      const path = localLink.dataset.localPath || "";
-      if (!path) return;
-      const imgExt = /\.(png|jpe?g|gif|webp)$/i.exec(path);
-      if (imgExt && /^[a-zA-Z]:[\\/]/.test(path)) {
-        const extLower = imgExt[1].toLowerCase();
-        const mime = extLower === "png" ? "image/png" : extLower === "gif" ? "image/gif" : extLower === "webp" ? "image/webp" : "image/jpeg";
-        const name = path.replaceAll("\\", "/").split("/").filter(Boolean).pop() || "image";
-        void showAttachmentPreview({ id: "", name, path, mime, size: 0, external: true, imported: true });
-        return;
-      }
-      const sid = feed?.sid;
-      const cwd = projectForChanges(sid);
-      const relative = changeRelativePath(cwd, path);
-      try {
-        if (relative && cwd) {
-          await openProjectFiles(cwd, relative);
-        } else {
-          const copied = await copyTextToClipboard(path);
-          controls?.setNotice?.(copied ? `已复制路径：${path}` : "无法打开此路径");
-        }
-      } catch {
-        const copied = await copyTextToClipboard(path);
-        controls?.setNotice?.(copied ? `无法预览，已复制路径：${path}` : "无法打开此路径");
-      }
-      return;
-    }
     const copyChange = e.target.closest("[data-copy-change]");
     const openChange = e.target.closest("[data-open-change]");
     if (copyChange || openChange) {
