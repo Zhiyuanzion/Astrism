@@ -16,6 +16,48 @@ const PROBLEM_LABELS = {
 };
 const EMPTY_CATALOG_RETRY_MS = 30_000;
 
+let codexFastState = { loaded: false, enabled: false, busy: false, pending: null };
+const codexFastListeners = new Set();
+function notifyCodexFast() {
+  for (const fn of [...codexFastListeners]) fn();
+}
+async function ensureCodexFastMode() {
+  if (codexFastState.loaded) return codexFastState.enabled;
+  if (codexFastState.pending) return codexFastState.pending;
+  codexFastState.pending = (async () => {
+    try {
+      const list = await api.pluginList();
+      const codex = Array.isArray(list) ? list.find((p) => p?.id === "agent-codex") : null;
+      codexFastState.enabled = Boolean(codex?.settings?.fast_mode);
+      codexFastState.loaded = true;
+    } catch {
+      // Ignore transient load error; allow retry on next mount.
+    } finally {
+      codexFastState.pending = null;
+      notifyCodexFast();
+    }
+    return codexFastState.enabled;
+  })();
+  return codexFastState.pending;
+}
+async function toggleCodexFastMode() {
+  if (codexFastState.busy) return;
+  const prev = codexFastState.enabled;
+  const next = !prev;
+  codexFastState.busy = true;
+  codexFastState.enabled = next;
+  codexFastState.loaded = true;
+  notifyCodexFast();
+  try {
+    await api.pluginConfigure("agent-codex", { settings: { fast_mode: next } });
+  } catch {
+    codexFastState.enabled = prev;
+  } finally {
+    codexFastState.busy = false;
+    notifyCodexFast();
+  }
+}
+
 function catalogProblemMessage(cached) {
   if (!cached) return "";
   if (cached.warning) return cached.warning;
@@ -270,14 +312,17 @@ function groupEmbeddedModelOptions(options) {
   });
 }
 
-export function mountModelThinkingPopover(hostEl, { agent, options, currentModel, currentThinking, onChange, hypernova }) {
+export function mountModelThinkingPopover(hostEl, { agent = "", options = [], currentModel, currentThinking, onChange, hypernova, thinkingForModel = null, emptyLabel: customEmptyLabel = "" }) {
   if (!hostEl) return;
-  const cached = catalogFor(agent);
-  const cap = getAgentCapabilities(agent);
-  const isEmbedded = Boolean(cached?.thinkingEmbedded || cap?.thinkingEmbedded);
+  const customMode = typeof thinkingForModel === "function";
+  const cached = customMode ? null : catalogFor(agent);
+  const cap = customMode ? null : getAgentCapabilities(agent);
+  const isEmbedded = !customMode && Boolean(cached?.thinkingEmbedded || cap?.thinkingEmbedded);
+  const isAureole = !customMode && catalogKey(agent) === "native";
+  const isCodex = !customMode && catalogKey(agent) === "codex";
   hostEl.innerHTML = `
     <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
-      <span class="model-picker-label"></span><span class="mtp-level"></span>
+      <span class="model-picker-label"></span><span class="mtp-level"></span><span class="mtp-fast-badge" data-mtp-fast-badge hidden title="Codex 快速模式已开启">⚡</span>
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
     <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
@@ -288,20 +333,50 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
       </div>
       <div class="model-popover-list" data-mtp-models></div>
       <div data-mtp-think-section></div>
+      ${isCodex ? `<div class="codex-fast-row" data-codex-fast-row>
+        <div class="codex-fast-copy">
+          <span class="codex-fast-title"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M13 2 4.5 13.2h6.2L9.8 22l9.7-11.8h-6.3L13 2Z"/></svg>快速模式</span>
+          <span class="codex-fast-sub">service_tier=fast · 更快响应</span>
+        </div>
+        <button type="button" role="switch" aria-checked="false" class="codex-fast-switch" data-codex-fast-toggle aria-label="开启 Codex 快速模式"><i></i></button>
+      </div>` : ""}
       <div class="mtp-flyout is-hidden" data-mtp-flyout role="menu" aria-label="Thinking effort"></div>
     </div>`;
   const trigger = hostEl.querySelector("[data-mtp-trigger]");
-  trigger.disabled = !cached || cached.source === "pending";
+  trigger.disabled = !customMode && (!cached || cached.source === "pending");
   const menu = hostEl.querySelector("[data-mtp-menu]");
   const search = menu.querySelector("input");
   const list = menu.querySelector("[data-mtp-models]");
   const levelsHost = menu.querySelector("[data-mtp-think-section]");
   const flyout = menu.querySelector("[data-mtp-flyout]");
-  const isAureole = catalogKey(agent) === "native";
+  const fastBadge = trigger.querySelector("[data-mtp-fast-badge]");
+  const fastToggle = menu.querySelector("[data-codex-fast-toggle]");
+  const fastRow = menu.querySelector("[data-codex-fast-row]");
   let aureoleOrbit = null;
   let ordinaryOrbit = null;
   let groupedEntries = [];
   let flyoutCloseTimer = null;
+  const paintFastMode = () => {
+    if (!isCodex) return;
+    const on = Boolean(codexFastState.enabled);
+    if (fastBadge) fastBadge.hidden = !on;
+    trigger.classList.toggle("is-fast-mode", on);
+    if (fastRow) fastRow.classList.toggle("is-on", on);
+    if (fastToggle) {
+      fastToggle.setAttribute("aria-checked", String(on));
+      fastToggle.disabled = codexFastState.busy;
+    }
+  };
+  if (isCodex) {
+    const onFastSync = () => {
+      if (!hostEl.isConnected) { codexFastListeners.delete(onFastSync); return; }
+      paintFastMode();
+    };
+    codexFastListeners.add(onFastSync);
+    fastToggle?.addEventListener("click", (e) => { e.stopPropagation(); toggleCodexFastMode(); });
+    paintFastMode();
+    ensureCodexFastMode();
+  }
 
   const hideFlyout = () => {
     clearTimeout(flyoutCloseTimer);
@@ -343,11 +418,14 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     const selected = options.find((o) => o.value === currentModel);
     const hn = isAureole ? hypernova?.snapshot() : null;
     trigger.classList.toggle("is-hypernova-mode", Boolean(hn?.enabled));
+    trigger.classList.toggle("is-persistent-mode", !hn?.enabled && currentThinking === "persistent");
+    trigger.classList.toggle("is-ultra-mode", !hn?.enabled && currentThinking === "ultra");
+    paintFastMode();
     const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
-    const { levels } = catalogThinkingFor(agent, currentModel);
+    const levels = customMode ? (thinkingForModel(currentModel) || []) : catalogThinkingFor(agent, currentModel).levels;
     const nativeDefault = cached?.models.find((m) => m.id === currentModel)?.default_thinking;
-    const problemMsg = catalogProblemMessage(cached);
-    const baseTitle = currentModel || "使用 Agent 默认模型";
+    const problemMsg = customMode ? "" : catalogProblemMessage(cached);
+    const baseTitle = currentModel || customEmptyLabel || "使用 Agent 默认模型";
     trigger.title = problemMsg ? `${baseTitle} — ${problemMsg}` : baseTitle;
     if (parsedSelected) {
       trigger.querySelector(".model-picker-label").textContent = parsedSelected.baseLabel;
@@ -357,7 +435,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
         ? "读取模型中…"
         : !options.length && (cached?.problem || cached?.source === "error")
           ? (PROBLEM_LABELS[cached?.problem] || "模型读取失败")
-          : "默认模型";
+          : (customEmptyLabel || "默认模型");
       trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || cached?.configuredLabel || emptyLabel;
       trigger.querySelector(".mtp-level").textContent = isAureole && hn?.enabled ? "Hypernova" : (isAureole && currentThinking) || levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
     }
@@ -390,6 +468,7 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     if (!ordinaryLevels.length) return;
     if (!ordinaryOrbit) ordinaryOrbit = mountAureoleEffort(levelsHost, {
       ordinary: true,
+      codex: isCodex,
       onEffort: effort => {
         if (isEmbedded) {
           const group = groupEmbeddedModelOptions(options).find(
@@ -590,8 +669,13 @@ export function mountModelThinkingPopover(hostEl, { agent, options, currentModel
     if (!modelBtn && !thinkBtn) return;
     if (modelBtn && modelBtn.dataset.mtpModelVal !== currentModel) {
       currentModel = modelBtn.dataset.mtpModelVal;
-      const defaults = agentDefaultModel(agent);
-      currentThinking = currentModel === defaults.model ? defaults.thinking : modelChoice(agent, currentModel, null).thinking;
+      if (customMode) {
+        const nextLevels = thinkingForModel(currentModel) || [];
+        if (currentThinking && !nextLevels.includes(currentThinking)) currentThinking = null;
+      } else {
+        const defaults = agentDefaultModel(agent);
+        currentThinking = currentModel === defaults.model ? defaults.thinking : modelChoice(agent, currentModel, null).thinking;
+      }
     }
     if (thinkBtn) currentThinking = thinkBtn.dataset.mtpThinkVal || null;
     paintSelection();

@@ -10,6 +10,8 @@ import lumen from "./lumen/manifest.js";
 import mirage from "./mirage/manifest.js";
 import spark from "./spark/manifest.js";
 import galaxia from "./galaxia/manifest.js";
+import stella from "./stella/manifest.js";
+import swarmRooms from "./swarm-rooms/manifest.js";
 import agentClaude from "./agent-claude/manifest.js";
 import agentCodex from "./agent-codex/manifest.js";
 import agentPi from "./agent-pi/manifest.js";
@@ -62,6 +64,14 @@ export const bundled = [
   {
     manifest: galaxia,
     load: () => import("./galaxia/index.js"),
+  },
+  {
+    manifest: stella,
+    load: () => import("./stella/index.js"),
+  },
+  {
+    manifest: swarmRooms,
+    load: () => import("./swarm-rooms/index.js"),
   },
   {
     manifest: agentClaude,

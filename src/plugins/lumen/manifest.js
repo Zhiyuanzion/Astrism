@@ -97,13 +97,6 @@ export default {
       default: true,
     },
     {
-      key: "auto_extract_requirements",
-      label: "自动提取用户需求",
-      hint: "从对话与协作记录中辅助提取需求条目",
-      type: "checkbox",
-      default: true,
-    },
-    {
       key: "max_trail_items",
       label: "工作轨迹最大保留条数",
       type: "number",

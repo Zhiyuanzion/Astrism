@@ -1,11 +1,20 @@
 // Local packages are data, rendered with textContent. They never supply code,
 // CSS, URLs, IPC method names, or references to another plugin's storage.
 export const API_VERSION = 1;
+export function parseBoolSetting(value, fallback = true) {
+  if (typeof value === "boolean") return value;
+  const s = String(value ?? "").trim().toLowerCase();
+  if (s === "true" || s === "1" || s === "on" || s === "yes") return true;
+  if (s === "false" || s === "0" || s === "off" || s === "no") return false;
+  return fallback;
+}
 export const ID = /^[a-z][a-z0-9-]{1,47}$/;
 export const reserved = new Set(["herdr", "settings", "plugins", "constructor", "prototype"]);
 export const PACKAGE_LIMIT = 128 * 1024;
 export const targets = {
   workspace: "工作区",
+  stella: "Stella 助手",
+  swarmRooms: "多代理群聊",
   galaxia: "Galaxia",
   newChat: "新对话",
   settings: "设置",
@@ -50,6 +59,8 @@ export const customLogos = {
   mirage: `<path d="M14.4 12.2A5.2 5.2 0 0 1 9.1 5.1a5.6 5.6 0 1 0 7.2 7.1 5 5 0 0 1-1.9 0Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M16.8 4.1l.65 1.85 1.85.65-1.85.65-.65 1.85-.65-1.85-1.85-.65 1.85-.65Z" fill="currentColor"/><path d="M4 16.4c2.4-1.1 4.8 1.1 7.2 0s4.8 1.1 8.8 0" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/><path d="M6.2 19.6c2.1-.8 4.1.8 6.2 0s3.8.8 5.6 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.58"/>`,
   // Legacy alias for Mirage
   dreaming: `<path d="M14.4 12.2A5.2 5.2 0 0 1 9.1 5.1a5.6 5.6 0 1 0 7.2 7.1 5 5 0 0 1-1.9 0Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M16.8 4.1l.65 1.85 1.85.65-1.85.65-.65 1.85-.65-1.85-1.85-.65 1.85-.65Z" fill="currentColor"/><path d="M4 16.4c2.4-1.1 4.8 1.1 7.2 0s4.8 1.1 8.8 0" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/><path d="M6.2 19.6c2.1-.8 4.1.8 6.2 0s3.8.8 5.6 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.58"/>`,
+  // Stella: crisp four-point companion star
+  stella: `<path d="M12 2.4L14.35 9.65L21.6 12L14.35 14.35L12 21.6L9.65 14.35L2.4 12L9.65 9.65L12 2.4Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/>`,
   // Galaxia: tilted dual-orbit star cluster with Stella star core & orbiting agents
   galaxia: `<ellipse cx="12" cy="12" rx="9.2" ry="4.6" transform="rotate(-28 12 12)" fill="none" stroke="currentColor" stroke-width="1.35" opacity="0.55"/><ellipse cx="12" cy="12" rx="8.6" ry="3.8" transform="rotate(34 12 12)" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 2.5" opacity="0.42"/><path d="M12 6.8l1.25 3.95L17.2 12l-3.95 1.25L12 17.2l-1.25-3.95L6.8 12l3.95-1.25Z" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><circle cx="19.2" cy="7.4" r="1.5" fill="currentColor"/><circle cx="4.8" cy="16.4" r="1.35" fill="currentColor" opacity="0.88"/><circle cx="18.1" cy="16.8" r="1.15" fill="currentColor" opacity="0.72"/>`,
   // Spark: kinetic twin-spark flash with predictive velocity arc

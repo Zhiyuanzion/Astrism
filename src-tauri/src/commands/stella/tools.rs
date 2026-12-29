@@ -1,8 +1,7 @@
-//! Read-only tools automatically executed by Stella during
-//! `nexus_ask_brain`. Every tool in this module is strictly read-only, bounded
-//! in output/time, and enforces sensitive-file/system-path protections.
-//! Write operations, shell builds/tests, downloads, schedules, and agent
-//! dispatches remain gated behind explicit user approval (`stella-plan`).
+//! Tools executed by Stella during `stella_ask_brain` in work mode.
+//! Includes read-only inspection, safe local file writing/editing, Herdr agent
+//! session communication, and memory management, while enforcing sensitive-file
+//! and system-path protections.
 
 mod guide;
 mod discovery;
@@ -15,7 +14,9 @@ use crate::models::AppState;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use tauri::AppHandle;
 use tokio::process::Command;
 
 const MAX_DIR_ENTRIES: usize = 200;
@@ -317,6 +318,109 @@ pub fn definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "创建或写入本地文本文件（自动创建父目录，拦截敏感文件与系统/磁盘根目录）。用于新建文件、覆写或追加内容。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "目标文件的本地绝对路径。" },
+                        "content": { "type": "string", "description": "要写入的 UTF-8 文本内容。" },
+                        "append": { "type": "boolean", "description": "为 true 时追加到文件末尾，默认 false（覆写/新建）。" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "精确替换本地文本文件中的指定片段（target -> replacement）。默认要求 target 唯一匹配，避免误改；多处替换可传 replace_all=true。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "要修改的本地文件绝对路径。" },
+                        "target": { "type": "string", "description": "要替换的原文本片段（须精确匹配）。" },
+                        "replacement": { "type": "string", "description": "替换后的新文本。" },
+                        "replace_all": { "type": "boolean", "description": "是否替换所有匹配项，默认 false。" }
+                    },
+                    "required": ["path", "target", "replacement"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": "在本机执行非交互式 shell 命令（如检测 CLI 是否安装、运行 npm/cargo/git/脚本、创建目录等），返回 exit_code、stdout 与 stderr。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "要执行的命令行字符串。" },
+                        "cwd": { "type": "string", "description": "可选，命令工作目录的绝对路径；省略时使用当前绑定项目目录。" },
+                        "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 180, "description": "可选，超时秒数，默认 60，最大 180。" }
+                    },
+                    "required": ["command"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "send_to_session",
+                "description": "向已有 Herdr Agent 会话发送消息并获取回复（先用 list_sessions 获取 session_id）。对话内容会直接同步到该会话窗口。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "session_id": { "type": "string", "description": "目标会话 ID（来自 list_sessions，如 chat-...）。" },
+                        "message": { "type": "string", "description": "要发送给该 Agent 会话的消息内容。" },
+                        "model": { "type": "string", "description": "可选，覆盖该轮使用的模型。" },
+                        "thinking": { "type": "string", "description": "可选，覆盖该轮使用的思考等级。" }
+                    },
+                    "required": ["session_id", "message"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "create_agent_session",
+                "description": "新建一个 Herdr Agent 会话并立即发送首条消息，返回 session_id 与 Agent 回复。可用于直接委派单个 Agent 执行任务并与之对话。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "agent": { "type": "string", "description": "Agent 标识，如 native（Aureole）、codex、claude、pi、omp、dsh。" },
+                        "cwd": { "type": "string", "description": "项目目录的本地绝对路径；省略时使用当前绑定项目。" },
+                        "message": { "type": "string", "description": "发送给新会话的首条指令或消息。" },
+                        "title": { "type": "string", "description": "可选，会话标题。" },
+                        "model": { "type": "string", "description": "可选，指定模型 ID。" },
+                        "thinking": { "type": "string", "description": "可选，指定思考等级。" }
+                    },
+                    "required": ["agent", "message"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "manage_memory",
+                "description": "管理 Stella 长期记忆：新增（add）、删除单条（delete）或清空全部记忆（clear），同步更新 MEMORY.md 与 Mirage。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["add", "delete", "clear"], "description": "操作类型。" },
+                        "tag": { "type": "string", "description": "add 时的标签，如 偏好/项目/约束。" },
+                        "content": { "type": "string", "description": "add 时的记忆内容。" },
+                        "pinned": { "type": "boolean", "description": "add 时是否置顶，默认 false。" },
+                        "id": { "type": "string", "description": "delete 时的记忆 ID。" }
+                    },
+                    "required": ["action"]
+                }
+            }
+        }),
     ]
 }
 
@@ -429,6 +533,54 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
             };
             ("查看面板状态".to_string(), label.to_string())
         }
+        "write_file" => {
+            let p = str_arg("path");
+            let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
+            (
+                if append { "追加文件" } else { "写入文件" }.to_string(),
+                compact_path_label(p),
+            )
+        }
+        "edit_file" => {
+            let p = str_arg("path");
+            ("编辑文件".to_string(), compact_path_label(p))
+        }
+        "run_command" => {
+            let cmd = str_arg("command");
+            ("执行命令".to_string(), truncate_chars(cmd, 56))
+        }
+        "send_to_session" => {
+            let sid = str_arg("session_id");
+            let msg = str_arg("message");
+            (
+                "向会话发消息".to_string(),
+                format!("{} · {}", truncate_chars(sid, 20), truncate_chars(msg, 36)),
+            )
+        }
+        "create_agent_session" => {
+            let agent = str_arg("agent");
+            let msg = str_arg("message");
+            (
+                format!("新建 {} 会话", if agent.is_empty() { "Agent" } else { agent }),
+                truncate_chars(msg, 44),
+            )
+        }
+        "manage_memory" => {
+            let action = str_arg("action");
+            let label = match action {
+                "add" => "写入记忆",
+                "delete" => "删除记忆",
+                "clear" => "清空记忆",
+                _ => "管理记忆",
+            };
+            let detail = match action {
+                "add" => truncate_chars(str_arg("content"), 40),
+                "delete" => truncate_chars(str_arg("id"), 28),
+                "clear" => "清空全部长期记忆".to_string(),
+                _ => action.to_string(),
+            };
+            (label.to_string(), detail)
+        }
         other => (other.to_string(), truncate_chars(args_json, 48)),
     }
 }
@@ -439,11 +591,12 @@ pub async fn execute(
     name: &str,
     args_json: &str,
 ) -> Result<(String, String), String> {
-    execute_scoped(state, name, args_json, &ToolContext::default()).await
+    execute_scoped(state, None, name, args_json, &ToolContext::default()).await
 }
 
 pub(crate) async fn execute_scoped(
     state: &AppState,
+    app: Option<&AppHandle>,
     name: &str,
     args_json: &str,
     context: &ToolContext<'_>,
@@ -467,7 +620,13 @@ pub(crate) async fn execute_scoped(
         "query_agent_status" => status::query(state, &args).await,
         "read_session" => exec_read_session(&args).await,
         "inspect_hub_state" => exec_inspect_hub_state(state, &args).await,
-        _ => Err(format!("未知的只读工具: {name}")),
+        "write_file" => exec_write_file(&args).await,
+        "edit_file" => exec_edit_file(&args).await,
+        "run_command" => exec_run_command(&args, context).await,
+        "send_to_session" => exec_send_to_session(state, app, &args).await,
+        "create_agent_session" => exec_create_agent_session(state, app, &args, context).await,
+        "manage_memory" => exec_manage_memory(state, &args).await,
+        _ => Err(format!("未知工具: {name}")),
     }
 }
 
@@ -1856,6 +2015,443 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
     Ok((out, detail))
 }
 
+fn validate_safe_write_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("请提供本地绝对路径".to_string());
+    }
+    if is_drive_or_fs_root(&path) {
+        return Err("出于安全限制，不允许直接操作磁盘根目录".to_string());
+    }
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err("出于安全限制，写入路径不能包含 '..'".to_string());
+            }
+            Component::Normal(seg) => {
+                let lower = seg.to_string_lossy().to_ascii_lowercase();
+                if BLOCKED_PATH_SEGMENTS.contains(&lower.as_str()) {
+                    return Err(format!("出于安全策略，禁止写入敏感或系统路径: {}", seg.to_string_lossy()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "目标路径必须包含有效文件名".to_string())?;
+    if is_sensitive_filename(fname) {
+        return Err(format!("出于安全策略，禁止写入敏感文件: {fname}"));
+    }
+    if path.exists() {
+        let canonical = fs::canonicalize(&path).map_err(|e| format!("无法访问目标路径: {e}"))?;
+        if canonical.is_dir() {
+            return Err("目标路径是目录，无法作为文件写入".to_string());
+        }
+        return Ok(canonical);
+    }
+    if let Some(parent) = path.parent() {
+        if parent.exists() {
+            let canonical_parent = fs::canonicalize(parent).map_err(|e| format!("无法访问父目录: {e}"))?;
+            for comp in canonical_parent.components() {
+                if let Component::Normal(seg) = comp {
+                    let lower = seg.to_string_lossy().to_ascii_lowercase();
+                    if BLOCKED_PATH_SEGMENTS.contains(&lower.as_str()) {
+                        return Err(format!("出于安全策略，禁止写入敏感或系统路径: {}", seg.to_string_lossy()));
+                    }
+                }
+            }
+            return Ok(canonical_parent.join(fname));
+        }
+    }
+    Ok(path)
+}
+
+async fn exec_write_file(args: &Value) -> Result<(String, String), String> {
+    let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
+    let content = args
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "缺少 content 参数".to_string())?;
+    let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
+    let path = validate_safe_write_path(raw_path)?;
+    let content_owned = content.to_string();
+    let path_for_io = path.clone();
+
+    let (bytes, lines) = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+        if let Some(parent) = path_for_io.parent() {
+            if !parent.exists() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败: {e}"))?;
+            }
+        }
+        if append {
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path_for_io)
+                .map_err(|e| format!("打开文件失败: {e}"))?;
+            file.write_all(content_owned.as_bytes())
+                .map_err(|e| format!("追加文件失败: {e}"))?;
+        } else {
+            fs::write(&path_for_io, content_owned.as_bytes())
+                .map_err(|e| format!("写入文件失败: {e}"))?;
+        }
+        Ok((content_owned.len(), content_owned.lines().count()))
+    })
+    .await
+    .map_err(|e| format!("写入任务失败: {e}"))??;
+
+    let clean = display_clean_path(&path);
+    let out = json!({
+        "ok": true,
+        "path": clean,
+        "mode": if append { "append" } else { "write" },
+        "bytes": bytes,
+        "lines": lines,
+    })
+    .to_string();
+    let detail = format!("{} {} ({bytes} B)", if append { "追加" } else { "写入" }, compact_path_label(&clean));
+    Ok((out, detail))
+}
+
+async fn exec_edit_file(args: &Value) -> Result<(String, String), String> {
+    let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
+    let target = args
+        .get("target")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "target 不能为空".to_string())?;
+    let replacement = args
+        .get("replacement")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "缺少 replacement 参数".to_string())?;
+    let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+    let path = validate_safe_path(raw_path, true, false)?;
+    let target_owned = target.to_string();
+    let replacement_owned = replacement.to_string();
+    let path_for_io = path.clone();
+
+    let count = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let original = fs::read_to_string(&path_for_io)
+            .map_err(|e| format!("读取文本文件失败: {e}"))?;
+        let matches = original.matches(&target_owned).count();
+        if matches == 0 {
+            return Err("未在文件中找到精确匹配的 target 片段".to_string());
+        }
+        if matches > 1 && !replace_all {
+            return Err(format!("target 在文件中出现了 {matches} 次；请提供更多上下文使其唯一，或设置 replace_all=true"));
+        }
+        let updated = if replace_all {
+            original.replace(&target_owned, &replacement_owned)
+        } else {
+            original.replacen(&target_owned, &replacement_owned, 1)
+        };
+        fs::write(&path_for_io, updated.as_bytes())
+            .map_err(|e| format!("保存修改失败: {e}"))?;
+        Ok(if replace_all { matches } else { 1 })
+    })
+    .await
+    .map_err(|e| format!("编辑任务失败: {e}"))??;
+
+    let clean = display_clean_path(&path);
+    let out = json!({
+        "ok": true,
+        "path": clean,
+        "replacements": count,
+    })
+    .to_string();
+    let detail = format!("替换 {count} 处 · {}", compact_path_label(&clean));
+    Ok((out, detail))
+}
+
+async fn exec_run_command(args: &Value, context: &ToolContext<'_>) -> Result<(String, String), String> {
+    let command = args
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "command 不能为空".to_string())?;
+    let timeout_secs = args
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(60)
+        .clamp(1, 180);
+    let cwd_raw = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(context.cwd);
+    let cwd_path = match cwd_raw {
+        Some(raw) => Some(validate_safe_path(raw, false, true)?),
+        None => None,
+    };
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        #[allow(unused_imports)]
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-lc", command]);
+        c
+    };
+
+    if let Some(ref dir) = cwd_path {
+        cmd.current_dir(dir);
+    }
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
+        .await
+        .map_err(|_| format!("命令执行超时（>{timeout_secs}s）"))?
+        .map_err(|e| format!("启动命令失败: {e}"))?;
+
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = truncate_chars(&String::from_utf8_lossy(&output.stdout), 12_000);
+    let stderr = truncate_chars(&String::from_utf8_lossy(&output.stderr), 6_000);
+    let out = json!({
+        "ok": output.status.success(),
+        "exit_code": code,
+        "cwd": cwd_path.as_ref().map(|p| display_clean_path(p)),
+        "stdout": stdout,
+        "stderr": stderr,
+    })
+    .to_string();
+    let detail = if output.status.success() {
+        format!("exit 0 · {}", truncate_chars(command, 36))
+    } else {
+        format!("exit {code} · {}", truncate_chars(command, 36))
+    };
+    Ok((out, detail))
+}
+
+async fn exec_send_to_session(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    args: &Value,
+) -> Result<(String, String), String> {
+    let app = app.ok_or_else(|| "当前上下文不支持向 Agent 会话发消息".to_string())?;
+    let session_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "session_id 不能为空".to_string())?
+        .to_string();
+    let message = args
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "message 不能为空".to_string())?
+        .to_string();
+    let model = args
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let thinking = args
+        .get("thinking")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let res = crate::commands::herdr::send_agent_session_internal(
+        app,
+        state,
+        session_id.clone(),
+        message,
+        model,
+        thinking,
+        None,
+        None,
+        None,
+    )
+    .await?;
+
+    let reply = res
+        .get("reply")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let out = json!({
+        "ok": true,
+        "session_id": session_id,
+        "reply": truncate_chars(&reply, 12_000),
+        "model": res.get("actual_model").or_else(|| res.get("model")),
+        "thinking": res.get("actual_thinking").or_else(|| res.get("thinking")),
+    })
+    .to_string();
+    let detail = format!("已回复（{} 字）", reply.chars().count());
+    Ok((out, detail))
+}
+
+async fn exec_create_agent_session(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    args: &Value,
+    context: &ToolContext<'_>,
+) -> Result<(String, String), String> {
+    let app = app.ok_or_else(|| "当前上下文不支持创建 Agent 会话".to_string())?;
+    let agent = args
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "agent 不能为空".to_string())?
+        .to_string();
+    let message = args
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "message 不能为空".to_string())?
+        .to_string();
+    let cwd = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(context.cwd)
+        .ok_or_else(|| "请提供项目目录 cwd（当前未绑定项目）".to_string())?
+        .to_string();
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let model = args
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let thinking = args
+        .get("thinking")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let session = crate::commands::herdr::create_agent_session_internal(
+        app,
+        state,
+        agent.clone(),
+        cwd,
+        title,
+        model.clone(),
+        thinking.clone(),
+    )
+    .await?;
+
+    let res = crate::commands::herdr::send_agent_session_internal(
+        app,
+        state,
+        session.id.clone(),
+        message,
+        model,
+        thinking,
+        None,
+        None,
+        None,
+    )
+    .await?;
+
+    let reply = res
+        .get("reply")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let out = json!({
+        "ok": true,
+        "session_id": session.id,
+        "agent": session.agent,
+        "title": session.title,
+        "cwd": session.cwd,
+        "reply": truncate_chars(&reply, 12_000),
+    })
+    .to_string();
+    let detail = format!("{} · {}（{} 字）", session.agent, truncate_chars(&session.id, 18), reply.chars().count());
+    Ok((out, detail))
+}
+
+async fn exec_manage_memory(state: &AppState, args: &Value) -> Result<(String, String), String> {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    match action {
+        "add" => {
+            let tag = args
+                .get("tag")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("通用")
+                .to_string();
+            let content = args
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "add 操作需要提供 content".to_string())?
+                .to_string();
+            let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            let memory = super::missions::new_memory(tag.clone(), content.clone(), pinned);
+            let id = memory.id.clone();
+            super::edit_state(state, |nexus| {
+                nexus.memories.insert(0, memory.clone());
+                Ok(())
+            })
+            .await?;
+            crate::plugins::mirage::mirror_stella_add(state, &memory).await;
+            let out = json!({ "ok": true, "action": "add", "id": id, "tag": tag, "pinned": pinned }).to_string();
+            Ok((out, format!("已记录 [{tag}]")))
+        }
+        "delete" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "delete 操作需要提供 id".to_string())?
+                .to_string();
+            super::edit_state(state, |nexus| {
+                nexus.memories.retain(|m| m.id != id);
+                Ok(())
+            })
+            .await?;
+            crate::plugins::mirage::mirror_stella_delete(state, &id).await;
+            let out = json!({ "ok": true, "action": "delete", "id": id }).to_string();
+            Ok((out, format!("已删除记忆 {id}")))
+        }
+        "clear" => {
+            super::missions::clear_memories_internal(state).await?;
+            let out = json!({ "ok": true, "action": "clear" }).to_string();
+            Ok((out, "已清空全部长期记忆".to_string()))
+        }
+        _ => Err("manage_memory 的 action 只能是 add、delete 或 clear".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1926,10 +2522,10 @@ mod tests {
         };
         let known=vec![KnownProject{path:target.clone(),name:"星群工程".into()}];
         let context=ToolContext{known_projects:&known,..Default::default()};
-        let (raw,_)=execute_scoped(&state,"list_projects","{}",&context).await.unwrap();
+        let (raw,_)=execute_scoped(&state,None,"list_projects","{}",&context).await.unwrap();
         let result:Value=serde_json::from_str(&raw).unwrap();
         assert_eq!(result["returned_projects"],2);
-        let (raw,_)=execute_scoped(&state,"list_projects",r#"{"scope":"search","query":"星群工程"}"#,&context).await.unwrap();
+        let (raw,_)=execute_scoped(&state,None,"list_projects",r#"{"scope":"search","query":"星群工程"}"#,&context).await.unwrap();
         let result:Value=serde_json::from_str(&raw).unwrap();
         assert_eq!(result["returned_projects"],1);
         assert_eq!(result["history"],"not_requested");
@@ -1937,13 +2533,13 @@ mod tests {
         assert!(result["projects"][0]["is_git"].is_null());
         assert!(result["projects"][0]["path"].as_str().unwrap().contains("Astrism"));
         assert!(!raw.contains("Unrelated"));
-        let (raw,_)=execute_scoped(&state,"list_projects",r#"{"scope":"all"}"#,&context).await.unwrap();
+        let (raw,_)=execute_scoped(&state,None,"list_projects",r#"{"scope":"all"}"#,&context).await.unwrap();
         let result:Value=serde_json::from_str(&raw).unwrap();
         assert_eq!(result["returned_projects"],2);
         assert_eq!(result["history"],"not_requested");
         assert!(result["projects"].as_array().unwrap().iter().all(|p| p["is_git"].is_null()));
         let current=ToolContext{cwd:Some(&target),known_projects:&known,..Default::default()};
-        let (raw,_)=execute_scoped(&state,"list_projects","{}",&current).await.unwrap();
+        let (raw,_)=execute_scoped(&state,None,"list_projects","{}",&current).await.unwrap();
         assert!(!raw.contains("Unrelated"));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2301,7 +2897,7 @@ mod tests {
     }
 
     #[test]
-    fn definitions_expose_all_ten_readonly_tools() {
+    fn definitions_expose_all_stella_work_tools() {
         let defs = definitions();
         let names: Vec<&str> = defs
             .iter()
@@ -2322,7 +2918,70 @@ mod tests {
                 "query_agent_status",
                 "read_session",
                 "inspect_hub_state",
+                "write_file",
+                "edit_file",
+                "run_command",
+                "send_to_session",
+                "create_agent_session",
+                "manage_memory",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn write_and_edit_file_tools_work_and_block_secrets() {
+        let dir = make_temp_dir("write-edit");
+        let file = dir.join("nested").join("note.txt");
+
+        let (out, _) = exec_write_file(&json!({
+            "path": file.to_string_lossy(),
+            "content": "hello\nworld\nhello\n"
+        }))
+        .await
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nworld\nhello\n");
+
+        // Duplicate target without replace_all should fail safely.
+        assert!(exec_edit_file(&json!({
+            "path": file.to_string_lossy(),
+            "target": "hello",
+            "replacement": "hi"
+        }))
+        .await
+        .is_err());
+
+        // Unique target succeeds.
+        exec_edit_file(&json!({
+            "path": file.to_string_lossy(),
+            "target": "world",
+            "replacement": "stella"
+        }))
+        .await
+        .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nstella\nhello\n");
+
+        // replace_all succeeds.
+        exec_edit_file(&json!({
+            "path": file.to_string_lossy(),
+            "target": "hello",
+            "replacement": "hi",
+            "replace_all": true
+        }))
+        .await
+        .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hi\nstella\nhi\n");
+
+        // Sensitive filename is blocked.
+        let secret = dir.join(".env");
+        assert!(exec_write_file(&json!({
+            "path": secret.to_string_lossy(),
+            "content": "SECRET=1"
+        }))
+        .await
+        .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

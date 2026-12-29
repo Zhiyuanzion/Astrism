@@ -23,9 +23,8 @@ use futures_util::future::join_all;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, Semaphore};
 
-// Zero means the user did not specify a turn or handoff limit.
-const DEFAULT_MAX_TURNS: u32 = 0;
-const DEFAULT_MAX_HANDOFFS: u32 = 0;
+const DEFAULT_MAX_TURNS: u32 = 12;
+const DEFAULT_MAX_HANDOFFS: u32 = 4;
 
 pub(super) fn default_max_concurrency() -> u32 {
     let cpus = std::thread::available_parallelism()
@@ -564,116 +563,6 @@ fn insert_room(nexus: &mut StellaState, room: GalaxiaRoom) -> Result<(), String>
     Ok(())
 }
 
-fn build_turn_argv(
-    cfg: &HubConfig,
-    canonical: &str,
-    model: Option<&str>,
-    thinking: Option<&str>,
-    permission_mode: Option<&str>,
-    prompt: &str,
-    system_prompt: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let _ = check_agent_enabled(cfg, canonical)?;
-    if canonical == "native" { return Err("Aureole 不使用 CLI argv".into()); }
-    let spec_meta = agent_plugins::spec_for(canonical)
-        .ok_or_else(|| format!("未注册的 Agent 插件：{canonical}"))?;
-    let mut plugin_cfg = cfg.plugins.agent_config(canonical);
-
-    if let Some(mode) = permission_mode.map(str::trim).filter(|s| !s.is_empty()) {
-        if mode != "inherit" {
-            if !spec_meta.permissions.iter().any(|p| p.value == mode) {
-                return Err(format!(
-                    "{} 不支持的权限模式：{mode}",
-                    display_name(canonical)
-                ));
-            }
-            plugin_cfg.permission_mode = mode.to_string();
-        }
-    }
-
-    let effective_thinking = match thinking.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(level) => {
-            if spec_meta.thinking_embedded {
-                None
-            } else if !spec_meta.thinking_levels.is_empty()
-                && !spec_meta.thinking_levels.contains(&level)
-            {
-                return Err(format!(
-                    "{} 不支持的思考等级：{level}",
-                    display_name(canonical)
-                ));
-            } else {
-                Some(level)
-            }
-        }
-        None => None,
-    };
-
-    let dkey = dispatch_key(canonical);
-    let pi_entry = if canonical == "pi" {
-        let custom = plugin_cfg.cli_path.trim();
-        if !custom.is_empty() && Path::new(custom).is_file() {
-            Some(custom.to_string())
-        } else {
-            agents::pi::cli_entry().map(|p| p.to_string_lossy().into_owned())
-        }
-    } else {
-        None
-    };
-
-    let turn_spec = agents::TurnSpec {
-        agent_session_id: None,
-        model: model.map(str::trim).filter(|s| !s.is_empty()),
-        thinking: effective_thinking,
-        ephemeral: true,
-        prompt: prompt.trim(),
-    };
-
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut argv = agents::turn_argv_for_with_options(
-        dkey,
-        &turn_spec,
-        pi_entry.as_deref(),
-        None,
-        &plugin_cfg,
-        system_prompt,
-    )?;
-
-    #[cfg(windows)]
-    {
-        if matches!(dkey, "claude" | "dsh") {
-            if let Some(bin) = herdr::find_agent_executable_with_plugin(dkey, &plugin_cfg)
-                .filter(|p| p.ends_with(".cmd"))
-            {
-                let modules = Path::new(&bin)
-                    .parent()
-                    .unwrap_or(Path::new("."))
-                    .join("node_modules");
-                let claude = modules.join("@anthropic-ai/claude-code/bin/claude.exe");
-                let dsh = modules.join("@deepseek-ai/dsh/lib/bin.js");
-                if dkey == "claude" && claude.is_file() {
-                    argv[0] = claude.to_string_lossy().into_owned();
-                } else if dkey == "dsh" && dsh.is_file() {
-                    argv[0] = "node".to_string();
-                    argv.insert(1, dsh.to_string_lossy().into_owned());
-                }
-            } else if !plugin_cfg.cli_path.trim().is_empty()
-                && Path::new(plugin_cfg.cli_path.trim()).is_file()
-            {
-                argv[0] = plugin_cfg.cli_path.trim().to_string();
-            }
-        } else if !plugin_cfg.cli_path.trim().is_empty()
-            && Path::new(plugin_cfg.cli_path.trim()).is_file()
-            && canonical != "pi"
-        {
-            argv[0] = plugin_cfg.cli_path.trim().to_string();
-        }
-    }
-
-    Ok(argv)
-}
-
-
 pub(super) enum TurnExecutionError {
     EmptyOutput,
     Failed(String),
@@ -723,14 +612,7 @@ async fn execute_agent_turn_checked_result(
     }
     {
         let cfg = state.config.read().await;
-        if crate::commands::herdr::onboarding::installed(state, canonical)
-            .await
-            .ok()
-            .flatten()
-            .is_none()
-        {
-            check_agent_enabled(&cfg, canonical).map_err(TurnExecutionError::Failed)?;
-        }
+        check_agent_enabled(&cfg, canonical).map_err(TurnExecutionError::Failed)?;
     }
     let cwd_opt = Some(cwd.trim()).filter(|dir| !dir.is_empty());
     let invoke = crate::commands::agent_engine::invoke_headless(
@@ -755,6 +637,8 @@ async fn execute_agent_turn_checked_result(
         _ = async {
             loop {
                 let notified = ctrl.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 if ctrl.is_cancelled() {
                     return;
                 }
@@ -860,6 +744,8 @@ async fn wait_if_paused(
             return false;
         }
         let notified = ctrl.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         let (paused, changed_to_paused) = {
             let nexus = state.stella_state.read().await;
             let Some(run) = nexus
@@ -973,7 +859,7 @@ pub(crate) async fn cancel_hypernova_room(state:&AppState,app:Option<&AppHandle>
         let Ok(room)=galaxia_room_mut(m,room_id)else{return Ok(());};
         if crate::plugins::lumen::normalize_cwd(&room.project_dir)!=want{return Ok(());}
         let Some(run)=room.hive.as_mut()else{return Ok(());};
-        if run.source_session.as_deref()!=Some(sid)||run.turn!=turn||!matches!(run.status.as_str(),"running"|"paused"){return Ok(());}
+        if run.source_session.as_deref()!=Some(sid)||run.turn!=turn||!matches!(run.status.as_str(),"running"|"paused"|"awaiting_confirm"){return Ok(());}
         run.status="cancelled".into();run.paused=false;run.pending_dispersion=None;
         mark_pending_skipped(room,"Hypernova 已取消；未确认结果不自动重放");
         reset_all_members_waiting(room);room.updated_at_ms=now_ms();changed=true;Ok(())

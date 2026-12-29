@@ -37,7 +37,7 @@ use commands::{
     },
     stella::{
         stella_add_memory, stella_ask_brain, stella_interrupt_brain, stella_cancel_plan, stella_clear_chat,
-        stella_delete_memory, stella_delete_schedule, stella_dispatch_plan, stella_load_state, stella_read_docs,
+        stella_clear_memories, stella_delete_memory, stella_delete_schedule, stella_dispatch_plan, stella_load_state, stella_read_docs,
         stella_run_schedule_now, stella_set_brain, stella_toggle_memory_pin, stella_toggle_schedule,
         stella_update_profile, stella_upsert_schedule, stella_write_doc, galaxia_add_member,
         galaxia_clear_room, galaxia_create_room, galaxia_delete_room, galaxia_post_message,
@@ -609,6 +609,7 @@ pub fn run() {
             stella_dispatch_plan,
             stella_cancel_plan,
             stella_add_memory,
+            stella_clear_memories,
             stella_delete_memory,
             stella_toggle_memory_pin,
             stella_upsert_schedule,

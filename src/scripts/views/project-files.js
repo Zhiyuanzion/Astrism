@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { subscribeStore } from "../store.js";
+import { formatTime as formatTimeHmS, subscribeStore } from "../store.js";
 import { getService } from "../plugins/services.js";
 import { changeRelativePath, renderDiffElement } from "./herdr-changes.js";
 import { mountIrisArch, openArchModal } from "./iris-arch.js";
@@ -60,12 +60,6 @@ function createFollowToggleButton() {
 
 function intentKey(rootKey, relPath) {
   return `${rootKey.toLowerCase()}::${String(relPath || "").toLowerCase()}`;
-}
-
-function formatTimeHmS(ms) {
-  const d = new Date(ms || Date.now());
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 // Fast bounded line-based LCS diff comparing pre-edit snapshot vs current content.

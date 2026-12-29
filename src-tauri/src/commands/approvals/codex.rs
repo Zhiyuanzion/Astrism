@@ -28,6 +28,11 @@ pub(super) fn apply_system_prompt(cmd: &mut Command, prompt: Option<&str>) {
     }
 }
 
+/// Inject Codex Fast Mode (`service_tier="fast"`) override when enabled.
+pub(super) fn apply_fast_mode(cmd: &mut Command, enabled: bool) {
+    cmd.args(crate::plugins::agents::codex::fast_mode_args(enabled));
+}
+
 pub(super) struct Codex {
     model: Value,
     effort: Value,

@@ -461,6 +461,116 @@
   user-select: none;
 }
 
+.stella-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  gap: 2px;
+}
+
+.stella-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.stella-mode-btn:hover {
+  color: var(--ink);
+}
+
+.stella-mode-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.stella-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.stella-mode-badge.is-work {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.stella-mode-badge.is-chat {
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  border: 1px solid var(--line);
+}
+
+.stella-thinking-trace {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.stella-thinking-sum {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.stella-thinking-sum::-webkit-details-marker {
+  display: none;
+}
+
+.stella-thinking-sum::after {
+  content: "▾";
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ink-muted);
+  transition: transform 0.15s ease;
+}
+
+.stella-thinking-trace[open] > .stella-thinking-sum::after {
+  transform: rotate(180deg);
+}
+
+.stella-thinking-label {
+  font-weight: 600;
+  color: var(--ink-soft);
+  flex-shrink: 0;
+}
+
+.stella-thinking-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+.stella-thinking-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 12px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
 .stella-tool-live,
 .stella-tool-trace {
   border: 1px solid var(--line);

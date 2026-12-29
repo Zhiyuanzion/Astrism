@@ -86,7 +86,7 @@ export function sanitizeUrl(raw) {
   const value = String(raw ?? "").trim();
   if (!value) return "";
   if (/^[\s\u0000-\u001f]*(?:javascript|vbscript|data):/i.test(value)) return "";
-  if (value.startsWith("/") || value.startsWith("#") || value.startsWith("?")) return value;
+  if ((value.startsWith("/") && !value.startsWith("//")) || value.startsWith("#") || value.startsWith("?")) return value;
   try {
     const parsed = new URL(value);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;

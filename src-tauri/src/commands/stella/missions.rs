@@ -243,34 +243,36 @@ pub async fn stella_dispatch_plan(
                     let room_id = stella_id();
                     let now = now_ms();
                     let mut kickoff: Option<(String, Vec<Option<String>>)> = None;
-                    let mut initial_messages = Vec::new();
-                    if !opening.is_empty() {
-                        let mentions = parse_galaxia_mentions(&opening, &built_members);
-                        let msg_id = stella_id();
-                        initial_messages.push(GalaxiaMessage {
-                            id: msg_id.clone(),
-                            sender_type: "chief".to_string(),
-                            sender_name: started.chief_name.clone(),
-                            content: opening.clone(),
-                            mentions: mentions.clone(),
-                            timestamp_ms: now,
-                            ..GalaxiaMessage::default()
-                        });
-                        if !mentions.is_empty() {
-                            kickoff = Some((msg_id, mentions.into_iter().map(Some).collect()));
-                        }
-                    }
-                    let room = GalaxiaRoom {
+                    let mut room = GalaxiaRoom {
                         id: room_id.clone(),
                         title: room_title,
                         goal: room_goal,
                         project_dir: room_dir,
-                        members: built_members,
-                        messages: initial_messages,
+                        members: built_members.clone(),
+                        messages: Vec::new(),
                         created_at_ms: now,
                         updated_at_ms: now,
                         ..GalaxiaRoom::default()
                     };
+                    if !opening.is_empty() {
+                        let mentions = parse_galaxia_mentions(&opening, &built_members);
+                        let msg_id = stella_id();
+                        galaxia::push_room_message(
+                            &mut room,
+                            GalaxiaMessage {
+                                id: msg_id.clone(),
+                                sender_type: "chief".to_string(),
+                                sender_name: started.chief_name.clone(),
+                                content: opening.clone(),
+                                mentions: mentions.clone(),
+                                timestamp_ms: now,
+                                ..GalaxiaMessage::default()
+                            },
+                        );
+                        if !mentions.is_empty() {
+                            kickoff = Some((msg_id, mentions.into_iter().map(Some).collect()));
+                        }
+                    }
                     let room_id_for_step = room_id.clone();
                     edit_state(&state, |nexus| {
                         nexus.swarm_rooms.insert(0, room);
@@ -279,6 +281,7 @@ pub async fn stella_dispatch_plan(
                     })
                     .await?;
                     if let Some((anchor_id, targets)) = kickoff {
+                        let track_room_id = room_id.clone();
                         let chain = GalaxiaChain {
                             app: app.clone(),
                             room_id,
@@ -287,7 +290,8 @@ pub async fn stella_dispatch_plan(
                             live_context: String::new(),
                             feature_cwd: None,
                         };
-                        tauri::async_runtime::spawn(chain.run(targets, 0, HashSet::new()));
+                        let handle = tokio::spawn(chain.run(targets, 0, HashSet::new()));
+                        rooms::track_galaxia_task(&track_room_id, handle.abort_handle());
                     }
                 }
             }
@@ -330,6 +334,21 @@ pub async fn stella_add_memory(
     .await?;
     plugins::mirage::mirror_stella_add(&state, &memory).await;
     Ok(snapshot)
+}
+
+pub(super) async fn clear_memories_internal(state: &AppState) -> Result<StellaState, String> {
+    let snapshot = edit_state(state, |nexus| {
+        nexus.memories.clear();
+        Ok(())
+    })
+    .await?;
+    plugins::mirage::mirror_stella_clear(state).await;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn stella_clear_memories(state: State<'_, AppState>) -> Result<StellaState, String> {
+    clear_memories_internal(&state).await
 }
 
 #[tauri::command]

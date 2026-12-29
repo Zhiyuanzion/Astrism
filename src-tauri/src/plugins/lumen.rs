@@ -2357,22 +2357,6 @@ fn format_turn_for_session_summary(turn: &crate::models::HerdrTurn, max_chars: u
     for block in &turn.blocks {
         if let Some(text) = block.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             pieces.push(text.to_string());
-            continue;
-        }
-        if let Some(name) = block.tool_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let input = block.input_preview.as_deref().unwrap_or("").trim();
-            if !input.is_empty() {
-                pieces.push(format!("[tool: {name}] {input}"));
-            }
-        }
-        if let Some(out) = block
-            .output_preview
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let tag = if block.is_error { "result:error" } else { "result" };
-            pieces.push(format!("[{tag}] {out}"));
         }
     }
     if pieces.is_empty() {
@@ -2765,15 +2749,18 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             state.cwd = cwd.to_string();
             let mut changed = false;
 
+            let mut summary_provided = false;
             if let Some(summary) = args.get("summary").and_then(Value::as_str) {
                 let trimmed = summary.trim();
+                // Agent-written summaries must never set `manual_summary = true`;
+                // only explicit user edits in the UI mark a summary as manual.
                 if trimmed.is_empty() {
                     state.project_status.manual_summary = false;
                     state.project_status.summary =
                         build_auto_summary(&state.project_status, &state.user_requirements);
-                } else {
-                    state.project_status.manual_summary = true;
+                } else if !state.project_status.manual_summary {
                     state.project_status.summary = trimmed.to_string();
+                    summary_provided = true;
                 }
                 state.project_status.updated_at_ms = now;
                 changed = true;
@@ -2791,7 +2778,9 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
                         changed = true;
                     }
                 }
-                refresh_auto_summary(&mut state);
+                if !summary_provided {
+                    refresh_auto_summary(&mut state);
+                }
             }
             if let Some(entry_val) = args.get("trail_entry").filter(|v| v.is_object()) {
                 if let Some(ev) = parse_trail_entry(entry_val, "trail", now) {
@@ -2838,9 +2827,11 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
                 changed = true;
             }
             if let Some(summary) = args.get("summary").and_then(Value::as_str) {
-                data.summary = summary.trim().to_string();
-                data.manual_summary = !data.summary.is_empty();
-                changed = true;
+                // Agent-written summaries must never set `manual_summary = true`.
+                if !data.manual_summary {
+                    data.summary = summary.trim().to_string();
+                    changed = true;
+                }
             }
             if let Some(reqs) = args.get("requirements").and_then(Value::as_array) {
                 for item in reqs {
@@ -4020,11 +4011,13 @@ fn invoke<'a>(
                     }
                 }
                 let composed = compose_session_summary(&parsed, &data.files);
+                let mut summary_updated = false;
                 if !composed.trim().is_empty() && (!data.manual_summary || force) {
                     data.summary = composed;
                     data.manual_summary = false;
+                    summary_updated = true;
                 }
-                if use_transcript {
+                if use_transcript && summary_updated {
                     data.summarized_turns = (start_idx + consumed).min(total_turns);
                 }
                 let goal_hint = parsed.goal.clone();
@@ -4405,6 +4398,15 @@ pub(crate) fn on_lifecycle_hook(
                 }
                 let fill_mode = plugin_cfg.lumen.fill_mode.as_str();
                 if should_auto_synthesize(&event, &agent, fill_mode, &result) {
+                    struct InflightGuard(String);
+                    impl Drop for InflightGuard {
+                        fn drop(&mut self) {
+                            let mut guard = AUTO_SYNTH_INFLIGHT
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            guard.remove(&self.0);
+                        }
+                    }
                     let key = format!("turn:{sid}:{cwd}");
                     let acquired = {
                         let mut guard = AUTO_SYNTH_INFLIGHT
@@ -4413,6 +4415,8 @@ pub(crate) fn on_lifecycle_hook(
                         guard.insert(key.clone())
                     };
                     if acquired {
+                        let _inflight_guard = InflightGuard(key);
+                        let mut session_updated = false;
                         if !sid.is_empty() {
                             if let Ok(val) = invoke(
                                 &state,
@@ -4422,10 +4426,10 @@ pub(crate) fn on_lifecycle_hook(
                             )
                             .await
                             {
-                                let _ = app_handle.emit(EVENT_UPDATED, &val);
+                                session_updated = val.get("skipped").is_none();
                             }
                         }
-                        if !cwd.is_empty() {
+                        if session_updated && !cwd.is_empty() {
                             if let Ok(val) = invoke(
                                 &state,
                                 &plugin_cfg,
@@ -4434,13 +4438,11 @@ pub(crate) fn on_lifecycle_hook(
                             )
                             .await
                             {
-                                let _ = app_handle.emit(EVENT_UPDATED, &val);
+                                if val.get("skipped").is_none() {
+                                    let _ = app_handle.emit(EVENT_UPDATED, &val);
+                                }
                             }
                         }
-                        let mut guard = AUTO_SYNTH_INFLIGHT
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        guard.remove(&key);
                     }
                 }
             }
@@ -4575,7 +4577,7 @@ mod tests {
         assert_eq!(proj_res["scope"], "project");
         let st = load_project_state(&config_path, &cwd);
         assert_eq!(st.project_status.summary, "正在实现 Lumen 自动填充");
-        assert!(st.project_status.manual_summary);
+        assert!(!st.project_status.manual_summary);
         assert_eq!(st.user_requirements.len(), 2);
         assert_eq!(st.work_trail.len(), 1);
         assert_eq!(st.work_trail[0].actor, "codex");
@@ -5677,25 +5679,37 @@ malformed line without delimiters\n";
     }
 
     #[test]
-    fn rolling_digest_consumes_prefix_without_gaps_and_handles_tool_blocks() {
+    fn rolling_digest_consumes_prefix_without_gaps_and_skips_tool_noise() {
         let make_turn = |i: usize| crate::models::HerdrTurn {
             id: format!("t{i}"),
             role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
             timestamp: None,
-            blocks: vec![crate::models::HerdrTurnBlock {
-                block_type: "tool_use".into(),
-                text: None,
-                tool_use_id: Some(format!("tu{i}")),
-                tool_name: Some("edit_file".into()),
-                input_preview: Some(format!("src/file_{i}.rs {}", "x".repeat(300))),
-                output_preview: Some("ok".into()),
-                is_error: false,
-            }],
+            blocks: vec![
+                crate::models::HerdrTurnBlock {
+                    block_type: "text".into(),
+                    text: Some(format!("讨论 src/file_{i}.rs 的改动 {}", "x".repeat(300))),
+                    tool_use_id: None,
+                    tool_name: None,
+                    input_preview: None,
+                    output_preview: None,
+                    is_error: false,
+                },
+                crate::models::HerdrTurnBlock {
+                    block_type: "tool_use".into(),
+                    text: None,
+                    tool_use_id: Some(format!("tu{i}")),
+                    tool_name: Some("edit_file".into()),
+                    input_preview: Some("NOISY_TOOL_INPUT".into()),
+                    output_preview: Some("TRANSIENT_STACK_TRACE".into()),
+                    is_error: true,
+                },
+            ],
         };
         let turns: Vec<_> = (0..20).map(make_turn).collect();
         let (text, consumed) = format_rolling_turns_digest(&turns, 1500);
         assert!(consumed >= 1 && consumed < turns.len());
-        assert!(text.contains("[tool: edit_file]"));
+        assert!(!text.contains("NOISY_TOOL_INPUT"));
+        assert!(!text.contains("TRANSIENT_STACK_TRACE"));
         assert!(text.contains("src/file_0.rs"));
         assert!(text.contains(&format!("src/file_{}.rs", consumed - 1)));
         assert!(!text.contains(&format!("src/file_{}.rs", consumed)));

@@ -38,7 +38,7 @@ import { closeLumenPopover, openSessionLumenPopover, syncSessionLumenIfOpen } fr
 import { renderProjectHub } from "./project-hub.js";
 import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, galaxiaCalls, galaxiaResult } from "./galaxia.js";
 import { escapeHtml, notifyStore, DEFAULT_CHIEF_AVATAR, store, subscribeStore } from "../store.js";
-import { createContextMenuController, showAlertDialog, showConfirmDialog } from "../ui-utils.js";
+import { copyTextToClipboard, createContextMenuController, showAlertDialog, showConfirmDialog } from "../ui-utils.js";
 import { matchAgentGijinka } from "./gijinka-card.js";
 import { mountApprovals } from "./approvals.js";
 import { mountPopoverSelect } from "../popover-select.js";
@@ -780,16 +780,10 @@ export function initHerdrView(container, hooks = {}) {
     const chatPlanEl = container.querySelector("#herdr-pinned-plan");
     if (chatPlanEl) {
       const hnPlanHost = chatPlanEl.querySelector("[data-hypernova-plan]");
-      const hnHasWork = Boolean(
-        (hn?.enabled && ["awaiting_approval", "approved", "executing", "waiting", "failed"].includes(hn.phase)) || hn?.plan?.length || hypernova.error(sid) || hn?.last_error
-      );
-      const showChatPlan = Boolean(sameChat && hn && (hnHasWork || hn?.proposed_plan?.markdown?.trim()));
-      if (showChatPlan && hnPlanHost) {
-        renderHypernovaPlan(hnPlanHost, hn, hypernovaPlanOptions(sid));
-        chatPlanEl.hidden = hnPlanHost.hidden;
-      } else {
-        chatPlanEl.hidden = true;
-        if (hnPlanHost) { hnPlanHost.hidden = true; hnPlanHost.dataset.signature = ""; }
+      chatPlanEl.hidden = true;
+      if (hnPlanHost) {
+        hnPlanHost.hidden = true;
+        hnPlanHost.dataset.signature = "";
       }
     }
     const overviewPlanEl = container.querySelector("#galaxia-overview-plan");
@@ -1506,6 +1500,21 @@ export function initHerdrView(container, hooks = {}) {
   const isGalaxiaPluginActive = () => Boolean(getService("galaxia"));
   const canShowGalaxiaTopbar = () => Boolean(getService("galaxia")?.showTopbarButton?.());
   const canUseGalaxiaSlash = () => Boolean(getService("galaxia")?.enableSlashCommand?.());
+  const isStellaPluginActive = () => Boolean(getService("stella"));
+  const canShowStellaSidebar = () => Boolean(getService("stella")?.showSidebarCard?.());
+  const isSwarmRoomsPluginActive = () => Boolean(getService("swarm-rooms"));
+  const canShowSwarmRoomsSidebar = () => Boolean(getService("swarm-rooms")?.showSidebarList?.());
+  function syncStellaAndRoomsPluginUi() {
+    renderOrchestratorSidebar();
+    if (activeSubView === "chief" && !isStellaPluginActive()) {
+      switchSubView("chat");
+    }
+    if (activeSubView.startsWith("galaxia:") && !isSwarmRoomsPluginActive()) {
+      const rid = activeSubView.slice("galaxia:".length);
+      const room = roomById(rid);
+      if (!room?.hive) switchSubView("chat");
+    }
+  }
   function syncLumenTopbarUi() {
     const lumenBtn = container.querySelector("#lumen-session-btn");
     if (!lumenBtn) return;
@@ -1535,6 +1544,9 @@ export function initHerdrView(container, hooks = {}) {
     if (topic === "agent-catalog") void refresh();
     if (topic === "plugins" || topic === "plugin:galaxia") {
       syncGalaxiaPluginUi();
+    }
+    if (topic === "plugins" || topic === "plugin:stella" || topic === "plugin:swarm-rooms") {
+      syncStellaAndRoomsPluginUi();
     }
     if (topic === "plugins" || topic === "plugin:lumen") {
       syncLumenTopbarUi();
@@ -1902,23 +1914,38 @@ export function initHerdrView(container, hooks = {}) {
     return parts.join("\n\n");
   }
 
-  function dispatchIrisPrompt(sid, prompt) {
+  let irisHydrateAbort = null;
+  function resetIrisHydrateAbort() {
+    irisHydrateAbort?.abort();
+    irisHydrateAbort = new AbortController();
+    return irisHydrateAbort.signal;
+  }
+
+  function dispatchIrisPrompt(sid, prompt, { requireConfirm = false } = {}) {
     const targetSid = sid || composerSid || store.herdr.selectedSessionId;
     if (!targetSid || !prompt) return;
-    const canSendNow = Boolean(sessionFor(targetSid)) && !controls.active(targetSid);
+    const canSendNow = !requireConfirm && Boolean(sessionFor(targetSid)) && !controls.active(targetSid);
     if (canSendNow) {
       void sendChatMessage(targetSid, prompt);
     } else if (promptInput && !promptInput.disabled) {
-      promptInput.value = prompt;
-      drafts.set(composerSid || targetSid, prompt);
+      const existing = promptInput.value.trim();
+      const nextVal = existing ? `${existing}\n${prompt}` : prompt;
+      promptInput.value = nextVal;
+      drafts.set(composerSid || targetSid, nextVal);
       promptInput.focus();
-      controls.setNotice(composerSid || targetSid, "当前会话忙或只读，已将 Iris 交互内容填入输入框");
+      controls.setNotice(
+        composerSid || targetSid,
+        requireConfirm
+          ? "已将 Iris Boost 交互内容填入输入框，请确认后发送"
+          : "当前会话忙或只读，已将 Iris 交互内容填入输入框"
+      );
     }
   }
 
   function makeIrisHydrateOptions(sid) {
     return {
       sessionId: sid || "",
+      signal: irisHydrateAbort?.signal,
       onSwitchTier: async (nextTier) => {
         const iris = getService("iris");
         if (!iris?.setTier) return;
@@ -1932,7 +1959,8 @@ export function initHerdrView(container, hooks = {}) {
           const payloadStr = info.payload != null ? JSON.stringify(info.payload) : "";
           const clipped = payloadStr.length > 800 ? payloadStr.slice(0, 800) + "…" : payloadStr;
           const msg = `[Iris Boost · ${info.widgetId || "widget"}] 动作 ${info.action}${clipped ? `：${clipped}` : ""}`;
-          dispatchIrisPrompt(info.sessionId || sid, msg);
+          // Never auto-dispatch prompts from untrusted Boost iframe scripts without user confirmation.
+          dispatchIrisPrompt(info.sessionId || sid, msg, { requireConfirm: true });
           return;
         }
         if (info.dispatch) {
@@ -2036,6 +2064,8 @@ export function initHerdrView(container, hooks = {}) {
 
   function renderOrchestratorSidebar() {
     if (!chiefCardEl || !galaxiaListEl) return;
+    const showChief = canShowStellaSidebar();
+    chiefCardEl.hidden = !showChief;
     const chiefName = store.stella.chief_name || "Stella";
     const chiefAvatar = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
     if (chiefAvatarEl && chiefAvatarEl.getAttribute("src") !== chiefAvatar) {
@@ -2053,13 +2083,15 @@ export function initHerdrView(container, hooks = {}) {
     chiefCardEl.classList.toggle("is-active", activeSubView === "chief");
     chiefCardEl.classList.toggle("is-busy", Boolean(store.stella.thinking));
 
+    const showRooms = canShowSwarmRoomsSidebar();
     const folderIdSet = new Set(projectFolders.map((f) => f.id));
-    const rooms = regularGalaxiaRooms().filter((r) => !roomFolderId(r, folderIdSet));
+    const rooms = showRooms ? regularGalaxiaRooms().filter((r) => !roomFolderId(r, folderIdSet)) : [];
     const galaxiaSecEl = container.querySelector("#hub-galaxia-section");
     if (galaxiaSecEl) {
       galaxiaSecEl.classList.toggle("is-empty", rooms.length === 0);
-      galaxiaSecEl.hidden = rooms.length === 0;
+      galaxiaSecEl.hidden = !showRooms || rooms.length === 0;
     }
+    if (newGalaxiaBtn) newGalaxiaBtn.hidden = !isSwarmRoomsPluginActive();
     galaxiaListEl.innerHTML = rooms.length
       ? rooms.map((r) => renderGalaxiaRoomRow(r)).join("")
       : "";
@@ -2576,6 +2608,7 @@ export function initHerdrView(container, hooks = {}) {
     }
     const liveStreamPlan = latestPlanFromEntry(activeStreams.get(sid)?.entry);
     paintPinnedPlan(liveStreamPlan || latestPlanFromRows(rows), sid);
+    if (start === 0) resetIrisHydrateAbort();
     hydrateIris(fragment, makeIrisHydrateOptions(sid));
     // When a stream finishes, keep any details the reader is inspecting open.
     const previous = old[start];
@@ -5329,17 +5362,18 @@ export function initHerdrView(container, hooks = {}) {
       e.stopPropagation();
       const rid = delBtn.dataset.galaxiaDel;
       const room = roomById(rid);
-      if (room?.hive && (hiveBusy(room) || !(await showConfirmDialog({
-        title: "删除 Galaxia 协作记录",
-        message: "删除此 Galaxia 协作的任务与看板记录？不会撤销项目改动。",
-        confirmLabel: "删除",
-        danger: true,
-      })))) return;
-      const nextState = await api.galaxiaDeleteRoom(rid);
-      applyStellaSnapshot(nextState);
+      if (room?.hive && hiveBusy(room)) return;
+      const { deleteGalaxiaRoom } = await import("./stella-shared.js");
+      const deleted = await deleteGalaxiaRoom(rid, {
+        title: room?.title || "",
+        isHive: Boolean(room?.hive),
+        showConfirmDialog,
+        paneEl: subpanelPaneEl,
+      }).catch(() => false);
+      if (!deleted) return;
       sidebarSig = "";
       if (activeSubView === `galaxia:${rid}`) {
-        switchSubView("chief");
+        switchSubView(getService("stella") ? "chief" : "chat");
       }
       renderSidebar();
       notifyStore("stella");
@@ -5361,6 +5395,24 @@ export function initHerdrView(container, hooks = {}) {
       store.stella.streamingText += payload.delta;
     }
     if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
+  });
+
+  api.listen("stella-brain-thinking", ({ payload }) => {
+    if (!store.stella.thinking || !payload || payload.turn_id !== store.stella.brainTurnId) return;
+    if (typeof payload.accumulated === "string") {
+      store.stella.streamingThinking = payload.accumulated;
+    } else if (typeof payload.delta === "string") {
+      store.stella.streamingThinking = (store.stella.streamingThinking || "") + payload.delta;
+    }
+    if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
+  });
+
+  api.listen("stella-brain-mode", ({ payload }) => {
+    if (!store.stella.thinking || !payload || payload.turn_id !== store.stella.brainTurnId) return;
+    if (typeof payload.mode === "string" && payload.mode) {
+      store.stella.streamingMode = payload.mode;
+      if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
+    }
   });
 
   api.listen("stella-brain-tool", ({ payload }) => {
@@ -5565,42 +5617,6 @@ export function initHerdrView(container, hooks = {}) {
     }
     if (stellaFrame === null) stellaFrame = requestAnimationFrame(paintStellaSnapshot);
   });
-
-  async function copyTextToClipboard(text) {
-    const value = String(text ?? "");
-    if (!value) return false;
-    try {
-      const invoke = window.__TAURI__?.core?.invoke;
-      if (invoke) {
-        await invoke("hub_copy_text", { text: value });
-        return true;
-      }
-    } catch {
-      // fall through to browser clipboard
-    }
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-        return true;
-      }
-    } catch {
-      // fall through to execCommand
-    }
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = value;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
 
   function messageRow(root) {
     return feed?.rows.find((row) => row.el === root);
@@ -5903,5 +5919,5 @@ export function initHerdrView(container, hooks = {}) {
     renderSidebar();
     openFolderChat(folderId(path));
   }
-  return { refresh, openGalaxiaPanel:()=>{ if (isGalaxiaPluginActive()) galaxia.open(); }, selectSession:openById, switchToNewChat, openChief, openGalaxiaRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
+  return { refresh, openGalaxiaPanel:()=>{ if (isGalaxiaPluginActive()) galaxia.open(); }, openNewGalaxiaRoom:()=>{ if (isSwarmRoomsPluginActive()) openCreateGalaxiaDialog(); }, selectSession:openById, switchToNewChat, openChief, openGalaxiaRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
 }

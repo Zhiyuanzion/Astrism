@@ -290,6 +290,7 @@ async fn qwen_stream_usage_and_recall() {
             sid: "chat-sse",
             round_id: round.to_string(),
             stream_assistant: true,
+            terminal: false,
             actual_model: Default::default(),
             actual_thinking: Default::default(),
             estimated_request: AtomicUsize::new(0),

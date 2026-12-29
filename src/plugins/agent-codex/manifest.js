@@ -28,7 +28,7 @@ export const AGENT_DEF = {
       confirmMessage: "启用 YOLO 后，普通 Codex 对话将跳过命令审批并获得完整文件和网络访问权限，可能修改或删除工作区以外的文件。此选择将在重启后保留。确定启用？",
     },
   ],
-  thinkingLevels: ["low", "medium", "high", "xhigh"],
+  thinkingLevels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
   thinkingEmbedded: false,
   supportsApprovals: true,
   supportsStreaming: true,

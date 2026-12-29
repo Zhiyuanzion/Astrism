@@ -821,7 +821,10 @@ async function bootstrap() {
     herdrCtrl.openGalaxiaPanel();
   }
   const plugins=createPluginHost({
-    views,switchView,galaxia:showGalaxia,focusWindow:()=>api.focusWindow(),
+    views,switchView,galaxia:showGalaxia,
+    stella:()=>{switchView("herdr");herdrCtrl.openChief();},
+    swarmRooms:()=>{switchView("herdr");herdrCtrl.openNewGalaxiaRoom?.();},
+    focusWindow:()=>api.focusWindow(),
     newChat:agent=>{switchView("herdr");herdrCtrl.switchToNewChat(agent);},
   });
   const pluginPanel=initPluginPanel(views.plugins,plugins);

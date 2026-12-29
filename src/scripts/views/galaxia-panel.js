@@ -4,7 +4,6 @@ import { api } from "../api.js";
 import { getPendingDispersion } from "./galaxia-dispersion.js";
 import { escapeHtml as esc } from "../store.js";
 import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./galaxia.js";
-import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
 import { icon } from "./library-groups.js";
 
 const HEAD_STATUS = {
@@ -249,17 +248,6 @@ export function installGalaxiaPanel(container, hooks) {
   let current = null;
   let previousFocus;
   let viewingRecord = false;
-  let starmapCtrl = null;
-  let starmapContext = null;
-  let starmapKey = "";
-
-  function disposeStarmap() {
-    if (starmapCtrl) {
-      starmapCtrl.destroy?.();
-      starmapCtrl = null;
-    }
-    starmapKey = "";
-  }
 
   function closeConflictingRightPanels() {
     try {
@@ -271,52 +259,33 @@ export function installGalaxiaPanel(container, hooks) {
     }
   }
 
-  function inferSessionStarmapContext(scope, run) {
-    const rawId = run?.id || "";
-    const isRealRoom = rawId && !rawId.startsWith("native:") && !rawId.startsWith("group:");
-    const roomId = isRealRoom ? rawId : rawId.startsWith("group:") ? rawId.slice(6) : "";
+  function buildSessionRoom(scope, detail = null) {
     const ownerStr = String(scope?.owner || "");
-    if (ownerStr === "chief") {
-      return {
-        level: "global",
-        roomId: "",
-        sessionId: "",
-        projectPath: "",
-        projectName: "",
-        sessionTitle: "",
-        agentType: "",
-      };
-    }
     const sessionId =
-      run?.session_id ||
+      detail?.sessionId ||
       (ownerStr && !ownerStr.startsWith("galaxia:") && !ownerStr.startsWith("chief") && ownerStr !== "new_chat"
         ? ownerStr.replace(/^(chat|session|past|native):/, "")
         : "");
-    const projectPath = run?.project_dir || scope?.cwd || "";
-    const sessionTitle = run?.goal || run?.title || scope?.title || "";
-    const nativePrefix = rawId.startsWith("native:") ? rawId.slice(7).split(":")[0] : "";
-    const agentType =
-      run?.hive?.lead_agent ||
-      run?.hive?.active_agent ||
-      scope?.agent ||
-      nativePrefix ||
-      run?.members?.[0]?.agent_type ||
-      "";
+    const title = detail?.sessionTitle || scope?.title || "当前对话";
     return {
-      level: "session",
-      roomId,
-      room: run || null,
-      sessionId,
-      projectPath,
-      projectName: "",
-      sessionTitle,
-      agentType,
+      id: detail?.roomId || `session:${sessionId || ownerStr || "current"}`,
+      title,
+      goal: title,
+      session_id: sessionId,
+      project_dir: detail?.projectPath || scope?.cwd || "",
+      members: [],
+      messages: [],
+      hive: {
+        mode: "native",
+        status: "idle",
+        lead_agent: detail?.agentType || scope?.agent || "",
+        steps: [],
+      },
     };
   }
 
   function mountHiveView(run, tab) {
     viewingRecord = false;
-    disposeStarmap();
     renderHive(pane, run, {
       avatar: hooks.avatar,
       markdown: hooks.markdown,
@@ -340,6 +309,7 @@ export function installGalaxiaPanel(container, hooks) {
       },
       readRecord: (node, member) => {
         if (!member?.key) return;
+        viewingRecord = true;
         mountRecord(node, member, {
           transcript: hooks.transcript,
           quote: hooks.scope()?.canQuote
@@ -348,73 +318,6 @@ export function installGalaxiaPanel(container, hooks) {
               }
             : null,
         });
-      },
-    });
-  }
-
-  function mountDockedStarmap(ctx, { force = false } = {}) {
-    viewingRecord = false;
-    pane.__orchPaintSwarmFeed = null;
-    const level = ctx.level || (ctx.roomId || ctx.sessionId ? "session" : ctx.projectPath ? "project" : "session");
-    const nextKey = JSON.stringify([level, ctx.projectPath || "", ctx.roomId || "", ctx.sessionId || ""]);
-    if (!force && starmapCtrl && starmapKey === nextKey && pane.querySelector(".galaxia-3l-root")) {
-      if (level === "global") starmapCtrl.syncActivity();
-      else starmapCtrl.setRoom?.(ctx.room || null);
-      return;
-    }
-    disposeStarmap();
-    starmapKey = nextKey;
-    starmapCtrl = mountGalaxiaStarmap(pane, {
-      level,
-      projectPath: ctx.projectPath || "",
-      projectName: ctx.projectName || "",
-      sessionId: ctx.sessionId || "",
-      sessionTitle: ctx.sessionTitle || "",
-      roomId: ctx.roomId || "",
-      room: ctx.room || null,
-      agentType: ctx.agentType || "",
-      compact: true,
-      hideExit: true,
-      enableEscape: false,
-      avatar: ctx.avatar || hooks.avatar,
-      markdown: ctx.markdown || hooks.markdown,
-      getProjectFolders: ctx.getProjectFolders || null,
-      isSessionRunning: hooks.isSessionRunning,
-      onExit: () => close(),
-      onRoomUpdate: (next) => {
-        if (!next) return;
-        ctx.onRoomUpdate?.(next);
-        hooks.update?.(next);
-        if (current?.id === next.id) {
-          const sc = hooks.scope();
-          updateHeader(next, sc.title, sc.runs());
-        }
-      },
-      onOpenSession: ctx.onOpenSession || null,
-      onOpenRoom: (rid) => {
-        if (ctx.onOpenRoom) ctx.onOpenRoom(rid);
-        else hooks.openStarmap?.(rid);
-      },
-      onReadRecord: (node, member) => {
-        if (!member?.key) return;
-        viewingRecord = true;
-        disposeStarmap();
-        mountRecord(pane, member, {
-          transcript: hooks.transcript,
-          quote: hooks.scope()?.canQuote
-            ? (text) => {
-                if (hooks.quote(text)) close({ restore: false });
-              }
-            : null,
-        });
-        const backBtn = pane.querySelector("[data-back]");
-        if (backBtn) {
-          backBtn.onclick = () => {
-            viewingRecord = false;
-            if (starmapContext) mountDockedStarmap(starmapContext, { force: true });
-            else sync();
-          };
-        }
       },
     });
   }
@@ -486,8 +389,6 @@ export function installGalaxiaPanel(container, hooks) {
 
   function close({ restore = true } = {}) {
     if (sidebar.hidden) return;
-    disposeStarmap();
-    starmapContext = null;
     viewingRecord = false;
     sidebar.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
@@ -527,54 +428,14 @@ export function installGalaxiaPanel(container, hooks) {
     if (current) choices.set(owner, current.id);
 
     if (viewingRecord && !opening && !ownerChanged) return;
-    if (opening || ownerChanged || !starmapContext) {
-      starmapContext = inferSessionStarmapContext(scope, current);
-    } else if (starmapContext.level === "session") {
-      starmapContext.room = current || null;
-    }
-    if (starmapContext.level === "project") {
-      const pLabel = starmapContext.projectName || String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() || "项目";
-      updateMiniBar(current, runs);
-      headTitle.textContent = `Galaxia · ${pLabel}`;
-      headTitle.title = starmapContext.projectPath || pLabel;
-      headStatus.hidden = true;
-    } else if (starmapContext.level === "global") {
-      updateMiniBar(current, runs);
-      headTitle.textContent = "Galaxia · 总览";
-      headTitle.title = "Galaxia · 总览";
-      headStatus.hidden = true;
-    } else {
-      updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
-    }
-    if (starmapContext.level === "session" && current) {
-      mountHiveView(current, tab);
-    } else if (starmapContext.level === "session" && hooks.hasPlan?.()) {
-      const planRoom = {
-        id: `plan:${starmapContext.sessionId || scope.owner || "session"}`,
-        title: starmapContext.sessionTitle || scope.title || "当前会话",
-        goal: starmapContext.sessionTitle || "",
-        session_id: starmapContext.sessionId || "",
-        project_dir: starmapContext.projectPath || "",
-        members: [],
-        messages: [],
-        hive: {
-          mode: "native",
-          status: "active",
-          lead_agent: starmapContext.agentType || "",
-          steps: [],
-        },
-      };
-      mountHiveView(planRoom, tab || "overview");
-    } else {
-      mountDockedStarmap(starmapContext, { force: opening });
-    }
+    const targetRoom = current || buildSessionRoom(scope);
+    updateHeader(current, scope.title, runs);
+    mountHiveView(targetRoom, tab || (hooks.hasPlan?.() && !current ? "overview" : undefined));
     if (opening && !skipFocus) closeBtn.focus({ preventScroll: true });
   }
 
   function open(id, tab, { skipFocus = false } = {}) {
-    starmapContext = null;
     viewingRecord = false;
-    disposeStarmap();
     sync({ opening: true, id, tab, skipFocus });
   }
   function toggle() {
@@ -597,54 +458,12 @@ export function installGalaxiaPanel(container, hooks) {
     const runs = scope.runs();
     const preferred = detail.roomId || choices.get(scope.owner);
     current = runs.find((r) => r.id === preferred) || runs[0] || current;
-    const inferredLevel =
-      detail.level ||
-      (detail.roomId || detail.sessionId ? "session" : detail.projectPath ? "project" : "session");
     owner = scope.owner;
     sidebar.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
-    starmapContext = {
-      level: inferredLevel,
-      projectPath: detail.projectPath || "",
-      projectName: detail.projectName || "",
-      sessionId: detail.sessionId || "",
-      sessionTitle: detail.sessionTitle || "",
-      roomId: detail.roomId || "",
-      room: detail.room !== undefined ? detail.room : (inferredLevel === "session" && !detail.roomId && (!detail.sessionId || detail.sessionId === scope.owner) ? current || null : null),
-      agentType: detail.agentType || "",
-      avatar: detail.avatar || null,
-      markdown: detail.markdown || null,
-      getProjectFolders: detail.getProjectFolders || null,
-      onRoomUpdate: detail.onRoomUpdate || null,
-      onOpenSession: detail.onOpenSession || null,
-      onOpenRoom: detail.onOpenRoom || null,
-    };
-    if (inferredLevel === "project") {
-      const pLabel =
-        starmapContext.projectName ||
-        String(starmapContext.projectPath || "").split(/[\\/]/).filter(Boolean).pop() ||
-        "项目";
-      updateMiniBar(current, runs);
-      headTitle.textContent = `Galaxia · ${pLabel}`;
-      headTitle.title = starmapContext.projectPath || pLabel;
-      headStatus.hidden = true;
-    } else if (inferredLevel === "global") {
-      updateMiniBar(current, runs);
-      headTitle.textContent = "Galaxia · 总览";
-      headTitle.title = "Galaxia · 总览";
-      headStatus.hidden = true;
-    } else {
-      updateHeader(current, starmapContext.sessionTitle || scope.title, runs);
-      const sLabel = starmapContext.sessionTitle || current?.goal || current?.title || scope.title || "对话";
-      headTitle.textContent = `Galaxia · ${sLabel}`;
-      headTitle.title = sLabel;
-    }
-    const targetRun = inferredLevel === "session" ? (starmapContext.room || current) : null;
-    if (targetRun) {
-      mountHiveView(targetRun, detail.tab || "starmap");
-    } else {
-      mountDockedStarmap(starmapContext, { force: true });
-    }
+    const targetRun = detail.room || current || buildSessionRoom(scope, detail);
+    updateHeader(current, detail.sessionTitle || scope.title, runs);
+    mountHiveView(targetRun, detail.tab || "starmap");
     closeBtn.focus({ preventScroll: true });
   };
   window.addEventListener("galaxia:open-starmap", onOpenStarmapEvent);
@@ -653,11 +472,7 @@ export function installGalaxiaPanel(container, hooks) {
     refresh.disabled = true;
     try {
       await hooks.refresh();
-      if (starmapCtrl) {
-        starmapCtrl.refresh();
-      } else {
-        sync();
-      }
+      sync();
     } finally {
       refresh.disabled = false;
     }

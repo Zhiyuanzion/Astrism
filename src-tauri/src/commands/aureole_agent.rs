@@ -574,7 +574,7 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
         if want != got { return Err("只能读取当前项目的其它 Agent 会话".into()); }
         args["path"] = json!(path.to_string_lossy());
     }
-    base_tools::execute_scoped(state, name, &args.to_string(), &base_tools::ToolContext { cwd:Some(&session.cwd), ..Default::default() }).await.map(|(out, _)| out)
+    base_tools::execute_scoped(state, None, name, &args.to_string(), &base_tools::ToolContext { cwd:Some(&session.cwd), ..Default::default() }).await.map(|(out, _)| out)
 }
 
 fn emit(app: &AppHandle, sid: &str, kind: &str, content: &str, raw: Value) {

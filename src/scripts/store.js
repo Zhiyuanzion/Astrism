@@ -1,4 +1,4 @@
-export const DEFAULT_CHIEF_AVATAR = "assets/gijinka/stella.png";
+export const DEFAULT_CHIEF_AVATAR = "assets/gijinka/stella.webp";
 const LS_CONFIG_KEY = "astrism_config_v1";
 
 export const DEFAULT_CONFIG = {
@@ -123,6 +123,21 @@ export function formatSpeed(bytesPerSec) {
 export function formatTime(ms) {
   const d = new Date(ms || Date.now());
   return d.toTimeString().slice(0, 8);
+}
+
+export function formatShortTime(ms) {
+  if (!ms) return "--:--";
+  const d = new Date(Number(ms));
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function formatAge(ms) {
+  if (!ms) return "";
+  const diff = Math.max(0, Date.now() - Number(ms));
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return `${Math.floor(diff / 86_400_000)} 天前`;
 }
 
 export function formatCompactNumber(num) {

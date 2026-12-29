@@ -1,6 +1,7 @@
 import {createFeatures} from "./iris-features.js";
 import { createFlow } from "./iris-flow.js";
 import { api } from "../api.js";
+import { normalizePath } from "../path-utils.js";
 
 const LAYER_ORDER = ["ui", "plugin", "service", "backend", "data", "other"];
 const LAYER_LABELS = {
@@ -44,10 +45,6 @@ function svgEl(tag, attrs = {}) {
     node.setAttribute(k, String(v));
   }
   return node;
-}
-
-function normalizePath(p) {
-  return String(p || "").replaceAll("\\", "/").replace(/\/+$/, "");
 }
 
 function relativeToRoot(absOrRel, root) {

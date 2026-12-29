@@ -22,6 +22,7 @@ pub struct AgentPluginConfig {
     pub cli_path: String,
     pub acp_adapter_path: String,
     pub force_legacy_connection: bool,
+    pub fast_mode: bool,
     pub allowed_tools: String,
     pub disallowed_tools: String,
     pub extra_args: String,
@@ -36,6 +37,7 @@ impl Default for AgentPluginConfig {
             cli_path: String::new(),
             acp_adapter_path: String::new(),
             force_legacy_connection: false,
+            fast_mode: false,
             allowed_tools: String::new(),
             disallowed_tools: String::new(),
             extra_args: String::new(),
@@ -92,6 +94,7 @@ pub struct AgentPluginPatch {
     pub cli_path: Option<String>,
     pub acp_adapter_path: Option<String>,
     pub force_legacy_connection: Option<bool>,
+    pub fast_mode: Option<bool>,
     pub allowed_tools: Option<String>,
     pub disallowed_tools: Option<String>,
     pub extra_args: Option<String>,
@@ -243,6 +246,7 @@ pub fn capabilities_value(spec: &AgentPluginSpec, cfg: &AgentPluginConfig) -> Va
         "mcp_transport": spec.mcp_transport,
         "default_permission": default_permission,
         "default_thinking": cfg.default_thinking.trim(),
+        "fast_mode": cfg.fast_mode,
     })
 }
 
@@ -259,6 +263,7 @@ pub fn settings_value(cfg: &AgentPluginConfig) -> Value {
         "cli_path": cfg.cli_path,
         "acp_adapter_path": cfg.acp_adapter_path,
         "force_legacy_connection": cfg.force_legacy_connection,
+        "fast_mode": cfg.fast_mode,
         "allowed_tools": cfg.allowed_tools,
         "disallowed_tools": cfg.disallowed_tools,
         "extra_args": cfg.extra_args,
@@ -400,6 +405,13 @@ pub fn apply_patch(
     }
     if let Some(force_legacy) = patch.force_legacy_connection {
         cfg.force_legacy_connection = force_legacy;
+    }
+    if let Some(fast_mode) = patch.fast_mode {
+        if spec.agent_key == "codex" {
+            cfg.fast_mode = fast_mode;
+        } else if fast_mode {
+            return Err("只有 Codex 支持快速模式".into());
+        }
     }
     if let Some(allowed) = patch.allowed_tools {
         let allowed = allowed.trim();

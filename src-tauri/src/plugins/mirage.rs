@@ -1574,6 +1574,26 @@ pub(crate) async fn mirror_stella_delete(state: &AppState, legacy_id: &str) {
     }
 }
 
+pub(crate) async fn mirror_stella_clear(state: &AppState) {
+    let cfg = state.config.read().await.plugins.clone();
+    if !is_taking_over_stella(&cfg) {
+        return;
+    }
+    let now = now_ms();
+    let mut guard = state.mirage_state.write().await;
+    guard.items.clear();
+    guard.deleted_content.clear();
+    guard.deleted_legacy_ids.clear();
+    guard.cross_agent_brief.clear();
+    guard.agent_signals.clear();
+    guard.summary_md.clear();
+    guard.manual_summary = false;
+    guard.reset_at_ms = now;
+    guard.last_source_watermark_ms = now;
+    let _ = persist_mirage_state(&state.mirage_state_path, &guard);
+    maybe_sync_memory_md(state, &cfg, &guard);
+}
+
 pub(crate) async fn mirror_stella_toggle_pin(state: &AppState, legacy_id: &str, pinned: bool) {
     let cfg = state.config.read().await.plugins.clone();
     if !is_taking_over_stella(&cfg) {
@@ -1765,6 +1785,7 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
+                .filter(|m| m.role == "user")
                 .filter_map(|m| {
                     max_ts = max_ts.max(m.timestamp_ms);
                     let clean = strip_injected_memory_blocks(&m.content);
@@ -1783,17 +1804,14 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
             for room in &nexus.swarm_rooms {
                 for msg in room.messages.iter().rev().take(8) {
                     max_ts = max_ts.max(msg.timestamp_ms);
+                    if msg.sender_type != "user" {
+                        continue;
+                    }
                     let clean = strip_injected_memory_blocks(&msg.content);
                     if clean.is_empty() {
                         continue;
                     }
-                    let src = msg
-                        .agent_type
-                        .as_deref()
-                        .map(canonical_target_key)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| msg.sender_name.clone());
-                    swarm_all.push((src, truncate_chars(&clean, 240), msg.timestamp_ms));
+                    swarm_all.push(("user".to_string(), truncate_chars(&clean, 240), msg.timestamp_ms));
                 }
             }
             swarm_all.sort_by_key(|(_, _, ts)| *ts);
@@ -1844,7 +1862,7 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
                     scanned += 1;
                     let mut latest_excerpt = sess.last_message.clone().unwrap_or_default();
                     for turn in transcript.detail.turns.into_iter().rev().take(6).rev() {
-                        if !matches!(turn.role.as_str(), "user" | "assistant") {
+                        if turn.role != "user" {
                             continue;
                         }
                         let joined: String = turn
@@ -1983,6 +2001,7 @@ struct LlmSynthesisItem {
     #[serde(default)]
     scope: String,
     #[serde(default)]
+    #[allow(dead_code)]
     pinned: bool,
     #[serde(default)]
     confidence: Option<u8>,
@@ -2261,17 +2280,16 @@ async fn try_llm_synthesis(
         }
     }
     let existing_items_json = format!("[{}]", records.join(","));
-    let system_prompt = r#"你是 Mirage 后台记忆巩固引擎。
-请阅读已有记忆与最新多源日志，合并重复信息、消解冲突、修订过期时效，输出严格 JSON（不要附加多余解释）：
+    let system_prompt = r#"你是 Mirage 长期记忆整理引擎。
+请阅读已有记忆与最新用户发言，只提炼真正值得跨会话长期保留的信息，输出严格 JSON（不要附加多余解释）：
 {
-  "summary_md": "精炼中文 Markdown 活体用户画像（包含偏好、约束、进行中项目与关键背景，<=1200字）",
+  "summary_md": "精炼中文 Markdown 用户背景与长期偏好（<=400字，只写稳定偏好、常用环境与核心长期项目，不写流水账）",
   "items": [
     {
       "id": "可选，沿用已有 id",
-      "category": "profile|preference|constraint|project|timeline|fact",
-      "content": "简洁明确的中文记忆陈述",
+      "category": "profile|preference|project|fact",
+      "content": "简洁明确的中文长期记忆陈述",
       "temporal_state": "active|planned|completed|expired",
-      "pinned": false,
       "confidence": 90,
       "sources": ["nexus", "codex"],
       "sent_at": "源消息事件时间 ISO-8601（与保存时间 created_at_ms/updated_at_ms 区分）",
@@ -2279,13 +2297,15 @@ async fn try_llm_synthesis(
     }
   ],
   "conflicts_resolved": 0,
-  "note": "一句话总结本轮巩固变更"
+  "note": "一句话总结本轮整理变更"
 }
-规则：
-1. items 只返回新增或修改的条目，修改必须沿用原 id，未列出的条目自动保留。不要改动置顶条目。
-2. 忽略临时报错或一次性寒暄，只沉淀长期有价值的偏好、约束、项目与进展。
-3. 若旧计划已经完成或过时，将 temporal_state 更新为 completed 或 expired。
-4. 严格区分「事件/源消息时间 (sent_at + time_zone)」与「保存时间 (created_at_ms / updated_at_ms)」，尽量保留原始日志中的事件时间锚点。"#;
+严格规则：
+1. items 只返回新增或修改的条目，修改必须沿用原 id，未列出的条目自动保留；不要改动已有置顶条目，也不要自行置顶任何条目。
+2. 宁缺毋滥：只沉淀跨会话长期稳定的用户偏好、常用技术栈/环境、核心长期项目背景。没有新的长期信息时，items 返回空数组。
+3. 不要把用户一次性的纠错、催促、情绪吐槽或针对单次任务的指令包装成永久「约束/规则」。
+4. 严禁记录任何瞬态状态与流水账：包括但不限于 Agent/Stella 的工具清单、能力缺失、模式开关、会话挂载、进程 PID、构建/测试条数、临时 bug 排查过程、单次命令结果。若已有摘要或条目包含此类内容，必须从 summary_md 删除并将对应条目 temporal_state 设为 expired。
+5. 若旧计划已完成或过时，将 temporal_state 更新为 completed 或 expired。
+6. 严格区分「事件/源消息时间 (sent_at + time_zone)」与「保存时间 (created_at_ms / updated_at_ms)」，尽量保留原始日志中的事件时间锚点。"#;
 
     let user_prompt = format!(
         "当前保存时间戳(ms): {}（时区: {}）\n\n已有摘要:\n{}\n\n已有条目 JSON:\n{}\n\n待巩固多源日志:\n{}",
@@ -2326,55 +2346,15 @@ async fn try_llm_synthesis(
         } else { "CLI 合成结果格式无效".into() })
 }
 
-fn heuristic_category_for_line(line: &str) -> Option<&'static str> {
-    let lower = line.to_ascii_lowercase();
-    if [
-        "必须", "严禁", "不要", "禁止", "规则", "约束", "never ", "always ", "must ",
-    ]
-    .iter()
-    .any(|kw| line.contains(kw) || lower.contains(kw))
-    {
-        return Some("constraint");
-    }
-    if [
-        "偏好",
-        "喜欢",
-        "习惯",
-        "默认用",
-        "记住",
-        "prefer",
-        "remember",
-    ]
-    .iter()
-    .any(|kw| line.contains(kw) || lower.contains(kw))
-    {
-        return Some("preference");
-    }
-    if ["项目", "仓库", "架构", "插件", "workspace", "d:\\", "d:/"]
-        .iter()
-        .any(|kw| line.contains(kw) || lower.contains(kw))
-    {
-        return Some("project");
-    }
-    None
-}
-
 fn apply_local_heuristic_consolidation(
     next: &mut MirageState,
     digest: &SourceDigest,
     now: u64,
 ) -> (usize, usize, usize, usize, String) {
-    let mut added = import_legacy_into_state(next, &digest.legacy_memories);
+    let added = import_legacy_into_state(next, &digest.legacy_memories);
     let mut updated = 0usize;
     let mut expired = 0usize;
     let conflicts_resolved = 0usize;
-
-    // Do not collapse explicitly scoped or pinned entries with identical wording.
-    let mut seen: HashSet<_> = next
-        .items
-        .iter()
-        .map(|it| normalized_key(&it.content))
-        .collect();
 
     // Age out stale unpinned planned items (> 30 days).
     for item in &mut next.items {
@@ -2388,79 +2368,6 @@ fn apply_local_heuristic_consolidation(
         }
     }
 
-    // Extract high-signal explicit user cues (bounded to 8 per cycle).
-    let mut cue_added = 0usize;
-    let candidate_sources = digest
-        .nexus_msgs
-        .iter()
-        .filter(|(role, _, _)| role == "user")
-        .map(|(_, text, ts)| ("nexus".to_string(), text.as_str(), *ts))
-        .chain(
-            digest
-                .rollout_snippets
-                .iter()
-                .filter(|(src, _, _)| src.ends_with(":user"))
-                .map(|(src, text, ts)| {
-                    (
-                        src.split(':').next().unwrap_or("agent").to_string(),
-                        text.as_str(),
-                        *ts,
-                    )
-                }),
-        );
-
-    let tz_fallback = if digest.time_zone.trim().is_empty() {
-        local_time_zone_offset()
-    } else {
-        digest.time_zone.trim().to_string()
-    };
-    for (source, text, ts) in candidate_sources {
-        if cue_added >= 8 {
-            break;
-        }
-        for raw_line in text.lines() {
-            let line = raw_line.trim().trim_start_matches(['-', '*', '•']).trim();
-            let char_len = line.chars().count();
-            if !(12..=180).contains(&char_len) {
-                continue;
-            }
-            let Some(cat) = heuristic_category_for_line(line) else {
-                continue;
-            };
-            let norm = normalized_key(line);
-            if seen.contains(&norm)
-                || next.items.len() >= MAX_ITEMS
-                || next.deleted_content.contains(&content_digest(line))
-            {
-                continue;
-            }
-            seen.insert(norm);
-            let event_tz = (ts > 0).then(|| tz_fallback.clone());
-            let event_sent_at = format_ts_with_tz(ts, event_tz.as_deref());
-            next.items.push(MirageMemoryItem {
-                id: next_id(PLUGIN_ID),
-                category: cat.to_string(),
-                content: line.to_string(),
-                temporal_state: "active".to_string(),
-                scope: "global".to_string(),
-                pinned: false,
-                confidence: 78,
-                sources: vec![source.clone()],
-                legacy_id: None,
-                sent_at: event_sent_at,
-                time_zone: event_tz,
-                created_at_ms: if ts > 0 { ts } else { now },
-                updated_at_ms: now,
-                ..Default::default()
-            });
-            added += 1;
-            cue_added += 1;
-            if cue_added >= 8 {
-                break;
-            }
-        }
-    }
-
     sort_items(&mut next.items);
     let generated_summary = build_local_summary(&next.items);
     if !next.manual_summary && generated_summary != next.summary_md {
@@ -2469,7 +2376,7 @@ fn apply_local_heuristic_consolidation(
     }
 
     let note = format!(
-        "本地启发巩固完成：扫描 Stella {} 条、Galaxia {} 条、本地会话 {} 段",
+        "本地巩固完成（已关闭关键词自动抓取，仅同步手动记忆与过期清理）：扫描用户发言 {} 条、群聊 {} 条、本地会话 {} 段",
         digest.nexus_msgs.len(),
         digest.swarm_msgs.len(),
         digest.scanned_rollout_sessions
@@ -2551,7 +2458,8 @@ fn apply_llm_output(
         if let Some(tz) = normalize_optional_field(item.time_zone.as_deref()) {
             entry.time_zone = Some(tz);
         }
-        entry.pinned = item.pinned;
+        // Pinning is reserved for explicit user action; LLM synthesis never auto-pins items.
+        entry.pinned = false;
     }
     sort_items(&mut next.items);
     if !next.manual_summary {
@@ -4036,7 +3944,8 @@ mod tests {
         assert!(items
             .iter()
             .any(|it| it["content"] == "默认使用中文短句汇报" && it["pinned"] == true));
-        assert!(items
+        // Local fallback no longer auto-captures arbitrary chat lines as constraints by keywords.
+        assert!(!items
             .iter()
             .any(|it| it["content"].as_str().unwrap_or("").contains("回滚逻辑")));
         let search = plugin_invoke(

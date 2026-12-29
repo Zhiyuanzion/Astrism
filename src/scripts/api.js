@@ -672,6 +672,10 @@ async function invokeCmd(cmd, args = {}) {
         const clean = String(args.brainReasoningEffort).trim();
         mockState.stella.brain_reasoning_effort = clean || null;
       }
+      if (args.brainMode !== undefined && args.brainMode !== null) {
+        const m = String(args.brainMode).trim().toLowerCase();
+        mockState.stella.brain_mode = m === "chat" ? "chat" : "work";
+      }
       if (args.brainAgent) mockState.stella.brain_agent = args.brainAgent;
       if (args.brainTerminalId !== undefined) mockState.stella.brain_terminal_id = args.brainTerminalId || null;
       return structuredClone(mockState.stella);
@@ -806,6 +810,10 @@ async function invokeCmd(cmd, args = {}) {
     }
     case "stella_delete_memory": {
       mockState.stella.memories = mockState.stella.memories.filter((m) => m.id !== args.id);
+      return structuredClone(mockState.stella);
+    }
+    case "stella_clear_memories": {
+      mockState.stella.memories = [];
       return structuredClone(mockState.stella);
     }
     case "stella_toggle_memory_pin": {
@@ -1224,11 +1232,11 @@ export const api = {
     invokeCmd("iris_scan_project_arch", { cwd, forceRefresh, useAi }),
   ensureTempChatDir: () => invokeCmd("herdr_ensure_temp_chat_dir"),
   stellaLoadState: () => invokeCmd("stella_load_state"),
-  stellaSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null) =>
-    invokeCmd("stella_set_brain", { brainModel, brainReasoningEffort, brainAgent, brainTerminalId }),
+  stellaSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null, brainMode = null) =>
+    invokeCmd("stella_set_brain", { brainModel, brainReasoningEffort, brainMode, brainAgent, brainTerminalId }),
   stellaClearChat: () => invokeCmd("stella_clear_chat"),
-  stellaAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null, irisFeature = null } = {}) =>
-    invokeCmd("stella_ask_brain", { message, liveContext, cwd, knownProjects, turnId, ...(irisFeature?{irisFeature}:{}) }),
+  stellaAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null, irisFeature = null, mode = null } = {}) =>
+    invokeCmd("stella_ask_brain", { message, liveContext, cwd, knownProjects, turnId, ...(irisFeature?{irisFeature}:{}), ...(mode?{mode}:{}) }),
   stellaInterruptBrain: turnId => invokeCmd("stella_interrupt_brain", { turnId }),
   stellaDispatchPlan: (messageId, plan) =>
     invokeCmd("stella_dispatch_plan", { messageId, plan }),
@@ -1236,6 +1244,7 @@ export const api = {
     invokeCmd("stella_cancel_plan", { messageId }),
   stellaAddMemory: (tag, content, pinned = false) =>
     invokeCmd("stella_add_memory", { tag, content, pinned }),
+  stellaClearMemories: () => invokeCmd("stella_clear_memories"),
   stellaDeleteMemory: (id) =>
     invokeCmd("stella_delete_memory", { id }),
   stellaToggleMemoryPin: (id) =>

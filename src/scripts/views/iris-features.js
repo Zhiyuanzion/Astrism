@@ -1,4 +1,5 @@
 import {api} from "../api.js";
+import {normalizePathKey} from "../path-utils.js";
 import {mountPopoverSelect} from "../popover-select.js";
 import {featureNavigate,refOf} from "./iris-feature-context.js";
 const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
@@ -6,7 +7,7 @@ const stack=(...children)=>{const row=node("div",null,"iris-f-row");row.append(.
 export function createFeatures({cwd,open,trace}){
   const root=node("section",null,"iris-features");root.setAttribute("aria-label","项目功能地图");
   let catalog,detail,gen=0,closed=false,offWritten,semanticOffset=0,semanticNotice="";
-  const key=p=>{let s=String(p||"").replaceAll("\\","/").replace(/^\/\/\?\/UNC\//i,"//").replace(/^\/\/\?\//,"").replace(/\/$/,"");return /^(?:[a-z]:\/|\/\/)/i.test(s)?s.toLowerCase():s;};
+  const key=normalizePathKey;
   function activity(ev,done){
     if(closed||!detail||!ev?.path||key(ev.cwd)!==key(detail.scope.cwd))return;
     const abs=key(ev.path),base=key(ev.cwd)+"/";const path=abs.startsWith(base)?abs.slice(base.length):abs;

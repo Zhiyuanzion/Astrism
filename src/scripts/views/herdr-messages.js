@@ -476,6 +476,25 @@ function tlThinkingNodeHtml(text, bodies) {
   return `<details class="tl-node tl-think-node">${timelineSummary("think", "思考", thinkingPreview(text))}</details>`;
 }
 
+export function updateStreamingThinkingNode(container, text) {
+  const details = container?.querySelector?.(".tl-think-node");
+  if (!details) return false;
+  const preview = details.querySelector(".tl-preview");
+  if (preview) preview.textContent = thinkingPreview(text);
+  if (details.open) {
+    deferredBodies.delete(details);
+    const body = details.querySelector(".tl-node-body");
+    if (!body) {
+      details.insertAdjacentHTML("beforeend", thinkingBody(text));
+    } else {
+      body.innerHTML = renderSafeMarkdown(text);
+    }
+  } else {
+    deferredBodies.set(details, () => thinkingBody(text));
+  }
+  return true;
+}
+
 const TOOL_LOG_COLLAPSE_LINES = 18;
 const TOOL_LOG_COLLAPSE_CHARS = 1600;
 const TOOL_LOG_PREVIEW_LINES = 8;
@@ -591,12 +610,13 @@ function canOfferIrisEnhance(text, parts = []) {
 
 export function hydrateIris(container, options = {}) {
   const iris = getService("iris");
-  if (!container?.querySelector?.(".iris-root, .iris-boost-shell, .iris-boost-fallback")) return;
-  if (!iris) return;
+  if (!container?.querySelector?.(".iris-root, .iris-boost-shell, .iris-boost-fallback")) return null;
+  if (!iris) return null;
   try {
-    iris.hydrate(container, options);
+    return iris.hydrate(container, options) || null;
   } catch (error) {
     console.warn("iris hydrate failed:", error);
+    return null;
   }
 }
 
@@ -819,9 +839,9 @@ function renderCompactFoldHtml(text, srcAttrs = "") {
   return `<details class="turn-skill-fold turn-compact-fold"${srcAttrs}><summary class="turn-skill-fold-summary"><span class="turn-skill-fold-title">📦 上下文压缩摘要（点击展开）</span><svg class="turn-command-chip-chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary><div class="md-body">${renderSafeMarkdown(clean)}</div></details>`;
 }
 
-const GALAXIA_MARKER_RE = /^\s*<!--\s*astrism:galaxia-room\b[^>]*-->\s*/i;
-const GALAXIA_MARKER_ROOM_RE = /^\s*<!--\s*astrism:galaxia-room\b[^>]*?\broom\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i;
-const GALAXIA_TITLE_RE = /你在\s*(?:Galaxia|Swarm)\s*多\s*Agent\s*群聊「([^」]+)」中协同工作/;
+const GALAXIA_MARKER_RE = /^\s*<!--\s*astrism:(?:swarm|galaxia)-room\b[^>]*-->\s*/i;
+const GALAXIA_MARKER_ROOM_RE = /^\s*<!--\s*astrism:(?:swarm|galaxia)-room\b[^>]*?\broom\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i;
+const GALAXIA_TITLE_RE = /(?:你在\s*(?:Galaxia|Swarm)\s*多\s*Agent\s*群聊|继续在群聊)「([^」]+)」中协(?:同工作|作)/;
 const GALAXIA_TITLE_ALT_RE = /群聊「([^」]+)」/;
 const GALAXIA_BOARD_SECTION_RE = /(?:^|\n)(?:最近看板消息|上次发言后的新消息|新增看板消息|增量看板消息)\s*(?:\n|$)/;
 const GALAXIA_TRIGGER_HEAD_RE = /(?:^|\n)请回应触发本轮的(?:看板)?消息[：:\s]*\n/g;

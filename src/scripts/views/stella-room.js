@@ -3,7 +3,7 @@ import {
   gateway, enabledKnownAgents, memberKeyOf, renderMemberAvatarHtml, openAvatarPickerModal,
   openMemberEditModal, buildLiveContextSnapshot, getGatewayModelDisplay,
   formatReasoningLabel, formatReasoningShort, getGalaxiaMemberReasoningOptions,
-  getGalaxiaMemberModelOptions, applyStellaStateSnapshot, sharedUiState,
+  getGalaxiaMemberModelOptions, applyStellaStateSnapshot, deleteGalaxiaRoom, sharedUiState,
 } from "./stella-shared.js";
 import { isSendKey } from "../chat-display.js";
 import { galaxiaCalls, galaxiaResult } from "./galaxia.js";
@@ -14,10 +14,11 @@ import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store } from "../store.js";
 import { copyWithButtonFeedback, showConfirmDialog } from "../ui-utils.js";
 import { messageButton, messageIcon, paintStreamingMarkdown } from "./herdr-messages.js";
+import { mountModelThinkingPopover } from "./herdr-models.js";
 import { createFeedHistory, createFeedPainter } from "./stella-feed.js";
 import { buildGalaxiaOverviewData } from "../galaxia-overview.js";
 
-const GALAXIA_MARKER_PREFIX_RE = /^\s*<!--\s*astrism:galaxia-room\b[^>]*-->\s*/i;
+const GALAXIA_MARKER_PREFIX_RE = /^\s*<!--\s*astrism:(?:swarm|galaxia)-room\b[^>]*-->\s*/i;
 
 function sanitizeGalaxiaDisplayText(text) {
   return String(text ?? "").replace(GALAXIA_MARKER_PREFIX_RE, "");
@@ -353,10 +354,6 @@ export function renderGalaxiaWorkspace(
                   <span class="galaxia-field-label">模型</span>
                   <div class="galaxia-field-control" data-galaxia-model-host="${escapeHtml(mid)}"></div>
                 </div>
-                <div class="galaxia-field-row">
-                  <span class="galaxia-field-label">推理</span>
-                  <div class="galaxia-field-control" data-galaxia-reasoning-host="${escapeHtml(mid)}"></div>
-                </div>
               </div>
             </div>
           `;
@@ -409,16 +406,33 @@ export function renderGalaxiaWorkspace(
           if (curVal && !modelOptions.some((o) => o.value === curVal)) {
             modelOptions.splice(1, 0, { value: curVal, label: curVal, sub: "已选" });
           }
-          mountPopoverSelect(mHost, {
-            value: curVal,
-            placeholder: "默认模型",
-            compact: true,
-            searchable: true,
-            dropDirection: "down",
+          mountModelThinkingPopover(mHost, {
+            agent: agentType,
             options: modelOptions,
-            onChange: async (nextModel) => {
-              applyStellaStateSnapshot(await api.galaxiaSetMemberModel(roomId, memId, nextModel || null));
-              onStateChange?.();
+            currentModel: curVal,
+            currentThinking: member.reasoning_effort || null,
+            emptyLabel: "默认模型",
+            thinkingForModel: (modelId) =>
+              getGalaxiaMemberReasoningOptions(
+                agentType,
+                typeof getAgentReasoningOptions === "function"
+                  ? (type) => getAgentReasoningOptions(type, modelId || null)
+                  : null
+              )
+                .map((o) => o.value)
+                .filter(Boolean),
+            onChange: async (nextModel, nextEffort) => {
+              let latest = null;
+              if ((nextModel || "") !== (member.model || "")) {
+                latest = await api.galaxiaSetMemberModel(roomId, memId, nextModel || null);
+              }
+              if ((nextEffort || "") !== (member.reasoning_effort || "")) {
+                latest = await api.galaxiaSetMemberReasoning(roomId, memId, nextEffort || "");
+              }
+              if (latest) {
+                applyStellaStateSnapshot(latest);
+                onStateChange?.();
+              }
             },
           });
           const loaded =
@@ -430,37 +444,6 @@ export function renderGalaxiaWorkspace(
           }
         };
         mountMemberPicker();
-      }
-
-      for (const rHost of galaxiaDrawerBodyEl.querySelectorAll("[data-galaxia-reasoning-host]")) {
-        const memId = rHost.dataset.galaxiaReasoningHost;
-        const member = (room.members || []).find((m) => memberKeyOf(m) === memId);
-        if (!member) continue;
-        const agentType = member.agent_type;
-        const rOpts = getGalaxiaMemberReasoningOptions(
-          agentType,
-          typeof getAgentReasoningOptions === "function"
-            ? (type) => getAgentReasoningOptions(type, member.model || null)
-            : null
-        );
-        const curR = member.reasoning_effort || "";
-        if (curR && !rOpts.some((o) => o.value === curR)) {
-          rOpts.push({ value: curR, label: formatReasoningLabel(curR), sub: "当前" });
-        }
-        mountPopoverSelect(rHost, {
-          value: curR,
-          placeholder: "默认推理",
-          compact: true,
-          searchable: false,
-          dropDirection: "down",
-          options: rOpts,
-          onChange: async (nextEffort) => {
-            applyStellaStateSnapshot(
-              await api.galaxiaSetMemberReasoning(roomId, memId, nextEffort || "")
-            );
-            onStateChange?.();
-          },
-        });
       }
 
       const addAgentHost = galaxiaDrawerBodyEl.querySelector("#galaxia-add-agent-host");
@@ -680,24 +663,18 @@ export function renderGalaxiaWorkspace(
       ?.addEventListener("click", async (e) => {
         const btn = e.currentTarget;
         showSettingsError("");
-        const confirmed = await showConfirmDialog({
-          title: "删除群聊",
-          message: `确定删除群聊「${room.title}」吗？相关消息板记录将被移除，活跃响应将被终止。`,
-          confirmLabel: "删除群聊",
-          cancelLabel: "取消",
-          danger: true,
-        });
-        if (!confirmed) return;
         btn.disabled = true;
         try {
-          const nextState = await api.galaxiaDeleteRoom(roomId);
-          paneEl.__swarmStarmapCtrl?.destroy?.();
-          paneEl.__swarmStarmapCtrl = null;
-          paneEl.__orchPaintSwarmFeed = null;
-          if (store.stella.galaxiaStreaming?.[roomId]) {
-            delete store.stella.galaxiaStreaming[roomId];
+          const deleted = await deleteGalaxiaRoom(roomId, {
+            title: room.title,
+            isHive: Boolean(room.hive),
+            showConfirmDialog,
+            paneEl,
+          });
+          if (!deleted) {
+            btn.disabled = false;
+            return;
           }
-          applyStellaStateSnapshot(nextState);
           onRoomDeleted?.(roomId);
           onStateChange?.();
         } catch (err) {

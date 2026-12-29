@@ -5,7 +5,7 @@ export const GIJINKA_ROSTER = [
     code: "01",
     agentType: "codex",
     house: "OpenAI Codex",
-    img: "assets/gijinka/codex.png",
+    img: "assets/gijinka/codex.webp",
     title: "GPT 娘",
     color: "#8b7ad6",
     glow: "rgba(139, 122, 214, 0.28)",
@@ -17,7 +17,7 @@ export const GIJINKA_ROSTER = [
     code: "02",
     agentType: "antigravity",
     house: "Google Antigravity",
-    img: "assets/gijinka/agy.png",
+    img: "assets/gijinka/agy.webp",
     title: "Gemini 娘",
     color: "#256ce0",
     glow: "rgba(37, 108, 224, 0.26)",
@@ -29,7 +29,7 @@ export const GIJINKA_ROSTER = [
     code: "03",
     agentType: "glm",
     house: "Zhipu GLM",
-    img: "assets/gijinka/zcode.png",
+    img: "assets/gijinka/zcode.webp",
     title: "GLM 娘",
     color: "#3b4cca",
     glow: "rgba(59, 76, 202, 0.25)",
@@ -41,7 +41,7 @@ export const GIJINKA_ROSTER = [
     code: "04",
     agentType: "qwen",
     house: "Qwen Code",
-    img: "assets/gijinka/qwen.png",
+    img: "assets/gijinka/qwen.webp",
     title: "Qwen 娘",
     color: "#7c3aed",
     glow: "rgba(124, 58, 237, 0.25)",
@@ -53,7 +53,7 @@ export const GIJINKA_ROSTER = [
     code: "05",
     agentType: "deepseek",
     house: "DeepSeek",
-    img: "assets/gijinka/deepseek.png",
+    img: "assets/gijinka/deepseek.webp",
     title: "DeepSeek 娘",
     color: "#2388e8",
     glow: "rgba(35, 136, 232, 0.26)",
@@ -65,7 +65,7 @@ export const GIJINKA_ROSTER = [
     code: "06",
     agentType: "kimi",
     house: "Moonshot Kimi",
-    img: "assets/gijinka/kimi.png",
+    img: "assets/gijinka/kimi.webp",
     title: "Kimi 娘",
     color: "#6572b8",
     glow: "rgba(101, 114, 184, 0.26)",
@@ -77,7 +77,7 @@ export const GIJINKA_ROSTER = [
     code: "07",
     agentType: "minimax",
     house: "MiniMax",
-    img: "assets/gijinka/minimax.png",
+    img: "assets/gijinka/minimax.webp",
     title: "MiniMax 娘",
     color: "#dc7184",
     glow: "rgba(220, 113, 132, 0.25)",
@@ -142,7 +142,8 @@ async function installBlink(src, key, rule) {
   if (!window.ImageDecoder) return;
   const response = await fetch(src);
   if (!response.ok) return;
-  const decoder = new ImageDecoder({type: "image/png", data: await response.arrayBuffer()});
+  const mime = src.endsWith(".webp") ? "image/webp" : "image/png";
+  const decoder = new ImageDecoder({type: mime, data: await response.arrayBuffer()});
   try {
     await decoder.tracks.ready;
     if (decoder.tracks.selectedTrack?.frameCount !== 2) return;
@@ -177,7 +178,7 @@ export function installHeadPortraits() {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
     const src = img.getAttribute("src");
-    const key = /^assets\/gijinka\/([a-z]+)\.(?:png|jpg)$/.exec(src)?.[1];
+    const key = /^assets\/gijinka\/([a-z]+)\.(?:png|jpg|webp)$/.exec(src)?.[1];
     if (!headFrames.has(key) || portraits.has(key)) return;
     const open = portraitLevels(img, key, "open");
     if (!open) return;

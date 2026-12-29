@@ -330,6 +330,8 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 _ = async {
                     loop {
                         let notified = ctrl.notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
                         if ctrl.is_cancelled() { return; }
                         notified.await;
                     }

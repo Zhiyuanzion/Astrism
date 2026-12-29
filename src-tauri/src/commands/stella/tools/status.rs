@@ -919,7 +919,7 @@ mod tests {
             })).unwrap();
         };
         let (result, ()) = tokio::join!(
-            tools::execute_scoped(&state, "query_agent_status", r#"{"agent":"codex"}"#, &context),
+            tools::execute_scoped(&state, None, "query_agent_status", r#"{"agent":"codex"}"#, &context),
             reply,
         );
         let (raw, _) = result.unwrap();

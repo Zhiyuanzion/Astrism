@@ -21,11 +21,11 @@ fn stella_replaces_only_the_legacy_default_once() {
         migrate_chief_avatar(&mut legacy_state);
         assert_eq!(legacy_state.chief_name, "Stella");
     }
-    let gemini = "assets/gijinka/agy.png";
-    let mut state: StellaState = serde_json::from_value(json!({"chief_avatar": gemini})).unwrap();
+    let gemini = "assets/gijinka/agy.webp";
+    let mut state: StellaState = serde_json::from_value(json!({"chief_avatar": "assets/gijinka/agy.png"})).unwrap();
     migrate_chief_avatar(&mut state);
-    assert_eq!(state.chief_avatar, "assets/gijinka/stella.png");
-    state.chief_avatar = gemini.into();
+    assert_eq!(state.chief_avatar, "assets/gijinka/stella.webp");
+    state.chief_avatar = "assets/gijinka/agy.png".into();
     let mut saved: StellaState = serde_json::from_value(json!(state)).unwrap();
     migrate_chief_avatar(&mut saved);
     assert_eq!(saved.chief_avatar, gemini);
@@ -129,9 +129,9 @@ fn builds_prompt_with_memories_and_live_context() {
     assert!(!prompt.contains("编号<0>"));
     assert!(prompt.contains("aria2 速度 3 MB/s"));
     assert!(prompt.contains("stella-plan"));
-    // Without work context, the model can select its own mode.
+    // In chat mode (work_mode=false), prompt stays conversational without hidden tool gating.
     let initial = build_stella_brain_prompt("请安排实验", &state, &docs, "");
-    assert!(initial.contains("select_mode"));
+    assert!(initial.contains("chat 模式"));
     assert!(prompt.ends_with("请安排实验"));
 }
 

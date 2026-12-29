@@ -2,7 +2,7 @@
 // Level 1: global  (Stella core + running projects)
 // Level 2: project (Selected project + all conversations/sessions)
 // Level 3: session (Main agent + sub-agents / Galaxia Dispersion tasks)
-import { taskWorktreeHtml } from "./galaxia-shared.js";
+import { shortAgentLabel, taskWorktreeHtml } from "./galaxia-shared.js";
 import { renderOrbit } from "./galaxia-orbit.js";
 import { icon } from "./library-groups.js";
 import { api } from "../api.js";
@@ -77,12 +77,6 @@ function glyphArrowLeft(size = 14) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M10 3.2 5.2 8 10 12.8"/><path d="M5.6 8h7.6"/>
   </svg>`;
-}
-
-function shortAgentLabel(key) {
-  const k = canonicalAgentKey(key, { fuzzy: true });
-  if (!k) return "agent";
-  return k.length <= 10 ? k : `${k.slice(0, 9)}…`;
 }
 
 function statusTone(st) {
@@ -727,7 +721,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       if (injectedRoom && injectedRoom.id === state.roomId) return injectedRoom;
     }
     if (state.sessionId) {
-      const found = rooms.find((r) => r.session_id === state.sessionId || r.id === state.sessionId);
+      const found = rooms.find((r) => r.hive?.source_session === state.sessionId || r.session_id === state.sessionId || r.id === state.sessionId);
       if (found) return found;
     }
     if (injectedRoom && (!state.roomId || injectedRoom.id === state.roomId)) {
@@ -1104,7 +1098,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     const awaiting = Boolean(pd && pd.status === "awaiting_confirm");
 
     const lumen = lumenSummaryOf(ensureLumenProject(proj?.path || room?.project_dir || state.projectPath, rerenderSafe));
-    const sessLumen = sessionLumenSummaryOf(ensureLumenSession(state.sessionId || room?.session_id, rerenderSafe));
+    const sessLumen = sessionLumenSummaryOf(ensureLumenSession(state.sessionId || room?.hive?.source_session || room?.session_id, rerenderSafe));
     const chiefName = store.stella?.chief_name || "Stella";
     const chiefAvatar = store.stella?.chief_avatar || DEFAULT_CHIEF_AVATAR;
 
@@ -1831,7 +1825,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
     if (!vp || !currentModel) return;
     cancelSelection();
     const {width,height} = renderOrbit(vp, currentModel, state, opts.avatar);
-    state.viewKey = orbitViewKey(vp);
+    state.viewKey = orbitViewKey(vp, width, height);
     state.view = computeFit(vp, width, height);
     applyTransform();
   }

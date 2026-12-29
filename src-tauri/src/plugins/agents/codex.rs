@@ -6,7 +6,7 @@ use super::{
 };
 use crate::plugins::Plugin;
 
-pub const THINKING_LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+pub const THINKING_LEVELS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption {
@@ -81,6 +81,15 @@ pub fn permission_policy(
     }
 }
 
+/// Build Codex `-c` override for Fast Mode (`service_tier="fast"`).
+pub fn fast_mode_args(enabled: bool) -> Vec<String> {
+    if enabled {
+        vec!["-c".to_string(), "service_tier=\"fast\"".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Optional CLI flags for non-interactive `codex exec` turns.
 pub fn exec_args(plugin_cfg: &AgentPluginConfig) -> Vec<String> {
     let mut args = Vec::new();
@@ -92,6 +101,7 @@ pub fn exec_args(plugin_cfg: &AgentPluginConfig) -> Vec<String> {
         "yolo" => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
         _ => {}
     }
+    args.extend(fast_mode_args(plugin_cfg.fast_mode));
     if let Ok(extra) = split_extra_args(&plugin_cfg.extra_args) {
         args.extend(extra);
     }

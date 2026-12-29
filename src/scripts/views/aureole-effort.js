@@ -47,10 +47,17 @@ const STEPS = [
       '<circle cx="4.7" cy="5.5" r=".9" fill="currentColor" stroke="none" opacity=".8"/>' +
       '<circle cx="19.3" cy="18.5" r=".8" fill="currentColor" stroke="none" opacity=".7"/>',
   },
+  {
+    name: "超频",
+    value: "ultra",
+    shape:
+      '<path fill="currentColor" stroke="none" d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>',
+  },
 ];
 const CANONICAL = new Set(STEPS.map(step => step.value));
-const extraLevels = levels => levels.filter(value => !CANONICAL.has(value) && !["off","none"].includes(value.toLowerCase()));
-const LABELS = { minimal:"Minimal", low:"Low", medium:"Medium", high:"High", xhigh:"XHigh", max:"Max", none:"关闭", off:"关闭", ultra:"Ultra", persistent:"持续" };
+const DEDICATED_MODES = new Set(["persistent"]);
+const extraLevels = levels => levels.filter(value => !CANONICAL.has(value) && !DEDICATED_MODES.has(value) && !["off", "none"].includes(value.toLowerCase()));
+const LABELS = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max", none: "关闭", off: "关闭", ultra: "Ultra", persistent: "持续" };
 const svg = (body, box = "0 0 24 24") => `<svg viewBox="${box}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 
 let starUid = 0;
@@ -71,9 +78,40 @@ function starEight() {
     "0 0 36 36"
   );
 }
+const INFINITY_PATH = "M6 16c5 0 7-8 12-8a4 4 0 0 1 0 8c-5 0-7-8-12-8a4 4 0 1 0 0 8";
+function persistDormant() {
+  const id = `aster-pd-${++starUid}`;
+  return svg(
+    `<defs><linearGradient id="${id}" x1="14%" y1="10%" x2="86%" y2="90%"><stop offset="0%" stop-color="var(--star-dormant-hi)"/><stop offset="100%" stop-color="var(--star-dormant-lo)"/></linearGradient></defs>` +
+    `<circle cx="18" cy="18" r="13.5" fill="url(#${id})" fill-opacity=".1" stroke="url(#${id})" stroke-width="1.7"/>` +
+    `<g transform="translate(7.8 7.8) scale(0.85)"><path d="${INFINITY_PATH}" stroke="url(#${id})" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>`,
+    "0 0 36 36"
+  );
+}
+function persistActive() {
+  const bgId = `aster-pa-bg-${++starUid}`;
+  const rimId = `aster-pa-rim-${++starUid}`;
+  return svg(
+    `<defs>` +
+    `<radialGradient id="${bgId}" cx="36%" cy="30%" r="72%"><stop offset="0%" stop-color="#1e2942"/><stop offset="48%" stop-color="#0a0f1d"/><stop offset="100%" stop-color="#02040a"/></radialGradient>` +
+    `<linearGradient id="${rimId}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#e2e8f0" stop-opacity=".95"/><stop offset="50%" stop-color="#64748b" stop-opacity=".75"/><stop offset="100%" stop-color="#cbd5e1" stop-opacity=".92"/></linearGradient>` +
+    `</defs>` +
+    `<circle cx="22" cy="22" r="18.5" fill="url(#${bgId})" stroke="url(#${rimId})" stroke-width="1.8"/>` +
+    `<circle cx="11.5" cy="12" r="1.1" fill="#ffffff" fill-opacity=".92" stroke="none"/>` +
+    `<circle cx="31.5" cy="11.5" r=".85" fill="#bae6fd" fill-opacity=".85" stroke="none"/>` +
+    `<circle cx="14.5" cy="31.5" r=".8" fill="#e2e8f0" fill-opacity=".78" stroke="none"/>` +
+    `<circle cx="32" cy="30.5" r="1.15" fill="#ffffff" fill-opacity=".88" stroke="none"/>` +
+    `<circle cx="23.5" cy="8.2" r=".7" fill="#cbd5e1" fill-opacity=".72" stroke="none"/>` +
+    `<circle cx="20.5" cy="35.2" r=".75" fill="#bae6fd" fill-opacity=".7" stroke="none"/>` +
+    `<g transform="translate(8.8 8.8) scale(1.1)"><path d="${INFINITY_PATH}" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>`,
+    "0 0 44 44"
+  );
+}
 
-export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, ordinary = false }) {
-  const extraFor = levels => ordinary ? levels.filter(value => !CANONICAL.has(value)) : extraLevels(levels);
+export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, ordinary = false, codex = false }) {
+  const extraFor = levels => ordinary
+    ? levels.filter(value => !CANONICAL.has(value) && !DEDICATED_MODES.has(value))
+    : extraLevels(levels);
   host.classList.add("aureole-effort");
   host.innerHTML = `
     <div class="aureole-effort-head"><span>思考强度</span><span data-orbit-label></span></div>
@@ -82,10 +120,21 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
         <div class="aureole-orbit-track" aria-hidden="true"><i></i></div>
         ${STEPS.map((step, idx) => `<button type="button" role="radio" aria-checked="false" data-orbit-index="${idx}" class="aureole-orbit-stop"><i></i>${svg(step.shape)}</button>`).join("")}
       </div>
-      ${ordinary ? "" : `<button type="button" role="switch" aria-checked="false" data-hypernova-toggle class="aureole-hypernova-toggle" aria-label="Hypernova"><span class="aureole-nova-four">${starFour()}</span><span class="aureole-nova-eight">${starEight()}</span></button>`}
+      ${ordinary
+        ? `<button type="button" role="switch" aria-checked="false" data-persistent-toggle class="aureole-persistent-toggle" aria-label="持续思考 (Persistent)" hidden><span class="aureole-persist-dormant">${persistDormant()}</span><span class="aureole-persist-active">${persistActive()}</span></button>`
+        : `<button type="button" role="switch" aria-checked="false" data-persistent-toggle class="aureole-persistent-toggle" aria-label="持续思考 (Persistent)" hidden><span class="aureole-persist-dormant">${persistDormant()}</span><span class="aureole-persist-active">${persistActive()}</span></button><button type="button" role="switch" aria-checked="false" data-hypernova-toggle class="aureole-hypernova-toggle" aria-label="Hypernova"><span class="aureole-nova-four">${starFour()}</span><span class="aureole-nova-eight">${starEight()}</span></button>`}
     </div>
     <div class="aureole-effort-detail">
-      <label data-extra-label hidden>模型专属档位 <select aria-label="模型专属思考强度" data-extra-effort></select></label>
+      <div class="aureole-extra-wrap" data-extra-label hidden>
+        <span class="aureole-extra-title">模型专属档位</span>
+        <div class="aureole-extra-select" data-extra-effort>
+          <button type="button" class="aureole-extra-trigger" data-extra-trigger aria-haspopup="listbox" aria-expanded="false" aria-label="模型专属思考强度">
+            <span data-extra-text>选择档位</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="aureole-extra-menu is-hidden" data-extra-menu role="listbox" aria-label="模型专属思考强度"></div>
+        </div>
+      </div>
       <span data-orbit-hint></span>
       ${ordinary ? `<button type="button" data-orbit-default class="btn btn-sm" hidden>跟随模型</button>` : `<button type="button" data-hypernova-settings class="btn btn-sm" hidden>路由设置</button>`}
     </div>`;
@@ -93,15 +142,26 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
   const track = host.querySelector(".aureole-orbit-track");
   const buttons = [...host.querySelectorAll("[data-orbit-index]")];
   const toggle = host.querySelector("[data-hypernova-toggle]");
-  const extra = host.querySelector("[data-extra-effort]");
+  const persistToggle = host.querySelector("[data-persistent-toggle]");
+  const extraWrap = host.querySelector("[data-extra-label]");
+  const extraTrigger = host.querySelector("[data-extra-trigger]");
+  const extraText = host.querySelector("[data-extra-text]");
+  const extraMenu = host.querySelector("[data-extra-menu]");
   const hint = host.querySelector("[data-orbit-hint]");
   const settings = host.querySelector("[data-hypernova-settings]");
   const label = host.querySelector("[data-orbit-label]");
   const defaultBtn = host.querySelector("[data-orbit-default]");
+  const closeExtraMenu = () => {
+    extraMenu.classList.add("is-hidden");
+    extraTrigger.setAttribute("aria-expanded", "false");
+  };
   let state = { levels: [], effort: null, hypernova: false, toggleDisabled: false };
   let lastLevels = "";
+  let lastRegularEffort = null;
   let prevHypernova = null;
+  let prevPersistent = null;
   let novaAnimTimer = 0;
+  let persistAnimTimer = 0;
 
   const visibleIndices = (levels) => STEPS.map((step, idx) => levels.includes(step.value) ? idx : -1).filter(idx => idx >= 0);
   const progressFor = (idx, visible) => {
@@ -128,8 +188,24 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
     }, entering ? 680 : 480);
   };
 
+  const triggerPersistTransition = (entering) => {
+    clearTimeout(persistAnimTimer);
+    host.classList.remove("is-persistent-entering", "is-persistent-exiting");
+    void host.offsetWidth;
+    host.classList.add(entering ? "is-persistent-entering" : "is-persistent-exiting");
+    persistAnimTimer = setTimeout(() => {
+      host.classList.remove("is-persistent-entering", "is-persistent-exiting");
+    }, entering ? 680 : 480);
+  };
+
   const renderState = (previewIdx = null, dragX = null, trackW = 0) => {
     const { levels, effort, hypernova, toggleDisabled } = state;
+    const supportsPersistent = levels.includes("persistent");
+    const persistent = !hypernova && supportsPersistent && effort === "persistent";
+    const modeLocked = hypernova || persistent;
+    if (effort && effort !== "persistent" && levels.includes(effort)) {
+      lastRegularEffort = effort;
+    }
     const visible = visibleIndices(levels);
     const savedSelected = STEPS.findIndex(step => step.value === effort && levels.includes(effort));
     const selected = previewIdx !== null ? previewIdx : savedSelected;
@@ -139,20 +215,32 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
       triggerNovaTransition(hypernova);
     }
     prevHypernova = hypernova;
+    if (prevPersistent !== null && prevPersistent !== persistent) {
+      triggerPersistTransition(persistent);
+    }
+    prevPersistent = persistent;
+    const isPeak = !modeLocked && (
+      codex
+        ? displayEffort === "ultra"
+        : (visible.length > 1 && selected >= 0 && selected === visible[visible.length - 1])
+    );
     host.classList.toggle("is-hypernova", hypernova);
-    host.classList.toggle("is-max", displayEffort === "max" && selected === 4 && !hypernova);
+    host.classList.toggle("is-persistent", persistent);
+    host.classList.toggle("is-max", displayEffort === "max" && !modeLocked);
+    host.classList.toggle("is-ultra", displayEffort === "ultra" && !modeLocked);
+    host.classList.toggle("is-peak", isPeak);
     orbit.classList.toggle("is-single", visible.length === 1);
-    if (ordinary) orbit.parentElement.hidden = !visible.length;
-    orbit.style.setProperty("--orbit-progress", hypernova ? "100%" : progressFor(savedSelected, visible));
+    if (ordinary) orbit.parentElement.hidden = !visible.length && !supportsPersistent;
+    orbit.style.setProperty("--orbit-progress", modeLocked ? "100%" : progressFor(savedSelected, visible));
     buttons.forEach((button, idx) => {
       const supported = levels.includes(STEPS[idx].value);
       // The moving thumb is a visual preview only. The radio semantics
       // and tab stop describe the committed provider effort until pointerup.
-      const active = selected === idx && !hypernova;
-      const checked = savedSelected === idx && !hypernova;
+      const active = selected === idx && !modeLocked;
+      const checked = savedSelected === idx && !modeLocked;
       const pos = visible.indexOf(idx);
       let passed = false;
-      if (!hypernova && supported) {
+      if (!modeLocked && supported) {
         if (dragX !== null && trackW > 0) {
           passed = centerForPos(pos, visible.length, trackW) < dragX - 6;
         } else {
@@ -160,7 +248,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
         }
       }
       button.hidden = !supported;
-      button.disabled = hypernova || !supported;
+      button.disabled = modeLocked || !supported;
       button.setAttribute("aria-checked", String(checked));
       button.classList.toggle("is-selected", active);
       button.classList.toggle("is-passed", passed);
@@ -176,16 +264,27 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
       button.tabIndex = !button.disabled && (checked || (savedSelected < 0 && visible[0] === idx)) ? 0 : -1;
     });
     const additional = extraFor(levels);
-    const exactSig = JSON.stringify(additional);
+    const selectedExtra = additional.includes(effort) ? effort : "";
+    const exactSig = JSON.stringify([additional, selectedExtra]);
     if (exactSig !== lastLevels) {
       lastLevels = exactSig;
-      const placeholder = new Option("选择档位", "");
-      placeholder.disabled = true;
-      extra.replaceChildren(placeholder, ...additional.map(value => new Option(LABELS[value] || value, value)));
+      extraMenu.innerHTML = additional.map(value => {
+        const active = value === selectedExtra;
+        const text = LABELS[value] || value;
+        return `<button type="button" role="option" aria-selected="${active}" class="aureole-extra-option${active ? " is-active" : ""}" data-extra-value="${value.replace(/"/g, "&quot;")}"><span>${text}</span>${active ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>' : ""}</button>`;
+      }).join("");
     }
-    host.querySelector("[data-extra-label]").hidden = !additional.length || hypernova;
-    extra.disabled = hypernova || !additional.length;
-    extra.value = additional.includes(effort) ? effort : "";
+    extraWrap.hidden = !additional.length || modeLocked;
+    extraTrigger.disabled = modeLocked || !additional.length;
+    extraText.textContent = selectedExtra ? (LABELS[selectedExtra] || selectedExtra) : "选择档位";
+    extraTrigger.classList.toggle("has-value", Boolean(selectedExtra));
+    if (extraWrap.hidden) closeExtraMenu();
+    if (persistToggle) {
+      persistToggle.hidden = !supportsPersistent || hypernova;
+      persistToggle.disabled = hypernova;
+      persistToggle.setAttribute("aria-checked", String(persistent));
+      persistToggle.title = persistent ? "关闭持续思考，恢复普通思考强度" : "开启持续思考 (Persistent)";
+    }
     if (toggle) {
       toggle.disabled = toggleDisabled;
       toggle.setAttribute("aria-checked", String(hypernova));
@@ -196,10 +295,18 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
       defaultBtn.hidden = !state.showDefault;
       defaultBtn.setAttribute("aria-pressed", String(!effort));
     }
-    label.textContent = hypernova ? "Hypernova" : (LABELS[displayEffort] || displayEffort || "模型默认");
-    hint.textContent = hypernova ? "使用任务路由" : effort && !levels.includes(effort)
-      ? "原档位未在当前模型声明；请选择可用档位" : !levels.length
-        ? "模型未声明可选档位" : ordinary && !visible.length ? "选择模型支持的档位" : "点击或拖动轨道切换思考强度";
+    label.textContent = hypernova ? "Hypernova" : persistent ? "持续" : (LABELS[displayEffort] || displayEffort || "模型默认");
+    hint.textContent = hypernova
+      ? "使用任务路由"
+      : persistent
+        ? "持续深度思考 · 再次点击无限按钮退出"
+        : effort && !levels.includes(effort)
+          ? "原档位未在当前模型声明；请选择可用档位"
+          : !levels.length
+            ? "模型未声明可选档位"
+            : ordinary && !visible.length && !supportsPersistent
+              ? "选择模型支持的档位"
+              : "点击或拖动轨道切换思考强度";
   };
 
   const paint = (next) => {
@@ -247,7 +354,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
     return current;
   };
   orbit.addEventListener("pointerdown", e => {
-    if (!e.isPrimary || e.button !== 0 || state.hypernova || !visibleIndices(state.levels).length) return;
+    if (!e.isPrimary || e.button !== 0 || state.hypernova || state.effort === "persistent" || !visibleIndices(state.levels).length) return;
     const start = e.target.closest("[data-orbit-index]");
     if (start?.disabled || start?.hidden) return;
     const hit = resolvePointer(e.clientX);
@@ -273,7 +380,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
     const next = drag.moved ? resolvePointer(e.clientX).idx : drag.initial;
     finishDrag();
     renderState();
-    if (next >= 0 && !state.hypernova) choose(next);
+    if (next >= 0 && !state.hypernova && state.effort !== "persistent") choose(next);
   });
   orbit.addEventListener("pointercancel", e => { if (drag?.id === e.pointerId) { finishDrag(); renderState(); } });
   orbit.addEventListener("lostpointercapture", e => { if (drag?.id === e.pointerId) { finishDrag(); renderState(); } });
@@ -285,21 +392,70 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
     if (button) choose(Number(button.dataset.orbitIndex));
   });
   orbit.addEventListener("keydown", e => {
-    if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(e.key)) return;
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
     e.preventDefault(); e.stopPropagation();
     const available = buttons.map((b, i) => b.disabled || b.hidden ? -1 : i).filter(i => i >= 0);
     if (!available.length) return;
     const at = available.indexOf(Number(e.target.closest("[data-orbit-index]")?.dataset.orbitIndex));
     const next = e.key === "Home" ? available[0] : e.key === "End" ? available.at(-1) :
-      available[(at + (["ArrowRight","ArrowDown"].includes(e.key) ? 1 : available.length - 1)) % available.length];
+      available[(at + (["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : available.length - 1)) % available.length];
     choose(next);
     buttons[next]?.focus({ preventScroll: true });
   });
-  extra.addEventListener("change", e => {
-    const value = e.target.value;
-    if (!state.hypernova && extraFor(state.levels).includes(value)) onEffort(value);
+  const onDocPointerDown = (e) => {
+    if (!host.isConnected) { document.removeEventListener("pointerdown", onDocPointerDown); return; }
+    if (!extraWrap.contains(e.target)) closeExtraMenu();
+  };
+  document.addEventListener("pointerdown", onDocPointerDown);
+  extraTrigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (extraTrigger.disabled) return;
+    const opening = extraMenu.classList.contains("is-hidden");
+    extraMenu.classList.toggle("is-hidden", !opening);
+    extraTrigger.setAttribute("aria-expanded", String(opening));
+    if (opening) {
+      (extraMenu.querySelector(".is-active") || extraMenu.querySelector("[data-extra-value]"))?.focus({ preventScroll: true });
+    }
   });
-  extra.addEventListener("keydown", e => { if (e.key.startsWith("Arrow")) e.stopPropagation(); });
+  extraMenu.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const opt = e.target.closest("[data-extra-value]");
+    if (!opt) return;
+    const value = opt.dataset.extraValue;
+    closeExtraMenu();
+    extraTrigger.focus({ preventScroll: true });
+    if (!state.hypernova && state.effort !== "persistent" && extraFor(state.levels).includes(value)) onEffort(value);
+  });
+  extraWrap.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !extraMenu.classList.contains("is-hidden")) {
+      e.preventDefault(); e.stopPropagation();
+      closeExtraMenu();
+      extraTrigger.focus({ preventScroll: true });
+      return;
+    }
+    if (!["ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.stopPropagation();
+    if (extraMenu.classList.contains("is-hidden")) return;
+    e.preventDefault();
+    const opts = [...extraMenu.querySelectorAll("[data-extra-value]")];
+    if (!opts.length) return;
+    const idx = opts.indexOf(document.activeElement);
+    const next = e.key === "ArrowDown" ? (idx + 1) % opts.length : (idx - 1 + opts.length) % opts.length;
+    opts[next]?.focus({ preventScroll: true });
+  });
+  persistToggle?.addEventListener("click", () => {
+    if (state.hypernova || !state.levels.includes("persistent")) return;
+    if (state.effort === "persistent") {
+      const visible = visibleIndices(state.levels);
+      const fallback = (lastRegularEffort && lastRegularEffort !== "persistent" && state.levels.includes(lastRegularEffort))
+        ? lastRegularEffort
+        : ["ultra", "max", "xhigh", "high", "medium", "low"].find(v => state.levels.includes(v))
+          ?? (visible.length ? STEPS[visible.at(-1)].value : null);
+      onEffort(fallback);
+    } else {
+      onEffort("persistent");
+    }
+  });
   toggle?.addEventListener("click", () => onHypernova?.(!state.hypernova));
   settings?.addEventListener("click", () => onSettings?.());
   defaultBtn?.addEventListener("click", () => { if (state.showDefault && state.effort) onEffort(null); });

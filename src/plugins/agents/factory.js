@@ -25,6 +25,7 @@ function summarizeSettings(def, settings) {
   const cliPath = String(settings?.cli_path || "").trim();
   if (mode) parts.push(`权限 ${mode}`);
   if (thinking) parts.push(`思考 ${thinking}`);
+  if (settings?.fast_mode) parts.push("快速模式");
   if (cliPath) parts.push("自定义路径");
   if (String(settings?.acp_adapter_path || "").trim()) parts.push("Herdr · 本地 ACP");
   if (!parts.length) {
@@ -78,6 +79,13 @@ export function buildAgentManifest(def) {
         default: "",
         placeholder: def.cliPlaceholder || `留空自动探测 ${def.key}`,
       },
+      ...(def.key === "codex" ? [{
+        key: "fast_mode",
+        label: "快速模式 (Fast Mode)",
+        type: "checkbox",
+        default: false,
+        hint: "启用 Codex service_tier=fast，提升响应速度（会消耗更多额度）。",
+      }] : []),
       ...(["codex", "claude", "pi"].includes(def.key) ? [{
         key: "acp_adapter_path",
         label: "本地 ACP 适配器",

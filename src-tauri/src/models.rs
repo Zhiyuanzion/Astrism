@@ -192,6 +192,12 @@ pub struct StellaMessage {
     pub id: String,
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub plan: Option<StellaPlan>,
     pub mission_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -206,6 +212,9 @@ impl Default for StellaMessage {
             id: String::new(),
             role: "system".to_string(),
             content: String::new(),
+            thinking_text: None,
+            mode: None,
+            reasoning_effort: None,
             plan: None,
             mission_id: None,
             tool_traces: Vec::new(),
@@ -280,6 +289,10 @@ impl Default for StellaSchedule {
     }
 }
 
+fn default_stella_brain_mode() -> String {
+    "work".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StellaState {
@@ -289,6 +302,8 @@ pub struct StellaState {
     pub stella_avatar_migrated: bool,
     pub brain_model: String,
     pub brain_reasoning_effort: Option<String>,
+    #[serde(default = "default_stella_brain_mode")]
+    pub brain_mode: String,
     pub brain_agent: String,
     pub brain_terminal_id: Option<String>,
     pub messages: Vec<StellaMessage>,
@@ -302,10 +317,11 @@ impl Default for StellaState {
     fn default() -> Self {
         Self {
             chief_name: "Stella".to_string(),
-            chief_avatar: "assets/gijinka/stella.png".to_string(),
+            chief_avatar: "assets/gijinka/stella.webp".to_string(),
             stella_avatar_migrated: true,
             brain_model: String::new(),
             brain_reasoning_effort: None,
+            brain_mode: default_stella_brain_mode(),
             brain_agent: "antigravity".to_string(),
             brain_terminal_id: None,
             messages: Vec::new(),

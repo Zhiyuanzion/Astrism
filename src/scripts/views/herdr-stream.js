@@ -3,7 +3,7 @@ import { withTrailFiles, changeCards, extractTurnChanges, prepareChangeButtons }
 import { store } from "../store.js";
 import {
   timelineFragment, groupToolSteps, updateToolGroupSummary, groupCommand,
-  updateCommandSummary, showTimelineBody, hydrateIris, normalizeTodoRows, extractPlanSteps,
+  updateCommandSummary, showTimelineBody, updateStreamingThinkingNode, hydrateIris, normalizeTodoRows, extractPlanSteps,
   partHtml, paintPlainStreamPart,
 } from "./herdr-messages.js";
 
@@ -97,11 +97,16 @@ export function createStreamRenderer({
           return;
         }
       }
+      if (part.kind === "thinking" && old?.kind === "thinking" && updateStreamingThinkingNode(old.node, part.text)) {
+        view.nodes[i] = {kind: part.kind, value, node: old.node};
+        return;
+      }
       const bodies = [];
       const html = partHtml(part, entry.tools, bodies, true, sid);
       const fragment = timelineFragment(html || "<div></div>", bodies);
       const node = fragment.firstElementChild;
       if (old) {
+        old.node.__irisHandle?.dispose?.();
         const details = node.querySelector("details");
         const previous = old.node.querySelector("details");
         if (details && previous) {
@@ -115,7 +120,7 @@ export function createStreamRenderer({
         }
         old.node.replaceWith(node);
       } else view.parts.append(node);
-      hydrateIris(node, makeIrisHydrateOptions(sid));
+      node.__irisHandle = hydrateIris(node, makeIrisHydrateOptions(sid));
       const command = part.kind === "tool" && node.querySelector(".tl-command");
       if (command) groupCommand(command, groups);
       view.nodes[i] = {kind: part.kind, value, node};

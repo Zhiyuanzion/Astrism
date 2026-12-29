@@ -172,6 +172,7 @@ impl TaskTree {
 
     async fn owned_row(&self, cwd: &str) -> Result<Tree, String> {
         let reason = self.lock_reason();
+        let want_path = crate::plugins::lumen::normalize_cwd(&self.path);
         list(Path::new(cwd))
             .await?
             .into_iter()
@@ -180,7 +181,7 @@ impl TaskTree {
                     && !r.current
                     && !r.missing
                     && !r.bare
-                    && r.path == self.path
+                    && crate::plugins::lumen::normalize_cwd(&r.path) == want_path
                     && r.branch == self.branch
                     && r.lock_reason.as_ref() == Some(&reason)
             })

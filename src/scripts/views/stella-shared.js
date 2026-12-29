@@ -116,13 +116,13 @@ export function enabledKnownAgents() {
 
 export const PRESET_AVATARS = [
   { id: DEFAULT_CHIEF_AVATAR, label: "Stella" },
-  { id: "assets/gijinka/agy.png", label: "Gemini 娘" },
-  { id: "assets/gijinka/codex.png", label: "GPT 白龙娘" },
-  { id: "assets/gijinka/zcode.png", label: "GLM 娘" },
-  { id: "assets/gijinka/qwen.png", label: "Qwen 娘" },
-  { id: "assets/gijinka/deepseek.png", label: "DeepSeek 娘" },
-  { id: "assets/gijinka/kimi.png", label: "Kimi 娘" },
-  { id: "assets/gijinka/minimax.png", label: "MiniMax 娘" },
+  { id: "assets/gijinka/agy.webp", label: "Gemini 娘" },
+  { id: "assets/gijinka/codex.webp", label: "GPT 白龙娘" },
+  { id: "assets/gijinka/zcode.webp", label: "GLM 娘" },
+  { id: "assets/gijinka/qwen.webp", label: "Qwen 娘" },
+  { id: "assets/gijinka/deepseek.webp", label: "DeepSeek 娘" },
+  { id: "assets/gijinka/kimi.webp", label: "Kimi 娘" },
+  { id: "assets/gijinka/minimax.webp", label: "MiniMax 娘" },
   { id: "assets/agents/antigravity.webp", label: "Antigravity 徽章" },
   { id: "assets/agents/codex.png", label: "Codex 徽章" },
   { id: "assets/agents/pi.webp", label: "Pi 徽章" },
@@ -361,15 +361,7 @@ export function openMemberEditModal({ roomId, member, agentSvg = null, onSaved }
   });
 }
 
-export function formatAge(ms) {
-  if (!ms) return "--";
-  const diff = Math.max(0, Math.floor((Date.now() - Number(ms)) / 60000));
-  if (diff < 1) return "刚刚";
-  if (diff < 60) return `${diff}m`;
-  const h = Math.floor(diff / 60);
-  if (h < 24) return `${h}h`;
-  return `${Math.floor(h / 24)}d`;
-}
+export { formatAge } from "../store.js";
 
 export function normalizeAgentKey(raw) {
   return agentGalaxiaType(raw, "antigravity");
@@ -433,23 +425,23 @@ export function getGatewayReasoningOptions(modelId) {
   const opts = [{ value: "", label: "默认推理", sub: "跟随模型" }];
   if (!String(modelId || "").trim()) return opts;
   const found = gatewayModels().find((m) => m.id === modelId);
-  const levels =
-    Array.isArray(found?.reasoning_levels) && found.reasoning_levels.length
-      ? found.reasoning_levels
-      : found?.reasoning === false
-      ? []
-      : ["low", "medium", "high", "xhigh"];
+  const declared = Array.isArray(found?.reasoning_levels) && found.reasoning_levels.length > 0;
+  const levels = declared
+    ? found.reasoning_levels
+    : found?.reasoning === false
+    ? []
+    : ["none", "low", "medium", "high", "xhigh"];
   for (const lvl of levels) {
     const val = String(lvl || "").trim();
     if (!val || opts.some((o) => o.value === val)) continue;
     opts.push({
       value: val,
       label: formatReasoningLabel(val),
-      sub: found?.reasoning_levels?.length ? gateway()?.name || "模型网关" : "通用",
+      sub: declared ? gateway()?.name || "模型网关" : "通用",
     });
   }
   const cur = String(store.stella.brain_reasoning_effort || "").trim();
-  if (cur && !opts.some((o) => o.value === cur)) {
+  if (cur && !declared && !opts.some((o) => o.value === cur)) {
     opts.push({ value: cur, label: formatReasoningLabel(cur), sub: "当前" });
   }
   return opts;
@@ -513,6 +505,7 @@ export function applyStellaStateSnapshot(next, { mergeRooms, notify = true } = {
   store.stella.chief_avatar = next.chief_avatar || DEFAULT_CHIEF_AVATAR;
   store.stella.brain_model = typeof next.brain_model === "string" ? next.brain_model : (store.stella.brain_model || "");
   store.stella.brain_reasoning_effort = next.brain_reasoning_effort || null;
+  store.stella.brain_mode = next.brain_mode === "chat" ? "chat" : "work";
   store.stella.brain_agent = next.brain_agent || "antigravity";
   store.stella.brain_terminal_id = next.brain_terminal_id || null;
   store.stella.messages = Array.isArray(next.messages) ? next.messages : [];
@@ -530,6 +523,8 @@ export function applyStellaStateSnapshot(next, { mergeRooms, notify = true } = {
     if (!map) continue;
     const members = r.members || [];
     for (const key of Object.keys(map)) {
+      // Chief (Stella) is not in room.members; its stream is cleared by done:true.
+      if (key === "chief") continue;
       // New emitters send effective_id, older ones only send agent_type.
       // Prefer an exact ID when multiple members use the same provider.
       const member = members.find(m => memberKeyOf(m) === key);
@@ -539,6 +534,34 @@ export function applyStellaStateSnapshot(next, { mergeRooms, notify = true } = {
     }
   }
   if (notify) notifyStore("stella");
+}
+
+export async function deleteGalaxiaRoom(roomId, { title = "", isHive = false, showConfirmDialog, paneEl = null, onDeleted = null } = {}) {
+  if (!roomId) return false;
+  if (typeof showConfirmDialog === "function") {
+    const ok = await showConfirmDialog({
+      title: isHive ? "删除 Galaxia 协作记录" : "删除群聊",
+      message: isHive
+        ? "删除此 Galaxia 协作的任务与看板记录？不会撤销项目改动。"
+        : `确定删除群聊「${title || roomId}」吗？相关消息板记录将被移除，活跃响应将被终止。`,
+      confirmLabel: isHive ? "删除" : "删除群聊",
+      cancelLabel: "取消",
+      danger: true,
+    });
+    if (!ok) return false;
+  }
+  const nextState = await api.galaxiaDeleteRoom(roomId);
+  if (paneEl) {
+    paneEl.__swarmStarmapCtrl?.destroy?.();
+    paneEl.__swarmStarmapCtrl = null;
+    paneEl.__orchPaintSwarmFeed = null;
+  }
+  if (store.stella.galaxiaStreaming?.[roomId]) {
+    delete store.stella.galaxiaStreaming[roomId];
+  }
+  applyStellaStateSnapshot(nextState);
+  onDeleted?.(nextState);
+  return true;
 }
 
 export const sharedUiState = {

@@ -452,7 +452,7 @@ fn zero_member_auto_lead_selection_respects_disabled_plugins() {
     assert_eq!(run.mode, "auto");
     assert_eq!(run.lead_agent.as_deref(), Some("pi"));
     assert_eq!(run.active_agent.as_deref(), Some("pi"));
-    assert_eq!(run.max_turns, 0);
+    assert_eq!(run.max_turns, DEFAULT_MAX_TURNS);
     assert_eq!(clamp_max_turns(Some(50)), 50);
     assert_eq!(clamp_max_concurrency(Some(12)), 12);
     assert_eq!(run.max_concurrency, default_max_concurrency());

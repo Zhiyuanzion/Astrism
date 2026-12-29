@@ -288,6 +288,8 @@ pub(super) async fn run_auto_loop(
 
                     let decision = loop {
                         let notified = ctrl.notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
                         if is_run_cancelled(state, &room_id, &ctrl).await {
                             edit_state(state, |m| {
                                 if let Ok(room) = galaxia_room_mut(m, &room_id) {
@@ -460,6 +462,8 @@ pub(super) async fn run_auto_loop(
                             _ = async {
                                 loop {
                                     let notified = ctrl.notify.notified();
+                                    tokio::pin!(notified);
+                                    notified.as_mut().enable();
                                     if ctrl.is_cancelled() { return; }
                                     notified.await;
                                 }
@@ -1006,6 +1010,8 @@ async fn execute_isolated_worker(
         _ = async {
             loop {
                 let notified = ctrl.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 if ctrl.is_cancelled() { return; }
                 notified.await;
             }

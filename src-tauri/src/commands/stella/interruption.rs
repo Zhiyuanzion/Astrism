@@ -6,6 +6,8 @@ static ACTIVE: Mutex<Option<(String, Option<oneshot::Sender<()>>)>> = Mutex::new
 pub(super) struct BrainTurn {
     pub id: String,
     text: Mutex<String>,
+    thinking: Mutex<String>,
+    actual_effort: Mutex<Option<String>>,
 }
 
 impl BrainTurn {
@@ -20,6 +22,8 @@ impl BrainTurn {
             Arc::new(Self {
                 id,
                 text: Mutex::default(),
+                thinking: Mutex::default(),
+                actual_effort: Mutex::default(),
             }),
             rx,
         ))
@@ -27,6 +31,26 @@ impl BrainTurn {
 
     pub fn record(&self, accumulated: &str) {
         accumulated.clone_into(&mut self.text.lock().unwrap());
+    }
+
+    pub fn append_thinking(&self, delta: &str) -> String {
+        let mut guard = self.thinking.lock().unwrap();
+        guard.push_str(delta);
+        guard.clone()
+    }
+
+    pub fn thinking_text(&self) -> Option<String> {
+        let guard = self.thinking.lock().unwrap();
+        let trimmed = guard.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    pub fn record_actual_effort(&self, effort: Option<String>) {
+        *self.actual_effort.lock().unwrap() = effort;
+    }
+
+    pub fn actual_effort(&self) -> Option<String> {
+        self.actual_effort.lock().unwrap().clone()
     }
 
     pub fn interrupted_text(&self) -> String {

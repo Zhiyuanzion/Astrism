@@ -14,6 +14,7 @@ import { mountPopoverSelect } from "../popover-select.js";
 import { DEFAULT_CHIEF_AVATAR, escapeHtml, formatTime, store, subscribeStore } from "../store.js";
 import { copyWithButtonFeedback } from "../ui-utils.js";
 import { messageButton, messageIcon, paintStreamingMarkdown } from "./herdr-messages.js";
+import { mountModelThinkingPopover } from "./herdr-models.js";
 import { createFeedHistory, createFeedPainter } from "./stella-feed.js";
 import { renderDrawerBodyHtml, wireDrawerInteractions } from "./stella-drawer.js";
 export { normalizeAgentKey, buildLiveContextSnapshot } from "./stella-shared.js";
@@ -57,7 +58,18 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
               <div class="harness-composer-foot">
                 <div class="composer-foot-left" style="gap:6px;">
                   <div class="model-picker-wrap" id="chief-brain-picker-host"></div>
-                  <span class="stella-perm-pill" title="只读工具（项目/目录/文件/Git/会话/状态）免确认自动执行；写操作、命令执行、下载与派发须经你确认">只读自动 · 变更审批</span>
+                  <div class="stella-mode-switch" id="chief-mode-switch" role="radiogroup" aria-label="Stella 工作模式">
+                    ${[
+                      ["work", "Work", "工作模式：直接开放命令执行、文件读写、Agent 通信与记忆工具（闲聊也会自然回复）"],
+                      ["chat", "Chat", "纯对话模式：不加载任何工具"],
+                    ]
+                      .map(([val, label, tip]) => {
+                        const curMode = store.stella.brain_mode === "chat" ? "chat" : "work";
+                        const active = curMode === val;
+                        return `<button type="button" class="stella-mode-btn ${active ? "is-active" : ""}" data-stella-mode="${val}" role="radio" aria-checked="${active}" title="${tip}">${label}</button>`;
+                      })
+                      .join("")}
+                  </div>
                 </div>
                 <div class="chief-send-actions">
                 <button class="btn btn-sm" type="button" id="chief-stop-btn" title="停止回复 (Esc)" hidden>停止</button>
@@ -110,8 +122,25 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const drawerTabsEl = paneEl.querySelector("#chief-drawer-tabs");
   const drawerBodyEl = paneEl.querySelector("#chief-drawer-body");
   const brainHostEl = paneEl.querySelector("#chief-brain-picker-host");
+  const modeSwitchEl = paneEl.querySelector("#chief-mode-switch");
   const starmapHostEl = paneEl.querySelector("#stella-starmap-host");
   const chatLayoutEl = paneEl.querySelector("#stella-chat-layout");
+
+  modeSwitchEl?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-stella-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.stellaMode === "chat" ? "chat" : "work";
+    store.stella.brain_mode = nextMode;
+    for (const b of modeSwitchEl.querySelectorAll("[data-stella-mode]")) {
+      const active = b.dataset.stellaMode === nextMode;
+      b.classList.toggle("is-active", active);
+      b.setAttribute("aria-checked", String(active));
+    }
+    try {
+      applyStellaStateSnapshot(await api.stellaSetBrain(null, null, null, null, nextMode));
+      onStateChange?.();
+    } catch (_) {}
+  });
 
   const chatColumn = chatLayoutEl.querySelector(".stella-chat-col");
   const title = document.getElementById("herdr-active-title");
@@ -211,117 +240,19 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   function mountChiefModelPicker() {
     if (!brainHostEl) return;
     const options = getGatewayModelOptions();
-    let currentModel = store.stella.brain_model || "";
-    let currentEffort = String(store.stella.brain_reasoning_effort || "").trim();
-
-    brainHostEl.innerHTML = `
-      <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
-        <span class="model-picker-label"></span><span class="mtp-level"></span>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-      </button>
-      <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
-        <div class="mtp-search">
-          <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-          <input type="search" placeholder="搜索模型或服务商" aria-label="搜索模型或服务商" autocomplete="off">
-          <span data-mtp-count></span>
-        </div>
-        <div class="model-popover-list" data-mtp-models></div>
-        <div data-mtp-think-section></div>
-      </div>`;
-
-    const trigger = brainHostEl.querySelector("[data-mtp-trigger]");
-    const menu = brainHostEl.querySelector("[data-mtp-menu]");
-    const search = menu.querySelector("input");
-    const list = menu.querySelector("[data-mtp-models]");
-    const levelsHost = menu.querySelector("[data-mtp-think-section]");
-
-    const paintSelection = () => {
-      const selected = options.find((o) => o.value === currentModel);
-      const effortOpts = getGatewayReasoningOptions(currentModel);
-      trigger.title = currentModel || "选择模型";
-      trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || "选择模型";
-      trigger.querySelector(".mtp-level").textContent = effortOpts.length > 1
-        ? (currentEffort ? formatReasoningShort(currentEffort) : "默认")
-        : "";
-      levelsHost.hidden = effortOpts.length <= 1;
-      levelsHost.innerHTML = effortOpts.length > 1
-        ? `<span>思考强度</span><div class="mtp-levels">${effortOpts
-            .map((opt) => {
-              const pressed = (opt.value || "") === (currentEffort || "");
-              const shortText = opt.value ? formatReasoningShort(opt.value) : "默认";
-              return `<button type="button" data-mtp-think-val="${escapeHtml(opt.value)}" aria-pressed="${pressed}" title="${escapeHtml(opt.label)}">${escapeHtml(shortText)}</button>`;
-            })
-            .join("")}</div>`
-        : "";
-    };
-
-    const paintModels = () => {
-      const tokens = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const matches = options.filter((o) => {
-        const hay = `${o.label} ${o.value} ${o.sub || ""}`.toLowerCase();
-        return tokens.every((t) => hay.includes(t));
-      });
-      menu.querySelector("[data-mtp-count]").textContent = String(matches.length);
-      list.innerHTML =
-        matches
-          .map((o) => {
-            const active = o.value === currentModel;
-            return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}" title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
-              <span class="mtp-name">${escapeHtml(o.label)}<small>${escapeHtml(o.sub || "")}</small></span>
-              ${active ? "✓" : ""}
-            </button>`;
-          })
-          .join("") || `<div class="account-note">没有找到匹配的模型</div>`;
-      list.scrollTop = 0;
-    };
-
-    const close = () => {
-      menu.classList.add("is-hidden");
-      trigger.setAttribute("aria-expanded", "false");
-    };
-
-    paintSelection();
-
-    trigger.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (!menu.classList.contains("is-hidden")) return close();
-      for (const p of document.querySelectorAll(".model-popover, .telemetry-popover")) p.classList.add("is-hidden");
-      menu.classList.remove("is-hidden");
-      trigger.setAttribute("aria-expanded", "true");
-      search.value = "";
-      paintModels();
-      search.focus({ preventScroll: true });
-    });
-
-    search.addEventListener("input", paintModels);
-    menu.addEventListener("keydown", (e) => {
-      if (e.isComposing) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        close();
-        trigger.focus();
-      }
-    });
-    menu.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const modelBtn = e.target.closest("[data-mtp-model-val]");
-      const thinkBtn = e.target.closest("[data-mtp-think-val]");
-      if (!modelBtn && !thinkBtn) return;
-      if (modelBtn) {
-        currentModel = modelBtn.dataset.mtpModelVal;
-        paintSelection();
-        close();
-        applyStellaStateSnapshot(await api.stellaSetBrain(currentModel));
+    mountModelThinkingPopover(brainHostEl, {
+      options,
+      currentModel: store.stella.brain_model || "",
+      currentThinking: String(store.stella.brain_reasoning_effort || "").trim() || null,
+      emptyLabel: "选择模型",
+      thinkingForModel: (modelId) =>
+        getGatewayReasoningOptions(modelId)
+          .map((o) => o.value)
+          .filter(Boolean),
+      onChange: async (nextModel, nextEffort) => {
+        applyStellaStateSnapshot(await api.stellaSetBrain(nextModel || "", nextEffort || ""));
         onStateChange?.();
-        return;
-      }
-      if (thinkBtn) {
-        currentEffort = thinkBtn.dataset.mtpThinkVal || "";
-        paintSelection();
-        close();
-        applyStellaStateSnapshot(await api.stellaSetBrain(null, currentEffort));
-        onStateChange?.();
-      }
+      },
     });
   }
   if (gateway()) {
@@ -379,8 +310,8 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       return `
         <div class="stella-tool-live">
           <div class="stella-tool-live-head">
-            <span class="stella-tool-ro-badge">只读自动</span>
-            <span>正在核实本地信息（${traces.length} 项）</span>
+            <span class="stella-tool-ro-badge">工作工具</span>
+            <span>正在执行（${traces.length} 项）</span>
           </div>
           <div class="stella-tool-list">${rowsHtml}</div>
         </div>
@@ -389,15 +320,37 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
     const errCount = traces.filter((t) => t.status === "error").length;
     const summaryText = errCount
-      ? `已自动执行 ${traces.length} 项只读核实（${errCount} 项受限或失败）`
-      : `已自动执行 ${traces.length} 项只读核实`;
+      ? `已执行 ${traces.length} 项工具（${errCount} 项受限或失败）`
+      : `已执行 ${traces.length} 项工具`;
     return `
       <details class="stella-tool-trace">
         <summary class="stella-tool-trace-sum">
-          <span class="stella-tool-ro-badge">只读自动</span>
+          <span class="stella-tool-ro-badge">工作工具</span>
           <span>${escapeHtml(summaryText)}</span>
         </summary>
         <div class="stella-tool-list">${rowsHtml}</div>
+      </details>
+    `;
+  }
+
+  function formatModeBadge(mode) {
+    if (mode === "work") return `<span class="stella-mode-badge is-work">Work</span>`;
+    if (mode === "chat") return `<span class="stella-mode-badge is-chat">Chat</span>`;
+    return "";
+  }
+
+  function buildThinkingTraceHtml(text, { live = false } = {}) {
+    const clean = String(text || "").trim();
+    if (!clean) return "";
+    const preview = clean.split("\n")[0].replace(/[*#`]/g, "").slice(0, 64);
+    const bodyHtml = renderSafeMarkdown ? renderSafeMarkdown(clean) : escapeHtml(clean);
+    return `
+      <details class="stella-thinking-trace" data-stella-thinking-node>
+        <summary class="stella-thinking-sum">
+          <span class="stella-thinking-label">${live ? "思考中" : "思考过程"}</span>
+          <span class="stella-thinking-preview">${escapeHtml(preview)}</span>
+        </summary>
+        <div class="stella-thinking-body md-body">${bodyHtml}</div>
       </details>
     `;
   }
@@ -418,19 +371,23 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
     const plan = msg.plan;
     const planHtml = plan ? buildPlanCardHtml(msg, plan) : "";
+    const thinkingHtml = buildThinkingTraceHtml(msg.thinking_text, { live: false });
     const tracesHtml = buildToolTracesHtml(msg.tool_traces, { live: false });
     const modelLabel = getGatewayModelDisplay(msg.model || store.stella.brain_model || curBrainModel);
+    const effortLabel = msg.reasoning_effort || store.stella.brain_reasoning_effort || "";
     return `
       <div class="stella-msg-row is-bot" data-msg-idx="${idx}">
         <img class="stella-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
         <div class="stella-msg-col is-bot">
           <div class="stella-msg-meta">
             <span class="stella-msg-name">${escapeHtml(chiefName)}</span>
+            ${formatModeBadge(msg.mode)}
             <span class="stella-msg-model">${escapeHtml(modelLabel)}</span>
-            ${store.stella.brain_reasoning_effort ? `<span class="tag">${escapeHtml(formatReasoningShort(store.stella.brain_reasoning_effort))}</span>` : ""}
+            ${effortLabel ? `<span class="tag">${escapeHtml(formatReasoningShort(effortLabel))}</span>` : ""}
             <span class="stella-bot-time">${escapeHtml(formatTime(msg.timestamp_ms))}</span>
           </div>
           <div class="stella-msg-bot">
+            ${thinkingHtml}
             ${tracesHtml}
             <div class="md-body">${renderSafeMarkdown ? renderSafeMarkdown(msg.content || "") : escapeHtml(msg.content || "")}</div>
             ${planHtml}
@@ -465,7 +422,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   const syncHistory = createFeedHistory(feedEl);
   let live = null;
   const {update: paintFeed, schedule: scheduleStream} = createFeedPainter(feedEl, (history) => {
-    const {messages: msgs, thinking, brainTurnId, streamingText, streamingTools} = store.stella;
+    const {messages: msgs, thinking, brainTurnId, streamingText, streamingThinking, streamingMode, streamingTools} = store.stella;
     if (live && (!thinking || live.id !== brainTurnId)) {
       live.row.remove();
       live = null;
@@ -480,7 +437,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       if (!msgs.length && !thinking) {
         feedEl.innerHTML = `
           <div class="stella-welcome">
-            <p>${gateway() ? "主 Bot 已接入 Lumen 状态与 Galaxia 集群：只读查询自动核实本地项目，Dispersion 拆解默认预览确认后派发。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
+            <p>${gateway() ? "主 Bot 已接入本地项目读写、Agent 会话通信、Lumen 状态与 Galaxia 集群；可在下方切换 自动 / Chat / Work 模式。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
             <div class="stella-starter-grid">
               ${starters.map(
                 (item, idx) => `
@@ -499,38 +456,71 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     }
     if (!thinking) return;
     if (!live) {
+      const effortTag = store.stella.brain_reasoning_effort
+        ? `<span class="tag">${escapeHtml(formatReasoningShort(store.stella.brain_reasoning_effort))}</span>`
+        : "";
       feedEl.insertAdjacentHTML("beforeend", `
         <div class="stella-msg-row is-bot">
           <img class="stella-chat-avatar" src="${escapeHtml(chiefAvatar)}" alt="" draggable="false" />
           <div class="stella-msg-col is-bot">
             <div class="stella-msg-meta">
               <span class="stella-msg-name">${escapeHtml(chiefName)}</span>
+              <span data-live-mode-host>${formatModeBadge(streamingMode)}</span>
               <span class="stella-msg-model">${escapeHtml(getGatewayModelDisplay(store.stella.brain_model || curBrainModel))}</span>
-              <span class="stella-bot-time">${store.stella.streamingTools?.length ? "只读核实中..." : "思考中..."}</span>
+              ${effortTag}
+              <span class="stella-bot-time">${store.stella.streamingTools?.length ? "执行工具中..." : "思考中..."}</span>
             </div>
             <div class="stella-msg-bot is-streaming">
+              <div data-live-thinking-host></div>
+              <div data-live-tools-host></div>
               <div class="md-body"></div>
             </div>
           </div>
         </div>`.trim());
       const row = feedEl.lastElementChild;
-      live = {id: brainTurnId, row, body: row.querySelector(".md-body")};
+      live = {
+        id: brainTurnId,
+        row,
+        body: row.querySelector(".md-body"),
+        modeHost: row.querySelector("[data-live-mode-host]"),
+        thinkingHost: row.querySelector("[data-live-thinking-host]"),
+        toolsHost: row.querySelector("[data-live-tools-host]"),
+      };
+    }
+    if (live.mode !== streamingMode) {
+      live.mode = streamingMode;
+      live.modeHost.innerHTML = formatModeBadge(streamingMode);
+    }
+    if (live.thinking !== streamingThinking) {
+      live.thinking = streamingThinking;
+      const cleanThink = String(streamingThinking || "").trim();
+      if (!cleanThink) {
+        live.thinkingHost.innerHTML = "";
+      } else {
+        let details = live.thinkingHost.querySelector("[data-stella-thinking-node]");
+        if (!details) {
+          live.thinkingHost.innerHTML = buildThinkingTraceHtml(cleanThink, { live: true });
+        } else {
+          // Update in-place so clicking <summary> during streaming never drops the click.
+          const preview = details.querySelector(".stella-thinking-preview");
+          if (preview) preview.textContent = cleanThink.split("\n")[0].replace(/[*#`]/g, "").slice(0, 64);
+          const body = details.querySelector(".stella-thinking-body");
+          if (body) body.innerHTML = renderSafeMarkdown ? renderSafeMarkdown(cleanThink) : escapeHtml(cleanThink);
+        }
+      }
     }
     const toolsChanged = live.tools !== streamingTools;
     if (toolsChanged) {
       live.tools = streamingTools;
-      live.row.querySelector(".stella-bot-time").textContent = streamingTools.length ? "只读核实中..." : "思考中...";
-      live.row.querySelector(".stella-tool-live")?.remove();
-      if (streamingTools.length) {
-        live.body.insertAdjacentHTML("beforebegin", buildToolTracesHtml(streamingTools, {live: true}).trim());
-      }
+      live.row.querySelector(".stella-bot-time").textContent = streamingTools.length ? "执行工具中..." : "思考中...";
+      live.toolsHost.innerHTML = streamingTools.length ? buildToolTracesHtml(streamingTools, {live: true}).trim() : "";
     }
     if (live.text !== streamingText || (!streamingText && toolsChanged)) {
       live.text = streamingText;
       paintStreamingMarkdown(live.body, streamingText, renderSafeMarkdown || escapeHtml);
       if (!streamingText) {
         live.body.innerHTML = streamingTools.length
-          ? '<p style="color:var(--ink-muted);">正在汇总只读检查结果...</p>'
+          ? '<p style="color:var(--ink-muted);">正在汇总工具执行结果...</p>'
           : '<p style="color:var(--ink-muted);">正在思考...</p>';
       }
     }
@@ -706,6 +696,8 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     store.stella.brainTurnId = turn.id;
     store.stella.thinking = true;
     store.stella.streamingText = "";
+    store.stella.streamingThinking = "";
+    store.stella.streamingMode = store.stella.brain_mode === "chat" ? "chat" : "work";
     store.stella.streamingTools = [];
     store.stella.messages.push({ id: turn.id, role: "user", content: clean, plan: null, timestamp_ms: Date.now() });
     if (inputEl.isConnected) {
@@ -716,6 +708,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       const res = await api.stellaAskBrain(clean, feature?null:buildLiveContextSnapshot(), {
         cwd:feature?.cwd,irisFeature:feature?.reference,
         turnId: turn.id,
+        mode: store.stella.brain_mode === "chat" ? "chat" : "work",
         // Local-only metadata for an explicit project lookup; not prompt context.
         knownProjects: feature?[]:(getProjectFolders?.() || []).filter(f => f.path).map(f => ({path:f.path,name:f.name || ""})),
       });
@@ -732,6 +725,8 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       store.stella.brainTurnId = null;
       store.stella.thinking = false;
       store.stella.streamingText = "";
+      store.stella.streamingThinking = "";
+      store.stella.streamingMode = "";
       store.stella.streamingTools = [];
       if (turn.next) {
         void runChief(turn.next);

@@ -24,7 +24,7 @@ pub(super) async fn responder_status_keys() -> HashSet<String> {
     }).collect()
 }
 
-fn track_galaxia_task(room_id: &str, handle: tokio::task::AbortHandle) {
+pub(super) fn track_galaxia_task(room_id: &str, handle: tokio::task::AbortHandle) {
     if let Ok(mut map) = GALAXIA_ACTIVE_TASKS.lock() {
         map.retain(|_, handles| {
             handles.retain(|h| !h.is_finished());
@@ -304,6 +304,9 @@ pub async fn galaxia_create_room(
     member_specs: Option<Vec<GalaxiaMemberSpec>>,
     goal: Option<String>,
 ) -> Result<StellaState, String> {
+    if state.config.read().await.plugins.is_plugin_disabled("swarm-rooms") {
+        return Err("多代理群聊插件已停用，请在插件面板启用".to_string());
+    }
     let title = title.trim();
     if title.is_empty() {
         return Err("群聊名称不能为空".to_string());
@@ -1090,6 +1093,17 @@ impl GalaxiaChain {
             }))
         })
         .await?;
+        if member_key.is_none() {
+            let _ = self.app.emit(
+                "galaxia-delta",
+                json!({
+                    "room_id": self.room_id,
+                    "member_id": "chief",
+                    "agent_type": "chief",
+                    "done": true,
+                }),
+            );
+        }
         emit_update(&self.app, &state).await;
         Ok(relays)
     }
@@ -1106,19 +1120,27 @@ impl GalaxiaChain {
     }
 
     pub(super) async fn run(self, targets: Vec<Option<String>>, first_hop: u8, visited: HashSet<String>) {
-        // Track directed relay edges `(from -> to)` instead of a global visited node set,
-        // so legitimate report-backs like `A -> @B -> @A` are not swallowed while
-        // duplicate ping-pong loops (`A -> @B -> @A -> @B`) remain blocked.
+        // Track directed relay edges `(from -> to)` plus currently in-flight targets
+        // and already-queued nodes per hop so diamond mentions (`@A @B`, both `@C`,
+        // or `A -> @B` when B was already triggered) do not duplicate replies, while
+        // legitimate report-backs (`A -> @B -> @A` after A finishes) still work.
         let mut visited_edges: HashSet<(String, String)> = visited
             .into_iter()
             .map(|k| ("__init__".to_string(), k.to_lowercase()))
             .collect();
+        let mut in_flight: HashSet<String> = HashSet::new();
+        let mut triggered_at_hop: HashSet<(u8, String)> = HashSet::new();
         let mut pending = JoinSet::new();
         for target in targets {
-            if target
-                .as_ref()
-                .is_none_or(|key| visited_edges.insert(("__init__".to_string(), key.to_lowercase())))
-            {
+            if let Some(ref key) = target {
+                let lower = key.to_lowercase();
+                if visited_edges.insert(("__init__".to_string(), lower.clone())) {
+                    in_flight.insert(lower.clone());
+                    triggered_at_hop.insert((first_hop, lower));
+                    self.spawn_responder(&mut pending, target, first_hop);
+                }
+            } else {
+                in_flight.insert("stella".to_string());
                 self.spawn_responder(&mut pending, target, first_hop);
             }
         }
@@ -1129,19 +1151,33 @@ impl GalaxiaChain {
                         .as_deref()
                         .unwrap_or("stella")
                         .to_lowercase();
+                    in_flight.remove(&from);
                     let chain = Self {
                         trigger_id: relay.trigger_id,
                         ..self.clone()
                     };
+                    let next_hop = hop + 1;
                     for target in relay.targets {
                         let to = target.to_lowercase();
-                        if from != to && visited_edges.insert((from.clone(), to)) {
-                            chain.spawn_responder(&mut pending, Some(target), hop + 1);
+                        if from != to
+                            && !in_flight.contains(&to)
+                            && triggered_at_hop.insert((next_hop, to.clone()))
+                            && visited_edges.insert((from.clone(), to.clone()))
+                        {
+                            in_flight.insert(to);
+                            chain.spawn_responder(&mut pending, Some(target), next_hop);
                         }
                     }
                 }
-                Ok((_, _, Ok(None))) => {}
-                Ok((_, _, Err(err))) => eprintln!("保存 Galaxia 群聊回复失败: {err}"),
+                Ok((from_key, _, Ok(None))) => {
+                    let from = from_key.as_deref().unwrap_or("stella").to_lowercase();
+                    in_flight.remove(&from);
+                }
+                Ok((from_key, _, Err(err))) => {
+                    let from = from_key.as_deref().unwrap_or("stella").to_lowercase();
+                    in_flight.remove(&from);
+                    eprintln!("保存 Galaxia 群聊回复失败: {err}");
+                }
                 Err(err) => eprintln!("Galaxia 群聊回复任务异常: {err}"),
             }
         }

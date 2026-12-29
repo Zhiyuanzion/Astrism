@@ -1,12 +1,5 @@
 // Hub Plugin API v1 entry for Galaxia multi-agent cluster & Dispersion collaboration.
-
-function toBool(value, fallback = true) {
-  if (typeof value === "boolean") return value;
-  const s = String(value ?? "").trim().toLowerCase();
-  if (s === "true" || s === "1" || s === "on" || s === "yes") return true;
-  if (s === "false" || s === "0" || s === "off" || s === "no") return false;
-  return fallback;
-}
+import { parseBoolSetting as toBool } from "../../scripts/plugins/packages.js";
 
 function toDispersionMode(value) {
   const s = String(value ?? "").trim().toLowerCase();

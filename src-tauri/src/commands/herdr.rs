@@ -1710,10 +1710,9 @@ pub async fn herdr_agent_list(state: State<'_, AppState>) -> Result<Vec<AgentCha
     Ok(state.agent_sessions.read().await.clone())
 }
 
-#[tauri::command]
-pub async fn herdr_agent_create(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub(crate) async fn create_agent_session_internal(
+    app: &AppHandle,
+    state: &AppState,
     agent: String,
     cwd: String,
     title: Option<String>,
@@ -1757,13 +1756,26 @@ pub async fn herdr_agent_create(
         created_ms: now,
         updated_ms: now,
     };
-    update_agent_sessions(&state, |sessions| {
+    update_agent_sessions(state, |sessions| {
         sessions.insert(0, session.clone());
         Ok(())
     })
     .await?;
-    crate::agent_hooks::session_event(&app, &session, true);
+    crate::agent_hooks::session_event(app, &session, true);
     Ok(session)
+}
+
+#[tauri::command]
+pub async fn herdr_agent_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent: String,
+    cwd: String,
+    title: Option<String>,
+    model: Option<String>,
+    thinking: Option<String>,
+) -> Result<AgentChatSession, String> {
+    create_agent_session_internal(&app, &state, agent, cwd, title, model, thinking).await
 }
 
 #[tauri::command]
@@ -2176,10 +2188,10 @@ async fn dispatch_chat_inner(
     result
 }
 
-#[tauri::command]
-pub async fn herdr_agent_send(
-    app: AppHandle,
-    state: State<'_, AppState>,
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_agent_session_internal(
+    app: &AppHandle,
+    state: &AppState,
     session_id: String,
     prompt: String,
     model: Option<String>,
@@ -2212,7 +2224,7 @@ pub async fn herdr_agent_send(
         .or_else(|| if model.is_none() { session.thinking.clone() } else { None });
 
     let mut result = Box::pin(dispatch_chat_turn(
-        &app, &state, &session, &prompt, effective_model.as_deref(),
+        app, state, &session, &prompt, effective_model.as_deref(),
         effective_thinking.as_deref(), attachments, approval_mode, plan_acceptance,
     )).await;
 
@@ -2249,7 +2261,7 @@ pub async fn herdr_agent_send(
         None
     };
 
-    update_agent_sessions(&state, |sessions| {
+    update_agent_sessions(state, |sessions| {
         let s = sessions
             .iter_mut()
             .find(|s| s.id == session_id)
@@ -2278,6 +2290,32 @@ pub async fn herdr_agent_send(
     }
 
     result
+}
+
+#[tauri::command]
+pub async fn herdr_agent_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    prompt: String,
+    model: Option<String>,
+    thinking: Option<String>,
+    attachments: Option<Vec<String>>,
+    approval_mode: Option<String>,
+    plan_acceptance: Option<super::hypernova::PlanAcceptance>,
+) -> Result<Value, String> {
+    send_agent_session_internal(
+        &app,
+        &state,
+        session_id,
+        prompt,
+        model,
+        thinking,
+        attachments,
+        approval_mode,
+        plan_acceptance,
+    )
+    .await
 }
 
 fn validate_native_cli_token<'a>(value: &'a str, label: &str) -> Result<&'a str, String> {

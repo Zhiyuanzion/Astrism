@@ -205,6 +205,11 @@ export function renderDrawerBodyHtml(tab, uiState) {
                 : ""
             }
             <button class="btn btn-sm" type="button" data-orch-cloud-expand>放大云图</button>
+            ${
+              memories.length
+                ? `<button class="btn btn-sm btn-danger" type="button" data-orch-mem-clear-all title="清空全部长期记忆并同步 MEMORY.md">清空记忆</button>`
+                : ""
+            }
           </div>
         </div>
         <div class="mem-cloud-canvas" data-orch-cloud-stage>
@@ -503,6 +508,25 @@ export function wireDrawerInteractions(drawerBodyEl, uiState, rerenderDrawer, { 
         const next = await api.stellaToggleMemoryPin(memPin.dataset.orchMemPin);
         applyStellaStateSnapshot(next);
       }
+      await docsSnapshotGate.read().catch(() => {});
+      rerenderDrawer();
+      return;
+    }
+
+    const memClearAll = e.target.closest("[data-orch-mem-clear-all]");
+    if (memClearAll) {
+      const { takingOver, svc } = getDreamingTakeoverContext();
+      const msg = takingOver
+        ? "确认清空全部长期记忆（含 Mirage 记忆与 MEMORY.md）？此操作不可撤销。"
+        : "确认清空 Stella 的全部长期记忆与 MEMORY.md？此操作不可撤销。";
+      if (!window.confirm(msg)) return;
+      const next = await api.stellaClearMemories();
+      applyStellaStateSnapshot(next);
+      if (takingOver && svc?.refresh) {
+        await svc.refresh().catch(() => {});
+      }
+      uiState.cloudTag = "";
+      uiState.cloudMemId = "";
       await docsSnapshotGate.read().catch(() => {});
       rerenderDrawer();
       return;
