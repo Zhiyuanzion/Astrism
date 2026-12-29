@@ -2401,3 +2401,11 @@
   font-weight: 600;
   line-height: 1.3;
 }
+
+.galaxia-isolation-summary {
+  display: none;
+  overflow-wrap: anywhere;
+}
+:root[data-interface-mode="core"] .galaxia-task-tree:has(input:checked) + .galaxia-isolation-summary {
+  display: block;
+}

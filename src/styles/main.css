@@ -10,3 +10,12 @@
 @import url("./review-navigation.css");
 @import url("./onboarding.css");
 @import url("./shell-overrides.css");
+
+/* Keep mounted panels and plugin settings intact when switching modes. */
+:root[data-interface-mode="core"] :is(
+  [data-pro-only],
+  .git-review,
+  .plugin-field:has(#plugin-setting-lsp_servers, #plugin-setting-extra_args)
+) {
+  display: none !important;
+}

@@ -27,6 +27,7 @@ with sync_playwright() as pw:
     page.on("pageerror",lambda exc:errors.append(str(exc)))
     page.goto("http://fixture.test/fixture")
     page.evaluate(r"""async()=>{
+      document.documentElement.dataset.interfaceMode="pro";
       const {api}=await import("/scripts/api.js");
       const {store}=await import("/scripts/store.js");
       const {initHerdrView}=await import("/scripts/views/herdr.js");

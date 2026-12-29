@@ -15,6 +15,7 @@ with sync_playwright() as pw:
         return route.fulfill(path=f) if f.is_file() else route.fulfill(status=404,body="Not found")
     page.route("**/*",serve)
     page.add_init_script("""localStorage.setItem('astrism.onboardingDone','1');
+      localStorage.setItem('astrism.uiPrefs',JSON.stringify({interfaceMode:"pro"}));
       localStorage.setItem('astrism.recent-dirs',JSON.stringify(['D:/one','D:/two']));""")
     page.goto("http://panel.test/index.html",wait_until="domcontentloaded")
     page.locator("[data-subview=new_chat]").click()

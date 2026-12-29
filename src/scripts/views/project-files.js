@@ -2,6 +2,7 @@ import { api } from "../api.js";
 import { formatTime as formatTimeHmS, subscribeStore } from "../store.js";
 import { getService } from "../plugins/services.js";
 import { changeRelativePath, renderDiffElement } from "./herdr-changes.js";
+import { isProMode } from "../ui-prefs.js";
 import { mountIrisArch, openArchModal } from "./iris-arch.js";
 
 // Two independent IDE panels:
@@ -708,7 +709,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
         '<small class="cp-size"></small>' +
       '</div>' +
       '<div class="cp-actions">' +
-        '<button type="button" class="pf-icon-btn" data-arch title="打开项目功能与调用关系">逻辑图</button>' +
+        '<button type="button" class="pf-icon-btn" data-pro-only data-arch title="打开项目功能与调用关系">逻辑图</button>' +
         '<button type="button" class="pf-icon-btn" data-mode title="切换完整代码 / 仅看差异" hidden>差异</button>' +
         '<button type="button" class="pf-icon-btn" data-copy title="复制相对路径" disabled>复制</button>' +
         '<button type="button" class="pf-icon-btn" data-expand title="放大查看" disabled>放大</button>' +
@@ -1093,7 +1094,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
       '<div class="pf-head-title">' +
         '<div class="pf-tab-switch" role="tablist" aria-label="项目面板视图">' +
           '<button type="button" class="pf-tab-btn is-active" data-tab="files" role="tab" aria-selected="true">文件</button>' +
-          '<button type="button" class="pf-tab-btn" data-tab="arch" role="tab" aria-selected="false">逻辑图</button>' +
+          '<button type="button" class="pf-tab-btn" data-pro-only data-tab="arch" role="tab" aria-selected="false">逻辑图</button>' +
         '</div>' +
       '</div>' +
       '<div class="pf-head-actions">' +
@@ -1150,7 +1151,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
   let rootTruncated = false;
 
   function setDockTab(tab) {
-    activeTab = tab === "arch" ? "arch" : "files";
+    activeTab = tab === "arch" && isProMode() ? "arch" : "files";
     tabFilesBtn.classList.toggle("is-active", activeTab === "files");
     tabFilesBtn.setAttribute("aria-selected", String(activeTab === "files"));
     tabArchBtn.classList.toggle("is-active", activeTab === "arch");
@@ -1185,6 +1186,10 @@ export async function openProjectFiles(cwd, relativePath = "") {
       }
     }
   }
+  function syncMode() {
+    if (activeTab === "arch" && !isProMode()) setDockTab("files");
+  }
+  window.addEventListener("astrism:ui-prefs", syncMode);
   tabFilesBtn.onclick = () => setDockTab("files");
   tabArchBtn.onclick = () => setDockTab("arch");
 
@@ -1480,6 +1485,7 @@ export async function openProjectFiles(cwd, relativePath = "") {
   function close() {
     if (closed) return;
     closed = true;
+    window.removeEventListener("astrism:ui-prefs", syncMode);
     followButtons.delete(dockFollowBtn);
     if (archCtrl) {
       archCtrl.destroy();

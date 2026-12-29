@@ -136,12 +136,13 @@ export function renderDispersionOverlayHtml(room, ui) {
         .map((task, idx) => {
           const scopes = normalizeScopeList(task);
           const tree = task.worktree;
-          const isolation = tree ? `<label class="galaxia-task-tree account-note">
+          const isolation = tree ? `<label data-pro-only class="galaxia-task-tree account-note">
             <span><input type="checkbox" data-disp-field="isolate" data-disp-idx="${idx}" ${task.isolate ? "checked" : ""} ${dis} /> 在独立工作树执行</span>
             <code title="${esc(tree.base.head)}">${esc(tree.base.branch)} @ ${esc(tree.base.head.slice(0,12))} → ${esc(tree.branch)}</code>
             <code>${esc(tree.path)}</code>
             <span>仅检出已提交内容。结束或取消后保留目录和分支。</span>
-          </label>` : "";
+          </label>
+          <div class="galaxia-isolation-summary account-note">将在独立目录执行 <code>${esc(tree.path)}</code>。可切换到 Pro 修改。</div>` : "";
           const opts = agents
             .map(
               (a) =>

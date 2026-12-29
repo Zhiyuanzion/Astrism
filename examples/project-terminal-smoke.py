@@ -29,6 +29,7 @@ with sync_playwright() as pw:
     page.add_style_tag(url="http://fixture.test/assets/vendor/xterm/xterm.css")
     page.add_style_tag(url="http://fixture.test/styles/project-terminal.css")
     page.evaluate(r"""async()=>{
+      document.documentElement.dataset.interfaceMode="pro";
       const {api}=await import("/scripts/api.js");
       const {store}=await import("/scripts/store.js");
       const {initHerdrView}=await import("/scripts/views/herdr.js");

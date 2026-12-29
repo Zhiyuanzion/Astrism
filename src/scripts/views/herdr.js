@@ -1,3 +1,4 @@
+import { isProMode } from "../ui-prefs.js";
 import { installProjectTerminal } from "./project-terminal.js";
 import { installDevBrowser } from "./dev-browser.js";
 import { installSideChat } from "./side-chat.js";
@@ -281,8 +282,8 @@ export function initHerdrView(container, hooks = {}) {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
             <span>Lumen</span>
           </button>
-          <button type="button" class="btn btn-sm" id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false">项目终端</button>
-          <button type="button" class="btn btn-sm" id="dev-browser-open" hidden aria-controls="dev-browser-panel" aria-expanded="false">开发浏览器</button>
+          <button type="button" class="btn btn-sm" data-pro-only id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false">项目终端</button>
+          <button type="button" class="btn btn-sm" data-pro-only id="dev-browser-open" hidden aria-controls="dev-browser-panel" aria-expanded="false">开发浏览器</button>
           <button type="button" class="btn btn-sm" id="herdr-sidechat-open" hidden aria-controls="herdr-sidechat" aria-expanded="false" title="打开独立旁聊">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8M8 11h5"/></svg><span>旁聊</span>
           </button>
@@ -340,13 +341,13 @@ export function initHerdrView(container, hooks = {}) {
       </div>
       <div class="galaxia-resizer" id="galaxia-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
       <aside id="galaxia-panel" hidden aria-label="Galaxia 实时协作"></aside>
-      <aside id="project-terminal-panel" hidden aria-label="项目终端">
+      <aside data-pro-only id="project-terminal-panel" hidden aria-label="项目终端">
         <header><strong>项目终端</strong><button type="button" class="btn btn-sm" data-terminal-interrupt disabled title="向当前程序发送 Ctrl+C">中断</button>
           <button type="button" class="btn btn-sm" data-terminal-restart hidden>新终端</button>
           <button type="button" class="icon-mini-btn" data-terminal-close title="关闭并结束终端" aria-label="关闭并结束终端">×</button></header>
         <div data-terminal-cwd></div><div data-terminal-status role="status"></div><div data-terminal-screen></div>
       </aside>
-      <aside id="dev-browser-panel" hidden aria-label="开发浏览器">
+      <aside data-pro-only id="dev-browser-panel" hidden aria-label="开发浏览器">
         <header><strong>开发浏览器</strong><button class="icon-mini-btn" data-browser-close aria-label="关闭浏览器">×</button></header>
         <form><button type="button" class="icon-mini-btn" data-browser-nav="back" title="后退" aria-label="后退">‹</button>
         <button type="button" class="icon-mini-btn" data-browser-nav="forward" title="前进" aria-label="前进">›</button>
@@ -1712,13 +1713,20 @@ export function initHerdrView(container, hooks = {}) {
     button.onclick = () => switchSubView(button.dataset.workspace);
   }
   let workspaceProject;
+  const isDeveloperView = name => name === "trees" || name === "hooks";
+  window.addEventListener("astrism:ui-prefs", () => {
+    if (!isProMode() && isDeveloperView(activeSubView)) {
+      switchSubView(store.herdr.selectedSessionId ? "chat" : "new_chat");
+    }
+  });
   function switchSubView(viewName, explicitProject = "") {
+    if (!isProMode() && isDeveloperView(viewName)) return;
     closeGitReview();
     const returning = activeSubView === "chief" && viewName !== "chief"
       ? activeTitleEl.querySelector(".chief-title-avatar")?.getBoundingClientRect() : null;
-    if (["trees", "hooks"].includes(viewName)) {
+    if (isDeveloperView(viewName)) {
       if (explicitProject) workspaceProject = explicitProject;
-      else if (!["trees", "hooks"].includes(activeSubView)) workspaceProject = selectedLocalProject();
+      else if (!isDeveloperView(activeSubView)) workspaceProject = selectedLocalProject();
     }
     workspaceTools.hide();
     for (const button of workspaceButtons) {
@@ -3069,7 +3077,7 @@ export function initHerdrView(container, hooks = {}) {
         </div>
         <div class="create-proj-preview" id="create-proj-preview">${escapeHtml(joinProjectPath(defaultParent, "my-agent-app"))}</div>
         <div class="create-proj-checks">
-          <label><input type="checkbox" id="create-proj-git" checked /> 初始化 Git 仓库</label>
+          <label data-pro-only><input type="checkbox" id="create-proj-git" checked /> 初始化 Git 仓库</label>
           <label><input type="checkbox" id="create-proj-readme" checked /> 生成 README.md</label>
           <label><input type="checkbox" id="create-proj-open-chat" checked /> 添加后打开新对话</label>
         </div>
@@ -3148,7 +3156,7 @@ export function initHerdrView(container, hooks = {}) {
       errEl.textContent = "";
       const name = nameInput.value.trim();
       const parentDir = parentInput.value.trim();
-      const initGit = backdrop.querySelector("#create-proj-git")?.checked ?? true;
+      const initGit = isProMode() && backdrop.querySelector("#create-proj-git").checked;
       const createReadme = backdrop.querySelector("#create-proj-readme")?.checked ?? true;
 
       submitBtn.disabled = true;
@@ -3198,7 +3206,7 @@ export function initHerdrView(container, hooks = {}) {
       });
       return;
     }
-    if (viewName === "trees" || viewName === "hooks") {
+    if (isDeveloperView(viewName)) {
       subpanelPaneEl.replaceChildren(agentPane);
       subpanelPaneEl.scrollTop = 0;
       workspaceTools.show(viewName, workspaceProject);
@@ -3355,7 +3363,7 @@ export function initHerdrView(container, hooks = {}) {
                   <div id="new-chat-folder-host"></div>
                 </div>
                 <span id="new-chat-branch"></span>
-                <button type="button" class="meta-action-btn" id="new-chat-trees" title="管理 Git 工作树">工作树</button>
+                <button type="button" class="meta-action-btn" data-pro-only id="new-chat-trees" title="管理 Git 工作树">工作树</button>
                 <select class="new-chat-access" hidden></select>
                 <button type="button" class="meta-action-btn ${isTempChat ? "is-active" : ""}" id="btn-new-chat-temp-toggle" title="切换临时聊天">临时聊天</button>
                 <button type="button" class="meta-action-btn" id="btn-new-chat-create-project" title="选择已有文件夹或新建文件夹">+ 添加文件夹</button>
@@ -4523,12 +4531,12 @@ export function initHerdrView(container, hooks = {}) {
           onSelect: () => navigator.clipboard?.writeText(termSession.id).catch(() => {}),
         },
       ];
-      if (termSession.is_live) {
+      if (termSession.is_live && isProMode()) {
         termItems.push({
           label: "在终端打开",
           onSelect: () => api.openHerdrNative(termSession.id).catch(() => {}),
         });
-      } else {
+      } else if (!termSession.is_live) {
         termItems.push({
           label: "查看历史输出",
           onSelect: () => selectSession(termSession.id),
@@ -4575,14 +4583,10 @@ export function initHerdrView(container, hooks = {}) {
             label: "在此文件夹新建对话",
             onSelect: () => openFolderChat(folder.id),
           },
-          {
-            label: "Iris 功能地图",
-            onSelect: () => openLogic(folder.path),
-          },
-          {
-            label: "Git · Commit / Push / 开 PR",
-            onSelect: () => openGit(folder.path),
-          },
+          ...(isProMode() ? [
+            { label: "Iris 功能地图", onSelect: () => openLogic(folder.path) },
+            { label: "Git · Commit / Push / 开 PR", onSelect: () => openGit(folder.path) },
+          ] : []),
           {
             label: "浏览项目文件",
             onSelect: () => openProjectFiles(folder.path),
@@ -5695,12 +5699,12 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   function openLogic(cwd) {
-    if (!cwd) return;
+    if (!isProMode() || !cwd) return;
     closeGitReview();
     openArchModal(cwd, { onOpenFile: (file,line) => void openCodePreview(cwd,file,{line}) });
   }
   function openGit(cwd) {
-    if (!cwd) return;
+    if (!isProMode() || !cwd) return;
     const sid = store.herdr.selectedSessionId;
     if (projectForChanges(sid) === cwd && sessionFor(sid)) return reviewConversation(sid);
     closeCodePreview();
@@ -5709,6 +5713,7 @@ export function initHerdrView(container, hooks = {}) {
     openGitReview({host:container.querySelector(".harness-workspace"),cwd,dock:true});
   }
   function reviewConversation(sid, initialFile="") {
+    if (!isProMode()) return;
     const cwd=projectForChanges(sid), session=sessionFor(sid);
     if(!cwd || !session) return;
     const same=()=>projectForChanges(sid)===cwd && Boolean(sessionFor(sid));

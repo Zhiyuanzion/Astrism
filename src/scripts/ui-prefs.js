@@ -1,6 +1,8 @@
 const STORAGE_KEY = "astrism.uiPrefs";
 
 export const DEFAULT_UI_PREFS = {
+  interfaceMode: "core",
+  proTheme: "dark",
   vibrancy: "acrylic", // off | acrylic-light | acrylic | acrylic-strong | mica
   iconTheme: "light",  // light | dark | auto
   showChief: false,    // 默认关闭侧栏「Stella」入口
@@ -28,6 +30,8 @@ export function readUiPrefs() {
     if (raw) {
       const p = JSON.parse(raw);
       return {
+        interfaceMode: p?.interfaceMode === "pro" ? "pro" : "core",
+        proTheme: ["light", "dark", "auto"].includes(p?.proTheme) ? p.proTheme : DEFAULT_UI_PREFS.proTheme,
         vibrancy: VALID_VIBRANCY.has(p?.vibrancy) ? p.vibrancy : DEFAULT_UI_PREFS.vibrancy,
         iconTheme: VALID_ICON_THEME.has(p?.iconTheme) ? p.iconTheme : DEFAULT_UI_PREFS.iconTheme,
         showChief: typeof p?.showChief === "boolean" ? p.showChief : DEFAULT_UI_PREFS.showChief,
@@ -43,8 +47,13 @@ export function readUiPrefs() {
   return { ...DEFAULT_UI_PREFS };
 }
 
+export function isProMode() {
+  return document.documentElement.dataset.interfaceMode === "pro";
+}
+
 export function applyUiPrefsToDocument(prefs = readUiPrefs()) {
   const root = document.documentElement;
+  root.dataset.interfaceMode = prefs.interfaceMode;
   root.dataset.vibrancy = prefs.vibrancy;
   root.dataset.iconTheme = prefs.iconTheme;
   root.dataset.density = prefs.density;
@@ -58,6 +67,7 @@ export function applyUiPrefsToDocument(prefs = readUiPrefs()) {
 
 export function updateUiPrefs(patch) {
   const next = { ...readUiPrefs(), ...patch };
+  if (next.interfaceMode !== "pro") next.interfaceMode = "core";
   if (!VALID_VIBRANCY.has(next.vibrancy)) next.vibrancy = DEFAULT_UI_PREFS.vibrancy;
   if (!VALID_ICON_THEME.has(next.iconTheme)) next.iconTheme = DEFAULT_UI_PREFS.iconTheme;
   if (!VALID_DENSITY.has(next.density)) next.density = DEFAULT_UI_PREFS.density;

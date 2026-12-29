@@ -273,7 +273,7 @@ export function openOnboardingWizard({
       <div class="onb-section-head">
         <div>
           <h3>4. 添加首个项目文件夹</h3>
-          <p>绑定一个本地代码仓库或工作目录，立刻开启 Project Hub（星图 + Lumen + Worktree + 项目统筹群聊）。</p>
+          <p>绑定一个本地代码仓库或工作目录，立刻开启 Project Hub（星图 + Lumen<span data-pro-only> + Worktree</span> + 项目统筹群聊）。</p>
         </div>
       </div>
       <div class="onb-folder-box">

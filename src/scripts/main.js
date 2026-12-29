@@ -11,7 +11,7 @@ import {
   subscribeStore,
   writeLocalConfig,
 } from "./store.js";
-import { FONT_MIN, FONT_MAX, applyUiPrefsToDocument, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
+import { FONT_MIN, FONT_MAX, applyUiPrefsToDocument, isProMode, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
 import { copyWithButtonFeedback, renderHighlightedMatch } from "./ui-utils.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
@@ -36,6 +36,7 @@ const THEME_META = {
 };
 
 applyUiPrefsToDocument();
+if (isProMode()) document.documentElement.dataset.theme = readUiPrefs().proTheme;
 
 // Suppress the WebView's native context menu; right-click is handled by
 // the app's own menus. Editable fields keep the native copy/paste menu.
@@ -100,6 +101,17 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
 
       <div class="dsh-settings-body">
         <div class="dsh-settings-pane" data-spane="general">
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">界面模式</div>
+              <div class="dsh-row-desc">Core 保留日常对话、文件与协作。Pro 还显示 Git、终端、功能地图和调试工具。</div>
+            </div>
+            <div class="theme-segmented" data-uipref-group="interfaceMode" role="group" aria-label="界面模式">
+              <button type="button" class="theme-seg-btn" data-uipref-val="core">Core</button>
+              <button type="button" class="theme-seg-btn" data-uipref-val="pro">Pro</button>
+            </div>
+          </div>
+
           <div class="dsh-row dsh-row-block">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">外观</div>
@@ -283,7 +295,16 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     if (target === "agents") loadAgents();
   });
 
+  const modeToggle = document.getElementById("interface-mode-toggle");
+  modeToggle.addEventListener("click", () => {
+    updateUiPrefs({ interfaceMode: isProMode() ? "core" : "pro" });
+  });
+
   function syncUiPrefControls(prefs = readUiPrefs()) {
+    const pro = prefs.interfaceMode === "pro";
+    modeToggle.textContent = pro ? "Pro" : "Core";
+    modeToggle.title = pro ? "切换到 Core" : "切换到 Pro";
+    modeToggle.setAttribute("aria-checked", String(pro));
     const isVibOn = prefs.vibrancy !== "off";
     if (isVibOn) lastEnabledVibrancy = prefs.vibrancy;
     const detailRow = container.querySelector("#settings-vibrancy-detail-row");
@@ -312,6 +333,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     const segMap = {
       vibrancyMode: isVibOn ? prefs.vibrancy : lastEnabledVibrancy,
       iconTheme: prefs.iconTheme || "auto",
+      interfaceMode: prefs.interfaceMode,
       density: prefs.density,
     };
     for (const [group, activeVal] of Object.entries(segMap)) {
@@ -337,7 +359,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       } else {
         next = updateUiPrefs({ [key]: !cur[key] });
       }
-      syncUiPrefControls(next);
     });
   }
 
@@ -346,7 +367,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       const button = event.target.closest("[data-step]");
       if (!button || button.disabled) return;
       const key = host.dataset.fontPref;
-      syncUiPrefControls(updateUiPrefs({ [key]: readUiPrefs()[key] + Number(button.dataset.step) }));
+      updateUiPrefs({ [key]: readUiPrefs()[key] + Number(button.dataset.step) });
     });
   }
 
@@ -367,9 +388,9 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       } else {
         next = updateUiPrefs({ [group]: val });
       }
-      syncUiPrefControls(next);
     });
   }
+  window.addEventListener("astrism:ui-prefs", event => syncUiPrefControls(event.detail));
   syncUiPrefControls();
 
   container.querySelector("#settings-reopen-onboarding")?.addEventListener("click", () => {
@@ -528,7 +549,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
 
   function syncForm(cfg) {
     form.herdr_hc_path.value = cfg.herdr_hc_path || "";
-    syncThemeSeg(cfg.theme);
   }
 
   async function save() {
@@ -836,6 +856,10 @@ async function bootstrap() {
   const systemDarkQuery =
     typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 
+  function currentTheme() {
+    return isProMode() ? readUiPrefs().proTheme : store.config.theme || "auto";
+  }
+
   function applyTheme(mode) {
     const resolved = THEME_ORDER.includes(mode) ? mode : "auto";
     document.documentElement.dataset.theme = resolved;
@@ -854,18 +878,22 @@ async function bootstrap() {
 
   async function setThemePreference(mode) {
     const next = THEME_ORDER.includes(mode) ? mode : "auto";
+    if (isProMode()) {
+      updateUiPrefs({ proTheme: next });
+      return;
+    }
     applyTheme(next);
     await savePartialConfig(api, { theme: next }).catch(() => {});
   }
 
   function launchOnboarding() {
     openOnboardingWizard({
-      getTheme: () => store.config.theme || "auto",
+      getTheme: currentTheme,
       setTheme: (mode) => setThemePreference(mode),
       getVibrancy: () => readUiPrefs().vibrancy || "acrylic",
       setVibrancy: (vib) => {
         const next = updateUiPrefs({ vibrancy: vib });
-        applyTheme(store.config.theme || "auto");
+        applyTheme(currentTheme());
         return next;
       },
       plugins,
@@ -885,20 +913,24 @@ async function bootstrap() {
     views.settings,
     refreshAll,
     setThemePreference,
-    () => applyTheme(store.config.theme || "auto"),
+    () => applyTheme(currentTheme()),
     launchOnboarding
   );
   settingsCtrl.syncForm(store.config);
-  applyTheme(store.config.theme || "auto");
+  applyTheme(currentTheme());
+  window.addEventListener("astrism:ui-prefs", () => {
+    const theme = currentTheme();
+    if (document.documentElement.dataset.theme !== theme) applyTheme(theme);
+  });
 
   systemDarkQuery?.addEventListener("change", () => {
-    if ((store.config.theme || "auto") === "auto") {
+    if (currentTheme() === "auto") {
       applyTheme("auto");
     }
   });
 
   themeBtn.addEventListener("click", () => {
-    const cur = THEME_ORDER.includes(store.config.theme) ? store.config.theme : "auto";
+    const cur = currentTheme();
     const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
     setThemePreference(next);
   });
@@ -906,7 +938,7 @@ async function bootstrap() {
   subscribeStore((topic) => {
     if (topic === "config") {
       settingsCtrl.syncForm(store.config);
-      applyTheme(store.config.theme || "auto");
+      applyTheme(currentTheme());
     }
     updateTopBar();
   });
@@ -917,9 +949,14 @@ async function bootstrap() {
   };
 
   let lastMainView = "herdr";
+  const proViews = new Set(Array.from(document.querySelectorAll(".rail-btn[data-pro-only]"), btn => btn.dataset.view));
+  window.addEventListener("astrism:ui-prefs", () => {
+    if (!isProMode() && proViews.has(store.activeView)) switchView("herdr");
+  });
   function closeSettingsModal() {
     if (views.settings.classList.contains("is-hidden")) return;
     views.settings.classList.add("is-hidden");
+    if (!isProMode() && proViews.has(lastMainView)) return switchView("herdr");
     store.activeView = lastMainView;
     for (const btn of document.querySelectorAll(".rail-btn[data-view]")) {
       btn.classList.toggle("is-active", btn.dataset.view === lastMainView);
@@ -938,6 +975,7 @@ async function bootstrap() {
   });
 
   function switchView(name,id) {
+    if (!isProMode() && proViews.has(name)) name = "herdr";
     if (!Object.hasOwn(views,name)) name="plugins";
     if (name === "settings") {
       if (!views.settings.classList.contains("is-hidden")) {

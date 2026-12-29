@@ -1,6 +1,7 @@
 // Project Hub View: clicking a project folder opens this 2-pane workspace:
 //   Main area  — full-canvas Galaxia Project StarMap (project at center, conversations orbiting)
 //   Right pane — docked sidebar for Lumen / Worktree / 群聊 (tabs live in the main topbar)
+import { isProMode } from "../ui-prefs.js";
 import { api } from "../api.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
@@ -198,7 +199,7 @@ export function renderProjectHub(
         <button type="button" class="project-hub-tab is-active" role="tab" aria-selected="true" data-hub-tab="lumen">
           ${ICONS.lumen}<span>Lumen</span>
         </button>
-        <button type="button" class="project-hub-tab" role="tab" aria-selected="false" data-hub-tab="worktree">
+        <button type="button" class="project-hub-tab" role="tab" aria-selected="false" data-pro-only data-hub-tab="worktree">
           ${ICONS.worktree}<span>Worktree</span>
         </button>
         <button type="button" class="project-hub-tab" role="tab" aria-selected="false" data-hub-tab="galaxia">
@@ -531,7 +532,7 @@ export function renderProjectHub(
 
   const setTab = (nextTab) => {
     if (destroyed) return;
-    activeTab = nextTab === "worktree" ? "worktree" : nextTab === "galaxia" ? "galaxia" : "lumen";
+    activeTab = nextTab === "worktree" && isProMode() ? "worktree" : nextTab === "galaxia" ? "galaxia" : "lumen";
     for (const btn of tabBtns) {
       const selected = btn.dataset.hubTab === activeTab;
       btn.classList.toggle("is-active", selected);
@@ -548,6 +549,10 @@ export function renderProjectHub(
     }
   };
 
+  function syncMode() {
+    if (activeTab === "worktree" && !isProMode()) setTab("lumen");
+  }
+  window.addEventListener("astrism:ui-prefs", syncMode);
   for (const btn of tabBtns) {
     btn.addEventListener("click", () => setTab(btn.dataset.hubTab));
   }
@@ -558,6 +563,7 @@ export function renderProjectHub(
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
+    window.removeEventListener("astrism:ui-prefs", syncMode);
     unsubStore?.();
     document.removeEventListener("keydown", onSideEscape, true);
     detachResizer();

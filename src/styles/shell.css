@@ -165,10 +165,38 @@ button {
   transform: scale(1.05);
 }
 
-.brand-name {
+.brand-title {
+  font-size: 14px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.01em;
   line-height: 1;
+  white-space: nowrap;
+}
+
+.brand-mode {
+  font: inherit;
+  letter-spacing: inherit;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  cursor: pointer;
+  color: light-dark(#155bc0, #89bcff);
+}
+
+.brand-mode[aria-checked="true"] {
+  color: light-dark(#7634c5, #c5a1ff);
+}
+
+.brand-mode:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.brand-mode:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .brand-version {

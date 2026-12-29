@@ -259,7 +259,7 @@ function card(kind, path, move, diff, note = "", snippets = [], sourceInfo = nul
       ${parsed ? statsBadgeHtml(parsed.added, parsed.removed) : ""}
       <button type="button" class="btn btn-sm herdr-review-btn is-${status}" data-review-toggle aria-label="${meta.aria}" aria-pressed="${status === "reviewed"}">${meta.label}</button>
       ${kind === "删除" ? "" : '<button type="button" class="btn btn-sm" data-open-change hidden>预览</button>'}
-      <button type="button" class="btn btn-sm" data-git-review>审阅工作树</button>
+      <button type="button" class="btn btn-sm" data-pro-only data-git-review>审阅工作树</button>
       <button type="button" class="btn btn-sm" data-copy-change="${escapeHtml(target || path)}">复制路径</button>
     </div>${hasDiff ? escapeDiff(diff) : ""}
   </div>`;

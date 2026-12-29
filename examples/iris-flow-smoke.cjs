@@ -23,6 +23,9 @@ const path = require("node:path");
     await page.addInitScript(dirs => localStorage.setItem("astrism.recent-dirs", JSON.stringify(dirs)), [a,b]);
     await page.goto("http://panel.test/index.html",{waitUntil:"domcontentloaded",timeout:60000});
     const q = selector => page.locator(selector);
+    await q("[data-view=settings]").click();
+    await q("[data-uipref-val=pro]").click();
+    await q("#settings-close-btn").click();
     await q("[data-subview=new_chat]").click();
     await page.evaluate(async cwd=>{
       const {api}=await import("/scripts/api.js");

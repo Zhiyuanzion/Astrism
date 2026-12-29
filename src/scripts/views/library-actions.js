@@ -1,3 +1,4 @@
+import { isProMode } from "../ui-prefs.js";
 import {api} from "../api.js";
 import {PINNED, VIEWS, SORTS, FILTERS, moveItem, LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX} from "./chat-library.js";
 import {icon,iconButton} from "./library-groups.js";
@@ -38,8 +39,8 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     ${iconButton("back","后退 (Ctrl+[)","back")}
     ${iconButton("forward","前进 (Ctrl+])","forward")}</div>`);
   bar.insertAdjacentHTML("beforeend",`<div class="library-nav">
-    <button type="button" class="library-icon project-action" id="library-logic" title="Iris 项目功能地图 · 用途、实现与讨论" hidden>功能地图</button>
-    <button type="button" class="library-icon project-action" id="library-git" title="Git · Commit / Push / 开 PR" hidden>Git</button>
+    <button type="button" class="library-icon project-action" data-pro-only id="library-logic" title="Iris 项目功能地图 · 用途、实现与讨论" hidden>功能地图</button>
+    <button type="button" class="library-icon project-action" data-pro-only id="library-git" title="Git · Commit / Push / 开 PR" hidden>Git</button>
     ${iconButton("files","浏览项目文件 (Ctrl+Shift+E)","folder")}
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
     ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
@@ -63,7 +64,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   function overflowItems() {
     return topbarActions.flatMap(([selector, label, shortcut]) => {
       const button = $(selector);
-      if (!button || button.hidden) return [];
+      if (!button || button.hidden || (button.hasAttribute("data-pro-only") && !isProMode())) return [];
       const state = button.getAttribute("aria-expanded") === "true" ? "✓" :
         button.dataset.busy === "1" ? "进行中" : shortcut;
       return [menuItem(label, () => button.click(), state, button.disabled)];

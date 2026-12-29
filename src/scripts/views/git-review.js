@@ -76,7 +76,7 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
     panel.remove();if(current===close)current=null;
     if(previous?.isConnected) previous.focus({preventScroll:true});
   }
-  function escape(e){ if(e.key==="Escape" && !document.querySelector('[aria-modal="true"]') && !busy){e.preventDefault();close();} }
+  function escape(e){ if(e.key==="Escape" && panel.getClientRects().length && !document.querySelector('[aria-modal="true"]') && !busy){e.preventDefault();close();} }
   document.addEventListener("keydown",escape);current=close;
   q("[data-close]").onclick=()=>{if(!busy)close()};
   q("[data-refresh]").onclick=()=>{if(!busy)void refresh()};

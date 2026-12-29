@@ -24,6 +24,7 @@ with sync_playwright() as pw:
     page.route("**/*",lambda r: serve(r) if urlparse(r.request.url).hostname=="fixture.test" else r.abort())
     page.set_default_timeout(4500)
     page.goto("http://fixture.test/fixture")
+    page.evaluate("document.documentElement.dataset.interfaceMode='pro'")
     page.evaluate(r"""async () => {
       const {api}=await import("/scripts/api.js");
       window.ctx={sid:"chat-one",sent:[],ops:[],id:"first"};
