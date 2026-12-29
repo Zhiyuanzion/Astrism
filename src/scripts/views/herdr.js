@@ -5712,6 +5712,31 @@ export function initHerdrView(container, hooks = {}) {
     }});
   }
   for(const selector of ["#galaxia-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
+  function localLinkBaseDir() {
+    if (activeSubView === "chat") return projectForChanges(feed?.sid) || null;
+    if (activeSubView.startsWith("galaxia:")) return roomById(activeSubView.slice(8))?.project_dir || null;
+    if (activeSubView.startsWith("project:")) return projectFolders.find((f) => f.id === activeSubView.slice(8))?.path || null;
+    return null;
+  }
+
+  container.addEventListener("click", (event) => {
+    const localLinks = getService("localLinks");
+    if (!localLinks?.handleClick) return;
+    const button = event.target.closest(".md-local-link[data-local-path]");
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    localLinks.handleClick(event, button, {
+      baseDir: localLinkBaseDir(),
+      onError: async (path, err) => {
+        const copied = await copyTextToClipboard(path);
+        const message = `${err?.message || String(err || "无法打开文件")}${copied ? "，已复制路径" : ""}`;
+        button.title = message;
+        if (feed?.sid) controls.setNotice(feed.sid, message);
+      },
+    });
+  }, true);
+
   chatPaneEl.addEventListener("click", async (e) => {
     const review=e.target.closest("[data-git-review]");
     if(review){

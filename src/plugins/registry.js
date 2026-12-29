@@ -4,6 +4,7 @@ import { adapterManifest } from "./agent-adapter/manifest.js";
 import gateway from "./magpie/manifest.js";
 import downloads from "./aria2/manifest.js";
 import trail from "./trail/manifest.js";
+import localLinks from "./local-links/manifest.js";
 import iris from "./iris/manifest.js";
 import lumen from "./lumen/manifest.js";
 import mirage from "./mirage/manifest.js";
@@ -31,6 +32,11 @@ export const bundled = [
     style: new URL("./aria2/style.css", import.meta.url).href,
   },
   { manifest: trail, load: () => import("./trail/index.js") },
+  {
+    manifest: localLinks,
+    load: () => import("./local-links/index.js"),
+    preview: () => import("./local-links/preview.js"),
+  },
   {
     manifest: iris,
     load: () => import("./iris/index.js"),

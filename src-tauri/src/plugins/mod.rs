@@ -4,6 +4,7 @@ pub mod agents;
 mod cli_synthesis;
 mod aria2;
 pub mod lumen;
+pub mod local_links;
 pub(crate) mod magpie;
 pub mod mirage;
 pub mod spark;
@@ -24,7 +25,7 @@ use tauri::{
 use tokio::sync::watch;
 
 const API_VERSION: u32 = 1;
-const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID];
+const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, local_links::PLUGIN_ID];
 const PLUGINS: &[Plugin] = &[
     magpie::PLUGIN,
     aria2::PLUGIN,
@@ -32,6 +33,7 @@ const PLUGINS: &[Plugin] = &[
     mirage::PLUGIN,
     spark::PLUGIN,
     trail::PLUGIN,
+    local_links::PLUGIN,
     agents::claude::PLUGIN,
     agents::codex::PLUGIN,
     agents::pi::PLUGIN,
@@ -63,6 +65,7 @@ pub struct PluginConfig {
     #[serde(default, alias = "composer_predictions")]
     pub spark: spark::Config,
     pub(crate) trail_watch_disk: Option<bool>,
+    pub(crate) local_links_double_click_reveal: Option<bool>,
     #[serde(default)]
     pub(crate) enabled_plugins: BTreeSet<String>,
     #[serde(default)]
