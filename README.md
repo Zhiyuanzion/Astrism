@@ -27,6 +27,16 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 
 你可以继续使用熟悉的 Agent 和模型，也可以使用应用内置的 Aureole Agent。Astrism 以项目为协作边界，帮助你减少切换终端、反复复制上下文和手动追踪任务的开销。模型、权限和协作方式由你选择，而不是由应用为不同 Agent 预先规定用途。
 
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/workspace-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/workspace-light.webp">
+    <img src="docs/screenshots/workspace-light.webp" alt="Astrism 工作台：项目会话、Aureole 对话与并排源码预览" width="1200">
+  </picture>
+  <p><small>专业工作台 · 暗色 / 明亮主题 · 实际界面演示数据</small></p>
+</div>
+
+
 ## Agent 生态
 
 <div align="center">
@@ -60,6 +70,12 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 - **Galaxia 群聊**：创建项目绑定的群聊，通过 @ 提及组织多个 Agent 交流，成员保留独立会话与按需共享的上下文。
 - **Galaxia / Dispersion**：通过总星图、项目星图与对话星图观察任务关系，将目标拆分为可并行推进的任务，支持确认或自动委派。
 
+<div align="center">
+  <img src="docs/screenshots/galaxia-prism.gif" alt="Galaxia 色散棱镜：多 Agent 并行任务的星图与动态协作光束" width="1080">
+  <p><small>Galaxia · 棱镜色散动画 · 示例协作任务</small></p>
+</div>
+
+
 ### 从代码改动到合并
 
 在面板内完成 Git 工作流程：
@@ -81,6 +97,12 @@ Worktree 不会自动为所有群聊成员创建，也不是安全沙箱。推�
 | **Spark** | 利用已有上下文辅助输入预测 |
 | **Magpie** | 模型网关、模型目录与用量查看 |
 | **Agent Hooks / MCP Bridge** | 生命周期联动、工具扩展和可配置的审批规则 |
+
+<div align="center">
+  <img src="docs/screenshots/mirage-dream.webp" alt="Mirage 记忆梦境：Stella 睡眠时的星空与跨 Agent 记忆整理" width="1136">
+  <p><small>Mirage · 跨 Agent 记忆梦境 · 示例记忆</small></p>
+</div>
+
 
 Stella 按需读取项目和记忆，不默认遍历所有项目。数据主要由本机保存；外部模型、网关和 Agent 的推理仍会产生必要的网络请求及相应费用。本地优先不意味着完全离线，也不包含额外的模型订阅额度。
 
