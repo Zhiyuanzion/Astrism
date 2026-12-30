@@ -399,7 +399,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     if (!agentsListEl) return;
     let rows = [];
     try {
-      rows = await api.listAgents();
+      rows = (await api.listAgents()).filter(row => row.installed !== false);
     } catch (err) {
       agentsListEl.innerHTML = `<div class="account-note">读取 Agent 列表失败：${escapeHtml(String(err?.message || err))}</div>`;
       return;

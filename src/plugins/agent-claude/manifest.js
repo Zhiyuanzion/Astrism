@@ -1,56 +1,25 @@
-import { buildAgentManifest } from "../agents/factory.js";
+import { buildAgentListing } from "../agents/factory.js";
 
+// Discovery metadata only; the installed adapter definition is supplied by its package.
 export const AGENT_DEF = {
-  key: "claude",
-  aliases: ["claude-code", "claude code", "cc"],
-  dispatchKey: "claude",
-  galaxiaAgentType: "claude",
-  magpieId: "claude",
-  name: "Claude Code",
-  shortName: "Claude",
-  avatar: "assets/agents/claude.webp",
-  theme: { color: "#d97706", badge: "CC" },
-  accent: "violet",
-  icon: "blocks",
-  description: "本地 Claude Code CLI 代理插件，提供独立权限模式、思考等级（low/medium/high/max）、工具白名单与参数配置。",
-  cliPlaceholder: "留空自动探测 claude",
-  permissions: [
-    { value: "inherit", label: "跟随 CLI", hint: "使用 Claude Code 本机权限配置。", danger: false },
-    { value: "default", label: "标准", hint: "使用标准权限规则，需要授权时询问。", danger: false },
-    { value: "acceptEdits", label: "自动编辑", hint: "自动允许工作区编辑和部分文件操作，其他操作仍可能询问。", danger: false },
-    { value: "auto", label: "自动审核", hint: "由 Claude Code 自动审核操作，需本机版本、模型和账号支持。", danger: false },
-    { value: "plan", label: "计划", hint: "先分析并制定计划。", danger: false },
-    { value: "dontAsk", label: "不询问并拒绝", hint: "自动拒绝需要询问的操作，已允许的操作照常执行。", danger: false },
-    {
-      value: "bypassPermissions",
-      label: "YOLO",
-      hint: "跳过常规权限检查，可能修改或删除工作区外的文件。",
-      danger: true,
-      confirmMessage: "Claude Code 将跳过常规权限检查，可能修改或删除工作区外的文件。此设置重启后保留。确定启用？",
-    },
+  "key": "claude",
+  "aliases": [
+    "claude-code",
+    "claude code",
+    "cc"
   ],
-  thinkingLevels: ["low", "medium", "high", "max"],
-  thinkingEmbedded: false,
-  supportsApprovals: true,
-  supportsStreaming: true,
-  supportsContinue: true,
-  continueRequiresCwd: true,
-  supportsSteer: true,
-  supportsAttachments: true,
-  maxImageBytes: 5 * 1024 * 1024,
-  supportsNativeSystemPrompt: true,
-  supportsCatalog: true,
-  magpieProviderPattern: /claude|anthropic/i,
-  extraFields: [
-    {
-      key: "acp_adapter_path",
-      label: "本地 ACP 适配器",
-      type: "select",
-      options: [{ value: "", label: "自动（优先官方 ACP，未安装时回退 CLI）" }],
-      default: "",
-      hint: "指定本机 ACP 可执行文件后将通过 Herdr 保活 + ACP 传输运行；留空自动使用官方 ACP 连接或回退 CLI。",
-    },
-  ],
+  "dispatchKey": "claude",
+  "galaxiaAgentType": "claude",
+  "magpieId": "claude",
+  "name": "Claude Code",
+  "shortName": "Claude",
+  "avatar": "assets/agents/claude.webp",
+  "theme": {
+    "color": "#d97706",
+    "badge": "CC"
+  },
+  "accent": "violet",
+  "icon": "blocks",
+  "description": "本地 Claude Code CLI 代理插件，提供独立权限模式、思考等级（low/medium/high/max）、工具白名单与参数配置。"
 };
-
-export default buildAgentManifest(AGENT_DEF);
+export default buildAgentListing(AGENT_DEF);

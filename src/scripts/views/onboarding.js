@@ -136,7 +136,7 @@ export function openOnboardingWizard({
     render();
     try {
       const res = await api.listAgents();
-      agents = Array.isArray(res) ? res : Array.isArray(res?.agents) ? res.agents : [];
+      agents = (Array.isArray(res) ? res : Array.isArray(res?.agents) ? res.agents : []).filter(a => a.installed !== false);
     } catch (err) {
       scanError = String(err?.message || err || "检测本地代理失败");
       agents = [];
@@ -160,7 +160,7 @@ export function openOnboardingWizard({
   }
 
   function renderStep0() {
-    const readyCount = agents.filter((a) => a.installed || a.available || a.path).length;
+    const readyCount = agents.filter((a) => a.available || a.path).length;
     const cardsHtml = scanning
       ? `<div class="onb-loading">正在扫描本机已安装的 Agent CLI（自动读取最新 Windows PATH）…</div>`
       : agents.length
@@ -169,7 +169,7 @@ export function openOnboardingWizard({
             .map((a) => {
               const key = a.agent_type || a.key || a.id || "agent";
               const name = a.name || agentDisplayName(key);
-              const ok = Boolean(a.installed || a.available || a.path);
+              const ok = Boolean(a.available || a.path);
               return `<div class="onb-agent-card${ok ? " is-ready" : ""}">
                 <span class="onb-agent-icon">${agentSvg(key)}</span>
                 <div class="onb-agent-info">

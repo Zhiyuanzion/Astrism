@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { store, notifyStore } from "../store.js";
-import { bundled, generatedAgentPlugin } from "../../plugins/registry.js";
+import { bundled, generatedAgentPlugin, hydrateManagedAgent } from "../../plugins/registry.js";
 import { getService, provideService } from "./services.js";
 import { API_VERSION, glyph, parsePackage, validateManifest, targets } from "./packages.js";
 
@@ -60,6 +60,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     changed(item);
   }
   function register(def, native) {
+    def = hydrateManagedAgent(def, native);
     const manifest = validateManifest(def.manifest),
       { id } = manifest;
     if (entries.has(id) || Object.hasOwn(views, id)) throw Error("插件 ID 已存在 " + id);
@@ -75,8 +76,11 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       native: trusted,
       get connection() { return def.agent ?? (trusted ? store.config.agent_connections?.[id] : null); },
       get registryId() { return this.connection?.adapter?.registry?.id ?? (trusted ? store.config.agent_registry_ids?.[id] : null); },
+      installed: saved?.installed !== false,
+      downloadable: saved?.downloadable === true,
+      packageVersion: saved?.packageVersion || "",
       enabled:
-        typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled,
+        saved?.installed !== false && (typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),
       settings: { ...defaults, ...saved?.settings },
       phase: "disabled",
       error: "",
@@ -133,6 +137,12 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     if (pluginId) {
       const item = lookup(pluginId);
       (store.config.agent_connections ??= {})[pluginId] = agent;
+      if (!item.installed) {
+        const saved = (await api.pluginList()).find(p => p.id === pluginId);
+        if (!saved?.installed) throw Error("ACP 已安装，但未读取到适配器定义");
+        applyManagedInfo(item, saved);
+        await activate(item);
+      }
       changed(item, true);
       notifyStore("agent-catalog");
       return { item, methods };
@@ -168,6 +178,54 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     store.config.custom_agents = store.config.custom_agents.filter(a => a.id !== item.def.agent.id);
     changed(item, true);
     notifyStore("agent-catalog");
+  }
+  function applyManagedInfo(item, saved) {
+    item.def = hydrateManagedAgent(item.def, saved);
+    item.manifest = validateManifest(item.def.manifest);
+    item.installed = saved.installed;
+    item.enabled = saved.enabled;
+    item.packageVersion = saved.packageVersion || "";
+    item.settings = saved.settings;
+  }
+  async function installManaged(id) {
+    const item = lookup(id);
+    if (item.installed || item.busy) return item;
+    item.busy = true;
+    changed(item);
+    try {
+      const saved = await api.pluginAgentInstall(id);
+      applyManagedInfo(item, saved);
+      if (item.enabled) await activate(item);
+      return item;
+    } catch (error) {
+      log(item, error);
+      throw error;
+    } finally {
+      item.busy = false;
+      changed(item, true);
+      notifyStore("agent-catalog");
+    }
+  }
+  async function uninstallManaged(id) {
+    const item = lookup(id);
+    if (!item.installed || item.busy) return;
+    item.busy = true;
+    changed(item);
+    try {
+      const saved = await api.pluginAgentUninstall(id);
+      delete store.config.agent_connections?.[id];
+      dispose(item);
+      applyManagedInfo(item, saved);
+      item.phase = "disabled";
+      item.error = "";
+    } catch (error) {
+      log(item, error);
+      throw error;
+    } finally {
+      item.busy = false;
+      changed(item, true);
+      notifyStore("agent-catalog");
+    }
   }
   function uninstall(id) {
     const item = lookup(id);
@@ -468,7 +526,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     }
   }
   async function activate(item) {
-    if (item.incompatible || item.instance || !item.enabled) return;
+    if (!item.installed || item.incompatible || item.instance || !item.enabled) return;
     const instance = { controller: new AbortController(), revision: 0, onSettings: new Set(), dispose: [] };
     item.instance = instance;
     item.phase = "starting";
@@ -501,7 +559,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
   }
   async function configure(id, { enabled, settings }) {
     const item = lookup(id);
-    if (item.busy || item.incompatible) throw Error("插件正在变更或版本不匹配");
+    if (!item.installed || item.busy || item.incompatible) throw Error("插件未安装、正在变更或版本不匹配");
     item.busy = true;
     changed(item);
     try {
@@ -641,11 +699,11 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     const q = query.replace(/^>\s*/, "").toLowerCase();
     const out = [];
     const match = (text) => text.toLowerCase().includes(q);
-    if (match("插件管理 plugins"))
+    if (match("插件管理 插件市场 plugins"))
       out.push({
         kind: "面板",
-        title: "插件管理",
-        sub: "搜索、启停、配置和导入",
+        title: "插件市场",
+        sub: "发现、下载和管理",
         run: () => switchView("plugins"),
       });
     for (const item of entries.values()) {
@@ -682,6 +740,8 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     start,
     open,
     install,
+    installManaged,
+    uninstallManaged,
     generateAdapter,
     installRegistryAgent,
     removeAdapter,

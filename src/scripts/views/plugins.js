@@ -17,7 +17,7 @@ const canBrowseAcp = isTauriEnv() && /^Win/i.test(navigator.platform);
 const msg = (e) => String(e?.message || e);
 const time = (stamp) => (stamp ? new Date(stamp).toLocaleTimeString("zh-CN", { hour12: false }) : "尚未刷新");
 const badge = (m) => {
-  if (m.logo && /^assets\/[\w./-]+$/.test(m.logo)) {
+  if (m.logo && /^(?:assets\/[\w./-]+|plugins\/agent-[\w-]+\/[\w.-]+\.svg)$/.test(m.logo)) {
     return `<span class="plugin-logo is-image" data-accent="${esc(m.accent || "blue")}"><img src="${esc(m.logo)}" alt="${esc(m.name || "")}" /></span>`;
   }
   return `<span class="plugin-logo" data-accent="${esc(m.accent || "blue")}">${glyph(m.icon, 24)}</span>`;
@@ -25,11 +25,11 @@ const badge = (m) => {
 const phase = (item) =>
   item.busy
     ? "应用中"
-    : { disabled: "已停用", starting: "启动中", active: "已启用", failed: "加载失败" }[item.phase];
+    : !item.installed ? "未安装" : { disabled: "已停用", starting: "启动中", active: "已启用", failed: "加载失败" }[item.phase];
 const categoryOf = ({ manifest: m }) =>
   m.category === "本地代理" || m.category?.startsWith("Agent") ? "Agent" : m.category || "其他";
 const sourceOf = (item) =>
-  item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "内置 · ACP" : "内置";
+  item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
 const versionOf = item => item.def.agent?.adapter?.registry?.version || item.manifest.version;
 
 function marketCard(item) {
@@ -44,9 +44,11 @@ function marketCard(item) {
     <p title="${esc(m.description)}">${esc(m.description)}</p>
     <div class="plugin-market-foot">
       <small class="plugin-market-status" data-level="${esc(item.phase)}">${esc(status)}</small>
-      ${item.enabled || item.incompatible
-        ? `<button type="button" class="btn btn-sm" ${details}>管理</button>`
-        : `<button type="button" class="btn btn-sm btn-primary" data-market-enable="${esc(item.id)}" ${item.busy ? "disabled" : ""}>启用</button>`}
+      ${!item.installed && item.downloadable && !item.incompatible
+        ? `<button type="button" class="btn btn-sm btn-primary" data-market-install="${esc(item.id)}" ${item.busy ? "disabled" : ""} title="下载适配包；不安装或替换 Agent CLI">${item.busy ? "下载中" : "下载"}</button>`
+        : item.enabled || item.incompatible
+          ? `<button type="button" class="btn btn-sm" ${details}>管理</button>`
+          : `<button type="button" class="btn btn-sm btn-primary" data-market-enable="${esc(item.id)}" ${item.busy ? "disabled" : ""}>启用</button>`}
     </div>
   </article>`;
 }
@@ -154,7 +156,7 @@ function overview(item) {
   return `<div class="plugin-health">
     <div><span class="plugin-kicker">运行状态</span><strong class="plugin-connection" data-health></strong></div>
     <div><span class="plugin-kicker">最近刷新</span><strong data-last></strong></div>
-    <div><span class="plugin-kicker">来源</span><strong>${item.def.agent?.adapter?.registry ? "ACP Registry · " + esc(item.def.agent.adapter.registry.version) : item.def.agent ? "本地 Agent 插件" : item.def.local ? "本地导入" : "随应用安装"}</strong></div>
+    <div><span class="plugin-kicker">来源</span><strong>${esc(sourceOf(item))}${item.packageVersion ? " · " + esc(item.packageVersion) : ""}</strong></div>
     <div><span class="plugin-kicker">插件接口</span><strong>API v${m.apiVersion}</strong></div>
   </div>
   <p class="plugin-message" data-service></p>
@@ -291,8 +293,9 @@ export function initPluginPanel(container, host) {
     }
     const all = host.list(),
       query = search.value.trim().toLowerCase();
-    const count = all.filter((p) => p.enabled).length;
-    q("[data-total]").textContent = `已启用 ${count} / ${all.length}`;
+    const installed = all.filter(p => p.installed);
+    const count = installed.filter(p => p.enabled).length;
+    q("[data-total]").textContent = `已安装 ${installed.length} · 已启用 ${count}`;
     const categories = [...new Set(all.map(categoryOf))];
     if (category && !categories.includes(category)) category = "";
     const categoryBar = q(".plugin-market-categories");
@@ -301,7 +304,7 @@ export function initPluginPanel(container, host) {
       b.setAttribute("aria-pressed", String(b.dataset.marketPage === page));
     categoryBar.hidden = !isDiscover;
     q(".plugin-filters").hidden = isDiscover;
-    const counts = { all: all.length, on: count, off: all.length - count };
+    const counts = { all: installed.length, on: count, off: installed.length - count };
     const labels = { all: "全部", on: "已启用", off: "已停用" };
     for (const b of container.querySelectorAll("[data-filter]"))
       b.textContent = `${labels[b.dataset.filter]} ${counts[b.dataset.filter]}`;
@@ -316,7 +319,7 @@ export function initPluginPanel(container, host) {
     if (isDiscover) {
       const next = JSON.stringify([
         page, category, query,
-        matches.map(p => [p.id, p.phase, p.enabled, p.busy, p.incompatible, versionOf(p), sourceOf(p)]),
+        matches.map(p => [p.id, p.phase, p.installed, p.enabled, p.busy, p.incompatible, versionOf(p), sourceOf(p)]),
         categories,
       ]);
       if (next !== signature || force) {
@@ -339,7 +342,7 @@ export function initPluginPanel(container, host) {
       currentKey = "";
       return;
     }
-    const visible = matches.filter(p => filter === "all" || p.enabled === (filter === "on"));
+    const visible = matches.filter(p => p.installed && (filter === "all" || p.enabled === (filter === "on")));
     if (!visible.some((p) => p.id === selected)) {
       selected = visible[0]?.id || "";
       tab = "overview";
@@ -398,7 +401,7 @@ export function initPluginPanel(container, host) {
       <p role="alert" hidden data-error></p>
       ${tab === "overview" ? overview(active) : tab === "api" ? capabilities(active) : settingsHtml(active)}
       <div data-feedback role="status"></div>
-      ${active.def.local || active.def.agent ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
+      ${active.def.local || active.def.agent || active.downloadable ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
     const lsp = detail.querySelector("#plugin-setting-lsp_servers");
@@ -512,6 +515,13 @@ export function initPluginPanel(container, host) {
     }
   }
   function show(id, initialTab = "settings") {
+    if (id && host.get(id) && !host.get(id).installed) {
+      page = "discover";
+      category = "";
+      search.value = id;
+      render(true);
+      return;
+    }
     if (id && host.get(id)) {
       page = "manage";
       filter = "all";
@@ -788,7 +798,23 @@ export function initPluginPanel(container, host) {
         render();
         return;
       }
+      if (b.dataset.marketInstall) {
+        const next = await host.installManaged(b.dataset.marketInstall);
+        if (next.installed) show(next.id, "overview");
+        return;
+      }
       if (b.dataset.marketDetail) {
+        const candidate = host.get(b.dataset.marketDetail);
+        if (!candidate?.installed) {
+          if (!candidate || candidate.incompatible) return;
+          prompt(candidate.manifest.name, `<p>${esc(candidate.manifest.description)}</p>
+            <p class="plugin-hint">下载适配包，复用 Astrism 连接桥；CLI 单独安装。</p>`, "下载适配器", async () => {
+              const next = await host.installManaged(candidate.id);
+              dialog.close();
+              if (next.installed) show(next.id, "overview");
+            });
+          return;
+        }
         page = "manage";
         filter = "all";
         selected = b.dataset.marketDetail;
@@ -932,12 +958,14 @@ export function initPluginPanel(container, host) {
         case "remove":
           prompt(
             "卸载 " + active.manifest.name,
-            active.def.agent?.adapter?.registry ? "<p>移除 ACP 安装记录和托管文件，保留项目、登录信息和包管理器缓存。</p>"
+            active.downloadable ? "<p>移除适配包和关联的 ACP 托管文件。保留 CLI、设置、登录信息及会话历史。</p>"
+              : active.def.agent?.adapter?.registry ? "<p>移除 ACP 安装记录和托管文件，保留项目、登录信息和包管理器缓存。</p>"
               : active.def.agent ? "<p>将移除 Agent 接入配置，保留外部程序及项目文件。</p>"
               : "<p>将移除本机的插件清单、设置和便签。此操作无法撤销。</p>",
             "卸载",
             async () => {
-              if (active.def.agent) await host.removeAdapter(active);
+              if (active.downloadable) await host.uninstallManaged(active.id);
+              else if (active.def.agent) await host.removeAdapter(active);
               else host.uninstall(active.id);
               dialog.close();
               render(true);

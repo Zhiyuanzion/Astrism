@@ -549,6 +549,11 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
     let key = crate::plugins::agents::canonical_key(&agent)
         .map(str::to_string)
         .unwrap_or_else(|| normalize_agent_key(&agent));
+    if let Some(plugin_id) = crate::plugins::agents::plugin_id_for(&key) {
+        if !state.config.read().await.plugins.is_plugin_installed(plugin_id) {
+            return Err("请先在插件市场下载此适配器".into());
+        }
+    }
     match key.as_str() {
         "native" => {
             crate::plugins::require_model_gateway(&state).await?;
@@ -1198,6 +1203,11 @@ fn agent_configured_model(agent: &str) -> (Option<String>, Option<String>) {
 
 pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models::HubConfig) -> Value {
     let plugin_id = crate::plugins::agents::plugin_id_for(id);
+    if plugin_id.is_some_and(|p| !cfg.plugins.is_plugin_installed(p)) {
+        // Catalog metadata remains visible, but do not probe an uninstalled CLI.
+        return json!({"agent_type":id, "plugin_id":plugin_id, "name":label,
+            "installed":false, "available":false, "enabled":false, "custom":false});
+    }
     let plugin_cfg = cfg.plugins.agent_config(id);
     let builtin = crate::commands::aureole_agent::is_native(id);
     let executable = if builtin { None } else { find_agent_executable_with_plugin(id, &plugin_cfg) };
@@ -1216,6 +1226,7 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
     json!({
         "agent_type": id,
         "plugin_id": plugin_id,
+        "installed": true,
         "name": label,
         "available": available,
         "transport": if builtin { "builtin" } else if registry.is_some() || id == "kimi" { "acp" } else { "cli" },
@@ -1355,6 +1366,10 @@ pub async fn herdr_set_agent_enabled(
     {
         let mut cfg = state.config.write().await;
         let canonical = crate::plugins::agents::canonical_key(&key);
+        if canonical.and_then(crate::plugins::agents::plugin_id_for)
+            .is_some_and(|p| !cfg.plugins.is_plugin_installed(p)) {
+            return Err("请先在插件市场下载此适配器".into());
+        }
         cfg.agent_disabled.retain(|d| {
             let dk = normalize_agent_key(d);
             dk != key && !(canonical.is_some() && crate::plugins::agents::canonical_key(&dk) == canonical)

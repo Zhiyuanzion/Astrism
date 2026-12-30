@@ -1,6 +1,7 @@
 // Trusted code is part of the application build. An inactive plugin contributes
 // only its manifest. Modules, service requests and CSS are loaded on activation.
 import { adapterManifest } from "./agent-adapter/manifest.js";
+import { buildAgentListing, buildAgentManifest, createAgentPlugin, createAgentPreview, legacyAgentDefinition } from "./agents/factory.js";
 import magpie from "./magpie/manifest.js";
 import localLlm from "./local-llm/manifest.js";
 import downloads from "./aria2/manifest.js";
@@ -12,14 +13,46 @@ import spark from "./spark/manifest.js";
 import galaxia from "./galaxia/manifest.js";
 import stella from "./stella/manifest.js";
 import swarmRooms from "./swarm-rooms/manifest.js";
-import agentClaude from "./agent-claude/manifest.js";
-import agentCodex from "./agent-codex/manifest.js";
-import agentPi from "./agent-pi/manifest.js";
-import agentOmp from "./agent-omp/manifest.js";
-import agentAgy from "./agent-agy/manifest.js";
-import agentDsh from "./agent-dsh/manifest.js";
-import agentKimi from "./agent-kimi/manifest.js";
+import agentClaude, { AGENT_DEF as claudeCatalog } from "./agent-claude/manifest.js";
+import agentCodex, { AGENT_DEF as codexCatalog } from "./agent-codex/manifest.js";
+import agentPi, { AGENT_DEF as piCatalog } from "./agent-pi/manifest.js";
+import agentOmp, { AGENT_DEF as ompCatalog } from "./agent-omp/manifest.js";
+import agentAgy, { AGENT_DEF as agyCatalog } from "./agent-agy/manifest.js";
+import agentDsh, { AGENT_DEF as dshCatalog } from "./agent-dsh/manifest.js";
+import agentKimi, { AGENT_DEF as kimiCatalog } from "./agent-kimi/manifest.js";
 import agentNative from "./agent-native/manifest.js";
+
+// Only discovery metadata is registered before a managed adapter is installed.
+function managedListing(manifest, catalog, pickerLoader = null) {
+  return { manifest, catalog, pickerLoader, managed: true };
+}
+
+export function managedAgentDefinition(listing, info) {
+  const pkg = info.agentPackage;
+  const def = pkg?.definition
+    ? { ...pkg.definition, ...listing.catalog }
+    : legacyAgentDefinition(listing.catalog, info.agentCapabilities);
+  // Native connection keys and identity come from the existing catalog.
+  return def;
+}
+
+export function hydrateManagedAgent(listing, info) {
+  if (!listing.managed) return listing;
+  if (!info?.installed) return managedListing(buildAgentListing(listing.catalog), listing.catalog, listing.pickerLoader);
+  const def = managedAgentDefinition(listing, info);
+  const manifest = buildAgentManifest(def);
+  manifest.version = info.agentPackage?.version || listing.manifest.version;
+  return {
+    ...listing,
+    manifest,
+    async load() {
+      const picker = def.picker === listing.catalog.key && listing.pickerLoader
+        ? await listing.pickerLoader() : null;
+      return createAgentPlugin({ ...def, picker });
+    },
+    preview: async () => ({ preview: createAgentPreview(def) }),
+  };
+}
 
 export const bundled = [
   {
@@ -74,37 +107,13 @@ export const bundled = [
     manifest: swarmRooms,
     load: () => import("./swarm-rooms/index.js"),
   },
-  {
-    manifest: agentClaude,
-    load: () => import("./agent-claude/index.js"),
-    preview: () => import("./agent-claude/preview.js"),
-  },
-  {
-    manifest: agentCodex,
-    load: () => import("./agent-codex/index.js"),
-    preview: () => import("./agent-codex/preview.js"),
-  },
-  {
-    manifest: agentPi,
-    load: () => import("./agent-pi/index.js"),
-    preview: () => import("./agent-pi/preview.js"),
-  },
-  {
-    manifest: agentOmp,
-    load: () => import("./agent-omp/index.js"),
-    preview: () => import("./agent-omp/preview.js"),
-  },
-  {
-    manifest: agentAgy,
-    load: () => import("./agent-agy/index.js"),
-    preview: () => import("./agent-agy/preview.js"),
-  },
-  {
-    manifest: agentDsh,
-    load: () => import("./agent-dsh/index.js"),
-    preview: () => import("./agent-dsh/preview.js"),
-  },
-  { manifest: agentKimi, load: () => import("./agent-kimi/index.js"), preview: () => import("./agent-kimi/preview.js") },
+  managedListing(agentClaude, claudeCatalog),
+  managedListing(agentCodex, codexCatalog, () => import("./agent-codex/picker.js").then(m => m.codexPicker)),
+  managedListing(agentPi, piCatalog),
+  managedListing(agentOmp, ompCatalog),
+  managedListing(agentAgy, agyCatalog, () => import("./agent-agy/picker.js").then(m => m.agyPicker)),
+  managedListing(agentDsh, dshCatalog),
+  managedListing(agentKimi, kimiCatalog),
   { manifest: agentNative, load: () => import("./agent-native/index.js"), preview: () => import("./agent-native/preview.js") },
 ];
 

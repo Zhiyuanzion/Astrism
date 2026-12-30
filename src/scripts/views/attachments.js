@@ -2,7 +2,6 @@ import { api } from "../api.js";
 import { appendFileActions, openFileContextMenu, releaseFilePreview, renderFileContent } from "./file-preview.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import {
-  BUILTIN_AGENT_DEFS,
   agentMaxImageBytes,
   agentShortName,
   agentSupportsAttachments,
@@ -14,9 +13,6 @@ const MAX_ONE = 8 * MiB;
 const MAX_TOTAL = 20 * MiB;
 const ID = /^[a-f0-9]{64}$/;
 const RASTER = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const SUPPORTED_ATTACHMENT_NAMES = BUILTIN_AGENT_DEFS.filter((d) => d.supportsAttachments)
-  .map((d) => d.shortName || d.name)
-  .join("、");
 const nameMime = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 const thumbnails = new WeakMap();
 export const NEW_FILES = Symbol("new-chat-files");
@@ -57,7 +53,7 @@ function validation(files, agent, mode) {
   if (mode === "readonly") return "此终端已结束，不能上传文件。";
   const cap = getAgentCapabilities(agent);
   if (mode !== "terminal" && !agentSupportsAttachments(agent, cap)) {
-    return `这个代理不支持附件。请选择 ${SUPPORTED_ATTACHMENT_NAMES}，或移除附件。`;
+    return "这个代理不支持附件。请选择支持附件的 Agent，或移除附件。";
   }
   if (files.length > MAX_FILES) return "一条消息最多添加 8 个文件。";
   let total = 0;
@@ -411,7 +407,7 @@ export function createAttachments(container) {
     const unsupported = !sid || mode === "readonly" || (!terminal && !agentSupportsAttachments(agent, getAgentCapabilities(agent)));
     add.disabled = picker.disabled = unsupported;
     add.title = unsupported
-      ? (!sid || mode === "readonly" ? "当前会话只读" : `此代理不支持附件，请切换到 ${SUPPORTED_ATTACHMENT_NAMES}`)
+      ? (!sid || mode === "readonly" ? "当前会话只读" : "此代理不支持附件，请切换到支持附件的 Agent")
       : terminal ? "上传文件到终端所在机器，不输入命令"
         : "添加文件或图片 · 支持拖入、粘贴截图 · 每个 8 MiB，合计 20 MiB";
     add.setAttribute("aria-label", add.title);

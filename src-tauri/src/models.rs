@@ -61,6 +61,32 @@ impl CustomAgent {
 }
 
 impl HubConfig {
+    pub(crate) fn install_agent_package(&mut self, package: crate::plugins::agents::AgentPackage) -> Result<(), String> {
+        use crate::plugins::agents;
+        let spec = agents::external_spec(&package.id).ok_or("不是可下载的 Agent 适配器")?;
+        package.validate(spec)?;
+        if !self.plugins.is_plugin_installed(spec.plugin_id) {
+            self.plugins.installed_agent_packages.insert(package.id.clone(), package);
+            self.plugins.set_agent_plugin_enabled(spec.agent_key, true);
+            self.agent_disabled.retain(|d| agents::canonical_key(d) != Some(spec.agent_key));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_agent_package(&mut self, id: &str) -> Result<Vec<CustomAgent>, String> {
+        use crate::plugins::agents;
+        let spec = agents::external_spec(id).ok_or("该插件不可卸载")?;
+        let removed: Vec<_> = self.custom_agents.iter()
+            .filter(|a| a.registry_plugin() == Some(spec.plugin_id)).cloned().collect();
+        self.custom_agents.retain(|a| a.registry_plugin() != Some(spec.plugin_id));
+        self.agent_disabled.retain(|d| !removed.iter().any(|a| &a.id == d)
+            && agents::canonical_key(d) != Some(spec.agent_key));
+        self.plugins.installed_agent_packages.remove(id);
+        self.plugins.enabled_plugins.remove(id);
+        self.plugins.disabled_plugins.remove(id);
+        Ok(removed)
+    }
+
     pub fn registry_connection(&self, key: &str) -> Option<&CustomAgent> {
         let plugin = crate::plugins::agents::plugin_id_for(key)?;
         self.custom_agents.iter().find(|a| a.registry_plugin() == Some(plugin)
@@ -680,4 +706,33 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod market_tests {
+    use super::*;
+
+    #[test]
+    fn agent_package_install_and_removal_preserve_settings() {
+        let mut cfg = HubConfig::default();
+        for spec in crate::plugins::agents::ALL_SPECS.iter().filter(|s| s.agent_key != "native") {
+            assert!(!cfg.plugins.is_plugin_installed(spec.plugin_id));
+        }
+        assert!(cfg.plugins.is_plugin_installed("agent-native"));
+        let mut package: crate::plugins::agents::AgentPackage = serde_json::from_str(
+            include_str!("../../market/agent-kimi/package-v1.json")).unwrap();
+        // Package data can evolve without an equality lock to compiled metadata.
+        package.version = "1.1.0".into();
+        package.definition.as_mut().unwrap()["permissions"][0]["label"] = "更新的选项".into();
+        cfg.install_agent_package(package).unwrap();
+        cfg.plugins.agents.kimi.cli_path = "custom-kimi".into();
+        let mut cfg: HubConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(crate::plugins::require_agent(&cfg.plugins, "kimi").is_ok());
+        assert_eq!(cfg.plugins.installed_agent_packages["agent-kimi"]
+            .definition.as_ref().unwrap()["permissions"][0]["label"], "更新的选项");
+        cfg.remove_agent_package("agent-kimi").unwrap();
+        let cfg: HubConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(crate::plugins::require_agent(&cfg.plugins, "kimi").is_err());
+        assert_eq!(cfg.plugins.agents.kimi.cli_path, "custom-kimi");
+    }
 }

@@ -1137,7 +1137,9 @@ pub(crate) async fn run_agent_terminal(
 
     let custom_cmd = {
         let cfg = state.config.read().await;
-        custom_agent_command(&cfg, agent_type)
+        let custom = custom_agent_command(&cfg, agent_type);
+        check_agent_dispatch_allowed(&cfg, agent_type, custom.is_some())?;
+        custom
     };
     let key = normalize_agent_key(agent_type);
     let mut argv = match custom_cmd {
@@ -1736,9 +1738,12 @@ pub(crate) async fn create_agent_session_internal(
     if cwd.is_empty() {
         return Err("项目目录不能为空".to_string());
     }
+    {
+        let cfg = state.config.read().await;
+        check_agent_dispatch_allowed(&cfg, &agent, custom_agent_command(&cfg, &agent).is_some())?;
+    }
     if super::aureole_agent::is_native(&agent) {
         let cfg = state.config.read().await;
-        check_agent_dispatch_allowed(&cfg, &agent, false)?;
         if !crate::plugins::gateway::available(&cfg.plugins) {
             return Err("请先配置模型网关".into());
         }
@@ -1816,6 +1821,10 @@ pub async fn herdr_agent_fork(
     }.ok_or("找不到原会话，请刷新列表")?;
     if source.transport.as_deref() == Some(super::approvals::acp::TRANSPORT) {
         return Err("ACP 会话暂不支持从这里创建原生 CLI 分支。".into());
+    }
+    {
+        let cfg = state.config.read().await;
+        check_agent_dispatch_allowed(&cfg, &source.agent, false)?;
     }
     let native_id = super::approvals::fork::from_session(&source).await?;
     let now = now_ms();
@@ -1950,6 +1959,11 @@ fn forward_delegate_event(
             "text": text.unwrap_or(""),
         }),
     );
+}
+
+pub(crate) async fn forget_market_connection(state: &AppState, agent: &crate::models::CustomAgent) {
+    crate::commands::approvals::acp::forget_agent(state, &agent.id).await;
+    onboarding::cleanup_registry(agent);
 }
 
 pub(crate) fn check_agent_dispatch_allowed(

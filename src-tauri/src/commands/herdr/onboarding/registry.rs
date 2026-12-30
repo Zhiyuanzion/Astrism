@@ -421,6 +421,10 @@ pub async fn acp_registry_install(
     } else {
         updated.custom_agents.push(agent.clone());
     }
+    // A real official ACP installation also installs its matching managed bridge.
+    if let Some(spec) = agent.registry_plugin().and_then(crate::plugins::agents::external_spec) {
+        updated.install_agent_package(crate::plugins::agents::AgentPackage::managed(spec))?;
+    }
     crate::commands::persist_config(&state, &updated)?;
     *cfg = updated;
     drop(cfg);

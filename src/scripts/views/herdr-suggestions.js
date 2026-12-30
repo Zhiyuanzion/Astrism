@@ -1,5 +1,4 @@
 import { bundled as BUNDLED_PLUGINS } from "../../plugins/registry.js";
-import { BUILTIN_AGENT_KEYS } from "../../plugins/agents/shared.js";
 import { agentServiceKey } from "../chat-display.js";
 import { api } from "../api.js";
 import { openProjectFiles } from "./project-files.js";
@@ -455,10 +454,8 @@ export function installComposerSuggestions({
           source: "agent",
         });
       }
-    } else {
-      for (const key of BUILTIN_AGENT_KEYS) {
-        push({ id: key, label: agentDisplayName(key, state.agentsCatalog), kind: "agent", desc: "内置代理", source: "agent" });
-      }
+    } else if (!state.agentsCatalog?.length) {
+      push({ id: "native", label: agentDisplayName("native", state.agentsCatalog), kind: "agent", desc: "内置代理", source: "agent" });
     }
 
     // 4. Cached project files

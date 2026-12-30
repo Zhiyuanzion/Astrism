@@ -7,7 +7,7 @@ pub mod mcp_bridge;
 mod native_plugin_tools;
 pub mod models;
 pub mod plugins;
-use plugins::{plugin_configure, plugin_invoke, plugin_list};
+use plugins::{plugin_agent_install, plugin_agent_uninstall, plugin_configure, plugin_invoke, plugin_list};
 #[cfg(target_os = "windows")]
 mod single_instance;
 #[cfg(target_os = "windows")]
@@ -74,14 +74,58 @@ fn migrate_legacy_plugin_ids(cfg: &mut HubConfig) {
     }
 }
 
-fn load_persisted_config(path: &PathBuf) -> HubConfig {
+fn migrate_agent_packages(
+    cfg: &mut HubConfig,
+    sessions: &[commands::herdr::AgentChatSession],
+    stella: &models::StellaState,
+) {
+    // Previous versions bundled every adapter. Preserve real use and settings,
+    // not untouched defaults, and never redownload an existing local bridge.
+    let referenced = sessions.iter().map(|s| s.agent.as_str())
+        .chain(stella.swarm_rooms.iter().flat_map(|r| r.members.iter().map(|m| m.agent_type.as_str())))
+        .chain(stella.schedules.iter().filter(|s| s.kind == "agent").map(|s| s.target.as_str()))
+        .chain(stella.missions.iter().flat_map(|m| m.steps.iter()
+            .filter(|s| s.kind == "agent").map(|s| s.target.as_str())))
+        .chain((stella.brain_terminal_id.is_some() || stella.brain_agent != "antigravity")
+            .then_some(stella.brain_agent.as_str()))
+        .filter_map(plugins::agents::canonical_key)
+        .collect::<std::collections::BTreeSet<_>>();
+    for spec in plugins::agents::ALL_SPECS.iter().filter(|s| s.agent_key != "native") {
+        let configured = cfg.plugins.agents.get(spec.agent_key)
+            .is_some_and(|c| c != &plugins::agents::AgentPluginConfig::default());
+        let selected = cfg.plugins.enabled_plugins.contains(spec.plugin_id)
+            || cfg.plugins.disabled_plugins.contains(spec.plugin_id)
+            || cfg.agent_disabled.iter().any(|d| plugins::agents::canonical_key(d) == Some(spec.agent_key));
+        let connected = cfg.custom_agents.iter().any(|a| a.registry_plugin() == Some(spec.plugin_id));
+        if configured || selected || referenced.contains(spec.agent_key) || connected {
+            cfg.plugins.installed_agent_packages.insert(spec.plugin_id.into(),
+                plugins::agents::AgentPackage::managed(spec));
+            if cfg.agent_disabled.iter().any(|d| plugins::agents::canonical_key(d) == Some(spec.agent_key)) {
+                cfg.plugins.set_agent_plugin_enabled(spec.agent_key, false);
+            }
+        }
+    }
+}
+
+fn load_persisted_config(
+    path: &PathBuf,
+    sessions: &[commands::herdr::AgentChatSession],
+    stella: &models::StellaState,
+) -> HubConfig {
     if let Ok(content) = std::fs::read_to_string(path) {
         if let Ok(mut cfg) = serde_json::from_str::<HubConfig>(&content) {
             migrate_legacy_plugin_ids(&mut cfg);
+            if serde_json::from_str::<serde_json::Value>(&content).ok()
+                .is_some_and(|v| v.get("installed_agent_packages").is_none())
+            {
+                migrate_agent_packages(&mut cfg, sessions, stella);
+            }
             return cfg;
         }
     }
-    HubConfig::default()
+    let mut cfg = HubConfig::default();
+    migrate_agent_packages(&mut cfg, sessions, stella);
+    cfg
 }
 
 use std::sync::atomic::AtomicU8;
@@ -321,8 +365,9 @@ pub fn run() {
             let subagent_ext_path = herdr_dir.join("herdr-subagent.ts");
             let _ = std::fs::create_dir_all(&herdr_dir);
             let _ = commands::herdr::ensure_subagent_extension(&subagent_ext_path);
-            let initial_cfg = load_persisted_config(&config_path);
             let initial_nexus = commands::stella::load_persisted_stella_state(&stella_state_path);
+            let initial_sessions = commands::herdr::load_agent_sessions(&agent_sessions_path);
+            let initial_cfg = load_persisted_config(&config_path, &initial_sessions, &initial_nexus);
             let initial_mirage = plugins::mirage::load_persisted_state(
                 &mirage_state_path,
                 &initial_nexus.memories,
@@ -354,7 +399,7 @@ pub fn run() {
                 last_maximized: AtomicBool::new(initial_max),
                 herdr: commands::herdr::HerdClient::default(),
                 agent_sessions_path: agent_sessions_path.clone(),
-                agent_sessions: RwLock::new(commands::herdr::load_agent_sessions(&agent_sessions_path)),
+                agent_sessions: RwLock::new(initial_sessions),
                 subagent_ext_path: subagent_ext_path.clone(),
                 stella_state_path,
                 stella_state: RwLock::new(initial_nexus),
@@ -541,6 +586,8 @@ pub fn run() {
             hub_set_theme,
             plugins::gateway::model_gateway,
             plugin_list,
+            plugin_agent_install,
+            plugin_agent_uninstall,
             plugin_configure,
             plugin_invoke,
             herdr_agent_list,

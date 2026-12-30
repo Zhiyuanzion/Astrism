@@ -1,7 +1,7 @@
 import { api } from "../api.js";
 import { getService, listServices } from "../plugins/services.js";
 import { escapeHtml as esc } from "../store.js";
-import { BUILTIN_AGENT_DEFS, agentShortName } from "../../plugins/agents/shared.js";
+import { resolveAgentDef, agentShortName } from "../../plugins/agents/shared.js";
 import {
   LABELS, statusTone, shortAgentLabel, memberDisplayMeta, cleanMessagePreview,
   memberLastMessage, badgeAvatar, agentName, hiveStatus, stateTag, stepText, stepTask,
@@ -112,13 +112,10 @@ function getDispersionAgentOptions(room) {
   }
   for (const m of room?.members || []) {
     const id = String(m.agent_type || "").trim();
-    if (id && !byId.has(id)) byId.set(id, m.display_name || agentShortName(id) || id);
+    if (id && !byId.has(id) && !resolveAgentDef(id)) byId.set(id, m.display_name || agentShortName(id) || id);
   }
   if (!byId.size) {
-    for (const d of BUILTIN_AGENT_DEFS) {
-      const id = d.galaxiaAgentType || d.key;
-      if (id && !byId.has(id)) byId.set(id, d.name || d.shortName || id);
-    }
+    byId.set("native", agentShortName("native"));
   }
   return [...byId.entries()].map(([id, label]) => ({ id, label }));
 }

@@ -20,7 +20,8 @@ import { AGENT_DEF as agyDef } from "../agent-agy/manifest.js";
 import { AGENT_DEF as dshDef } from "../agent-dsh/manifest.js";
 import { AGENT_DEF as kimiDef } from "../agent-kimi/manifest.js";
 import { AGENT_DEF as nativeDef } from "../agent-native/manifest.js";
-import { buildAgentDescriptor } from "./factory.js";
+import { buildAgentDescriptor, agentServiceName } from "./factory.js";
+import { getService } from "../../scripts/plugins/services.js";
 
 export const BUILTIN_AGENT_DEFS = Object.freeze([
   claudeDef,
@@ -63,8 +64,10 @@ export function resolveAgentDef(raw, { fuzzy = false } = {}) {
   const norm = normRaw(raw);
   if (!norm) return null;
   const exact = BUILTIN_AGENT_DEFS.find((def) => exactMatchesDef(def, norm));
-  if (exact || !fuzzy) return exact || null;
-  return BUILTIN_AGENT_DEFS.find((def) => fuzzyMatchesDef(def, norm)) || null;
+  const catalog = exact || (fuzzy ? BUILTIN_AGENT_DEFS.find((def) => fuzzyMatchesDef(def, norm)) : null);
+  if (!catalog) return null;
+  const installed = getService(agentServiceName(catalog.key));
+  return installed ? { ...catalog, ...installed } : catalog;
 }
 
 export function canonicalAgentKey(raw, opts) {
@@ -139,7 +142,8 @@ export function agentMaxImageBytes(raw, cap = null) {
 }
 
 export function agentCatalogPreloadKeys() {
-  return BUILTIN_AGENT_DEFS.filter((d) => d.supportsCatalog).map((d) => d.dispatchKey || d.key);
+  return BUILTIN_AGENT_DEFS.map(d => resolveAgentDef(d.key)).filter(d => d?.supportsCatalog)
+    .map(d => d.dispatchKey || d.key);
 }
 
 export function agentMatchesMagpieProvider(raw, items = []) {
@@ -147,10 +151,12 @@ export function agentMatchesMagpieProvider(raw, items = []) {
   const def = resolveAgentDef(raw);
   if (!def) return false;
   if (def.magpieMatchesAny) return items.length > 0;
-  if (def.magpieProviderPattern) {
-    return items.some((it) =>
-      def.magpieProviderPattern.test(String(it.provider || "") + " " + String(it.display_name || ""))
-    );
-  }
+  const keywords = def.magpieProviderKeywords || [];
+  if (keywords.length) return items.some(it => {
+    const value = (String(it.provider || "") + " " + String(it.display_name || "")).toLowerCase();
+    return keywords.some(keyword => value.includes(String(keyword).toLowerCase()));
+  });
+  if (def.magpieProviderPattern) return items.some(it =>
+    def.magpieProviderPattern.test(String(it.provider || "") + " " + String(it.display_name || "")));
   return false;
 }

@@ -36,13 +36,7 @@ function summarizeSettings(def, settings) {
   return parts.join(" · ");
 }
 
-export function buildAgentManifest(def) {
-  const permHints = (def.permissions || []).map((p) => p.value).join(" / ");
-  const thinkPlaceholder = def.thinkingEmbedded
-    ? "思考强度由模型 ID 决定，留空即可"
-    : def.thinkingLevels?.length
-      ? `留空跟随模型（可选：${def.thinkingLevels.join(" / ")}）`
-      : "留空跟随 CLI 默认";
+export function buildAgentListing(def) {
   return {
     id: agentPluginId(def.key),
     name: def.name,
@@ -57,7 +51,20 @@ export function buildAgentManifest(def) {
     permissions: ["settings", "commands", "services", "native"],
     commands: ["capabilities"],
     services: [agentServiceName(def.key)],
-    fields: [
+    fields: [],
+  };
+}
+
+export function buildAgentManifest(def) {
+  const permHints = (def.permissions || []).map((p) => p.value).join(" / ");
+  const thinkPlaceholder = def.thinkingEmbedded
+    ? "思考强度由模型 ID 决定，留空即可"
+    : def.thinkingLevels?.length
+      ? `留空跟随模型（可选：${def.thinkingLevels.join(" / ")}）`
+      : "留空跟随 CLI 默认";
+  return {
+    ...buildAgentListing(def),
+    fields: Array.isArray(def.fields) ? def.fields : [
       {
         key: "permission_mode",
         label: "默认权限模式",
@@ -105,15 +112,15 @@ export function buildAgentManifest(def) {
   };
 }
 
-function mergeCapabilities(def, remote) {
+export function mergeCapabilities(def, remote) {
   if (!remote || typeof remote !== "object") return def;
   const permissions = Array.isArray(remote.permissions) && remote.permissions.length
     ? remote.permissions.map((p) => {
         if (typeof p === "string") {
-          const fallback = def.permissions.find((item) => item.value === p);
+          const fallback = (def.permissions || []).find((item) => item.value === p);
           return fallback || { value: p, label: p, hint: "", danger: false };
         }
-        const fallback = def.permissions.find((item) => item.value === p.value);
+        const fallback = (def.permissions || []).find((item) => item.value === p.value);
         return {
           value: String(p.value),
           label: String(p.label || fallback?.label || p.value),
@@ -157,6 +164,29 @@ function mergeCapabilities(def, remote) {
   };
 }
 
+// Used only for a pre-market configured bridge or an actual official ACP install.
+// New marketplace downloads always provide their own complete fields and capabilities.
+export function legacyAgentDefinition(catalog, capabilities = {}) {
+  const def = mergeCapabilities({ ...catalog, permissions: [], thinkingLevels: [] }, capabilities);
+  const extras = [];
+  if (catalog.key === "codex") extras.push({
+    key: "fast_mode", label: "快速模式 (Fast Mode)", type: "checkbox", default: false,
+  });
+  if (["claude", "codex", "pi"].includes(catalog.key)) extras.push({
+    key: "acp_adapter_path", label: "本地 ACP 适配器", type: "select", default: "",
+    options: [{ value: "", label: "自动（优先官方 ACP，未安装时回退 CLI）" }],
+  });
+  def.extraFields = extras;
+  def.magpieMatchesAny = ["pi", "omp"].includes(catalog.key);
+  def.magpieProviderKeywords = [catalog.key, catalog.magpieId, ...(catalog.fuzzyKeywords || [])];
+  if (["codex", "agy"].includes(catalog.key)) def.picker = catalog.key;
+  if (catalog.key === "kimi") {
+    def.fields = buildAgentManifest(def).fields.filter(f =>
+      !["allowed_tools", "disallowed_tools", "extra_args"].includes(f.key));
+  }
+  return def;
+}
+
 export function buildAgentDescriptor(def, getSettings) {
   return {
     key: def.key,
@@ -183,6 +213,10 @@ export function buildAgentDescriptor(def, getSettings) {
     supportsCatalog: Boolean(def.supportsCatalog),
     defaultPermission: def.defaultPermission ?? "",
     defaultThinking: def.defaultThinking ?? "",
+    magpieMatchesAny: Boolean(def.magpieMatchesAny),
+    magpieProviderKeywords: [...(def.magpieProviderKeywords || [])],
+    magpieProviderPattern: def.magpieProviderPattern,
+    picker: def.picker,
     getSettings,
   };
 }

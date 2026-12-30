@@ -371,6 +371,8 @@ async function invokeCmd(cmd, args = {}) {
       return (await import("./views/model-gateway-preview.js")).gatewayPreview(args.action,args.params || {});
     case "plugin_list":
     case "plugin_configure":
+    case "plugin_agent_install":
+    case "plugin_agent_uninstall":
     case "plugin_invoke":
       return (await import("../plugins/preview.js")).invokePreview(cmd,args);
     case "herdr_agent_list":
@@ -490,6 +492,10 @@ async function invokeCmd(cmd, args = {}) {
       return { agent: a || "claude", items };
     }
     case "herdr_agent_catalog": {
+      const def = resolveAgentDef(args.agent);
+      const plugins = await (await import("../plugins/preview.js")).invokePreview("plugin_list", {});
+      if (def && plugins.find(p => p.id === "agent-" + def.key)?.installed === false)
+        throw new Error("请先在插件市场下载此适配器");
       const lv = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
       return {
         models: [
@@ -528,18 +534,29 @@ async function invokeCmd(cmd, args = {}) {
       return [];
     case "herdr_agent_history_delete":
       return null;
-    case "herdr_list_agents":
-      return [
+    case "herdr_list_agents": {
+      const rows = [
         { agent_type: "pi", name: "Pi", available: true, enabled: true, executable: "pi", configured_model: "magpie/workbuddy/deepseek-v4.1-flash", configured_thinking: "max" },
         { agent_type: "codex", name: "Codex", available: true, enabled: true, executable: "codex", configured_model: "gpt-6.3-astra", configured_thinking: "high" },
         { agent_type: "antigravity", name: "Antigravity", available: true, enabled: true, executable: "agy", configured_model: "Gemini 4 Hydrogen (Low)", configured_thinking: null },
         { agent_type: "omp", name: "OMP", available: true, enabled: true, executable: "omp", configured_model: "magpie/workbuddy/glm-5.3-flash", configured_thinking: "high" },
         { agent_type: "claude", name: "Claude", available: true, enabled: true, executable: "claude", configured_model: null, configured_thinking: null },
         { agent_type: "dsh", name: "DSH", available: true, enabled: true, executable: "dsh", configured_model: null, configured_thinking: null },
+        { agent_type: "kimi", name: "Kimi Code", available: true, enabled: true, executable: "kimi", transport: "acp", configured_model: null, configured_thinking: null },
         { agent_type: "native", name: "Aureole", available: true, enabled: true, executable: null, transport: "builtin", configured_model: "magpie/workbuddy/deepseek-v4.1-flash", configured_thinking: null },
       ];
-    case "herdr_set_agent_enabled":
+      const plugins = await (await import("../plugins/preview.js")).invokePreview("plugin_list", {});
+      return rows.map(row => {
+        const plugin = plugins.find(p => p.id === "agent-" + resolveAgentDef(row.agent_type)?.key);
+        return {...row, installed:plugin?.installed !== false,
+          enabled:plugin?.enabled !== false, available:plugin?.installed !== false};
+      });
+    }
+    case "herdr_set_agent_enabled": {
+      const def = resolveAgentDef(args.agent);
+      if (def) await (await import("../plugins/preview.js")).invokePreview("plugin_configure", {id:"agent-"+def.key,enabled:args.enabled});
       return { ok: true, agent: args.agent, enabled: args.enabled };
+    }
     case "herdr_add_custom_agent":
       return { ok: true, id: String(args.name || "custom").toLowerCase().replace(/[^a-z0-9]+/g, "-") };
     case "herdr_remove_custom_agent":
@@ -1160,6 +1177,8 @@ export const api = {
   saveConfig: (config) => invokeCmd("hub_save_config", { config }),
   modelGateway: (action, params = {}) => invokeCmd("model_gateway", { action, params }),
   pluginList: () => invokeCmd("plugin_list"),
+  pluginAgentInstall: id => invokeCmd("plugin_agent_install", {id}),
+  pluginAgentUninstall: id => invokeCmd("plugin_agent_uninstall", {id}),
   pluginConfigure: (id, {enabled = null, settings = null}) =>
     invokeCmd("plugin_configure", {id,enabled,settings}),
   pluginInvoke: (id, command, params = {}) => invokeCmd("plugin_invoke", {id,command,params}),

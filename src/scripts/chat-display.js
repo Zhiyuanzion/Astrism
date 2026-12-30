@@ -2,7 +2,6 @@ import { getService } from "./plugins/services.js";
 import { escapeHtml, subscribeStore } from "./store.js";
 import { showConfirmDialog } from "./ui-utils.js";
 import {
-  BUILTIN_AGENT_DEFS,
   BUILTIN_AGENT_KEYS,
   agentFallbackDescriptor,
   canonicalAgentKey,
@@ -16,11 +15,9 @@ const GLOBAL_OPTIONS = {
   attachments: ["消息附件", { preview: "图片缩略图", compact: "仅文件名" }],
 };
 
-const STEERABLE_NAMES = BUILTIN_AGENT_DEFS.filter((d) => d.supportsSteer).map((d) => d.name).join("、");
-
 const GLOBAL_HINTS = {
   sendKey: "Shift + Enter 换行",
-  busy: `Alt + Enter 插话（${STEERABLE_NAMES || "本地代理"} 纯文本）`,
+  busy: "Alt + Enter 插话（支持的 Agent · 纯文本）",
 };
 
 export function agentServiceKey(agent) {

@@ -102,9 +102,7 @@ export function getPluginGalaxiaAgents() {
 
   // 3. Fallback only if neither plugins nor catalog have loaded yet.
   if (!byId.size && !pluginHostActive && !rows.length) {
-    for (const [id, label] of Object.entries(FALLBACK_AGENT_LABELS)) {
-      byId.set(id, { id, label, available: true, pluginId: "" });
-    }
+    byId.set("native", { id: "native", label: FALLBACK_AGENT_LABELS.native, available: true, pluginId: "agent-native" });
   }
 
   return Array.from(byId.values());

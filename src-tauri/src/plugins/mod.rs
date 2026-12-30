@@ -72,6 +72,8 @@ pub struct PluginConfig {
     pub(crate) enabled_plugins: BTreeSet<String>,
     #[serde(default)]
     pub(crate) disabled_plugins: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) installed_agent_packages: BTreeMap<String, agents::AgentPackage>,
 }
 
 impl PluginConfig {
@@ -79,7 +81,12 @@ impl PluginConfig {
         self.agents.get(agent).cloned().unwrap_or_default()
     }
 
+    pub(crate) fn is_plugin_installed(&self, id: &str) -> bool {
+        agents::external_spec(id).is_none() || self.installed_agent_packages.contains_key(id)
+    }
+
     pub(crate) fn is_plugin_disabled(&self, id: &str) -> bool {
+        if !self.is_plugin_installed(id) { return true; }
         if is_default_disabled(id) {
             !self.enabled_plugins.contains(id) || self.disabled_plugins.contains(id)
         } else {
@@ -95,7 +102,7 @@ impl PluginConfig {
 
     pub(crate) fn is_agent_plugin_disabled(&self, agent: &str) -> bool {
         agents::plugin_id_for(agent)
-            .is_some_and(|plugin_id| self.disabled_plugins.contains(plugin_id))
+            .is_some_and(|plugin_id| self.is_plugin_disabled(plugin_id))
     }
 
     pub(crate) fn set_agent_plugin_enabled(&mut self, agent: &str, enabled: bool) {
@@ -132,6 +139,13 @@ impl Plugin {
     }
     fn info(&self, cfg: &PluginConfig) -> Value {
         json!({"id":self.id, "apiVersion":API_VERSION,"enabled":self.enabled(cfg),
+               "installed":cfg.is_plugin_installed(self.id),
+               "downloadable":agents::external_spec(self.id).is_some(),
+               "packageVersion":cfg.installed_agent_packages.get(self.id).map(|p| &p.version),
+               "agentPackage":cfg.installed_agent_packages.get(self.id),
+               "agentCapabilities":cfg.installed_agent_packages.get(self.id)
+                    .filter(|p| p.definition.is_none())
+                    .and_then(|p| agents::capabilities_for(&p.agent, cfg)),
                "settings":(self.settings)(cfg), "commands":self.commands})
     }
     fn update(
@@ -157,6 +171,9 @@ impl Plugin {
         Ok(())
     }
     fn check(&self, cfg: &PluginConfig, command: Option<&str>) -> Result<(), String> {
+        if !cfg.is_plugin_installed(self.id) {
+            return Err(format!("适配器 {} 未安装，请在插件市场下载", self.id));
+        }
         if !self.enabled(cfg) {
             return Err(format!("插件 {} 已停用，请在插件面板启用", self.id));
         }
@@ -222,6 +239,9 @@ pub async fn plugin_configure(
     let plugin = registered(&id)?;
     let mut current = state.config.write().await;
     let mut next = current.clone();
+    if !next.plugins.is_plugin_installed(&id) {
+        return Err("请先在插件市场下载此适配器".into());
+    }
     plugin.update(&mut next.plugins, enabled, settings)?;
     if plugin.id == spark::PLUGIN_ID {
         spark::sync_codex_takeover(&mut next.plugins)?;
@@ -247,6 +267,42 @@ pub async fn plugin_configure(
         let _ = tray.set_menu(Some(menu));
     }
     Ok(plugin.info(&cfg))
+}
+
+#[tauri::command]
+pub async fn plugin_agent_install(state: State<'_, AppState>, id: String) -> Result<Value, String> {
+    let plugin = registered(&id)?;
+    agents::external_spec(&id).ok_or("不是可下载的 Agent 适配器")?;
+    if state.config.read().await.plugins.is_plugin_installed(&id) {
+        return Ok(plugin.info(&state.config.read().await.plugins));
+    }
+    let package = agents::download_package(&id).await?;
+    let mut current = state.config.write().await;
+    let mut next = current.clone();
+    if !next.plugins.is_plugin_installed(&id) {
+        next.install_agent_package(package)?;
+        crate::commands::persist_config(&state, &next)?;
+        *current = next;
+        state.plugin_events.revisions[plugin.id].send_replace(());
+    }
+    Ok(plugin.info(&current.plugins))
+}
+
+#[tauri::command]
+pub async fn plugin_agent_uninstall(state: State<'_, AppState>, id: String) -> Result<Value, String> {
+    let plugin = registered(&id)?;
+    let mut current = state.config.write().await;
+    let mut next = current.clone();
+    let removed = next.remove_agent_package(&id)?;
+    crate::commands::persist_config(&state, &next)?;
+    *current = next;
+    let info = plugin.info(&current.plugins);
+    state.plugin_events.revisions[plugin.id].send_replace(());
+    drop(current);
+    for agent in removed {
+        crate::commands::herdr::forget_market_connection(&state, &agent).await;
+    }
+    Ok(info)
 }
 
 pub(crate) async fn invoke(state: &AppState, id: &str, command: &str, params: Value) -> Result<Value, String> {
@@ -290,7 +346,10 @@ pub(crate) fn require_agent(cfg: &PluginConfig, agent: &str) -> Result<(), Strin
     let Some(plugin_id) = agents::plugin_id_for(agent) else {
         return Ok(());
     };
-    if cfg.disabled_plugins.contains(plugin_id) {
+    if !cfg.is_plugin_installed(plugin_id) {
+        return Err(format!("适配器 {plugin_id} 未安装，请在插件市场下载"));
+    }
+    if cfg.is_plugin_disabled(plugin_id) {
         return Err(format!("插件 {plugin_id} 已停用，请在插件面板启用"));
     }
     Ok(())

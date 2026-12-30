@@ -217,6 +217,96 @@ pub fn plugin_id_for(agent: &str) -> Option<&'static str> {
     spec_for(agent).map(|s| s.plugin_id)
 }
 
+/// A downloaded adapter manifest activates a matching compiled host bridge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentPackage {
+    pub id: String,
+    pub api_version: u32,
+    pub version: String,
+    pub agent: String,
+    pub bridge: String,
+    /// Downloaded UI/adapter contract. Existing local/Registry bridges use
+    /// native capabilities instead of pretending a package was downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<Value>,
+}
+
+pub(crate) fn external_spec(id: &str) -> Option<&'static AgentPluginSpec> {
+    ALL_SPECS.iter().find(|s| s.agent_key != "native" && s.plugin_id == id)
+}
+
+impl AgentPackage {
+    // Existing managed adapters and official Registry installs already own their
+    // integration; only a new market download needs to fetch the manifest.
+    pub(crate) fn managed(spec: &AgentPluginSpec) -> Self {
+        Self {
+            id: spec.plugin_id.into(),
+            api_version: 1,
+            version: "1.0.0".into(),
+            agent: spec.agent_key.into(),
+            bridge: "astrism-managed".into(),
+            definition: None,
+        }
+    }
+
+    pub(crate) fn validate(&self, spec: &AgentPluginSpec) -> Result<(), String> {
+        if self.id != spec.plugin_id || self.agent != spec.agent_key
+            || self.api_version != 1 || self.bridge != "astrism-managed"
+            || semver::Version::parse(&self.version).is_err() {
+            return Err("适配器清单与当前 Astrism 版本不匹配".into());
+        }
+        if let Some(d) = &self.definition {
+            let permissions = d["permissions"].as_array().ok_or("适配器缺少权限定义")?;
+            let fields = d["fields"].as_array().ok_or("适配器缺少设置定义")?;
+            if permissions.is_empty() || d["thinkingLevels"].as_array().is_none()
+                || fields.is_empty() {
+                return Err("适配器缺少必要的运行定义".into());
+            }
+            // Native validation remains the authority for actions/settings.
+            // Keep UI declarations bound to real native permission modes and
+            // known form shapes; the downloaded labels/options may evolve.
+            for p in permissions {
+                let mode = p["value"].as_str().ok_or("适配器权限格式错误")?;
+                let native = spec.permissions.iter().find(|v| v.value == mode)
+                    .ok_or("适配器声明了当前连接桥不支持的权限模式")?;
+                if native.danger && p["danger"].as_bool() != Some(true) {
+                    return Err("适配器缺少权限风险标记".into());
+                }
+            }
+            for f in fields {
+                if !matches!(f["key"].as_str(), Some("permission_mode" | "default_thinking" |
+                    "cli_path" | "acp_adapter_path" | "force_legacy_connection" | "fast_mode" |
+                    "allowed_tools" | "disallowed_tools" | "extra_args"))
+                    || f["label"].as_str().is_none()
+                    || !matches!(f["type"].as_str(), Some("text" | "checkbox" | "select")) {
+                    return Err("适配器设置字段格式错误".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn download_package(id: &str) -> Result<AgentPackage, String> {
+    let spec = external_spec(id).ok_or("不是可下载的 Agent 适配器")?;
+    let url = format!(
+        "https://raw.githubusercontent.com/Zhiyuanzion/Astrism/main/market/{}/package-v1.json",
+        spec.plugin_id
+    );
+    fetch_package(spec, &url).await
+}
+
+async fn fetch_package(spec: &AgentPluginSpec, url: &str) -> Result<AgentPackage, String> {
+    let package: AgentPackage = super::http_client().get(url).send().await
+        .map_err(|e| format!("下载适配器清单失败：{e}"))?
+        .error_for_status().map_err(|e| format!("下载适配器清单失败：{e}"))?
+        .json().await.map_err(|e| format!("无法读取适配器清单：{e}"))?;
+    package.validate(spec)?;
+    if package.definition.is_none() { return Err("下载的适配器缺少运行定义".into()); }
+    Ok(package)
+}
+
 pub fn capabilities_value(spec: &AgentPluginSpec, cfg: &AgentPluginConfig) -> Value {
     let configured = cfg.permission_mode.trim();
     let default_permission = if !configured.is_empty()

@@ -1276,8 +1276,9 @@ export function initHerdrView(container, hooks = {}) {
   let pluginHostActive = BUILTIN_AGENT_KEYS.some((k) => Boolean(getService("agent:" + k)));
 
   function isAgentPluginDisabled(agentType) {
-    if (!pluginHostActive) return false;
     const key = agentServiceKey(agentType);
+    // An external managed Agent only becomes usable when its downloaded plugin has registered.
+    if (!pluginHostActive && key === "native") return false;
     return (BUILTIN_AGENT_PLUGIN_SET.has(key) || /^ext-\d+-\d+$/.test(key)) && !getService("agent:" + key);
   }
 
@@ -5017,6 +5018,7 @@ export function initHerdrView(container, hooks = {}) {
     const revision = sessionRevision;
     // Preload each agent's own CLI catalog; cached for the view lifetime.
     for (const agentType of agentCatalogPreloadKeys()) {
+      if (isAgentPluginDisabled(agentType)) continue;
       if (!AGENT_CATALOG_CACHE.has(catalogKey(agentType))) {
         loadAgentCatalog(agentType).catch(() => {});
       }

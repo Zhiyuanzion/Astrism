@@ -209,25 +209,45 @@ pub(super) fn is_generated_id(key: &str) -> bool {
         .is_some_and(|(time, n)| time.parse::<u64>().is_ok() && n.parse::<u64>().is_ok())
 }
 
+fn installed_profile<'a>(cfg: &'a crate::models::HubConfig, agent: &str) -> Option<&'a CustomAgent> {
+    let key = normalize_agent_key(agent);
+    if let Some(agent) = cfg.custom_agents.iter().find(|a| a.id == key) {
+        return Some(agent);
+    }
+    if let Some(managed) = crate::plugins::agents::canonical_key(agent) {
+        // Managed Kimi is ACP for interactive turns and KAP for collaboration.
+        // A separately installed ACP Registry Kimi must not shadow either.
+        if managed == "kimi" { return None; }
+        let settings = cfg.plugins.agent_config(managed);
+        return if settings.force_legacy_connection || !settings.acp_adapter_path.is_empty() {
+            None
+        } else {
+            cfg.registry_connection(managed)
+        };
+    }
+    let needle = key.to_lowercase();
+    if needle.is_empty() { return None; }
+    let mut matches = cfg.custom_agents.iter().filter(|a| {
+        a.adapter.is_some()
+            && (a.name.eq_ignore_ascii_case(&needle)
+                || a.name.to_lowercase().contains(&needle))
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 pub(crate) async fn installed(
     state: &AppState,
     agent: &str,
 ) -> Result<Option<CustomAgent>, String> {
     let key = normalize_agent_key(agent);
     let cfg = state.config.read().await;
-    let item = cfg.custom_agents.iter().find(|a| a.id == key).or_else(|| {
-        let needle = key.to_lowercase();
-        if needle.is_empty() {
-            return None;
+    if let Some(plugin) = crate::plugins::agents::plugin_id_for(agent) {
+        if !cfg.plugins.is_plugin_installed(plugin) {
+            return Err(format!("适配器 {plugin} 未安装，请在插件市场下载"));
         }
-        let mut matches = cfg.custom_agents.iter().filter(|a| {
-            a.adapter.is_some()
-                && (a.name.eq_ignore_ascii_case(&needle)
-                    || a.name.to_lowercase().contains(&needle))
-        });
-        let first = matches.next()?;
-        matches.next().is_none().then_some(first)
-    });
+    }
+    let item = installed_profile(&cfg, agent);
     if let Some(plugin) = item.and_then(|a| a.registry_plugin()) {
         check_agent_dispatch_allowed(&cfg, plugin.trim_start_matches("agent-"), false)?;
     }
