@@ -75,8 +75,10 @@ export function renderMail(trace, external) {
         <ellipse cx="770" cy="104" rx="100" ry="49" transform="rotate(-25 770 104)" opacity=".6"/>
         <circle cx="770" cy="104" r="80" opacity=".26" stroke-dasharray="2 6"/>
       </g>
-      <g class="tr-letter">${paper}</g>
-      <g class="tr-postage" transform="translate(436 94) scale(${scale})">${row}</g>
+      <g class="tr-assembly">
+        <g class="tr-letter">${paper}</g>
+        <g class="tr-postage" transform="translate(436 94) scale(${scale})">${row}</g>
+      </g>
       <g transform="translate(-293 0)"><g class="tr-next" opacity="0">${paper}</g></g>
       <g transform="translate(436 -24) scale(${scale})"><g class="tr-ready" opacity="0">${row}</g></g>
       <g class="tr-dust" fill="#fff">${series(72,i => `<circle opacity="0" cx="${332+i*83%209}" cy="${45+i*43%122}" r="${1+i%5*.53}" fill="${["#d9beff","#92eeff","#fff"][i%3]}"/>`)}</g>
@@ -100,12 +102,11 @@ export function playMail(scene) {
   // The envelope enters from the left. Its postage waits directly above
   // the destination, then lands in order before the request becomes light.
   animate(".tr-letter", [
-    { transform: "translateX(-293px)", opacity: 1 },
-    { transform: "translateX(0px)", opacity: 1, offset: .21 },
-    { transform: "translateX(0px)", opacity: 1, offset: .60 },
-    { transform: "translateX(25px) scale(.86)", opacity: 0, offset: .76 },
-    { transform: "translateX(25px) scale(.86)", opacity: 0 },
-  ], 4200);
+    { transform: "translateX(-293px)" }, { transform: "translateX(0px)" },
+  ], 900);
+  // As the first envelope reaches its assembly station, the next is already
+  // waiting in the input position.
+  animate(".tr-next", [{ opacity: 0, transform: "translateX(-18px)" }, { opacity: 1, transform: "translateX(0)" }], 280, 620);
   const scale = Number(scene.style.getPropertyValue("--stamp-scale")) || 1;
   const stamps = [...scene.querySelectorAll(".tr-postage .tr-stamp-drop")];
   stamps.forEach((stamp, i) => stamp.animate([
@@ -114,7 +115,8 @@ export function playMail(scene) {
     { transform: "translateY(0)" },
   ], { duration: 650, delay: 950 + i*440/Math.max(1,stamps.length-1), easing: "ease-in-out", fill: "both" }));
   animate(".tr-letter .tr-paper", [{ transform: "scale(1)" }, { transform: "scale(.98)" }, { transform: "scale(1)" }], 250, 2010);
-  animate(".tr-postage", [{ opacity: 1 }, { opacity: 0 }], 520, 2520);
+  // Letter and attached stamps have a single dissolve, so neither lingers.
+  animate(".tr-assembly", [{ opacity: 1 }, { opacity: 0 }], 520, 2520);
   scene.querySelectorAll(".tr-dust circle").forEach((dot, i) => {
     const dx = 770 - dot.cx.baseVal.value, dy = 104 - dot.cy.baseVal.value;
     dot.animate([
@@ -124,8 +126,6 @@ export function playMail(scene) {
     ], { duration: 1250+i%7*60, delay: 2630+i%11*32, easing: "ease-in-out" });
   });
   animate(".tr-cloud", [{ transform: "scale(1)" }, { transform: "scale(1.18)", filter: "drop-shadow(0 0 21px #70eeff)" }, { transform: "scale(1)" }], 930, 3810);
-  // Finish with a new envelope ready on the left; the replay starts at
-  // the same composition instead of teleporting the previous request back.
-  animate(".tr-next", [{ opacity: 0, transform: "translateX(-18px)" }, { opacity: 1, transform: "translateX(0)" }], 650, 4150);
+  // The next envelope is already waiting; reset its postage after sending.
   animate(".tr-ready", [{ opacity: 0, transform: "translateY(-7px)" }, { opacity: 1, transform: "translateY(0)" }], 480, 4250);
 }
