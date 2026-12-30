@@ -135,7 +135,8 @@ Astrism 基于 **Tauri 2 · Rust · 原生 ES Modules**，前端无需独立的�
 需要 Windows 10 / 11、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 与 Microsoft Edge WebView2。
 
 ```powershell
-# 开发启动
+# 开发启动（先构建执行进程）
+cargo build --locked --manifest-path src-tauri/Cargo.toml --bin aureole
 cargo run --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 
 # Rust 后端测试
@@ -145,10 +146,10 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 node --check src/scripts/main.js
 
 # 发布构建
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism --bin aureole
 ```
 
-产物位于 `src-tauri/target/release/astrism.exe`。
+产物位于 `src-tauri/target/release/` 下的 `astrism.exe` 与 `aureole.exe`。
 
 - [src/](src/)：桌面界面、样式、插件与资源
 - [src-tauri/](src-tauri/)：Rust 后端与 Tauri 配置
@@ -189,6 +190,8 @@ Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时
 </div>
 
 ### Aureole 终端客户端（TUI）
+
+桌面 Aureole 回合由同目录的 `aureole.exe` 独立执行模型请求及工具循环；Astrism 提供界面与桌面工具回调。便携版请完整解压两个可执行文件。
 
 不启动 Astrism 桌面窗口，也能在终端中运行 Aureole。终端客户端复用同一模型网关、项目工具、Hashline 修改、LSP、Lumen 会话压缩与自定义工具 Hooks，而非另外实现一套 Agent。先在 Astrism 中配置模型网关（也可单独启用 Magpie），或用 `--config` 指定已有配置文件。
 

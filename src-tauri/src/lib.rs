@@ -709,3 +709,5 @@ pub fn run() {
 
 /// Run the independent Aureole terminal frontend.
 pub fn run_aureole_tui() -> Result<(), String> { commands::aureole_agent::tui::run() }
+
+pub fn run_aureole_worker() -> Result<(), String> { commands::aureole_agent::worker::run() }

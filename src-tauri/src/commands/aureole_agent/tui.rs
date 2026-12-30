@@ -216,7 +216,7 @@ pub(super) async fn ask(args: &Value) -> Result<String,String> {
     serde_json::to_string(&user_input::validate_answers(&questions, answers)?).map_err(|e|e.to_string())
 }
 
-fn state(config_path: PathBuf) -> Result<Arc<AppState>, String> {
+pub(super) fn state(config_path: PathBuf) -> Result<Arc<AppState>, String> {
     let dir = config_path.parent().ok_or("Missing configuration directory")?;
     // Do not silently replace invalid existing credentials/settings with defaults.
     let raw = std::fs::read_to_string(&config_path).map_err(|e|

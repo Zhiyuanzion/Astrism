@@ -1,6 +1,7 @@
 //! Astrism's own local tool-calling harness. Its conversations use the same
 //! panel chat, approvals, model gateway, and Iris rendering as other agents,
-//! but no external agent process, Herdr RPC, or MCP listener is required.
+//! ordinary desktop turns run in the bundled Aureole process; its TUI uses
+//! the same execution loop. No external agent or MCP listener is required.
 use crate::models::{now_ms, AppState, HerdrConversationDetail, HerdrTurn, HerdrTurnBlock};
 use crate::native_plugin_tools::{self as native, Backend, NativeCall, NativeScope};
 use crate::plugins;
@@ -13,6 +14,7 @@ pub(crate) mod lsp;
 pub(crate) mod context;
 pub(crate) mod tui;
 pub(crate) mod user_input;
+pub(crate) mod worker;
 use super::agent_engine::TraceHandle;
 
 #[path = "aureole_hashline.rs"]
@@ -713,33 +715,35 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
 fn emit(app: &AppHandle, sid: &str, kind: &str, content: &str, raw: Value) {
     let _ = app.emit("herdr-log", json!({"session_id":sid,"kind":kind,"content":content,"raw":raw,"timestamp_ms":now_ms()}));
 }
-struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>, sid: &'a str, round_id: String, stream_assistant:bool, terminal:bool,
+fn emit_turn(app: Option<&AppHandle>, remote: bool, sid: &str, kind: &str, content: &str, raw: Value) {
+    if let Some(app)=app { emit(app,sid,kind,content,raw); }
+    else if remote { worker::event("herdr-log",json!({"session_id":sid,"kind":kind,"content":content,"raw":raw,"timestamp_ms":now_ms()})); }
+}
+struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>, sid: &'a str, round_id: String, stream_assistant:bool, terminal:bool, remote:bool,
     actual_model:Mutex<Option<String>>,actual_thinking:Mutex<Option<String>>,estimated_request:AtomicUsize }
 impl plugins::DeltaSink for Sink<'_> {
     fn trace(&self) -> Option<&TraceHandle> { Some(self.trace) }
     fn require_complete(&self)->bool {true}
+    fn source(&self) -> (&'static str, Option<&str>) {if self.remote {("aureole",Some(self.sid))}else{("astrism",None)}}
     fn request(&self,payload:&serde_json::Map<String,Value>){
         self.trace.model_request_body(payload);
         self.estimated_request.store(context::compaction::raw_estimate(payload),Ordering::Relaxed);
         *self.actual_model.lock().unwrap_or_else(|e|e.into_inner())=payload.get("model").and_then(Value::as_str).map(str::to_owned);
         *self.actual_thinking.lock().unwrap_or_else(|e|e.into_inner())=payload.get("reasoning_effort").and_then(Value::as_str).map(str::to_owned);
         context::trace_request(self.trace,self.round,payload);
+        if self.remote { worker::trace(self.trace); }
     }
 
     fn emit<'a>(&'a self, delta: &'a str, _accumulated: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
             if self.terminal && self.stream_assistant { tui::write_output(delta); }
-            if let Some(app) = self.app.filter(|_|self.stream_assistant) {
-                emit(app, self.sid, "assistant", delta, json!({"delta":true,"itemId":self.round_id}));
-            }
+            if self.stream_assistant { emit_turn(self.app,self.remote,self.sid,"assistant",delta,json!({"delta":true,"itemId":self.round_id})); }
         })
     }
 
     fn emit_thinking<'a>(&'a self, delta: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let Some(app) = self.app {
-                emit(app, self.sid, "thinking", delta, json!({"delta":true,"itemId":format!("{}-think", self.round_id),"beforeText":true}));
-            }
+            emit_turn(self.app,self.remote,self.sid,"thinking",delta,json!({"delta":true,"itemId":format!("{}-think", self.round_id),"beforeText":true}));
         })
     }
 }
@@ -961,7 +965,7 @@ pub(crate) async fn run(app: &AppHandle, state: &AppState, session: &AgentChatSe
 }
 pub(crate) async fn run_with_collab(app: &AppHandle, state: &AppState, session: &AgentChatSession,
     prompt: &str, model: Option<&str>, thinking: Option<&str>, mode: Option<&str>, collaboration_mode: &str, goal:&str, trace:&TraceHandle) -> Result<Value, String> {
-    run_inner_policy(Some(app), state, session, prompt, model, thinking, mode, collaboration_mode, goal, trace, Backend::app(app.clone()), RunPolicy::Normal).await
+    worker::run_desktop(app,state,session,prompt,model,thinking,mode,collaboration_mode,goal,trace).await
 }
 
 #[allow(dead_code)]
@@ -973,6 +977,12 @@ async fn run_inner(app: Option<&AppHandle>, state: &AppState, session: &AgentCha
 async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &AgentChatSession,
     prompt: &str, model: Option<&str>, thinking: Option<&str>, mode: Option<&str>, collaboration_mode: &str, goal:&str,
     trace:&TraceHandle, backend: Backend, policy:RunPolicy) -> Result<Value, String> {
+    run_inner_policy_with_remote(app,state,session,prompt,model,thinking,mode,collaboration_mode,goal,trace,backend,policy,false).await
+}
+async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState, session: &AgentChatSession,
+    prompt: &str, model: Option<&str>, thinking: Option<&str>, mode: Option<&str>, collaboration_mode: &str, goal:&str,
+    trace:&TraceHandle, backend: Backend, policy:RunPolicy, remote:bool) -> Result<Value, String> {
+    let terminal=backend.is_terminal()&&!remote;
     plugins::require_model_gateway(state).await?;
     let prompt = prompt.trim();
     if prompt.is_empty() { return Err("消息不能为空".into()); }
@@ -989,9 +999,9 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
     let thinking = exact_thinking(thinking,&plugin_cfg);
     let hypernova_exec = matches!(policy, RunPolicy::HypernovaWrite { .. });
     let mut defs = local_defs();
-    if cfg!(target_os="windows") && app.is_some() && matches!(policy,RunPolicy::Normal) {defs.push(super::webdev::definition());}
+    if cfg!(target_os="windows") && (app.is_some() || remote) && matches!(policy,RunPolicy::Normal) {defs.push(super::webdev::definition());}
     defs.extend(native::native_definitions(&cfg));
-    if backend.is_terminal() {
+    if terminal {
         // These tools require a running Astrism desktop/panels; don't offer
         // a capability the terminal cannot actually fulfill.
         defs.retain(|d| !matches!(d["function"]["name"].as_str().unwrap_or_default(),
@@ -1007,7 +1017,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
         else{context::Catalog::restricted(defs)};
     let backend = backend.native(NativeScope::new(Some(&session.cwd), &session.id));
     let model = model.filter(|m| !m.trim().is_empty()).ok_or("请先选择模型网关中的模型")?;
-    let live_turn=user_input::LiveTurn::begin(&session.id)?;
+    let live_turn=if remote {None} else {Some(user_input::LiveTurn::begin(&session.id)?)};
     let mut turns = load(&state.config_path, &session.id)?;
     let user_id = format!("{}-{}", session.id, now_ms());
     let assistant_id = format!("{user_id}-assistant");
@@ -1022,7 +1032,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
         plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
     let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
-    if backend.is_terminal() {
+    if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
     }
     turns.push(turn("user", user_id.clone(), vec![text_block(prompt)]));
@@ -1033,6 +1043,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             &state.config_path,&session.id,scope.clone(),&user_id,cfg.lumen.max_trail_items,prior,&turns)?),
         _ => None,
     };
+    if remote && checkpoint.is_some(){worker::event("checkpoint",json!({"turn_id":user_id}));}
     if let (Some(cp), Some(snapshot)) = (&checkpoint, initial) {
         cp.save_prompt(snapshot)?;
     }
@@ -1061,7 +1072,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             trace.stage("Hypernova", "时间预算收敛提醒", "active", warn.chars().count(), "已提醒模型收敛收尾", None);
             messages.push(json!({"role":"system","content":warn}));
         }
-        let live_notes = user_input::drain_live_notes(&session.id);
+        let live_notes = if remote {worker::sync_state(state).await?} else {user_input::drain_live_notes(&session.id)};
         if !live_notes.is_empty() {
             let joined = live_notes.join("\n");
             // A revised task must not expose a superseded proposed plan in
@@ -1078,7 +1089,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             turns.push(turn("assistant",format!("{note_id}-assistant"),Vec::new()));
             save(&state.config_path,&session.id,&turns)?;
         }
-        let sink = Sink { trace, round, app, sid: &session.id, round_id: format!("{user_id}-{round}"),stream_assistant:true,terminal:backend.is_terminal(),actual_model:Default::default(),actual_thinking:Default::default(),estimated_request:AtomicUsize::new(0) };
+        let sink = Sink { trace, round, app, sid: &session.id, round_id: format!("{user_id}-{round}"),stream_assistant:true,terminal,remote,actual_model:Default::default(),actual_thinking:Default::default(),estimated_request:AtomicUsize::new(0) };
         if compactor.is_some() && state.config.read().await.plugins.is_plugin_disabled("lumen") {
             compactor=None;
             catalog.disable_lumen();
@@ -1107,6 +1118,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             effective_thinking=sink.actual_thinking.lock().unwrap_or_else(|e|e.into_inner()).clone();
             effort_downgraded|=effective_thinking.as_deref()!=thinking;
         }
+        if remote { worker::trace(trace); worker::refresh_config(state).await?; }
         context::check_response(&response,trace)?;
         let reported = response.prompt_tokens.filter(|n| *n > 0);
         usage = json!({
@@ -1120,7 +1132,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
             reply.push('\n');
         }
         if response.tool_calls.is_empty() {
-            if !live_turn.finish_if_empty() {
+            if !(if remote {worker::finish_if_empty()?} else {live_turn.as_ref().unwrap().finish_if_empty()}) {
                 if !response.content.trim().is_empty(){messages.push(json!({"role":"assistant","content":response.content}));}
                 continue;
             }
@@ -1153,25 +1165,27 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
                     trace.stage("Lumen","记录工具开始","error",0,e,None);
                 }
             }
-            if let Some(app) = app { emit(app,&session.id,"tool",&tc.name,json!({"phase":"start","toolCallId":id,"toolName":tc.name,"args":if tc.name=="request_user_input"{args.as_ref().ok().and_then(|a|serde_json::from_str::<Value>(&user_input::format_questions_preview(a)).ok())}else{args.as_ref().ok().cloned()}})); }
-            if backend.is_terminal() { tui::write_output(&format!("\n[tool] {}\n", tc.name)); }
+            emit_turn(app,remote,&session.id,"tool",&tc.name,json!({"phase":"start","toolCallId":id,"toolName":tc.name,"args":if tc.name=="request_user_input"{args.as_ref().ok().and_then(|a|serde_json::from_str::<Value>(&user_input::format_questions_preview(a)).ok())}else{args.as_ref().ok().cloned()}}));
+            if terminal { tui::write_output(&format!("\n[tool] {}\n", tc.name)); }
             let ui_args = (tc.name == "request_user_input").then(|| args.as_ref().ok().cloned()).flatten();
-            let result = if user_input::has_live_notes(&session.id) {
+            let result = if if remote { worker::has_live_notes()? } else {user_input::has_live_notes(&session.id)} {
                 Err("用户已补充条件，未执行旧工具调用；先处理新条件".into())
             } else if
                 !catalog.available(&tc.name) {
                 Err("工具未启用".into())
             } else { match args {
                 Ok(args) if tc.name=="load_tools" => catalog.activate(&args),
+                Ok(args) if remote && args.is_object() => worker::tool(&tc.name,&id,args),
                 Ok(args) if tc.name=="request_user_input" => match app {
                     Some(app) => user_input::ask(app, &session.id, &id, &args).await,
-                    None if backend.is_terminal() => tui::ask(&args).await,
+                    None if terminal => tui::ask(&args).await,
                     None => Err("没有可用的用户提问界面，无法调用 request_user_input".into()),
                 },
                 Ok(args) if args.is_object() => execute(app,state,session,&backend,&tc.name,args,readonly,effective_mode,&policy,lumen_scope.as_ref().filter(|_|checkpoint.is_some())).await,
                 Ok(_) => Err("工具参数必须为 JSON 对象".into()),
                 Err(e) => Err(e),
             }};
+            if remote {worker::refresh_config(state).await?;}
             let (text,error) = match result {
                 Ok(out) => {
                     let failed = serde_json::from_str::<Value>(&out).ok().is_some_and(|v|
@@ -1191,17 +1205,15 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
                     if let Some(block) = turns.last_mut().and_then(|t| t.blocks.last_mut()) {
                         block.input_preview = Some(validated.to_string());
                     }
-                    if let Some(app) = app {
-                        emit(app, &session.id, "plan", "", json!({"plan": validated["steps"]}));
-                    }
-                    if backend.is_terminal() {
+                    emit_turn(app,remote,&session.id,"plan","",json!({"plan":validated["steps"]}));
+                    if terminal {
                         tui::show_plan(&validated);
                     }
                 }
             }
             trace.stage("Aureole 工具",&tc.name,if error{"error"}else{"active"},text.chars().count(),if error{"调用失败"}else{"调用成功"},None);
-            if let Some(app) = app { emit(app,&session.id,"tool",&text,json!({"phase":"end","toolCallId":id,"toolName":tc.name,"isError":error})); }
-            if backend.is_terminal() {
+            emit_turn(app,remote,&session.id,"tool",&text,json!({"phase":"end","toolCallId":id,"toolName":tc.name,"isError":error}));
+            if terminal {
                 tui::tool_result(&tc.name, &text, error);
             }
             let result_preview = if error {
@@ -1258,6 +1270,7 @@ async fn run_inner_policy(app: Option<&AppHandle>, state: &AppState, session: &A
     // Coalesce multiple tool-round compactions. Never interrupt the active
     // model prefix with an unrelated automatic summary generation.
     if compacted && checkpoint.is_some() {
+        if remote {worker::event("compacted",json!({"outcome":if outcome.is_ok() {"ok"} else {"failed"}}));}
         if let Some(app) = app {
             plugins::lumen::on_lifecycle_hook(app, plugins::lumen::AUREOLE_COMPACTED,
                 &session.id, "native", &session.cwd, "", if outcome.is_ok() { "ok" } else { "failed" });
@@ -1349,7 +1362,7 @@ async fn headless_inner(
         } else {
             format!("hn-{}-{round}", now_ms())
         };
-        let sink = Sink { trace, round, app: stream_app, sid: stream_sid, round_id, stream_assistant:false, terminal:false, actual_model:Default::default(), actual_thinking:Default::default(), estimated_request:AtomicUsize::new(0) };
+        let sink = Sink { trace, round, app: stream_app, sid: stream_sid, round_id, stream_assistant:false, terminal:false, remote:false, actual_model:Default::default(), actual_thinking:Default::default(), estimated_request:AtomicUsize::new(0) };
         if let Some(c)=&mut compactor {
             if c.should_compact(&messages,&defs,&model,thinking) {c.compact(&mut messages,&defs,&model,thinking,trace,None);}
         }else{context::compact_results(&mut messages,budget.tools);}

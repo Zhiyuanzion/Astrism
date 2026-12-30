@@ -151,6 +151,7 @@ impl super::AgentAdapter for Agy {
             if let Some(resp) = val["response"].as_str() {
                 return AgentTurnResult {
                     reply: resp.trim().to_string(),
+                    turn_usage: serde_json::json!({"output": val["usage"]["output_tokens"]}),
                     agent_session_id: val["conversation_id"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
@@ -176,6 +177,7 @@ impl super::AgentAdapter for Agy {
                     .or_else(|| fallback_session.map(str::to_string));
                 return AgentTurnResult {
                     reply,
+                    turn_usage: serde_json::json!({"output": res["usage"]["output_tokens"]}),
                     agent_session_id: sid,
                     mode: "json-stream".to_string(),
                     ..fallback.clone()

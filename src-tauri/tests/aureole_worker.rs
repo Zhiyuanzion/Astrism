@@ -1,0 +1,128 @@
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use std::{process::Stdio, time::Duration};
+
+async fn send(out: &mut tokio::process::ChildStdin, value: &Value) {
+    out.write_all(format!("{}\n", value).as_bytes()).await.unwrap();
+}
+
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Value> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let mut size = 0;
+    loop {
+        line.clear();
+        assert!(reader.read_line(&mut line).await.unwrap() > 0);
+        if line == "\r\n" { break; }
+        if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+            size = length.trim().parse().unwrap();
+        }
+    }
+    let mut bytes = vec![0; size];
+    reader.read_exact(&mut bytes).await.unwrap();
+    if size==0 {None} else {Some(serde_json::from_slice(&bytes).unwrap())}
+}
+
+async fn model_request(listener:&tokio::net::TcpListener) -> (tokio::net::TcpStream,Value) {
+    loop {
+        let (mut stream,_)=listener.accept().await.unwrap();
+        if let Some(request)=read_request(&mut stream).await{return (stream,request);}
+        let body=json!({"data":[{"id":"fixture","context_length":65536}]}).to_string();
+        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+    }
+}
+
+async fn respond(stream: &mut tokio::net::TcpStream, delta: Value, finish: &str) {
+    let body = format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"model":"fixture","choices":[{"index":0,"delta":delta,"finish_reason":null}]}),
+        json!({"model":"fixture","choices":[{"index":0,"delta":{},"finish_reason":finish}],
+            "usage":{"prompt_tokens":10,"completion_tokens":2}}));
+    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+    stream.write_all(body.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let dir = tempfile::TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg=json!({"disabled_plugins":["lumen","mirage"],"gateway":{"providers":[
+            {"id":"fixture","name":"Fixture","url":format!("http://{}",listener.local_addr().unwrap()),"models":"fixture","token":"test-token"}
+        ]}});
+        let config=dir.path().join("config.json");
+        std::fs::write(&config, cfg.to_string()).unwrap();
+        // This test process is the desktop-side IPC peer, not a model client.
+        let (started,received)=tokio::sync::oneshot::channel();
+        let provider=tokio::spawn(async move {
+            let (mut first,request)=model_request(&listener).await;
+            assert_eq!(request["model"],"fixture");
+            respond(&mut first,json!({"tool_calls":[{"index":0,"id":"read-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}}]}),"tool_calls").await;
+            drop(first);
+            let (mut second,request)=model_request(&listener).await;
+            assert!(request["messages"].to_string().contains("IPC fixture file"));
+            respond(&mut second,json!({"content":"worker completed"}),"stop").await;
+            drop(second);
+            let (mut third,request)=model_request(&listener).await;
+            assert_eq!(request["model"],"fixture");
+            started.send(()).unwrap();
+            // Hold a third model request open; parent can terminate the worker.
+            let mut data=[0u8;1];
+            assert!(matches!(third.read(&mut data).await, Ok(0)|Err(_)));
+        });
+        let turn=json!({"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
+            "prompt":"Read fixture.txt","model":"provider/fixture/fixture","thinking":null,
+            "mode":null,"collaboration_mode":"default","goal":""});
+        let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let mut input=child.stdin.take().unwrap();
+        let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
+        send(&mut input,&turn).await;
+        let (mut tool,mut delta,mut trace)=(false,false,false);
+        loop {
+            let msg:Value=serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            match msg["kind"].as_str().unwrap() {
+                "call" => {
+                    let reply=match msg["method"].as_str().unwrap() {
+                        "sync"=>json!({"config":cfg,"notes":[]}),
+                        "config"=>cfg.clone(),
+                        "finish"=>json!(true),
+                        "notes_pending"=>json!(false),
+                        "tool"=>{assert_eq!(msg["args"]["name"],"read_file");tool=true;json!("IPC fixture file")},
+                        method=>panic!("Unexpected call {method}"),
+                    };
+                    send(&mut input,&json!({"Ok":reply})).await;
+                }
+                "event"=>{if msg["payload"]["content"]=="worker completed" {delta=true;}},
+                "trace"=>trace=true,
+                "done"=>{assert_eq!(msg["result"]["Ok"]["reply"],"worker completed");break;},
+                other=>panic!("Unexpected message {other}"),
+            }
+        }
+        assert!(tool && delta && trace);
+        assert!(child.wait().await.unwrap().success());
+        let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let mut input=child.stdin.take().unwrap();
+        let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
+        send(&mut input,&turn).await;
+        loop {
+            let msg:Value=serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            if msg["kind"]=="call" {
+                assert_eq!(msg["method"],"sync");
+                send(&mut input,&json!({"Ok":{"config":cfg,"notes":[]}})).await;
+                break;
+            }
+        }
+        // Wait for the third provider connection before killing so the fixture
+        // verifies an actual in-flight network request is cancelled.
+        while let Some(line)=lines.next_line().await.unwrap() {
+            let msg:Value=serde_json::from_str(&line).unwrap();
+            if msg["kind"]=="trace" {break;}
+        }
+        received.await.unwrap();
+        child.kill().await.unwrap();
+        let _=child.wait().await.unwrap();
+        provider.await.unwrap();
+    }).await.unwrap();
+}

@@ -181,6 +181,10 @@ impl super::AgentAdapter for Codex {
                 Some("item.completed") if ev["item"]["type"] == "agent_message" => {
                     result.reply = ev["item"]["text"].as_str().unwrap_or_default().to_string();
                 }
+                Some("turn.completed") => {
+                    let usage = &ev["usage"];
+                    result.turn_usage = serde_json::json!({"input": usage["input_tokens"], "cached": usage["cached_input_tokens"], "output": usage["output_tokens"]});
+                }
                 Some("turn.failed") => result.reply.clear(),
                 _ => {}
             }

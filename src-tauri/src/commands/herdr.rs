@@ -1201,6 +1201,7 @@ pub struct AgentTurnResult {
     pub actual_model: Option<String>,
     pub actual_thinking: Option<String>,
     pub cost_usd: Option<f64>,
+    pub turn_usage: Value,
     pub tools: Vec<Value>,
     pub thinking_text: String,
     pub agent_session_id: Option<String>,
@@ -2054,7 +2055,7 @@ async fn dispatch_chat_inner(
             return Err(err);
         }
         trace.set_transport("native-agent", None);
-        trace.stage("Aureole", "内置模型工具循环", "active", 0, "直接调用 Magpie", None);
+        trace.stage("Aureole", "内置模型工具循环", "active", 0, "使用已配置的模型网关", None);
         let turn = Box::pin(super::hypernova::dispatch(app, state, session, prompt, model, thinking, approval_mode.as_deref(), plan_acceptance, &trace));
         let res = super::run_control::controlled(app, &session.id, turn).await;
         match &res {
@@ -2087,6 +2088,7 @@ async fn dispatch_chat_inner(
                 images: Vec::new(),
             }
         };
+        let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(state, canonical, &session.id, model);
         let res = Box::pin(onboarding::send(
             Some(app),
             state,
@@ -2100,6 +2102,7 @@ async fn dispatch_chat_inner(
             false,
         ))
         .await;
+        usage.finish(res.as_ref().map_err(String::as_str));
         match &res {
             Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
             Err(err) => trace.finish_err(err),
@@ -2133,11 +2136,13 @@ async fn dispatch_chat_inner(
     let key = if custom { "custom" } else { adapter.key() };
     let input = super::attachments::prepare(app, key, prompt, attachments).await?;
     if !custom || session.transport.as_deref() == Some(super::approvals::acp::TRANSPORT) {
+        let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(state, canonical, &session.id, model);
         match Box::pin(super::approvals::acp::maybe_turn(
             app, state, session, key, &input.prompt, model, thinking, &input.images,
             approval_mode.as_deref(), &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(),
         )).await {
             Ok(Some(result)) => {
+                usage.finish(Ok(&result));
                 trace.set_transport("herdr-acp", None);
                 trace.stage("Herdr + ACP", "ACP 保活通道执行完成", "active", 0, "通过 Herdr Relay 保活连接完成本轮调用", None);
                 crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
@@ -2145,20 +2150,24 @@ async fn dispatch_chat_inner(
                 return Ok(result);
             }
             Ok(None) if !custom && adapter.native_acp().is_some() => {
+                usage.skip();
                 let err = adapter.native_acp().unwrap().required_message.to_string();
                 trace.finish_err(&err);
                 return Err(err);
             }
             Ok(None) => {
+                usage.skip();
                 trace.stage("Herdr + ACP", "回退至原生 CLI 通道", "fallback", 0, "未命中 ACP 适配器或已有旧 CLI 会话绑定，降级到本地 CLI 执行", None);
             }
             Err(err) => {
+                usage.finish(Err(&err));
                 trace.set_transport("herdr-acp", None);
                 trace.finish_err(&err);
                 return Err(err);
             }
         }
     }
+    let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(state, canonical, &session.id, model);
     let result = match key {
         "codex" => {
             trace.set_transport("codex-cli", Some("回退 Codex 原生 CLI".into()));
@@ -2193,13 +2202,14 @@ async fn dispatch_chat_inner(
                     memory_block: memory_block.clone(),
                     is_resumed: prepared.is_resumed,
                 },
-            )).await?;
-            Ok(json!({
+            )).await;
+            turn.map(|turn| json!({
                 "reply": turn.reply,
                 "actual_model": turn.actual_model,
                 "actual_thinking": turn.actual_thinking,
                 "thinking_text": turn.thinking_text,
                 "cost_usd": turn.cost_usd,
+                "turn_usage": turn.turn_usage,
                 "tools": turn.tools,
                 "agent_session_id": turn.agent_session_id,
                 "tokens_out": Value::Null,
@@ -2209,6 +2219,7 @@ async fn dispatch_chat_inner(
             }))
         }
     };
+    usage.finish(result.as_ref().map_err(String::as_str));
     if result.is_ok() && !custom && (matches!(key, "codex" | "claude") || adapter.streams()) {
         crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
     }

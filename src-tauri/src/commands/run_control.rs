@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
 static TURNS: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
-const CANCELLED: &str = "本轮已停止。已执行的操作不会撤销。";
+pub(crate) const CANCELLED: &str = "本轮已停止。已执行的操作不会撤销。";
 const FINISHED: &str = "这一轮已结束，请检查最新状态。";
 
 #[derive(Clone, Serialize)]

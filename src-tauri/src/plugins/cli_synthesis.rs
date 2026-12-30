@@ -93,7 +93,7 @@ fn extract_result(bytes: &[u8]) -> Result<String,String> {
     Ok(reply.to_owned())
 }
 
-pub async fn synthesize(provider: &str, configured: &str, model: &str, messages: Vec<Value>) -> Result<String,String> {
+pub async fn synthesize(state: &crate::models::AppState, provider: &str, configured: &str, model: &str, messages: Vec<Value>) -> Result<String,String> {
     let program = resolve(provider, configured)?;
     let temp = tempfile::tempdir().map_err(|_| "无法创建 CLI 临时目录")?;
     let mcp = temp.path().join("mcp.json");
@@ -113,6 +113,8 @@ pub async fn synthesize(provider: &str, configured: &str, model: &str, messages:
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut child = command.spawn().map_err(|_| "无法启动官方 CLI，请检查安装")?;
+    let usage = super::gateway::external_usage::ExternalTurn::start(state, provider, "", Some(model));
+    let result = async {
     let mut stdin = child.stdin.take().ok_or("CLI 输入不可用")?;
     let mut stdout = child.stdout.take().ok_or("CLI 输出不可用")?.take((OUTPUT_LIMIT + 1) as u64);
     let exchange = async {
@@ -130,4 +132,8 @@ pub async fn synthesize(provider: &str, configured: &str, model: &str, messages:
     let output = tokio::time::timeout(Duration::from_secs(180), exchange).await
         .map_err(|_| "CLI 合成超时")??;
     extract_result(&output)
+    }.await;
+    let empty = Value::Null;
+    usage.finish(result.as_ref().map(|_| &empty).map_err(String::as_str));
+    result
 }

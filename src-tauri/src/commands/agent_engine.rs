@@ -274,6 +274,20 @@ impl TraceHandle {
         }
     }
 
+    pub(crate) fn worker_snapshot(&self) -> Option<TurnTrace> {
+        TURN_TRACES.lock().ok()?.iter().find(|t| t.id==self.id).cloned()
+    }
+
+    pub(crate) fn merge_worker_snapshot(&self, trace: TurnTrace, stage_prefix:usize) {
+        // The desktop owns the outer turn's identity and final status.
+        self.mutate(|t| {
+            t.requests=trace.requests;
+            t.stages.truncate(stage_prefix);
+            t.stages.extend(trace.stages);
+            t.injected_chars=trace.injected_chars;
+        });
+    }
+
     pub(crate) fn begin_model_request(&self, provider: &str, model: &str, context_window: Option<usize>) {
         self.mutate(|t| t.requests.push(ModelRequestTrace {
             provider: provider.into(), model: model.into(), context_window,
@@ -708,7 +722,10 @@ pub(crate) async fn invoke_headless(
             &[],
             req.ephemeral,
         ));
+        let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(
+            state, canonical, req.agent_session_id.unwrap_or_default(), req.model);
         let res = turn.await;
+        usage.finish(res.as_ref().map_err(String::as_str));
         return match res {
             Ok(value) => {
                 let reply = value["reply"].as_str().unwrap_or_default().to_string();
@@ -777,6 +794,8 @@ pub(crate) async fn invoke_headless(
         None,
     );
 
+    let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(
+        state, canonical, req.agent_session_id.unwrap_or_default(), req.model);
     let res = Box::pin(herdr::run_prepared_headless_turn(
         state,
         req.agent,
@@ -792,6 +811,8 @@ pub(crate) async fn invoke_headless(
     ))
     .await;
 
+    let metadata = res.as_ref().map(|out| json!({"actual_model": out.actual_model, "turn_usage": out.turn_usage}));
+    usage.finish(metadata.as_ref().map_err(|err| err.as_str()));
     match &res {
         Ok(out) => trace.finish_ok(out.reply.chars().count()),
         Err(err) => trace.finish_err(err),

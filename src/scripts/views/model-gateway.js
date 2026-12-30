@@ -279,10 +279,10 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
     const ttft = u?.ttft_ms != null ? `${(Number(u.ttft_ms) / 1000).toFixed(2)}s` : "--";
     const calls = u?.calls ?? 0;
     const errors = u?.errors ?? 0;
-    const inp = u?.input_tokens ?? 0;
-    const out = u?.output_tokens ?? 0;
-    const cache = u?.cache_read_tokens ?? 0;
-    const cost = Number(u?.cost || 0).toFixed(2);
+    const inp = u?.input_reports > 0 ? formatCompactNumber(u.input_tokens) : "—";
+    const out = u?.output_reports > 0 ? formatCompactNumber(u.output_tokens) : "—";
+    const cache = u?.cache_reports > 0 ? formatCompactNumber(u.cache_read_tokens) : "—";
+    const cost = u?.cost == null ? "—" : "$" + Number(u.cost).toFixed(2);
     kpiStripEl.innerHTML = `
       <div class="gw-kpi-card">
         <span class="gw-kpi-label">已接入提供商 / 可用模型</span>
@@ -292,16 +292,16 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
       <div class="gw-kpi-card">
         <span class="gw-kpi-label">${esc(u?.period || "30d")} 请求统计</span>
         <span class="gw-kpi-value">${formatCompactNumber(calls)}</span>
-        <span class="gw-kpi-sub">错误 ${errors} · 重试 ${u?.retried ?? 0}</span>
+        <span class="gw-kpi-sub">网关 ${u?.gateway_requests ?? 0} · 外部 ${u?.external_turns ?? 0} · 错误 ${errors}</span>
       </div>
       <div class="gw-kpi-card">
         <span class="gw-kpi-label">Token 吞吐 (入 / 出)</span>
-        <span class="gw-kpi-value">${formatCompactNumber(inp)} / ${formatCompactNumber(out)}</span>
-        <span class="gw-kpi-sub">缓存命中 ${formatCompactNumber(cache)}</span>
+        <span class="gw-kpi-value">${inp} / ${out}</span>
+        <span class="gw-kpi-sub">缓存命中 ${cache}</span>
       </div>
       <div class="gw-kpi-card">
         <span class="gw-kpi-label">估算费用 &amp; 首字 TTFT</span>
-        <span class="gw-kpi-value">$${cost} · ${ttft}</span>
+        <span class="gw-kpi-value">${cost} · ${ttft}</span>
         <span class="gw-kpi-sub">本机统计 (${esc(u?.period || "30d")})</span>
       </div>
     `;

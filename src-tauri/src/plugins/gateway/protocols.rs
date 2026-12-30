@@ -538,9 +538,7 @@ pub(super) async fn stream_anthropic_chat(
                                 let cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or(0) as usize;
                                 let cache_create = u["cache_creation_input_tokens"].as_u64().unwrap_or(0) as usize;
                                 prompt_tokens = Some(n + cache_read + cache_create);
-                                if cache_read > 0 {
-                                    cached_tokens = Some(cache_read);
-                                }
+                                cached_tokens = u["cache_read_input_tokens"].as_u64().and_then(|n| usize::try_from(n).ok());
                             }
                         }
                         "content_block_start" => {

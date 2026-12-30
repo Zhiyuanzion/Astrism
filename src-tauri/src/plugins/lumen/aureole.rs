@@ -41,7 +41,7 @@ fn matching(s: &SessionLumenState, sid: &str, scope: &Scope) -> bool {
 /// Do not silently reuse a checkpoint or transcript from another directory,
 /// branch or detached HEAD. A new session gives the user an explicit boundary.
 pub(crate) fn checked_state(config: &Path, sid: &str, scope: &Scope) -> Result<SessionLumenState, String> {
-    let _lock=IO_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let _lock=io_lock(config)?;
     checked_state_unlocked(config,sid,scope)
 }
 
@@ -102,7 +102,7 @@ impl TurnCheckpoint {
         Ok(this)
     }
     fn update(&self, start: bool, f: impl FnOnce(&mut Checkpoint, &mut SessionLumenState)) -> Result<(), String> {
-        let _lock = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = io_lock(&self.config)?;
         let mut s=checked_state_unlocked(&self.config,&self.sid,&self.scope)?;
         let mut cp = s.aster_checkpoint.take().unwrap_or_default();
         if !start && cp.turn_id != self.turn_id {
@@ -178,6 +178,23 @@ impl TurnCheckpoint {
         self.finished = true;
         Ok(())
     }
+}
+
+/// A killed worker cannot run its checkpoint guard's destructor.
+pub(crate) fn interrupt_worker(config:&Path,sid:&str, scope:&Scope,turn_id:&str) -> Result<(),String> {
+    let _lock=io_lock(config)?;
+    let mut state=checked_state_unlocked(config,sid,scope)?;
+    let Some(cp)=state.aster_checkpoint.as_mut() else{return Ok(());};
+    if cp.turn_id!=turn_id || cp.phase!="running" {return Ok(());}
+    if let Some(mut op)=cp.in_flight.take() {
+        op.phase="unconfirmed".into();
+        cp.last_failure=Some(op.clone());
+        cp.recent.push(op);
+    }
+    cp.phase="interrupted".into();
+    cp.updated_at_ms=now_ms();
+    state.updated_at_ms=cp.updated_at_ms;
+    save_session_state_unlocked(config,&state)
 }
 
 impl Drop for TurnCheckpoint {

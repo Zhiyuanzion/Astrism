@@ -1,6 +1,7 @@
 //! Astrism's multi-provider model transport. Magpie is an optional provider, not the transport owner.
 mod protocols;
 mod usage;
+pub(crate) mod external_usage;
 
 use crate::models::AppState;
 pub use protocols::Protocol;
@@ -1228,7 +1229,7 @@ pub(crate) async fn complete(
                 retried: 0,
                 ttft_ms: None,
                 duration_ms: Some(started_at.elapsed().as_millis() as u64),
-                cost: Some(0.0),
+                cost: None,
                 input: None,
                 output: None,
                 cached: None,
@@ -1241,7 +1242,7 @@ pub(crate) async fn complete(
     }
 }
 
-fn usage_path(state: &AppState) -> std::path::PathBuf {
+pub(crate) fn usage_path(state: &AppState) -> std::path::PathBuf {
     state.config_path.with_file_name("model-usage.jsonl")
 }
 
@@ -1271,7 +1272,7 @@ fn record_usage_full(
         retried: metrics.retried,
         ttft_ms: metrics.ttft_ms,
         duration_ms: Some(metrics.duration_ms),
-        cost: Some(cost),
+        cost: (cost > 0.0).then_some(cost),
         input: turn.prompt_tokens,
         output: turn.completion_tokens,
         cached: turn.cached_tokens,

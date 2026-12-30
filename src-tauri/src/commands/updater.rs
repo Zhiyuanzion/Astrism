@@ -185,7 +185,9 @@ fn score_asset_for_platform(name: &str, os: &str, arch: &str) -> Option<(u8, &'s
             if lower.contains("macos")
                 || lower.contains("darwin")
                 || lower.contains("linux")
-                || lower.contains("aureole")
+                // A combined archive uses this name so older one-exe
+                // updaters select the installer rather than unpack half a pair.
+                || (lower.contains("aureole") && lower != "astrism-aureole-windows-x64-portable.zip")
                 || lower.ends_with(".dmg")
                 || lower.ends_with(".appimage")
                 || lower.ends_with(".deb")
@@ -198,7 +200,7 @@ fn score_asset_for_platform(name: &str, os: &str, arch: &str) -> Option<(u8, &'s
                 let score = if lower.contains("astrism") { 100 } else { 90 };
                 Some((score, "portable_exe"))
             } else if lower.ends_with(".zip") {
-                Some((85, "zip"))
+                Some((if lower == "astrism-aureole-windows-x64-portable.zip" {110} else {85}, "zip"))
             } else if lower.ends_with(".exe") && is_setup {
                 Some((70, "installer"))
             } else if lower.ends_with(".msi") {
@@ -516,6 +518,38 @@ fn extract_exe_from_zip(zip_path: &Path, out_path: &Path) -> Result<(), String> 
     Ok(())
 }
 
+fn extract_worker_from_zip(zip_path: &Path, out_path: &Path) -> Result<(), String> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip_path).map_err(|e|e.to_string())?)
+        .map_err(|e|e.to_string())?;
+    let mut entry = archive.by_name("aureole.exe").map_err(|_|"更新压缩包缺少 Aureole 执行程序")?;
+    let mut out = std::fs::File::create(out_path).map_err(|e|e.to_string())?;
+    std::io::copy(&mut entry, &mut out).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+fn replace_desktop_and_worker(desktop: &Path, worker: &Path) -> Result<PathBuf,String> {
+    let current = std::env::current_exe().map_err(|e|e.to_string())?;
+    let installed = current.with_file_name("aureole.exe");
+    let staged = current.with_file_name(format!("aureole.new.{}",crate::models::now_ms()));
+    let backup = current.with_file_name(format!("aureole.old.{}.exe",crate::models::now_ms()));
+    std::fs::copy(worker,&staged).map_err(|e|e.to_string())?;
+    let existed=installed.exists();
+    if existed {
+        if let Err(e)=std::fs::rename(&installed,&backup) {
+            let _=std::fs::remove_file(&staged);
+            return Err(format!("无法更新 Aureole（如果仍在执行，请先结束当前任务）: {e}"));
+        }
+    }
+    let res=std::fs::rename(&staged,&installed).map_err(|e|e.to_string())
+        .and_then(|_|replace_current_binary(desktop));
+    if res.is_err() {
+        let _=std::fs::remove_file(&installed);
+        let _=std::fs::remove_file(&staged);
+        if existed {let _=std::fs::rename(&backup,&installed);}
+    } else if existed {let _=std::fs::remove_file(&backup);}
+    res
+}
+
 fn cleanup_old_backups(dir: &Path, stem: &str) {
     let prefix = format!("{stem}.old.");
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -679,20 +713,20 @@ pub async fn hub_download_and_install_update(
         return Ok(json!({ "status": "installer_launched", "path": download_path }));
     }
 
-    let binary_to_install = if install_kind == "zip" {
+    let installed_path = if install_kind == "zip" {
         emit_progress(&app, "extracting", total.max(downloaded), total.max(downloaded), "正在解压更新包...");
-        let extracted = tmp_dir.join(if cfg!(target_os = "windows") {
-            "astrism-extracted.exe"
-        } else {
-            "astrism-extracted"
-        });
+        let extracted = tmp_dir.join(if cfg!(target_os = "windows") {"astrism-extracted.exe"} else {"astrism-extracted"});
         extract_exe_from_zip(&download_path, &extracted)?;
-        extracted
+        if cfg!(target_os = "windows") {
+            let worker = tmp_dir.join("aureole.exe");
+            extract_worker_from_zip(&download_path, &worker)?;
+            replace_desktop_and_worker(&extracted, &worker)?
+        } else {
+            replace_current_binary(&extracted)?
+        }
     } else {
-        download_path.clone()
+        replace_current_binary(&download_path)?
     };
-
-    let installed_path = replace_current_binary(&binary_to_install)?;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 
     emit_progress(&app, "restarting", total.max(downloaded), total.max(downloaded), "更新完成，正在重启 Astrism...");
@@ -802,6 +836,9 @@ mod tests {
         ];
         let picked_zip = pick_release_asset(&zip_only, "windows", "x86_64").unwrap();
         assert_eq!(picked_zip.install_kind, "zip");
+        let mut both = assets;
+        both.push(json!({"name":"astrism-aureole-windows-x64-portable.zip","browser_download_url":"https://github.com/a/b/5","size":900}));
+        assert_eq!(pick_release_asset(&both,"windows","x86_64").unwrap().name,"astrism-aureole-windows-x64-portable.zip");
     }
 
     #[test]

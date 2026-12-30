@@ -31,7 +31,7 @@ function buildMockUsageSummary(period = "30d") {
     return { period, calls: 0, errors: 0, retried: 0, canceled: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cost: 0, ttft_ms: null, avg_duration_ms: null, models: [], providers: [], agents: [], sessions: [], series: [], recent: [] };
   }
   const now = Date.now();
-  return {
+  const report = {
     period,
     calls: 186,
     errors: 3,
@@ -57,7 +57,7 @@ function buildMockUsageSummary(period = "30d") {
       { id: "astrism", name: "astrism", calls: 142, errors: 2, retried: 2, canceled: 0, input_tokens: 1120000, output_tokens: 158500, cache_read_tokens: 710000, cost: 3.92, ttft_ms: 890 },
       { id: "stella", name: "stella", calls: 44, errors: 1, retried: 0, canceled: 0, input_tokens: 300000, output_tokens: 40000, cache_read_tokens: 180000, cost: 0.90, ttft_ms: 1020 },
     ],
-    sessions: [],
+    sessions: [{ id:"session-demo", name:"session-demo", calls: 42, input_tokens:340000, output_tokens:48000, cache_read_tokens:210000, cost:1.18 }],
     series: [
       { id: "2026-12-30", name: "2026-12-30", host: "2026-12-30", calls: 42, errors: 1, retried: 1, canceled: 0, input_tokens: 340000, output_tokens: 48000, cache_read_tokens: 210000, cost: 1.18, ttft_ms: 880 },
       { id: "2026-12-29", name: "2026-12-29", host: "2026-12-29", calls: 61, errors: 1, retried: 0, canceled: 0, input_tokens: 480000, output_tokens: 65000, cache_read_tokens: 310000, cost: 1.64, ttft_ms: 910 },
@@ -70,6 +70,17 @@ function buildMockUsageSummary(period = "30d") {
       { time_ms: now - 900_000, route: "Anthropic (Claude)", provider_id: "anthropic", model: "claude-sonnet-4-6", agent: "astrism", status: "error", error: "HTTP 429 rate_limit_error", retried: 1, ttft_ms: null, duration_ms: 1250, cost: 0, input: null, output: null, cached: null },
     ],
   };
+  for (const row of [report, ...report.models, ...report.providers, ...report.agents, ...report.sessions, ...report.series]) {
+    row.gateway_requests = row.calls;
+    row.external_turns = 0;
+    row.cost_reports = row.calls;
+    row.input_reports = row.calls;
+    row.output_reports = row.calls;
+    row.cache_reports = row.calls;
+    row.cache_paired_input = row.input_tokens;
+    row.cache_paired_read = row.cache_read_tokens;
+  }
+  return report;
 }
 
 const settings = async () => ({
