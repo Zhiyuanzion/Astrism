@@ -375,6 +375,20 @@ impl TraceHandle {
         });
     }
 
+    // ACP only sends static app context when a connection first sees it.
+    pub(crate) fn mark_static_context_reused(&self, context: &str) {
+        self.mutate(|t| {
+            if let Some(stage) = t.stages.iter_mut().find(|s| s.status == "injected"
+                && s.preview.as_deref() == Some(context)) {
+                t.injected_chars = t.injected_chars.saturating_sub(stage.chars);
+                stage.status = "dedup".into();
+                stage.detail = "ACP 连接已收到相同上下文，本轮未重复注入".into();
+                stage.chars = 0;
+                stage.preview = None;
+            }
+        });
+    }
+
     pub(crate) fn finish_ok(&self, reply_chars: usize) {
         let now = now_ms();
         self.mutate(|t| {
@@ -721,6 +735,7 @@ pub(crate) async fn invoke_headless(
             req.permission_mode,
             &[],
             req.ephemeral,
+            &trace,
         ));
         let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(
             state, canonical, req.agent_session_id.unwrap_or_default(), req.model);

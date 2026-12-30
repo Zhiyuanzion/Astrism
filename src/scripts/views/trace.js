@@ -45,7 +45,7 @@ function statusLabel(s) {
 const tokenFormat = n => n == null ? "—" : Number(n).toLocaleString("zh-CN");
 const jsonText = value => JSON.stringify(value, null, 2);
 const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
-const BLOCK_LABELS = { system: "系统提示词", tools: "工具定义", result: "工具结果", conversation: "会话内容" };
+const BLOCK_LABELS = { system: "系统提示词", tools: "工具定义", result: "工具结果", conversation: "会话内容", injection: "Astrism 应用上下文", input: "用户输入" };
 
 function contextBlocks(payload) {
   if (!payload) return [];
@@ -68,9 +68,48 @@ function contextBlocks(payload) {
   return blocks;
 }
 
+// External clients own their internal model requests. Only display context
+// actually built by Astrism, using the same recorded stages as the flow.
+function externalBlocks(trace) {
+  const blocks = (trace.stages || [])
+    .filter(st => st.status === "injected" && typeof st.preview === "string" && st.preview.length)
+    .map(st => ({ kind: "injection", label: st.component, content: st.preview,
+      chars: [...st.preview].length }));
+  if (typeof trace.prompt === "string") blocks.push({
+    kind: "input", label: trace.caller === "chat" ? "用户原文" : "调用原文", content: trace.prompt, chars: [...trace.prompt].length
+  });
+  return blocks;
+}
+
+function isExternal(trace) {
+  return !["native-agent", "aureole-worker", "stella-llm"].includes(trace.transport)
+    && trace.canonical_agent !== "native" && trace.agent !== "native" && trace.caller !== "stella";
+}
+
+function renderExternal(trace) {
+  const blocks = externalBlocks(trace);
+  const injected = blocks.filter(b => b.kind === "injection");
+  const inputIndex = blocks.findIndex(b => b.kind === "input");
+  const tile = (b,i) => `<button type="button" class="tr-context-tile kind-${b.kind}" data-external-block="${i}" style="flex-grow:${Math.max(1,b.chars)}"><b>${esc(b.label)}</b><small>${tokenFormat(b.chars)} 字</small></button>`;
+  return `<section class="tr-request-card">
+    <div class="tr-request-head"><h3>外部 Agent 上下文</h3></div>
+    <div class="tr-context-map"><header>${trace.caller === "chat" ? "用户输入" : "调用输入"}</header>
+      <div class="tr-context-tiles tr-external-tiles">${inputIndex<0?'<div class="tr-request-note">原文未保留</div>':tile(blocks[inputIndex],inputIndex)}</div>
+      <header>Astrism 注入部分 <small>${tokenFormat(injected.reduce((sum,b)=>sum+b.chars,0))} 字 · 应用生成的上下文</small></header>
+      <div class="tr-context-tiles tr-external-tiles">${injected.length?injected.map(tile).join(""):`<div class="tr-request-note">${trace.archived?"历史摘要 · 原文未保留":"本轮无已记录的应用上下文"}</div>`}</div>
+      <header>Agent 自身上下文</header>
+      <div class="tr-external-unknown">系统提示词 · 原生工具 · 历史消息 · 模型完整输入 <small>外部 Agent 未公开</small></div>
+    </div>
+    <div class="tr-summary-grid">
+      <div class="tr-kv"><span>上下文窗口</span><strong>—</strong></div>
+      <div class="tr-kv"><span>Prompt 缓存命中率</span><strong>—</strong></div>
+    </div><small class="tr-request-note">字数仅统计 Astrism 已记录的内容；不代表完整模型输入。</small>
+  </section>`;
+}
+
 function renderRequest(trace, requestIndex) {
   const requests = trace.requests || [];
-  if (!requests.length) return '<div class="tr-request-note">此通道未公开模型请求及 Token 遥测。</div>';
+  if (!requests.length) return isExternal(trace) ? renderExternal(trace) : '<div class="tr-request-note">此通道未公开模型请求及 Token 遥测。</div>';
   const req = requests[requestIndex] || requests[requests.length - 1];
   const blocks = contextBlocks(req.request);
   const reported = req.input_tokens != null;
@@ -129,7 +168,7 @@ export function initTrace(root) {
     dialog.className = "panel-file-view tr-context-dialog";
     dialog.setAttribute("aria-labelledby", "tr-context-title");
     dialog.innerHTML = `<header><strong id="tr-context-title">${esc(BLOCK_LABELS[block.kind])} · ${esc(block.label)}</strong><button type="button" class="btn btn-sm" data-copy-block>复制内容</button><button type="button" class="btn btn-sm" data-close-block autofocus>关闭</button></header><div class="panel-file-body"><pre></pre></div><footer><span role="status"></span></footer>`;
-    const content = jsonText(block.content);
+    const content = typeof block.content === "string" ? block.content : jsonText(block.content);
     dialog.querySelector("pre").textContent = content;
     dialog.querySelector("[data-close-block]").onclick = () => dialog.close();
     dialog.querySelector("[data-copy-block]").onclick = async () => {
@@ -345,6 +384,13 @@ export function initTrace(root) {
     }
     const reqBtn = ev.target.closest("[data-request-index]");
     if (reqBtn) { requestIndex = Number(reqBtn.dataset.requestIndex); render(); return; }
+    const externalBtn = ev.target.closest("[data-external-block]");
+    if (externalBtn) {
+      const trace = traces.find(t => t.id === selectedId);
+      const block = trace && externalBlocks(trace)[Number(externalBtn.dataset.externalBlock)];
+      if (block) openBlockDialog(block);
+      return;
+    }
     const blockBtn = ev.target.closest("[data-context-block]");
     if (blockBtn) {
       const trace = traces.find(t => t.id === selectedId);

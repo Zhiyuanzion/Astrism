@@ -2100,6 +2100,7 @@ async fn dispatch_chat_inner(
             None,
             &input.images,
             false,
+            &trace,
         ))
         .await;
         usage.finish(res.as_ref().map_err(String::as_str));
@@ -2139,7 +2140,7 @@ async fn dispatch_chat_inner(
         let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(state, canonical, &session.id, model);
         match Box::pin(super::approvals::acp::maybe_turn(
             app, state, session, key, &input.prompt, model, thinking, &input.images,
-            approval_mode.as_deref(), &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(),
+            approval_mode.as_deref(), &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(), &trace,
         )).await {
             Ok(Some(result)) => {
                 usage.finish(Ok(&result));
