@@ -1,9 +1,6 @@
+import { renderMail, playMail } from "./trace-mail.js";
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
-import { glyph } from "../plugins/packages.js";
-import { spectrum } from "./galaxia-prism.js";
-import { agentSvg } from "./herdr-agents.js";
-import { agentShortName } from "../../plugins/agents/shared.js";
 
 const CALLER_LABELS = {
   all: "全部",
@@ -160,94 +157,6 @@ function renderRequest(trace, requestIndex) {
   </section>`;
 }
 
-// Like the Mirage and Galaxia scenes, the optical paths describe recorded
-// sources, not a simulation of additional work performed by the agent.
-function injectionSources(trace) {
-  const groups = new Map();
-  for (const stage of trace.stages || []) {
-    if (!["injected", "skipped", "dedup"].includes(stage.status)) continue;
-    const name = stage.component.split(" · ")[0];
-    if (!groups.has(name)) groups.set(name, { name, stages: [] });
-    groups.get(name).stages.push(stage);
-  }
-  return [...groups.values()].map(group => ({
-    ...group, injected: group.stages.some(st => st.status === "injected")
-  }));
-}
-
-function injectionGlyph(name, index) {
-  if (/^Mirage/i.test(name)) return ["mirage", "var(--spectrum-violet)"];
-  if (/^Lumen/i.test(name)) return ["lumen", "var(--spectrum-amber)"];
-  if (/^Iris/i.test(name)) return ["iris", "var(--spectrum-cyan)"];
-  if (/^Aureole/i.test(name)) return ["aster", "var(--spectrum-blue)"];
-  if (/^Stella/i.test(name)) return ["stella", "var(--spectrum-rose)"];
-  return ["note", spectrum(index)];
-}
-
-function flowRay(d, color, delay, active, main = false) {
-  return `<g class="tr-optic-ray ${active?"":"is-quiet"} ${main?"is-main":""}" style="--ray:${color};--delay:${delay}s">
-    <path d="${d}" class="tr-optic-bloom"/><path d="${d}" class="tr-optic-line"/>
-    ${active?`<path d="${d}" pathLength="100" class="tr-optic-packet"/>`:""}</g>`;
-}
-
-function renderInjectionFlow(trace, sources, animate) {
-  const injected = sources.some(source => source.injected);
-  const routed = trace.transport !== "resolving" && !["error", "cancelled"].includes(trace.status);
-  const isStella = trace.caller === "stella";
-  const agent = isStella ? "Stella" : agentShortName(trace.agent);
-  const topCount = Math.ceil(sources.length / 2);
-  const bands = Math.max(0, Math.ceil(topCount / 4)-1);
-  const height = 280 + bands*130, cy = height/2;
-  const yPct = y => (100*y/height).toFixed(3)+"%";
-  const at = (x,y) => `left:${x/10}%;top:${yPct(y)}`;
-  let rays = "", nodes = "";
-  sources.forEach((source,index) => {
-    const top = index < topCount, sideIndex = top ? index : index-topCount;
-    const level = Math.floor(sideIndex/4), col = sideIndex%4;
-    const count = Math.min(4,(top?topCount:sources.length-topCount)-level*4);
-    const centered = 500 + (col-(count-1)/2)*164;
-    const x = !top && centered === 500 ? 603 : centered;
-    const y = cy + (top?-70:78) + (top?-1:1)*level*65;
-    const endX = 500+(x-500)*.085;
-    const endY = cy + (top?-20:20);
-    const [icon,color] = injectionGlyph(source.name,index);
-    const status = source.injected ? "已注入" : source.stages.some(st=>st.status==="dedup")?"去重":"跳过";
-    rays += flowRay(`M${x} ${y} C${x} ${cy+(top?-29:29)} ${endX} ${y} ${endX} ${endY}`,color,.32+Math.min(index,7)*.075,source.injected);
-    nodes += `<button type="button" data-flow-source="${index}" class="tr-optic-source ${top?"is-top":"is-bottom"} ${source.injected?"is-injected":"is-quiet"}" style="${at(x,y)};--signal:${color}" title="${esc(source.name)} · ${status}"><span class="tr-optic-disc">${glyph(icon,24)}</span><span class="tr-optic-label"><b>${esc(source.name)}</b>${!source.injected?`<small>${status}</small>`:""}</span></button>`;
-  });
-  const stars = Array.from({length:64},(_,i)=>{
-    const x=(i*157.31+31)%1000, y=(i*i*11.43+19)%height;
-    return i%11?`<circle cx="${x}" cy="${y}" r="${i%3*.25+.5}" opacity="${.13+i%4*.10}"/>`:`<path transform="translate(${x} ${y})" opacity=".32" d="M0 -3L.8 -.8 3 0 .8 .8 0 3 -.8 .8 -3 0 -.8 -.8Z"/>`;
-  }).join("");
-  return `<section class="tr-injection-strip ${animate?"is-replaying":""}" style="--flow-height:${height}px">
-    <header class="tr-injection-head"><h3>上下文流转</h3><button type="button" class="btn btn-sm tr-flow-replay" data-flow-replay title="重播" aria-label="重播注入动画"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a5.3 5.3 0 1 1 .5 5.2M3 2v4h4"/></svg></button></header>
-    <div class="tr-optic-scene">
-      <svg class="tr-optic-sky" viewBox="0 0 1000 ${height}" preserveAspectRatio="none" aria-hidden="true">
-        <g fill="var(--flow-stars)">${stars}</g>
-        <g fill="none" stroke="var(--flow-stars)" opacity=".12" stroke-width=".7"><ellipse cx="500" cy="${cy}" rx="362" ry="${cy*.73}"/><ellipse cx="500" cy="${cy}" rx="290" ry="${cy*.49}" stroke-dasharray="3 7"/></g>
-        ${flowRay(`M120 ${cy} H480`,"var(--flow-beam)",0,true,true)}
-        ${rays}
-        ${flowRay(`M520 ${cy} H880`,"var(--flow-beam)",1.2,routed,true)}
-      </svg>
-      <div class="tr-optic-endpoint tr-optic-input" style="${at(90,cy)}"><span class="tr-optic-disc">${glyph("note",28)}</span><span class="tr-optic-label"><b>${trace.caller === "chat" || isStella?"用户输入":"调用输入"}</b><small>${tokenFormat(trace.prompt_chars)} 字</small></span></div>
-      ${nodes}
-      <div class="tr-optic-focus ${injected?"has-sources":""}" style="${at(500,cy)}">
-        <svg class="tr-optic-crystal" viewBox="0 0 116 116" fill="none" aria-hidden="true">
-          <defs><radialGradient id="tr-focus-glow"><stop stop-color="var(--flow-beam)" stop-opacity=".65"/><stop offset=".42" stop-color="var(--spectrum-cyan)" stop-opacity=".16"/><stop offset="1" stop-color="var(--spectrum-violet)" stop-opacity="0"/></radialGradient><linearGradient id="tr-focus-glass" x1="0" y1="0" x2="1" y2="1"><stop stop-color="var(--dream-light)" stop-opacity=".78"/><stop offset=".42" stop-color="var(--spectrum-cyan)" stop-opacity=".26"/><stop offset="1" stop-color="var(--spectrum-violet)" stop-opacity=".78"/></linearGradient></defs>
-          <circle cx="58" cy="58" r="56" fill="url(#tr-focus-glow)"/>
-          <g class="tr-focus-orbit" stroke="var(--flow-beam)"><ellipse cx="58" cy="58" rx="46" ry="23" transform="rotate(-26 58 58)" stroke-opacity=".56"/><ellipse cx="58" cy="58" rx="46" ry="23" transform="rotate(26 58 58)" stroke-opacity=".36"/><ellipse cx="58" cy="58" rx="37" ry="37" stroke-dasharray="2 5" stroke-opacity=".45"/></g>
-          <path d="M58 22 88 58 58 94 28 58Z" fill="url(#tr-focus-glass)" stroke="var(--flow-beam)" stroke-width="1.4"/>
-          <path d="M58 22 69 57 58 94 48 58Z" fill="var(--dream-light)" fill-opacity=".20" stroke="var(--flow-beam)" stroke-opacity=".42"/>
-          <path d="M28 58 58 49 88 58 58 68Z" fill="var(--spectrum-blue)" opacity=".40"/>
-          <path d="M58 42 61 54 74 58 61 62 58 74 55 62 42 58 55 54Z" fill="var(--dream-light)" class="tr-focus-heart"/>
-          <circle cx="58" cy="58" r="3" fill="white"/>
-        </svg><span class="tr-optic-label"><b>注入提示词</b><small>${injected?"已汇聚":trace.status==="running"?"准备中":"无新增注入"}</small></span>
-      </div>
-      <div class="tr-optic-endpoint tr-optic-agent ${routed?"has-route":""}" style="${at(910,cy)}"><span class="tr-optic-disc">${isStella?glyph("stella",31):agentSvg(trace.agent)}</span><span class="tr-optic-label"><b>${esc(agent)}</b><small>${esc(trace.transport==="resolving" && trace.status==="running"?"准备中":statusLabel(trace.status))}</small></span></div>
-    </div>
-  </section>`;
-}
-
 export function initTrace(root) {
   let visible = false;
   let traces = [];
@@ -258,7 +167,6 @@ export function initTrace(root) {
   let listener = null;
   let epoch = 0;
   let refreshTimer = null;
-  let flowKey = null;
 
   function openBlockDialog(block) {
     if (blockDialog?.open) blockDialog.close();
@@ -315,10 +223,6 @@ export function initTrace(root) {
 
   function renderFlow(trace) {
     const stages = Array.isArray(trace.stages) ? trace.stages : [];
-    const injection = injectionSources(trace);
-    const nextFlowKey = JSON.stringify([trace.id, trace.transport, trace.status, injection.map(source=>[source.name,source.stages.map(st=>[st.status,st.chars])])]);
-    const animate = flowKey !== nextFlowKey;
-    flowKey = nextFlowKey;
     const entryNode = `
       <div class="tr-node-wrap">
         <div class="tr-node st-active">
@@ -386,6 +290,7 @@ export function initTrace(root) {
     `;
 
     return `
+      ${renderMail(trace, isExternal(trace))}
       <div class="tr-summary-card">
         <div class="tr-summary-grid">
           <div class="tr-kv"><span>来源 / Agent</span><strong>${esc(callerLabel(trace.caller))} · ${esc(trace.agent)}</strong></div>
@@ -397,7 +302,6 @@ export function initTrace(root) {
         <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
       </div>
       ${trace.prompt && !trace.archived ? `<details class="tr-preview"><summary>完整用户输入</summary><pre>${esc(trace.prompt)}</pre></details>` : ""}
-      ${renderInjectionFlow(trace, injection, animate)}
       ${renderRequest(trace, Math.min(requestIndex ?? (trace.requests?.length || 1)-1, Math.max(0,(trace.requests?.length||1)-1)))}
       <div class="tr-flow">
         <h3 class="tr-flow-title">调用组件与上下文流转链路</h3>
@@ -450,7 +354,9 @@ export function initTrace(root) {
           .join("")
       : `<div class="tr-empty">${traces.length ? '当前分类没有记录。<button class="btn btn-sm" data-filter="all">显示全部</button>' : "暂无调用记录。"}<br/>发起一次主聊天、Stella、群聊或分光调用后，这里会实时展示每个参与组件和注入的上下文。</div>`;
 
-    const scroll = root.querySelector(".tr-detail")?.scrollTop || 0;
+    const previous = root.querySelector(".tr-item.is-selected")?.dataset.traceId;
+    const previousMail = root.querySelector(".tr-mail");
+    const scroll = previous === active?.id ? root.querySelector(".tr-detail")?.scrollTop || 0 : 0;
     root.innerHTML = `
       <div class="tr-shell">
         <div class="tr-head">
@@ -470,6 +376,10 @@ export function initTrace(root) {
       </div>
     `;
     if (root.querySelector(".tr-detail")) root.querySelector(".tr-detail").scrollTop = scroll;
+    // A second load follows event subscription. Keep the in-flight animation on refresh.
+    const mail = root.querySelector(".tr-mail");
+    if (mail && previous === active.id && previousMail?.isEqualNode(mail)) mail.replaceWith(previousMail);
+    else playMail(mail);
   }
 
   root.addEventListener("click", async (ev) => {
@@ -488,26 +398,6 @@ export function initTrace(root) {
     }
     const reqBtn = ev.target.closest("[data-request-index]");
     if (reqBtn) { requestIndex = Number(reqBtn.dataset.requestIndex); render(); return; }
-    const replay = ev.target.closest("[data-flow-replay]");
-    if (replay) {
-      const strip = replay.closest(".tr-injection-strip");
-      strip.classList.remove("is-replaying");
-      void strip.offsetWidth;
-      strip.classList.add("is-replaying");
-      return;
-    }
-    const sourceBtn = ev.target.closest("[data-flow-source]");
-    if (sourceBtn) {
-      const trace = traces.find(t => t.id === selectedId);
-      const source = trace && injectionSources(trace)[Number(sourceBtn.dataset.flowSource)];
-      if (source) {
-        const text = source.stages.length === 1 && source.stages[0].preview
-          ? source.stages[0].preview
-          : source.stages.map(st=>`【${st.component} · ${statusLabel(st.status)}】\n${st.preview ?? st.detail ?? "原文未保留"}`).join("\n\n");
-        openBlockDialog({kind:"injection",label:source.name,content:text});
-      }
-      return;
-    }
     const blockBtn = ev.target.closest("[data-context-block]");
     if (blockBtn) {
       const trace = traces.find(t => t.id === selectedId);
@@ -521,6 +411,7 @@ export function initTrace(root) {
     const actionBtn = ev.target.closest("[data-action]");
     if (actionBtn) {
       const act = actionBtn.getAttribute("data-action");
+      if (act === "replay") playMail(root.querySelector(".tr-mail"));
       if (act === "refresh") {
         await load();
       } else if (act === "clear") {
@@ -558,7 +449,6 @@ export function initTrace(root) {
     hide() {
       if (blockDialog?.open) blockDialog.close();
       visible = false;
-      flowKey = null;
       ++epoch;
       clearTimeout(refreshTimer);
       refreshTimer = null;
