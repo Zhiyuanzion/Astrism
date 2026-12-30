@@ -240,9 +240,10 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   function mountChiefModelPicker() {
     if (!brainHostEl) return;
     const options = getGatewayModelOptions();
+    const selected = options.some(o => o.value === store.stella.brain_model) ? store.stella.brain_model : "";
     mountModelThinkingPopover(brainHostEl, {
       options,
-      currentModel: store.stella.brain_model || "",
+      currentModel: selected,
       currentThinking: String(store.stella.brain_reasoning_effort || "").trim() || null,
       emptyLabel: "选择模型",
       thinkingForModel: (modelId) =>
@@ -636,7 +637,15 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
   paintFeed();
   paintDrawerBody();
 
+  let pickerCatalog = gateway()?.models;
+  let pickerMode = gateway()?.settings?.magpieEnabled;
   subscribeStore((topic) => {
+    if (topic === "plugin:modelGateway" && brainHostEl?.isConnected &&
+      (pickerCatalog !== gateway()?.models || pickerMode !== gateway()?.settings?.magpieEnabled)) {
+      pickerCatalog = gateway()?.models;
+      pickerMode = gateway()?.settings?.magpieEnabled;
+      mountChiefModelPicker();
+    }
     if (topic === "stella-docs" && sharedUiState.chiefDrawerTab === "docs" && drawerBodyEl.isConnected) {
       paintDrawerBody();
     }
@@ -680,7 +689,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     const clean = String(text || "").trim();
     if (!clean) return;
     if (chiefTurn) return interruptChief(clean);
-    if (!String(store.stella.brain_model || "").trim()) {
+    if (!String(store.stella.brain_model || "").trim() || !getGatewayModelOptions().some(o => o.value === store.stella.brain_model)) {
       inputEl.value = clean;
       brainHostEl?.querySelector("[data-mtp-trigger]")?.click();
       return;

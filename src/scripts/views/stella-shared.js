@@ -386,7 +386,10 @@ export function getGatewayModelOptions() {
     sub: m.owned_by || "",
   }));
   const cur = String(store.stella.brain_model || "").trim();
-  if (cur && !opts.some((o) => o.value === cur)) {
+  const magpieMode = gateway()?.settings?.magpieEnabled;
+  const nativeRoute = cur.startsWith("direct/") || cur.startsWith("provider/");
+  const activeRoute = !cur || (magpieMode ? !nativeRoute : !cur.startsWith("magpie/"));
+  if (cur && activeRoute && !opts.some((o) => o.value === cur)) {
     opts.unshift({ value: cur, label: cur, sub: "当前" });
   }
   opts.unshift({ value: "", label: "未选模型", sub: "请手动选择" });

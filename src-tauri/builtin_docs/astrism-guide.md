@@ -24,7 +24,7 @@ Astrism（Astra + Prism，星与棱镜）是面向 Windows 的本地优先多 Ag
 关键词：Stella|Aureole|Aster|Native|Astrism Native|Agent|总控|内置|原生|Alma|CLI|Magpie|模型|附件|切换|调度
 
 Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话，问答、规划及协调。当用户明确要求改代码、跑命令或协作时给出执行计划供确认；Stella 不等同于独立的内置 Agent Aureole。普通项目或临时会话中新建并选择 Aureole，从模型网关共享目录选择模型。Aureole 在 Rust 后端直接运行函数调用工具循环，有自己的本地会话与历史、逐次审批和取消能力，不要求 Herdr、MCP 或外部 Agent CLI；推理使用配置的 OpenAI 兼容提供方或可选 Magpie，需要模型网关及正常模型额度。当前不支持附件或切换到外部终端；普通 Aureole 会话可在运行中补充条件，参见主题 aureole-collaboration。Stella/Galaxia 可调用 Aureole 的只读协作入口。
-外部 Agent 包括 Claude、Codex、Antigravity、Pi、OMP、DSH 及已配置的自定义代理；插件启用不保证 CLI 已安装或所选模型可用。通过「设置 → 模型网关」管理多个提供方的 API 地址、密钥、目录与本机用量；Magpie 是可选接入，并非必需。外部 CLI 的权限与可用性仍通过插件配置。
+外部 Agent 包括 Claude、Codex、Antigravity、Pi、OMP、DSH 及已配置的自定义代理；插件启用不保证 CLI 已安装或所选模型可用。通过「设置 → 模型网关」管理多个提供方的 API 地址、密钥、目录与本机用量；Magpie 默认关闭，启用时接管模型目录和推理路由；关闭后恢复原生提供方配置。外部 CLI 的权限与可用性仍通过插件配置。
 
 
 ## aureole-collaboration | Aureole 目标、计划与用户提问

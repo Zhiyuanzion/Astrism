@@ -949,13 +949,21 @@ pub(crate) fn available(cfg: &super::PluginConfig) -> bool {
 }
 
 fn endpoint(cfg: &super::PluginConfig, model: &str) -> Result<Endpoint, String> {
-    if let Some(id) = model.strip_prefix("provider/").and_then(|s| s.split_once('/').map(|(id, _)| id))
-        .or_else(|| model.starts_with("direct/").then_some("direct")) {
+    let native_id = model.strip_prefix("provider/").and_then(|s| s.split_once('/').map(|(id, _)| id))
+        .or_else(|| model.starts_with("direct/").then_some("direct"));
+    if !cfg.is_plugin_disabled("magpie") {
+        if native_id.is_some() || model.starts_with("provider/") {
+            return Err("Magpie 已接管模型网关，请重新选择 Magpie 模型".into());
+        }
+        if model.trim().is_empty() { return Err("请选择 Magpie 模型".into()); }
+        return Ok(Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone()));
+    }
+    if let Some(id) = native_id {
         return cfg.gateway.providers.iter().find(|p| p.id == id).map(Endpoint::native)
             .ok_or_else(|| format!("模型提供方 {id} 不存在，请重新选择模型"));
     }
-    if !cfg.is_plugin_disabled("magpie") && !model.trim().is_empty() {
-        return Ok(Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone()));
+    if model.starts_with("magpie/") {
+        return Err("Magpie 已关闭，请重新选择原生网关模型".into());
     }
     // A sole provider can still serve explicit raw model IDs in CLI calls.
     if cfg.gateway.providers.len() == 1 && !model.trim().is_empty() && !model.starts_with("magpie/") {
@@ -979,10 +987,11 @@ pub(crate) async fn warm_context_window(http: &reqwest::Client, cfg: &super::Plu
 }
 
 async fn catalog_report(http: &reqwest::Client, cfg: &super::PluginConfig) -> (Vec<ModelItem>, Vec<String>) {
-    let mut routes: Vec<_> = cfg.gateway.providers.iter().map(Endpoint::native).collect();
-    if !cfg.is_plugin_disabled("magpie") {
-        routes.push(Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone()));
-    }
+    let routes: Vec<_> = if cfg.is_plugin_disabled("magpie") {
+        cfg.gateway.providers.iter().map(Endpoint::native).collect()
+    } else {
+        vec![Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone())]
+    };
     let results = futures_util::future::join_all(routes.iter().map(|route| async move {
         let mut models = list_endpoint_models(http, route).await?;
         if route.direct {
@@ -1168,7 +1177,11 @@ pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, pa
             Ok(public_settings(&current.plugins))
         }
         "test" => {
-            let mut config = state.config.read().await.plugins.gateway.clone();
+            let cfg = state.config.read().await.plugins.clone();
+            if !cfg.is_plugin_disabled("magpie") {
+                return Err("Magpie 已接管模型网关".into());
+            }
+            let mut config = cfg.gateway;
             let provider = apply(&mut config, super::decode(params)?)?;
             let mut route = Endpoint::native(&provider);
             route.models.clear();
@@ -1215,6 +1228,59 @@ mod tests {
         let changed = apply(&mut cfg.gateway,Patch{id:"other".into(),name:"Other".into(),
             url:"https://example.org/v1".into(),token:None,models:"same-model".into()}).unwrap();
         assert!(changed.token.is_empty());
+    }
+
+    #[tokio::test]
+    async fn magpie_takeover_keeps_native_configuration_and_routes_exclusive() {
+        async fn provider(key: &'static str, model: &'static str, requests: usize)
+            -> (String, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                for _ in 0..requests {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    let mut buf = [0; 1024];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let n = stream.read(&mut buf).await.unwrap();
+                        assert!(n > 0);
+                        request.extend_from_slice(&buf[..n]);
+                    }
+                    let request = String::from_utf8(request).unwrap();
+                    assert!(request.starts_with("GET /v1/models "));
+                    assert!(request.to_ascii_lowercase().contains(&format!("authorization: bearer {key}")));
+                    let body = json!({"data":[{"id": model}]}).to_string();
+                    let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    stream.write_all(header.as_bytes()).await.unwrap();
+                    stream.write_all(body.as_bytes()).await.unwrap();
+                }
+            });
+            (url, task)
+        }
+        let (native_url, native_server) = provider("native-key", "native-model", 2).await;
+        let (magpie_url, magpie_server) = provider("magpie-key", "magpie/model", 1).await;
+        let mut cfg = super::super::PluginConfig::default();
+        apply(&mut cfg.gateway, Patch { id:"native-one".into(), name:"Native".into(),
+            url:native_url.clone(), token:Some("native-key".into()), models:String::new() }).unwrap();
+        cfg.magpie.magpie_url = magpie_url;
+        cfg.magpie.magpie_token = "magpie-key".into();
+        let before = serde_json::to_value(&cfg.gateway).unwrap();
+        let http = super::super::http_client();
+        let model_ids = |rows: Vec<ModelItem>| rows.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["provider/native-one/native-model"]);
+        cfg.enabled_plugins.insert("magpie".into());
+        assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["magpie/model"]);
+        assert!(endpoint(&cfg, "provider/native-one/native-model").is_err());
+        assert!(endpoint(&cfg, "direct/legacy").is_err());
+        assert_eq!(endpoint(&cfg, "magpie/model").unwrap().token, "magpie-key");
+        assert!(!endpoint(&cfg, "magpie/model").unwrap().direct);
+        cfg.set_plugin_disabled_for_test("magpie");
+        assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["provider/native-one/native-model"]);
+        assert_eq!(endpoint(&cfg, "provider/native-one/native-model").unwrap().token, "native-key");
+        assert!(endpoint(&cfg, "magpie/model").is_err());
+        assert_eq!(before, serde_json::to_value(&cfg.gateway).unwrap());
+        native_server.await.unwrap();
+        magpie_server.await.unwrap();
     }
 
     #[tokio::test]

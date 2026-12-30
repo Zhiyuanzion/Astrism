@@ -57,11 +57,11 @@ export function initModelGateway(open) {
     update, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
   provideService({ id: "core-gateway", phase: "active" }, "modelGateway", service);
-  let telemetry = getService("agentTelemetry");
   subscribeStore(topic => {
-    if (topic !== "plugins") return;
-    const next = getService("agentTelemetry");
-    if (next !== telemetry) { telemetry = next; revision++; void refresh(); }
+    if (topic !== "gateway-mode") return;
+    revision++;
+    models = []; error = ""; changed();
+    void refresh();
   });
   void refresh();
   return service;
@@ -74,8 +74,10 @@ export function mountModelGateway(root) {
   root.innerHTML = `
     <div class="dsh-row dsh-row-block">
       <div class="dsh-row-meta"><div class="dsh-row-title">提供方</div></div>
-      <div data-gw-providers></div>
-      <button type="button" class="btn btn-sm btn-primary" data-gw-add>+ 添加提供方</button>
+      <div data-gw-native>
+        <div data-gw-providers></div>
+        <button type="button" class="btn btn-sm btn-primary" data-gw-add>+ 添加提供方</button>
+      </div>
       <div data-gw-magpie class="dsh-row-desc"></div>
     </div>
     <div class="dsh-row dsh-row-block">
@@ -147,7 +149,8 @@ export function mountModelGateway(root) {
   }
   function render() {
     renderProviders();
-    root.querySelector("[data-gw-magpie]").textContent = gw.settings.magpieEnabled ? "Magpie · 已接入" : "";
+    root.querySelector("[data-gw-native]").hidden = gw.settings.magpieEnabled;
+    root.querySelector("[data-gw-magpie]").textContent = gw.settings.magpieEnabled ? "Magpie · 接管中" : "";
     root.querySelector("[data-gw-models]").innerHTML = (gw.error ? `<p role="alert">${esc(gw.error)}</p>` : "") + (gw.models.length ? gw.models.map(m => `<div style="padding:6px 0"><strong>${esc(m.display_name || m.id)}</strong> <small>${esc(m.owned_by || "")}${m.context_length ? " · " + fmt(m.context_length) + " ctx" : ""}</small></div>`).join("")
       : "<p>暂无可用模型</p>");
     root.querySelector("[data-gw-usage]").innerHTML = gw.usageError

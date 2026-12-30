@@ -559,6 +559,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       }
       item.settings = saved.settings;
       item.enabled = saved.enabled;
+      if (id === "magpie") notifyStore("gateway-mode");
       if (!item.enabled) {
         dispose(item);
         item.phase = "disabled";
