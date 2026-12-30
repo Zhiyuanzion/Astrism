@@ -1193,13 +1193,14 @@ pub(crate) async fn complete(
         if masking_enabled {
             async {
                 let config_path = state.config_path.clone();
+                let masking_started = Instant::now();
                 let (messages, mapped) = tokio::task::spawn_blocking(move || {
                     let mut messages = messages;
                     let mapped = masking::prepare(&config_path, &mut messages)?;
                     Ok::<_, String>((messages, mapped))
                 }).await.map_err(|e| format!("脱敏任务失败：{e}"))?
                     .map_err(|e| format!("脱敏失败：{e}"))?;
-                if let Some(trace) = sink.trace() { trace.model_request_masking(mapped.hits); }
+                if let Some(trace) = sink.trace() { trace.model_request_masking(mapped.hits, Some(masking_started.elapsed().as_millis() as u64)); }
                 if mapped.hits == 0 {
                     return stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink).await;
                 }
@@ -1210,7 +1211,7 @@ pub(crate) async fn complete(
                 Ok(result)
             }.await
         } else {
-            if let Some(trace) = sink.trace() { trace.model_request_masking(0); }
+            if let Some(trace) = sink.trace() { trace.model_request_masking(0, None); }
             stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink).await
         }
     } else {

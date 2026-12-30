@@ -7,23 +7,54 @@ use regex::Regex;
 use ring::{hmac, rand::{SecureRandom, SystemRandom}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::{HashMap, HashSet}, fs, io::{self, Write}, path::{Path, PathBuf}, sync::LazyLock};
+use siphasher::sip::SipHasher24;
+use std::hash::Hasher;
+use std::{collections::{HashMap, HashSet}, fs, io::{self, Write}, path::{Path, PathBuf}, sync::{LazyLock, Mutex as StdMutex}};
 
 use tokio::sync::Mutex;
 
 const MARKER: &str = "[ASTRISM_";
 const PREFIX_BYTES: usize = 8;
+// Fast negative lookup before touching the full prefix map. Like Magpie's
+// gram table, but the indexed bits come from a keyed digest, not cleartext.
+const PREFIX_BITS: usize = 1 << 20;
+
+struct Keys {
+    full: hmac::Key,
+    prefix: [u64; 2],
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     fingerprint: [u8; 32],
-    prefix: [u8; 8],
+    sip_prefix: u64,
     bytes: usize,
     kind: String,
 }
 
 type Memory = Vec<Entry>;
-type Index<'a> = HashMap<(usize, [u8; 8]), Vec<&'a Entry>>;
+struct Index<'a> {
+    by_hash: HashMap<(usize, u64), Vec<&'a Entry>>,
+    bits: Vec<u64>,
+}
+
+impl<'a> Index<'a> {
+    fn new(memory: &'a Memory) -> Self {
+        let mut index = Self { by_hash: HashMap::new(), bits: vec![0; PREFIX_BITS / 64] };
+        for entry in memory {
+            index.by_hash.entry((entry.bytes.min(PREFIX_BYTES), entry.sip_prefix)).or_default().push(entry);
+            let bit = entry.sip_prefix as usize & (PREFIX_BITS - 1);
+            index.bits[bit / 64] |= 1 << (bit % 64);
+        }
+        index
+    }
+
+    fn candidates(&self, size: usize, hash: u64) -> Option<&Vec<&'a Entry>> {
+        let bit = hash as usize & (PREFIX_BITS - 1);
+        if self.bits[bit / 64] & (1 << (bit % 64)) == 0 { return None; }
+        self.by_hash.get(&(size, hash))
+    }
+}
 
 fn directory(config: &Path) -> Result<PathBuf, String> {
     Ok(config.parent().ok_or("无效的网关配置路径")?.join("masking"))
@@ -38,7 +69,7 @@ fn locked(config: &Path) -> Result<(PathBuf, fs::File), String> {
     Ok((dir, lock))
 }
 
-fn key(dir: &Path) -> Result<hmac::Key, String> {
+fn key(dir: &Path) -> Result<Keys, String> {
     let path = dir.join("fingerprint.key");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -60,7 +91,12 @@ fn key(dir: &Path) -> Result<hmac::Key, String> {
         Err(e) => return Err(e.to_string()),
     };
     if bytes.len() != 32 { return Err("脱敏密钥损坏".into()); }
-    Ok(hmac::Key::new(hmac::HMAC_SHA256, &bytes))
+    let full = hmac::Key::new(hmac::HMAC_SHA256, &bytes);
+    let seed = digest(&full, b"prefix-index-siphash24\0", b"");
+    Ok(Keys { full, prefix: [
+        u64::from_le_bytes(seed[..8].try_into().expect("SipHash key")),
+        u64::from_le_bytes(seed[8..16].try_into().expect("SipHash key")),
+    ] })
 }
 
 fn read_memory(dir: &Path) -> Result<Memory, String> {
@@ -105,15 +141,18 @@ fn digest(key: &hmac::Key, domain: &[u8], value: &[u8]) -> [u8; 32] {
     ctx.sign().as_ref().try_into().expect("SHA256 output")
 }
 
-fn prefix(key: &hmac::Key, bytes: &[u8]) -> [u8; 8] {
-    digest(key, b"prefix\0", bytes)[..8].try_into().expect("prefix")
+#[inline]
+fn prefix(key: &Keys, bytes: &[u8]) -> u64 {
+    let mut sip = SipHasher24::new_with_keys(key.prefix[0], key.prefix[1]);
+    sip.write(bytes);
+    sip.finish()
 }
 
-fn entry(key: &hmac::Key, value: &str, kind: &str) -> Entry {
+fn entry(key: &Keys, value: &str, kind: &str) -> Entry {
     let bytes = value.as_bytes();
     Entry {
-        fingerprint: digest(key, b"value\0", bytes),
-        prefix: prefix(key, &bytes[..bytes.len().min(PREFIX_BYTES)]),
+        fingerprint: digest(&key.full, b"value\0", bytes),
+        sip_prefix: prefix(key, &bytes[..bytes.len().min(PREFIX_BYTES)]),
         bytes: bytes.len(),
         kind: kind.into(),
     }
@@ -143,51 +182,78 @@ static SECRET_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"(?i)^(?:[A-Z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?TOKEN|AUTH[_-]?TOKEN|CLIENT[_-]?SECRET|PASSWORD|SECRET[_-]?KEY)|TOKEN|SECRET|PASSWD)$"
 ).expect("secret field pattern"));
 
-fn remember_detected(key: &hmac::Key, value: &str, kind: &str, memory: &mut Memory,
+fn remember_detected(key: &Keys, value: &str, kind: &str, memory: &mut Memory,
     digests: &mut HashSet<[u8; 32]>) {
     if value.is_empty() || value.starts_with('$') || value.starts_with(MARKER) || value.starts_with("process.env.") { return; }
     let entry = entry(key, value, kind);
     if digests.insert(entry.fingerprint) { memory.push(entry); }
 }
 
-fn learn(key: &hmac::Key, text: &str, field: Option<&str>, memory: &mut Memory, digests: &mut HashSet<[u8; 32]>) {
-    if field.is_some_and(|f| SECRET_FIELD.is_match(f)) {
-        remember_detected(key, text, "SECRET", memory, digests);
+fn detected(key: &Keys, text: &str, secret_field: bool) -> Memory {
+    let mut memory = Vec::new();
+    let mut digests = HashSet::new();
+    if secret_field {
+        remember_detected(key, text, "SECRET", &mut memory, &mut digests);
     }
     for (kind, rule) in RULES.iter() {
         for capture in rule.captures_iter(text) {
             let value = capture.get(1).or_else(|| capture.get(0)).unwrap().as_str();
-            remember_detected(key, value, kind, memory, digests);
+            remember_detected(key, value, kind, &mut memory, &mut digests);
         }
     }
+    memory
+}
+
+// Only the previous request's fingerprints, recognized types and verified
+// byte offsets are cached. Never keep the text or restoration values here.
+struct MatchSpan { start: usize, end: usize, tag: String }
+
+#[derive(Default)]
+struct CachedText {
+    detected: Memory,
+    spans: Option<Vec<MatchSpan>>,
+}
+
+#[derive(Default)]
+struct Memo {
+    generation: [u8; 32],
+    texts: HashMap<[u8; 32], CachedText>,
+}
+
+static LAST_REQUEST: StdMutex<Option<Memo>> = StdMutex::new(None);
+
+fn text_key(key: &Keys, text: &str, field: Option<&str>) -> ([u8; 32], bool) {
+    let secret_field = field.is_some_and(|f| SECRET_FIELD.is_match(f));
+    let domain: &[u8] = if secret_field { b"memo-secret\0" } else { b"memo-text\0" };
+    (digest(&key.full, domain, text.as_bytes()), secret_field)
 }
 
 // Text only: never modify routing IDs, tool names, protocol metadata, or
 // binary attachment data. Tool arguments are JSON strings; preserve escaping.
-fn json_strings(value: &mut Value, field: Option<&str>, visit: &mut impl FnMut(&str, Option<&str>) -> String) {
+fn json_strings(value: &mut Value, field: Option<&str>, visit: &mut impl FnMut(&str, Option<&str>) -> Option<String>) -> bool {
     match value {
-        Value::String(s) => *s = visit(s, field),
-        Value::Array(items) => items.iter_mut().for_each(|item| json_strings(item, field, visit)),
-        Value::Object(items) => items.iter_mut().for_each(|(name, item)| json_strings(item, Some(name), visit)),
-        _ => {}
+        Value::String(s) => {
+            if let Some(next) = visit(s, field) { *s = next; true } else { false }
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| json_strings(item, field, visit) || changed),
+        Value::Object(items) => items.iter_mut().fold(false, |changed, (name, item)| json_strings(item, Some(name), visit) || changed),
+        _ => false
     }
 }
 
-fn structured_text(value: &mut Value, visit: &mut impl FnMut(&str, Option<&str>) -> String) {
+fn structured_text(value: &mut Value, visit: &mut impl FnMut(&str, Option<&str>) -> Option<String>) {
     if let Some(s) = value.as_str() {
         if let Ok(mut parsed) = serde_json::from_str::<Value>(s) {
             if parsed.is_object() || parsed.is_array() {
-                let original = parsed.clone();
-                json_strings(&mut parsed, None, visit);
-                if parsed != original { *value = Value::String(parsed.to_string()); }
+                if json_strings(&mut parsed, None, visit) { *value = Value::String(parsed.to_string()); }
                 return;
             }
         }
-        *value = Value::String(visit(s, None));
+        if let Some(next) = visit(s, None) { *value = Value::String(next); }
     }
 }
 
-fn visit_messages(messages: &mut [Value], mut visit: impl FnMut(&str, Option<&str>) -> String) {
+fn visit_messages(messages: &mut [Value], mut visit: impl FnMut(&str, Option<&str>) -> Option<String>) {
     for message in messages {
         if let Some(content) = message.get_mut("content") {
             if content.is_string() {
@@ -220,8 +286,8 @@ pub(super) struct Masked {
 }
 
 impl Masked {
-    fn replace(&mut self, key: &hmac::Key, index: &Index<'_>, sizes: &[usize], text: &str) -> String {
-        if index.is_empty() || text.is_empty() { return text.into(); }
+    fn match_spans(key: &Keys, index: &Index<'_>, sizes: &[usize], text: &str) -> Vec<MatchSpan> {
+        if index.by_hash.is_empty() || text.is_empty() { return Vec::new(); }
         let bytes = text.as_bytes();
         let mut spans: Vec<(usize, usize, &Entry)> = Vec::new();
         // Small keyed prefix index avoids hashing every full known length at
@@ -229,11 +295,11 @@ impl Masked {
         for (start, _) in text.char_indices() {
             for &size in sizes {
                 if let Some(p) = bytes.get(start..start + size) {
-                    if let Some(entries) = index.get(&(size, prefix(key, p))) {
+                    if let Some(entries) = index.candidates(size, prefix(key, p)) {
                         for e in entries {
                             let end = start + e.bytes;
                             if let Some(value) = text.get(start..end) {
-                                if digest(key, b"value\0", value.as_bytes()) == e.fingerprint {
+                                if digest(&key.full, b"value\0", value.as_bytes()) == e.fingerprint {
                                     spans.push((start, end, *e));
                                 }
                             }
@@ -243,7 +309,7 @@ impl Masked {
             }
         }
         spans.sort_unstable_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
-        let mut out = String::new();
+        let mut matches = Vec::new();
         let mut cursor = 0;
         let mut spans = spans.into_iter().peekable();
         while let Some((start, mut end, selected)) = spans.next() {
@@ -258,14 +324,25 @@ impl Masked {
             let value = &text[start..end];
             let tag = if end - start == selected.bytes { marker(selected) }
                 else { marker(&entry(key, value, "SECRET")) };
-            out.push_str(&text[cursor..start]);
-            out.push_str(&tag);
-            self.originals.insert(tag, value.into());
-            self.hits += 1;
+            matches.push(MatchSpan { start, end, tag });
             cursor = end;
         }
+        matches
+    }
+
+    fn replace(&mut self, text: &str, spans: &[MatchSpan]) -> Option<String> {
+        if spans.is_empty() { return None; }
+        let mut out = String::new();
+        let mut cursor = 0;
+        for span in spans {
+            out.push_str(&text[cursor..span.start]);
+            out.push_str(&span.tag);
+            self.originals.insert(span.tag.clone(), text[span.start..span.end].into());
+            self.hits += 1;
+            cursor = span.end;
+        }
         out.push_str(&text[cursor..]);
-        out
+        Some(out)
     }
 
     fn restore(&self, text: &str) -> String {
@@ -287,7 +364,10 @@ impl Masked {
         turn.content = self.restore(&turn.content);
         for call in &mut turn.tool_calls {
             let mut value = Value::String(std::mem::take(&mut call.arguments));
-            structured_text(&mut value, &mut |s, _| self.restore(s));
+            structured_text(&mut value, &mut |s, _| {
+                let restored = self.restore(s);
+                (restored != s).then_some(restored)
+            });
             call.arguments = value.as_str().unwrap_or_default().into();
         }
     }
@@ -298,20 +378,37 @@ pub(super) fn prepare(config: &Path, messages: &mut [Value]) -> Result<Masked, S
     let key = key(&dir)?;
     let mut memory = read_memory(&dir)?;
     let before = memory.len();
-    let mut digests = memory.iter().map(|e| e.fingerprint).collect();
+    let mut digests = memory.iter().map(|e| e.fingerprint).collect::<HashSet<_>>();
+    let mut previous = LAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let mut memo = Memo::default();
     visit_messages(messages, |s, field| {
-        learn(&key, s, field, &mut memory, &mut digests);
-        s.to_owned()
+        let (hash, secret_field) = text_key(&key, s, field);
+        let cached = memo.texts.entry(hash).or_insert_with(|| previous.texts.remove(&hash)
+            .unwrap_or_else(|| CachedText { detected: detected(&key, s, secret_field), spans: None }));
+        for e in &cached.detected {
+            if digests.insert(e.fingerprint) { memory.push(e.clone()); }
+        }
+        None
     });
+    let serialized = serde_json::to_vec(&memory).map_err(|e| e.to_string())?;
     if memory.len() != before { save_memory(&dir, &memory)?; }
     drop(_lock);
-    let mut index: Index = HashMap::new();
-    for entry in &memory {
-        index.entry((entry.bytes.min(PREFIX_BYTES), entry.prefix)).or_default().push(entry);
+    memo.generation = digest(&key.full, b"memo-generation\0", &serialized);
+    if memo.generation != previous.generation {
+        for cached in memo.texts.values_mut() { cached.spans = None; }
     }
-    let sizes = index.keys().map(|(size, _)| *size).collect::<HashSet<_>>().into_iter().collect::<Vec<_>>();
     let mut masked = Masked::default();
-    visit_messages(messages, |s, _| masked.replace(&key, &index, &sizes, s));
+    if !memory.is_empty() {
+        let index = Index::new(&memory);
+        let sizes = index.by_hash.keys().map(|(size, _)| *size).collect::<HashSet<_>>().into_iter().collect::<Vec<_>>();
+        visit_messages(messages, |s, field| {
+            let (hash, _) = text_key(&key, s, field);
+            let cached = memo.texts.entry(hash).or_default();
+            let spans = cached.spans.get_or_insert_with(|| Masked::match_spans(&key, &index, &sizes, s));
+            masked.replace(s, spans)
+        });
+    }
+    *LAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(memo);
     Ok(masked)
 }
 
@@ -403,7 +500,12 @@ mod tests {
         // A later message with no contextual clue, even within a larger word.
         let mut next = vec![json!({"role":"user","content":format!("prefix{secret}suffix")}),
             json!({"role":"assistant","tool_calls":[{"id":"id","function":{"name":"shell","arguments":json!({"value":secret}).to_string()}}]})];
+        let mut repeated = next.clone();
         let two = prepare(&path, &mut next).unwrap();
+        let cached = prepare(&path, &mut repeated).unwrap();
+        assert_eq!(cached.hits, 2);
+        assert_eq!(repeated, next);
+        assert_eq!(cached.originals, two.originals);
         assert_eq!(two.hits, 2);
         assert!(next[0]["content"].as_str().unwrap().contains(&placeholder));
         let mut stream = Stream::default();
@@ -415,7 +517,14 @@ mod tests {
         two.restore_turn(&mut turn);
         assert_eq!(turn.content, secret);
         assert_eq!(serde_json::from_str::<Value>(&turn.tool_calls[0].arguments).unwrap()["value"],secret);
+        // Changing the fingerprint set invalidates cached match positions.
+        let custom = "a custom confidential phrase";
+        let original = || [json!({"role":"user","content":custom})];
+        assert_eq!(prepare(&path, &mut original()).unwrap().hits,0);
+        remember(&path, custom).unwrap();
+        assert_eq!(prepare(&path, &mut original()).unwrap().hits,1);
         clear(&path).unwrap();
+        assert_eq!(prepare(&path, &mut original()).unwrap().hits,0);
         assert_eq!(prepare(&path, &mut [json!({"role":"user","content":secret})]).unwrap().hits,0);
     }
 }

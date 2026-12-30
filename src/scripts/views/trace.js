@@ -143,6 +143,7 @@ function renderRequest(trace, requestIndex) {
     <div class="tr-summary-grid">
       ${stat("请求耗时",fmtDur(elapsed))}${stat("首 token",ttft==null?"—":fmtDur(ttft))}${stat("首 token 后",stream==null?"—":fmtDur(stream))}
       ${stat("重试",tokenFormat(req.retried))}${stat("输出 token",tokenFormat(req.output_tokens))}${stat("输出速率（约）",stream>0&&req.output_tokens!=null?(req.output_tokens/stream*1000).toFixed(1)+" t/s":"—")}
+      ${req.masking_ms==null?"":stat("脱敏",(req.masking_ms===0?"<1 ms":fmtDur(req.masking_ms))+" · "+tokenFormat(req.masked_values)+" 处")}
     </div>${timeline}
     <div class="tr-context-overview">
       <div class="tr-window"><span>上下文窗口 ${reported ? "(服务端输入 token)" : used==null?"":"(估算)"}</span><strong>${tokenFormat(used)} <small>/ ${tokenFormat(windowTokens)} token</small></strong>
