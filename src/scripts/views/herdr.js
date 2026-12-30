@@ -978,6 +978,7 @@ export function initHerdrView(container, hooks = {}) {
   const collapsedFolders = loadCollapsedFolders();
   let agentsCatalog = [];
   let activeSubView = "chat";
+  let chiefContext = null;
   let projectHubCtrl = null;
   function disposeProjectHub() {
     if (projectHubCtrl) {
@@ -1779,6 +1780,13 @@ export function initHerdrView(container, hooks = {}) {
   });
   function switchSubView(viewName, explicitProject = "") {
     if (!isProMode() && isDeveloperView(viewName)) return;
+    // Capture the visible workspace before entering Stella. Do not guess from
+    // an unrelated recent or background session when opening it globally.
+    if (viewName === "chief" && activeSubView !== "chief") {
+      const cwd = isDeveloperView(activeSubView) ? workspaceProject : selectedLocalProject();
+      const sid = activeSubView === "chat" ? store.herdr.selectedSessionId : null;
+      chiefContext = cwd ? {cwd, sessionId: sid?.startsWith("chat-") ? sid : null} : null;
+    }
     const returning = activeSubView === "chief" && viewName !== "chief"
       ? activeTitleEl.querySelector(".chief-title-avatar")?.getBoundingClientRect() : null;
     if (isDeveloperView(viewName)) {
@@ -3280,6 +3288,7 @@ export function initHerdrView(container, hooks = {}) {
         openGalaxiaRoom: (rid) => switchSubView(`galaxia:${rid}`),
         openPlugins: hooks.openPlugins,
         getProjectFolders: () => projectFolders,
+        getContext: () => chiefContext,
         onStateChange: ({feedUpdated = false} = {}) => {
           renderOrchestratorSidebar();
           if (activeSubView === "chief" && !feedUpdated) {

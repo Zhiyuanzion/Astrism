@@ -186,3 +186,44 @@ fn persisted_state_migrates_legacy_name_and_png_avatars() {
         Some("assets/gijinka/codex.webp")
     );
 }
+
+#[tokio::test]
+async fn stella_uses_the_same_panel_session_and_lsp_state_as_the_ui() {
+    let (_cfg, state) = common::test_state();
+    let workspace = TempDir::new().unwrap();
+    let cwd = workspace.path().to_string_lossy().into_owned();
+    let sid = "chat-native-fixture";
+    state.agent_sessions.write().await.push(astrism_lib::commands::herdr::AgentChatSession {
+        id: sid.into(), agent: "native".into(), cwd: cwd.clone(), title: "LSP diagnosis".into(),
+        ..Default::default()
+    });
+    let records = state.config_path.parent().unwrap().join("native_sessions");
+    fs::create_dir_all(&records).unwrap();
+    fs::write(records.join(format!("{sid}.json")), serde_json::to_vec(&json!([{
+        "id":"turn1", "role":"user", "timestamp":null, "blocks":[{"block_type":"text",
+            "text":"rust-analyzer probe", "tool_use_id":null, "tool_name":null,
+            "input_preview":null,"output_preview":null,"is_error":false}]
+    }])).unwrap()).unwrap();
+
+    // Unbound "current" is an empty result, not a global enumeration.
+    let (current, _) = tools::execute(&state, "list_projects", r#"{"scope":"current"}"#).await.unwrap();
+    let current: serde_json::Value = serde_json::from_str(&current).unwrap();
+    assert_eq!(current["scope"], "current");
+    assert_eq!(current["projects"], json!([]));
+    let (all, _) = tools::execute(&state, "list_projects", r#"{"scope":"all"}"#).await.unwrap();
+    assert!(all.contains(workspace.path().file_name().unwrap().to_str().unwrap()));
+
+    let (sessions, _) = tools::execute(&state, "list_sessions", "{}").await.unwrap();
+    assert!(sessions.contains(sid));
+    let (record, _) = tools::execute(&state, "read_session", &json!({"session_id":sid}).to_string()).await.unwrap();
+    assert!(record.contains("rust-analyzer probe"));
+
+    // The default working directory must be normalized just like an explicit one.
+    let (command, _) = tools::execute(&state, "run_command", r#"{"command":"echo stella-ok"}"#).await.unwrap();
+    assert!(command.contains("stella-ok"));
+
+    fs::write(workspace.path().join("main.rs"), "fn main() {}").unwrap();
+    let (lsp, _) = tools::execute(&state, "inspect_lsp", &json!({"path":cwd}).to_string()).await.unwrap();
+    let lsp: serde_json::Value = serde_json::from_str(&lsp).unwrap();
+    assert!(lsp["rows"].as_array().unwrap().iter().any(|row| row["language"] == "rust"));
+}

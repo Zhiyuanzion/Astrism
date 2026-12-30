@@ -26,7 +26,7 @@ let chiefTurn = null;
 let chiefDraft = "";
 const newChiefId = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
 
-export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, isSessionRunning, openHerdrSession, openGalaxiaRoom, openPlugins, getProjectFolders, onStateChange } = {}) {
+export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, agentDisplayName, isSessionRunning, openHerdrSession, openGalaxiaRoom, openPlugins, getProjectFolders, getContext, onStateChange } = {}) {
   ensureGalaxiaStarmapOverlay();
   const chiefName = store.stella.chief_name || "Stella";
   const chiefAvatar = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
@@ -700,6 +700,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
   async function runChief(clean) {
     const feature=pendingFeature("stella");
+    const context = getContext?.();
     const turn = { id: newChiefId(), stopping: false, next: "" };
     chiefTurn = turn;
     store.stella.brainTurnId = turn.id;
@@ -714,8 +715,8 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       paintFeed();
     } else onStateChange?.();
     try {
-      const res = await api.stellaAskBrain(clean, feature?null:buildLiveContextSnapshot(), {
-        cwd:feature?.cwd,irisFeature:feature?.reference,
+      const res = await api.stellaAskBrain(clean, feature?null:buildLiveContextSnapshot(context), {
+        cwd:feature?.cwd || context?.cwd,irisFeature:feature?.reference,
         turnId: turn.id,
         mode: store.stella.brain_mode === "chat" ? "chat" : "work",
         // Local-only metadata for an explicit project lookup; not prompt context.

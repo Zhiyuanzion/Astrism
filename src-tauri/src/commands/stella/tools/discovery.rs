@@ -32,7 +32,7 @@ pub(super) fn normalize_path_key(raw: &str) -> String {
 
 #[derive(Debug, PartialEq, Eq)]
 enum DiscoveryScope {
-    Current(String),
+    Current(Option<String>),
     Search(String),
     All,
 }
@@ -52,16 +52,11 @@ impl Discovery {
             .filter(|s| !s.is_empty());
         let scope = args["scope"].as_str().unwrap_or(if query.is_some() {
             "search"
-        } else if context.cwd.is_some() {
-            "current"
         } else {
-            "all"
+            "current"
         });
         let scope = match scope {
-            "current" => match context.cwd {
-                Some(cwd) => DiscoveryScope::Current(normalize_path_key(cwd)),
-                None => DiscoveryScope::All,
-            },
+            "current" => DiscoveryScope::Current(context.cwd.map(normalize_path_key)),
             "search" => {
                 let q = query.ok_or("search 需要具体项目名称或路径")?;
                 if q.chars().count() > 256 {
@@ -84,7 +79,7 @@ impl Discovery {
     }
     pub(super) fn matches(&self, raw: &str) -> bool {
         match &self.scope {
-            DiscoveryScope::Current(cwd) => normalize_path_key(raw) == *cwd,
+            DiscoveryScope::Current(cwd) => cwd.as_ref().is_some_and(|cwd| normalize_path_key(raw) == *cwd),
             DiscoveryScope::Search(query) => normalize_path_key(raw).contains(query),
             DiscoveryScope::All => true,
         }
