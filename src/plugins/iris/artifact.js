@@ -15,17 +15,17 @@ export function renderArtifact(body, source, meta) {
   const data = escapeHtml(JSON.stringify({ ...meta, source }));
   const title = meta.title || "Iris " + meta.tier[0].toUpperCase() + meta.tier.slice(1);
   return `<dialog role="group" class="iris-artifact" aria-label="${escapeHtml(title)}" data-iris-artifact="${data}">
-    <div class="iris-artifact-bar">
-      <span class="iris-artifact-title">${escapeHtml(title)}</span>
+    <header class="iris-artifact-bar">
+      <strong class="iris-artifact-title">${escapeHtml(title)}</strong>
       <span class="iris-artifact-modified" hidden>本地修改</span>
-      <button type="button" class="iris-artifact-tool" data-artifact-edit aria-label="编辑源代码" title="编辑源代码" aria-pressed="false">${icons.edit}</button>
-      <button type="button" class="iris-artifact-tool" data-artifact-expand aria-label="展开预览" title="展开预览">${icons.expand}</button>
-    </div>
+      <button type="button" class="msg-action-btn iris-artifact-tool" data-artifact-edit aria-label="编辑源代码" title="编辑源代码" aria-pressed="false">${icons.edit}</button>
+      <button type="button" class="msg-action-btn iris-artifact-tool" data-artifact-expand aria-label="展开预览" title="展开预览">${icons.expand}</button>
+    </header>
     <div class="iris-artifact-layout">
       <div class="iris-artifact-source" hidden>
         <div class="iris-artifact-source-head"><strong>${escapeHtml(labels[meta.format] || "源代码")}</strong>
           <button type="button" class="btn btn-sm" data-artifact-reset>恢复原版</button>
-          <button type="button" class="btn btn-sm btn-primary" data-artifact-run>应用并预览</button>
+          <button type="button" class="btn btn-sm btn-primary" data-artifact-run>预览</button>
         </div>
         <textarea spellcheck="false" aria-label="Iris 源代码"></textarea>
         <p class="iris-artifact-status" role="status" aria-live="polite"></p>
@@ -114,7 +114,7 @@ export function hydrateArtifact(el, options, renderPreview, hydratePreview) {
       textarea.value = current;
       const saved = saveSource(meta, current);
       status.textContent = current === meta.source ? "已恢复原版" :
-        saved ? "已保存本地修改 · 不改变原消息" : "已应用 · 本次预览有效";
+        saved ? "已保存" : "仅本次预览";
       status.classList.remove("is-error");
     } catch (error) {
       status.textContent = String(error?.message || error);
@@ -132,12 +132,12 @@ export function hydrateArtifact(el, options, renderPreview, hydratePreview) {
     // Neither transition moves the preview DOM or remounts its iframe.
     if (next) {
       el.setAttribute("role", "dialog");
+      el.classList.add("panel-file-view", "is-expanded");
       el.showModal();
-      el.classList.add("is-expanded");
     } else {
       el.close();
       el.setAttribute("role", "group");
-      el.classList.remove("is-expanded");
+      el.classList.remove("panel-file-view", "is-expanded");
     }
     expand.innerHTML = next ? icons.collapse : icons.expand;
     expand.title = next ? "收起预览" : "展开预览";
@@ -168,7 +168,7 @@ export function hydrateArtifact(el, options, renderPreview, hydratePreview) {
   const dispose = () => {
     if (signal.aborted) return;
     if (expanded && el.open) el.close();
-    el.classList.remove("is-expanded");
+    el.classList.remove("panel-file-view", "is-expanded");
     el.setAttribute("role", "group");
     expand.innerHTML = icons.expand;
     expand.title = "展开预览";

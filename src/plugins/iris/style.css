@@ -973,14 +973,13 @@
   font-size: 13px;
   overflow: visible;
 }
+/* Adopt the file-preview dialog, existing chat action buttons and controls. */
 .iris-artifact-bar, .iris-artifact-source-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  background: var(--surface-subtle);
-  border-radius: var(--radius-md);
+  padding: 4px 2px;
+  flex: none;
 }
 .iris-artifact-title {
   flex: 1;
@@ -995,49 +994,37 @@
   font-size: 11px;
   white-space: nowrap;
 }
-.iris-artifact-tool {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: var(--control-radius);
-  color: var(--ink-soft);
-  cursor: pointer;
-}
 .iris-artifact-tool svg { width: 15px; height: 15px; }
-.iris-artifact-tool:hover, .iris-artifact-tool[aria-pressed="true"] {
-  border-color: var(--line);
-  background: var(--surface-hover);
-  color: var(--ink);
+.iris-artifact-tool[aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--blue);
 }
-.iris-artifact.is-expanded {
+.iris-artifact.panel-file-view.is-expanded {
   position: fixed;
   inset: 0;
   width: min(1240px, calc(100vw - 40px));
   height: min(860px, calc(100dvh - 40px));
   max-height: none;
-  padding: 12px;
+  padding: 0;
   margin: auto;
   border: 1px solid var(--line-strong);
+  background: var(--surface-glass);
   border-radius: var(--radius-lg);
-  background: var(--surface-paper);
   box-shadow: var(--shadow-lift);
   display: flex;
   flex-direction: column;
-  gap: 8px;
   overflow: hidden;
 }
-.iris-artifact::backdrop { background: rgba(10, 15, 30, .48); backdrop-filter: blur(4px); }
+.iris-artifact.is-expanded .iris-artifact-bar {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
 .iris-artifact-layout { min-width: 0; min-height: 0; }
 .iris-artifact.is-expanded .iris-artifact-layout {
   flex: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  padding: 12px;
   overflow: hidden;
 }
 .iris-artifact.is-expanded.is-editing .iris-artifact-layout { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 12px; }
@@ -1049,7 +1036,7 @@
   gap: 6px;
 }
 .iris-artifact-source[hidden], .iris-artifact-modified[hidden] { display: none; }
-.iris-artifact-source-head strong { flex: 1; min-width: 0; }
+.iris-artifact-source-head strong { flex: 1; min-width: 0; color: var(--ink-soft); font-size: 12px; }
 .iris-artifact-source textarea {
   min-width: 0;
   min-height: 160px;
@@ -1059,9 +1046,9 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: var(--surface-canvas);
+  background: var(--surface-input);
   color: var(--ink);
-  font: 12px/1.55 var(--font-mono);
+  font: 13px/1.6 var(--font-mono);
   resize: vertical;
   tab-size: 2;
 }
@@ -1069,9 +1056,20 @@
 .iris-artifact-status { min-height: 1.4em; margin: 0; color: var(--ink-muted); font-size: 11px; overflow-wrap: anywhere; }
 .iris-artifact-status.is-error { color: var(--danger); }
 .iris-artifact.is-expanded .iris-artifact-preview { overflow: auto; min-width: 0; min-height: 0; }
-.iris-artifact.is-expanded .iris-boost-frame { max-height: none; }
+/* Expanded means the actual Boost canvas expands, never just the surrounding dialog. */
+.iris-artifact.is-expanded .iris-boost-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  margin: 0;
+}
+.iris-artifact.is-expanded .iris-boost-title { display: none; }
+.iris-artifact.is-expanded .iris-boost-frame-wrap { flex: 1; min-height: 0; }
+.iris-artifact.is-expanded .iris-boost-frame { height: 100% !important; min-height: 0; max-height: none; }
+.iris-artifact.is-expanded .iris-root { margin: 0; }
+
 .iris-artifact:not(.is-expanded) .iris-artifact-source { margin-top: 8px; }
 @media (max-width: 800px) {
-  .iris-artifact.is-expanded { width: calc(100vw - 20px); height: calc(100dvh - 20px); }
+  .iris-artifact.panel-file-view.is-expanded { width: calc(100vw - 20px); height: calc(100dvh - 20px); }
   .iris-artifact.is-expanded.is-editing .iris-artifact-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
 }
