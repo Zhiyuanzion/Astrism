@@ -15,6 +15,7 @@ pub(crate) mod project_editor;
 pub mod file_preview;
 pub mod run_control;
 pub mod transcripts;
+pub mod updater;
 
 use crate::models::{AppState, HubConfig};
 use std::sync::atomic::{AtomicU64, Ordering};

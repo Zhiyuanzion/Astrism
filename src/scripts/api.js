@@ -1394,6 +1394,52 @@ export const api = {
       debug: false,
     }));
   },
+  async checkUpdate(channel = "release") {
+    if (!isTauriEnv()) {
+      const isCi = channel === "ci";
+      return {
+        channel: isCi ? "ci" : "release",
+        current_version: "0.0.2-alpha",
+        latest_version: isCi ? "0.0.3-ci.12" : "0.0.3",
+        tag_name: isCi ? "v0.0.3-ci.12" : "v0.0.3",
+        name: isCi ? "Astrism CI Build #12" : "Astrism v0.0.3",
+        body: isCi
+          ? "### CI 预览构建\n- 包含最新 `main` 分支的模型网关与更新通道改动。"
+          : "### 正式版更新\n- 模型网关独立页面与多提供商支持\n- Release / CI 双通道应用内更新",
+        published_at: new Date().toISOString(),
+        html_url: "https://github.com/Zhiyuanzion/Astrism/releases",
+        prerelease: isCi,
+        has_update: true,
+        asset: {
+          name: isCi ? "astrism-windows-x64-ci.exe" : "astrism-windows-x64.exe",
+          download_url: "https://github.com/Zhiyuanzion/Astrism/releases/download/v0.0.3/astrism.exe",
+          size: 14_820_000,
+          content_type: "application/octet-stream",
+          install_kind: "portable_exe",
+        },
+        checked_at_ms: Date.now(),
+      };
+    }
+    return invokeCmd("hub_check_update", { channel });
+  },
+  async installUpdate({ downloadUrl, assetName, installKind, expectedSize = null }) {
+    if (!isTauriEnv()) {
+      throw new Error("浏览器预览模式无法替换本地二进制，请在桌面端运行更新");
+    }
+    return invokeCmd("hub_download_and_install_update", {
+      downloadUrl,
+      assetName,
+      installKind,
+      expectedSize,
+    });
+  },
+  async openReleaseUrl(url) {
+    if (!isTauriEnv()) {
+      window.open(url, "_blank", "noopener");
+      return;
+    }
+    return invokeCmd("hub_open_release_url", { url });
+  },
   async setNativeTheme(dark, vibrancy = null, iconDark = null) {
     const payload = { dark: Boolean(dark) };
     if (typeof vibrancy === "string" && vibrancy) payload.vibrancy = vibrancy;

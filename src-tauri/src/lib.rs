@@ -300,7 +300,7 @@ struct AppInfoPayload {
 fn hub_get_app_info() -> AppInfoPayload {
     AppInfoPayload {
         name: "Astrism",
-        version: env!("CARGO_PKG_VERSION"),
+        version: env!("ASTRISM_BUILD_VERSION"),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         debug: cfg!(debug_assertions),
@@ -434,7 +434,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::with_id("hub-tray")
                 .menu(&menu)
-                .tooltip(concat!("Astrism v", env!("CARGO_PKG_VERSION")))
+                .tooltip(concat!("Astrism v", env!("ASTRISM_BUILD_VERSION")))
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
@@ -568,6 +568,9 @@ pub fn run() {
             hub_focus_window,
             hub_get_window_state,
             hub_get_app_info,
+            commands::updater::hub_check_update,
+            commands::updater::hub_download_and_install_update,
+            commands::updater::hub_open_release_url,
             commands::project_files::project_files_pick,
             commands::project_files::project_files_list,
             commands::project_files::project_files_preview,

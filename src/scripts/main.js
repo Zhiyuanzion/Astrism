@@ -13,7 +13,8 @@ import {
 } from "./store.js";
 import { FONT_MIN, FONT_MAX, applyUiPrefsToDocument, isProMode, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
 import { copyWithButtonFeedback, renderHighlightedMatch } from "./ui-utils.js";
-import { initModelGateway, mountModelGateway } from "./views/model-gateway.js";
+import { initModelGateway, mountModelGatewayPage } from "./views/model-gateway.js";
+import { initAppUpdater } from "./views/updater.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
 import { messageIcon } from "./views/herdr-messages.js";
@@ -93,10 +94,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           <span>桌面与核心</span>
         </button>
-        <button type="button" class="dsh-nav-btn" data-stab="gateway" role="tab" aria-selected="false">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h1m-1 9h1"/></svg>
-          <span>模型网关</span>
-        </button>
         <div class="dsh-nav-sep"></div>
         <button type="button" class="dsh-nav-btn" data-manage-plugins>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></svg>
@@ -105,7 +102,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       </aside>
 
       <div class="dsh-settings-body">
-        <div class="dsh-settings-pane is-hidden" data-spane="gateway"></div>
         <div class="dsh-settings-pane" data-spane="general">
           <div class="dsh-row">
             <div class="dsh-row-meta">
@@ -241,6 +237,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
               <input class="input input-mono" id="cfg-herdr-hc-path" name="herdr_hc_path" type="text" placeholder="例如 C:\\Users\\you\\AppData\\Local\\Programs\\herdr-core\\hc.exe" />
             </div>
           </form>
+          <div class="dsh-row dsh-row-block" id="settings-updater-host"></div>
           <div class="dsh-row about-card">
             <div class="about-brand">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -272,7 +269,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
   const themeSeg = container.querySelector("#settings-theme-seg");
   const agentsListEl = container.querySelector("#settings-agents-list");
   const navEl = container.querySelector("#settings-nav");
-  const gatewayView = mountModelGateway(container.querySelector('[data-spane="gateway"]'));
   let lastEnabledVibrancy = readUiPrefs().vibrancy !== "off" ? readUiPrefs().vibrancy : "acrylic";
 
   navEl?.addEventListener("click", (e) => {
@@ -288,8 +284,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       pane.classList.toggle("is-hidden", pane.dataset.spane !== target);
     }
     if (target === "agents") loadAgents();
-    if (target === "gateway") gatewayView.refresh();
-    saveBtn.hidden = resetBtn.hidden = target === "gateway";
   });
 
   const modeToggle = document.getElementById("interface-mode-toggle");
@@ -575,7 +569,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
   return { syncForm, syncThemeSeg, loadAgents };
 }
 
-function initQuickSearch({ switchView, openHerdrSession, openChief, openGalaxiaRoom, quickEntries, pluginEntries }) {
+function initQuickSearch({ switchView, openHerdrSession, openChief, openGalaxiaRoom, quickEntries, pluginEntries, isGatewayHidden, openUpdater }) {
   const backdrop = document.createElement("div");
   backdrop.className = "hub-search-backdrop is-hidden";
   backdrop.innerHTML = `
@@ -602,6 +596,22 @@ function initQuickSearch({ switchView, openHerdrSession, openChief, openGalaxiaR
   function collectEntries(query) {
     const q = query.trim().toLowerCase();
     const out = quickEntries(query.trim()).map(item => ({...item,run:() => {switchView("herdr"); item.run();}}));
+    if (!isGatewayHidden?.() && (!q || q === ">" || "模型网关 gateway providers usage".includes(q.replace(/^>\s*/, "")))) {
+      out.push({
+        kind: "视图",
+        title: "模型网关",
+        sub: "提供商配置、模型目录与请求用量统计",
+        run: () => switchView("gateway"),
+      });
+    }
+    if (!q || q === ">" || "检查更新 update release ci".includes(q.replace(/^>\s*/, ""))) {
+      out.push({
+        kind: "系统",
+        title: "检查应用更新 (Release / CI)",
+        sub: "查看 GitHub Releases 与 CI 构建更新并一键安装",
+        run: () => openUpdater?.(),
+      });
+    }
     if (q.startsWith(">")) return [...out,...pluginEntries(q)];
     const searchBody = q && out.pop();
     out.push(...pluginEntries(q));
@@ -823,12 +833,15 @@ async function bootstrap() {
     trace: document.getElementById("view-trace"),
     bridge: document.getElementById("view-bridge"),
     herdr: document.getElementById("view-herdr"),
+    gateway: document.getElementById("view-gateway"),
     plugins: document.getElementById("view-plugins"),
     settings: document.getElementById("view-settings"),
   };
-  initModelGateway(() => {
-    if (views.settings.classList.contains("is-hidden")) switchView("settings");
-    views.settings.querySelector('[data-stab="gateway"]')?.click();
+  const gatewayService = initModelGateway(() =>
+    switchView(gatewayService.settings?.magpieEnabled ? (Object.hasOwn(views, "magpie") ? "magpie" : "plugins") : "gateway")
+  );
+  const gatewayPage = mountModelGatewayPage(views.gateway, {
+    openMagpie: () => switchView("magpie"),
   });
   installHeadPortraits();
   const herdrCtrl = initHerdrView(views.herdr, {
@@ -918,6 +931,10 @@ async function bootstrap() {
     () => applyTheme(currentTheme()),
     launchOnboarding
   );
+  const appUpdater = initAppUpdater({
+    topbarBtn: document.getElementById("btn-app-update"),
+    settingsHost: views.settings.querySelector("#settings-updater-host"),
+  });
   settingsCtrl.syncForm(store.config);
   applyTheme(currentTheme());
   window.addEventListener("astrism:ui-prefs", () => {
@@ -952,6 +969,21 @@ async function bootstrap() {
 
   let lastMainView = "herdr";
   const proViews = new Set(Array.from(document.querySelectorAll(".rail-btn[data-pro-only]"), btn => btn.dataset.view));
+  const gatewayRailBtn = document.querySelector('.rail-btn[data-view="gateway"]');
+  function syncGatewayVisibility() {
+    const hidden = Boolean(gatewayService.settings?.magpieEnabled);
+    if (gatewayRailBtn) {
+      gatewayRailBtn.hidden = hidden;
+      gatewayRailBtn.classList.toggle("is-hidden", hidden);
+    }
+    if (hidden) {
+      const fallback = Object.hasOwn(views, "magpie") ? "magpie" : "herdr";
+      if (lastMainView === "gateway") lastMainView = fallback;
+      if (store.activeView === "gateway") switchView(fallback);
+    }
+  }
+  gatewayService.subscribe(syncGatewayVisibility);
+  syncGatewayVisibility();
   window.addEventListener("astrism:ui-prefs", () => {
     if (!isProMode() && proViews.has(store.activeView)) switchView("herdr");
   });
@@ -977,6 +1009,9 @@ async function bootstrap() {
   });
 
   function switchView(name,id) {
+    if (name === "gateway" && gatewayService.settings?.magpieEnabled) {
+      name = Object.hasOwn(views, "magpie") ? "magpie" : "herdr";
+    }
     if (!isProMode() && proViews.has(name)) name = "herdr";
     if (!Object.hasOwn(views,name)) name="plugins";
     if (name === "settings") {
@@ -998,6 +1033,7 @@ async function bootstrap() {
     store.activeView = name;
     plugins.emit("view",name);
     if (name==="plugins") pluginPanel.show(id);
+    if (name==="gateway") gatewayPage.refresh();
     if (name==="trace") trace.show(); else trace.hide();
     if (name==="bridge") bridge.show(); else bridge.hide();
     for (const [key, el] of Object.entries(views)) {
@@ -1017,6 +1053,11 @@ async function bootstrap() {
     pluginEntries: plugins.search,
     openChief: () => herdrCtrl.openChief(),
     openGalaxiaRoom: (rid) => herdrCtrl.openGalaxiaRoom(rid),
+    isGatewayHidden: () => Boolean(gatewayService.settings?.magpieEnabled),
+    openUpdater: () => {
+      appUpdater.openModal();
+      void appUpdater.check({ openModalOnUpdate: true });
+    },
   });
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-quick-search]")) quickSearch.open();
@@ -1080,6 +1121,7 @@ async function bootstrap() {
     try {
       await Promise.allSettled([
         () => herdrCtrl.refresh(),
+        () => gatewayService.refresh(),
         () => plugins.refreshAll(),
       ].map(run => Promise.resolve().then(run)));
     } finally {

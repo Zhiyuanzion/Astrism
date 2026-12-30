@@ -1,11 +1,15 @@
-//! Astrism's OpenAI-compatible model transport. Magpie is an optional provider, not the transport owner.
+//! Astrism's multi-provider model transport. Magpie is an optional provider, not the transport owner.
+mod protocols;
+mod usage;
+
 use crate::models::AppState;
+pub use protocols::Protocol;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 fn pick_str(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
     for k in keys {
         if let Some(v) = obj.get(*k) {
@@ -151,10 +155,19 @@ pub async fn list_endpoint_models(
     cfg: &Endpoint,
 ) -> Result<Vec<ModelItem>, String> {
     let clean_base = cfg.base_url.as_str();
-    let url = format!("{clean_base}/models");
     let effective_token = Some(cfg.token.as_str());
-    let mut models = match get_json(http, &url, effective_token).await {
-        Ok(payload) => normalize_models_payload(&payload),
+    let fetched = match cfg.protocol {
+        Protocol::Anthropic => protocols::list_anthropic_models(http, clean_base, &cfg.token).await,
+        Protocol::Gemini => protocols::list_gemini_models(http, clean_base, &cfg.token).await,
+        Protocol::Openai => {
+            let url = format!("{clean_base}/models");
+            get_json(http, &url, effective_token)
+                .await
+                .map(|payload| normalize_models_payload(&payload))
+        }
+    };
+    let mut models = match fetched {
+        Ok(rows) => rows,
         Err(_) if !cfg.manual_models().is_empty() => vec![],
         Err(e) => return Err(e),
     };
@@ -667,6 +680,13 @@ fn apply_refused_params_to_payload(
     dropped
 }
 
+struct TurnMetrics {
+    ttft_ms: Option<u64>,
+    duration_ms: u64,
+    retried: u32,
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn stream_chat_with_tools(
     http: &reqwest::Client,
@@ -678,11 +698,86 @@ pub(super) async fn stream_chat_with_tools(
     timeout_secs: Option<u64>,
     delta_sink: &dyn super::DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
+    stream_chat_with_tools_metered(
+        http,
+        cfg,
+        preferred_model,
+        reasoning_effort,
+        messages,
+        tools,
+        timeout_secs,
+        delta_sink,
+    )
+    .await
+    .map(|(turn, _)| turn)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_chat_with_tools_metered(
+    http: &reqwest::Client,
+    cfg: &Endpoint,
+    preferred_model: &str,
+    reasoning_effort: Option<&str>,
+    messages: Vec<Value>,
+    tools: Option<&[Value]>,
+    timeout_secs: Option<u64>,
+    delta_sink: &dyn super::DeltaSink,
+) -> Result<(ChatCompletionTurn, TurnMetrics), String> {
+    let started_at = Instant::now();
     let clean_base = cfg.base_url.trim().trim_end_matches('/');
     if clean_base.is_empty() {
         return Err("模型网关服务地址不能为空".to_string());
     }
     let model = resolve_model(http, cfg, preferred_model).await?;
+
+    match cfg.protocol {
+        Protocol::Anthropic => {
+            let (turn, ttft_ms) = protocols::stream_anthropic_chat(
+                http,
+                cfg,
+                &model,
+                reasoning_effort,
+                messages,
+                tools,
+                timeout_secs,
+                delta_sink,
+                started_at,
+            )
+            .await?;
+            return Ok((
+                turn,
+                TurnMetrics {
+                    ttft_ms,
+                    duration_ms: started_at.elapsed().as_millis() as u64,
+                    retried: 0,
+                },
+            ));
+        }
+        Protocol::Gemini => {
+            let (turn, ttft_ms) = protocols::stream_gemini_chat(
+                http,
+                cfg,
+                &model,
+                reasoning_effort,
+                messages,
+                tools,
+                timeout_secs,
+                delta_sink,
+                started_at,
+            )
+            .await?;
+            return Ok((
+                turn,
+                TurnMetrics {
+                    ttft_ms,
+                    duration_ms: started_at.elapsed().as_millis() as u64,
+                    retried: 0,
+                },
+            ));
+        }
+        Protocol::Openai => {}
+    }
+
     let collaboration = timeout_secs.is_none();
     // Resolve aliases with the normal short-lived service client. The
     // actual model request instead uses a separate idle-based client.
@@ -783,6 +878,7 @@ pub(super) async fn stream_chat_with_tools(
     let mut pending = Vec::new();
     let mut accumulated = String::new();
     let mut acc = StreamAccumulator::default();
+    let mut ttft_ms: Option<u64> = None;
     loop {
         let chunk = resp
             .chunk()
@@ -794,6 +890,9 @@ pub(super) async fn stream_chat_with_tools(
             raw_buf.extend_from_slice(bytes);
         }
         for ev in chat_stream_events(&mut pending, bytes, &mut acc) {
+            if ttft_ms.is_none() {
+                ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+            }
             match ev {
                 StreamEvent::Text(delta) => {
                     accumulated.push_str(&delta);
@@ -803,6 +902,9 @@ pub(super) async fn stream_chat_with_tools(
                     delta_sink.emit_thinking(&delta).await;
                 }
             }
+        }
+        if ttft_ms.is_none() && !acc.tool_calls.is_empty() {
+            ttft_ms = Some(started_at.elapsed().as_millis() as u64);
         }
         if let Some(error) = &acc.stream_error {
             return Err(format!("模型网关 模型流失败：{}；未自动重试", super::service_message(error, &cfg.token)));
@@ -824,6 +926,9 @@ pub(super) async fn stream_chat_with_tools(
             if let Some(txt) = choice["message"]["content"].as_str() {
                 accumulated = txt.to_string();
                 if !accumulated.is_empty() {
+                    if ttft_ms.is_none() {
+                        ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                    }
                     delta_sink.emit(&accumulated, &accumulated).await;
                 }
             }
@@ -847,34 +952,63 @@ pub(super) async fn stream_chat_with_tools(
     let cached_tokens = acc.cached_tokens.filter(|&c| prompt_tokens.is_some_and(|n| c <= n));
     let completion_tokens = acc.completion_tokens;
     let tool_calls = acc.finish();
-    Ok(ChatCompletionTurn {
-        content: accumulated,
-        tool_calls,
-        finish_reason,
-        prompt_tokens,
-        cached_tokens,
-        completion_tokens,
-        model,
-    })
+    Ok((
+        ChatCompletionTurn {
+            content: accumulated,
+            tool_calls,
+            finish_reason,
+            prompt_tokens,
+            cached_tokens,
+            completion_tokens,
+            model,
+        },
+        TurnMetrics {
+            ttft_ms,
+            duration_ms: started_at.elapsed().as_millis() as u64,
+            retried: retries as u32,
+        },
+    ))
 }
 
 
 
-/// The direct endpoint follows the OpenAI-compatible API base URL convention
-/// (e.g. https://api.openai.com/v1 or http://localhost:11434/v1).
+fn default_true() -> bool {
+    true
+}
+
+/// The direct endpoint supports OpenAI-compatible, Anthropic Messages, and Google Gemini protocols.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Config {
     providers: Vec<Provider>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Provider {
     id: String,
     name: String,
+    preset: String,
+    protocol: Protocol,
     url: String,
     token: String,
     models: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+impl Default for Provider {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            preset: String::new(),
+            protocol: Protocol::Openai,
+            url: String::new(),
+            token: String::new(),
+            models: String::new(),
+            enabled: true,
+        }
+    }
 }
 
 // One-time read of the old single-endpoint config; subsequent saves use providers only.
@@ -892,8 +1026,9 @@ impl<'de> Deserialize<'de> for Config {
         let old = Stored::deserialize(d)?;
         Ok(Self { providers: old.providers.unwrap_or_else(|| {
             if old.url.is_empty() { vec![] } else {
-                vec![Provider { id: "direct".into(), name: "直连".into(), url: old.url,
-                    token: old.token, models: old.models }]
+                vec![Provider { id: "direct".into(), name: "直连".into(), preset: "custom".into(),
+                    protocol: Protocol::Openai, url: old.url,
+                    token: old.token, models: old.models, enabled: true }]
             }
         })})
     }
@@ -904,6 +1039,7 @@ pub(crate) struct Endpoint {
     base_url: String,
     token: String,
     direct: bool,
+    protocol: Protocol,
     models: String,
     id: String,
     name: String,
@@ -915,6 +1051,7 @@ impl Endpoint {
             base_url: format!("{}/v1", url.trim_end_matches('/')),
             token,
             direct: false,
+            protocol: Protocol::Openai,
             models: String::new(),
             id: "magpie".into(),
             name: "Magpie".into(),
@@ -923,6 +1060,7 @@ impl Endpoint {
 
     fn native(cfg: &Provider) -> Self {
         Self { base_url: cfg.url.clone(), token: cfg.token.clone(), direct: true,
+            protocol: cfg.protocol,
             models: cfg.models.clone(), id: cfg.id.clone(), name: cfg.name.clone() }
     }
 
@@ -952,7 +1090,7 @@ impl Endpoint {
 }
 
 pub(crate) fn available(cfg: &super::PluginConfig) -> bool {
-    !cfg.gateway.providers.is_empty() || !cfg.is_plugin_disabled("magpie")
+    cfg.gateway.providers.iter().any(|p| p.enabled) || !cfg.is_plugin_disabled("magpie")
 }
 
 fn endpoint(cfg: &super::PluginConfig, model: &str) -> Result<Endpoint, String> {
@@ -966,17 +1104,22 @@ fn endpoint(cfg: &super::PluginConfig, model: &str) -> Result<Endpoint, String> 
         return Ok(Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone()));
     }
     if let Some(id) = native_id {
-        return cfg.gateway.providers.iter().find(|p| p.id == id).map(Endpoint::native)
-            .ok_or_else(|| format!("模型提供方 {id} 不存在，请重新选择模型"));
+        let provider = cfg.gateway.providers.iter().find(|p| p.id == id)
+            .ok_or_else(|| format!("模型提供方 {id} 不存在，请重新选择模型"))?;
+        if !provider.enabled {
+            return Err(format!("模型提供方 {} 已停用，请先启用或切换模型", provider.name));
+        }
+        return Ok(Endpoint::native(provider));
     }
     if model.starts_with("magpie/") || model.starts_with("magpie:") {
         return Err("Magpie 已关闭，请重新选择原生网关模型".into());
     }
-    // A sole provider can still serve explicit raw model IDs in CLI calls.
-    if cfg.gateway.providers.len() == 1 && !model.trim().is_empty() {
-        return Ok(Endpoint::native(&cfg.gateway.providers[0]));
+    // A sole enabled provider can still serve explicit raw model IDs in CLI calls.
+    let enabled_providers: Vec<&Provider> = cfg.gateway.providers.iter().filter(|p| p.enabled).collect();
+    if enabled_providers.len() == 1 && !model.trim().is_empty() {
+        return Ok(Endpoint::native(enabled_providers[0]));
     }
-    Err("请在设置 → 模型网关配置提供方并选择模型".into())
+    Err("请在模型网关配置并启用提供方后选择模型".into())
 }
 
 pub(crate) fn selected_secret(cfg: &super::PluginConfig, model: &str) -> String {
@@ -995,7 +1138,7 @@ pub(crate) async fn warm_context_window(http: &reqwest::Client, cfg: &super::Plu
 
 async fn catalog_report(http: &reqwest::Client, cfg: &super::PluginConfig) -> (Vec<ModelItem>, Vec<String>) {
     let routes: Vec<_> = if cfg.is_plugin_disabled("magpie") {
-        cfg.gateway.providers.iter().map(Endpoint::native).collect()
+        cfg.gateway.providers.iter().filter(|p| p.enabled).map(Endpoint::native).collect()
     } else {
         vec![Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone())]
     };
@@ -1033,97 +1176,128 @@ pub(crate) async fn complete(
     tools: Option<&[Value]>, sink: &dyn super::DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
     let route = endpoint(&state.config.read().await.plugins, model)?;
-    let turn = if route.direct {
-        stream_chat_with_tools(&state.http,&route,route.model_id(model),effort,messages,tools,None,sink).await?
+    let started_at = Instant::now();
+    let (agent, session) = sink.source();
+    let wire_model = route.model_id(model).to_string();
+    let result = if route.direct {
+        stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink).await
     } else {
         let (_cfg, mut changed) = super::permit(state, &super::magpie::PLUGIN, None).await?;
         let route = Endpoint::magpie(_cfg.magpie.magpie_url.clone(), _cfg.magpie.magpie_token.clone());
         tokio::select! {
             biased;
             _=changed.changed()=>Err("Magpie 配置已更新".into()),
-            response=stream_chat_with_tools(&state.http,&route,route.model_id(model),effort,messages,tools,None,sink)=>response,
-        }?
+            response=stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink)=>response,
+        }
     };
-    if let Err(e) = record_usage(&usage_path(state), &route, &turn) {
-        eprintln!("保存本地模型用量失败: {e}");
+    match result {
+        Ok((turn, metrics)) => {
+            if let Err(e) = record_usage_full(
+                &usage_path(state),
+                &route,
+                &turn,
+                &metrics,
+                agent,
+                session.unwrap_or(""),
+            ) {
+                eprintln!("保存本地模型用量失败: {e}");
+            }
+            Ok(turn)
+        }
+        Err(err) => {
+            let entry = usage::UsageRecord {
+                time_ms: crate::models::now_ms(),
+                route: route.label().into(),
+                provider_id: route.id.clone(),
+                model: wire_model,
+                agent: agent.to_string(),
+                session: session.unwrap_or("").to_string(),
+                status: "error".into(),
+                error: Some(super::service_message(&err, &route.token)),
+                retried: 0,
+                ttft_ms: None,
+                duration_ms: Some(started_at.elapsed().as_millis() as u64),
+                cost: Some(0.0),
+                input: None,
+                output: None,
+                cached: None,
+            };
+            if let Err(e) = usage::append_record(&usage_path(state), &entry) {
+                eprintln!("保存本地模型错误日志失败: {e}");
+            }
+            Err(err)
+        }
     }
-    Ok(turn)
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Usage {
-    time_ms: u64,
-    route: String,
-    #[serde(default)]
-    provider_id: String,
-    model: String,
-    input: Option<usize>,
-    output: Option<usize>,
-    cached: Option<usize>,
 }
 
 fn usage_path(state: &AppState) -> std::path::PathBuf {
     state.config_path.with_file_name("model-usage.jsonl")
 }
 
-fn record_usage(path: &std::path::Path, route: &Endpoint, turn: &ChatCompletionTurn) -> Result<(), String> {
-    use std::io::Write;
-    let entry = Usage {
-        time_ms: crate::models::now_ms(), route: route.label().into(), provider_id: route.id.clone(), model: turn.model.clone(),
-        input: turn.prompt_tokens, output: turn.completion_tokens, cached: turn.cached_tokens,
+fn record_usage_full(
+    path: &std::path::Path,
+    route: &Endpoint,
+    turn: &ChatCompletionTurn,
+    metrics: &TurnMetrics,
+    agent: &str,
+    session: &str,
+) -> Result<(), String> {
+    let cost = usage::estimate_cost(
+        &turn.model,
+        turn.prompt_tokens,
+        turn.completion_tokens,
+        turn.cached_tokens,
+    );
+    let entry = usage::UsageRecord {
+        time_ms: crate::models::now_ms(),
+        route: route.label().into(),
+        provider_id: route.id.clone(),
+        model: turn.model.clone(),
+        agent: agent.to_string(),
+        session: session.to_string(),
+        status: "ok".into(),
+        error: None,
+        retried: metrics.retried,
+        ttft_ms: metrics.ttft_ms,
+        duration_ms: Some(metrics.duration_ms),
+        cost: Some(cost),
+        input: turn.prompt_tokens,
+        output: turn.completion_tokens,
+        cached: turn.cached_tokens,
     };
-    let mut bytes = serde_json::to_vec(&entry).map_err(|e|e.to_string())?;
-    bytes.push(b'\n');
-    // One append per provider response, including TUI processes. Avoid rewriting
-    // a shared rolling aggregate which can lose another process's usage.
-    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e|e.to_string())?; }
-    std::fs::OpenOptions::new().create(true).append(true).open(path)
-        .and_then(|mut f| f.write_all(&bytes)).map_err(|e|e.to_string())
+    usage::append_record(path, &entry)
 }
 
-#[derive(Default, Serialize)]
-struct UsageTotals {
-    requests: u64,
-    input_reports: u64,
-    output_reports: u64,
-    cache_reports: u64,
-    input: u64,
-    output: u64,
-    cached: u64,
+#[cfg(test)]
+fn record_usage(path: &std::path::Path, route: &Endpoint, turn: &ChatCompletionTurn) -> Result<(), String> {
+    record_usage_full(
+        path,
+        route,
+        turn,
+        &TurnMetrics { ttft_ms: None, duration_ms: 0, retried: 0 },
+        "astrism",
+        "",
+    )
 }
 
 fn usage_totals(path: &std::path::Path) -> Result<Value, String> {
-    use std::io::BufRead;
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!([])),
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut totals = BTreeMap::<(String,String), (String,UsageTotals)>::new();
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line.map_err(|e|e.to_string())?;
-        // A truncated final line after an abrupt process exit isn't a usage report.
-        let Ok(entry) = serde_json::from_str::<Usage>(&line) else { continue; };
-        let id = if entry.provider_id.is_empty() {
-            match entry.route.as_str() { "Astrism" => "direct".into(), "Magpie" => "magpie".into(), _ => entry.route.clone() }
-        } else { entry.provider_id };
-        let (name, total) = totals.entry((id,entry.model)).or_default();
-        *name = entry.route;
-        total.requests += 1;
-        if let Some(n) = entry.input { total.input_reports += 1; total.input += n as u64; }
-        if let Some(n) = entry.output { total.output_reports += 1; total.output += n as u64; }
-        if let Some(n) = entry.cached { total.cache_reports += 1; total.cached += n as u64; }
-    }
-    Ok(json!(totals.into_iter().map(|((_id,model),(route,usage))| json!({"route":route,"model":model,"usage":usage})).collect::<Vec<_>>()))
+    usage::legacy_usage_totals(path)
 }
 
 #[derive(Deserialize)]
 struct Patch {
     id: String,
     name: String,
+    #[serde(default)]
+    preset: String,
+    #[serde(default)]
+    protocol: Protocol,
     url: String,
     token: Option<String>,
+    #[serde(default)]
     models: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
 }
 
 fn apply(config: &mut Config, patch: Patch) -> Result<Provider, String> {
@@ -1139,10 +1313,26 @@ fn apply(config: &mut Config, patch: Patch) -> Result<Provider, String> {
     if parsed.query().is_some() || parsed.fragment().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("API 地址请勿包含用户信息、查询参数或片段".into());
     }
-    let normalized = if parsed.path() == "/" { format!("{url}/v1") } else { url.into() };
+    let normalized = if parsed.path() == "/" {
+        match patch.protocol {
+            Protocol::Gemini => format!("{url}/v1beta"),
+            Protocol::Openai | Protocol::Anthropic => format!("{url}/v1"),
+        }
+    } else {
+        url.into()
+    };
     let old = config.providers.iter().find(|p| p.id == patch.id);
     let token = patch.token.unwrap_or_else(|| old.filter(|p| p.url == normalized).map(|p| p.token.clone()).unwrap_or_default());
-    let provider = Provider { id: patch.id, name: name.into(), url: normalized, token, models: patch.models };
+    let provider = Provider {
+        id: patch.id,
+        name: name.into(),
+        preset: patch.preset.trim().to_string(),
+        protocol: patch.protocol,
+        url: normalized,
+        token,
+        models: patch.models,
+        enabled: patch.enabled,
+    };
     if let Some(existing) = config.providers.iter_mut().find(|p| p.id == provider.id) {
         *existing = provider.clone();
     } else { config.providers.push(provider.clone()); }
@@ -1150,11 +1340,21 @@ fn apply(config: &mut Config, patch: Patch) -> Result<Provider, String> {
 }
 
 fn public_settings(cfg: &super::PluginConfig) -> Value {
-    json!({"magpieEnabled": !cfg.is_plugin_disabled("magpie"),
+    json!({
+        "magpieEnabled": !cfg.is_plugin_disabled("magpie"),
         "nativeDefaultThinking": cfg.agent_config("native").default_thinking,
+        "presets": protocols::provider_presets(),
         "providers": cfg.gateway.providers.iter().map(|p| json!({
-            "id": p.id, "name": p.name, "url": p.url, "hasToken": !p.token.is_empty(), "models": p.models
-        })).collect::<Vec<_>>()})
+            "id": p.id,
+            "name": p.name,
+            "preset": p.preset,
+            "protocol": p.protocol.as_str(),
+            "url": p.url,
+            "hasToken": !p.token.is_empty(),
+            "models": p.models,
+            "enabled": p.enabled,
+        })).collect::<Vec<_>>()
+    })
 }
 
 #[tauri::command]
@@ -1168,11 +1368,25 @@ pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, pa
             Ok(json!({"models": models, "errors": errors}))
         },
         "usage" => usage_totals(&usage_path(&state)),
-        "save" | "remove" => {
+        "usage_summary" => {
+            let period = params["period"].as_str().unwrap_or("30d");
+            usage::usage_summary(&usage_path(&state), period)
+        }
+        "clear_usage" => {
+            usage::clear_records(&usage_path(&state))?;
+            usage::usage_summary(&usage_path(&state), "30d")
+        }
+        "save" | "remove" | "toggle" => {
             let mut current = state.config.write().await;
             let mut next = current.clone();
             if action == "save" {
                 apply(&mut next.plugins.gateway, super::decode(params)?)?;
+            } else if action == "toggle" {
+                let id = params["id"].as_str().ok_or("缺少提供方 ID")?;
+                let enabled = params["enabled"].as_bool().ok_or("缺少启用状态")?;
+                let provider = next.plugins.gateway.providers.iter_mut().find(|p| p.id == id)
+                    .ok_or_else(|| format!("提供方 {id} 不存在"))?;
+                provider.enabled = enabled;
             } else {
                 let id = params["id"].as_str().ok_or("缺少提供方 ID")?;
                 next.plugins.gateway.providers.retain(|p| p.id != id);
@@ -1190,7 +1404,12 @@ pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, pa
             let provider = apply(&mut config, super::decode(params)?)?;
             let mut route = Endpoint::native(&provider);
             route.models.clear();
-            Ok(json!(list_endpoint_models(&state.http, &route).await?))
+            let started = Instant::now();
+            let models = list_endpoint_models(&state.http, &route).await?;
+            Ok(json!({
+                "models": models,
+                "latency_ms": started.elapsed().as_millis() as u64,
+            }))
         }
         _ => Err("未知模型网关命令".into()),
     }
@@ -1216,8 +1435,9 @@ mod tests {
         })).unwrap();
         assert_eq!(endpoint(&cfg, "direct/same-model").unwrap().token, "legacy");
         apply(&mut cfg.gateway, Patch { id:"other".into(), name:"Other".into(),
+            preset: String::new(), protocol: Protocol::Openai,
             url:"http://localhost:9090/v1".into(), token:Some("other-key".into()),
-            models:"same-model".into() }).unwrap();
+            models:"same-model".into(), enabled: true }).unwrap();
         let a = endpoint(&cfg,"direct/same-model").unwrap();
         let b = endpoint(&cfg,"provider/other/same-model").unwrap();
         assert_eq!((a.model_id("direct/same-model"),b.model_id("provider/other/same-model")),("same-model","same-model"));
@@ -1231,8 +1451,14 @@ mod tests {
         assert_eq!(migrated["providers"].as_array().unwrap().len(),2);
         // URL changes must not carry credentials to a different host.
         let changed = apply(&mut cfg.gateway,Patch{id:"other".into(),name:"Other".into(),
-            url:"https://example.org/v1".into(),token:None,models:"same-model".into()}).unwrap();
+            preset: String::new(), protocol: Protocol::Openai,
+            url:"https://example.org/v1".into(),token:None,models:"same-model".into(), enabled: true}).unwrap();
         assert!(changed.token.is_empty());
+        // Disabled provider cannot be routed.
+        apply(&mut cfg.gateway,Patch{id:"other".into(),name:"Other".into(),
+            preset: String::new(), protocol: Protocol::Openai,
+            url:"https://example.org/v1".into(),token:None,models:"same-model".into(), enabled: false}).unwrap();
+        assert!(endpoint(&cfg,"provider/other/same-model").is_err());
     }
 
     #[tokio::test]
@@ -1282,7 +1508,8 @@ mod tests {
         let (magpie_url, magpie_server) = provider("magpie-key", "same-model", 2).await;
         let mut cfg = super::super::PluginConfig::default();
         apply(&mut cfg.gateway, Patch { id:"native-one".into(), name:"Native".into(),
-            url:native_url.clone(), token:Some("native-key".into()), models:String::new() }).unwrap();
+            preset: String::new(), protocol: Protocol::Openai,
+            url:native_url.clone(), token:Some("native-key".into()), models:String::new(), enabled: true }).unwrap();
         cfg.magpie.magpie_url = magpie_url;
         cfg.magpie.magpie_token = "magpie-key".into();
         let before = serde_json::to_value(&cfg.gateway).unwrap();
@@ -1323,8 +1550,9 @@ mod tests {
         assert!(cfg.is_plugin_disabled("magpie"));
         assert!(!available(&cfg));
         apply(&mut cfg.gateway, Patch {
-            id: "direct".into(), name: "Fixture".into(), url: format!("http://{}",listener.local_addr().unwrap()),
-            token: Some("fixture-key".into()), models: String::new(),
+            id: "direct".into(), name: "Fixture".into(), preset: String::new(), protocol: Protocol::Openai,
+            url: format!("http://{}",listener.local_addr().unwrap()),
+            token: Some("fixture-key".into()), models: String::new(), enabled: true,
         }).unwrap();
         let route = endpoint(&cfg,"direct/fixture-model").unwrap();
         assert!(route.direct);
@@ -1378,6 +1606,120 @@ mod tests {
         record_usage(&path,&route,&ChatCompletionTurn { model: "fixture-model".into(), ..Default::default() }).unwrap();
         let stats = usage_totals(&path).unwrap();
         assert_eq!(stats[0]["usage"],json!({"requests":2,"input_reports":1,"output_reports":1,"cache_reports":1,"input":12,"output":3,"cached":4}));
-        assert!(!std::fs::read_to_string(path).unwrap().contains("fixture-key"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("fixture-key"));
+
+        let summary = usage::usage_summary(&path, "30d").unwrap();
+        assert_eq!(summary["calls"], 2);
+        assert_eq!(summary["errors"], 0);
+        assert_eq!(summary["input_tokens"], 12);
+        assert_eq!(summary["output_tokens"], 3);
+        assert_eq!(summary["cache_read_tokens"], 4);
+        assert_eq!(summary["models"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["providers"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["series"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["recent"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn anthropic_and_gemini_protocols_list_and_stream() {
+        let anth_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let anth_url = format!("http://{}", anth_listener.local_addr().unwrap());
+        let anth_server = tokio::spawn(async move {
+            for i in 0..2 {
+                let (mut s, _) = anth_listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0; 2048];
+                loop {
+                    let n = s.read(&mut buf).await.unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let Some(end) = req.windows(4).position(|x| x == b"\r\n\r\n") else { continue; };
+                    let head = String::from_utf8_lossy(&req[..end]);
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|x| x.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if req.len() >= end + 4 + len { break; }
+                }
+                let text = String::from_utf8(req).unwrap();
+                assert!(text.to_ascii_lowercase().contains("x-api-key: anth-secret"));
+                assert!(text.to_ascii_lowercase().contains("anthropic-version: 2023-06-01"));
+                let (typ, body) = if i == 0 {
+                    assert!(text.starts_with("GET /v1/models "));
+                    ("application/json", r#"{"data":[{"id":"claude-sonnet-4-6","display_name":"Claude Sonnet 4.6"}]}"#)
+                } else {
+                    assert!(text.starts_with("POST /v1/messages "));
+                    ("text/event-stream", concat!(
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":40}}}\n\n",
+                        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello Claude\"}}\n\n",
+                        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25}}\n\n",
+                        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    ))
+                };
+                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: {typ}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                s.write_all(hdr.as_bytes()).await.unwrap();
+                s.write_all(body.as_bytes()).await.unwrap();
+            }
+        });
+
+        let gem_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gem_url = format!("http://{}", gem_listener.local_addr().unwrap());
+        let gem_server = tokio::spawn(async move {
+            for i in 0..2 {
+                let (mut s, _) = gem_listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0; 2048];
+                loop {
+                    let n = s.read(&mut buf).await.unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let Some(end) = req.windows(4).position(|x| x == b"\r\n\r\n") else { continue; };
+                    let head = String::from_utf8_lossy(&req[..end]);
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|x| x.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if req.len() >= end + 4 + len { break; }
+                }
+                let text = String::from_utf8(req).unwrap();
+                assert!(text.to_ascii_lowercase().contains("x-goog-api-key: gem-secret"));
+                let (typ, body) = if i == 0 {
+                    assert!(text.starts_with("GET /v1beta/models "));
+                    ("application/json", r#"{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent"]}]}"#)
+                } else {
+                    assert!(text.starts_with("POST /v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse "));
+                    ("text/event-stream", concat!(
+                        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello Gemini\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":80,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":20}}\n\n"
+                    ))
+                };
+                let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: {typ}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                s.write_all(hdr.as_bytes()).await.unwrap();
+                s.write_all(body.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut cfg = super::super::PluginConfig::default();
+        apply(&mut cfg.gateway, Patch {
+            id: "anth".into(), name: "Anthropic".into(), preset: "anthropic".into(),
+            protocol: Protocol::Anthropic, url: anth_url, token: Some("anth-secret".into()),
+            models: String::new(), enabled: true,
+        }).unwrap();
+        apply(&mut cfg.gateway, Patch {
+            id: "gem".into(), name: "Gemini".into(), preset: "gemini".into(),
+            protocol: Protocol::Gemini, url: gem_url, token: Some("gem-secret".into()),
+            models: String::new(), enabled: true,
+        }).unwrap();
+
+        let http = super::super::http_client();
+        let all_models = catalogs(&http, &cfg).await.unwrap();
+        assert!(all_models.iter().any(|m| m.id == "provider/anth/claude-sonnet-4-6"));
+        assert!(all_models.iter().any(|m| m.id == "provider/gem/gemini-2.5-pro" && m.context_length == Some(1048576)));
+
+        let anth_route = endpoint(&cfg, "provider/anth/claude-sonnet-4-6").unwrap();
+        let anth_turn = stream_chat_with_tools(&http, &anth_route, "claude-sonnet-4-6", None,
+            vec![json!({"role":"user","content":"hi"})], None, None, &Sink).await.unwrap();
+        assert_eq!(anth_turn.content, "Hello Claude");
+        assert_eq!((anth_turn.prompt_tokens, anth_turn.cached_tokens, anth_turn.completion_tokens), (Some(140), Some(40), Some(25)));
+
+        let gem_route = endpoint(&cfg, "provider/gem/gemini-2.5-pro").unwrap();
+        let gem_turn = stream_chat_with_tools(&http, &gem_route, "gemini-2.5-pro", None,
+            vec![json!({"role":"user","content":"hi"})], None, None, &Sink).await.unwrap();
+        assert_eq!(gem_turn.content, "Hello Gemini");
+        assert_eq!((gem_turn.prompt_tokens, gem_turn.cached_tokens, gem_turn.completion_tokens), (Some(80), Some(20), Some(15)));
+
+        anth_server.await.unwrap();
+        gem_server.await.unwrap();
     }
 }

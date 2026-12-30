@@ -40,6 +40,17 @@ jobs:
         with:
           tool: tauri-cli
 
+      - name: Sync version from Git tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $raw = "${{ github.ref_name }}" -replace '^[vV]', ''
+          $msiVer = ($raw -split '-')[0]
+          $conf = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $conf.version = $msiVer
+          $conf | ConvertTo-Json -Depth 10 | Set-Content "src-tauri/tauri.conf.json" -Encoding utf8
+          echo "ASTRISM_VERSION=$raw" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Build Tauri installers (MSI & NSIS)
         working-directory: src-tauri
         run: cargo tauri build -- --locked
