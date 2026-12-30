@@ -18,6 +18,7 @@ import agentPi from "./agent-pi/manifest.js";
 import agentOmp from "./agent-omp/manifest.js";
 import agentAgy from "./agent-agy/manifest.js";
 import agentDsh from "./agent-dsh/manifest.js";
+import agentKimi from "./agent-kimi/manifest.js";
 import agentNative from "./agent-native/manifest.js";
 
 export const bundled = [
@@ -103,6 +104,7 @@ export const bundled = [
     load: () => import("./agent-dsh/index.js"),
     preview: () => import("./agent-dsh/preview.js"),
   },
+  { manifest: agentKimi, load: () => import("./agent-kimi/index.js"), preview: () => import("./agent-kimi/preview.js") },
   { manifest: agentNative, load: () => import("./agent-native/index.js"), preview: () => import("./agent-native/preview.js") },
 ];
 

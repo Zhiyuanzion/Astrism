@@ -39,6 +39,7 @@ const PLUGINS: &[Plugin] = &[
     agents::omp::PLUGIN,
     agents::agy::PLUGIN,
     agents::dsh::PLUGIN,
+    agents::kimi::PLUGIN,
     agents::aureole::PLUGIN,
 ];
 

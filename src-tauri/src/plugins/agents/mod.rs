@@ -7,6 +7,7 @@ pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod dsh;
+pub mod kimi;
 pub mod omp;
 pub mod pi;
 pub mod aureole;
@@ -55,6 +56,7 @@ pub struct AgentsConfig {
     pub omp: AgentPluginConfig,
     pub agy: AgentPluginConfig,
     pub dsh: AgentPluginConfig,
+    pub kimi: AgentPluginConfig,
     pub native: AgentPluginConfig,
 }
 
@@ -67,6 +69,7 @@ impl AgentsConfig {
             "omp" => Some(&self.omp),
             "agy" => Some(&self.agy),
             "dsh" => Some(&self.dsh),
+            "kimi" => Some(&self.kimi),
             "native" => Some(&self.native),
             _ => None,
         }
@@ -80,6 +83,7 @@ impl AgentsConfig {
             "omp" => Some(&mut self.omp),
             "agy" => Some(&mut self.agy),
             "dsh" => Some(&mut self.dsh),
+            "kimi" => Some(&mut self.kimi),
             "native" => Some(&mut self.native),
             _ => None,
         }
@@ -156,6 +160,7 @@ pub const ALL_SPECS: &[AgentPluginSpec] = &[
     omp::SPEC,
     agy::SPEC,
     dsh::SPEC,
+    kimi::SPEC,
     aureole::SPEC,
 ];
 

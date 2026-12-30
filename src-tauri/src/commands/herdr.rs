@@ -1142,6 +1142,12 @@ pub(crate) async fn run_agent_terminal(
     let key = normalize_agent_key(agent_type);
     let mut argv = match custom_cmd {
         Some(cmd) => vec![cmd],
+        None if crate::plugins::agents::canonical_key(agent_type) == Some("kimi") => {
+            let cfg = state.config.read().await.plugins.agent_config("kimi");
+            let mut argv = super::agents::kimi::resolve_launch(Some(cfg.cli_path.trim()))?;
+            super::agents::kimi::append_model(&mut argv, model);
+            argv
+        },
         None => super::agents::adapter_for(agent_type).terminal_launch(model),
     };
     if argv.is_empty() {
@@ -1386,6 +1392,11 @@ pub(crate) async fn run_prepared_headless_turn(
     subagent_ext_path: Option<&PathBuf>,
     prepared: super::agent_engine::PreparedTurnContext,
 ) -> Result<AgentTurnResult, String> {
+    if prepared.custom_cmd.is_none() && crate::plugins::agents::canonical_key(agent) == Some("kimi") {
+        return super::approvals::acp::kimi_headless_turn(
+            state, cwd, agent_session_id, model, thinking, ephemeral, prompt, prepared,
+        ).await;
+    }
     let custom_cmd = prepared.custom_cmd;
     let plugin_cfg = prepared.plugin_cfg;
     let iris_prompt = prepared.system_prompt;
@@ -2118,6 +2129,11 @@ async fn dispatch_chat_inner(
                 crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
                 trace.finish_ok(result["reply"].as_str().unwrap_or_default().chars().count());
                 return Ok(result);
+            }
+            Ok(None) if key == "kimi" => {
+                let err = "Kimi Code 的 Astrism 对话需要原生 ACP，请检查已安装的 CLI 和连接设置".to_string();
+                trace.finish_err(&err);
+                return Err(err);
             }
             Ok(None) => {
                 trace.stage("Herdr + ACP", "回退至原生 CLI 通道", "fallback", 0, "未命中 ACP 适配器或已有旧 CLI 会话绑定，降级到本地 CLI 执行", None);

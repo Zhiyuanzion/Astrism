@@ -669,12 +669,14 @@ pub(crate) async fn invoke_headless(
 
     let transport_label = if prepared.custom_cmd.is_some() {
         "custom-cli"
+    } else if canonical == "kimi" {
+        "herdr-acp"
     } else {
         "headless-cli"
     };
     trace.set_transport(
         transport_label,
-        if prepared.custom_cmd.is_none() {
+        if prepared.custom_cmd.is_none() && canonical != "kimi" {
             Some("无头协作通道（群聊/分光/任务）使用本地管道执行".to_string())
         } else {
             None

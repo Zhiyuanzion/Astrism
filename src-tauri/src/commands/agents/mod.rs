@@ -12,6 +12,7 @@ pub mod claude;
 pub mod codex;
 pub mod dsh;
 pub mod generic;
+pub mod kimi;
 pub mod omp;
 pub mod pi;
 
@@ -138,6 +139,7 @@ pub fn adapter_for(agent: &str) -> &'static dyn AgentAdapter {
         Some("omp") => &omp::Omp,
         Some("claude") => &claude::Claude,
         Some("dsh") => &dsh::Dsh,
+        Some("kimi") => &kimi::Kimi,
         _ => &generic::Generic,
     }
 }

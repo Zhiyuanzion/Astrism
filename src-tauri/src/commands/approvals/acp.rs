@@ -33,7 +33,7 @@ struct Launch {
 }
 
 fn built_in_acp(agent: &str) -> bool {
-    matches!(agent, "omp" | "agy" | "dsh")
+    matches!(agent, "omp" | "agy" | "dsh" | "kimi")
 }
 
 fn select_launch(
@@ -51,6 +51,19 @@ fn select_launch(
     let mode = crate::plugins::agents::resolve_permission_mode(approved_mode, cfg);
     let override_path = Some(cfg.cli_path.trim()).filter(|s| !s.is_empty());
     let extension = cfg.acp_adapter_path.trim();
+    if agent == "kimi" {
+        let mut argv = crate::commands::agents::kimi::resolve_launch(override_path).ok()?;
+        let mode = match mode {
+            "inherit" => None,
+            "default" => Some("default"),
+            "plan" => Some("plan"),
+            "yolo" => Some("yolo"),
+            "auto" => Some("auto"),
+            _ => return None,
+        };
+        argv.push("acp".into());
+        return Some(Launch { registry: None, argv, mode });
+    }
     let native = built_in_acp(agent);
     let (program, mut args, mode) = match agent {
         "omp" if matches!(mode, "inherit" | "standard") => {
@@ -159,6 +172,15 @@ enum Route {
 }
 
 fn route(session: &AgentChatSession, key: &str, cfg: &AgentPluginConfig) -> Route {
+    // Kimi's managed and imported native sessions use their exact ACP ID.
+    // Never switch an interactive turn to auto-approving print mode.
+    if key == "kimi" {
+        return if resume_id(session).is_some() || session.transport.as_deref() == Some(TRANSPORT) {
+            Route::Resume
+        } else {
+            Route::Start
+        };
+    }
     if !session.id.starts_with("chat-") {
         return Route::Legacy;
     }
@@ -193,9 +215,10 @@ fn invalid_method(id: &Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"ACP client method not supported"}})
 }
 
-fn api_error(packet: &Value) -> Option<String> {
+fn api_error(packet: &Value, agent: &str) -> Option<String> {
     let err = packet.get("error")?;
     Some(match err["code"].as_i64() {
+        Some(-32000) if agent == "kimi" => "请先在终端执行 kimi login，再继续 Kimi Code 对话。".into(),
         Some(-32000) => "ACP 需要在本地 CLI 登录后才能继续。".into(),
         Some(code) => format!("ACP CLI 拒绝请求（{code}）。请检查 CLI 状态和会话配置。"),
         None => "ACP CLI 返回无效的错误响应".into(),
@@ -382,7 +405,7 @@ impl Connection {
                 }
                 match packet["method"].as_str() {
                     None if packet["id"].as_u64() == Some(id) => {
-                        if let Some(err) = api_error(&packet) {
+                        if let Some(err) = api_error(&packet, &self.agent) {
                             return Err(err);
                         }
                         return packet
@@ -412,7 +435,9 @@ impl Connection {
     }
 
     fn resume_method(&self) -> Option<&'static str> {
-        if self.caps["loadSession"] == true {
+        if self.agent == "kimi" && self.caps["sessionCapabilities"]["resume"].is_object() {
+            Some("session/resume")
+        } else if self.caps["loadSession"] == true {
             Some("session/load")
         } else if self.caps["sessionCapabilities"]["resume"].is_object() {
             Some("session/resume")
@@ -760,7 +785,7 @@ pub(in crate::commands) async fn maybe_turn(
 ) -> AcpResult<Option<Value>> {
     let mut route = route(session, key, plugin_cfg);
     // Only unbound chats opt in. Existing sessions keep their original provider.
-    let may_start = session.id.starts_with("chat-") && route != Route::Resume
+    let may_start = key != "kimi" && session.id.starts_with("chat-") && route != Route::Resume
         && resume_id(session).is_none() && !plugin_cfg.force_legacy_connection
         && plugin_cfg.acp_adapter_path.trim().is_empty();
     let connection = if may_start || session.registry_id.is_some() {
@@ -804,6 +829,10 @@ pub(in crate::commands) async fn maybe_turn(
         select_launch(key, plugin_cfg, approval_mode)
     };
     let Some(launch) = selected else {
+        if key == "kimi" {
+            crate::commands::agents::kimi::resolve_launch(Some(plugin_cfg.cli_path.trim()))?;
+            return Err("Kimi Code ACP 不支持当前插件参数，请使用 Kimi 原生配置".into());
+        }
         if route == Route::Resume {
             return Err(
                 "当前 CLI 或工具/权限配置不兼容现有 ACP 会话。未改用其他连接或重发。".into(),
@@ -813,7 +842,7 @@ pub(in crate::commands) async fn maybe_turn(
         return Ok(None);
     };
     let thinking_resolved = crate::plugins::agents::resolve_thinking(thinking, plugin_cfg);
-    let allow_legacy_fallback = route == Route::Start && registry.is_none();
+    let allow_legacy_fallback = key != "kimi" && route == Route::Start && registry.is_none();
     run_acp_turn(
         Some(app),
         state,
@@ -832,6 +861,54 @@ pub(in crate::commands) async fn maybe_turn(
         false,
     )
     .await
+}
+
+/// Headless Kimi turns still use ACP, so project context, MCP and the exact
+/// permission/model selection are delivered through the same transport.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::commands) async fn kimi_headless_turn(
+    state: &AppState,
+    cwd: Option<&str>,
+    native_session: Option<&str>,
+    model: Option<&str>,
+    thinking: Option<&str>,
+    ephemeral: bool,
+    prompt: &str,
+    prepared: crate::commands::agent_engine::PreparedTurnContext,
+) -> AcpResult<crate::commands::herdr::AgentTurnResult> {
+    // An unbound background request gets a neutral directory; do not infer
+    // whichever project happens to be visible in the UI.
+    let neutral = std::env::temp_dir().to_string_lossy().into_owned();
+    let cwd = cwd.filter(|d| !d.trim().is_empty()).unwrap_or(&neutral);
+    let cfg = &prepared.plugin_cfg;
+    let launch = select_launch("kimi", cfg, None).ok_or("Kimi Code ACP 配置或 CLI 路径不可用")?;
+    static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let session = AgentChatSession {
+        id: format!("kimi-headless-{}-{}", now_ms(), NEXT_TURN.fetch_add(1, Ordering::Relaxed)),
+        agent: "kimi".into(),
+        cwd: cwd.into(),
+        agent_session_id: native_session.map(str::to_owned),
+        ..Default::default()
+    };
+    let thinking = crate::plugins::agents::resolve_thinking(thinking, cfg);
+    let result = run_acp_turn(None, state, &session, "kimi", launch,
+        !ephemeral && resume_id(&session).is_some(), false, false,
+        prompt, model, thinking, &[], prepared.system_prompt.as_deref(),
+        prepared.memory_block.as_deref(), ephemeral
+    ).await?.ok_or("Kimi Code ACP 未返回结果")?;
+    let native = result["agent_session_id"].as_str().map(str::to_owned);
+    crate::agent_hooks::commit_session_turn_context(
+        native.as_deref().unwrap_or(""), prepared.memory_block.as_deref());
+    Ok(crate::commands::herdr::AgentTurnResult {
+        reply: result["reply"].as_str().unwrap_or_default().to_owned(),
+        mode: "acp".into(),
+        agent_session_id: native,
+        actual_model: result["actual_model"].as_str().map(str::to_owned),
+        actual_thinking: result["actual_thinking"].as_str().map(str::to_owned),
+        thinking_text: result["thinking_text"].as_str().unwrap_or_default().to_owned(),
+        tools: result["tools"].as_array().cloned().unwrap_or_default(),
+        ..Default::default()
+    })
 }
 
 /// Unified Herdr + ACP turn for installed custom or standalone ACP Registry plugins.
@@ -996,6 +1073,55 @@ fn model_catalog_from_session(res: &Value) -> (Vec<Value>, Value, Value) {
         .unwrap_or(Value::Null);
     let configured_thinking = current_thinking.map(|s| json!(s)).unwrap_or(Value::Null);
     (models, configured_model, configured_thinking)
+}
+
+/// Kimi models advertise different thinking choices, so only attach the
+/// choices confirmed for each model. The probe never sends a user prompt.
+pub(in crate::commands) async fn kimi_model_catalog(
+    state: &AppState,
+    cfg: &AgentPluginConfig,
+) -> AcpResult<Value> {
+    let mut argv = crate::commands::agents::kimi::resolve_launch(Some(cfg.cli_path.trim()))?;
+    argv.push("acp".into());
+    let launch = Launch { argv, mode: None, registry: None };
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let (mut conn, _) = Connection::open(state, launch, "kimi", &cwd, None, false).await?;
+    let session = conn.rpc("session/new", json!({"cwd": cwd, "mcpServers": []})).await;
+    let out = match session {
+        Ok(res) => {
+            conn.session = res["sessionId"].as_str().unwrap_or_default().to_owned();
+            conn.config = res["configOptions"].clone();
+            let (mut models, configured_model, configured_thinking) = model_catalog_from_session(&res);
+            for m in &mut models {
+                let levels = if m["id"] == configured_model {
+                    thought_levels(&res["configOptions"]).0
+                } else if let Some(id) = m["id"].as_str() {
+                    match conn.select_config("model", id).await {
+                        Ok(()) => thought_levels(&conn.config).0,
+                        Err(_) => Vec::new(),
+                    }
+                } else { Vec::new() };
+                m["thinking"] = json!(levels);
+            }
+            if let Some(orig) = configured_model.as_str() {
+                let _ = conn.select_config("model", orig).await;
+            }
+            let empty = models.is_empty();
+            Ok(json!({
+                "models": models, "thinking_embedded": false,
+                "configured_model": configured_model, "configured_thinking": configured_thinking,
+                "source": "Kimi Code ACP", "problem": if empty { json!("empty") } else { Value::Null },
+                "warning": if empty { json!("Kimi Code 未公开模型目录") } else { Value::Null },
+            }))
+        }
+        Err(err) => Err(err),
+    };
+    if !conn.session.is_empty() {
+        let sid = conn.session.clone();
+        let _ = conn.rpc("session/delete", json!({"sessionId": sid})).await;
+    }
+    let _ = conn.relay.close(state).await;
+    out
 }
 
 /// Ephemeral ACP `session/new` probe feeding the model picker for custom ACP plugins.
@@ -1163,11 +1289,13 @@ async fn run_acp_turn(
             None
         } else {
             match take_connection(&session.id) {
-                Some(conn)
-                    if conn.launch == launch
+                Some(mut conn)
+                    if (conn.launch == launch || (agent_key == "kimi" && conn.launch.argv == launch.argv
+                        && conn.launch.registry == launch.registry))
                         && conn.cwd == session.cwd
                         && Some(conn.session.as_str()) == native =>
                 {
+                    conn.launch.mode = launch.mode;
                     Some(conn)
                 }
                 Some(conn) => {
@@ -1190,7 +1318,7 @@ async fn run_acp_turn(
         let mut conn = if let Some(conn) = existing {
             conn
         } else {
-            let keep_alive = !ephemeral;
+            let keep_alive = !ephemeral && (agent_key != "kimi" || app.is_some());
             let opened = tokio::select! {
                 biased;
                 _ = &mut cancellation => return Err(CANCELLED.into()),
@@ -1260,7 +1388,10 @@ async fn run_acp_turn(
                 }
             }
             if let Some(thinking) = thinking {
-                if !is_custom || config_option(&conn.config, "thought_level").is_some() {
+                // Kimi's active model may have no thinking option at all
+                // (e.g. switching from a reasoning model to a basic one).
+                // In that case the native model's own settings apply.
+                if (!is_custom && agent_key != "kimi") || config_option(&conn.config, "thought_level").is_some() {
                     conn.select_config("thought_level", thinking).await?;
                 }
             }
@@ -1318,6 +1449,15 @@ async fn run_acp_turn(
                 }
                 Ok(Some(result))
             }
+            Ok(Outcome::Busy) => {
+                if app.is_some() && !ephemeral {
+                    conn.persist(state, &session.id);
+                    store_connection(session.id.clone(), conn);
+                } else {
+                    let _ = conn.relay.close(state).await;
+                }
+                Err("Kimi Code 正在执行后台任务，当前消息未提交；可在任务结束后继续。".into())
+            }
             Ok(Outcome::Cancelled) => {
                 stop_or_remember(state, &session.id, conn.relay).await;
                 Err(CANCELLED.into())
@@ -1339,6 +1479,7 @@ async fn run_acp_turn(
 enum Outcome {
     Complete(Value),
     Cancelled,
+    Busy,
 }
 
 #[derive(Default)]
@@ -1628,7 +1769,10 @@ async fn drive_turn(
                         let _ = msg.receipt.send(Err("当前轮次已结束，未收到插话确认。".into()));
                     }
                     if stopping || packet["result"]["stopReason"] == "cancelled" { return Ok(Outcome::Cancelled); }
-                    if let Some(err) = api_error(&packet) {
+                    if conn.agent == "kimi" && packet["error"]["data"]["code"] == "turn.agent_busy" {
+                        return Ok(Outcome::Busy);
+                    }
+                    if let Some(err) = api_error(&packet, &conn.agent) {
                         return Err(format!("{err} 本轮不会自动重发。"));
                     }
                     let reason = packet["result"]["stopReason"].as_str().unwrap_or("");
@@ -1669,6 +1813,10 @@ async fn drive_turn(
                 if app.is_some() { turn.logs.clear(); }
                 match method {
                     Some("session/request_permission") if packet.get("id").is_some() => {
+                        if conn.agent == "kimi" && app.is_none() && !stopping && p["sessionId"] == conn.session {
+                            conn.send(&option_result(&packet["id"], None)).await.map_err(|_| UNCERTAIN.to_string())?;
+                            return Err("Kimi Code 本次后台任务需要交互确认；请在对话中执行，或选择适合无人值守任务的 Kimi 原生权限模式。".into());
+                        }
                         if !stopping && p["sessionId"] == conn.session
                             && conn.launch.mode != Some("read-only")
                         {

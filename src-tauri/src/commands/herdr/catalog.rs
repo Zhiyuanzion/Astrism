@@ -562,6 +562,17 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
                     "sub":m.owned_by,"context_length":m.context_length,"thinking":m.reasoning_levels})).collect::<Vec<_>>()
             }))
         }
+        "kimi" => {
+            let cfg = state.config.read().await.plugins.agent_config("kimi");
+            match crate::commands::approvals::acp::kimi_model_catalog(&state, &cfg).await {
+                Ok(catalog) => Ok(catalog),
+                Err(err) => Ok(json!({
+                    "models": [], "thinking_embedded": false,
+                    "configured_model": null, "configured_thinking": null,
+                    "source": "Kimi Code ACP", "problem": "failed", "warning": err,
+                })),
+            }
+        }
         "pi" => {
             let adapter = crate::commands::agents::adapter_for("pi");
             let Some(argv) = adapter.catalog_argv() else {
@@ -1140,6 +1151,7 @@ pub(crate) fn find_agent_executable(agent: &str) -> Option<String> {
         }).or_else(|| command_on_path("antigravity")),
         Some("claude") => command_on_path("claude"),
         Some("dsh") => command_on_path("dsh"),
+        Some("kimi") => command_on_path("kimi"),
         _ => command_on_path(agent),
     }
 }
@@ -1191,7 +1203,9 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
     let executable = if builtin { None } else { find_agent_executable_with_plugin(id, &plugin_cfg) };
     let registry = cfg.registry_connection(id).filter(|a| !plugin_cfg.force_legacy_connection
         && plugin_cfg.acp_adapter_path.is_empty() && Path::new(&a.command).is_file());
-    let available = if builtin { crate::plugins::gateway::available(&cfg.plugins) } else { executable.is_some() || registry.is_some() };
+    let available = if builtin { crate::plugins::gateway::available(&cfg.plugins) }
+        else if id == "kimi" { crate::commands::agents::kimi::resolve_launch(Some(plugin_cfg.cli_path.trim())).is_ok() }
+        else { executable.is_some() || registry.is_some() };
     let legacy_disabled = cfg
         .agent_disabled
         .iter()
@@ -1204,7 +1218,7 @@ pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models
         "plugin_id": plugin_id,
         "name": label,
         "available": available,
-        "transport": if builtin { "builtin" } else if registry.is_some() { "acp" } else { "cli" },
+        "transport": if builtin { "builtin" } else if registry.is_some() || id == "kimi" { "acp" } else { "cli" },
         "enabled": !legacy_disabled && !plugin_disabled,
         "executable": executable,
         "configured_model": configured_model,

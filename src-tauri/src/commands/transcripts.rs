@@ -11,6 +11,7 @@
 //! Other terminals render their own Herdr screen.
 
 mod identity;
+mod kimi;
 pub(super) mod panes;
 pub mod message_pages;
 pub(super) use identity::{link_managed, recover_pending_codex};
@@ -325,6 +326,9 @@ pub fn agent_key_for_terminal(term: &Value) -> String {
     if joined.contains("codex") {
         return "codex".to_string();
     }
+    if joined.contains("@moonshot-ai/kimi-code") || joined.contains("@moonshot-ai\\kimi-code") {
+        return "kimi".to_string();
+    }
     if joined.contains("@oh-my-pi") || joined.contains("oh-my-pi") {
         return "omp".to_string();
     }
@@ -341,6 +345,7 @@ pub fn agent_key_for_terminal(term: &Value) -> String {
             "codex" => return "codex".to_string(),
             "pi" => return "pi".to_string(),
             "omp" => return "omp".to_string(),
+            "kimi" => return "kimi".to_string(),
             _ => {}
         }
     }
@@ -973,6 +978,7 @@ fn parse_for(source: &str, text: &str) -> Parsed {
         "codex" => parse_codex(text),
         "claude" => parse_claude(text),
         "agy" => parse_agy(text),
+        "kimi" => kimi::parse(text),
         _ => parse_pi(text),
     };
     strip_injected_context_from_turns(&mut parsed.turns);
@@ -1093,13 +1099,15 @@ fn session_roots() -> Vec<(PathBuf, &'static str)> {
     let Some(home) = home_dir() else {
         return Vec::new();
     };
-    vec![
+    let mut roots = vec![
         (home.join(".codex").join("sessions"), "codex"),
         (home.join(".pi").join("agent").join("sessions"), "pi"),
         (home.join(".omp").join("agent").join("sessions"), "omp"),
         (home.join(".claude").join("projects"), "claude"),
         (home.join(".gemini").join("antigravity-cli").join("brain"), "agy"),
-    ]
+    ];
+    if let Some(root) = kimi::root() { roots.push((root, "kimi")); }
+    roots
 }
 
 fn collect_jsonl(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
@@ -1198,6 +1206,7 @@ fn title_from_text(text: &str) -> String {
 }
 
 fn peek_history(path: &Path, agent: &str, mtime: u128) -> Option<HistorySession> {
+    if agent == "kimi" { return kimi::peek(path, mtime); }
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
     let mut row = read_history_head(&mut reader, path, agent, mtime)?;
@@ -1524,6 +1533,7 @@ fn latest_explicit_title_in_jsonl(text: &str) -> Option<String> {
 }
 
 fn find_transcript_path_for_session(agent: &str, agent_session_id: &str) -> Option<PathBuf> {
+    if agent == "kimi" { return kimi::find(agent_session_id, None); }
     if let Ok(cache) = META_CACHE.lock() {
         if let Some(path) = cache
             .iter()
@@ -1566,6 +1576,7 @@ pub fn lookup_native_session_title(agent: &str, agent_session_id: &str) -> Optio
     let canonical = crate::plugins::agents::canonical_key(agent.trim())
         .map(str::to_string)
         .unwrap_or_else(|| agent.trim().to_lowercase());
+    if canonical == "kimi" { return kimi::title(sid); }
     if canonical == "codex" {
         for (root, root_agent) in session_roots() {
             if root_agent != "codex" {
@@ -1615,6 +1626,8 @@ pub fn lookup_native_session_titles(pairs: &[(String, String)]) -> HashMap<Strin
             if let Some(name) = map.get(sid) {
                 out.insert(sid.to_string(), name.clone());
             }
+        } else if canonical == "kimi" {
+            if let Some(title) = kimi::title(sid) { out.insert(sid.to_string(), title); }
         } else if matches!(canonical.as_str(), "claude" | "pi" | "omp" | "agy") {
             if let Some(path) = find_transcript_path_for_session(&canonical, sid) {
                 if let Ok(tail) = read_tail(&path, 128 * 1024) {
@@ -1680,6 +1693,8 @@ pub(super) fn list_managed_history(
         let mut files = Vec::new();
         if agent == "agy" {
             collect_agy_transcripts(&root, limit, &mut files);
+        } else if agent == "kimi" {
+            kimi::collect(&root, &mut files);
         } else {
             let max_depth = if agent == "codex" { 4 } else { 8 };
             collect_jsonl(&root, 0, max_depth, &mut files);
@@ -1750,6 +1765,13 @@ pub fn session_agent_for_path(path: &Path) -> Option<&'static str> {
     for (root, agent) in session_roots() {
         let root_norm = normalize_fs_path(&root);
         if candidate.starts_with(&format!("{root_norm}/")) {
+            if agent == "kimi" {
+                let resolved = path.canonicalize().ok()?;
+                let root = root.canonicalize().ok()?;
+                if !kimi::is_main_wire(&resolved) || resolved.strip_prefix(root).ok()?.components().count() != 5 {
+                    return None;
+                }
+            }
             return Some(agent);
         }
     }
@@ -1758,8 +1780,12 @@ pub fn session_agent_for_path(path: &Path) -> Option<&'static str> {
 
 /// Delete a stored history transcript file, refusing paths outside the session roots.
 pub fn delete_history_session(path: &Path) -> Result<(), String> {
-    if session_agent_for_path(path).is_none() {
-        return Err("只能删除 agent 会话目录下的转录文件".to_string());
+    match session_agent_for_path(path) {
+        None => return Err("只能删除 agent 会话目录下的转录文件".to_string()),
+        // Kimi's authoritative session includes state, tasks and a derived
+        // session index. Removing only its wire log would corrupt the store.
+        Some("kimi") => return Err("请使用 Kimi Code 的会话管理删除原生会话".into()),
+        _ => {}
     }
     std::fs::remove_file(path).map_err(|e| format!("删除失败: {e}"))?;
     if let Ok(mut guard) = META_CACHE.lock() {
@@ -1929,6 +1955,9 @@ pub fn load_chat_session_history(
         (transcript.session_id.as_deref() == Some(sid)).then_some((transcript, page))
     };
     let agent = crate::plugins::agents::canonical_key(agent).unwrap_or(agent);
+    if agent == "kimi" {
+        return load_matching(&kimi::find(sid, Some(cwd))?);
+    }
     if agent == "codex" {
         if sid.starts_with("hub-") { return None; }
         // A resumed thread can have newer segments days after creation.

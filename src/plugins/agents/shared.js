@@ -18,6 +18,7 @@ import { AGENT_DEF as piDef } from "../agent-pi/manifest.js";
 import { AGENT_DEF as ompDef } from "../agent-omp/manifest.js";
 import { AGENT_DEF as agyDef } from "../agent-agy/manifest.js";
 import { AGENT_DEF as dshDef } from "../agent-dsh/manifest.js";
+import { AGENT_DEF as kimiDef } from "../agent-kimi/manifest.js";
 import { AGENT_DEF as nativeDef } from "../agent-native/manifest.js";
 import { buildAgentDescriptor } from "./factory.js";
 
@@ -28,6 +29,7 @@ export const BUILTIN_AGENT_DEFS = Object.freeze([
   ompDef,
   agyDef,
   dshDef,
+  kimiDef,
   nativeDef,
 ]);
 
