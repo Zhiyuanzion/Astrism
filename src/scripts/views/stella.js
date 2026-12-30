@@ -437,7 +437,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       if (!msgs.length && !thinking) {
         feedEl.innerHTML = `
           <div class="stella-welcome">
-            <p>${gateway() ? "主 Bot 已接入本地项目读写、Agent 会话通信、Lumen 状态与 Galaxia 集群；可在下方切换 自动 / Chat / Work 模式。" : "在设置中配置模型网关后即可使用 Stella 主 Bot 对话。"}</p>
+            ${gatewayModels().length || store.stella.brain_model ? "" : "<p>设置 → 模型网关</p>"}
             <div class="stella-starter-grid">
               ${starters.map(
                 (item, idx) => `
@@ -619,8 +619,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
           isDraft
             ? `
             <div class="stella-plan-foot">
-              <span class="account-note">可改派成员、勾选步骤或修改指令</span>
-              <div style="display:flex;gap:8px;">
+              <div style="display:flex;gap:8px;margin-left:auto;">
                 <button class="btn btn-sm" type="button" data-cancel-plan="${escapeHtml(msg.id)}" ${sharedUiState.dispatchingMsgId === msg.id ? "disabled" : ""}>取消</button>
                 <button class="btn btn-sm btn-primary" type="button" data-dispatch-plan="${escapeHtml(msg.id)}" ${sharedUiState.dispatchingMsgId === msg.id ? "disabled" : ""}>${
                 sharedUiState.dispatchingMsgId === msg.id ? "派发中..." : "确认派发执行"

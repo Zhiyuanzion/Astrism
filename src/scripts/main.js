@@ -109,8 +109,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
         <div class="dsh-settings-pane" data-spane="general">
           <div class="dsh-row">
             <div class="dsh-row-meta">
-              <div class="dsh-row-title">界面模式</div>
-              <div class="dsh-row-desc">Core 保留日常对话、文件与协作。Pro 还显示 Git、终端、功能地图和调试工具。</div>
+              <div class="dsh-row-title" title="Pro 额外显示 Git、终端、功能地图和调试工具">界面模式</div>
             </div>
             <div class="theme-segmented" data-uipref-group="interfaceMode" role="group" aria-label="界面模式">
               <button type="button" class="theme-seg-btn" data-uipref-val="core">Core</button>
@@ -121,7 +120,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row dsh-row-block">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">外观</div>
-              <div class="dsh-row-desc">选择明亮、暗夜或跟随系统深浅色</div>
             </div>
             <div class="dsh-appearance-grid" id="settings-theme-seg" role="group" aria-label="外观主题">
               <button type="button" class="dsh-appearance-card" data-theme-opt="light">
@@ -142,7 +140,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">应用图标</div>
-              <div class="dsh-row-desc">切换任务栏与托盘图标深浅色，或自动随界面主题变化</div>
             </div>
             <div class="theme-segmented" data-uipref-group="iconTheme" role="group" aria-label="应用图标">
               <button type="button" class="theme-seg-btn" data-uipref-val="dark">深色</button>
@@ -153,8 +150,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
 
           <div class="dsh-row">
             <div class="dsh-row-meta">
-              <div class="dsh-row-title">窗口毛玻璃</div>
-              <div class="dsh-row-desc">关闭后切换为纯色实底界面，减少 GPU 合成开销</div>
+              <div class="dsh-row-title" title="关闭可减少 GPU 合成开销">窗口毛玻璃</div>
             </div>
             <button type="button" class="dsh-switch" data-uipref-switch="vibrancyToggle" role="switch" aria-checked="true" aria-label="窗口毛玻璃"><span class="dsh-switch-thumb"></span></button>
           </div>
@@ -162,7 +158,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row" id="settings-vibrancy-detail-row">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">毛玻璃透度与材质</div>
-              <div class="dsh-row-desc">自由切换 Acrylic 透明度或 Windows 11 原生 Mica</div>
             </div>
             <div class="theme-segmented" data-uipref-group="vibrancyMode" role="group" aria-label="毛玻璃材质">
               <button type="button" class="theme-seg-btn" data-uipref-val="acrylic-light">轻透</button>
@@ -172,11 +167,10 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
             </div>
           </div>
 
-          ${[["chatFontSize", "对话正文", "消息和回复的阅读字号"], ["composerFontSize", "输入框", "撰写和编辑消息的字号"]].map(([key, label, desc]) => `
+          ${[["chatFontSize", "对话正文"], ["composerFontSize", "输入框"]].map(([key, label]) => `
             <div class="dsh-row">
               <div class="dsh-row-meta">
                 <div class="dsh-row-title">${label}字号</div>
-                <div class="dsh-row-desc">${desc}</div>
               </div>
               <div class="theme-segmented" data-font-pref="${key}" role="group" aria-label="${label}字号">
                 <button type="button" class="theme-seg-btn" data-step="-1" aria-label="减小${label}字号">−</button>
@@ -188,7 +182,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">界面紧凑度</div>
-              <div class="dsh-row-desc">调整顶栏与控件尺寸，适配不同屏幕空间</div>
             </div>
             <div class="theme-segmented" data-uipref-group="density" role="group" aria-label="界面紧凑度">
               <button type="button" class="theme-seg-btn" data-uipref-val="comfortable">舒适</button>
@@ -199,7 +192,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">首次启动引导</div>
-              <div class="dsh-row-desc">重新检测本地 Agent CLI、切换主题材质并快速配置首个项目</div>
             </div>
             <button type="button" class="btn btn-sm" id="settings-reopen-onboarding">打开引导向导</button>
           </div>
@@ -209,7 +201,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">侧栏「Stella」个人搭档</div>
-              <div class="dsh-row-desc">默认关闭；需要统一调度记忆与多代理时再开启</div>
             </div>
             <button type="button" class="dsh-switch" data-uipref-switch="showChief" role="switch" aria-checked="false" aria-label="侧栏 Stella"><span class="dsh-switch-thumb"></span></button>
           </div>
@@ -217,15 +208,13 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">侧栏「群聊」区块</div>
-              <div class="dsh-row-desc">多 Agent 协作群聊入口列表</div>
             </div>
             <button type="button" class="dsh-switch" data-uipref-switch="showGalaxiaSidebar" role="switch" aria-checked="true" aria-label="侧栏群聊"><span class="dsh-switch-thumb"></span></button>
           </div>
 
           <div class="dsh-row">
             <div class="dsh-row-meta">
-              <div class="dsh-row-title">左下角额度栏</div>
-              <div class="dsh-row-desc">常驻显示常用模型剩余额度，右键可自定义样式</div>
+              <div class="dsh-row-title" title="右键自定义样式">左下角额度栏</div>
             </div>
             <button type="button" class="dsh-switch" data-uipref-switch="showQuotaDock" role="switch" aria-checked="true" aria-label="左下角额度栏"><span class="dsh-switch-thumb"></span></button>
           </div>
@@ -233,7 +222,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <div class="dsh-row">
             <div class="dsh-row-meta">
               <div class="dsh-row-title">顶栏状态指标</div>
-              <div class="dsh-row-desc">在顶部标题栏展示活跃 Agent 数量与插件状态</div>
             </div>
             <button type="button" class="dsh-switch" data-uipref-switch="showTopbarMetrics" role="switch" aria-checked="true" aria-label="顶栏状态指标"><span class="dsh-switch-thumb"></span></button>
           </div>
@@ -248,7 +236,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
             <div class="dsh-row dsh-row-block">
               <div class="dsh-row-meta">
                 <div class="dsh-row-title">Herdr Core 本地引擎</div>
-                <div class="dsh-row-desc">留空时自动探测本地 hc.exe，也可手动指定路径</div>
+                <div class="dsh-row-desc">留空自动探测 hc.exe</div>
               </div>
               <input class="input input-mono" id="cfg-herdr-hc-path" name="herdr_hc_path" type="text" placeholder="例如 C:\\Users\\you\\AppData\\Local\\Programs\\herdr-core\\hc.exe" />
             </div>

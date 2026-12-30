@@ -38,7 +38,7 @@ export function installSideChat(container, { capture, send, cancel, selection, q
     if (!chat.history.length) {
       const empty = document.createElement("p");
       empty.className = "sidechat-empty";
-      empty.textContent = "随时问个问题。这里使用打开时的主会话快照，可以只读核实项目，不会打断主任务。";
+      empty.textContent = "只读旁聊，不打断主任务。";
       feed.append(empty);
     }
     for (const message of chat.history) {

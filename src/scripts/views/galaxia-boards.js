@@ -115,7 +115,7 @@ export function overviewHtml(room, avatar, stamp) {
           </section>`;
         })
         .join("")}</div>`
-    : `<p class="hive-caption">${st === "planning" ? "主代理正在分析目标并拆解工作分组…" : "暂无可展示的工作分组"}</p>`;
+    : `<p class="hive-caption">${st === "planning" ? "正在规划…" : "暂无可展示的工作分组"}</p>`;
 
   const leadMeta = leadMember ? memberDisplayMeta(leadMember) : null;
   const leadName = leadMeta ? leadMeta.title : agentName(room, activeKey);
@@ -450,7 +450,7 @@ export function membersHtml(room, avatar, stamp, query) {
     : enriched;
 
   if (!filtered.length) {
-    return `<p class="hive-caption">${q ? "未找到匹配的成员" : "主代理规划中，委派的子代理将自动出现在这里。"}</p>`;
+    return `<p class="hive-caption">${q ? "未找到匹配的成员" : "正在规划…"}</p>`;
   }
 
   const activeRows = filtered.filter((x) => !x.done);

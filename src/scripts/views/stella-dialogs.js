@@ -155,7 +155,7 @@ export function openNewGalaxiaModal({
       </div>
       <div class="inline-field">
         <div class="galaxia-builder-head">
-          <label>群聊成员编排 <span class="account-note">（支持添加复数个同类型 Agent，自定义名称、职责与头像）</span></label>
+          <label>群聊成员</label>
           <button class="btn btn-sm" type="button" id="swm-add-row" ${agents.length ? "" : "disabled"}>+ 添加成员</button>
         </div>
         <div class="galaxia-builder-list" id="swm-members"></div>
@@ -183,13 +183,13 @@ export function openNewGalaxiaModal({
 
   function renderBuilderRows() {
     if (!agents.length) {
-      membersHost.innerHTML = `<div class="account-note" style="padding:8px 0;">当前未启用任何 Agent 插件，请先在「插件」页启用本地代理插件。</div>`;
+      membersHost.innerHTML = `<div class="account-note" style="padding:8px 0;">暂无可用 Agent，请先启用 Agent 插件。</div>`;
       createBtn.disabled = true;
       return;
     }
     createBtn.disabled = draftMembers.length === 0;
     if (!draftMembers.length) {
-      membersHost.innerHTML = `<div class="empty-state" style="padding:12px;">暂无成员，请点击右上角「+ 添加成员」。</div>`;
+      membersHost.innerHTML = `<div class="empty-state" style="padding:12px;">暂无成员</div>`;
       return;
     }
     membersHost.innerHTML = draftMembers

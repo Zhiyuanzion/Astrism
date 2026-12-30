@@ -346,9 +346,8 @@ export function renderProjectHub(
         : `<div class="project-hub-galaxia-empty">
             <div class="project-hub-galaxia-empty-icon">${ICONS.galaxia}</div>
             <h4>尚未绑定项目群聊</h4>
-            <p>项目群聊可将多个 Agent 绑定到「${esc(label)}」共享目录，用于方案统筹、并行分工与交叉审查。</p>
             <button type="button" class="btn btn-sm btn-primary project-hub-galaxia-cta" data-hub-galaxia-empty-create>
-              ${ICONS.plus}<span>创建项目统筹群聊</span>
+              ${ICONS.plus}<span>创建群聊</span>
             </button>
           </div>`;
       return;

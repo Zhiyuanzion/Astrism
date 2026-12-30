@@ -155,7 +155,7 @@ export function renderGalaxiaWorkspace(
 ) {
   const room = (store.stella.swarm_rooms || []).find((r) => r.id === roomId);
   if (!room) {
-    paneEl.innerHTML = `<div class="empty-state">群聊不存在或已被删除，请在左侧点击「+」新建群聊。</div>`;
+    paneEl.innerHTML = `<div class="empty-state">群聊不存在或已删除。</div>`;
     return;
   }
 
@@ -217,7 +217,7 @@ export function renderGalaxiaWorkspace(
             <div class="harness-composer-card">
               <textarea class="harness-textarea" id="galaxia-input" rows="2" placeholder="在「${escapeHtml(room.title)}」发言，支持 @成员 或 @all"></textarea>
               <div class="harness-composer-foot">
-                <span class="account-note">${room.relay_enabled !== false ? "各 Agent 上下文独立 · 仅共享项目文件夹 · 支持 @ 自动接力" : "各 Agent 上下文独立 · 已关闭自动接力"}</span>
+                <span class="account-note">${room.relay_enabled !== false ? "自动接力已开启" : "自动接力已关闭"}</span>
                 <button class="send-circle-btn" id="galaxia-send-btn" title="发送到群聊">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <line x1="22" y1="2" x2="11" y2="13" />
@@ -365,7 +365,7 @@ export function renderGalaxiaWorkspace(
               ? `
             <div class="galaxia-add-member-card">
               <div style="display:flex;align-items:center;justify-content:space-between;">
-                <div style="font-size:12px;font-weight:700;color:var(--ink);">+ 拉入新成员 <span class="account-note">（可重复添加同类型 Agent）</span></div>
+                <div style="font-size:12px;font-weight:700;color:var(--ink);">+ 添加成员</div>
                 <button type="button" class="galaxia-avatar-btn is-sm" id="galaxia-add-avatar-btn" title="选择成员头像">
                   ${agentSvg ? agentSvg(addSelectedAgent) : "头像"}
                 </button>
@@ -554,7 +554,7 @@ export function renderGalaxiaWorkspace(
             <span>开启主动 @ 接力回复</span>
           </label>
           <div class="account-note" style="margin-top:6px;line-height:1.5;">
-            每位成员维护独立 Agent 会话与模型/推理配置，仅共享同一个项目目录。使用 <code>@all</code> 或 <code>@成员</code> 可精准触发响应。
+            成员独立会话，共享项目目录。
           </div>
         </div>
 
@@ -909,7 +909,7 @@ export function renderGalaxiaWorkspace(
     } else if (!empty) {
       feedEl.insertAdjacentHTML("beforeend", `
         <div class="empty-state" style="margin:auto;max-width:480px;">
-          群聊消息板已就绪！各成员保持独立对话上下文，共用项目目录 <code>${escapeHtml(room.project_dir || "默认工作区")}</code>。可在上方为每个 Agent 切换模型，或用 <strong>@all</strong> / <strong>@成员</strong> 发起协作。
+          暂无消息。使用 <strong>@成员</strong> 或 <strong>@all</strong> 发起协作。
         </div>`.trim());
       empty = feedEl.lastElementChild;
     }

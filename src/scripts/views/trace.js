@@ -217,7 +217,7 @@ export function initTrace(root) {
         <div class="tr-body">
           <div class="tr-list">${listHtml}</div>
           <div class="tr-detail">
-            ${active ? renderFlow(active) : `<div class="tr-empty">选择左侧任意一条调用记录，查看本次调用中参与的组件、注入/跳过的上下文以及传输通道。</div>`}
+            ${active ? renderFlow(active) : `<div class="tr-empty">选择调用记录</div>`}
           </div>
         </div>
       </div>

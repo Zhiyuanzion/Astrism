@@ -9,27 +9,27 @@ const FEATURE_MODULES = [
   {
     id: "lumen",
     name: "Lumen 状态与轨迹",
-    desc: "项目/会话双层状态、需求账本防覆盖、Git Commit / 对话总结时间线与 Active work 锚点。",
+    desc: "项目上下文与工作进度",
   },
   {
     id: "mirage",
     name: "Mirage 长期记忆",
-    desc: "跨会话记忆检索、事件/保存时间锚点与三层睡眠整理（干跑预览、溯源与零丢失校验）。",
+    desc: "跨会话记忆",
   },
   {
     id: "galaxia",
     name: "Galaxia 星图与分光",
-    desc: "三级星图可视化、并行色散委派（Dispersion）、失速监控与项目绑定统筹群聊。",
+    desc: "多 Agent 协作",
   },
   {
     id: "iris",
     name: "Iris 实时可视化",
-    desc: "交互式组件沙箱与项目功能调用图。",
+    desc: "项目图谱与交互组件",
   },
   {
     id: "spark",
     name: "Spark 输入预测",
-    desc: "基于 Lumen 与精简上下文的下一句轻量补全预测。",
+    desc: "输入补全",
   },
 ];
 
@@ -78,7 +78,7 @@ export function openOnboardingWizard({
           <img class="onb-brand-avatar" src="${esc(store.stella?.chief_avatar || DEFAULT_CHIEF_AVATAR)}" alt="" />
           <div>
             <h2 id="onb-title">欢迎来到 Astrism</h2>
-            <p class="onb-subtitle">本地优先的多 Agent 桌面工作区 · 1 分钟完成初始化</p>
+
           </div>
         </div>
         <button type="button" class="onb-close" data-onb-skip aria-label="跳过引导" title="跳过引导 (Esc)">×</button>
@@ -186,7 +186,7 @@ export function openOnboardingWizard({
       <div class="onb-section-head">
         <div>
           <h3>1. 本地 Agent 环境自检</h3>
-          <p>Astrism 会自动对接本机已安装的 CLI 代理（Claude、Codex、Antigravity、Pi、OMP 等）。${!scanning && agents.length ? `已检测到 <strong>${readyCount}</strong> 个可用代理。` : ""}</p>
+          ${!scanning && agents.length ? `<p><strong>${readyCount}</strong> 个可用代理</p>` : ""}
         </div>
         <button type="button" class="btn btn-sm" data-onb-rescan ${scanning ? "disabled" : ""}>${scanning ? "扫描中…" : "重新扫描"}</button>
       </div>
@@ -198,9 +198,9 @@ export function openOnboardingWizard({
     const theme = getTheme();
     const vib = getVibrancy();
     const themes = [
-      { id: "light", title: "浅色", desc: "清透日光与白金星图" },
-      { id: "dark", title: "深色", desc: "夜空星图与低眩光表面" },
-      { id: "auto", title: "跟随系统", desc: "自动同步 Windows 主题" },
+      { id: "light", title: "浅色" },
+      { id: "dark", title: "深色" },
+      { id: "auto", title: "跟随系统" },
     ];
     const vibes = [
       { id: "acrylic-light", label: "轻透" },
@@ -213,7 +213,7 @@ export function openOnboardingWizard({
       <div class="onb-section-head">
         <div>
           <h3>2. 外观主题与窗口材质</h3>
-          <p>选择你喜欢的明暗主题与 Windows 11 毛玻璃材质，切换会实时生效。</p>
+
         </div>
       </div>
       <div class="onb-theme-grid">
@@ -221,7 +221,7 @@ export function openOnboardingWizard({
           .map(
             (t) => `<button type="button" class="onb-choice-card${theme === t.id ? " is-selected" : ""}" data-onb-theme="${t.id}">
               <strong>${esc(t.title)}</strong>
-              <small>${esc(t.desc)}</small>
+
             </button>`
           )
           .join("")}
@@ -229,7 +229,7 @@ export function openOnboardingWizard({
       <div class="onb-subrow">
         <div>
           <strong>窗口材质</strong>
-          <small>支持 Acrylic 亚克力与原生 Mica 云母效果</small>
+
         </div>
         <div class="theme-segmented" role="group" aria-label="窗口材质">
           ${vibes
@@ -248,7 +248,7 @@ export function openOnboardingWizard({
       <div class="onb-section-head">
         <div>
           <h3>3. 启用核心智能模块</h3>
-          <p>按需开关内置插件，后续随时可在左下角「插件」抽屉中调整详细参数与模型。</p>
+
         </div>
       </div>
       <div class="onb-module-list">
@@ -273,7 +273,7 @@ export function openOnboardingWizard({
       <div class="onb-section-head">
         <div>
           <h3>4. 添加首个项目文件夹</h3>
-          <p>绑定一个本地代码仓库或工作目录，立刻开启 Project Hub（星图 + Lumen<span data-pro-only> + Worktree</span> + 项目统筹群聊）。</p>
+
         </div>
       </div>
       <div class="onb-folder-box">
@@ -281,7 +281,7 @@ export function openOnboardingWizard({
           ${
             pickedFolder
               ? `<span class="onb-pill is-ok">已选择</span><code class="onb-folder-path" title="${esc(pickedFolder)}">${esc(pickedFolder)}</code>`
-              : `<span class="onb-folder-placeholder">尚未选择项目文件夹（也可以先跳过，随时点击侧栏「+」添加）</span>`
+              : `<span class="onb-folder-placeholder">尚未选择项目文件夹</span>`
           }
         </div>
         <div class="onb-folder-actions">

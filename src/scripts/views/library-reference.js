@@ -37,7 +37,7 @@ export function installReference({container,open,openNew,read,quote,notify}) {
       <button type="button" id="library-origin" title="返回原对话">${esc(row.session.title)}</button>
       <small>${esc(row.project)} · ${esc(row.session.agent)}</small>
       <div class="reference-feed" tabindex="0">正在读取…</div>
-      <p>只在本机展示。点击引用可将原文放入输入框。</p>`;
+      <p>仅限本机</p>`;
     const body = side.querySelector(".reference-feed");
     side.querySelector("#library-ref-close").onclick = close;
     side.querySelector("#library-ref-refresh").onclick = () => show(row,false);

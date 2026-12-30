@@ -169,7 +169,7 @@ function overview(s) {
   <section><h3>最近调用 <small>最多 32 条</small></h3>
     ${s.recent.length?s.recent.map(r=>`<div class="br-row"><small>${time(r.time)}</small><code>${esc(r.name)}</code><span class="${r.ok?"br-ok":"br-bad"}">${r.ok?"成功":"失败"}</span><small>${r.ms} ms</small></div>`).join(""):'<p class="br-empty">暂无工具调用</p>'}
   </section></div>
-  <p>仅监听本机。统计自启动起累计，每 3 秒刷新，记录不包含令牌、请求参数或返回内容。</p>`;
+  <p title="记录不包含令牌、请求参数或返回内容">本机监听 · 启动后累计</p>`;
 }
 
 export function initBridge(root) {

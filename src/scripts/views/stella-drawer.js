@@ -87,7 +87,7 @@ function openMemoryCloudModal() {
         <button class="icon-mini-btn" type="button" id="cloud-modal-close">✕</button>
       </div>
       <div class="mem-cloud-modal-stage" id="cloud-modal-stage"></div>
-      <div class="account-note" id="cloud-modal-preview">点击任意标签节点或记忆圆点查看详情</div>
+      <div class="account-note" id="cloud-modal-preview">请选择记忆</div>
     </div>
   `;
   document.body.appendChild(backdrop);
@@ -135,7 +135,7 @@ function openMemoryCloudModal() {
 export function renderDrawerBodyHtml(tab, uiState) {
   if (tab === "missions") {
     if (!store.stella.missions.length) {
-      return `<div class="empty-state" style="margin:6px 0;">暂无已派发任务。确认调度草案后将在此追踪各步骤状态。</div>`;
+      return `<div class="empty-state" style="margin:6px 0;">暂无已派发任务</div>`;
     }
     return store.stella.missions
       .map(

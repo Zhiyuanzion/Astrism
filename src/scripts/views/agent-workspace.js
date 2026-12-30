@@ -20,13 +20,14 @@ export function initAgentWorkspace(root, openProject, onBack) {
           <input class="input" name="branch" aria-label="分支名" placeholder="分支名，如 feat/search" required></div>
         <div class="br-line"><input class="input" name="dest" aria-label="新目录" placeholder="新目录的绝对路径" required><button type="button" class="btn btn-sm" data-dest>浏览</button>
         <button class="btn btn-sm btn-primary" type="submit">创建工作树</button></div>
-        <p>在独立目录中检出分支，原目录的未提交改动不会复制。移除工作树时保留分支。</p>
+        <p>未提交改动不会复制；移除工作树保留分支。</p>
       </form>
     </div>
     <div data-pane="hooks" hidden>
-      <p>创建或分叉会话时触发 SessionStart，删除时触发 SessionEnd。每轮对话另有开始和结束通知，工具通知来自客户端上报及 Bridge。按顺序异步执行，单次限时 10 秒，不阻塞对话。</p>
+
       <form data-rules hidden></form>
-      <details><summary>程序如何读取事件？</summary>
+      <details><summary>Hook 配置参考</summary>
+        <p>创建或分叉会话时触发 SessionStart，删除时触发 SessionEnd。每轮对话另有开始和结束通知，工具通知来自客户端上报及 Bridge。按顺序异步执行，单次限时 10 秒，不阻塞对话。</p>
         <p>使用可信程序的绝对路径。脚本请填写解释器路径，参数为 JSON 字符串数组。工作目录为程序所在目录。</p>
         <code>["D:\\\\scripts\\\\notify.py"]</code>
         <p>从环境变量 ASTRISM_HOOK_EVENT 读取 JSON。字段包括 event、timestamp_ms、session_id、agent、cwd、tool 和 result。Bridge 调用标记为 mcp。事件不含消息和工具参数。</p>

@@ -142,7 +142,7 @@ export function renderDispersionOverlayHtml(room, ui) {
             <code>${esc(tree.path)}</code>
             <span>仅检出已提交内容。结束或取消后保留目录和分支。</span>
           </label>
-          <div class="galaxia-isolation-summary account-note">将在独立目录执行 <code>${esc(tree.path)}</code>。可切换到 Pro 修改。</div>` : "";
+          <div class="galaxia-isolation-summary account-note">工作树：<code>${esc(tree.path)}</code></div>` : "";
           const opts = agents
             .map(
               (a) =>
@@ -169,14 +169,14 @@ export function renderDispersionOverlayHtml(room, ui) {
             <textarea class="input galaxia-disp-task" data-disp-field="task" data-disp-idx="${idx}" rows="2" placeholder="描述该子代理的具体任务与完成标准..." ${dis}>${esc(task.task || task.description || "")}</textarea>
             <div class="galaxia-disp-scopes">
               <span class="account-note" style="font-size:10.5px;">写入边界：</span>
-              ${scopeChips || `<span class="account-note" style="font-size:10.5px;">未限定（建议填写）</span>`}
+              ${scopeChips || `<span class="account-note" style="font-size:10.5px;">未限定</span>`}
               <input class="input galaxia-scope-add" type="text" data-disp-scope-input="${idx}" placeholder="+ 添加文件/目录后回车" ${dis} />
             </div>
             ${isolation}
           </article>`;
         })
         .join("")
-    : `<p class="hive-caption" style="text-align:center;">已移除全部子任务，可退回重拆。</p>`;
+    : `<p class="hive-caption" style="text-align:center;">暂无子任务</p>`;
 
   return `<div class="galaxia-dispersion-overlay" role="dialog" aria-modal="false" aria-label="Dispersion 色散预览确认">
     <div class="galaxia-dispersion-panel">

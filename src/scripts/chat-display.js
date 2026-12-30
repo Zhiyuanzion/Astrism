@@ -19,8 +19,8 @@ const GLOBAL_OPTIONS = {
 const STEERABLE_NAMES = BUILTIN_AGENT_DEFS.filter((d) => d.supportsSteer).map((d) => d.name).join("、");
 
 const GLOBAL_HINTS = {
-  sendKey: "Shift + Enter 始终换行。适用于普通对话和群聊。",
-  busy: `插话支持运行中的 ${STEERABLE_NAMES || "本地代理"} 纯文本，其余消息排队。Alt + Enter 可直接插话。`,
+  sendKey: "Shift + Enter 换行",
+  busy: `Alt + Enter 插话（${STEERABLE_NAMES || "本地代理"} 纯文本）`,
 };
 
 export function agentServiceKey(agent) {
@@ -418,7 +418,7 @@ function renderAgentAccessRow(parent, descriptor, signal) {
   const paint = () => {
     const currentValue = ensureAgentValue(descriptor);
     const current = permissions.find((p) => p.value === currentValue);
-    hint.textContent = `${current?.hint || ""} 仅影响普通对话，下一次发送生效。`.trim();
+    hint.textContent = `${current?.hint || ""}`.trim();
     hint.classList.toggle("is-danger", Boolean(current?.danger));
     for (const button of group.children) {
       const active = button.value === currentValue;

@@ -71,34 +71,36 @@ function gatewayModelOptions(currentValue = "") {
 
 function settingsHtml(item) {
   const fields = item.manifest.fields || [];
-  if (!fields.length) return '<p class="plugin-message">此插件没有需要配置的选项。</p>';
+  if (!fields.length) return '<p class="plugin-message">无设置项</p>';
   return `<form class="plugin-form" data-plugin-settings="${esc(item.id)}" autocomplete="off">
     ${fields
       .map((f) => {
         const secret = f.type === "password",
           configured = secret && item.settings[f.presence];
         const value = secret ? "" : (item.settings[f.key] ?? f.default ?? "");
+        const inlineHint = item.def.local || ["synthesis_provider", "fast_mode", "takeover_codex"].includes(f.key);
+        const hintTitle = f.hint && !inlineHint ? ` title="${esc(f.hint)}"` : "";
         if (f.type === "checkbox") {
           const checked = value === true || String(value).trim().toLowerCase() === "true";
-          return `<label class="plugin-bool-field" for="plugin-setting-${esc(f.key)}">
+          return `<label class="plugin-bool-field" for="plugin-setting-${esc(f.key)}"${hintTitle}>
             <span class="plugin-bool-text">
               <strong>${esc(f.label)}</strong>
-              ${f.hint ? `<small>${esc(f.hint)}</small>` : ""}
+              ${f.hint && inlineHint ? `<small>${esc(f.hint)}</small>` : ""}
             </span>
             <input id="plugin-setting-${esc(f.key)}" type="checkbox" name="${esc(f.key)}" ${checked ? "checked" : ""} />
           </label>`;
         }
         if (f.type === "select" && Array.isArray(f.options)) {
           return `<div class="plugin-field">
-            <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>
+            <label for="plugin-setting-${esc(f.key)}"${hintTitle}>${esc(f.label)}</label>
             <input id="plugin-setting-${esc(f.key)}" type="hidden" name="${esc(f.key)}" value="${esc(String(value))}" />
             <div class="plugin-select-picker-host" data-select-picker-for="${esc(f.key)}"></div>
-            ${f.hint ? `<small class="plugin-hint">${esc(f.hint)}</small>` : ""}
+            ${f.hint && inlineHint ? `<small class="plugin-hint">${esc(f.hint)}</small>` : ""}
           </div>`;
         }
         if (f.picker === "gateway-model") {
           return `<div class="plugin-field">
-            <label for="plugin-setting-${esc(f.key)}">${esc(f.label)}</label>
+            <label for="plugin-setting-${esc(f.key)}"${hintTitle}>${esc(f.label)}</label>
             <input id="plugin-setting-${esc(f.key)}" type="hidden" name="${esc(f.key)}" value="${esc(String(value))}" />
             <div class="plugin-model-picker-host" data-model-picker-for="${esc(f.key)}"></div>
           </div>`;
@@ -113,7 +115,7 @@ function settingsHtml(item) {
       </div>`;
       })
       .join("")}
-    ${fields.some((f) => f.type === "password") ? `<p class="plugin-hint">${isTauriEnv() ? "密钥由桌面端保存在本机配置文件中。更换服务地址时，请重新输入对应密钥。" : "当前是浏览器预览，仅模拟连接结果，不保存密钥。"} </p>` : ""}
+    ${fields.some((f) => f.type === "password") ? `<p class="plugin-hint">${isTauriEnv() ? "更换服务地址时请重新输入密钥（本机保存）。" : "浏览器预览不保存密钥。"} </p>` : ""}
     <div class="plugin-actions"><button type="submit" class="btn btn-sm btn-primary">保存设置</button>
     ${item.manifest.commands?.includes("test") ? `<button type="button" class="btn btn-sm" data-action="test" ${item.phase === "active" ? "" : "disabled"}>测试连接</button>` : ""}
     <button type="button" class="btn btn-sm" data-action="defaults">填入默认值</button></div>
@@ -137,7 +139,7 @@ function overview(item) {
       <button type="button" class="btn btn-sm" data-action="acp-market">${item.connection ? "检查更新" : "添加 ACP 连接"}</button>
       ${item.native && item.connection ? '<button type="button" class="btn btn-sm" data-action="remove-connection">移除连接</button>' : ""}
     </div>
-    ${item.native && item.connection ? `<p class="plugin-hint">${connectionOff ? "此连接已停用，新对话将回退 CLI。" : item.settings.acp_adapter_path ? "新对话优先使用设置中的本地 ACP 适配器（Herdr 保活）。" : "新对话通过 Herdr 保活 + ACP 传输运行，移除后自动回退 CLI。"}</p>` : ""}` : ""}
+    ${item.native && item.connection ? `<p class="plugin-hint">${connectionOff ? "连接已停用 · CLI" : item.settings.acp_adapter_path ? "本地 ACP · Herdr 保活" : "ACP · Herdr 保活，移除后使用 CLI"}</p>` : ""}` : ""}
   ${item.connection ? `<details class="agent-adapter-details"><summary>查看启动配置</summary>
     <pre>${esc([item.connection.command, ...item.connection.adapter.args].join("\n"))}</pre>
     </details>` : ""}
@@ -150,7 +152,7 @@ function overview(item) {
     <span>${esc(c.title)}</span><span aria-hidden="true">↗</span></button>`,
       )
       .join("") ||
-    `<p class="plugin-message">${item.enabled ? "暂无快捷操作" : "启用插件后可使用快捷操作。"}</p>`
+    `<p class="plugin-message">${item.enabled ? "暂无快捷操作" : "插件未启用"}</p>`
   }
   </div>
   ${item.def.local ? `<h3>本地操作</h3>${item.def.actions.map((a) => `<p class="plugin-message">${esc(a.label)} · ${a.type === "open" ? "打开 " + targets[a.target] : "复制文本"}</p>`).join("")}` : ""}
@@ -480,7 +482,7 @@ export function initPluginPanel(container, host) {
         <button type="button" class="theme-seg-btn is-active" aria-pressed="true">自定义插件</button>
       </div>
       <div class="agent-adapter-form">
-        <p>把开发任务发给要接入的 Agent，让它在这台电脑上为自己编写插件。完成后刷新列表，选择它安装。</p>
+        <p>复制任务给 Agent，完成后刷新并安装。</p>
         <div class="plugin-actions">
           <button type="button" class="btn btn-sm btn-primary" data-copy-guide>复制开发任务</button>
           <button type="button" class="btn btn-sm" data-refresh>刷新</button>
@@ -546,7 +548,7 @@ export function initPluginPanel(container, host) {
       <p>${esc(m.description)}</p>
       <h3>请求权限</h3><div class="plugin-tags">${tags(m.permissions.map((p) => permissions[p]))}</div>
       <h3>操作清单</h3>${def.actions.map((a) => `<p>${esc(a.label)} · ${a.type === "open" ? "打开 " + targets[a.target] : "复制文本"}</p>`).join("")}
-      <p class="plugin-hint">本地清单只会添加以上功能。安装后可随时停用或卸载。</p>`,
+      <p class="plugin-hint">安装后可停用或卸载。</p>`,
       "安装并启用",
       async () => {
         const next = await host.install(def);
