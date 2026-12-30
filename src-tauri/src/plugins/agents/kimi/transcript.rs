@@ -145,12 +145,18 @@ pub(super) fn parse(text: &str) -> Parsed {
                 match event["type"].as_str() {
                     Some("content.part") => {
                         let part = &event["part"];
-                        if let Some(text) = part["text"].as_str() {
-                            match part["type"].as_str() {
-                                Some("text") => append_block(&mut out.turns, stamp, text_block(text)),
-                                Some("thinking" | "reasoning") => append_block(&mut out.turns, stamp, thinking_block(text)),
-                                _ => {}
+                        match part["type"].as_str() {
+                            Some("text") => {
+                                if let Some(text) = part["text"].as_str() {
+                                    append_block(&mut out.turns, stamp, text_block(text));
+                                }
                             }
+                            Some("think" | "thinking" | "reasoning") => {
+                                if let Some(text) = part["think"].as_str().or_else(|| part["text"].as_str()) {
+                                    append_block(&mut out.turns, stamp, thinking_block(text));
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     Some("tool.call") => {

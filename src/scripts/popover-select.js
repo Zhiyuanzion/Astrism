@@ -103,7 +103,7 @@ export function mountPopoverSelect(
 
   function closeOthers() {
     for (const p of document.querySelectorAll(".model-popover")) {
-      if (p !== popover) p.classList.add("is-hidden");
+      if (p !== popover && !p.contains(popover)) p.classList.add("is-hidden");
     }
   }
 

@@ -1023,6 +1023,7 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
         session: s,
         title: s.title,
         agent: s.agent,
+        thinking: s.thinking || s.reasoning_effort || s.effort || "",
         status: s.status,
         busy: s.busy,
         attention: s.attention,
@@ -1204,12 +1205,12 @@ export function mountGalaxiaStarmap(hostEl, initialOptions = {}) {
       prism,
       entries: displayNodes.map(n => ({
         phase: n.phase || "execute",
-        id: n.id, title: n.name, kind: "subagent", agent: n.agentType, role: n.task || n.role,
+        id: n.id, title: n.name, kind: "subagent", agent: n.agentType, thinking: n.thinking || n.effort || sessionRec?.thinking || "", role: n.task || n.role,
         html: n.avatarHtml || "",
         tone: n.tone, detail: n.id === "galaxia:lead" ? "主代理" :
           [n.turn ? "第 " + n.turn + " 轮" : "", STATUS_LABELS[n.status] || n.status].filter(Boolean).join(" · "),
       })),
-      core: { title: prism ? "色散" : centerName, agent: leadAgent,
+      core: { title: prism ? "色散" : centerName, agent: leadAgent, thinking: sessionRec?.thinking || "",
         html: isGroupRoom ? `<img src="${esc(chiefAvatar)}" alt="">` : leadAgent ? "" : stellaStarSvg(34),
         detail: executions.length ? doneCount + " / " + executions.length + " 完成" : prism ? "等待执行" : "主代理", hint: centerGoal },
       empty: "暂无子代理，输入 /galaxia 发起协作。",

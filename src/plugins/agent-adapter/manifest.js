@@ -1,6 +1,8 @@
 // Known brand logos for ACP Registry / adapter agents.
 const ADAPTER_LOGOS = {
   qoder: "assets/agents/qoder.svg",
+  kimi: "assets/agents/kimi.webp",
+  "kimi-code": "assets/agents/kimi.webp",
 };
 
 export function adapterLogo(agent) {

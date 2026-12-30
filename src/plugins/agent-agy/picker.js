@@ -1,6 +1,7 @@
 // Antigravity (agy) model picker adapter:
 // 1. Groups embedded-effort variants into single flat model rows (no legacy multi-level flyout).
 // 2. Renders dual Plan + Execute model & effort sliders when an Orchestrator model is selected.
+import { mountPopoverSelect } from "../../scripts/popover-select.js";
 
 const EMBEDDED_EFFORT_ORDER = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const EMBEDDED_EFFORT_DISPLAY = {
@@ -233,36 +234,57 @@ export const agyPicker = {
           <div class="agy-orch-lane" data-orch-lane="plan">
             <div class="agy-orch-lane-bar">
               <span class="agy-orch-tag">规划</span>
-              <select class="agy-orch-select" data-orch-model="plan" aria-label="规划模型"></select>
+              <div class="agy-orch-select-host" data-orch-model="plan" aria-label="规划模型"></div>
             </div>
             <div class="agy-orch-orbit" data-orch-orbit="plan"></div>
           </div>
           <div class="agy-orch-lane" data-orch-lane="exec">
             <div class="agy-orch-lane-bar">
               <span class="agy-orch-tag">执行</span>
-              <select class="agy-orch-select" data-orch-model="exec" aria-label="执行模型"></select>
+              <div class="agy-orch-select-host" data-orch-model="exec" aria-label="执行模型"></div>
             </div>
             <div class="agy-orch-orbit" data-orch-orbit="exec"></div>
           </div>
         </div>`;
 
-        const planSelect = levelsHost.querySelector('[data-orch-model="plan"]');
-        const execSelect = levelsHost.querySelector('[data-orch-model="exec"]');
+        const planHost = levelsHost.querySelector('[data-orch-model="plan"]');
+        const execHost = levelsHost.querySelector('[data-orch-model="exec"]');
         const planOrbitEl = levelsHost.querySelector('[data-orch-orbit="plan"]');
         const execOrbitEl = levelsHost.querySelector('[data-orch-orbit="exec"]');
 
         const ctrl = {
           state: parsed,
-          planSelect,
-          execSelect,
+          planHost,
+          execHost,
+          planPicker: null,
+          execPicker: null,
           planOrbit: null,
           execOrbit: null,
+          emit: null,
+          applyModel: null,
         };
 
         const emit = () => {
           const nextThinking = serializeOrchestratorThinking(ctrl.state);
           onUpdate(currentModel, nextThinking, { preservePicker: true });
         };
+        ctrl.emit = emit;
+
+        ctrl.applyModel = (role, nextId) => {
+          const fam = ctrl.families.find((f) => f.id === nextId);
+          const levels = fam?.levels?.length ? fam.levels : DEFAULT_ORCH_LEVELS;
+          if (role === "plan") {
+            ctrl.state.planModel = nextId;
+            if (!levels.includes(ctrl.state.planEffort)) ctrl.state.planEffort = levels[levels.length - 1];
+          } else {
+            ctrl.state.execModel = nextId;
+            if (!levels.includes(ctrl.state.execEffort)) ctrl.state.execEffort = levels[0];
+          }
+          emit();
+        };
+
+        planHost.addEventListener("click", (e) => e.stopPropagation());
+        execHost.addEventListener("click", (e) => e.stopPropagation());
 
         ctrl.planOrbit = mountOrbit(planOrbitEl, {
           ordinary: true,
@@ -281,25 +303,6 @@ export const agyPicker = {
           },
         });
 
-        const bindSelect = (sel, role) => {
-          sel.addEventListener("click", (e) => e.stopPropagation());
-          sel.addEventListener("change", (e) => {
-            e.stopPropagation();
-            const nextId = sel.value;
-            const fam = ctrl.families.find((f) => f.id === nextId);
-            const levels = fam?.levels?.length ? fam.levels : DEFAULT_ORCH_LEVELS;
-            if (role === "plan") {
-              ctrl.state.planModel = nextId;
-              if (!levels.includes(ctrl.state.planEffort)) ctrl.state.planEffort = levels[levels.length - 1];
-            } else {
-              ctrl.state.execModel = nextId;
-              if (!levels.includes(ctrl.state.execEffort)) ctrl.state.execEffort = levels[0];
-            }
-            emit();
-          });
-        };
-        bindSelect(planSelect, "plan");
-        bindSelect(execSelect, "exec");
         levelsHost._agyOrch = ctrl;
       }
 
@@ -312,21 +315,30 @@ export const agyPicker = {
       };
       ctrl.families = families;
 
-      const fillSelect = (sel, currentVal) => {
+      const syncPicker = (hostEl, pickerKey, role, currentVal) => {
         const list = families.length
           ? families
           : [{ id: currentVal, label: currentVal, levels: DEFAULT_ORCH_LEVELS }];
         const sig = list.map((f) => f.id).join("|");
-        if (sel.dataset.sig !== sig) {
-          sel.dataset.sig = sig;
-          sel.innerHTML = list
-            .map((f) => `<option value="${escapeAttr(f.id)}">${escapeAttr(f.label)}</option>`)
-            .join("");
+        if (hostEl.dataset.sig !== sig || !ctrl[pickerKey]) {
+          hostEl.dataset.sig = sig;
+          ctrl[pickerKey] = mountPopoverSelect(hostEl, {
+            value: currentVal,
+            options: list.map((f) => ({ value: f.id, label: f.label })),
+            placeholder: role === "plan" ? "规划模型" : "执行模型",
+            compact: true,
+            searchable: list.length > 8,
+            dropDirection: "down",
+            onChange: (nextId) => ctrl.applyModel(role, nextId),
+          });
+          const trigger = hostEl.querySelector(".popover-select-trigger");
+          if (trigger) trigger.setAttribute("aria-label", role === "plan" ? "规划模型" : "执行模型");
+        } else if (list.some((f) => f.id === currentVal)) {
+          ctrl[pickerKey].setValue(currentVal);
         }
-        if (list.some((f) => f.id === currentVal)) sel.value = currentVal;
       };
-      fillSelect(ctrl.planSelect, parsed.planModel);
-      fillSelect(ctrl.execSelect, parsed.execModel);
+      syncPicker(ctrl.planHost, "planPicker", "plan", parsed.planModel);
+      syncPicker(ctrl.execHost, "execPicker", "exec", parsed.execModel);
 
       const planFam = families.find((f) => f.id === parsed.planModel);
       const execFam = families.find((f) => f.id === parsed.execModel);

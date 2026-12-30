@@ -45,36 +45,66 @@ async function toggleFastMode(api) {
   }
 }
 
+const BOLT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4.5 13.5h6.3L9.8 22l9.7-11.5h-6.3L13 2Z"/></svg>`;
+
 export const codexPicker = {
   id: "codex",
   orbitOptions: { codex: true },
 
-  mount({ hostEl, trigger, footerHost, api }) {
+  mount({ hostEl, trigger, levelsHost, footerHost, api }) {
     const fastBadge = trigger.querySelector("[data-mtp-fast-badge]");
-    if (footerHost) {
-      footerHost.innerHTML = `<div class="codex-fast-row" data-codex-fast-row>
-        <div class="codex-fast-copy">
-          <span class="codex-fast-title"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M13 2 4.5 13.2h6.2L9.8 22l9.7-11.8h-6.3L13 2Z"/></svg>快速模式</span>
-          <span class="codex-fast-sub">service_tier=fast · 更快响应</span>
-        </div>
-        <button type="button" role="switch" aria-checked="false" class="codex-fast-switch" data-codex-fast-toggle aria-label="开启 Codex 快速模式"><i></i></button>
-      </div>`;
-    }
-    const fastRow = footerHost?.querySelector("[data-codex-fast-row]");
-    const fastToggle = footerHost?.querySelector("[data-codex-fast-toggle]");
+    const fastToggle = document.createElement("button");
+    fastToggle.type = "button";
+    fastToggle.setAttribute("role", "switch");
+    fastToggle.setAttribute("aria-checked", "false");
+    fastToggle.setAttribute("aria-label", "切换 Codex 快速模式");
+    fastToggle.className = "codex-fast-btn";
+    fastToggle.dataset.codexFastToggle = "";
+    fastToggle.innerHTML = BOLT_SVG;
+
+    const fallbackRow = document.createElement("div");
+    fallbackRow.className = "codex-fast-fallback";
+    fallbackRow.innerHTML = "<span>快速模式</span>";
+
+    const placeToggle = () => {
+      const effortHead = levelsHost && !levelsHost.hidden
+        ? levelsHost.querySelector(".aureole-effort-head")
+        : null;
+      if (effortHead) {
+        const labelSpan = effortHead.firstElementChild;
+        if (fastToggle.parentElement !== effortHead) {
+          if (labelSpan) labelSpan.insertAdjacentElement("afterend", fastToggle);
+          else effortHead.prepend(fastToggle);
+        }
+        if (footerHost) {
+          footerHost.innerHTML = "";
+          footerHost.hidden = true;
+        }
+        return;
+      }
+      if (footerHost) {
+        footerHost.hidden = false;
+        if (fallbackRow.parentElement !== footerHost) {
+          footerHost.innerHTML = "";
+          footerHost.appendChild(fallbackRow);
+        }
+        if (fastToggle.parentElement !== fallbackRow) {
+          fallbackRow.appendChild(fastToggle);
+        }
+      }
+    };
 
     const paint = () => {
       const on = Boolean(fastState.enabled);
+      placeToggle();
       if (fastBadge) {
         fastBadge.hidden = !on;
         fastBadge.title = "Codex 快速模式已开启";
       }
       trigger.classList.toggle("is-fast-mode", on);
-      if (fastRow) fastRow.classList.toggle("is-on", on);
-      if (fastToggle) {
-        fastToggle.setAttribute("aria-checked", String(on));
-        fastToggle.disabled = fastState.busy;
-      }
+      fastToggle.setAttribute("aria-checked", String(on));
+      fastToggle.disabled = fastState.busy;
+      fastToggle.title = on ? "快速模式已开启 (service_tier=fast)" : "开启快速模式 (service_tier=fast)";
     };
 
     const onSync = () => {
@@ -85,7 +115,7 @@ export const codexPicker = {
       paint();
     };
     fastListeners.add(onSync);
-    fastToggle?.addEventListener("click", (e) => {
+    fastToggle.addEventListener("click", (e) => {
       e.stopPropagation();
       toggleFastMode(api);
     });

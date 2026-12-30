@@ -2973,6 +2973,9 @@ export function initHerdrView(container, hooks = {}) {
       termSession ? (termSession.is_live ? "terminal" : "readonly") : "chat");
     oldRunNote.hidden = !legacyRun(sid);
     syncAcpInstallNote(sid, chatSession, pastEntry);
+    const activeAgentKey = catalogKey((chatSession || pastEntry || termSession)?.agent) || "";
+    composerWrapEl.dataset.activeAgent = activeAgentKey;
+    activeAgentEl.dataset.agentTone = activeAgentKey;
     const displaySession = chatSession || (pastEntry && {id: sid, agent: pastEntry.agent, model: detailsBySessionId.get(sid)?.model || pastEntry.model});
     galaxia?.sync();
     setApprovalSession(composerSid);
@@ -3519,6 +3522,9 @@ export function initHerdrView(container, hooks = {}) {
       function renderSelectedAgent() {
         paintAccess(subpanelPaneEl.querySelector(".new-chat-access"), selectedNewChatAgent);
         attachments.bind(promptEl, NEW_FILES, selectedNewChatAgent);
+        const stageEl = subpanelPaneEl.querySelector(".new-chat-stage");
+        const activeKey = catalogKey(selectedNewChatAgent) || "";
+        if (stageEl) stageEl.dataset.activeAgent = activeKey;
         const agent = enabledAgents.find((a) => a.agent_type === selectedNewChatAgent);
         if (!agent) return;
         const identitySub = agent.builtin ? (agent.available ? "Aureole · 模型网关" : "请先配置模型网关") : agent.liveGroup
@@ -3528,9 +3534,18 @@ export function initHerdrView(container, hooks = {}) {
             : agent.magpieConnected
               ? "Magpie 已接入 · 请确认本地 CLI 或路径"
               : "未检测到本地 CLI · 可在设置中关闭或指定路径";
-        subpanelPaneEl.querySelector(".new-chat-identity").innerHTML = `
-          <strong>${escapeHtml(agent.name)}</strong>
-          <span class="${agent.liveGroup ? "is-live" : ""}">${identitySub}</span>`;
+        const identityEl = subpanelPaneEl.querySelector(".new-chat-identity");
+        if (activeKey === "kimi") {
+          identityEl.innerHTML = `
+            <span class="kimi-stage-moon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path fill="currentColor" d="M15.8 3.2a8.8 8.8 0 1 0 5.1 14.7 7.2 7.2 0 0 1-8-11.4c.8-1.2 1.8-2.3 2.9-3.3Z"/></svg></span>
+            <strong>${escapeHtml(agent.name)}</strong>
+            <span class="kimi-stage-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="${agent.liveGroup ? "is-live" : ""}">${identitySub}</span>`;
+        } else {
+          identityEl.innerHTML = `
+            <strong>${escapeHtml(agent.name)}</strong>
+            <span class="${agent.liveGroup ? "is-live" : ""}">${identitySub}</span>`;
+        }
       }
 
       function wireAgentPillClicks() {

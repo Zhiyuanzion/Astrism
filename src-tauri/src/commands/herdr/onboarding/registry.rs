@@ -122,6 +122,9 @@ pub async fn acp_registry_list() -> Result<Value, String> {
     let npx_error = runner("npx").err();
     let uvx_error = runner("uvx").err();
     for e in entries {
+        if matches!(e["id"].as_str(), Some("kimi" | "kimi-code")) {
+            continue;
+        }
         let (kind, d) = distribution(&e).unwrap_or(("", &Value::Null));
         let reason = match kind {
             "" => Some(format!("暂无 {} 发行包", platform())),

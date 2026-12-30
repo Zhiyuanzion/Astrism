@@ -11,13 +11,13 @@ export const AGENT_DEF = {
   "magpieId": "kimi",
   "name": "Kimi Code",
   "shortName": "Kimi",
-  "avatar": "plugins/agent-kimi/kimi.svg",
+  "avatar": "assets/agents/kimi.webp",
   "theme": {
-    "color": "#4263eb",
-    "badge": "K"
+    "color": "#4f6ef7",
+    "badge": "KIMI"
   },
-  "accent": "blue",
+  "accent": "lunar",
   "icon": "terminal",
-  "description": "Kimi Code CLI · ACP 对话 · KAP 协作"
+  "description": "Kimi Code · 原生 ACP · KAP 协作"
 };
 export default buildAgentListing(AGENT_DEF);

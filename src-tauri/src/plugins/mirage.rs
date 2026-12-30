@@ -650,15 +650,23 @@ fn normalize_scope(raw: &str) -> String {
 }
 
 const CONTEXT_START: &str = "<astrism_context source=\"turn\">\n";
+const PLAIN_CONTEXT_START: &str = "<astrism_context>\n";
 const CONTEXT_END: &str = "\n</astrism_context>";
 
 pub(crate) fn strip_injected_memory_blocks(text: &str) -> String {
     let mut rest = text.trim_start();
-    if let Some(body) = rest.strip_prefix(CONTEXT_START) {
-        if let Some((_, prompt)) = body.split_once(CONTEXT_END) {
-            return prompt.trim().to_owned();
+    loop {
+        let body = rest
+            .strip_prefix(CONTEXT_START)
+            .or_else(|| rest.strip_prefix(PLAIN_CONTEXT_START));
+        if let Some(body) = body {
+            if let Some((_, prompt)) = body.split_once(CONTEXT_END) {
+                rest = prompt.trim_start();
+                continue;
+            }
+            return text.to_owned();
         }
-        return text.to_owned();
+        break;
     }
     // Older clients emitted consecutive tagged prefixes without an envelope.
     // Never scan inside the user's request or discard an unterminated example.

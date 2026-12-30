@@ -234,7 +234,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   const isAureole = !customMode && catalogKey(agent) === "native";
   hostEl.innerHTML = `
     <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
-      <span class="model-picker-label"></span><span class="mtp-level"></span><span class="mtp-fast-badge" data-mtp-fast-badge hidden>⚡</span>
+      <span class="mtp-fast-badge" data-mtp-fast-badge hidden aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M13 2 4.5 13.5h6.3L9.8 22l9.7-11.5h-6.3L13 2Z"/></svg></span><span class="model-picker-label"></span><span class="mtp-level"></span>
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
     <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
@@ -257,7 +257,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   let aureoleOrbit = null;
   let ordinaryOrbit = null;
   let groupedEntries = [];
-  const pluginAddon = picker?.mount ? picker.mount({ hostEl, trigger, footerHost, api }) : null;
+  const pluginAddon = picker?.mount ? picker.mount({ hostEl, trigger, levelsHost, footerHost, api }) : null;
 
   const paintSelection = () => {
     const selected = options.find((o) => o.value === currentModel);
@@ -265,7 +265,6 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     trigger.classList.toggle("is-hypernova-mode", Boolean(hn?.enabled));
     trigger.classList.toggle("is-persistent-mode", !hn?.enabled && currentThinking === "persistent");
     trigger.classList.toggle("is-ultra-mode", !hn?.enabled && currentThinking === "ultra");
-    pluginAddon?.paint?.();
     const levels = customMode ? (thinkingForModel(currentModel) || []) : catalogThinkingFor(agent, currentModel).levels;
     const nativeDefault = cached?.models.find((m) => m.id === currentModel)?.default_thinking;
     const problemMsg = customMode ? "" : catalogProblemMessage(cached);
@@ -301,6 +300,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       aureoleOrbit.paint({ levels, effort: currentThinking, hypernova:Boolean(hn?.enabled),
         toggleDisabled: !hn || Boolean(hn.busy) || hn.disabled === true,
         disabledReason: hn?.disabledReason || (!hn ? "该会话暂不支持 Hypernova" : "") });
+      pluginAddon?.paint?.();
       return;
     }
     if (picker?.paintEffort) {
@@ -319,6 +319,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       });
       if (handled) {
         ordinaryOrbit = null;
+        pluginAddon?.paint?.();
         return;
       }
     }
@@ -330,11 +331,15 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
     const ordinaryLevels = embeddedGroup ? embeddedGroup.variants.map((v) => v.effortKey) : levels;
     levelsHost.hidden = !ordinaryLevels.length;
-    if (!ordinaryLevels.length) return;
-    if (!ordinaryOrbit || !levelsHost.querySelector(".aureole-orbit")) {
+    if (!ordinaryLevels.length) {
+      pluginAddon?.paint?.();
+      return;
+    }
+    if (!ordinaryOrbit || !levelsHost.querySelector(".aureole-orbit, .kimi-staff")) {
       levelsHost.innerHTML = "";
       ordinaryOrbit = mountAureoleEffort(levelsHost, {
         ordinary: true,
+        kimi: catalogKey(agent) === "kimi",
         ...(picker?.orbitOptions || {}),
         onEffort: (effort) => {
           if (isEmbedded && picker?.groupOptions) {
@@ -359,6 +364,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       effort: embeddedGroup ? parsedSelected?.effortKey : currentThinking,
       showDefault: !isEmbedded && !levels.includes(nativeDefault),
     });
+    pluginAddon?.paint?.();
   };
   const paintModels = () => {
     const query = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
