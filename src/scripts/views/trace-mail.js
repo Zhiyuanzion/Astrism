@@ -131,7 +131,7 @@ export function renderMail(trace, external) {
       <g class="tr-cloud">
         <path d="M733 138a28 28 0 0 1-1-56 39 39 0 0 1 75 5 26 26 0 0 1 0 51Z" fill="url(#tr-cloud)" stroke="#eeffff" stroke-width="2.5"/>
         <path d="M734 137q-17-1-22-15 20 8 32-6 21 15 40 1 24 10 48-9 3 24-25 29Z" fill="var(--mail-cloud-shadow)" opacity=".23"/>
-        <path transform="translate(770 102) scale(1.95)" fill="white" d="${star}"/>
+        <path class="tr-mail-cloud-star" transform="translate(770 102) scale(1.95)" fill="white" d="${star}"/>
       </g>
       </g>
     </svg>
