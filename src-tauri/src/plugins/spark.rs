@@ -6,8 +6,8 @@
 //! - Global tier `mode`:
 //!   - `"efficient"` (default): feeds Lumen project state summary + complete user inputs
 //!     + final assistant execution results (stripping intermediate tool-call traces,
-//!     thinking blocks, and process noise), reusing the current session's model via
-//!     the gateway replay path without forking full CLI sessions.
+//!     thinking blocks, and process noise), using a user-selected gateway model
+//!     without forking CLI sessions.
 //!   - `"boost"`: preserves full-context strategies (Codex native setting takeover,
 //!     Claude session fork, AGY side query, Aureole actual model context).
 //!     Agents without a full-context API use Efficient instead.
@@ -17,7 +17,7 @@
 
 use crate::commands::{persist_config, write_atomic};
 use crate::models::AppState;
-use crate::plugins::{chat, decode, DeltaSink, Plugin, PluginConfig};
+use crate::plugins::{decode, DeltaSink, Plugin, PluginConfig};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -103,6 +103,9 @@ pub struct Config {
     /// Global default tier: `"efficient"` (default) or `"boost"`.
     #[serde(default = "default_mode")]
     pub mode: String,
+    /// Explicit gateway model for the lightweight prediction path only.
+    #[serde(default)]
+    pub efficient_model: String,
     #[serde(default)]
     pub takeover_codex: bool,
     #[serde(default = "default_timeout_secs")]
@@ -119,6 +122,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: default_mode(),
+            efficient_model: String::new(),
             takeover_codex: false,
             timeout_secs: default_timeout_secs(),
             agent_policies: default_agent_policies(),
@@ -467,7 +471,7 @@ fn strategy_for_agent(agent: &str, mode: &str) -> (&'static str, &'static str) {
         },
         _ => (
             "efficient-lumen",
-            "Efficient · Lumen 项目状态摘要 + 完整用户输入 + 精简最终结果（沿用当前会话模型）",
+            "Efficient · Lumen + 精简结果（指定模型）",
         ),
     }
 }
@@ -667,17 +671,17 @@ fn build_state_payload(cfg: &PluginConfig) -> Value {
                 "takeover": spec.agent_key == "codex" && c.takeover_codex,
                 "strategy_id": strategy_id,
                 "strategy_desc": strategy_desc,
-                "model_policy": match (spec.agent_key, mode) {
-                    ("codex", _) => "Codex 原生",
-                    ("claude", MODE_BOOST) => "Claude 会话分支",
-                    _ => "沿用当前会话模型",
-                },
+                "model_policy": if strategy_id == "efficient-lumen" {
+                    if c.efficient_model.is_empty() { "未选择模型" } else { c.efficient_model.as_str() }
+                } else if spec.agent_key == "codex" { "Codex 原生" }
+                else { "沿用当前会话模型" },
                 "agent_plugin_disabled": cfg.is_agent_plugin_disabled(spec.agent_key),
             })
         })
         .collect();
     json!({
         "mode": mode,
+        "efficient_model": c.efficient_model,
         "takeover_codex": c.takeover_codex,
         "timeout_secs": c.timeout_secs,
         "agent_policies": c.agent_policies,
@@ -692,6 +696,7 @@ fn settings_value(cfg: &PluginConfig) -> Value {
     let c = &cfg.spark;
     let mut map = serde_json::Map::new();
     map.insert("mode".to_string(), json!(normalize_mode(&c.mode)));
+    map.insert("efficient_model".into(), json!(c.efficient_model));
     map.insert("takeover_codex".to_string(), json!(c.takeover_codex));
     for spec in crate::plugins::agents::ALL_SPECS {
         let enabled = c
@@ -731,6 +736,9 @@ fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
             .as_str()
             .ok_or_else(|| "mode 必须为 efficient 或 boost".to_string())?;
         next.mode = parse_mode(raw)?;
+    }
+    if let Some(v) = obj.get("efficient_model") {
+        next.efficient_model = v.as_str().ok_or("Efficient 模型必须为文本")?.trim().to_owned();
     }
     if let Some(v) = obj.get("takeover_codex") {
         next.takeover_codex =
@@ -893,11 +901,16 @@ async fn run_predict(
     } else {
         (MODE_EFFICIENT, "efficient-lumen")
     };
-    let prediction_model = native_context.as_ref().map(|ctx| ctx.model.as_str()).or(main_model).map(str::to_owned);
-    let mut boost_usage = None;
+    let prediction_model = selected_prediction_model(&cfg.spark, actual_mode,
+        native_context.as_ref(), main_model).map(str::to_owned);
+    if actual_mode == MODE_EFFICIENT && prediction_model.is_none() {
+        return Ok(json!({"prediction":null,"skipped":true,"reason":"efficient_model_unconfigured",
+            "mode":actual_mode,"requested_mode":mode,"strategy":strategy_id}));
+    }
+    let mut sample_usage = None;
     let raw_result = if let Some(context) = native_context {
         run_native_boost_sample(state, context, &prompt, timeout_secs, cancel_rx).await.map(|turn| {
-            boost_usage = Some((turn.prompt_tokens, turn.cached_tokens));
+            sample_usage = Some((turn.prompt_tokens, turn.cached_tokens));
             turn.content
         })
     } else if strategy_id == "agy-side-query" {
@@ -943,12 +956,15 @@ async fn run_predict(
         run_efficient_sample(
             state,
             &agent,
-            main_model,
+            prediction_model.as_deref().unwrap_or_default(),
             messages,
             timeout_secs,
             cancel_rx,
         )
-        .await
+        .await.map(|turn| {
+            sample_usage = Some((turn.prompt_tokens, turn.cached_tokens));
+            turn.content
+        })
     };
 
     if !finish_sample(guard.id, &guard.owner) {
@@ -965,9 +981,9 @@ async fn run_predict(
                 "requested_mode": mode,
                 "model": prediction_model,
                 "strategy": strategy_id,
-                "cached": boost_usage.and_then(|(_, cached)| cached).map(|n| n > 0),
-                "input_tokens": boost_usage.and_then(|(input, _)| input),
-                "cached_tokens": boost_usage.and_then(|(_, cached)| cached),
+                "cached": sample_usage.and_then(|(_, cached)| cached).map(|n| n > 0),
+                "input_tokens": sample_usage.and_then(|(input, _)| input),
+                "cached_tokens": sample_usage.and_then(|(_, cached)| cached),
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             }))
         }
@@ -1065,21 +1081,43 @@ async fn run_agy_btw_sample(
     }
 }
 
-/// Efficient mode gateway execution: reuses the current session's model with compact
-/// Lumen state + complete user inputs + stripped final assistant execution results.
+fn selected_prediction_model<'a>(
+    config: &'a Config, actual_mode: &str, context: Option<&'a BoostContext>, main_model: Option<&'a str>,
+) -> Option<&'a str> {
+    if actual_mode == MODE_EFFICIENT {
+        let model = config.efficient_model.trim();
+        (!model.is_empty()).then_some(model)
+    } else {
+        context.map(|ctx| ctx.model.as_str()).or(main_model)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn efficient_uses_only_its_configured_model() {
+    let mut cfg = PluginConfig::default();
+    let main = Some("provider/primary/expensive");
+    assert_eq!(selected_prediction_model(&cfg.spark, MODE_EFFICIENT, None, main), None);
+    configure_patch(&mut cfg, json!({"efficient_model":" provider/budget/cheap "})).unwrap();
+    assert_eq!(settings_value(&cfg)["efficient_model"], "provider/budget/cheap");
+    assert_eq!(selected_prediction_model(&cfg.spark, MODE_EFFICIENT, None, main), Some("provider/budget/cheap"));
+    assert_eq!(selected_prediction_model(&cfg.spark, MODE_BOOST, None, main), main);
+    let context = BoostContext { model:"provider/actual/boost".into(), thinking:None, messages:vec![], tools:vec![] };
+    assert_eq!(selected_prediction_model(&cfg.spark, MODE_BOOST, Some(&context), main), Some("provider/actual/boost"));
+    configure_patch(&mut cfg, json!({"efficient_model":""})).unwrap();
+    assert_eq!(selected_prediction_model(&cfg.spark, MODE_EFFICIENT, None, main), None);
+}
+
+/// Efficient mode uses the independently configured lightweight model and
+/// compact Lumen state, user inputs and final assistant results.
 async fn run_efficient_sample(
     state: &AppState,
     agent: &str,
-    main_model: Option<&str>,
+    model: &str,
     messages: Vec<Value>,
     timeout_secs: u64,
     mut cancel_rx: watch::Receiver<bool>,
-) -> Result<String, String> {
-    let model = main_model
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("当前 {agent} 会话未确定主对话模型，跳过预测"))?;
-
+) -> Result<crate::plugins::ChatCompletionTurn, String> {
     // Must have at least Lumen context or one conversation message before trailing prompt.
     if messages.len() <= 1 {
         return Err("没有可用于预测的对话上下文".to_string());
@@ -1096,7 +1134,7 @@ async fn run_efficient_sample(
         }
         res = tokio::time::timeout(
             std::time::Duration::from_secs(timeout_secs.clamp(5, 90)),
-            chat(state, model, Some("low"), messages, &sink),
+            crate::plugins::chat_with_tools(state, model, Some("low"), messages, None, &sink),
         ) => {
             res.map_err(|_| format!("{agent} Spark Efficient 预测超时，已取消"))?
         }

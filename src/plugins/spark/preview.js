@@ -11,6 +11,7 @@ function load() {
     if (saved && typeof saved === "object") {
       return {
         mode: normalizeMode(saved.mode),
+        efficient_model: String(saved.efficient_model || ""),
         takeover_codex: saved.takeover_codex !== false,
         timeout_secs: Number.isInteger(saved.timeout_secs) ? saved.timeout_secs : 30,
         agent_policies: {
@@ -29,6 +30,7 @@ function load() {
   } catch {}
   return {
     mode: "efficient",
+    efficient_model: "",
     takeover_codex: true,
     timeout_secs: 30,
     agent_policies: {
@@ -62,7 +64,7 @@ function strategyFor(key, mode) {
   }
   return [
     "efficient-lumen",
-    "Efficient · Lumen 项目状态摘要 + 完整用户输入 + 精简最终结果（沿用当前会话模型）",
+    "Efficient · Lumen + 精简结果（指定模型）",
   ];
 }
 
@@ -80,6 +82,7 @@ function snapshot(cfg) {
   ];
   return {
     mode,
+    efficient_model: cfg.efficient_model,
     takeover_codex: cfg.takeover_codex,
     timeout_secs: cfg.timeout_secs,
     agent_policies: cfg.agent_policies,
@@ -92,7 +95,7 @@ function snapshot(cfg) {
         takeover: key === "codex" && cfg.takeover_codex,
         strategy_id,
         strategy_desc,
-        model_policy: key === "codex" ? "Codex 原生" : "沿用当前会话模型",
+        model_policy: strategy_id === "efficient-lumen" ? cfg.efficient_model || "未选择模型" : key === "codex" ? "Codex 原生" : "沿用当前会话模型",
         agent_plugin_disabled: false,
       };
     }),
@@ -114,6 +117,7 @@ function snapshot(cfg) {
 export function preview(command, params = {}) {
   const cfg = load();
   if (typeof params.mode === "string") cfg.mode = normalizeMode(params.mode);
+  if (typeof params.efficient_model === "string") cfg.efficient_model = params.efficient_model.trim();
   for (const key of Object.keys(cfg.agent_policies)) {
     if (typeof params["agent_" + key] === "boolean") cfg.agent_policies[key] = params["agent_" + key];
   }
@@ -147,11 +151,12 @@ export function preview(command, params = {}) {
     const requested_mode = normalizeMode(params.mode || cfg.mode);
     const strategy = strategyFor(params.agent || "pi", requested_mode)[0];
     const mode = strategy === "efficient-lumen" ? "efficient" : requested_mode;
+    if (mode === "efficient" && !cfg.efficient_model) return { prediction: null, skipped: true, reason: "efficient_model_unconfigured", mode, requested_mode, strategy };
     return {
       prediction: "帮我跑一下测试确认没有回归",
       agent: params.agent || "pi",
       mode, requested_mode,
-      model: params.model || "main-model",
+      model: mode === "efficient" ? cfg.efficient_model : params.model || "main-model",
       strategy,
       cached: null,
       elapsed_ms: mode === "efficient" ? 95 : 180,
