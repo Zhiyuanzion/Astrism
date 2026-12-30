@@ -46,6 +46,7 @@ export const icons = {
 export const customLogos = {
   // Aureole: luminous open halo and escaping light. Keep the existing icon key.
   aster: `<circle cx="11.6" cy="12.4" r="9.85" stroke="currentColor" stroke-width=".65" opacity=".33"/><path d="M18.85 7.12A8.54 8.54 0 1 1 15.56 4.4" fill="none" stroke="currentColor" stroke-width="2.72" stroke-linecap="round"/><path d="M18.6 1.8q.38 2.22 2.6 2.6-2.22.38-2.6 2.6-.38-2.22-2.6-2.6 2.22-.38 2.6-2.6Z" fill="currentColor"/>`,
+  polarizer: `<circle cx="12" cy="12" r="9.1" fill="currentColor" fill-opacity=".10" stroke="currentColor" stroke-width="1.6"/><path d="m6.2 15.9 9.7-9.7M8.9 18.6l9.7-9.7M5.1 11.3l6.2-6.2m1.4 13.8 6.2-6.2" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>`,
   // Magpie: sleek minimal magpie silhouette with swept wing & long tail
   magpie: `<path d="M17.4 7.1 20.6 7.8 17.6 9.3" fill="currentColor"/><path d="M15.4 5.5c1.6 0 2.5 1.1 2.4 2.6-.1 2.2-1.7 4.4-4.2 5.6L4.2 19.5c-.4.2-.8-.2-.5-.6l5.4-6.3L6 6.4c-.2-.4.2-.8.6-.6l5.4 2.7c.9-1.8 2-3 3.4-3Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.1 12.6c1.8-.3 3.3-1 4.5-2.1" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/><circle cx="15.5" cy="7.6" r="0.85" fill="currentColor"/>`,
   // aria2: clean dual-chevron high-speed download mark over a pill dock

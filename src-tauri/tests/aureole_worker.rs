@@ -48,13 +48,15 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
         let dir = tempfile::TempDir::new().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let secret = "example-worker-secret-42";
-        let cfg=json!({"disabled_plugins":["lumen","mirage"],"gateway":{"masking_enabled":true,"providers":[
+        let cfg=json!({"disabled_plugins":["lumen","mirage"],"enabled_plugins":["spark","polarizer"],
+            "spark":{"mode":"boost","agent_policies":{"native":true}},"gateway":{"providers":[
             {"id":"fixture","name":"Fixture","url":format!("http://{}",listener.local_addr().unwrap()),"models":"fixture","token":"test-token"}
         ]}});
         let config=dir.path().join("config.json");
         std::fs::write(&config, cfg.to_string()).unwrap();
         // This test process is the desktop-side IPC peer, not a model client.
         let (started,received)=tokio::sync::oneshot::channel();
+        let (expected_context, expected_rx)=tokio::sync::oneshot::channel();
         let provider=tokio::spawn(async move {
             let (mut first,request)=model_request(&listener).await;
             assert_eq!(request["model"],"fixture");
@@ -68,6 +70,9 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
             assert!(request["messages"].to_string().contains("IPC fixture file"));
             assert!(!request["messages"].to_string().contains(secret));
             assert!(request["messages"].to_string().contains(&tag));
+            let mut actual: Value = serde_json::from_str(&request["messages"].to_string().replace(&tag,secret)).unwrap();
+            actual.as_array_mut().unwrap().push(json!({"role":"assistant","content":format!("worker completed {secret}")}));
+            expected_context.send(json!({"messages":actual,"tools":request["tools"]})).unwrap();
             respond(&mut second,json!({"content":format!("worker completed {tag}")}),"stop").await;
             drop(second);
             let (mut third,request)=model_request(&listener).await;
@@ -87,7 +92,8 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
         let mut input=child.stdin.take().unwrap();
         let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
         send(&mut input,&turn).await;
-        let (mut tool,mut delta,mut trace)=(false,false,false);
+        let (mut tool,mut delta,mut trace,mut spark)=(false,false,false,false);
+        let mut expected_rx=Some(expected_rx);
         loop {
             let msg:Value=serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             match msg["kind"].as_str().unwrap() {
@@ -104,11 +110,18 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
                 }
                 "event"=>{if msg["payload"]["content"]==format!("worker completed {secret}") {delta=true;}},
                 "trace"=>trace=true,
+                "spark_context"=>{
+                    let expected=expected_rx.take().unwrap().await.unwrap();
+                    assert_eq!(msg["context"]["model"],"provider/fixture/fixture");
+                    assert_eq!(msg["context"]["messages"],expected["messages"]);
+                    assert_eq!(msg["context"]["tools"],expected["tools"]);
+                    spark=true;
+                },
                 "done"=>{assert_eq!(msg["result"]["Ok"]["reply"],format!("worker completed {secret}"));break;},
                 other=>panic!("Unexpected message {other}"),
             }
         }
-        assert!(tool && delta && trace);
+        assert!(tool && delta && trace && spark);
         assert!(child.wait().await.unwrap().success());
         let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();

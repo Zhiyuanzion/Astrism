@@ -1,4 +1,4 @@
-//! Native gateway pseudonymisation. Stored memory contains keyed fingerprints,
+//! Polarizer request pseudonymisation. Stored memory contains keyed fingerprints,
 //! never the original values. Cleartext mappings exist only for this request.
 use super::super::DeltaSink;
 use super::ChatCompletionTurn;
@@ -512,7 +512,7 @@ mod tests {
         let cut = placeholder.len() / 2;
         assert_eq!(stream.push(&two, &format!("hello {}", &placeholder[..cut]), false), "hello ");
         assert_eq!(stream.push(&two, &placeholder[cut..], false), secret);
-        let mut turn = ChatCompletionTurn { content: placeholder.clone(), tool_calls: vec![super::super::ToolCallItem{
+        let mut turn = ChatCompletionTurn { content: placeholder.clone(), tool_calls: vec![crate::plugins::gateway::ToolCallItem{
             name:"shell".into(), id:"id".into(), arguments:json!({"value":placeholder}).to_string()}], ..Default::default() };
         two.restore_turn(&mut turn);
         assert_eq!(turn.content, secret);

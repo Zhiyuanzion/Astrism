@@ -14,6 +14,8 @@ function load() {
         takeover_codex: saved.takeover_codex !== false,
         timeout_secs: Number.isInteger(saved.timeout_secs) ? saved.timeout_secs : 30,
         agent_policies: {
+          native: false,
+          kimi: false,
           codex: true,
           claude: false,
           pi: false,
@@ -30,6 +32,8 @@ function load() {
     takeover_codex: true,
     timeout_secs: 30,
     agent_policies: {
+      native: false,
+      kimi: false,
       codex: true,
       claude: false,
       pi: false,
@@ -51,9 +55,10 @@ function strategyFor(key, mode) {
     return ["codex-native-setting", "仅接管 Codex 桌面端原生设置"];
   }
   if (mode === "boost") {
-    return key === "claude"
-      ? ["claude-fork-session", "Boost · 原生 --resume --fork-session 临时分支（完整上下文）"]
-      : ["gateway-replay", "Boost · Magpie 按会话模型名完整重放最近 16 条消息"];
+    if (key === "native") return ["native-context", "Boost · Aureole 原模型请求 + 最终回复"];
+    if (key === "claude") return ["claude-fork-session", "Boost · 原生会话分支"];
+    if (key === "agy") return ["agy-side-query", "Boost · 原生旁聊（可用时）"];
+    return ["efficient-lumen", "当前 Agent 无完整上下文接口 · Efficient"];
   }
   return [
     "efficient-lumen",
@@ -64,6 +69,8 @@ function strategyFor(key, mode) {
 function snapshot(cfg) {
   const mode = normalizeMode(cfg.mode);
   const specs = [
+    ["native", "Aureole"],
+    ["kimi", "Kimi Code"],
     ["codex", "Codex"],
     ["claude", "Claude Code"],
     ["pi", "Pi"],
@@ -137,14 +144,16 @@ export function preview(command, params = {}) {
     if (params.agent === "codex" || !cfg.agent_policies[params.agent]) {
       return { prediction: null, skipped: true };
     }
-    const mode = normalizeMode(params.mode || cfg.mode);
+    const requested_mode = normalizeMode(params.mode || cfg.mode);
+    const strategy = strategyFor(params.agent || "pi", requested_mode)[0];
+    const mode = strategy === "efficient-lumen" ? "efficient" : requested_mode;
     return {
       prediction: "帮我跑一下测试确认没有回归",
       agent: params.agent || "pi",
-      mode,
+      mode, requested_mode,
       model: params.model || "main-model",
-      strategy: strategyFor(params.agent || "pi", mode)[0],
-      cached: false,
+      strategy,
+      cached: null,
       elapsed_ms: mode === "efficient" ? 95 : 180,
     };
   }

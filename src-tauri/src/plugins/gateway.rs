@@ -1,7 +1,6 @@
 //! Astrism's multi-provider model transport. Magpie is an optional provider, not the transport owner.
 mod protocols;
 mod usage;
-mod masking;
 pub(crate) mod external_usage;
 
 use crate::models::AppState;
@@ -682,7 +681,7 @@ fn apply_refused_params_to_payload(
     dropped
 }
 
-struct TurnMetrics {
+pub(super) struct TurnMetrics {
     ttft_ms: Option<u64>,
     duration_ms: u64,
     retried: u32,
@@ -715,7 +714,7 @@ pub(super) async fn stream_chat_with_tools(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn stream_chat_with_tools_metered(
+pub(super) async fn stream_chat_with_tools_metered(
     http: &reqwest::Client,
     cfg: &Endpoint,
     preferred_model: &str,
@@ -982,7 +981,6 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Config {
     providers: Vec<Provider>,
-    masking_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1022,13 +1020,12 @@ impl<'de> Deserialize<'de> for Config {
         #[serde(default)]
         struct Stored {
             providers: Option<Vec<Provider>>,
-            masking_enabled: bool,
             url: String,
             token: String,
             models: String,
         }
         let old = Stored::deserialize(d)?;
-        Ok(Self { masking_enabled: old.masking_enabled, providers: old.providers.unwrap_or_else(|| {
+        Ok(Self { providers: old.providers.unwrap_or_else(|| {
             if old.url.is_empty() { vec![] } else {
                 vec![Provider { id: "direct".into(), name: "直连".into(), preset: "custom".into(),
                     protocol: Protocol::Openai, url: old.url,
@@ -1179,9 +1176,9 @@ pub(crate) async fn complete(
     state: &AppState, model: &str, effort: Option<&str>, messages: Vec<Value>,
     tools: Option<&[Value]>, sink: &dyn super::DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
-    let (route, masking_enabled) = {
+    let (route, plugins) = {
         let cfg = state.config.read().await;
-        (endpoint(&cfg.plugins, model)?, cfg.plugins.gateway.masking_enabled)
+        (endpoint(&cfg.plugins, model)?, cfg.plugins.clone())
     };
     let started_at = Instant::now();
     let (agent, session) = sink.source();
@@ -1190,30 +1187,7 @@ pub(crate) async fn complete(
         trace.begin_model_request(route.label(), &wire_model, context_window(&route.base_url, &wire_model));
     }
     let result = if route.direct {
-        if masking_enabled {
-            async {
-                let config_path = state.config_path.clone();
-                let masking_started = Instant::now();
-                let (messages, mapped) = tokio::task::spawn_blocking(move || {
-                    let mut messages = messages;
-                    let mapped = masking::prepare(&config_path, &mut messages)?;
-                    Ok::<_, String>((messages, mapped))
-                }).await.map_err(|e| format!("脱敏任务失败：{e}"))?
-                    .map_err(|e| format!("脱敏失败：{e}"))?;
-                if let Some(trace) = sink.trace() { trace.model_request_masking(mapped.hits, Some(masking_started.elapsed().as_millis() as u64)); }
-                if mapped.hits == 0 {
-                    return stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink).await;
-                }
-                let restoring = masking::RestoringSink::new(sink, &mapped);
-                let mut result = stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,&restoring).await?;
-                restoring.flush().await;
-                mapped.restore_turn(&mut result.0);
-                Ok(result)
-            }.await
-        } else {
-            if let Some(trace) = sink.trace() { trace.model_request_masking(0, None); }
-            stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink).await
-        }
+        super::complete_native_request(state, &plugins, &route, &wire_model, effort, messages, tools, sink).await
     } else {
         let (_cfg, mut changed) = super::permit(state, &super::magpie::PLUGIN, None).await?;
         let route = Endpoint::magpie(_cfg.magpie.magpie_url.clone(), _cfg.magpie.magpie_token.clone());
@@ -1383,7 +1357,6 @@ fn apply(config: &mut Config, patch: Patch) -> Result<Provider, String> {
 fn public_settings(cfg: &super::PluginConfig) -> Value {
     json!({
         "magpieEnabled": !cfg.is_plugin_disabled("magpie"),
-        "maskingEnabled": cfg.gateway.masking_enabled,
         "nativeDefaultThinking": cfg.agent_config("native").default_thinking,
         "presets": protocols::provider_presets(),
         "providers": cfg.gateway.providers.iter().map(|p| json!({
@@ -1399,26 +1372,11 @@ fn public_settings(cfg: &super::PluginConfig) -> Value {
     })
 }
 
-fn settings_with_memory(state: &AppState, cfg: &super::PluginConfig) -> Value {
-    let mut settings = public_settings(cfg);
-    settings["maskingMemory"] = json!(masking::count(&state.config_path).ok());
-    settings
-}
-
 #[tauri::command]
 pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, params: Option<Value>) -> Result<Value, String> {
     let params = params.unwrap_or_else(|| json!({}));
     match action.as_str() {
-        "settings" => Ok(settings_with_memory(&state, &state.config.read().await.plugins)),
-        "masking_remember" => {
-            let value = params["value"].as_str().ok_or("请输入敏感内容")?;
-            masking::remember(&state.config_path, value)?;
-            Ok(settings_with_memory(&state, &state.config.read().await.plugins))
-        }
-        "masking_clear" => {
-            masking::clear(&state.config_path)?;
-            Ok(settings_with_memory(&state, &state.config.read().await.plugins))
-        }
+        "settings" => Ok(public_settings(&state.config.read().await.plugins)),
         "catalog" => {
             let cfg = state.config.read().await.plugins.clone();
             let (models, errors) = catalog_report(&state.http, &cfg).await;
@@ -1433,12 +1391,10 @@ pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, pa
             usage::clear_records(&usage_path(&state))?;
             usage::usage_summary(&usage_path(&state), "30d")
         }
-        "save" | "remove" | "toggle" | "masking_toggle" => {
+        "save" | "remove" | "toggle" => {
             let mut current = state.config.write().await;
             let mut next = current.clone();
-            if action == "masking_toggle" {
-                next.plugins.gateway.masking_enabled = params["enabled"].as_bool().ok_or("缺少启用状态")?;
-            } else if action == "save" {
+            if action == "save" {
                 apply(&mut next.plugins.gateway, super::decode(params)?)?;
             } else if action == "toggle" {
                 let id = params["id"].as_str().ok_or("缺少提供方 ID")?;
@@ -1452,7 +1408,7 @@ pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, pa
             }
             crate::commands::persist_config(&state, &next)?;
             *current = next;
-            Ok(settings_with_memory(&state, &current.plugins))
+            Ok(public_settings(&current.plugins))
         }
         "test" => {
             let cfg = state.config.read().await.plugins.clone();

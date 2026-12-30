@@ -9,7 +9,8 @@
 //!     thinking blocks, and process noise), reusing the current session's model via
 //!     the gateway replay path without forking full CLI sessions.
 //!   - `"boost"`: preserves full-context strategies (Codex native setting takeover,
-//!     Claude `--resume --fork-session`, Magpie full message replay).
+//!     Claude session fork, AGY side query, Aureole actual model context).
+//!     Agents without a full-context API use Efficient instead.
 //! - Per-agent granular enable/disable switches (`agent_policies`).
 //! - Takes over Codex's `~/.codex/config.toml` `[desktop] composer-predictions-enabled`
 //!   setting while enabled, and cleanly restores the prior value on disable.
@@ -34,6 +35,36 @@ const LUMEN_CONTEXT_MAX_CHARS: usize = 1600;
 
 static INFLIGHT: LazyLock<Mutex<HashMap<String, watch::Sender<bool>>>> =
     LazyLock::new(Mutex::default);
+
+/// Actual logical model request plus completed native reply, retained only
+/// until the isolated background prediction consumes it. Not persisted.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct BoostContext {
+    pub model: String,
+    pub thinking: Option<String>,
+    pub messages: Vec<Value>,
+    pub tools: Vec<Value>,
+}
+
+static NATIVE_CONTEXT: LazyLock<Mutex<HashMap<String, BoostContext>>> =
+    LazyLock::new(Mutex::default);
+
+pub(crate) fn native_boost_enabled(cfg: &PluginConfig) -> bool {
+    is_agent_enabled(cfg, "native") && normalize_mode(&cfg.spark.mode) == MODE_BOOST
+}
+
+pub(crate) fn remember_native_context(session: &str, context: BoostContext) {
+    NATIVE_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).insert(session.to_owned(), context);
+}
+
+fn take_native_context(session: &str) -> Option<BoostContext> {
+    NATIVE_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).remove(session)
+}
+
+pub(crate) fn discard_native_context(session: &str) {
+    let _ = take_native_context(session);
+}
+
 
 
 fn default_mode() -> String {
@@ -430,10 +461,9 @@ fn strategy_for_agent(agent: &str, mode: &str) -> (&'static str, &'static str) {
                 "claude-fork-session",
                 "Boost · 原生 --resume --fork-session 临时分支（完整上下文、MCP 工具与系统提示词前缀）",
             ),
-            _ => (
-                "gateway-replay",
-                "Boost · Magpie 按会话模型名完整重放最近 16 条消息",
-            ),
+            "native" => ("native-context", "Boost · Aureole 原模型请求 + 最终回复"),
+            "agy" => ("agy-side-query", "Boost · 原生旁聊（可用时）"),
+            _ => ("efficient-lumen", "当前 Agent 无完整上下文接口 · Efficient"),
         },
         _ => (
             "efficient-lumen",
@@ -562,6 +592,7 @@ pub(crate) fn sync_codex_takeover(cfg: &mut PluginConfig) -> Result<(), String> 
 }
 
 fn cancel_session_inflight(session_id: &str) {
+    discard_native_context(session_id);
     if let Ok(mut map) = INFLIGHT.lock() {
         if let Some(tx) = map.remove(session_id) {
             let _ = tx.send(true);
@@ -580,6 +611,7 @@ fn register_session_inflight(session_id: &str) -> watch::Receiver<bool> {
 }
 
 fn clear_all_inflight() {
+    NATIVE_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if let Ok(mut map) = INFLIGHT.lock() {
         for (_, tx) in map.drain() {
             let _ = tx.send(true);
@@ -589,6 +621,7 @@ fn clear_all_inflight() {
 
 struct NoopSink;
 impl DeltaSink for NoopSink {
+    fn source(&self) -> (&'static str, Option<&str>) { ("spark", None) }
     fn emit<'a>(&'a self, _delta: &'a str, _accumulated: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
@@ -796,20 +829,13 @@ async fn run_predict(
     let timeout_secs = cfg.spark.timeout_secs.clamp(5, 90);
     let prompt = build_prediction_prompt();
 
-    let (plugin_cfg, iris_ui_enabled, static_sys_prompt, memory_block, session_from_store) = {
+    let (plugin_cfg, static_sys_prompt, session_from_store) = {
         let app_cfg = state.config.read().await;
-        let mirage = state.mirage_state.read().await;
         let sessions = state.agent_sessions.read().await;
         let found = sessions.iter().find(|s| s.id == params.session_id).cloned();
         (
             app_cfg.plugins.agent_config(&agent),
-            !app_cfg.plugins.is_plugin_disabled("iris"),
             crate::agent_hooks::build_static_system_prompt(&app_cfg.plugins, state.mcp.is_some()),
-            crate::plugins::mirage::render_memory_block(
-                &app_cfg.plugins,
-                &mirage,
-                &agent,
-            ),
             found,
         )
     };
@@ -853,17 +879,37 @@ async fn run_predict(
         return Err("预测目标与会话 Agent 不一致".into());
     }
 
-    let strategy_id = strategy_for_agent(&agent, mode).0;
     let acp_bound = session.transport.as_deref() == Some(crate::commands::herdr::ACP_TRANSPORT);
-    let raw_result = if agent == "agy" && !acp_bound
-        && session
-            .agent_session_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty() && !s.starts_with("hub-"))
-    {
+    let prior = take_native_context(&params.session_id);
+    let native_context = prior.filter(|_| agent == "native" && mode == MODE_BOOST);
+    let forkable = !acp_bound && session.agent_session_id.as_deref()
+        .is_some_and(|s| !s.trim().is_empty() && !s.starts_with("hub-"));
+    let (actual_mode, strategy_id) = if native_context.is_some() {
+        (MODE_BOOST, "native-context")
+    } else if mode == MODE_BOOST && forkable && agent == "agy" {
+        (MODE_BOOST, "agy-side-query")
+    } else if mode == MODE_BOOST && forkable && agent == "claude" {
+        (MODE_BOOST, "claude-fork-session")
+    } else {
+        (MODE_EFFICIENT, "efficient-lumen")
+    };
+    let prediction_model = native_context.as_ref().map(|ctx| ctx.model.as_str()).or(main_model).map(str::to_owned);
+    let mut boost_usage = None;
+    let raw_result = if let Some(context) = native_context {
+        run_native_boost_sample(state, context, &prompt, timeout_secs, cancel_rx).await.map(|turn| {
+            boost_usage = Some((turn.prompt_tokens, turn.cached_tokens));
+            turn.content
+        })
+    } else if strategy_id == "agy-side-query" {
         run_agy_btw_sample(&session, &prompt, main_model, timeout_secs, cancel_rx).await
-    } else if mode == MODE_EFFICIENT {
+    } else if strategy_id == "claude-fork-session" {
+        crate::commands::approvals::claude_sample(
+            &session, &prompt, main_model,
+            params.thinking.as_deref().or(session.thinking.as_deref()),
+            params.approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(),
+            static_sys_prompt.as_deref(), timeout_secs, cancel_rx,
+        ).await
+    } else {
         let explicit_lumen = params
             .lumen_context
             .as_deref()
@@ -903,38 +949,6 @@ async fn run_predict(
             cancel_rx,
         )
         .await
-    } else {
-        match agent.as_str() {
-            "claude" if !acp_bound => {
-                crate::commands::approvals::claude_sample(
-                    &session,
-                    &prompt,
-                    main_model,
-                    params.thinking.as_deref().or(session.thinking.as_deref()),
-                    params.approval_mode.as_deref(),
-                    &plugin_cfg,
-                    state.mcp.as_deref(),
-                    static_sys_prompt.as_deref(),
-                    timeout_secs,
-                    cancel_rx,
-                )
-                .await
-            }
-            _ => {
-                run_gateway_replay_sample(
-                    state,
-                    &agent,
-                    main_model,
-                    iris_ui_enabled,
-                    memory_block.as_deref(),
-                    &params.recent_messages,
-                    &prompt,
-                    timeout_secs,
-                    cancel_rx,
-                )
-                .await
-            }
-        }
     };
 
     if !finish_sample(guard.id, &guard.owner) {
@@ -947,10 +961,13 @@ async fn run_predict(
             Ok(json!({
                 "prediction": prediction,
                 "agent": agent,
-                "mode": mode,
-                "model": main_model,
+                "mode": actual_mode,
+                "requested_mode": mode,
+                "model": prediction_model,
                 "strategy": strategy_id,
-                "cached": false,
+                "cached": boost_usage.and_then(|(_, cached)| cached).map(|n| n > 0),
+                "input_tokens": boost_usage.and_then(|(input, _)| input),
+                "cached_tokens": boost_usage.and_then(|(_, cached)| cached),
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             }))
         }
@@ -960,8 +977,9 @@ async fn run_predict(
                     "prediction": Value::Null,
                     "cancelled": true,
                     "agent": agent,
-                    "mode": mode,
-                    "model": main_model,
+                    "mode": actual_mode,
+                    "requested_mode": mode,
+                    "model": prediction_model,
                     "elapsed_ms": started.elapsed().as_millis() as u64,
                 }));
             }
@@ -969,8 +987,9 @@ async fn run_predict(
                 "prediction": Value::Null,
                 "error": err,
                 "agent": agent,
-                "mode": mode,
-                "model": main_model,
+                "mode": actual_mode,
+                "requested_mode": mode,
+                "model": prediction_model,
                 "strategy": strategy_id,
                 "cached": false,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
@@ -1084,65 +1103,28 @@ async fn run_efficient_sample(
     }
 }
 
-/// Boost mode: replay recent visible messages through Magpie without changing local history.
-#[allow(clippy::too_many_arguments)]
-async fn run_gateway_replay_sample(
+/// Append precisely one prediction instruction to the completed model
+/// context. Reuse original tools and model settings for prompt caching.
+/// A prediction returns text only; tool calls are never dispatched.
+async fn run_native_boost_sample(
     state: &AppState,
-    agent: &str,
-    main_model: Option<&str>,
-    iris_ui_enabled: bool,
-    memory_block: Option<&str>,
-    recent_messages: &[RecentMessage],
+    mut context: BoostContext,
     prompt: &str,
     timeout_secs: u64,
     mut cancel_rx: watch::Receiver<bool>,
-) -> Result<String, String> {
-    let model = main_model
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("当前 {agent} 会话未确定主对话模型，跳过预测"))?;
-
-    let iris_prompt = iris_ui_enabled.then(|| {
-        crate::mcp_bridge::iris_ui_system_prompt(agent == "pi" && state.mcp.is_some())
-    });
-    let combined_sys =
-        crate::plugins::mirage::combine_system_prompts(iris_prompt, memory_block);
-
-    let mut messages: Vec<Value> = Vec::new();
-    if let Some(sys) = combined_sys.filter(|s| !s.trim().is_empty()) {
-        messages.push(json!({ "role": "system", "content": sys }));
-    }
-    for msg in recent_messages {
-        let role = match msg.role.trim() {
-            "assistant" => "assistant",
-            _ => "user",
-        };
-        let text = msg.content.trim();
-        if !text.is_empty() {
-            messages.push(json!({ "role": role, "content": text }));
-        }
-    }
-    if !messages.iter().any(|m| m["role"] != "system") {
-        return Err("没有可用于预测的对话上下文".to_string());
-    }
-    messages.push(json!({ "role": "user", "content": prompt }));
-
+) -> Result<crate::plugins::ChatCompletionTurn, String> {
+    context.messages.push(json!({"role":"user","content":prompt}));
     let sink = NoopSink;
-    tokio::select! {
+    let response = tokio::select! {
         biased;
-        changed = cancel_rx.changed() => {
-            if changed.is_err() || *cancel_rx.borrow() {
-                return Err("预测已取消".to_string());
-            }
-            Err("预测已取消".to_string())
-        }
+        _ = cancel_rx.changed() => return Err("预测已取消".into()),
         res = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs.clamp(5, 90)),
-            chat(state, model, Some("low"), messages, &sink),
-        ) => {
-            res.map_err(|_| format!("{agent} Spark Boost 预测超时，已取消"))?
-        }
-    }
+            std::time::Duration::from_secs(timeout_secs),
+            crate::plugins::chat_with_tools(state, &context.model, context.thinking.as_deref(),
+                context.messages, Some(&context.tools), &sink),
+        ) => res.map_err(|_| "Aureole Spark Boost 预测超时，已取消".to_string())??,
+    };
+    Ok(response)
 }
 
 pub(in crate::plugins) const PLUGIN: Plugin = Plugin {

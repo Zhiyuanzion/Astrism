@@ -25,7 +25,6 @@ const providers = new Map([
 ]);
 
 let cleared = false;
-let maskingEnabled = false, maskingMemory = 0;
 
 function buildMockUsageSummary(period = "30d") {
   if (cleared) {
@@ -85,7 +84,7 @@ function buildMockUsageSummary(period = "30d") {
 }
 
 const settings = async () => ({
-  providers: [...providers.values()], maskingEnabled, maskingMemory,
+  providers: [...providers.values()],
   presets: PRESETS,
   magpieEnabled: (await invokePreview("plugin_list", {})).some((p) => p.id === "magpie" && p.enabled),
 });
@@ -106,9 +105,6 @@ const catalog = (p) =>
 
 export async function gatewayPreview(action, p = {}) {
   if (action === "settings") return settings();
-  if (action === "masking_toggle") { maskingEnabled = Boolean(p.enabled); return settings(); }
-  if (action === "masking_remember") { if (p.value) maskingMemory++; return settings(); }
-  if (action === "masking_clear") { maskingMemory = 0; return settings(); }
   if (action === "usage") {
     return cleared
       ? []

@@ -1,6 +1,6 @@
 // Hub Plugin API v1 headless entry for Spark (Efficient / Boost input prediction).
 
-const AGENT_KEYS = ["codex", "claude", "pi", "omp", "agy", "dsh"];
+const AGENT_KEYS = ["native", "codex", "claude", "pi", "omp", "agy", "dsh", "kimi"];
 
 function toBool(value, fallback = false) {
   if (typeof value === "boolean") return value;
@@ -19,6 +19,7 @@ function canonicalAgent(agent) {
   if (raw === "codex-cli" || raw === "openai codex") return "codex";
   if (raw === "claude-code" || raw === "claude code") return "claude";
   if (raw === "antigravity") return "agy";
+  if (raw === "aureole" || raw === "aster") return "native";
   return raw;
 }
 

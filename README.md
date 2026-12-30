@@ -202,6 +202,8 @@ src-tauri/target/release/aureole.exe --install-path
 # 写入/移除用户环境变量（支持 AUREOLE_CONFIG / AUREOLE_MODEL / AUREOLE_THINKING / AUREOLE_PERMISSION 或自定义 KEY=VALUE）
 aureole --set-env AUREOLE_MODEL=MODEL_ID
 aureole --unset-env AUREOLE_MODEL
+# 查看 Aureole Core 独立版本
+aureole --version
 # 查看可选模型
 aureole --models
 # 在指定目录启动会话

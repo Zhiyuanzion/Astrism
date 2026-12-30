@@ -98,7 +98,12 @@ function gatewayModelOptions(currentValue = "") {
   return opts;
 }
 
+const hasSettings = (item) => Boolean(item?.manifest.fields?.length || item?.manifest.settingsPanel);
+
 function settingsHtml(item) {
+  if (item.manifest.settingsPanel) return item.phase === "active"
+    ? '<div data-custom-settings></div>'
+    : '<p class="plugin-message">启用插件后可配置</p>';
   const fields = item.manifest.fields || [];
   if (!fields.length) return '<p class="plugin-message">无设置项</p>';
   return `<form class="plugin-form" data-plugin-settings="${esc(item.id)}" autocomplete="off">
@@ -396,7 +401,7 @@ export function initPluginPanel(container, host) {
     const m = active.manifest;
     const tabs = [
       ["overview", "概览"],
-      ...(m.fields?.length ? [["settings", "设置"]] : []),
+      ...(hasSettings(active) ? [["settings", "设置"]] : []),
       ["api", "接口与权限"],
     ];
     detail.innerHTML = `<div class="plugin-body" data-plugin-id="${esc(active.id)}">
@@ -417,6 +422,8 @@ export function initPluginPanel(container, host) {
       ${active.def.local || active.def.agent || active.downloadable ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
+    const customSettings = detail.querySelector("[data-custom-settings]");
+    if (customSettings) active.instance?.control?.mountSettings?.(customSettings);
     const lsp = detail.querySelector("#plugin-setting-lsp_servers");
     if (active.id === "agent-native" && lsp) {
       const setup = document.createElement("button");
@@ -543,7 +550,7 @@ export function initPluginPanel(container, host) {
       selected = id;
       tab = initialTab;
     }
-    if (!item()?.manifest.fields?.length && tab === "settings") tab = "overview";
+    if (!hasSettings(item()) && tab === "settings") tab = "overview";
     render();
   }
   function prompt(title, body, button, action) {
@@ -771,6 +778,7 @@ export function initPluginPanel(container, host) {
   }
   search.oninput = () => render();
   container.onsubmit = (e) => {
+    if (!e.target.matches("[data-plugin-settings]")) return;
     e.preventDefault();
     void save(e.target);
   };

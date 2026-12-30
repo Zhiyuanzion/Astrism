@@ -1136,6 +1136,18 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 if !response.content.trim().is_empty(){messages.push(json!({"role":"assistant","content":response.content}));}
                 continue;
             }
+            // Capture only ordinary desktop turns for Spark. The exact logical
+            // model prefix is still here, including tool calls and tool results.
+            if remote && matches!(policy, RunPolicy::Normal) && plugins::spark::native_boost_enabled(&state.config.read().await.plugins) {
+                let mut actual = std::mem::take(&mut messages);
+                if !response.content.is_empty() {
+                    actual.push(json!({"role":"assistant","content":response.content}));
+                }
+                worker::spark_context(plugins::spark::BoostContext {
+                    model: model.to_owned(), thinking: thinking.map(str::to_owned),
+                    messages: actual, tools: defs,
+                });
+            }
             break;
         }
         messages.push(json!({"role":"assistant","content":if response.content.trim().is_empty() { Value::Null } else { json!(response.content) },
