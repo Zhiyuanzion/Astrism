@@ -3,11 +3,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use crate::commands::project_files::{WRITES, sha256};
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
 const MAX_PAGE_LINES: usize = 300;
@@ -48,10 +48,6 @@ pub(super) fn write_definition() -> Value {
             "final_newline":{"type":"boolean","description":"仅 edit，可选：明确指定非空文件是否以换行符结尾"}
         },"required":["path","mode"],"additionalProperties":false}
     }})
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn anchor(index: usize, text: &str) -> String {
@@ -451,7 +447,6 @@ pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared) -> Result<Valu
     // Serialize Aureole file commits across conversations. External processes
     // cannot be locked portably: repeat path and byte checks immediately before
     // same-directory rename; creation uses an atomic no-clobber operation.
-    static WRITES: Mutex<()> = Mutex::new(());
     let _guard = WRITES.lock().map_err(|_| "写入锁异常")?;
     let fresh = prepare(cwd,args)?;
     if fresh.path != approved.path || fresh.body != approved.body {

@@ -831,6 +831,7 @@ async function bootstrap() {
   };
   installHeadPortraits();
   const herdrCtrl = initHerdrView(views.herdr, {
+    pluginHost: () => plugins,
     openPlugins: id=>switchView("plugins",id),
     openSettings: () => switchView("settings"),
   });

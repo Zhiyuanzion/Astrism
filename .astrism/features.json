@@ -13,8 +13,60 @@
         },
         {
           "path": "src/scripts/views/herdr.js",
-          "anchor": "function openProject(path)",
+          "anchor": "function openProject(path,",
           "note": "在工作区打开项目"
+        },
+        {
+          "path": "src/scripts/views/project-layout.js",
+          "anchor": "export function installProjectLayout(",
+          "note": "固定面板、切换窄屏和恢复工作树布局"
+        },
+        {
+          "path": "src/scripts/views/project-terminal.js",
+          "anchor": "export function installProjectTerminal(",
+          "note": "项目与会话共用终端、调试和任务输出"
+        },
+        {
+          "path": "src-tauri/src/commands/project_terminal.rs",
+          "anchor": "pub async fn project_terminal_commands(",
+          "note": "按真实工作目录识别项目任务"
+        },
+        {
+          "path": "src/scripts/views/project-context.js",
+          "anchor": "export async function sendProjectContext(",
+          "note": "确认会话、日志和源码片段后再发送"
+        }
+      ]
+    },
+    {
+      "id": "source-editor",
+      "title": "源码编辑与导航",
+      "purpose": "在项目文件树内编辑、核对磁盘变更、配置语言服务器和跳转。",
+      "evidence": [
+        {
+          "path": "src/scripts/views/project-files.js",
+          "anchor": "export async function openCodePreview(",
+          "note": "从文件树、Diff、诊断和对话打开文件"
+        },
+        {
+          "path": "src/scripts/views/project-editor.js",
+          "anchor": "export function createSourceEditor(",
+          "note": "编辑缓冲区、查找和跳转"
+        },
+        {
+          "path": "src-tauri/src/commands/project_editor.rs",
+          "anchor": "pub async fn project_files_save(",
+          "note": "以读取版本为准保存并保留原文件编码"
+        },
+        {
+          "path": "src/scripts/views/project-lsp.js",
+          "anchor": "export async function openLspSetup(",
+          "note": "从工作台或插件设置发现并验证服务器"
+        },
+        {
+          "path": "src-tauri/src/commands/aureole_agent/lsp.rs",
+          "anchor": "pub async fn project_lsp_query(",
+          "note": "编辑器与 Aureole 复用语言服务器查询"
         }
       ]
     },
@@ -66,6 +118,16 @@
           "path": "src/scripts/views/git-review.js",
           "anchor": "export function reviewMessage(",
           "note": "把行级批注关联到工作树与分支"
+        },
+        {
+          "path": "src/scripts/views/github-checks.js",
+          "anchor": "export function createGitHubChecks(",
+          "note": "同一审阅面板内的 PR、检查和讨论"
+        },
+        {
+          "path": "src-tauri/src/review_git/pr_status.rs",
+          "anchor": "pub fn github_read(",
+          "note": "核对工作树、仓库和提交后获取 GitHub 证据"
         }
       ]
     },
@@ -129,6 +191,16 @@
           "path": "src-tauri/src/plugins/mirage.rs",
           "anchor": "pub fn search_items_filtered(",
           "note": "按来源过滤检索结果"
+        },
+        {
+          "path": "src/plugins/mirage/view.js",
+          "anchor": "function buildGatewayModelOptions(",
+          "note": "从网关的模型目录构建选项，保留当前模型"
+        },
+        {
+          "path": "src/scripts/popover-select.js",
+          "anchor": "export function mountPopoverSelect(",
+          "note": "弹出框内的可搜索选择器"
         }
       ]
     }

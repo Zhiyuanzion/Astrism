@@ -196,51 +196,36 @@ export function renderSafeMarkdown(raw) {
   return out.join("");
 }
 
-// A blank line ends a paragraph/list/table, but not a fence or display math.
-// Skip entire closed fences. Keep ambiguous input in the reparsed tail so a
-// later closing delimiter can still change how the original parser reads it.
-function stableMarkdownEnd(text) {
+// Reuse only complete blocks. A blank line inside a fence, plan or display
+// formula does not end the block. The normal renderer owns ambiguous input.
+function markdownTail(text) {
   let end = 0;
   for (const match of text.matchAll(/```[^\n]*\n[\s\S]*?```|```|\$\$|\\\[|\n\n/g)) {
-    if (match[0] === "\n\n") end = match.index + 2;
-    else if (!match[0].includes("\n")) break;
+    const token = match[0];
+    if (token === "```") {
+      const line = text.indexOf("\n", match.index + 3);
+      if (line >= 0) return {end:match.index, code:line + 1};
+      break;
+    }
+    if (!token.includes("\n")) break;
+    end = match.index + token.length;
   }
-  return end;
+  return {end, code:-1};
 }
 
-const liveMarkdown = new WeakMap();
-
-// Only the unfinished suffix belongs to this update. Leave stable nodes (and
-// the reader's selection, code-copy feedback and horizontal scroll) alone.
-export function paintStreamingMarkdown(body, raw, render = renderSafeMarkdown) {
-  const text = String(raw ?? "").replace(/\r\n/g, "\n");
-  // Custom renderers and literal placeholder characters require full context.
-  if (render !== renderSafeMarkdown || /[\u0000\u0002]/.test(text)) {
-    liveMarkdown.delete(body);
-    body.innerHTML = render(text);
-    return;
-  }
-  const previous = liveMarkdown.get(body);
-  const reuse = previous && text.startsWith(previous.prefix);
-  const offset = reuse ? previous.prefix.length : 0;
-  const rest = text.slice(offset);
-  const end = stableMarkdownEnd(rest);
-  let last = reuse ? previous.last : null;
-  const template = document.createElement("template");
-  template.innerHTML = render(end ? rest.slice(0, end) : rest);
-  let current = last ? last.nextSibling : body.firstChild;
-  while (current && template.content.firstChild) {
-    const next = template.content.firstChild;
+// Retain the reader's selection in the common prefix of a growing list or
+// paragraph. Only descend through plain containers produced by our renderer.
+function patchMarkdownTail(parent, current, incoming) {
+  while (current && incoming.firstChild) {
+    const next = incoming.firstChild;
     if (!current.isEqualNode(next)) {
-      // The common case is another token in an ordinary paragraph. Appending
-      // to the Text preserves ranges already selected in that paragraph.
-      const oldText = current.firstChild;
-      const newText = next.firstChild;
-      if (current.nodeName !== "P" || next.nodeName !== "P" || current.hasAttributes() ||
-          current.childNodes.length !== 1 || next.childNodes.length !== 1 ||
-          oldText.nodeType !== Node.TEXT_NODE || newText.nodeType !== Node.TEXT_NODE ||
-          !newText.data.startsWith(oldText.data)) break;
-      oldText.appendData(newText.data.slice(oldText.length));
+      if (current.nodeType === Node.TEXT_NODE && next.nodeType === Node.TEXT_NODE &&
+          next.data.startsWith(current.data)) {
+        current.appendData(next.data.slice(current.length));
+      } else if (current.nodeName === next.nodeName && /^(?:P|UL|OL|LI)$/.test(current.nodeName) &&
+          !current.hasAttributes() && !next.hasAttributes()) {
+        patchMarkdownTail(current, current.firstChild, next);
+      } else break;
     }
     current = current.nextSibling;
     next.remove();
@@ -250,12 +235,75 @@ export function paintStreamingMarkdown(body, raw, render = renderSafeMarkdown) {
     current.remove();
     current = next;
   }
-  body.append(template.content);
-  if (end) {
-    last = body.lastChild;
-    if (end < rest.length) body.insertAdjacentHTML("beforeend", render(rest.slice(end)));
+  if (incoming.nodeType === Node.DOCUMENT_FRAGMENT_NODE) parent.append(incoming);
+  else while (incoming.firstChild) parent.append(incoming.firstChild);
+}
+
+const liveMarkdown = new WeakMap();
+
+export function paintStreamingMarkdown(body, raw, render = renderSafeMarkdown) {
+  const text = String(raw ?? "").replace(/\r\n/g, "\n");
+  if (render !== renderSafeMarkdown || /[\u0000\u0002]|<proposed_plan>/i.test(text)) {
+    liveMarkdown.delete(body);
+    body.innerHTML = render(text);
+    return;
   }
-  liveMarkdown.set(body, {prefix: text.slice(0, offset + end), last});
+  const previous = liveMarkdown.get(body);
+  const reuse = previous && text.startsWith(previous.prefix) &&
+    (!previous.last || previous.last.parentNode === body) &&
+    (!previous.open || text.startsWith(previous.header, previous.prefix.length));
+  const offset = reuse ? previous.prefix.length : 0;
+  const rest = text.slice(offset);
+  const {end, code} = markdownTail(rest);
+  let last = reuse ? previous.last : null;
+
+  // While a fence is open its content is literal, even if it contains markup.
+  // On close or correction, let the ordinary parser reconcile the whole block.
+  const open = reuse && previous.open;
+  if (code >= 0 && end === 0 && open && body.contains(open)) {
+    const value = rest.slice(code);
+    if (value.startsWith(open.data)) open.appendData(value.slice(open.length));
+    else open.data = value;
+    return;
+  }
+
+  const template = document.createElement("template");
+  // Parse the last complete list item again with its continuation. The normal
+  // parser decides if they still form one list (tables and blank lines can
+  // change the answer); otherwise fall back to the full unfinished block.
+  const completeLine = text.endsWith("\n") && !/\n[^\S\n]*\n$/.test(text);
+  const listSafe = !/```|\$\$|\\\[/.test(rest.slice(end));
+  const list = reuse && !end && listSafe && previous.list;
+  if (list && text.startsWith(list.prefix) && body.contains(list.last)) {
+    const start = list.prefix.lastIndexOf("\n", list.prefix.length - 2) + 1;
+    template.innerHTML = render(text.slice(start));
+    const next = template.content.firstChild, parent = list.last.parentNode;
+    if (next && !next.nextSibling && next.nodeName === parent.nodeName && list.last.isEqualNode(next.firstChild)) {
+      patchMarkdownTail(parent, list.last, next);
+      if (completeLine) {
+        list.prefix = text;
+        list.last = parent.lastChild;
+      }
+      return;
+    }
+  }
+  template.innerHTML = render(end || code >= 0 ? rest.slice(0, end) : rest);
+  patchMarkdownTail(body, last ? last.nextSibling : body.firstChild, template.content);
+  if (end || code >= 0) last = body.lastChild;
+  const cache = {prefix: text.slice(0, offset + end), last};
+  if (code >= 0) {
+    body.insertAdjacentHTML("beforeend", render("```\n```"));
+    cache.header = rest.slice(end, code);
+    cache.open = document.createTextNode(rest.slice(code));
+    body.lastElementChild.querySelector("pre code").append(cache.open);
+  } else if (end && end < rest.length) {
+    body.insertAdjacentHTML("beforeend", render(rest.slice(end)));
+  }
+  const tail = body.lastElementChild;
+  if (listSafe && completeLine && tail?.matches("ol,ul")) {
+    cache.list = {prefix:text, last:tail.lastElementChild};
+  }
+  liveMarkdown.set(body, cache);
 }
 
 const TIMELINE_ICONS = {
@@ -471,16 +519,17 @@ export function updateStreamingThinkingNode(container, text) {
   const details = container?.querySelector?.(".tl-think-node");
   if (!details) return false;
   const preview = details.querySelector(".tl-preview");
-  if (preview) preview.textContent = thinkingPreview(text);
+  const label = thinkingPreview(text);
+  if (preview && preview.textContent !== label) preview.textContent = label;
+  const body = details.querySelector(".tl-node-body");
   if (details.open) {
     deferredBodies.delete(details);
-    const body = details.querySelector(".tl-node-body");
-    if (!body) {
-      details.insertAdjacentHTML("beforeend", thinkingBody(text));
-    } else {
-      body.innerHTML = renderSafeMarkdown(text);
-    }
+    if (!body) details.insertAdjacentHTML("beforeend", thinkingBody(text));
+    else paintStreamingMarkdown(body, text);
   } else {
+    // A previously opened node already has a body. Only retain its latest
+    // deferred value so reopening cannot append a second copy.
+    body?.remove();
     deferredBodies.set(details, () => thinkingBody(text));
   }
   return true;
@@ -526,6 +575,18 @@ function toolBody(input, output) {
     fields.push(renderToolField(key, value));
   }
   return fields.length ? `<div class="tl-node-body">${fields.join("")}</div>` : "";
+}
+
+// Output updates have no effect on the summary of a running tool. Keep the
+// same row and group, including their focus, until a visible field changes.
+export function deferToolOutput(row, previous, tool) {
+  if (previous.phase === "end" || tool.phase === "end" ||
+      previous.toolName !== tool.toolName || previous.args !== tool.args) return false;
+  const details = row.querySelector(".tl-tool-node");
+  if (!details || details.open) return false;
+  details.querySelector(".tl-node-body")?.remove();
+  deferredBodies.set(details, () => toolBody(tool.args, tool.text));
+  return true;
 }
 
 function tlToolNodeHtml({ name, inputRaw, output, isError = false, running = false, metaText = "" }, bodies) {

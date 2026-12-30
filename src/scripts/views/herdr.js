@@ -1,4 +1,7 @@
+import { installProjectLayout } from "./project-layout.js";
 import { isProMode } from "../ui-prefs.js";
+import { openLspSetup } from "./project-lsp.js";
+import { taskNames } from "./project-tasks.js";
 import { installProjectTerminal } from "./project-terminal.js";
 import { installDevBrowser } from "./dev-browser.js";
 import { installSideChat } from "./side-chat.js";
@@ -22,7 +25,7 @@ import {
 } from "../chat-display.js";
 import { api } from "../api.js";
 import { absoluteFilePath, openFileContextMenu } from "./file-preview.js";
-import { openCodePreview, closeCodePreview, closeProjectFiles, handleTrailIntent, resetTrailIntents, syncProjectFilesRoot, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
+import { openCodePreview, closeProjectFiles, handleTrailIntent, resetTrailIntents, openProjectFiles, mergeTurnChange, updateTurnChanges } from "./project-files.js";
 import {
   createAttachments, mountMessageFiles, mountEditFiles, parseUserAttachments, showAttachmentPreview, stageFiles,
   NEW_FILES,
@@ -270,6 +273,23 @@ export function initHerdrView(container, hooks = {}) {
         <div class="session-list" id="herdr-session-list"></div>
       </aside>
 
+      <div class="project-workbench">
+      <div class="project-tools" data-pro-only hidden role="toolbar" aria-label="项目开发">
+        <span data-worktree></span>
+        <div class="project-task-group">
+          ${Object.entries(taskNames).map(([kind,label])=>`<button type="button" data-task="${kind}">${kind==="run"?'<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>':""}${label}</button>`).join("")}
+          <button type="button" data-task-settings title="配置项目任务" aria-label="配置项目任务">${icon("options",15)}</button>
+        </div>
+        <div class="project-pane-group">
+          <button type="button" data-show-chat hidden>对话</button>
+          <button type="button" data-show-files>文件</button>
+          <button type="button" data-show-source hidden>源码</button>
+          <button type="button" data-show-git>Diff</button>
+          <button type="button" data-lsp-setup title="配置项目语言服务器">LSP</button>
+          <button type="button" data-pro-only id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false">终端</button>
+          <button type="button" data-pin-layout hidden aria-label="固定并排布局" title="固定并排布局">${icon("pin",14)}</button>
+        </div>
+      </div>
       <div class="harness-workspace">
       <div class="harness-main">
         <div class="harness-topbar">
@@ -284,7 +304,6 @@ export function initHerdrView(container, hooks = {}) {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/></svg>
             <span>Lumen</span>
           </button>
-          <button type="button" class="btn btn-sm" data-pro-only id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false">项目终端</button>
           <button type="button" class="btn btn-sm" data-pro-only id="dev-browser-open" hidden aria-controls="dev-browser-panel" aria-expanded="false">开发浏览器</button>
           <button type="button" class="btn btn-sm" id="herdr-sidechat-open" hidden aria-controls="herdr-sidechat" aria-expanded="false" title="打开独立旁聊">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8M8 11h5"/></svg><span>旁聊</span>
@@ -344,12 +363,6 @@ export function initHerdrView(container, hooks = {}) {
       </div>
       <div class="galaxia-resizer" id="galaxia-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
       <aside id="galaxia-panel" hidden aria-label="Galaxia 实时协作"></aside>
-      <aside data-pro-only id="project-terminal-panel" hidden aria-label="项目终端">
-        <header><strong>项目终端</strong><button type="button" class="btn btn-sm" data-terminal-interrupt disabled title="向当前程序发送 Ctrl+C">中断</button>
-          <button type="button" class="btn btn-sm" data-terminal-restart hidden>新终端</button>
-          <button type="button" class="icon-mini-btn" data-terminal-close title="关闭并结束终端" aria-label="关闭并结束终端">×</button></header>
-        <div data-terminal-cwd></div><div data-terminal-status role="status"></div><div data-terminal-screen></div>
-      </aside>
       <aside data-pro-only id="dev-browser-panel" hidden aria-label="开发浏览器">
         <header><strong>开发浏览器</strong><button class="icon-mini-btn" data-browser-close aria-label="关闭浏览器">×</button></header>
         <form><button type="button" class="icon-mini-btn" data-browser-nav="back" title="后退" aria-label="后退">‹</button>
@@ -372,6 +385,24 @@ export function initHerdrView(container, hooks = {}) {
           <button type="button" class="btn btn-sm" data-sidechat-stop hidden>停止旁聊</button>
           <button type="button" class="btn btn-sm btn-primary" data-sidechat-send>发送</button>
         </div>
+      </aside>
+      </div>
+      <div data-pro-only id="project-terminal-grip" role="separator" aria-orientation="horizontal" aria-label="调整终端高度" tabindex="0"></div>
+      <aside data-pro-only id="project-terminal-panel" hidden aria-label="项目终端">
+        <header><div data-terminal-tabs></div>
+          <button data-terminal-shell title="打开本地 Shell">＋ Shell</button>
+          <button data-terminal-problems>问题</button>
+          <button data-terminal-handoff>交给 Agent</button>
+          <span data-terminal-status role="status"></span>
+          <button data-terminal-interrupt disabled title="向当前程序发送 Ctrl+C">中断</button>
+          <button data-terminal-cancel hidden title="结束任务及子进程">取消任务</button>
+          <button data-terminal-restart hidden>重新启动</button>
+          <button data-terminal-hide title="最小化，保留运行状态" aria-label="最小化终端">−</button>
+          <button data-terminal-close title="关闭并结束当前终端" aria-label="关闭并结束当前终端">×</button>
+        </header>
+        <div class="terminal-meta"><span data-terminal-cwd></span><button data-terminal-location hidden></button></div>
+        <div data-terminal-issues hidden></div>
+        <div data-terminal-screen></div>
       </aside>
       </div>
     </div>
@@ -1377,7 +1408,19 @@ export function initHerdrView(container, hooks = {}) {
     }
     return visibleMessages(sid,detail);
   }
-  const projectTerminal = installProjectTerminal(container);
+  const projectTerminal = installProjectTerminal(container,{
+    targetFor: id => id.startsWith("project:") ? projectRecipients(id.slice(8)) : projectAgentTarget(id),
+    notify: text => library.notify(text),
+  });
+  const configureLsp = root => openLspSetup(root,hooks.pluginHost()).catch(e=>library.notify(String(e?.message || e)));
+  window.addEventListener("astrism:project-lsp",e=>configureLsp(e.detail.root));
+  const projectLayout = installProjectLayout(container,{terminal:projectTerminal,openGit,configureLsp});
+  function syncProjectTools() {
+    const cwd = isProMode() && selectedLocalProject();
+    const sid = store.herdr.selectedSessionId;
+    const id = activeSubView==="chat" && sid?.startsWith("chat-") ? sid : "project:"+cwd;
+    projectLayout.sync(cwd ? {id,cwd} : null);
+  }
   const devBrowser = installDevBrowser(container);
   window.addEventListener("dev-browser-error",e=>library.notify(e.detail));
   const sideChat = installSideChat(container, {
@@ -1729,13 +1772,13 @@ export function initHerdrView(container, hooks = {}) {
   let workspaceProject;
   const isDeveloperView = name => name === "trees" || name === "hooks";
   window.addEventListener("astrism:ui-prefs", () => {
+    syncProjectTools();
     if (!isProMode() && isDeveloperView(activeSubView)) {
       switchSubView(store.herdr.selectedSessionId ? "chat" : "new_chat");
     }
   });
   function switchSubView(viewName, explicitProject = "") {
     if (!isProMode() && isDeveloperView(viewName)) return;
-    closeGitReview();
     const returning = activeSubView === "chief" && viewName !== "chief"
       ? activeTitleEl.querySelector(".chief-title-avatar")?.getBoundingClientRect() : null;
     if (isDeveloperView(viewName)) {
@@ -1755,11 +1798,13 @@ export function initHerdrView(container, hooks = {}) {
     const effectiveView = viewName === "temp_chat" ? "new_chat" : viewName;
     disposeProjectHub();
     activeSubView = effectiveView;
-    if (effectiveView !== "chat") {sideChat.sync(null);devBrowser.sync(null);projectTerminal.sync(null);}
+    if (effectiveView !== "chat") {sideChat.sync(null);devBrowser.sync(null);}
+    syncProjectTools();
     library.topState();
     const isChat = effectiveView === "chat";
     const isChief = effectiveView === "chief";
     const isProjectHub = effectiveView.startsWith("project:");
+    if (isProjectHub || effectiveView==="new_chat") projectLayout.showMain();
     const isOrch = isChief || effectiveView.startsWith("galaxia:");
     chatPaneEl.classList.toggle("is-hidden", !isChat);
     composerWrapEl.classList.toggle("is-hidden", !isChat);
@@ -2598,7 +2643,6 @@ export function initHerdrView(container, hooks = {}) {
     }
     const fragment = timelineFragment(parts.join(""), bodies);
     const changesCwd = projectForChanges(sid);
-    syncProjectFilesRoot(changesCwd);
     prepareChangeButtons(fragment, changesCwd);
     if (changesCwd) {
       let turnTools = null;
@@ -2851,7 +2895,7 @@ export function initHerdrView(container, hooks = {}) {
     const chatSession = isChatSid ? store.herdr.agentSessions.find((s) => s.id === sid) : null;
     sideChat.sync(chatSession && catalogKey(chatSession.agent) === "native" ? chatSession : null);
     devBrowser.sync(chatSession?.id || null);
-    projectTerminal.sync(chatSession?.cwd ? chatSession.id : null);
+    syncProjectTools();
     const termSession = !isChatSid && !isPastSid ? store.herdr.sessions.find((s) => s.id === sid) : null;
     const pastEntry = isPastSid ? historySessions.find((h) => `past:${h.id}` === sid) : null;
 
@@ -3486,6 +3530,7 @@ export function initHerdrView(container, hooks = {}) {
 
       function applyFolderSelectionUi(id, { persist = true } = {}) {
         selectedNewChatFolderId = id;
+        syncProjectTools();
         if (persist && selectedNewChatAgent && id) {
           saveAgentFolderChoice(selectedNewChatAgent, id);
         }
@@ -3856,6 +3901,7 @@ export function initHerdrView(container, hooks = {}) {
     store.herdr.selectedSessionId = sessionId;
     visitSession(sessionId,automatic);
     switchSubView("chat");
+    if (!automatic) projectLayout.showMain();
     renderSidebar();
     syncRightPanelsForSession(sessionId);
     if (String(sessionId || "").startsWith("chat-")) {
@@ -3925,6 +3971,7 @@ export function initHerdrView(container, hooks = {}) {
     store.herdr.selectedSessionId = sessionId;
     visitSession(sessionId,automatic);
     switchSubView("chat");
+    if (!automatic) projectLayout.showMain();
     renderSidebar();
     syncRightPanelsForSession(sessionId);
     if (detailsBySessionId.has(sessionId)) return updateChangedHistory(sessionId);
@@ -4428,6 +4475,7 @@ export function initHerdrView(container, hooks = {}) {
       switchSubView("new_chat");
       renderSidebar();
     }
+    projectLayout.showMain();
     subpanelPaneEl.querySelector("#new-chat-prompt")?.focus();
   }
 
@@ -4776,6 +4824,7 @@ export function initHerdrView(container, hooks = {}) {
   const { upsertStreamTool, streamRender } = createStreamRenderer({
     chatPaneEl, latestPlanFromEntry, paintPinnedPlan, activeStreams,
     projectForChanges, makeIrisHydrateOptions, nearBottom, renderConversation,
+    paintStatus: controls.paintStatus,
     state: {
       get activeSubView() { return activeSubView; },
       get feed() { return feed; },
@@ -4862,7 +4911,6 @@ export function initHerdrView(container, hooks = {}) {
       }
       if (payload.kind === "tool") {
         upsertStreamTool(stream.entry, payload);
-        if (store.herdr.selectedSessionId === sidStr) controls.paint();
         streamRender(sidStr);
         return;
       }
@@ -5724,20 +5772,19 @@ export function initHerdrView(container, hooks = {}) {
     if (!isProMode() || !cwd) return;
     const sid = store.herdr.selectedSessionId;
     if (projectForChanges(sid) === cwd && sessionFor(sid)) return reviewConversation(sid);
-    closeCodePreview();
     closeLumenPopover({restoreFocus:false});
     galaxia?.close({restore:false});
-    openGitReview({host:container.querySelector(".harness-workspace"),cwd,dock:true});
+    openGitReview({host:container.querySelector(".harness-workspace"),cwd,dock:true,recipients:projectRecipients(cwd)});
   }
-  function reviewConversation(sid, initialFile="") {
-    if (!isProMode()) return;
-    const cwd=projectForChanges(sid), session=sessionFor(sid);
-    if(!cwd || !session) return;
-    const same=()=>projectForChanges(sid)===cwd && Boolean(sessionFor(sid));
+  function projectAgentTarget(sid,project="") {
+    const cwd=project||projectForChanges(sid), session=sessionFor(sid);
+    if (!cwd || !session || session.cwd!==cwd) return null;
+    const same=()=>sessionFor(sid)?.cwd===cwd && (project
+      ? selectedLocalProject()===cwd && libraryRows().some(r=>r.sid===sid && !r.archived)
+      : projectForChanges(sid)===cwd);
     const valid=()=>same() && !controls.active(sid) && !legacyRun(sid) &&
       (!sid.startsWith("past:") || detailsBySessionId.has(sid));
-    closeCodePreview();closeLumenPopover({restoreFocus:false});galaxia?.close({restore:false});
-    openGitReview({host:container.querySelector(".harness-workspace"),cwd,initialFile,dock:true,target:{
+    return {
       id:sid,label:`${conversationTitle(session,sid)} · ${session.agent} · ${sid}`,same,valid,
       send:async text=>{
         if(!valid()) throw Error("原会话不可用，未发送");
@@ -5747,7 +5794,28 @@ export function initHerdrView(container, hooks = {}) {
         void sendChatMessage(sid,text,null,{onAccepted:()=>{accepted=true}});
         if(!accepted)throw Error("消息未被会话接收；草稿已保留");
       }
-    }});
+    };
+  }
+  function projectRecipients(cwd) {
+    return {
+      label:cwd, same:()=>selectedLocalProject()===cwd,
+      choices:()=>libraryRows().filter(r=>!r.archived && r.sid.startsWith("chat-") && r.session.cwd===cwd)
+        .map(r=>projectAgentTarget(r.sid,cwd)).filter(Boolean),
+      draft:text=>{
+        if (newChatDraft || attachments.has(NEW_FILES)) throw Error("新对话已有草稿或附件，请先处理后再填入。");
+        openFolderChat(folderId(cwd));
+        const box=subpanelPaneEl.querySelector("#new-chat-prompt");
+        if (selectedLocalProject()!==cwd || !box || box.value) throw Error("未能打开此项目的空白对话。");
+        fillSlash(box,text);
+      },
+    };
+  }
+  function reviewConversation(sid, initialFile="") {
+    if (!isProMode()) return;
+    const cwd=projectForChanges(sid),target=projectAgentTarget(sid);
+    if (!target) return;
+    closeLumenPopover({restoreFocus:false});galaxia?.close({restore:false});
+    openGitReview({host:container.querySelector(".harness-workspace"),cwd,initialFile,dock:true,target});
   }
   for(const selector of ["#galaxia-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
   function localLinkTarget(path) {
@@ -5930,10 +5998,11 @@ export function initHerdrView(container, hooks = {}) {
 
   syncGalaxiaPluginUi();
 
-  function openProject(path) {
+  function openProject(path,{workspace=false}={}) {
     rememberDir(path);
     renderSidebar();
-    openFolderChat(folderId(path));
+    if (workspace && isProMode()) switchSubView("project:"+folderId(path));
+    else openFolderChat(folderId(path));
   }
   return { refresh, openGalaxiaPanel:()=>{ if (isGalaxiaPluginActive()) galaxia.open(); }, openNewGalaxiaRoom:()=>{ if (isSwarmRoomsPluginActive()) openCreateGalaxiaDialog(); }, selectSession:openById, switchToNewChat, openChief, openGalaxiaRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
 }

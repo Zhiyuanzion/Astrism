@@ -306,6 +306,7 @@ pub async fn hub_review(
     cwd: String,
     action: String,
     expected: Option<crate::review_git::Version>,
+    selection: Option<crate::review_git::GithubSelection>,
     scope: Option<String>,
     file: Option<String>,
     patch_id: Option<String>,
@@ -336,7 +337,8 @@ pub async fn hub_review(
         .iter()
         .find(|r| r.primary && !r.bare && !r.missing)
         .ok_or("主工作树不可用")?;
-    if source.locked && !matches!(action.as_str(), "state" | "diff" | "pr_status") {
+    let github = matches!(action.as_str(), "pr_status" | "actions_log" | "pr_comments");
+    if source.locked && !github && !matches!(action.as_str(), "state" | "diff") {
         return Err("工作树已锁定".into());
     }
     let c = std::path::PathBuf::from(&source.path);
@@ -346,8 +348,8 @@ pub async fn hub_review(
             return serde_json::to_value(review::state(&c, &b)?).map_err(|e| e.to_string());
         }
         let v = expected.ok_or("请先刷新审阅面板")?;
-        if action == "pr_status" {
-            return review::pr_status(&c, &b, &v);
+        if github {
+            return review::github_read(&c, &b, &v, &action, selection);
         }
         let name = file.as_deref().unwrap_or("");
         if matches!(action.as_str(), "stage" | "unstage" | "stage_all") {

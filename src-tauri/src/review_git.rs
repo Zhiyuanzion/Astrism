@@ -1,7 +1,7 @@
 //! Git review actions. Caller resolves both paths from Git's worktree registry.
 //! Inputs are argv, never shell commands. No implicit add, push, PR or cleanup.
 mod pr_status;
-pub use pr_status::pr_status;
+pub use pr_status::{github_read, GithubSelection};
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -13,6 +13,18 @@ use std::{
 type R<T> = Result<T, String>;
 const CAP: usize = 2 * 1024 * 1024;
 fn run(cwd: &Path, program: &str, args: &[&str], accept_one: bool) -> R<String> {
+    capture(cwd, program, args, accept_one, None).map(|(text, _)| text)
+}
+
+// Diffs and JSON must be complete. Failed logs can be very large, so drain
+// them fully while retaining only the requested tail for the review panel.
+fn capture(
+    cwd: &Path,
+    program: &str,
+    args: &[&str],
+    accept_one: bool,
+    tail: Option<usize>,
+) -> R<(String, bool)> {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -39,13 +51,31 @@ fn run(cwd: &Path, program: &str, args: &[&str], accept_one: bool) -> R<String> 
         let _ = std::io::copy(&mut stream, &mut std::io::sink());
         msg
     });
+    let mut stdout = child.stdout.take().ok_or("无法读取输出")?;
     let mut bytes = Vec::new();
-    let result = child
-        .stdout
-        .take()
-        .ok_or("无法读取输出")?
-        .take(CAP as u64 + 1)
-        .read_to_end(&mut bytes);
+    let mut truncated = false;
+    let result = if let Some(limit) = tail {
+        let mut chunk = [0; 16 * 1024];
+        let mut buffer = std::collections::VecDeque::with_capacity(limit + chunk.len());
+        let result = loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break Ok(0),
+                Ok(n) => {
+                    buffer.extend(&chunk[..n]);
+                    if buffer.len() > limit {
+                        buffer.drain(..buffer.len() - limit);
+                        truncated = true;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => break Err(e),
+            }
+        };
+        bytes = buffer.into();
+        result
+    } else {
+        stdout.take(CAP as u64 + 1).read_to_end(&mut bytes)
+    };
     if result.is_err() || bytes.len() > CAP {
         let _ = child.kill();
     }
@@ -63,7 +93,12 @@ fn run(cwd: &Path, program: &str, args: &[&str], accept_one: bool) -> R<String> 
             detail.trim().chars().take(700).collect()
         });
     }
-    String::from_utf8(bytes).map_err(|_| "非 UTF-8 内容，不能作为文本审阅".into())
+    if tail.is_some() {
+        return Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated));
+    }
+    String::from_utf8(bytes)
+        .map(|s| (s, false))
+        .map_err(|_| "非 UTF-8 内容，不能作为文本审阅".into())
 }
 fn git(c: &Path, a: &[&str]) -> R<String> {
     let mut args = vec!["--literal-pathspecs"];

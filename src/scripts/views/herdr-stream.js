@@ -4,12 +4,12 @@ import { store } from "../store.js";
 import {
   timelineFragment, groupToolSteps, updateToolGroupSummary, groupCommand,
   updateCommandSummary, showTimelineBody, updateStreamingThinkingNode, hydrateIris, normalizeTodoRows, extractPlanSteps,
-  partHtml, paintPlainStreamPart,
+  partHtml, paintPlainStreamPart, deferToolOutput,
 } from "./herdr-messages.js";
 
 export function createStreamRenderer({
   chatPaneEl, latestPlanFromEntry, paintPinnedPlan, activeStreams,
-  projectForChanges, makeIrisHydrateOptions, nearBottom, renderConversation,
+  projectForChanges, makeIrisHydrateOptions, nearBottom, renderConversation, paintStatus,
   state,
 }) {
   // Live streaming turns: chat session id → pending entry being filled by
@@ -70,7 +70,7 @@ export function createStreamRenderer({
     let changesUpdated = diskChanged;
     const completed = [];
     view.trailFiles = entry.trailFiles;
-    const groups = new Set();
+    const groups = new Set(), toolGroups = new Set();
     let toolsChanged = false;
     let planChanged = false;
     entry.parts.forEach((part, i) => {
@@ -83,6 +83,10 @@ export function createStreamRenderer({
             : part.text ?? part.steps;
       const old = view.nodes[i];
       if (old?.kind === part.kind && old.value === value) return;
+      if (part.kind === "tool" && old?.kind === "tool" && deferToolOutput(old.node, old.value, value)) {
+        old.value = value;
+        return;
+      }
       if (part.kind === "tool" || old?.kind === "tool") toolsChanged = true;
       if (part.kind === "plan" || old?.kind === "plan") planChanged = true;
       if (part.kind === "text") {
@@ -123,6 +127,8 @@ export function createStreamRenderer({
       node.__irisHandle = hydrateIris(node, makeIrisHydrateOptions(sid));
       const command = part.kind === "tool" && node.querySelector(".tl-command");
       if (command) groupCommand(command, groups);
+      const group = part.kind === "tool" && node.closest(".tl-tool-group");
+      if (group) toolGroups.add(group);
       view.nodes[i] = {kind: part.kind, value, node};
       if (part.kind === "tool" && value.phase === "end") {
         changesUpdated = true;
@@ -131,10 +137,9 @@ export function createStreamRenderer({
     });
     if (toolsChanged) {
       groups.forEach(updateCommandSummary);
-      const toolGroups = new Set();
       groupToolSteps(view.parts, toolGroups);
-      view.parts.querySelectorAll(".tl-tool-group").forEach(g => toolGroups.add(g));
       toolGroups.forEach(updateToolGroupSummary);
+      paintStatus();
     }
     if (changesUpdated) {
       const changes = bubble.querySelector(".herdr-stream-changes");

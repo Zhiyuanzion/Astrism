@@ -217,6 +217,14 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
   const sizeObserver = new ResizeObserver(updateJump);
   sizeObserver.observe(pane);
   function paint() {
+    const {sid, term} = state;
+    const run = runs.get(sid), stream = activeStreams.get(sid);
+    updateAction({...state, busy:active(sid), live:!!(term?.is_live && term.instance_id),
+      run, staging:!!stream?.staging, stopping:!!(stream?.cancelled || run?.stopping || pendingInterrupt.has(sid))});
+    paintStatus();
+  }
+  // Elapsed time and tool progress never change the composer or its access picker.
+  function paintStatus() {
     const {sid, term, connection} = state;
     const run = runs.get(sid);
     const stream = activeStreams.get(sid);
@@ -227,11 +235,11 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
     const disconn = live && ["error", "reconnecting"].includes(connection);
     const notice = notices.get(sid);
     strip.hidden = !(sid && (busy || term || notice));
-    updateAction({...state, busy, live, run, staging, stopping: !!(stream?.cancelled || run?.stopping || pendingInterrupt.has(sid))});
     retry.hidden = !disconn;
     const start = Number(run?.started_ms || entry?.timestamp_ms);
-    timer.textContent = busy && start ? duration(start) : "";
-    if (busy && !interval) interval = setInterval(paint, 1000);
+    const elapsed = busy && start ? duration(start) : "";
+    if (timer.textContent !== elapsed) timer.textContent = elapsed;
+    if (busy && !interval) interval = setInterval(paintStatus, 1000);
     if (!busy && interval) { clearInterval(interval); interval = null; }
     if (strip.hidden) return;
     let status = "";
@@ -254,7 +262,7 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
     }
     const message = notice || status;
     if (label.textContent !== message) label.textContent = message;
-    label.title = message;
+    if (label.title !== message) label.title = message;
     strip.classList.toggle("has-warning", !!notice || disconn || (!live && Number.isInteger(term?.exit_code) && term.exit_code!==0));
   }
   function refresh() {
@@ -361,7 +369,7 @@ export function installHerdrControls({container, activeStreams, isVisible, getSe
   });
   return {
     clearTerminal(sid) { notices.delete(sid); pendingInterrupt.delete(sid); },
-    active, badges, sync, paint, stop, setNotice, openInfo, openFind: find.open, openSearch, openReader, run: sid => runs.get(sid),
+    active, badges, sync, paint, paintStatus, stop, setNotice, openInfo, openFind: find.open, openSearch, openReader, run: sid => runs.get(sid),
     hide() {
       state = {};
 
