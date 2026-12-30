@@ -16,7 +16,7 @@ import { openGitReview, closeGitReview } from "./git-review.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
 import {
-  BUILTIN_AGENT_KEYS, agentCatalogPreloadKeys, agentMatchesMagpieProvider,
+  BUILTIN_AGENT_KEYS, resolveAgentDef, agentCatalogPreloadKeys, agentMatchesMagpieProvider,
   agentSupportsSteer,
 } from "../../plugins/agents/shared.js";
 import {
@@ -3535,17 +3535,10 @@ export function initHerdrView(container, hooks = {}) {
               ? "Magpie 已接入 · 请确认本地 CLI 或路径"
               : "未检测到本地 CLI · 可在设置中关闭或指定路径";
         const identityEl = subpanelPaneEl.querySelector(".new-chat-identity");
-        if (activeKey === "kimi") {
-          identityEl.innerHTML = `
-            <span class="kimi-stage-moon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path fill="currentColor" d="M15.8 3.2a8.8 8.8 0 1 0 5.1 14.7 7.2 7.2 0 0 1-8-11.4c.8-1.2 1.8-2.3 2.9-3.3Z"/></svg></span>
-            <strong>${escapeHtml(agent.name)}</strong>
-            <span class="kimi-stage-eq" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="${agent.liveGroup ? "is-live" : ""}">${identitySub}</span>`;
-        } else {
-          identityEl.innerHTML = `
+        const ui = resolveAgentDef(activeKey)?.ui;
+        identityEl.innerHTML = ui?.newChatIdentity?.({ name: escapeHtml(agent.name), subtitle: identitySub, live: agent.liveGroup }) || `
             <strong>${escapeHtml(agent.name)}</strong>
             <span class="${agent.liveGroup ? "is-live" : ""}">${identitySub}</span>`;
-        }
       }
 
       function wireAgentPillClicks() {

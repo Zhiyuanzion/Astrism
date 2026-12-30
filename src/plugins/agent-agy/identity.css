@@ -1,0 +1,54 @@
+/* member-cards.css */
+[data-member="agy"] .mcard-front {
+  background: #f8fafd;
+  box-shadow: inset 0 0 0 1px rgba(31, 31, 31, 0.08);
+}
+[data-member="agy"] .mcard-front::before {
+  content: "";
+  position: absolute;
+  inset: 2.8cqw;
+  border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #4796e3, #9177c7 52%, #ca6673);
+}
+[data-member="agy"] .mcard-art { background: #3b49a8; }
+[data-member="agy"] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgba(16, 22, 66, 0.68) 0%, rgba(16, 22, 66, 0.24) 16%, transparent 32%),
+    linear-gradient(0deg, rgba(24, 20, 80, 0.54) 0%, rgba(24, 20, 80, 0.14) 32%, transparent 48%);
+}
+[data-member="agy"] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #8ab4f8 0%, #c58af9 6%, #f6aea9 12%, #fde293 18%, #81c995 24%, #8ab4f8 30%);
+  opacity: calc(0.05 + var(--engage) * 0.22);
+}
+[data-member="agy"] .mcard-frame-foil {
+  background:
+    linear-gradient(rgba(31, 31, 31, 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
+    linear-gradient(90deg, rgba(31, 31, 31, 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
+    conic-gradient(from calc(var(--px) * 140deg + 200deg) at var(--mx) var(--my), #c6dafc, #dccbf7, #f6d3d0, #fbe9b5, #cdebd5, #c6dafc);
+  opacity: calc(0.30 + var(--engage) * 0.34);
+}
+[data-member="agy"] .mcard-hdr { color: #ffffff; }
+[data-member="agy"] .mcard-panel {
+  color: #1f1f1f;
+  background: rgba(248, 250, 253, 0.96);
+  box-shadow: 0 1.2cqw 3.8cqw rgba(20, 24, 90, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+[data-member="agy"] .mcard-chip-btn.is-active {
+  background: linear-gradient(120deg, #4796e3 0%, #9177c7 52%, #ca6673 100%);
+  color: #ffffff;
+}
+[data-member="agy"] .agy-tile {
+  background: conic-gradient(from 30deg, #4796e3, #9177c7, #ca6673, #fbe9b5, #81c995, #4796e3);
+  box-shadow: 0 1.4cqw 3cqw rgba(20, 24, 90, 0.40);
+}
+[data-member="agy"] .agy-tile .mcard-tile-in {
+  color: #1f1f1f;
+  background: radial-gradient(130% 100% at 30% 15%, #ffffff 0%, #f2f5ff 55%, #e6e9fb 100%);
+}
+[data-member="agy"] .agy-tile .mcard-tile-sym {
+  background: linear-gradient(120deg, #4796e3, #9177c7 55%, #ca6673);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+[data-member="agy"] .agy-tile .mcard-tile-tr { color: #5f6368; }

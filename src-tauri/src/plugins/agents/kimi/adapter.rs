@@ -54,6 +54,14 @@ impl AgentAdapter for Kimi {
         append_model(&mut argv, model);
         argv
     }
+    fn terminal_launch_with_config(&self, model: Option<&str>, cfg: &crate::plugins::agents::AgentPluginConfig) -> Result<Vec<String>, String> {
+        let mut argv = resolve_launch(Some(cfg.cli_path.trim()))?;
+        append_model(&mut argv, model);
+        Ok(argv)
+    }
+    fn native_acp(&self) -> Option<&'static crate::commands::approvals::acp::NativeAcp> {
+        Some(&crate::commands::approvals::acp::KIMI_PROFILE)
+    }
     fn turn_argv(&self, _spec: &TurnSpec, _pi_entry: Option<&str>, _pi_ext: Option<&Path>) -> Vec<String> {
         // Managed Kimi turns use ACP or KAP. Print mode has implicit auto approval,
         // so it is not a compatible fallback.

@@ -1,0 +1,132 @@
+/* plugins.css */
+/* Moonshot AI · Kimi Code Lunar Customization */
+.plugin-market-card[data-plugin-id="agent-kimi"] {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(79, 110, 247, 0.24);
+  background:
+    radial-gradient(115% 85% at 100% 0%, rgba(102, 134, 255, 0.12) 0%, rgba(102, 134, 255, 0) 64%),
+    var(--surface-paper);
+  transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease), transform 0.2s var(--ease);
+}
+.plugin-market-card[data-plugin-id="agent-kimi"]:hover {
+  border-color: rgba(94, 128, 255, 0.52);
+  box-shadow: 0 8px 24px rgba(30, 52, 128, 0.12);
+}
+.kimi-card-lunar {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 68px;
+  height: 68px;
+  color: #4f6ef7;
+  pointer-events: none;
+  z-index: 0;
+}
+.plugin-market-card[data-plugin-id="agent-kimi"] > :not(.kimi-card-lunar) {
+  position: relative;
+  z-index: 1;
+}
+.plugin-hero.is-kimi-lunar {
+  position: relative;
+  overflow: hidden;
+  padding: 22px 24px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  border: 1px solid rgba(114, 146, 255, 0.30);
+  background:
+    radial-gradient(120% 110% at 92% 16%, rgba(112, 145, 255, 0.22) 0%, rgba(112, 145, 255, 0) 62%),
+    linear-gradient(135deg, rgba(240, 245, 255, 0.96) 0%, rgba(229, 237, 255, 0.88) 54%, rgba(238, 242, 255, 0.96) 100%);
+  box-shadow: 0 10px 28px rgba(32, 54, 128, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.plugin-hero.is-kimi-lunar > :not(.kimi-hero-sky) {
+  position: relative;
+  z-index: 1;
+}
+.kimi-hero-sky {
+  position: absolute;
+  inset: 0;
+  color: #3d5ae0;
+  pointer-events: none;
+  z-index: 0;
+}
+.kimi-hero-sky svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.kimi-lunar-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.kimi-lunar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font: 500 11px/1.45 var(--font-mono);
+  color: #2f49b8;
+  background: rgba(79, 110, 247, 0.11);
+  border: 1px solid rgba(79, 110, 247, 0.24);
+}
+.kimi-lunar-pill.is-phase {
+  color: #1f3699;
+  background: linear-gradient(120deg, rgba(255, 255, 255, 0.9), rgba(224, 235, 255, 0.92));
+  border-color: rgba(79, 110, 247, 0.34);
+}
+.kimi-phase-dark { display: none; }
+:root[data-theme="dark"] .kimi-phase-light { display: none; }
+:root[data-theme="dark"] .kimi-phase-dark { display: inline; }
+:root[data-theme="dark"] .kimi-lunar-pill.is-phase {
+  color: #e2ecff;
+  background: linear-gradient(120deg, #1a2759 0%, #2b4498 100%);
+  border-color: rgba(164, 192, 255, 0.42);
+}
+@media (prefers-color-scheme: dark) {
+:root[data-theme="auto"] .kimi-phase-light { display: none; }:root[data-theme="auto"] .kimi-phase-dark { display: inline; }:root[data-theme="auto"] .kimi-lunar-pill.is-phase {
+    color: #e2ecff;
+    background: linear-gradient(120deg, #1a2759 0%, #2b4498 100%);
+    border-color: rgba(164, 192, 255, 0.42);
+  }
+}
+:root[data-theme="dark"] .plugin-market-card[data-plugin-id="agent-kimi"] {
+  border-color: rgba(132, 164, 255, 0.28);
+  background:
+    radial-gradient(115% 85% at 100% 0%, rgba(116, 150, 255, 0.18) 0%, rgba(116, 150, 255, 0) 64%),
+    var(--surface-paper);
+}
+:root[data-theme="dark"] .kimi-card-lunar { color: #9dbaff; }
+:root[data-theme="dark"] .plugin-hero.is-kimi-lunar {
+  border-color: rgba(142, 174, 255, 0.30);
+  background:
+    radial-gradient(120% 110% at 92% 16%, rgba(110, 146, 255, 0.28) 0%, rgba(110, 146, 255, 0) 62%),
+    linear-gradient(135deg, #0d142b 0%, #162247 56%, #111a38 100%);
+  box-shadow: 0 12px 32px rgba(4, 8, 22, 0.48), inset 0 1px 0 rgba(180, 206, 255, 0.16);
+}
+:root[data-theme="dark"] .kimi-hero-sky { color: #b2cbff; }
+:root[data-theme="dark"] .kimi-lunar-pill {
+  color: #c8dbff;
+  background: rgba(124, 158, 255, 0.16);
+  border-color: rgba(148, 178, 255, 0.30);
+}
+@media (prefers-color-scheme: dark) {
+:root[data-theme="auto"] .plugin-market-card[data-plugin-id="agent-kimi"] {
+    border-color: rgba(132, 164, 255, 0.28);
+    background:
+      radial-gradient(115% 85% at 100% 0%, rgba(116, 150, 255, 0.18) 0%, rgba(116, 150, 255, 0) 64%),
+      var(--surface-paper);
+  }:root[data-theme="auto"] .kimi-card-lunar { color: #9dbaff; }:root[data-theme="auto"] .plugin-hero.is-kimi-lunar {
+    border-color: rgba(142, 174, 255, 0.30);
+    background:
+      radial-gradient(120% 110% at 92% 16%, rgba(110, 146, 255, 0.28) 0%, rgba(110, 146, 255, 0) 62%),
+      linear-gradient(135deg, #0d142b 0%, #162247 56%, #111a38 100%);
+    box-shadow: 0 12px 32px rgba(4, 8, 22, 0.48), inset 0 1px 0 rgba(180, 206, 255, 0.16);
+  }:root[data-theme="auto"] .kimi-hero-sky { color: #b2cbff; }:root[data-theme="auto"] .kimi-lunar-pill {
+    color: #c8dbff;
+    background: rgba(124, 158, 255, 0.16);
+    border-color: rgba(148, 178, 255, 0.30);
+  }
+}

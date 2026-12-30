@@ -1,6 +1,19 @@
 //! Kimi's native ACP launch and model discovery.
 use super::*;
 
+pub(crate) static PROFILE: NativeAcp = NativeAcp {
+    launch,
+    invalid_launch: |cfg| crate::plugins::agents::kimi::adapter::resolve_launch(Some(cfg.cli_path.trim()))
+        .err().unwrap_or_else(|| "Kimi Code ACP 不支持当前插件参数，请使用 Kimi 原生配置".into()),
+    prefer_resume: true,
+    reuse_mode_changes: true,
+    thinking_optional: true,
+    auth_message: "请先在终端执行 kimi login，再继续 Kimi Code 对话。",
+    busy_code: "turn.agent_busy",
+    busy_message: "Kimi Code 正在执行后台任务，当前消息未提交；可在任务结束后继续。",
+    required_message: "Kimi Code 的 Astrism 对话需要原生 ACP，请检查已安装的 CLI 和连接设置",
+};
+
 pub(super) fn launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
     let mut argv = crate::plugins::agents::kimi::adapter::resolve_launch(override_path).ok()?;
     let mode = match mode {
@@ -17,7 +30,7 @@ pub(super) fn launch(override_path: Option<&str>, mode: &str) -> Option<Launch> 
 
 /// Kimi models advertise different thinking choices, so only attach the
 /// choices confirmed for each model. The probe never sends a user prompt.
-pub(in crate::commands) async fn kimi_model_catalog(
+async fn kimi_model_catalog(
     state: &AppState,
     cfg: &AgentPluginConfig,
 ) -> AcpResult<Value> {
@@ -62,4 +75,17 @@ pub(in crate::commands) async fn kimi_model_catalog(
     }
     let _ = conn.relay.close(state).await;
     out
+}
+
+
+pub(in crate::commands) async fn catalog(state: &AppState) -> AcpResult<Value> {
+    let cfg = state.config.read().await.plugins.agent_config("kimi");
+    match kimi_model_catalog(state, &cfg).await {
+        Ok(catalog) => Ok(catalog),
+        Err(err) => Ok(json!({
+            "models": [], "thinking_embedded": false,
+            "configured_model": null, "configured_thinking": null,
+            "source": "Kimi Code ACP", "problem": "failed", "warning": err,
+        })),
+    }
 }

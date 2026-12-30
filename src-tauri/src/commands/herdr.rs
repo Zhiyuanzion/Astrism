@@ -1144,13 +1144,11 @@ pub(crate) async fn run_agent_terminal(
     let key = normalize_agent_key(agent_type);
     let mut argv = match custom_cmd {
         Some(cmd) => vec![cmd],
-        None if crate::plugins::agents::canonical_key(agent_type) == Some("kimi") => {
-            let cfg = state.config.read().await.plugins.agent_config("kimi");
-            let mut argv = super::agents::kimi::resolve_launch(Some(cfg.cli_path.trim()))?;
-            super::agents::kimi::append_model(&mut argv, model);
-            argv
+        None => {
+            let adapter = super::agents::adapter_for(agent_type);
+            let cfg = state.config.read().await.plugins.agent_config(adapter.key());
+            adapter.terminal_launch_with_config(model, &cfg)?
         },
-        None => super::agents::adapter_for(agent_type).terminal_launch(model),
     };
     if argv.is_empty() {
         argv.push(key.clone());
@@ -2146,8 +2144,8 @@ async fn dispatch_chat_inner(
                 trace.finish_ok(result["reply"].as_str().unwrap_or_default().chars().count());
                 return Ok(result);
             }
-            Ok(None) if key == "kimi" => {
-                let err = "Kimi Code 的 Astrism 对话需要原生 ACP，请检查已安装的 CLI 和连接设置".to_string();
+            Ok(None) if !custom && adapter.native_acp().is_some() => {
+                let err = adapter.native_acp().unwrap().required_message.to_string();
                 trace.finish_err(&err);
                 return Err(err);
             }

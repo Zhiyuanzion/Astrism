@@ -49,10 +49,15 @@ const BOLT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="t
 
 export const codexPicker = {
   id: "codex",
-  orbitOptions: { codex: true },
+  orbitOptions: { peakEffort: "ultra" },
 
   mount({ hostEl, trigger, levelsHost, footerHost, api }) {
-    const fastBadge = trigger.querySelector("[data-mtp-fast-badge]");
+    const fastBadge = document.createElement("span");
+    fastBadge.className = "mtp-fast-badge";
+    fastBadge.hidden = true;
+    fastBadge.setAttribute("aria-hidden", "true");
+    fastBadge.innerHTML = BOLT_SVG.replace("<svg ", '<svg fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" ');
+    trigger.prepend(fastBadge);
     const fastToggle = document.createElement("button");
     fastToggle.type = "button";
     fastToggle.setAttribute("role", "switch");

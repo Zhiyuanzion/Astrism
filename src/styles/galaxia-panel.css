@@ -4,18 +4,12 @@
 :root {
   --tone-claude-fg: #b85c38;
   --tone-claude-bg: rgba(184, 92, 56, 0.12);
-  --tone-codex-fg: var(--blue);
-  --tone-codex-bg: var(--blue-soft);
   --tone-pi-fg: var(--success);
   --tone-pi-bg: var(--success-soft);
   --tone-omp-fg: #5e56cf;
   --tone-omp-bg: rgba(94, 86, 207, 0.12);
-  --tone-agy-fg: #a4781f;
-  --tone-agy-bg: var(--gold-soft);
   --tone-dsh-fg: #0d7a7d;
   --tone-dsh-bg: rgba(13, 122, 125, 0.12);
-  --tone-kimi-fg: #3b55c4;
-  --tone-kimi-bg: rgba(79, 110, 247, 0.12);
 
   /* Honeycomb canvas tokens — Luminous Porcelain-Glass Blue & Gold */
   --hex-grid-stroke: rgba(22, 34, 56, 0.085);
@@ -30,12 +24,8 @@
   --tone-claude-bg: rgba(239, 156, 124, 0.16);
   --tone-omp-fg: #a8a3f7;
   --tone-omp-bg: rgba(168, 163, 247, 0.18);
-  --tone-agy-fg: var(--gold-light);
-  --tone-agy-bg: var(--gold-soft);
   --tone-dsh-fg: #5bd1d4;
   --tone-dsh-bg: rgba(91, 209, 212, 0.16);
-  --tone-kimi-fg: #9db8ff;
-  --tone-kimi-bg: rgba(122, 162, 255, 0.18);
 
   /* Honeycomb canvas tokens — Deep Obsidian-Sapphire */
   --hex-grid-stroke: rgba(180, 194, 217, 0.08);
@@ -51,12 +41,8 @@
     --tone-claude-bg: rgba(239, 156, 124, 0.16);
     --tone-omp-fg: #a8a3f7;
     --tone-omp-bg: rgba(168, 163, 247, 0.18);
-    --tone-agy-fg: var(--gold-light);
-    --tone-agy-bg: var(--gold-soft);
     --tone-dsh-fg: #5bd1d4;
     --tone-dsh-bg: rgba(91, 209, 212, 0.16);
-    --tone-kimi-fg: #9db8ff;
-    --tone-kimi-bg: rgba(122, 162, 255, 0.18);
 
     --hex-grid-stroke: rgba(180, 194, 217, 0.08);
     --hex-cell-fill: #172136;
@@ -67,12 +53,11 @@
 }
 
 [data-agent-tone="claude"] { --agent-fg: var(--tone-claude-fg); --agent-bg: var(--tone-claude-bg); }
-[data-agent-tone="codex"] { --agent-fg: var(--tone-codex-fg); --agent-bg: var(--tone-codex-bg); }
+
 [data-agent-tone="pi"] { --agent-fg: var(--tone-pi-fg); --agent-bg: var(--tone-pi-bg); }
 [data-agent-tone="omp"] { --agent-fg: var(--tone-omp-fg); --agent-bg: var(--tone-omp-bg); }
-[data-agent-tone="agy"] { --agent-fg: var(--tone-agy-fg); --agent-bg: var(--tone-agy-bg); }
+
 [data-agent-tone="dsh"] { --agent-fg: var(--tone-dsh-fg); --agent-bg: var(--tone-dsh-bg); }
-[data-agent-tone="kimi"] { --agent-fg: var(--tone-kimi-fg); --agent-bg: var(--tone-kimi-bg); }
 
 /* Legacy modal compatibility */
 dialog.hive-modal {

@@ -1,5 +1,4 @@
-import { agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.js";
-import { agyPicker, isOrchestratorModel, parseEmbeddedEffortOption } from "../../plugins/agent-agy/picker.js";
+import { BUILTIN_AGENT_DEFS, agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import { api } from "../api.js";
 import { escapeHtml, notifyStore, subscribeStore } from "../store.js";
@@ -38,10 +37,13 @@ const PROBLEM_LABELS = {
 const EMPTY_CATALOG_RETRY_MS = 30_000;
 
 function resolvePicker(agent, options = []) {
-  const fromDef = resolveAgentDef(agent, { fuzzy: true })?.picker || null;
-  if (fromDef) return fromDef;
-  if (Array.isArray(options) && options.some((o) => isOrchestratorModel(o?.value || o?.id, o?.label))) {
-    return agyPicker;
+  const own = resolveAgentDef(agent, { fuzzy: true })?.picker;
+  if (own) return own;
+  // Cross-provider options may use an active plugin's custom picker. An
+  // uninstalled or disabled plugin publishes no picker and cannot take over.
+  for (const def of BUILTIN_AGENT_DEFS) {
+    const picker = resolveAgentDef(def.key)?.picker;
+    if (picker?.matchesOptions?.(options)) return picker;
   }
   return null;
 }
@@ -234,7 +236,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   const isAureole = !customMode && catalogKey(agent) === "native";
   hostEl.innerHTML = `
     <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
-      <span class="mtp-fast-badge" data-mtp-fast-badge hidden aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M13 2 4.5 13.5h6.3L9.8 22l9.7-11.5h-6.3L13 2Z"/></svg></span><span class="model-picker-label"></span><span class="mtp-level"></span>
+      <span class="model-picker-label"></span><span class="mtp-level"></span>
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
     <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
@@ -328,18 +330,18 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     const embeddedGroup = isEmbedded && groups.find(
       (g) => g.grouped && g.isEffort && g.variants.some((v) => v.value === currentModel)
     );
-    const parsedSelected = isEmbedded && selected ? parseEmbeddedEffortOption(selected) : null;
+    const parsedSelected = isEmbedded && selected ? picker?.parseEmbeddedEffort?.(selected) : null;
     const ordinaryLevels = embeddedGroup ? embeddedGroup.variants.map((v) => v.effortKey) : levels;
     levelsHost.hidden = !ordinaryLevels.length;
     if (!ordinaryLevels.length) {
       pluginAddon?.paint?.();
       return;
     }
-    if (!ordinaryOrbit || !levelsHost.querySelector(".aureole-orbit, .kimi-staff")) {
+    if (!ordinaryOrbit || !levelsHost.firstElementChild) {
       levelsHost.innerHTML = "";
-      ordinaryOrbit = mountAureoleEffort(levelsHost, {
+      ordinaryOrbit = (picker?.mountEffort || mountAureoleEffort)(levelsHost, {
         ordinary: true,
-        kimi: catalogKey(agent) === "kimi",
+        mountOrbit: mountAureoleEffort,
         ...(picker?.orbitOptions || {}),
         onEffort: (effort) => {
           if (isEmbedded && picker?.groupOptions) {
@@ -386,8 +388,8 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         .map((entry, idx) => {
           if (!entry.grouped) {
             const o = entry.option;
-            const active = o.value === currentModel || (entry.isOrchestrator && isOrchestratorModel(currentModel));
-            const isDefault = o.value === cached?.configuredModel || (entry.isOrchestrator && isOrchestratorModel(cached?.configuredModel));
+            const active = o.value === currentModel || (picker?.matchesGroup?.(entry, currentModel));
+            const isDefault = o.value === cached?.configuredModel || (picker?.matchesGroup?.(entry, cached?.configuredModel));
             const label = shortModelName(o.label);
             return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}"
               title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
@@ -469,7 +471,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     } else if (e.key === "Enter" && e.target === search) {
       e.preventDefault();
       (search.value.trim() ? list.querySelector("button") : list.querySelector(".is-active"))?.click();
-    } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aureole-effort, .agy-orch-dual")) {
+    } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aureole-effort, [data-picker-control]")) {
       e.preventDefault();
       const next = e.key === "ArrowDown";
       if (e.target === search) (next ? list.firstElementChild : list.lastElementChild)?.focus();
@@ -478,7 +480,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   });
   menu.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (e.target.closest?.(".agy-orch-dual")) return;
+    if (e.target.closest?.("[data-picker-control]")) return;
     const groupBtn = e.target.closest("[data-mtp-group-idx]");
     if (groupBtn) {
       currentModel = groupBtn.dataset.mtpModelVal;
@@ -504,7 +506,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     if (thinkBtn) currentThinking = thinkBtn.dataset.mtpThinkVal || null;
     paintSelection();
     paintModels();
-    if (picker && isOrchestratorModel(currentModel)) {
+    if (picker?.keepOpen?.(currentModel)) {
       onChange(currentModel, currentThinking, { preservePicker: true });
       return;
     }

@@ -217,6 +217,10 @@ function escapeAttr(value) {
 export const agyPicker = {
   id: "agy",
   disableFlyout: true,
+  matchesOptions: options => Array.isArray(options) && options.some(o => isOrchestratorModel(o?.value || o?.id, o?.label)),
+  parseEmbeddedEffort: parseEmbeddedEffortOption,
+  matchesGroup: (entry, model) => entry.isOrchestrator && isOrchestratorModel(model),
+  keepOpen: isOrchestratorModel,
 
   groupOptions(options) {
     return groupEmbeddedModelOptions(options);
@@ -280,7 +284,7 @@ export const agyPicker = {
       const families = parsed.families;
 
       if (!levelsHost._agyOrch) {
-        levelsHost.innerHTML = `<div class="agy-orch-dual" data-agy-orch-dual>
+        levelsHost.innerHTML = `<div class="agy-orch-dual" data-agy-orch-dual data-picker-control>
           <div class="agy-orch-lane" data-orch-lane="plan">
             <div class="agy-orch-lane-bar">
               <span class="agy-orch-tag">规划</span>

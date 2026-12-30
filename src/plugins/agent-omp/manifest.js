@@ -2,6 +2,7 @@ import { buildAgentListing } from "../agents/factory.js";
 
 // Discovery metadata only; the installed adapter definition is supplied by its package.
 export const AGENT_DEF = {
+  magpieMatchesAny: true,
   "key": "omp",
   "aliases": [
     "oh-my-pi",
