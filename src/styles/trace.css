@@ -399,7 +399,7 @@
     linear-gradient(115deg, #101632, #20234a 53%, #0c2039);
   color: #f4f6ff;
 }
-.tr-mail header, .tr-mail footer {
+.tr-mail header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -422,28 +422,10 @@
 }
 .tr-mail button:hover { background: #ffffff24 }
 .tr-sky { display: block; width: 100%; max-width: 1050px; margin: auto }
-.tr-paper, .tr-letter, .tr-cloud { transform-box: fill-box; transform-origin: center }
+.tr-paper, .tr-letter, .tr-next, .tr-cloud { transform-box: fill-box; transform-origin: center }
 .tr-paper { filter: drop-shadow(0 7px 12px #779cff60) }
-.tr-postage, .tr-source { filter: drop-shadow(0 3px 3px #132c6777) }
+.tr-postage, .tr-ready { filter: drop-shadow(0 3px 3px #132c6777) }
 .tr-cloud, .tr-dust { filter: drop-shadow(0 0 9px #64ceffad) }
-.tr-mail-labels {
-  display: grid;
-  grid-template-columns: 32% 33% 35%;
-  margin: 0 auto 14px;
-  max-width: 1050px;
-  text-align: center;
-  font-size: clamp(11px, 1.65cqw, 14px);
-}
-.tr-mail-labels span:last-child { transform: translateX(9%) }
-.tr-mail footer {
-  border-top: 1px solid #ffffff1a;
-  background: #08112842;
-  padding-block: 9px;
-  color: #d9e6ff;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.tr-mail footer span { color: #b7c4e3 }
 @media (max-width: 1100px) {
   .tr-body { grid-template-columns: 235px minmax(0, 1fr) }
   .tr-detail { padding: 12px }
