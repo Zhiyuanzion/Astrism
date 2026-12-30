@@ -48,11 +48,17 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
       <td align="center" width="100"><img src="src/assets/agents/pi.webp" width="44" height="44" alt="Pi" /><br /><b>Pi</b></td>
       <td align="center" width="100"><img src="src/assets/agents/omp.png" width="44" height="44" alt="OMP" /><br /><b>OMP</b></td>
       <td align="center" width="100"><img src="src/assets/agents/deepseek.webp" width="44" height="44" alt="DSH" /><br /><b>DSH</b></td>
+      <td align="center" width="100"><img src="src/plugins/agent-kimi/kimi.svg" width="44" height="44" alt="Kimi Code" /><br /><b>Kimi Code</b></td>
     </tr>
   </table>
 </div>
 
-此外支持自定义 Agent，以及应用内置的 **Aureole**。外部 Agent 需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。
+此外支持自定义 Agent，以及应用内置的 **Aureole**。外部 Agent 适配器可在插件市场按需下载，CLI 仍需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。
+
+<div align="center">
+  <img src="docs/screenshots/plugin-market.webp" alt="Astrism 插件市场 · Agent 适配器按需下载" width="1200">
+  <p><small>插件市场 · Agent 分类 · 实际界面演示数据</small></p>
+</div>
 
 ## 核心体验
 
@@ -176,6 +182,11 @@ Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时
 在「设置 → 模型网关」添加 OpenAI 兼容提供方，分别填写名称、API Base URL（如 `https://api.openai.com/v1`）和 API Key；本地服务无需认证时可留空 Key。不提供模型目录的服务可手动补充模型 ID（逗号或换行分隔）。使用「测试连接」检查目录，保存后在 Stella、Aureole 等原有模型选择器中按提供方选择模型。模型目录与本机实际 Token 用量统一显示在此页面。Magpie 是可选插件。启用后接管模型网关，只使用 Magpie 的模型目录和路由；关闭后恢复已保存的原生提供方。
 
 用量面板统计 Astrism 本机完成的模型请求，以及服务端返回的输入、输出和缓存 Token。没有返回用量字段的响应会标记为无数据，不会估算订阅额度、费用或外部 CLI 的使用量。Hypernova 的专用 Magpie 路由保持原样。
+
+<div align="center">
+  <img src="docs/screenshots/model-gateway.webp" alt="模型网关：提供商、模型调用和 Token 用量仪表盘" width="1200">
+  <p><small>模型网关 · 请求与用量 · 实际界面演示数据</small></p>
+</div>
 
 ### Aureole 终端客户端（TUI）
 
