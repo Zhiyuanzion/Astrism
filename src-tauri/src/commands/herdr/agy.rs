@@ -342,7 +342,6 @@ pub(super) async fn streaming_agy_turn(
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         hide_console(&mut cmd);
-        inject_proxy_env(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("启动 agy 失败: {e}"))?;

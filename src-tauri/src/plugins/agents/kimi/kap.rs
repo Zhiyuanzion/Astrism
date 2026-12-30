@@ -2,7 +2,7 @@
 //! local server, credentials and native sessions, not model impersonation.
 use crate::commands::{
     agent_engine::PreparedTurnContext,
-    herdr::{hide_console, inject_proxy_env, inject_widened_path, AgentTurnResult, LspProcessTree},
+    herdr::{hide_console, inject_widened_path, AgentTurnResult, LspProcessTree},
 };
 use crate::models::{now_ms, AppState};
 use reqwest::{Client, Method, Url};
@@ -25,7 +25,6 @@ impl Kap {
         cmd.args(&argv[1..]).args(["web", "--json", "--port", "0", "--host", "127.0.0.1"])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         hide_console(&mut cmd);
-        inject_proxy_env(&mut cmd);
         inject_widened_path(&mut cmd);
         #[cfg(unix)]
         cmd.process_group(0);
