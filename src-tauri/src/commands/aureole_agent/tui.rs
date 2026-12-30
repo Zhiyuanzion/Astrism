@@ -23,6 +23,7 @@ use tokio::sync::{oneshot, RwLock};
 const HELP: &str = "Aureole terminal\n\
 Usage: aureole [--plain] [--model MODEL] [-C PROJECT] [--thinking LEVEL] [--permission confirm|readonly|acceptEdits|auto|yolo] [--config FILE]\n\
        aureole --resume SESSION_ID [--config FILE]\n\
+       aureole --version\n\
        aureole --models [--config FILE]\n\
        aureole --sessions [--config FILE]\n\
        aureole --install-path | --uninstall-path\n\
@@ -46,6 +47,7 @@ struct Options {
     set_env: Option<String>,
     unset_env: Option<String>,
     help: bool,
+    version: bool,
     plain: bool,
 }
 
@@ -70,6 +72,7 @@ impl Options {
                 "--set-env" => opts.set_env = Some(value()?),
                 "--unset-env" => opts.unset_env = Some(value()?),
                 "-h" | "--help" => opts.help = true,
+                "-V" | "--version" => opts.version = true,
                 _ => return Err(format!("Unknown option: {arg}. Use --help.")),
             }
         }
@@ -88,6 +91,7 @@ impl Options {
 
     fn is_oneshot(&self) -> bool {
         self.help
+            || self.version
             || self.models
             || self.sessions
             || self.install_path
@@ -216,7 +220,7 @@ pub(super) async fn ask(args: &Value) -> Result<String,String> {
     serde_json::to_string(&user_input::validate_answers(&questions, answers)?).map_err(|e|e.to_string())
 }
 
-fn state(config_path: PathBuf) -> Result<Arc<AppState>, String> {
+pub(super) fn state(config_path: PathBuf) -> Result<Arc<AppState>, String> {
     let dir = config_path.parent().ok_or("Missing configuration directory")?;
     // Do not silently replace invalid existing credentials/settings with defaults.
     let raw = std::fs::read_to_string(&config_path).map_err(|e|
@@ -762,6 +766,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
 
 pub(crate) fn run()->Result<(),String>{
     let opts=Options::parse(std::env::args().skip(1))?;
+    if opts.version { println!("Aureole Core {}", crate::AUREOLE_CORE_VERSION); return Ok(()); }
     let fullscreen=!(opts.is_oneshot() || opts.plain)
         && io::stdin().is_terminal() && io::stdout().is_terminal();
     let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?;

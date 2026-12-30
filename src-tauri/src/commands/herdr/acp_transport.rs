@@ -33,6 +33,9 @@ const BOOT: Duration = Duration::from_secs(12);
 const AUTH: Duration = Duration::from_secs(2);
 pub(crate) const RELAY_PANEL: &str = "astrism-acp";
 pub(crate) const MAX_FRAME: usize = 30 * 1024 * 1024;
+// Agent-to-desktop ACP tool_call notifications may echo the full Iris payload.
+// Keep the ordinary client-to-agent frame cap and authentication cap intact.
+const MAX_RECEIVE_FRAME: usize = crate::native_plugin_tools::MAX_UI_WIRE_BYTES;
 const MAX_HANDSHAKE: usize = 64 * 1024;
 static REGISTRY_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 
@@ -89,7 +92,7 @@ impl Relay {
     pub(crate) fn fixture(stream: TcpStream) -> Self {
         let (reader, writer) = stream.into_split();
         Self {
-            reader: Frames::new(BufReader::new(reader), MAX_FRAME),
+            reader: Frames::new(BufReader::new(reader), MAX_RECEIVE_FRAME),
             writer,
             port: 0,
             secret: [0; 32],
@@ -432,7 +435,7 @@ async fn auth_bootstrap(
         .as_u64()
         .and_then(|p| u16::try_from(p).ok())
         .unwrap_or(0);
-    reader.limit = MAX_FRAME;
+    reader.limit = MAX_RECEIVE_FRAME;
     Ok(Relay {
         reader,
         writer,
@@ -480,7 +483,7 @@ async fn client_handshake(
     if reply["ready"] != true && reply["ok"] != true {
         return Err("ACP 保活通道拒绝连接".into());
     }
-    reader.limit = MAX_FRAME;
+    reader.limit = MAX_RECEIVE_FRAME;
     Ok((reader, writer))
 }
 
@@ -653,10 +656,11 @@ async fn accept_client(stream: TcpStream, secret: &[u8; 32]) -> Result<ClientAct
     }
 }
 
-/// Read one newline-delimited line up to `MAX_FRAME` bytes. Returns `Ok(0)` on EOF.
+/// Read one newline-delimited line up to the transport limit. Returns `Ok(0)` on EOF.
 async fn read_bounded_line(
     reader: &mut (impl AsyncBufRead + Unpin),
     buf: &mut Vec<u8>,
+    limit: usize,
 ) -> io::Result<usize> {
     buf.clear();
     loop {
@@ -666,7 +670,7 @@ async fn read_bounded_line(
         }
         let newline = available.iter().position(|b| *b == b'\n');
         let n = newline.map_or(available.len(), |pos| pos + 1);
-        if buf.len().saturating_add(n) > MAX_FRAME {
+        if buf.len().saturating_add(n) > limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "frame exceeds MAX_FRAME",
@@ -701,7 +705,7 @@ async fn pump_relay(
             loop {
                 tokio::select! {
                     biased;
-                    res = read_bounded_line(&mut client_r, &mut c2p_buf) => {
+                    res = read_bounded_line(&mut client_r, &mut c2p_buf, MAX_FRAME) => {
                         match res {
                             Ok(0) | Err(_) => {
                                 // Client disconnected.
@@ -720,7 +724,7 @@ async fn pump_relay(
                             }
                         }
                     }
-                    res = read_bounded_line(&mut child_out, &mut p2c_buf) => {
+                    res = read_bounded_line(&mut child_out, &mut p2c_buf, MAX_RECEIVE_FRAME) => {
                         match res {
                             Ok(0) | Err(_) => {
                                 // Child exited.
@@ -770,7 +774,7 @@ async fn pump_relay(
                 _ = child.wait() => {
                     break;
                 }
-                res = read_bounded_line(&mut child_out, &mut p2c_buf) => {
+                res = read_bounded_line(&mut child_out, &mut p2c_buf, MAX_RECEIVE_FRAME) => {
                     if matches!(res, Ok(0) | Err(_)) {
                         break;
                     }

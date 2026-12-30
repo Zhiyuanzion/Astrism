@@ -2341,6 +2341,7 @@ async fn try_llm_synthesis(
             biased;
             _ = changed.changed() => Err("Mirage 设置已更新".into()),
             result = super::cli_synthesis::synthesize(
+            state,
                 &config.synthesis_provider, &config.synthesis_cli_path,
                 &config.synthesis_cli_model, messages,
             ) => result,

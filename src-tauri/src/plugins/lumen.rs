@@ -48,7 +48,15 @@ const AUTO_SESSION_SUMMARY_MIN_NEW_CHARS: usize = 12_000;
 const AUTO_SESSION_SUMMARY_MIN_NEW_TURNS: usize = 12;
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
-static IO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
+// Desktop and Aureole may update the same checkpoint from different processes.
+fn io_lock(config_path: &Path) -> Result<fs::File, String> {
+    let dir = config_path.parent().ok_or("无效的 Lumen 配置目录")?.join("lumen");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(dir.join(".io.lock")).map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(file)
+}
 
 fn next_id(prefix: &str) -> String {
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -596,13 +604,13 @@ fn save_project_state_unlocked(config_path: &Path, state: &LumenState) -> Result
 /// Load persisted Lumen state for the given project cwd. Returns an empty
 /// initialized state when no snapshot exists yet.
 pub fn load_project_state(config_path: &Path, cwd: &str) -> LumenState {
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path).ok();
     load_project_state_unlocked(config_path, cwd)
 }
 
 /// Persist Lumen state into `<config_dir>/lumen/<hash16>.json`.
 pub fn save_project_state(config_path: &Path, state: &LumenState) -> Result<(), String> {
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path)?;
     save_project_state_unlocked(config_path, state)
 }
 
@@ -649,7 +657,7 @@ fn save_session_state_unlocked(
 
 /// Load persisted session-level Lumen state for the given session id.
 pub fn load_session_state(config_path: &Path, session_id: &str, cwd: &str) -> SessionLumenState {
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path).ok();
     load_session_state_unlocked(config_path, session_id, cwd)
 }
 
@@ -658,7 +666,7 @@ pub fn save_session_state(
     config_path: &Path,
     state: &SessionLumenState,
 ) -> Result<(), String> {
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path)?;
     let mut merged = state.clone();
     let latest = load_session_state_unlocked(config_path, &state.session_id, &state.cwd);
     // Public writers of manual/auto Lumen state may have loaded an older copy.
@@ -910,7 +918,7 @@ fn upsert_session_summary_trail(
     session: &SessionLumenState,
     max_items: usize,
 ) -> Result<Option<LumenState>, String> {
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path)?;
     upsert_session_summary_trail_unlocked(config_path, cwd, session_id, agent, session, max_items)
 }
 
@@ -1060,7 +1068,7 @@ pub fn refresh_git_status(config_path: &Path, cwd: &str) -> Result<LumenState, S
     let snapshot = collect_git_snapshot(trimmed);
     let now = now_ms();
 
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path)?;
     let mut state = load_project_state_unlocked(config_path, trimmed);
     state.cwd = trimmed.to_string();
     state.project_status.branch = snapshot.branch;
@@ -1117,7 +1125,7 @@ fn record_trail_event_capped(
         at_ms: now,
     };
 
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path)?;
     let mut state = load_project_state_unlocked(config_path, trimmed_cwd);
     state.cwd = trimmed_cwd.to_string();
     state.work_trail.insert(0, event);
@@ -2117,7 +2125,7 @@ pub fn mark_arch_dirty(config_path: &Path, cwd: &str) {
     if trimmed.is_empty() {
         return;
     }
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(_guard) = io_lock(config_path) else { return; };
     let mut state = load_project_state_unlocked(config_path, trimmed);
     state.cwd = trimmed.to_string();
     let now = now_ms();
@@ -2147,7 +2155,7 @@ pub fn save_arch_cache(config_path: &Path, cwd: &str, mut arch: Value) -> Result
         map.entry("cached_at_ms".to_string())
             .or_insert_with(|| json!(now));
     }
-    let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = io_lock(config_path)?;
     let mut state = load_project_state_unlocked(config_path, trimmed);
     state.cwd = trimmed.to_string();
     state.arch_cache = Some(arch);
@@ -2744,7 +2752,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             if cwd.is_empty() {
                 return Err("更新项目级 Lumen 缺少 cwd 参数".to_string());
             }
-            let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = io_lock(config_path)?;
             let mut state = load_project_state_unlocked(config_path, cwd);
             state.cwd = cwd.to_string();
             let mut changed = false;
@@ -2814,7 +2822,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = io_lock(config_path)?;
             let mut data = load_session_state_unlocked(config_path, session_id, cwd);
             data.session_id = session_id.to_string();
             if !cwd.is_empty() {
@@ -3233,6 +3241,7 @@ async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, messages: Vec<Valu
         biased;
         _ = changed.changed() => Err("Lumen 设置已更新".into()),
         result = super::cli_synthesis::synthesize(
+            state,
             &cfg.lumen.synthesis_provider,
             &cfg.lumen.synthesis_cli_path,
             &cfg.lumen.synthesis_cli_model,
@@ -3286,7 +3295,7 @@ fn invoke<'a>(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
                 let write_ts = if let Some(existing) = target_id
@@ -3356,7 +3365,7 @@ fn invoke<'a>(
                     return Err("缺少需求编号".to_string());
                 }
                 let now = now_ms();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
                 let removed = data.user_requirements.iter().find(|r| r.id == id).cloned();
@@ -3385,7 +3394,7 @@ fn invoke<'a>(
                 }
                 let now = now_ms();
                 let trimmed = args.summary.trim().to_string();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
                 let manual = args.manual.unwrap_or(!trimmed.is_empty());
@@ -3426,7 +3435,7 @@ fn invoke<'a>(
                     return Err("请先选择或填写项目路径".to_string());
                 }
                 let now = now_ms();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
                 data.work_trail.clear();
@@ -3554,7 +3563,7 @@ fn invoke<'a>(
                 })?;
 
                 let now = now_ms();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
                 let summary_hint = parsed.summary.clone();
@@ -3597,7 +3606,7 @@ fn invoke<'a>(
                 let session_id = require_session_id(&args.session_id)?;
                 let cwd = args.cwd.as_deref().unwrap_or("").trim();
                 let now = now_ms();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_session_state_unlocked(&state.config_path, &session_id, cwd);
                 data.session_id = session_id.clone();
                 if !cwd.is_empty() {
@@ -3642,7 +3651,7 @@ fn invoke<'a>(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_session_state_unlocked(&state.config_path, &session_id, cwd);
                 data.session_id = session_id;
                 if !cwd.is_empty() {
@@ -3712,7 +3721,7 @@ fn invoke<'a>(
                     return Err("缺少需求编号".to_string());
                 }
                 let now = now_ms();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_session_state_unlocked(&state.config_path, &session_id, cwd);
                 data.session_id = session_id;
                 if !cwd.is_empty() {
@@ -3762,7 +3771,7 @@ fn invoke<'a>(
                     files: files.clone(),
                     at_ms: now,
                 };
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_session_state_unlocked(&state.config_path, &session_id, cwd);
                 data.session_id = session_id;
                 if !cwd.is_empty() {
@@ -3784,7 +3793,7 @@ fn invoke<'a>(
                 let session_id = require_session_id(&args.session_id)?;
                 let cwd = args.cwd.as_deref().unwrap_or("").trim();
                 let now = now_ms();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_session_state_unlocked(&state.config_path, &session_id, cwd);
                 data.session_id = session_id;
                 if !cwd.is_empty() {
@@ -3998,7 +4007,7 @@ fn invoke<'a>(
                 })?;
 
                 let now = now_ms();
-                let _guard = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = io_lock(&state.config_path)?;
                 let mut data = load_session_state_unlocked(&state.config_path, &session_id, &cwd);
                 data.session_id = session_id;
                 if !cwd.is_empty() {

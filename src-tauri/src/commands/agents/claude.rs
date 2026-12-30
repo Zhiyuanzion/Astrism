@@ -97,6 +97,7 @@ impl super::AgentAdapter for Claude {
                         .or(fallback_session)
                         .map(str::to_owned),
                     cost_usd: event["total_cost_usd"].as_f64(),
+                    turn_usage: crate::plugins::gateway::external_usage::claude_usage(&event["usage"], &event["total_cost_usd"]),
                     actual_model: event["modelUsage"]
                         .as_object()
                         .filter(|m| m.len() == 1)

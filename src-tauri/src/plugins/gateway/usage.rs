@@ -119,13 +119,21 @@ struct AggBucket {
     provider: Option<String>,
     host: Option<String>,
     calls: u64,
+    gateway_requests: u64,
+    external_turns: u64,
     errors: u64,
     retried: u64,
     canceled: u64,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
+    input_reports: u64,
+    output_reports: u64,
+    cache_reports: u64,
+    cache_paired_input: u64,
+    cache_paired_read: u64,
     cost: f64,
+    cost_reports: u64,
     ttft_sum: f64,
     ttft_count: u64,
     duration_sum: f64,
@@ -133,8 +141,13 @@ struct AggBucket {
 }
 
 impl AggBucket {
-    fn ingest(&mut self, rec: &UsageRecord, cost: f64) {
+    fn ingest(&mut self, rec: &UsageRecord, cost: Option<f64>) {
         self.calls += 1;
+        if rec.provider_id.starts_with("external:") {
+            self.external_turns += 1;
+        } else {
+            self.gateway_requests += 1;
+        }
         match rec.status.as_str() {
             "error" => self.errors += 1,
             "canceled" => self.canceled += 1,
@@ -143,14 +156,25 @@ impl AggBucket {
         self.retried += u64::from(rec.retried);
         if let Some(n) = rec.input {
             self.input_tokens += n as u64;
+            self.input_reports += 1;
         }
         if let Some(n) = rec.output {
             self.output_tokens += n as u64;
+            self.output_reports += 1;
         }
         if let Some(n) = rec.cached {
             self.cache_read_tokens += n as u64;
+            self.cache_reports += 1;
         }
-        self.cost += cost;
+        // Cache reads are a subset of provider-normalized input. Only paired,
+        // internally consistent reports are eligible for the hit-rate denominator.
+        if let (Some(input), Some(cached)) = (rec.input, rec.cached) {
+            if cached <= input {
+                self.cache_paired_input += input as u64;
+                self.cache_paired_read += cached as u64;
+            }
+        }
+        if let Some(cost) = cost { self.cost += cost; self.cost_reports += 1; }
         if let Some(t) = rec.ttft_ms {
             self.ttft_sum += t as f64;
             self.ttft_count += 1;
@@ -171,13 +195,21 @@ impl AggBucket {
             "provider": self.provider,
             "host": self.host,
             "calls": self.calls,
+            "gateway_requests": self.gateway_requests,
+            "external_turns": self.external_turns,
             "errors": self.errors,
             "retried": self.retried,
             "canceled": self.canceled,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,
-            "cost": self.cost,
+            "input_reports": self.input_reports,
+            "output_reports": self.output_reports,
+            "cache_reports": self.cache_reports,
+            "cache_paired_input": self.cache_paired_input,
+            "cache_paired_read": self.cache_paired_read,
+            "cost": (self.cost_reports > 0).then_some(self.cost),
+            "cost_reports": self.cost_reports,
             "ttft_ms": ttft_ms,
             "avg_duration_ms": avg_duration_ms,
         })
@@ -211,7 +243,12 @@ fn period_cutoff_ms(period: &str, now_ms: u64) -> Option<u64> {
         "all" => return None,
         _ => 30,
     };
-    Some(now_ms.saturating_sub(days * 86_400_000))
+    let local_now = Local.timestamp_millis_opt(i64::try_from(now_ms).ok()?).single()?;
+    let first_day = local_now.date_naive().checked_sub_days(chrono::Days::new(days - 1))?;
+    let midnight = first_day.and_hms_opt(0, 0, 0)?;
+    Local.from_local_datetime(&midnight).earliest()
+        .and_then(|dt| u64::try_from(dt.timestamp_millis()).ok())
+        .or_else(|| Some(now_ms.saturating_sub(days * 86_400_000)))
 }
 
 fn read_all_records(path: &Path) -> Result<Vec<UsageRecord>, String> {
@@ -269,6 +306,18 @@ pub fn legacy_usage_totals(path: &Path) -> Result<Value, String> {
         .collect::<Vec<_>>()))
 }
 
+// Earlier gateway writers used zero as a sentinel for unknown cost. No
+// provider-reported price is stored by this gateway, so keep that unknown.
+fn record_cost(rec: &UsageRecord) -> Option<f64> {
+    if rec.provider_id.starts_with("external:") {
+        return rec.cost;
+    }
+    rec.cost.filter(|cost| *cost > 0.0).or_else(|| {
+        let estimate = estimate_cost(&rec.model, rec.input, rec.output, rec.cached);
+        (estimate > 0.0).then_some(estimate)
+    })
+}
+
 pub fn usage_summary(path: &Path, period: &str) -> Result<Value, String> {
     let records = read_all_records(path)?;
     let now_ms = crate::models::now_ms();
@@ -287,9 +336,7 @@ pub fn usage_summary(path: &Path, period: &str) -> Result<Value, String> {
     let mut recent: Vec<Value> = Vec::new();
 
     for rec in &records {
-        let cost = rec
-            .cost
-            .unwrap_or_else(|| estimate_cost(&rec.model, rec.input, rec.output, rec.cached));
+        let cost = record_cost(rec);
         let day = day_key(rec.time_ms);
         let day_bucket = by_day.entry(day.clone()).or_insert_with(|| AggBucket {
             id: day.clone(),
@@ -374,10 +421,8 @@ pub fn usage_summary(path: &Path, period: &str) -> Result<Value, String> {
         }
     }
 
-    for rec in records.iter().rev().take(100) {
-        let cost = rec
-            .cost
-            .unwrap_or_else(|| estimate_cost(&rec.model, rec.input, rec.output, rec.cached));
+    for rec in records.iter().rev().filter(|rec| cutoff.is_none_or(|min| rec.time_ms >= min)).take(100) {
+        let cost = record_cost(rec);
         recent.push(json!({
             "time_ms": rec.time_ms,
             "route": rec.route,
@@ -414,13 +459,21 @@ pub fn usage_summary(path: &Path, period: &str) -> Result<Value, String> {
     Ok(json!({
         "period": normalized_period,
         "calls": total.calls,
+        "gateway_requests": total.gateway_requests,
+        "external_turns": total.external_turns,
         "errors": total.errors,
         "retried": total.retried,
         "canceled": total.canceled,
         "input_tokens": total.input_tokens,
         "output_tokens": total.output_tokens,
         "cache_read_tokens": total.cache_read_tokens,
-        "cost": total.cost,
+        "input_reports": total.input_reports,
+        "output_reports": total.output_reports,
+        "cache_reports": total.cache_reports,
+        "cache_paired_input": total.cache_paired_input,
+        "cache_paired_read": total.cache_paired_read,
+        "cost": (total.cost_reports > 0).then_some(total.cost),
+        "cost_reports": total.cost_reports,
         "ttft_ms": ttft_ms,
         "avg_duration_ms": avg_duration_ms,
         "models": collect_sorted(by_model),
@@ -430,4 +483,46 @@ pub fn usage_summary(path: &Path, period: &str) -> Result<Value, String> {
         "series": series,
         "recent": recent,
     }))
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn cache_rate_pairs_only_reported_input_and_retains_unknown_agent_calls() {
+        let mut totals = AggBucket::default();
+        let mut record = UsageRecord {
+            time_ms: 0, route: "provider".into(), provider_id: "provider".into(),
+            model: "model".into(), agent: "native".into(), session: "a".into(),
+            status: "ok".into(), error: None, retried: 0, ttft_ms: None,
+            duration_ms: None, cost: None, input: Some(200), output: Some(50),
+            cached: Some(100),
+        };
+        record.cost = Some(0.0);
+        assert_eq!(record_cost(&record), None);
+        record.model = "gpt-5".into();
+        assert!(record_cost(&record).is_some_and(|cost| cost > 0.0));
+        record.cost = None;
+        totals.ingest(&record, None);
+        record.agent = "codex".into();
+        record.provider_id = "external:codex".into();
+        record.input = None;
+        record.output = None;
+        record.cached = None;
+        totals.ingest(&record, None);
+        assert_eq!(totals.calls, 2);
+        assert_eq!(totals.gateway_requests, 1);
+        assert_eq!(totals.external_turns, 1);
+        assert_eq!(totals.input_tokens + totals.output_tokens, 250);
+        assert_eq!(totals.cache_paired_input, 200);
+        assert_eq!(totals.cache_paired_read, 100);
+        assert_eq!(totals.input_reports, 1);
+        assert_eq!(totals.cache_reports, 1);
+        record.input = Some(20);
+        record.cached = None;
+        totals.ingest(&record, None);
+        assert_eq!(totals.cache_paired_input, 200);
+        assert_eq!(totals.input_tokens, 220);
+    }
 }

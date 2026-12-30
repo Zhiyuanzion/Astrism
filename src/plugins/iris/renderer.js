@@ -1,8 +1,9 @@
 // Iris 3-Tier AST -> safe HTML renderer.
 // Light/Standard render strictly allowlisted native HTML (zero eval, zero inline on*).
 // Boost delegates custom HTML/CSS/JS strictly to boost-sandbox.js (<iframe sandbox="allow-scripts">).
-import { escapeHtml, normalizeTier, parseUiSegments, sanitizeUrl } from "./compiler.js";
+import { escapeHtml, normalizeTier, parseUiSegments, sanitizeUrl, compileUiBlock, compileJsonSpec } from "./compiler.js";
 import { renderBoostHtml } from "./boost-sandbox.js";
+import { renderArtifact } from "./artifact.js";
 
 let instanceSeq = 0;
 
@@ -441,6 +442,26 @@ export function renderAstRoot(compiled, options = {}) {
   return `<div class="iris-root${compiled.pending ? " is-streaming" : ""}" data-iris-instance="${instanceId}" data-iris-tier="${escapeHtml(tier)}" data-iris-widget-id="${escapeHtml(widgetId)}"${sessionAttr} data-iris-pending="${compiled.pending ? "true" : "false"}" data-iris-initial-state="${encodeJsonAttr(compiled.initialState)}">${body}${warningHtml}${statusHtml}</div>`;
 }
 
+// Used by the existing renderer and by an explicitly edited source preview.
+export function renderArtifactPreview(source, meta) {
+  if (meta.format === "html") return renderBoostHtml(source, meta);
+  const compile = meta.format === "json" ? compileJsonSpec : compileUiBlock;
+  return renderAstRoot({ ...compile(source, { maxNodes: meta.maxNodes }), raw: source }, meta);
+}
+
+export function renderBoostArtifact(html, options = {}) {
+  const raw = String(html ?? "");
+  const meta = {
+    format: "html",
+    tier: normalizeTier(options.tier, "boost"),
+    title: options.title || "Iris Boost 交互界面",
+    widgetId: options.widgetId || `boost-${fnv1aHash(raw)}`,
+    sessionId: options.sessionId || "",
+    height: options.height,
+  };
+  return renderArtifact(renderBoostHtml(raw, { ...options, ...meta }), raw, meta);
+}
+
 function defaultEscapeMarkdown(raw) {
   return escapeHtml(String(raw ?? ""))
     .split(/\n{2,}/)
@@ -470,7 +491,7 @@ export function renderMarkdownWithUi(raw, options = {}) {
           return `<div class="iris-boost-card iris-pending" role="status"><div class="iris-pending-head"><span class="iris-pending-dot"></span><span>正在流式生成 Boost 沙箱界面…</span></div></div>`;
         }
         const wid = seg.widgetId || (options.widgetId ? `${options.widgetId}-b${idx}` : `boost-${fnv1aHash(seg.html)}`);
-        return renderBoostHtml(seg.html, {
+        return renderBoostArtifact(seg.html, {
           tier,
           title: seg.title,
           widgetId: wid,
@@ -479,13 +500,16 @@ export function renderMarkdownWithUi(raw, options = {}) {
           theme: options.theme,
         });
       }
-      const wid = options.widgetId ? (segments.length > 1 ? `${options.widgetId}-${idx}` : options.widgetId) : "";
-      return renderAstRoot(seg, {
-        tier,
+      const wid = options.widgetId ? (segments.length > 1 ? `${options.widgetId}-${idx}` : options.widgetId) : `w-${fnv1aHash(seg.raw)}`;
+      const meta = {
+        tier, format: seg.format || "markup",
         showWarnings: options.showWarnings !== false,
         sessionId: options.sessionId || "",
         widgetId: wid,
-      });
+        maxNodes: options.maxNodes,
+      };
+      const body = renderAstRoot(seg, meta);
+      return options.streaming ? body : renderArtifact(body, seg.raw, meta);
     })
     .join("");
 }

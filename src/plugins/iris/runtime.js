@@ -2,6 +2,8 @@
 // per-session localStorage persistence + Boost sandboxed iframe bridge hydration.
 import { isSafeStateKey, normalizeTier } from "./compiler.js";
 import { hydrateBoostFallback, hydrateBoostShell } from "./boost-sandbox.js";
+import { hydrateArtifact } from "./artifact.js";
+import { renderArtifactPreview } from "./renderer.js";
 
 const STATE_KEY_PREFIX = "astrism.iris.state.v1";
 const hydratedRoots = new WeakMap();
@@ -217,7 +219,7 @@ export function hydrateRoot(rootEl, options = {}) {
   const widgetId = options.widgetId || rootEl.getAttribute("data-iris-widget-id") || "";
   const canPersist = isStandard && Boolean(sessionId) && Boolean(widgetId);
 
-  const persisted = canPersist ? loadWidgetState(sessionId, widgetId) || {} : {};
+  const persisted = canPersist ? loadWidgetState(sessionId, widgetId) || {} : options.localState?.current || {};
   const persistedMeta = {
     values: persisted.values && typeof persisted.values === "object" ? persisted.values : {},
     tabs: persisted.tabs && typeof persisted.tabs === "object" ? persisted.tabs : {},
@@ -239,16 +241,17 @@ export function hydrateRoot(rootEl, options = {}) {
   }
 
   // Restore persisted form/input state for Standard/Boost tiers
-  if (canPersist && persistedMeta.values) {
+  if ((canPersist || options.localState) && persistedMeta.values) {
     for (const [k, v] of Object.entries(cloneState(persistedMeta.values))) {
       state[k] = v;
     }
   }
 
   const persist = () => {
-    if (!canPersist) return;
+    if (!canPersist && !options.localState) return;
     persistedMeta.values = toPlainObject(state);
-    saveWidgetState(sessionId, widgetId, persistedMeta);
+    if (options.localState) options.localState.current = persistedMeta;
+    if (canPersist) saveWidgetState(sessionId, widgetId, persistedMeta);
   };
 
   const getInputBounds = (target) => {
@@ -656,7 +659,7 @@ export function hydrateRoot(rootEl, options = {}) {
   return dispose;
 }
 
-export function hydrateContainer(container, options = {}) {
+function hydratePreview(container, options = {}) {
   if (!container || typeof container.querySelectorAll !== "function") return () => {};
   const disposers = [];
 
@@ -664,6 +667,7 @@ export function hydrateContainer(container, options = {}) {
     disposers.push(hydrateRoot(container, options));
   }
   for (const el of container.querySelectorAll(".iris-root")) {
+    if (el.closest(".iris-artifact") && !container.matches?.(".iris-artifact-preview")) continue;
     disposers.push(hydrateRoot(el, options));
   }
 
@@ -690,6 +694,7 @@ export function hydrateContainer(container, options = {}) {
     disposers.push(hydrateBoostShell(container, boostOpts));
   }
   for (const el of container.querySelectorAll(".iris-boost-shell")) {
+    if (el.closest(".iris-artifact") && !container.matches?.(".iris-artifact-preview")) continue;
     disposers.push(hydrateBoostShell(el, boostOpts));
   }
 
@@ -697,10 +702,24 @@ export function hydrateContainer(container, options = {}) {
     disposers.push(hydrateBoostFallback(container, boostOpts));
   }
   for (const el of container.querySelectorAll(".iris-boost-fallback")) {
+    if (el.closest(".iris-artifact") && !container.matches?.(".iris-artifact-preview")) continue;
     disposers.push(hydrateBoostFallback(el, boostOpts));
   }
 
   return () => {
     for (const fn of disposers) fn();
   };
+}
+
+
+export function hydrateContainer(container, options = {}) {
+  if (!container || typeof container.querySelectorAll !== "function") return () => {};
+  const disposers = [hydratePreview(container, options)];
+  if (container.matches?.(".iris-artifact")) {
+    disposers.push(hydrateArtifact(container, options, renderArtifactPreview, hydratePreview));
+  }
+  for (const el of container.querySelectorAll(".iris-artifact")) {
+    disposers.push(hydrateArtifact(el, options, renderArtifactPreview, hydratePreview));
+  }
+  return () => { for (const fn of disposers) fn(); };
 }

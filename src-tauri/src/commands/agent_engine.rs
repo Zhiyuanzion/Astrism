@@ -64,7 +64,7 @@ fn summary(t: &TurnTrace) -> TurnTrace {
             provider: r.provider.clone(), model: r.model.clone(), started_at_ms: r.started_at_ms,
             context_window: r.context_window, input_tokens: r.input_tokens, cached_tokens: r.cached_tokens,
             output_tokens: r.output_tokens, duration_ms: r.duration_ms, ttft_ms: r.ttft_ms,
-            retried: r.retried, status: r.status.clone(), request: None, response: None
+            retried: r.retried, status: r.status.clone(), masked_values: r.masked_values, masking_ms: r.masking_ms, request: None, response: None
         }).collect(),
         ..Default::default()
     }
@@ -151,6 +151,10 @@ pub struct ModelRequestTrace {
     pub ttft_ms: Option<u64>,
     pub retried: Option<u32>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_values: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masking_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,11 +278,34 @@ impl TraceHandle {
         }
     }
 
+    pub(crate) fn worker_snapshot(&self) -> Option<TurnTrace> {
+        TURN_TRACES.lock().ok()?.iter().find(|t| t.id==self.id).cloned()
+    }
+
+    pub(crate) fn merge_worker_snapshot(&self, trace: TurnTrace, stage_prefix:usize) {
+        // The desktop owns the outer turn's identity and final status.
+        self.mutate(|t| {
+            t.requests=trace.requests;
+            t.stages.truncate(stage_prefix);
+            t.stages.extend(trace.stages);
+            t.injected_chars=trace.injected_chars;
+        });
+    }
+
     pub(crate) fn begin_model_request(&self, provider: &str, model: &str, context_window: Option<usize>) {
         self.mutate(|t| t.requests.push(ModelRequestTrace {
             provider: provider.into(), model: model.into(), context_window,
             started_at_ms: now_ms(), status: "running".into(), ..Default::default()
         }));
+    }
+
+    pub(crate) fn model_request_masking(&self, count: usize, milliseconds: Option<u64>) {
+        self.mutate(|t| {
+            if let Some(r) = t.requests.last_mut().filter(|r| r.status == "running") {
+                r.masked_values = Some(count);
+                r.masking_ms = milliseconds;
+            }
+        });
     }
 
     pub(crate) fn model_request_body(&self, payload: &Map<String, Value>) {
@@ -358,6 +385,20 @@ impl TraceHandle {
                 t.injected_chars = t.injected_chars.saturating_add(chars);
             }
             t.stages.push(stage);
+        });
+    }
+
+    // ACP only sends static app context when a connection first sees it.
+    pub(crate) fn mark_static_context_reused(&self, context: &str) {
+        self.mutate(|t| {
+            if let Some(stage) = t.stages.iter_mut().find(|s| s.status == "injected"
+                && s.preview.as_deref() == Some(context)) {
+                t.injected_chars = t.injected_chars.saturating_sub(stage.chars);
+                stage.status = "dedup".into();
+                stage.detail = "ACP 连接已收到相同上下文，本轮未重复注入".into();
+                stage.chars = 0;
+                stage.preview = None;
+            }
         });
     }
 
@@ -707,8 +748,12 @@ pub(crate) async fn invoke_headless(
             req.permission_mode,
             &[],
             req.ephemeral,
+            &trace,
         ));
+        let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(
+            state, canonical, req.agent_session_id.unwrap_or_default(), req.model);
         let res = turn.await;
+        usage.finish(res.as_ref().map_err(String::as_str));
         return match res {
             Ok(value) => {
                 let reply = value["reply"].as_str().unwrap_or_default().to_string();
@@ -777,6 +822,8 @@ pub(crate) async fn invoke_headless(
         None,
     );
 
+    let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(
+        state, canonical, req.agent_session_id.unwrap_or_default(), req.model);
     let res = Box::pin(herdr::run_prepared_headless_turn(
         state,
         req.agent,
@@ -792,6 +839,8 @@ pub(crate) async fn invoke_headless(
     ))
     .await;
 
+    let metadata = res.as_ref().map(|out| json!({"actual_model": out.actual_model, "turn_usage": out.turn_usage}));
+    usage.finish(metadata.as_ref().map_err(|err| err.as_str()));
     match &res {
         Ok(out) => trace.finish_ok(out.reply.chars().count()),
         Err(err) => trace.finish_err(err),

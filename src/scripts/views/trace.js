@@ -1,3 +1,4 @@
+import { renderMail, playMail } from "./trace-mail.js";
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
 
@@ -45,7 +46,7 @@ function statusLabel(s) {
 const tokenFormat = n => n == null ? "—" : Number(n).toLocaleString("zh-CN");
 const jsonText = value => JSON.stringify(value, null, 2);
 const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
-const BLOCK_LABELS = { system: "系统提示词", tools: "工具定义", result: "工具结果", conversation: "会话内容" };
+const BLOCK_LABELS = { system: "系统提示词", tools: "工具定义", result: "工具结果", conversation: "会话内容", injection: "Astrism 注入", input: "用户输入" };
 
 function contextBlocks(payload) {
   if (!payload) return [];
@@ -68,9 +69,58 @@ function contextBlocks(payload) {
   return blocks;
 }
 
+// External clients do not expose their complete model request. Only the
+// observed input and application injection have a measurable composition.
+function externalBlocks(trace) {
+  const stages = (trace.stages || []).filter(st => st.status === "injected" && st.chars > 0);
+  const blocks = [];
+  if (trace.injected_chars > 0) blocks.push({
+    kind: "injection", label: "Astrism 注入", weight: trace.injected_chars,
+    content: stages.some(st => typeof st.preview === "string")
+      ? stages.map(st => "【" + st.component + "】\n" + (st.preview ?? "（原文未保留）")).join("\n\n")
+      : "原文未保留"
+  });
+  if (trace.prompt_chars > 0 || typeof trace.prompt === "string") blocks.push({
+    kind: "input", label: trace.caller === "chat" ? "用户输入" : "调用输入",
+    weight: trace.prompt_chars ?? [...(trace.prompt || "")].length,
+    content: trace.prompt ?? "原文未保留"
+  });
+  return blocks;
+}
+
+function isExternal(trace) {
+  return !["native-agent", "aureole-worker", "stella-llm"].includes(trace.transport)
+    && trace.canonical_agent !== "native" && trace.agent !== "native" && trace.caller !== "stella";
+}
+
+function renderContextMap(blocks, { external = false, pct = null, remain = null } = {}) {
+  if (!blocks.length) return "";
+  const weight = block => external ? block.weight : block.bytes;
+  const total = blocks.reduce((sum, block) => sum + weight(block), 0);
+  const amount = block => external
+    ? tokenFormat(weight(block)) + " 字" : "~" + tokenFormat(Math.ceil(weight(block) / 3));
+  return `<div class="tr-context-map"><header>上下文组成 <small>${external ? "仅已记录内容 · 按字数" : "色块按 JSON 字节比例（为可读性放大） · 分项 token 估算"}</small></header>
+    <div class="tr-window-map"><div class="tr-context-tiles" style="flex:${pct==null?1:Math.max(.001,pct)}">${blocks.map((block,i)=>`<button type="button" class="tr-context-tile kind-${block.kind}" data-context-block="${i}" title="${esc(block.label)} · ${esc(amount(block))}${external?"":" token"}" style="flex-grow:${Math.max(1,weight(block))}"><b>${esc(block.label)}</b><small>${esc(amount(block))}</small></button>`).join("")}</div>${remain>0&&pct!=null?`<div class="tr-window-remain" style="flex:${100-pct}">剩余空间<br/>${tokenFormat(remain)}</div>`:""}</div>
+    <div class="tr-legend">${Object.entries(BLOCK_LABELS).filter(([kind])=>blocks.some(b=>b.kind===kind)).map(([kind,label])=>{const count=blocks.filter(b=>b.kind===kind).reduce((a,b)=>a+weight(b),0);return `<span class="kind-${kind}"><i></i>${label} · ${total?(count/total*100).toFixed(1):0}%</span>`;}).join("")}</div>
+    <small>${external ? "Agent 自身上下文未公开，不计入比例。 · " : ""}点击色块查看具体内容</small></div>`;
+}
+
+function renderExternal(trace) {
+  const blocks = externalBlocks(trace);
+  return `<section class="tr-request-card">
+    <div class="tr-request-head"><h3>模型请求</h3></div>
+    <div class="tr-request-provider">${esc(trace.agent)}${trace.model?" · "+esc(trace.model):""} · ${esc(statusLabel(trace.status))}</div>
+    <div class="tr-context-overview">
+      <div class="tr-window"><span>上下文窗口</span><strong>—</strong><div class="tr-meter"></div><small>外部 Agent 未公开</small></div>
+      <div class="tr-cache"><span>Prompt 缓存命中率</span><strong>—</strong><div class="tr-meter"></div><small>外部 Agent 未公开</small></div>
+    </div>
+    ${renderContextMap(blocks, { external: true })}
+  </section>`;
+}
+
 function renderRequest(trace, requestIndex) {
   const requests = trace.requests || [];
-  if (!requests.length) return '<div class="tr-request-note">此通道未公开模型请求及 Token 遥测。</div>';
+  if (!requests.length) return isExternal(trace) ? renderExternal(trace) : '<div class="tr-request-note">此通道未公开模型请求及 Token 遥测。</div>';
   const req = requests[requestIndex] || requests[requests.length - 1];
   const blocks = contextBlocks(req.request);
   const reported = req.input_tokens != null;
@@ -81,19 +131,19 @@ function renderRequest(trace, requestIndex) {
   const hit = validCache && req.input_tokens > 0 ? (100 * cache / req.input_tokens) : null;
   const pct = used != null && windowTokens ? Math.min(100, used / windowTokens * 100) : null;
   const remain = used != null && windowTokens ? Math.max(0, windowTokens - used) : null;
-  const breakdownTotal = blocks.reduce((sum, block) => sum + block.bytes, 0);
   const elapsed = req.duration_ms;
   const ttft = req.ttft_ms;
   const stream = elapsed != null && ttft != null && elapsed >= ttft ? elapsed - ttft : null;
   const timeline = elapsed > 0 && stream != null ? `<div class="tr-timing-bar"><i style="width:${Math.max(0,ttft/elapsed*100)}%"></i><i class="tr-stream-bar" style="width:${stream/elapsed*100}%"></i></div>` : "";
   const stat = (title, value) => `<div class="tr-kv"><span>${title}</span><strong>${esc(value)}</strong></div>`;
-  const blockTile = (block,i) => `<button type="button" class="tr-context-tile kind-${block.kind}" data-context-block="${i}" title="${esc(block.label)} · ~${tokenFormat(Math.ceil(block.bytes/3))} token" style="flex-grow:${block.bytes}"><b>${esc(block.label)}</b><small>~${tokenFormat(Math.ceil(block.bytes/3))}</small></button>`;
+
   return `<section class="tr-request-card">
     <div class="tr-request-head"><h3>模型请求 <small>${requests.length} 次</small></h3><div class="tr-request-tabs">${requests.map((row,i)=>`<button type="button" class="btn btn-sm ${i === requestIndex ? "is-active":""}" data-request-index="${i}">${i+1} · ${esc(fmtDur(row.duration_ms))}</button>`).join("")}</div></div>
     <div class="tr-request-provider">${esc(req.provider)} · <b>${esc(req.model)}</b> · ${esc(statusLabel(req.status))}</div>
     <div class="tr-summary-grid">
       ${stat("请求耗时",fmtDur(elapsed))}${stat("首 token",ttft==null?"—":fmtDur(ttft))}${stat("首 token 后",stream==null?"—":fmtDur(stream))}
       ${stat("重试",tokenFormat(req.retried))}${stat("输出 token",tokenFormat(req.output_tokens))}${stat("输出速率（约）",stream>0&&req.output_tokens!=null?(req.output_tokens/stream*1000).toFixed(1)+" t/s":"—")}
+      ${req.masking_ms==null?"":stat("脱敏",(req.masking_ms===0?"<1 ms":fmtDur(req.masking_ms))+" · "+tokenFormat(req.masked_values)+" 处")}
     </div>${timeline}
     <div class="tr-context-overview">
       <div class="tr-window"><span>上下文窗口 ${reported ? "(服务端输入 token)" : used==null?"":"(估算)"}</span><strong>${tokenFormat(used)} <small>/ ${tokenFormat(windowTokens)} token</small></strong>
@@ -101,10 +151,7 @@ function renderRequest(trace, requestIndex) {
       <div class="tr-cache"><span>Prompt 缓存命中率</span><strong>${hit==null?"—":hit.toFixed(2)+"%"}</strong>
         <div class="tr-meter"><i style="width:${hit==null?0:Math.min(100,hit)}%"></i></div><small>${validCache?tokenFormat(cache)+" 命中 · "+tokenFormat(req.input_tokens-cache)+" 新输入":"服务端未提供完整缓存统计"}</small></div>
     </div>
-    ${blocks.length?`<div class="tr-context-map"><header>上下文组成 <small>色块按 JSON 字节比例（为可读性放大） · 分项 token 估算</small></header>
-      <div class="tr-window-map"><div class="tr-context-tiles" style="flex:${pct==null?1:Math.max(.001,pct)}">${blocks.map(blockTile).join("")}</div>${remain>0&&pct!=null?`<div class="tr-window-remain" style="flex:${100-pct}">剩余空间<br/>${tokenFormat(remain)}</div>`:""}</div>
-      <div class="tr-legend">${Object.entries(BLOCK_LABELS).map(([kind,label])=>{const count=blocks.filter(b=>b.kind===kind).reduce((a,b)=>a+b.bytes,0);return `<span class="kind-${kind}"><i></i>${label} · ${breakdownTotal?(count/breakdownTotal*100).toFixed(1):0}%</span>`;}).join("")}</div>
-      <small>点击色块查看具体内容</small></div>`:""}
+    ${renderContextMap(blocks, { pct, remain })}
     ${req.request?`<details class="tr-preview"><summary>完整请求 JSON（不含认证头）</summary><pre>${esc(jsonText(req.request))}</pre></details>`:""}
     ${req.response?`<details class="tr-preview"><summary>模型回复与工具调用</summary><pre>${esc(jsonText(req.response))}</pre></details>`:""}
     ${trace.archived?'<div class="tr-request-note">历史摘要 · 原始请求与回复仅保留在当前应用运行期间</div>':""}
@@ -128,8 +175,8 @@ export function initTrace(root) {
     blockDialog = dialog;
     dialog.className = "panel-file-view tr-context-dialog";
     dialog.setAttribute("aria-labelledby", "tr-context-title");
-    dialog.innerHTML = `<header><strong id="tr-context-title">${esc(BLOCK_LABELS[block.kind])} · ${esc(block.label)}</strong><button type="button" class="btn btn-sm" data-copy-block>复制内容</button><button type="button" class="btn btn-sm" data-close-block autofocus>关闭</button></header><div class="panel-file-body"><pre></pre></div><footer><span role="status"></span></footer>`;
-    const content = jsonText(block.content);
+    dialog.innerHTML = `<header><strong id="tr-context-title">${esc(BLOCK_LABELS[block.kind] === block.label ? block.label : BLOCK_LABELS[block.kind] + " · " + block.label)}</strong><button type="button" class="btn btn-sm" data-copy-block>复制内容</button><button type="button" class="btn btn-sm" data-close-block autofocus>关闭</button></header><div class="panel-file-body"><pre></pre></div><footer><span role="status"></span></footer>`;
+    const content = typeof block.content === "string" ? block.content : jsonText(block.content);
     dialog.querySelector("pre").textContent = content;
     dialog.querySelector("[data-close-block]").onclick = () => dialog.close();
     dialog.querySelector("[data-copy-block]").onclick = async () => {
@@ -244,12 +291,13 @@ export function initTrace(root) {
     `;
 
     return `
+      ${renderMail(trace, isExternal(trace), (trace.requests || [])[requestIndex] || trace.requests?.at(-1))}
       <div class="tr-summary-card">
         <div class="tr-summary-grid">
           <div class="tr-kv"><span>来源 / Agent</span><strong>${esc(callerLabel(trace.caller))} · ${esc(trace.agent)}</strong></div>
           <div class="tr-kv"><span>实际传输通道</span><strong>${esc(trace.transport)}</strong></div>
           <div class="tr-kv"><span>权限模式</span><strong>${esc(trace.permission_mode || "inherit")}</strong></div>
-          <div class="tr-kv"><span>${trace.transport === "native-agent" ? "系统与历史（工具另计）" : "已记录上下文"}</span><strong>${trace.injected_chars} 字</strong></div>
+          <div class="tr-kv"><span>${["native-agent", "aureole-worker"].includes(trace.transport) ? "系统与历史（工具另计）" : "已记录上下文"}</span><strong>${trace.injected_chars} 字</strong></div>
           <div class="tr-kv"><span>耗时 / 状态</span><strong>${esc(fmtDur(trace.duration_ms))} · ${esc(statusLabel(trace.status))}</strong></div>
         </div>
         <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
@@ -307,7 +355,9 @@ export function initTrace(root) {
           .join("")
       : `<div class="tr-empty">${traces.length ? '当前分类没有记录。<button class="btn btn-sm" data-filter="all">显示全部</button>' : "暂无调用记录。"}<br/>发起一次主聊天、Stella、群聊或分光调用后，这里会实时展示每个参与组件和注入的上下文。</div>`;
 
-    const scroll = root.querySelector(".tr-detail")?.scrollTop || 0;
+    const previous = root.querySelector(".tr-item.is-selected")?.dataset.traceId;
+    const previousMail = root.querySelector(".tr-mail");
+    const scroll = previous === active?.id ? root.querySelector(".tr-detail")?.scrollTop || 0 : 0;
     root.innerHTML = `
       <div class="tr-shell">
         <div class="tr-head">
@@ -327,7 +377,18 @@ export function initTrace(root) {
       </div>
     `;
     if (root.querySelector(".tr-detail")) root.querySelector(".tr-detail").scrollTop = scroll;
+    // A second load follows event subscription. Keep the in-flight animation on refresh.
+    const mail = root.querySelector(".tr-mail");
+    if (mail && previous === active.id && previousMail?.getAttribute("aria-label") === mail.getAttribute("aria-label")
+        && previousMail.querySelector(".tr-sky").isEqualNode(mail.querySelector(".tr-sky"))) {
+      mail.replaceWith(previousMail);
+      if (!previousMail.querySelector(".tr-sky").getAnimations({ subtree: true }).length) playMail(previousMail);
+    } else playMail(mail);
   }
+
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+    if (visible) playMail(root.querySelector(".tr-mail"));
+  });
 
   root.addEventListener("click", async (ev) => {
     const filterBtn = ev.target.closest("[data-filter]");
@@ -350,7 +411,8 @@ export function initTrace(root) {
       const trace = traces.find(t => t.id === selectedId);
       const requests = trace?.requests || [];
       const request = requests[Math.min(requestIndex ?? requests.length - 1, requests.length - 1)];
-      const block = contextBlocks(request?.request)[Number(blockBtn.dataset.contextBlock)];
+      const blocks = !requests.length && trace && isExternal(trace) ? externalBlocks(trace) : contextBlocks(request?.request);
+      const block = blocks[Number(blockBtn.dataset.contextBlock)];
       if (block) openBlockDialog(block);
       return;
     }
@@ -394,6 +456,8 @@ export function initTrace(root) {
     hide() {
       if (blockDialog?.open) blockDialog.close();
       visible = false;
+      // Continuous mail animation should not run in a hidden panel.
+      for (const animation of root.querySelector(".tr-sky")?.getAnimations({ subtree: true }) || []) animation.cancel();
       ++epoch;
       clearTimeout(refreshTimer);
       refreshTimer = null;

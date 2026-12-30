@@ -51,12 +51,12 @@ jobs:
           $conf | ConvertTo-Json -Depth 10 | Set-Content "src-tauri/tauri.conf.json" -Encoding utf8
           echo "ASTRISM_VERSION=$raw" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Build Aureole console executable
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
+
       - name: Build Tauri installers (MSI & NSIS)
         working-directory: src-tauri
         run: cargo tauri build -- --locked
-
-      - name: Build Aureole console executable
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
 
       - name: Collect release assets & SHA256SUMS
         shell: pwsh
@@ -65,11 +65,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
           $exe = "src-tauri/target/release/astrism.exe"
-          if (Test-Path $exe) {
-            Copy-Item $exe "$out/astrism-windows-x64-portable.exe"
-          }
-
-          Copy-Item "src-tauri/target/release/aureole.exe" "$out/aureole.exe"
+          $worker = "src-tauri/target/release/aureole.exe"
+          Compress-Archive -Path $exe, $worker -DestinationPath "$out/astrism-aureole-windows-x64-portable.zip"
+          Copy-Item $worker "$out/aureole.exe"
 
           $msiFiles = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
           foreach ($f in $msiFiles) { Copy-Item $f.FullName $out }

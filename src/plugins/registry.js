@@ -3,6 +3,7 @@
 import { adapterManifest } from "./agent-adapter/manifest.js";
 import { buildAgentListing, buildAgentManifest, createAgentPlugin, createAgentPreview, legacyAgentDefinition } from "./agents/factory.js";
 import magpie from "./magpie/manifest.js";
+import polarizer from "./polarizer/manifest.js";
 import localLlm from "./local-llm/manifest.js";
 import downloads from "./aria2/manifest.js";
 import trail from "./trail/manifest.js";
@@ -59,6 +60,11 @@ export const bundled = [
     load: () => import("./magpie/index.js"),
     preview: () => import("./magpie/preview.js"),
     style: new URL("./magpie/style.css", import.meta.url).href,
+  },
+  {
+    manifest: polarizer,
+    load: () => import("./polarizer/index.js"),
+    preview: () => import("./polarizer/preview.js"),
   },
   {
     manifest: localLlm,

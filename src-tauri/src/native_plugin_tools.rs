@@ -7,7 +7,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
-pub const MAX_UI_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_UI_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
+// A JSON string can encode a single byte as six ASCII bytes (\u0000).
+// Reserve envelope space so the transport does not reject a legal artifact.
+pub(crate) const MAX_UI_WIRE_BYTES: usize = MAX_UI_PAYLOAD_BYTES * 6 + 2 * 1024 * 1024;
 pub const MAX_PERSISTED_UI_WIDGETS: usize = 30;
 static NEXT_WIDGET_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -463,7 +466,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "iris_render",
-            "description": "向当前 Astrism 对话流实时渲染 Iris 三档可视化组件（light 轻量原生组件 / standard 持久化交互组件 / boost 受限沙箱 HTML）。至少提供 spec、markup 或 html 之一，总载荷不超过 64 KiB。",
+            "description": "向当前 Astrism 对话流实时渲染 Iris 三档可视化组件（light 轻量原生组件 / standard 持久化交互组件 / boost 受限沙箱 HTML）。至少提供 spec、markup 或 html 之一，总载荷不超过 256 MiB。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -840,6 +843,18 @@ fn opt_str_vec(args: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn ui_payload_fits(spec: usize, markup: usize, html: usize) -> bool {
+    spec.saturating_add(markup).saturating_add(html) <= MAX_UI_PAYLOAD_BYTES
+}
+
+#[cfg(test)]
+#[test]
+fn iris_payload_limit_is_combined_bytes() {
+    assert!(ui_payload_fits(0, 0, 64 * 1024 + 1));
+    assert!(ui_payload_fits(1024, 1024, 256 * 1024 * 1024 - 2048));
+    assert!(!ui_payload_fits(1024, 1024, 256 * 1024 * 1024 - 2047));
+}
+
 async fn handle_iris_render(
     backend: &Backend,
     args: Value,
@@ -886,11 +901,7 @@ async fn handle_iris_render(
         .unwrap_or(0);
     let markup_bytes = markup.as_deref().map(str::len).unwrap_or(0);
     let html_bytes = html.as_deref().map(str::len).unwrap_or(0);
-    if spec_bytes
-        .saturating_add(markup_bytes)
-        .saturating_add(html_bytes)
-        > MAX_UI_PAYLOAD_BYTES
-    {
+    if !ui_payload_fits(spec_bytes, markup_bytes, html_bytes) {
         return Err(ToolError::Execution(format!(
             "iris_render 载荷过大（上限 {} 字节）",
             MAX_UI_PAYLOAD_BYTES

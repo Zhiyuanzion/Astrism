@@ -149,6 +149,7 @@ pub fn parse_json_output(stdout: &str) -> AgentTurnResult {
                 }
                 result.actual_thinking = msg["thinkingLevel"].as_str().map(str::to_string);
                 result.cost_usd = msg["usage"]["cost"]["total"].as_f64();
+                crate::plugins::gateway::external_usage::accumulate_pi_usage(&mut result.turn_usage, &msg["usage"]);
                 result.thinking_text = msg["content"]
                     .as_array()
                     .map(|blocks| {

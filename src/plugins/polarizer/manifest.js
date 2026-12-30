@@ -1,0 +1,15 @@
+export default {
+  id: "polarizer",
+  name: "Polarizer",
+  version: "1.0.0",
+  apiVersion: 1,
+  defaultDisabled: true,
+  author: "Astrism",
+  category: "模型服务",
+  icon: "polarizer",
+  accent: "blue",
+  description: "模型请求脱敏与响应还原。敏感内容仅在本机保存加密指纹。",
+  permissions: ["settings", "native"],
+  commands: ["status", "remember", "clear"],
+  settingsPanel: true,
+};

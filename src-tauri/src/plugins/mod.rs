@@ -7,6 +7,7 @@ pub(crate) mod local_llm;
 pub mod lumen;
 pub(crate) mod magpie;
 pub(crate) mod gateway;
+mod polarizer;
 pub mod mirage;
 pub mod spark;
 pub mod trail;
@@ -24,9 +25,10 @@ use tauri::{
 use tokio::sync::watch;
 
 const API_VERSION: u32 = 1;
-const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, "magpie"];
+const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, "magpie", polarizer::PLUGIN_ID];
 const PLUGINS: &[Plugin] = &[
     magpie::PLUGIN,
+    polarizer::PLUGIN,
     local_llm::PLUGIN,
     aria2::PLUGIN,
     lumen::PLUGIN,
@@ -376,6 +378,20 @@ pub(crate) trait DeltaSink: Sync {
 }
 
 pub(crate) use gateway::ChatCompletionTurn;
+
+// Native requests pass through the compiled gateway plugin host. Magpie routes
+// are handled separately by the gateway and never pass through this hook.
+pub(super) async fn complete_native_request(
+    state: &AppState, cfg: &PluginConfig, route: &gateway::Endpoint, model: &str,
+    effort: Option<&str>, messages: Vec<Value>, tools: Option<&[Value]>, sink: &dyn DeltaSink,
+) -> Result<(ChatCompletionTurn, gateway::TurnMetrics), String> {
+    if polarizer::PLUGIN.enabled(cfg) {
+        return polarizer::complete(state, route, model, effort, messages, tools, sink).await;
+    }
+    if let Some(trace) = sink.trace() { trace.model_request_masking(0, None); }
+    gateway::stream_chat_with_tools_metered(&state.http, route, model, effort, messages, tools, None, sink).await
+}
+
 
 pub(crate) async fn chat(
     state: &AppState,

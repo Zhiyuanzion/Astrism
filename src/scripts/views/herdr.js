@@ -945,14 +945,19 @@ export function initHerdrView(container, hooks = {}) {
   async function requestComposerPrediction(sid, session, meta) {
     const predSvc = getService("spark");
     if (!predSvc || !session || !predSvc.isAgentEnabled(session.agent)) return;
-    if (queues.has(sid) || controls.active(sid) || drafts.get(sid) || (sid === composerSid && promptInput.value)) return;
+    if (queues.has(sid) || controls.active(sid) || drafts.get(sid) || (sid === composerSid && promptInput.value)) {
+      void predSvc.cancel?.(sid);
+      return;
+    }
     const seq = (predictionReqSeq.get(sid) || 0) + 1;
     predictionReqSeq.set(sid, seq);
     const detail = (sid.startsWith("past:") ? detailsBySessionId : chatHistoryDetailBySessionId).get(sid);
+    // Visible history is only for Efficient (including honest fallback).
+    // Native Boost obtains the actual conversation from the worker.
     const recent = visibleMessages(sid, detail)
       .filter((m) => (m.role === "user" || m.role === "assistant") && m.text)
       .slice(-16)
-      .map((m) => ({ role: m.role, content: String(m.text).slice(0, 4000) }));
+      .map((m) => ({ role: m.role, content: String(m.text) }));
     const resolvedAgentSid =
       session.agent_session_id || (sid.startsWith("past:") ? sid.slice(5) : null);
     try {

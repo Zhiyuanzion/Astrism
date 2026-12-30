@@ -793,6 +793,7 @@ pub(in crate::commands) async fn maybe_turn(
     plugin_cfg: &AgentPluginConfig,
     system_prompt: Option<&str>,
     memory_prompt: Option<&str>,
+    trace: &crate::commands::agent_engine::TraceHandle,
 ) -> AcpResult<Option<Value>> {
     let mut route = route(session, key, plugin_cfg);
     // Only unbound chats opt in. Existing sessions keep their original provider.
@@ -869,6 +870,7 @@ pub(in crate::commands) async fn maybe_turn(
         system_prompt,
         memory_prompt,
         false,
+        trace,
     )
     .await
 }
@@ -888,6 +890,7 @@ pub(in crate::commands) async fn custom_turn(
     system_prompt: Option<&str>,
     memory_prompt: Option<&str>,
     ephemeral: bool,
+    trace: &crate::commands::agent_engine::TraceHandle,
 ) -> AcpResult<Value> {
     let profile = custom.adapter.as_ref().ok_or("未配置 ACP 适配器")?;
     let mut argv = vec![custom.command.clone()];
@@ -920,6 +923,7 @@ pub(in crate::commands) async fn custom_turn(
         system_prompt,
         memory_prompt,
         ephemeral,
+        trace,
     )
     .await?;
     result.ok_or_else(|| "ACP 连接未能建立".into())
@@ -1178,6 +1182,7 @@ async fn run_acp_turn(
     system_prompt: Option<&str>,
     memory_prompt: Option<&str>,
     ephemeral: bool,
+    trace: &crate::commands::agent_engine::TraceHandle,
 ) -> AcpResult<Option<Value>> {
     let cwd = Path::new(&session.cwd);
     if !cwd.is_absolute() || !cwd.is_dir() {
@@ -1316,6 +1321,9 @@ async fn run_acp_turn(
         let mut effective_prompt =
             crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
         let system_prompt = system_prompt.filter(|s| !s.trim().is_empty());
+        if let Some(context) = system_prompt.filter(|s| Some(*s) == conn.system_sent.as_deref()) {
+            trace.mark_static_context_reused(context);
+        }
         if let Some(context) = system_prompt.filter(|s| Some(*s) != conn.system_sent.as_deref()) {
             // ACP v1 has no generic system-prompt field. Inject app context
             // once per connection (or when it changes) rather than every turn.

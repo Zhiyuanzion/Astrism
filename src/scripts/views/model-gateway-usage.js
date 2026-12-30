@@ -1,6 +1,19 @@
 import { escapeHtml, formatCompactNumber } from "../store.js";
 import { formatShortDateTime, showConfirmDialog } from "../ui-utils.js";
 
+const reported = (row, kind) => {
+  const reports = row?.[kind + "_reports"];
+  return reports == null ? null : reports > 0 ? Number(row[kind === "cache" ? "cache_read_tokens" : kind + "_tokens"]) : null;
+};
+const tokenText = (n) => n == null ? "—" : formatCompactNumber(n);
+const costText = (n, digits=2) => n == null ? "—" : "$" + Number(n).toFixed(digits);
+const knownTotal = (row) => {
+  const input = reported(row, "input"), output = reported(row, "output");
+  return input == null && output == null ? null : (input || 0) + (output || 0);
+};
+const cacheHitRate = (row) => Number(row.cache_paired_input) > 0
+  ? 100 * Number(row.cache_paired_read) / Number(row.cache_paired_input) : null;
+
 /**
  * Magpie-parity Usage Analytics Dashboard for Astrism's native Model Gateway.
  * Includes: 4-KPI summary, 12-month heatmap / weekly bars / cumulative area chart,
@@ -9,6 +22,8 @@ import { formatShortDateTime, showConfirmDialog } from "../ui-utils.js";
 export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUsage }) {
   const state = {
     range: "30d",
+    activityMetric: "calls",
+    activityYear: null,
     activityMode: "daily", // "daily" | "weekly" | "cumulative"
     dim: "models", // "models" | "providers" | "agents" | "series" | "recent"
     providerFilter: "",
@@ -49,39 +64,48 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
   function filterSeries(rawSeries) {
     const list = Array.isArray(rawSeries) ? rawSeries.slice() : [];
     list.sort((a, b) => String(a.id || a.host).localeCompare(String(b.id || b.host)));
-    if (state.range === "7d") return list.slice(-7);
-    if (state.range === "14d") return list.slice(-14);
-    if (state.range === "30d") return list.slice(-30);
+    if (state.dateFilter) return list.filter(r => r.id === state.dateFilter);
+    const days = parseInt(state.range, 10);
+    if (days > 0) {
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - days + 1);
+      const iso = [cutoff.getFullYear(), String(cutoff.getMonth()+1).padStart(2,"0"), String(cutoff.getDate()).padStart(2,"0")].join("-");
+      return list.filter(r => String(r.id || r.host) >= iso);
+    }
     return list;
   }
 
   function buildYearlyActivityChart(allSeries) {
     const rawList = Array.isArray(allSeries) ? allSeries : [];
     const byDay = new Map();
-    let latestYear = new Date().getFullYear();
+    const years = new Set([new Date().getFullYear()]);
 
     for (const s of rawList) {
       const rawId = String(s.id || s.host || s.name || "");
       const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(rawId);
       if (!m) continue;
       const y = Number(m[1]);
-      if (y > latestYear || byDay.size === 0) latestYear = y;
+      years.add(y);
       const iso = `${m[1]}-${m[2]}-${m[3]}`;
-      const fresh = (Number(s.input_tokens) || 0) + (Number(s.output_tokens) || 0);
-      const cache = Number(s.cache_read_tokens) || 0;
+      const total = knownTotal(s);
+      const cache = reported(s, "cache");
+      const fresh = total != null && cache != null && cache <= total ? total - cache : null;
       const prev = byDay.get(iso);
       byDay.set(iso, {
         id: rawId,
         iso,
-        fresh: (prev?.fresh || 0) + fresh,
-        cache: (prev?.cache || 0) + cache,
-        total: (prev?.total || 0) + fresh + cache,
+        fresh: fresh == null ? null : (prev?.fresh || 0) + fresh,
+        cache: cache == null ? null : (prev?.cache || 0) + cache,
+        total: (prev?.total || 0) + (total || 0),
+        reported: total != null,
         calls: (prev?.calls || 0) + (Number(s.calls) || 0),
         errors: (prev?.errors || 0) + (Number(s.errors) || 0),
-        cost: (prev?.cost || 0) + (Number(s.cost) || 0),
+        cost: s.cost == null ? null : (prev?.cost || 0) + Number(s.cost),
       });
     }
 
+    const latestYear = state.activityYear ?? Math.max(...years);
+    const metric = c => state.activityMetric === "calls" ? c.calls : c.total;
     const jan1 = new Date(latestYear, 0, 1);
     const dec31 = new Date(latestYear, 11, 31);
     const startDow = jan1.getDay();
@@ -104,17 +128,18 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
         id: hit?.id || iso,
         col,
         row,
-        fresh: hit?.fresh || 0,
-        cache: hit?.cache || 0,
+        fresh: hit?.fresh ?? null,
+        cache: hit?.cache ?? null,
+        reported: hit?.reported === true,
         total: hit?.total || 0,
         calls: hit?.calls || 0,
         errors: hit?.errors || 0,
-        cost: hit?.cost || 0,
+        cost: hit?.cost ?? null,
         hasData: Boolean(hit),
       });
     }
 
-    const nonZero = dayCells.map((c) => c.total || c.calls).filter((v) => v > 0).sort((a, b) => a - b);
+    const nonZero = dayCells.map(metric).filter((v) => v > 0).sort((a, b) => a - b);
     const maxDay = nonZero.length ? nonZero[nonZero.length - 1] : 0;
     const q = (p) => nonZero[Math.min(nonZero.length - 1, Math.floor(nonZero.length * p))] || 0;
     const t1 = q(0.25);
@@ -159,36 +184,39 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
         cache: 0,
         total: 0,
         calls: 0,
-        cost: 0,
+        cost: null,
       }));
       for (const c of dayCells) {
         const b = weekBuckets[c.col];
         if (!b.startIso) b.startIso = c.iso;
         b.endIso = c.iso;
-        b.fresh += c.fresh;
-        b.cache += c.cache;
+        b.fresh += c.fresh || 0;
+        b.cache += c.cache || 0;
+        b.reported ||= c.reported;
         b.total += c.total;
         b.calls += c.calls;
-        b.cost += c.cost;
+        if (c.cost != null) b.cost = (b.cost || 0) + c.cost;
       }
-      const maxWeek = Math.max(1, ...weekBuckets.map((b) => b.total));
+      const maxWeek = Math.max(1, ...weekBuckets.map(metric));
       const plotH = H - padT - padB;
       const bars = weekBuckets
         .map((b, idx) => {
           const x = padL + idx * step;
-          const h = b.total > 0 ? Math.max(4, (b.total / maxWeek) * plotH) : 3;
+          const value = metric(b);
+          const h = value > 0 ? Math.max(4, (value / maxWeek) * plotH) : 3;
           const y = padT + plotH - h;
-          const r = b.total / maxWeek;
-          const lvl = b.total === 0 ? 0 : r <= 0.25 ? 1 : r <= 0.5 ? 2 : r <= 0.75 ? 3 : 4;
+          const r = value / maxWeek;
+          const lvl = value === 0 ? 0 : r <= 0.25 ? 1 : r <= 0.5 ? 2 : r <= 0.75 ? 3 : 4;
           return `<rect class="gw-um-hm-cell is-l${lvl}" data-hm-kind="week" data-hm-idx="${idx}" x="${x}" y="${y}" width="${cell}" height="${h}" rx="3.5" />`;
         })
         .join("");
 
       return {
+        year:latestYear, years:[...years].sort((a,b)=>b-a),
         mode: "weekly",
         items: weekBuckets,
         html: `
-          <svg class="gw-um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="每周 Token 活动">
+          <svg class="gw-um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="每周活动">
             ${bars}
             ${monthLabelsHtml}
           </svg>
@@ -199,7 +227,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
     if (state.activityMode === "cumulative") {
       let acc = 0;
       const cumPoints = dayCells.map((c) => {
-        acc += c.total;
+        acc += metric(c);
         return { ...c, cumulative: acc };
       });
       const maxCum = Math.max(1, acc);
@@ -223,10 +251,11 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
       }
 
       return {
+        year:latestYear, years:[...years].sort((a,b)=>b-a),
         mode: "cumulative",
         items: cumPoints,
         html: `
-          <svg class="gw-um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="累计 Token 总量">
+          <svg class="gw-um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="累计活动总量">
             <defs>
               <linearGradient id="gw-um-cum-fill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="#0b72f5" stop-opacity="0.28" />
@@ -247,17 +276,18 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
       .map((c, idx) => {
         const x = padL + c.col * step;
         const y = padT + c.row * step;
-        const lvl = levelOf(c.total || c.calls);
+        const lvl = levelOf(metric(c));
         const isSel = c.hasData && state.dateFilter === c.id;
         return `<rect class="gw-um-hm-cell is-l${lvl} ${isSel ? "is-selected" : ""}" data-hm-kind="day" data-hm-idx="${idx}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cell}" height="${cell}" rx="3.4" />`;
       })
       .join("");
 
     return {
+      year:latestYear, years:[...years].sort((a,b)=>b-a),
       mode: "daily",
       items: dayCells,
       html: `
-        <svg class="gw-um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Token 活动热力图">
+        <svg class="gw-um-year-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="活动热力图">
           ${rects}
           ${monthLabelsHtml}
         </svg>
@@ -277,7 +307,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
     const topRows = rows.slice(0, 5);
     const maxVal = Math.max(
       1,
-      ...topRows.map((r) => (r.input_tokens || 0) + (r.output_tokens || 0) + (r.cache_read_tokens || 0) || r.calls || 0)
+      ...topRows.map((r) => knownTotal(r) || 0)
     );
     return `
       <div class="gw-um-dim-card">
@@ -287,16 +317,15 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
         </div>
         ${topRows
           .map((r) => {
-            const key = r.name || r.id;
-            const total = (r.input_tokens || 0) + (r.output_tokens || 0) + (r.cache_read_tokens || 0);
-            const metric = total || r.calls || 0;
-            const pct = Math.max(3, (metric / maxVal) * 100);
+            const key = r.id || r.name;
+            const total = knownTotal(r);
+            const pct = Math.max(0, ((total || 0) / maxVal) * 100);
             const isAct = activeVal === key;
-            const displayMetric = total > 0 ? formatCompactNumber(total) : `${r.calls} 次`;
+            const displayMetric = tokenText(total);
             return `
               <button type="button" class="gw-um-dim-row ${isAct ? "is-active" : ""}" data-filter-kind="${filterKind}" data-filter-val="${escapeHtml(key)}">
                 <div class="gw-um-dim-row-top">
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(key)}</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.name || key)}</span>
                   <span>${displayMetric}</span>
                 </div>
                 <div class="gw-um-dim-bar-track"><div class="gw-um-dim-bar-fill" style="width:${pct}%"></div></div>
@@ -313,23 +342,8 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
     if (state.dim === "series") {
       rows = filterSeries(rows).reverse();
     }
-    if (state.providerFilter) {
-      const pf = state.providerFilter.toLowerCase();
-      rows = rows.filter(
-        (r) =>
-          String(r.provider || r.route || "").toLowerCase() === pf ||
-          String(r.name || r.id).toLowerCase() === pf
-      );
-    }
-    if (state.modelFilter && (state.dim === "models" || state.dim === "recent")) {
-      rows = rows.filter((r) => String(r.model || r.name || r.id) === state.modelFilter);
-    }
-    if (state.agentFilter && (state.dim === "agents" || state.dim === "recent")) {
-      rows = rows.filter((r) => String(r.agent || r.name || r.id) === state.agentFilter);
-    }
-    if (state.dateFilter && state.dim === "series") {
-      rows = rows.filter((r) => String(r.id || r.host) === state.dateFilter);
-    }
+    const filter = {providers:state.providerFilter, models:state.modelFilter, agents:state.agentFilter}[state.dim];
+    if (filter) rows = rows.filter(r => (r.id || r.name) === filter);
     if (state.dim === "recent") return rows;
 
     const valOf = (r) => {
@@ -369,11 +383,13 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
       recent: [],
     };
     const activity = buildYearlyActivityChart(data.series || []);
-    const totalFresh = (Number(data.input_tokens) || 0) + (Number(data.output_tokens) || 0);
-    const totalCache = Number(data.cache_read_tokens) || 0;
-    const totalTok = totalFresh + totalCache;
-    const cacheRatio = totalTok > 0 ? ((totalCache / totalTok) * 100).toFixed(1) : "0.0";
-    const totalCost = Number(data.cost) || 0;
+    const totalInput = reported(data, "input");
+    const totalOutput = reported(data, "output");
+    const totalCache = reported(data, "cache");
+    const totalTok = knownTotal(data);
+    const cacheRate = cacheHitRate(data);
+    const cacheRatio = cacheRate == null ? "—" : cacheRate.toFixed(1) + "%";
+    const totalCost = data.cost;
     const ttftText =
       data.ttft_ms !== null && data.ttft_ms !== undefined
         ? `${(Number(data.ttft_ms) / 1000).toFixed(2)}s`
@@ -394,6 +410,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
       { id: "models", label: "按模型" },
       { id: "providers", label: "按供应商" },
       { id: "agents", label: "按来源" },
+      { id: "sessions", label: "按会话" },
       { id: "series", label: "每日历史" },
       { id: "recent", label: `最近请求 (${(data.recent || []).length})` },
     ];
@@ -439,7 +456,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
                       </td>
                       <td style="font-family:var(--font-mono);">${ttft}</td>
                       <td style="font-family:var(--font-mono);">${dur}</td>
-                      <td style="font-family:var(--font-mono);font-weight:600;">$${Number(r.cost || 0).toFixed(4)}</td>
+                      <td style="font-family:var(--font-mono);font-weight:600;">${costText(r.cost,4)}</td>
                     </tr>`;
                 })
                 .join("")}
@@ -476,10 +493,10 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
                       <td style="font-family:var(--font-mono);font-weight:600;">${escapeHtml(r.name || r.id)}</td>
                       <td style="font-family:var(--font-mono);color:var(--ink-soft);">${escapeHtml(source)}</td>
                       <td style="font-family:var(--font-mono);">${r.calls} <span style="color:var(--ink-muted);">(${r.errors || 0}/${r.retried || 0}/${r.canceled || 0})</span></td>
-                      <td style="font-family:var(--font-mono);">${formatCompactNumber(r.input_tokens)}</td>
-                      <td style="font-family:var(--font-mono);">${formatCompactNumber(r.output_tokens)}</td>
-                      <td style="font-family:var(--font-mono);">${formatCompactNumber(r.cache_read_tokens)}</td>
-                      <td style="font-family:var(--font-mono);font-weight:600;">$${Number(r.cost || 0).toFixed(3)}</td>
+                      <td style="font-family:var(--font-mono);">${tokenText(reported(r, "input"))}</td>
+                      <td style="font-family:var(--font-mono);">${tokenText(reported(r, "output"))}</td>
+                      <td style="font-family:var(--font-mono);">${tokenText(reported(r, "cache"))}</td>
+                      <td style="font-family:var(--font-mono);font-weight:600;">${costText(r.cost,3)}</td>
                       <td style="font-family:var(--font-mono);">${ttft}</td>
                     </tr>`;
                 })
@@ -523,7 +540,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
           filterChips.length
             ? `
           <div class="gw-um-filter-bar">
-            <span style="color:var(--ink-muted);">交叉筛选:</span>
+            <span style="color:var(--ink-muted);">明细筛选:</span>
             ${filterChips
               .map(
                 (c) =>
@@ -537,19 +554,19 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
 
         <div class="gw-um-stats">
           <div class="gw-um-stat">
-            <span class="gw-um-stat-k">累计 Token 吞吐</span>
-            <span class="gw-um-stat-v">${formatCompactNumber(totalTok)}</span>
-            <span class="gw-um-stat-s">净消耗 ${formatCompactNumber(totalFresh)} · 缓存 ${formatCompactNumber(totalCache)}</span>
+            <span class="gw-um-stat-k">累计 Token（已报告）</span>
+            <span class="gw-um-stat-v">${tokenText(totalTok)}</span>
+            <span class="gw-um-stat-s">输入 ${tokenText(totalInput)} · 输出 ${tokenText(totalOutput)} · 网关 ${data.gateway_requests ?? 0} · 外部 ${data.external_turns ?? 0}</span>
           </div>
           <div class="gw-um-stat">
             <span class="gw-um-stat-k">缓存命中占比</span>
-            <span class="gw-um-stat-v">${cacheRatio}%</span>
-            <span class="gw-um-stat-s">总调用 ${formatCompactNumber(data.calls)} · 错误 ${data.errors || 0}</span>
+            <span class="gw-um-stat-v">${cacheRatio}</span>
+            <span class="gw-um-stat-s">缓存读 ${tokenText(totalCache)} · 输入上报 ${data.input_reports || 0}/${data.calls}</span>
           </div>
           <div class="gw-um-stat">
             <span class="gw-um-stat-k">估算费用 (${escapeHtml(state.range)})</span>
-            <span class="gw-um-stat-v">$${totalCost.toFixed(2)}</span>
-            <span class="gw-um-stat-s">按主流模型公开单价估算</span>
+            <span class="gw-um-stat-v">${costText(totalCost)}</span>
+            <span class="gw-um-stat-s">已报告或可估算 ${data.cost_reports || 0}/${data.calls}</span>
           </div>
           <div class="gw-um-stat">
             <span class="gw-um-stat-k">平均首字 TTFT</span>
@@ -560,8 +577,11 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
 
         <div class="gw-um-chart-card">
           <div class="gw-um-chart-head">
-            <strong style="font-size:14px;font-weight:600;color:var(--ink);">Token 活动</strong>
-            <div class="gw-um-activity-tabs" role="tablist" aria-label="Token 活动视图">
+            <strong style="font-size:14px;font-weight:600;color:var(--ink);">活动热力图 · 全年记录</strong>
+            <div class="gw-um-activity-tabs" role="tablist" aria-label="活动视图">
+              <select class="input" data-um-year aria-label="年份">${activity.years.map(y=>`<option value="${y}" ${y === activity.year ? "selected" : ""}>${y} 年</option>`).join("")}</select>
+              <button type="button" class="gw-um-act-tab ${state.activityMetric === "tokens" ? "is-active" : ""}" data-um-metric="tokens">Token</button>
+              <button type="button" class="gw-um-act-tab ${state.activityMetric === "calls" ? "is-active" : ""}" data-um-metric="calls">调用</button>
               <button type="button" class="gw-um-act-tab ${state.activityMode === "daily" ? "is-active" : ""}" data-um-act="daily" role="tab">每天</button>
               <button type="button" class="gw-um-act-tab ${state.activityMode === "weekly" ? "is-active" : ""}" data-um-act="weekly" role="tab">每周</button>
               <button type="button" class="gw-um-act-tab ${state.activityMode === "cumulative" ? "is-active" : ""}" data-um-act="cumulative" role="tab">累计总量</button>
@@ -589,6 +609,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
     for (const btn of hostEl.querySelectorAll("[data-um-dim]")) {
       btn.addEventListener("click", () => {
         state.dim = btn.dataset.umDim;
+        state.providerFilter = state.modelFilter = state.agentFilter = state.dateFilter = "";
         render(data);
       });
     }
@@ -618,7 +639,10 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
       dimBtn.addEventListener("click", () => {
         const k = dimBtn.dataset.filterKind;
         const v = dimBtn.dataset.filterVal;
-        state[k] = state[k] === v ? "" : v;
+        const next = state[k] === v ? "" : v;
+        state.providerFilter = state.modelFilter = state.agentFilter = state.dateFilter = "";
+        state[k] = next;
+        state.dim = {providerFilter:"providers",modelFilter:"models",agentFilter:"agents"}[k];
         render(data);
       });
     }
@@ -640,6 +664,17 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
       });
     }
 
+    hostEl.querySelector("[data-um-year]")?.addEventListener("change", e => {
+      state.activityYear = Number(e.target.value);
+      state.dateFilter = "";
+      render(data);
+    });
+    for (const btn of hostEl.querySelectorAll("[data-um-metric]")) {
+      btn.addEventListener("click", () => {
+        state.activityMetric = btn.dataset.umMetric;
+        render(data);
+      });
+    }
     if (activity.items?.length) {
       for (const el of hostEl.querySelectorAll("[data-hm-idx]")) {
         const idx = Number(el.dataset.hmIdx);
@@ -648,10 +683,10 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
         if (!pt) continue;
         const tipHtml =
           kind === "week"
-            ? `<strong>${escapeHtml(pt.startIso)} ~ ${escapeHtml(pt.endIso)}</strong><br/>周总 Token: ${formatCompactNumber(pt.total)}<br/>调用: ${pt.calls} · $${pt.cost.toFixed(2)}`
+            ? `<strong>${escapeHtml(pt.startIso)} ~ ${escapeHtml(pt.endIso)}</strong><br/>周总 Token（已报告）: ${pt.reported ? tokenText(pt.total) : "—"}<br/>调用: ${pt.calls} · ${costText(pt.cost)}`
             : kind === "cum"
-              ? `<strong>截至 ${escapeHtml(pt.iso)}</strong><br/>累计 Token: ${formatCompactNumber(pt.cumulative)}<br/>当日: ${formatCompactNumber(pt.total)}`
-              : `<strong>${escapeHtml(pt.iso)}</strong><br/>总 Token: ${formatCompactNumber(pt.total)}<br/>净消耗: ${formatCompactNumber(pt.fresh)} · 缓存读: ${formatCompactNumber(pt.cache)}<br/>调用: ${pt.calls} (错 ${pt.errors || 0}) · $${pt.cost.toFixed(2)}`;
+              ? `<strong>截至 ${escapeHtml(pt.iso)}</strong><br/>累计 ${state.activityMetric === "calls" ? "调用" : "Token"}: ${formatCompactNumber(pt.cumulative)}<br/>当日: ${formatCompactNumber(pt.total)}`
+              : `<strong>${escapeHtml(pt.iso)}</strong><br/>总 Token（已报告）: ${pt.reported ? tokenText(pt.total) : "—"}<br/>缓存读: ${tokenText(pt.cache)}<br/>调用: ${pt.calls} (错 ${pt.errors || 0}) · ${costText(pt.cost)}`;
         el.addEventListener("pointerenter", (e) => {
           el.classList.add("is-hot");
           showTooltip(e.clientX, e.clientY, tipHtml);
@@ -666,7 +701,9 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
         if (kind === "day" && pt.hasData) {
           el.addEventListener("click", () => {
             hideTooltip();
-            state.dateFilter = state.dateFilter === pt.id ? "" : pt.id;
+            const next = state.dateFilter === pt.id ? "" : pt.id;
+            state.providerFilter = state.modelFilter = state.agentFilter = "";
+            state.dateFilter = next;
             if (state.dateFilter) state.dim = "series";
             render(data);
           });

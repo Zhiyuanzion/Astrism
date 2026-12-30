@@ -821,7 +821,7 @@ impl Screen {
     fn draw_welcome(&self, f: &mut Frame, area: Rect) {
         let wide = area.width >= 72 && area.height >= 13;
         let logo = build_logo_lines(wide);
-        let total_h = logo.len() + 2;
+        let total_h = logo.len() + 3;
         let top_pad = area.height.saturating_sub(total_h as u16) / 2;
 
         let mut lines = Vec::with_capacity(top_pad as usize + total_h);
@@ -829,6 +829,9 @@ impl Screen {
             lines.push(Line::default());
         }
         lines.extend(logo);
+        lines.push(Line::from(Span::styled(
+            format!("v{}", crate::AUREOLE_CORE_VERSION), Style::new().fg(MUTED),
+        )).alignment(Alignment::Center));
         lines.push(Line::default());
 
         let clean_project = self.project.trim_start_matches(r"\\?\");

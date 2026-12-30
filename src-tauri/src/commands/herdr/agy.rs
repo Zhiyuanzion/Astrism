@@ -306,6 +306,7 @@ pub(super) async fn streaming_agy_turn(
     let mut thinking_text = String::new();
     let mut tools: Vec<Value> = Vec::new();
     let mut tokens_out: u64 = 0;
+    let mut turn_usage = Value::Null;
     let mut duration_ms: u64 = 0;
     let mut agent_session_id = session.agent_session_id.clone();
     let mut awaiting_session = agent_session_id
@@ -703,6 +704,7 @@ pub(super) async fn streaming_agy_turn(
                         duration_ms = (secs * 1000.0).round() as u64;
                     }
                     tokens_out = res["usage"]["output_tokens"].as_u64().unwrap_or(tokens_out);
+                    turn_usage = json!({"output": res["usage"]["output_tokens"]});
                     let res_think_tok = res["usage"]["thinking_tokens"].as_u64().unwrap_or(0);
                     if res_think_tok > total_thinking_tokens {
                         total_thinking_tokens = res_think_tok;
@@ -832,6 +834,7 @@ pub(super) async fn streaming_agy_turn(
             "actual_model": model,
             "actual_thinking": Value::Null,
             "cost_usd": Value::Null,
+            "turn_usage": turn_usage,
             "tools": tools,
             "thinking_text": thinking_text,
             "agent_session_id": agent_session_id,

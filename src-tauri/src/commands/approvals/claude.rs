@@ -430,6 +430,7 @@ impl Protocol for Claude {
                     )
                     .map(|mut result| {
                         result["thinking_text"] = json!(self.thinking);
+                        result["turn_usage"] = crate::plugins::gateway::external_usage::claude_usage(&event["usage"], &event["total_cost_usd"]);
                         Some(result)
                     });
             }

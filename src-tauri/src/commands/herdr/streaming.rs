@@ -217,6 +217,7 @@ pub(super) async fn streaming_agent_turn(
     let mut actual_model: Option<String> = None;
     let mut actual_thinking: Option<String> = None;
     let mut cost_usd: Option<f64> = None;
+    let mut turn_usage = Value::Null;
     let mut tools: Vec<Value> = Vec::new();
     let mut tokens_out: u64 = 0;
     let mut duration_ms: u64 = 0;
@@ -526,6 +527,7 @@ pub(super) async fn streaming_agent_turn(
                     }
                     actual_thinking = msg["thinkingLevel"].as_str().map(str::to_string);
                     cost_usd = msg["usage"]["cost"]["total"].as_f64();
+                    crate::plugins::gateway::external_usage::accumulate_pi_usage(&mut turn_usage, &msg["usage"]);
                     tokens_out = msg["usage"]["output"].as_u64().unwrap_or(tokens_out);
                     duration_ms = msg["durationMs"].as_u64().unwrap_or(0);
                 }
@@ -579,6 +581,7 @@ pub(super) async fn streaming_agent_turn(
         "actual_model": actual_model,
         "actual_thinking": actual_thinking,
         "cost_usd": cost_usd,
+        "turn_usage": turn_usage,
         "tools": tools,
         "thinking_text": thinking_text,
         "agent_session_id": agent_session_id,

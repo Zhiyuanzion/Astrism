@@ -42,6 +42,7 @@ tar = "0.4"
 tempfile = "3"
 semver = "1"
 ring = "0.17"
+siphasher = "1.0"
 notify = { version = "8.2", default-features = false }
 portable-pty = "0.9"
 tree-sitter = "0.25"

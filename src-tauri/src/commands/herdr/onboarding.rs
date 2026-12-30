@@ -271,6 +271,7 @@ pub(crate) async fn send(
     permission_mode: Option<&str>,
     images: &[PathBuf],
     ephemeral: bool,
+    trace: &crate::commands::agent_engine::TraceHandle,
 ) -> Result<Value, String> {
     let mut session = session.clone();
     if session.cwd.is_empty() {
@@ -299,6 +300,11 @@ pub(crate) async fn send(
             prompt,
             transport == "acp" && state.mcp.is_some(),
         );
+        for (component, content) in [("Iris / MCP Bridge", system.as_deref()), ("Mirage", memory.as_deref())] {
+            if let Some(content) = content.filter(|s| !s.trim().is_empty()) {
+                trace.stage(component, "生成应用上下文", "injected", content.chars().count(), "", Some(content));
+            }
+        }
         if !ephemeral && !cfg.plugins.is_plugin_disabled("lumen") && !session.id.trim().is_empty() {
             let session_ctx = crate::plugins::lumen::format_session_prompt_context(
                 &state.config_path,
@@ -307,6 +313,7 @@ pub(crate) async fn send(
                 cfg.plugins.lumen.max_prompt_chars.clamp(1200, 4000),
             );
             if !session_ctx.trim().is_empty() {
+                trace.stage("Lumen · 会话上下文", "生成应用上下文", "injected", session_ctx.chars().count(), "", Some(&session_ctx));
                 memory = Some(match memory {
                     Some(existing) if !existing.trim().is_empty() => format!("{existing}\n\n{session_ctx}"),
                     _ => session_ctx,
@@ -330,6 +337,7 @@ pub(crate) async fn send(
                 system.as_deref(),
                 memory.as_deref(),
                 ephemeral,
+                trace,
             )
             .await
         }

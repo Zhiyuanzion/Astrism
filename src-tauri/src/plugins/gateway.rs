@@ -1,6 +1,7 @@
 //! Astrism's multi-provider model transport. Magpie is an optional provider, not the transport owner.
 mod protocols;
 mod usage;
+pub(crate) mod external_usage;
 
 use crate::models::AppState;
 pub use protocols::Protocol;
@@ -680,7 +681,7 @@ fn apply_refused_params_to_payload(
     dropped
 }
 
-struct TurnMetrics {
+pub(super) struct TurnMetrics {
     ttft_ms: Option<u64>,
     duration_ms: u64,
     retried: u32,
@@ -713,7 +714,7 @@ pub(super) async fn stream_chat_with_tools(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn stream_chat_with_tools_metered(
+pub(super) async fn stream_chat_with_tools_metered(
     http: &reqwest::Client,
     cfg: &Endpoint,
     preferred_model: &str,
@@ -1175,7 +1176,10 @@ pub(crate) async fn complete(
     state: &AppState, model: &str, effort: Option<&str>, messages: Vec<Value>,
     tools: Option<&[Value]>, sink: &dyn super::DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
-    let route = endpoint(&state.config.read().await.plugins, model)?;
+    let (route, plugins) = {
+        let cfg = state.config.read().await;
+        (endpoint(&cfg.plugins, model)?, cfg.plugins.clone())
+    };
     let started_at = Instant::now();
     let (agent, session) = sink.source();
     let wire_model = route.model_id(model).to_string();
@@ -1183,7 +1187,7 @@ pub(crate) async fn complete(
         trace.begin_model_request(route.label(), &wire_model, context_window(&route.base_url, &wire_model));
     }
     let result = if route.direct {
-        stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink).await
+        super::complete_native_request(state, &plugins, &route, &wire_model, effort, messages, tools, sink).await
     } else {
         let (_cfg, mut changed) = super::permit(state, &super::magpie::PLUGIN, None).await?;
         let route = Endpoint::magpie(_cfg.magpie.magpie_url.clone(), _cfg.magpie.magpie_token.clone());
@@ -1228,7 +1232,7 @@ pub(crate) async fn complete(
                 retried: 0,
                 ttft_ms: None,
                 duration_ms: Some(started_at.elapsed().as_millis() as u64),
-                cost: Some(0.0),
+                cost: None,
                 input: None,
                 output: None,
                 cached: None,
@@ -1241,7 +1245,7 @@ pub(crate) async fn complete(
     }
 }
 
-fn usage_path(state: &AppState) -> std::path::PathBuf {
+pub(crate) fn usage_path(state: &AppState) -> std::path::PathBuf {
     state.config_path.with_file_name("model-usage.jsonl")
 }
 
@@ -1271,7 +1275,7 @@ fn record_usage_full(
         retried: metrics.retried,
         ttft_ms: metrics.ttft_ms,
         duration_ms: Some(metrics.duration_ms),
-        cost: Some(cost),
+        cost: (cost > 0.0).then_some(cost),
         input: turn.prompt_tokens,
         output: turn.completion_tokens,
         cached: turn.cached_tokens,
