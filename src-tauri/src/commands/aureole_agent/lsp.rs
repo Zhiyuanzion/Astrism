@@ -1,4 +1,6 @@
 //! Native stdio LSP client, using configured or installed language servers.
+mod discovery;
+use discovery::installed_server;
 use super::{base_tools, command_cwd, resolve_command_program};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -96,50 +98,38 @@ pub(super) fn available(_raw: &str, cwd: &str) -> bool {
     Path::new(cwd).is_dir()
 }
 
-fn in_path(program: &str) -> Option<PathBuf> {
-    let resolved = resolve_command_program(program);
-    if resolved.is_absolute() && resolved.is_file() { return Some(resolved); }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(program))
-        .find(|p| p.is_file()).and_then(|p| std::path::absolute(p).ok())
+fn executable(path: &Path) -> bool {
+    let Ok(meta)=path.metadata() else {return false};
+    if !meta.is_file() {return false;}
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))] {true}
 }
 
-fn program_for(program: &str, cwd: &Path) -> PathBuf {
+pub(crate) fn in_path(program: &str) -> Option<PathBuf> {
+    let resolved = resolve_command_program(program);
+    if resolved.is_absolute() && executable(&resolved) { return Some(resolved); }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join(program))
+        .find(|p| executable(p)).and_then(|p| std::path::absolute(p).ok())
+}
+
+fn program_for(server: &Server, cwd: &Path) -> PathBuf {
+    let program=&server.program;
     let p = Path::new(program);
     if p.is_absolute() { p.to_path_buf() }
-    else if p.components().count() > 1 { cwd.join(p) }
+    else if p.components().count() > 1 { cwd.join(&server.workspace).join(p) }
     else { in_path(program).unwrap_or_else(|| p.to_path_buf()) }
 }
 
-fn installed_server(ext: &str) -> Option<Server> {
-    let (language, program, args): (&str, &str, &[&str]) = match ext {
-        "rs" => ("rust", "rust-analyzer", &[]),
-        "py" | "pyi" => ("python", "pyright-langserver", &["--stdio"]),
-        "go" => ("go", "gopls", &[]),
-        "ts" => ("typescript", "typescript-language-server", &["--stdio"]),
-        "tsx" => ("typescriptreact", "typescript-language-server", &["--stdio"]),
-        "js" | "mjs" | "cjs" => ("javascript", "typescript-language-server", &["--stdio"]),
-        "jsx" => ("javascriptreact", "typescript-language-server", &["--stdio"]),
-        "c" => ("c", "clangd", &[]),
-        "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" => ("cpp", "clangd", &[]),
-        "lua" => ("lua", "lua-language-server", &[]),
-        "sh" | "bash" => ("shellscript", "bash-language-server", &["start"]),
-        "json" => ("json", "vscode-json-language-server", &["--stdio"]),
-        "yaml" | "yml" => ("yaml", "yaml-language-server", &["--stdio"]),
-        _ => return None,
-    };
-    Some(Server { language: language.into(), extensions: vec![ext.into()], workspace: String::new(),
-        program: in_path(program)?.to_string_lossy().into_owned(), args: args.iter().map(|s| (*s).to_owned()).collect() })
-}
-
-fn configured_server(raw: &str, cwd: &str, file: &Path) -> Result<Server, String> {
-    let ext = file.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    let root = std::fs::canonicalize(cwd).map_err(|_| "当前项目目录不存在")?;
-    let mut chosen: Option<(usize, Server)> = None;
-    for s in servers(raw)? {
-        if !s.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)) { continue; }
+fn configured_for<'a>(entries:&'a [Server],root:&Path,ext:&str)->Option<&'a Server>{
+    let mut chosen: Option<(usize, &Server)> = None;
+    for s in entries {
+        if !s.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)) { continue; }
         let rank = if s.workspace.is_empty() { 0 } else {
-            let Ok(scope) = std::fs::canonicalize(Path::new(cwd).join(&s.workspace)) else { continue; };
+            let Ok(scope) = std::fs::canonicalize(root.join(&s.workspace)) else { continue; };
             if !root.starts_with(&scope) { continue; }
             scope.components().count()
         };
@@ -147,9 +137,19 @@ fn configured_server(raw: &str, cwd: &str, file: &Path) -> Result<Server, String
         // user's list order. A blank workspace is a reusable global default.
         if chosen.as_ref().is_none_or(|(best, _)| rank > *best) { chosen = Some((rank, s)); }
     }
-    let mut server = chosen.map(|(_, s)| s).or_else(|| installed_server(&ext))
+    chosen.map(|(_,s)|s)
+}
+
+fn configured_server(raw: &str, cwd: &str, file: &Path) -> Result<Server, String> {
+    let ext = file.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let root = std::fs::canonicalize(cwd).map_err(|_| "当前项目目录不存在")?;
+    let mut server = configured_for(&servers(raw)?,&root,&ext).cloned().or_else(|| installed_server(&ext))
         .ok_or_else(|| format!("没有找到 .{ext} 的 LSP 服务器。请安装对应语言服务器并加入 PATH，或在 Aureole 的 LSP 设置中配置。"))?;
-    server.program = program_for(&server.program, &root).to_string_lossy().into_owned();
+    let path=program_for(&server,&root);
+    if !path.is_absolute() || !executable(&path) {
+        return Err(format!("未找到可执行的 LSP 服务器 {}，请检查程序路径或 PATH。",path.display()));
+    }
+    server.program=path.to_string_lossy().into_owned();
     Ok(server)
 }
 
@@ -221,7 +221,8 @@ impl<R: AsyncRead+Unpin, W: AsyncWrite+Unpin> Client<R,W> {
             }
             if p["id"].as_u64() == Some(id) {
                 if p.get("error").is_some_and(|e| !e.is_null()) {
-                    return Err(format!("LSP 请求 {method} 失败（错误码 {}）",p["error"]["code"].as_i64().unwrap_or(-1)));
+                    let detail:String=text_part(&p["error"]["message"]).chars().take(500).collect();
+                    return Err(format!("LSP 请求 {method} 失败（错误码 {}）{detail}",p["error"]["code"].as_i64().unwrap_or(-1)));
                 }
                 return p.get("result").cloned().ok_or("LSP 响应缺少 result".into());
             }
@@ -232,13 +233,20 @@ impl<R: AsyncRead+Unpin, W: AsyncWrite+Unpin> Client<R,W> {
 async fn protocol<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(
     c: &mut Client<R,W>, server: &Server, uri: &str, text: &str, operation: &str, pos: Option<Value>,
 ) -> Result<Value,String> {
-    let init = c.request("initialize",json!({
+    let mut params = json!({
         "processId":std::process::id(),"rootUri":c.root_uri,
         "workspaceFolders":[{"uri":c.root_uri,"name":"workspace"}],
         "capabilities":{"general":{"positionEncodings":["utf-16"]},
             "workspace":{"configuration":true,"workspaceFolders":true,"applyEdit":false},
             "textDocument":{"definition":{"linkSupport":true},"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}
-    })).await?;
+    });
+    // A short-lived TypeScript server must not answer from the syntax worker
+    // before imported symbols have been resolved.
+    if Path::new(&server.program).file_stem().and_then(|s|s.to_str())
+        .is_some_and(|s|s.eq_ignore_ascii_case("typescript-language-server")) {
+        params["initializationOptions"]=json!({"tsserver":{"useSyntaxServer":"never"}});
+    }
+    let init=c.request("initialize",params).await?;
     let caps=&init["capabilities"];
     if !caps.is_object() { return Err("LSP initialize 缺少 capabilities".into()); }
     if caps["positionEncoding"].as_str().is_some_and(|v| v != "utf-16") {
@@ -246,6 +254,11 @@ async fn protocol<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(
     }
     c.notify("initialized",json!({})).await?;
     let result=async {
+        if operation=="initialize" {
+            let providers=["definitionProvider","referencesProvider","hoverProvider","documentSymbolProvider"]
+                .into_iter().filter(|k|!caps[*k].is_null() && caps[*k]!=false).collect::<Vec<_>>();
+            return Ok(json!({"name":init["serverInfo"]["name"],"version":init["serverInfo"]["version"],"providers":providers}));
+        }
         c.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"languageId":server.language,"version":1,"text":text}})).await?;
         let (method, mut params)=match operation {
             "definition"=>("textDocument/definition",json!({"textDocument":{"uri":uri},"position":pos})),
@@ -336,6 +349,10 @@ fn result_value(cwd:&str,path:&Path,operation:&str,raw:Value)->Value {
 }
 
 pub(super) async fn query(cwd:&str, config:&str,args:Value)->Result<Value,String> {
+    query_document(cwd,config,args,None).await
+}
+
+async fn query_document(cwd:&str,config:&str,args:Value,buffer:Option<String>)->Result<Value,String>{
     if !args.is_object() { return Err("LSP 参数必须是对象".into()); }
     let op=args["operation"].as_str().filter(|s|matches!(*s,"definition"|"references"|"hover"|"document_symbols")).ok_or("不支持的 LSP 查询")?;
     let root = std::fs::canonicalize(cwd).map_err(|_| "当前项目目录不存在")?;
@@ -343,18 +360,30 @@ pub(super) async fn query(cwd:&str, config:&str,args:Value)->Result<Value,String
     let cwd = root.to_str().ok_or("无法解析项目路径")?;
     let path=document(cwd,args["path"].as_str().ok_or("缺少 path")?)?;
     let server=configured_server(config,cwd,&path)?;
-    let mut file=tokio::fs::File::open(&path).await.map_err(|_|"无法读取 LSP 文档")?.take((MAX_FRAME+1) as u64);
-    let mut bytes=Vec::new();
-    file.read_to_end(&mut bytes).await.map_err(|_|"无法读取 LSP 文档")?;
-    if bytes.len()>MAX_FRAME {return Err("LSP 文档超过协议帧大小".into());}
-    let text=String::from_utf8(bytes).map_err(|_|"LSP 文档必须是 UTF-8")?;
+    // Agent queries read the actual file. Only a visible editor supplies a buffer.
+    let text=if let Some(text)=buffer {
+        if text.len()>MAX_FRAME {return Err("LSP 文档超过协议帧大小".into());}
+        text
+    } else {
+        let mut file=tokio::fs::File::open(&path).await.map_err(|_|"无法读取 LSP 文档")?.take((MAX_FRAME+1) as u64);
+        let mut bytes=Vec::new();
+        file.read_to_end(&mut bytes).await.map_err(|_|"无法读取 LSP 文档")?;
+        if bytes.len()>MAX_FRAME {return Err("LSP 文档超过协议帧大小".into());}
+        String::from_utf8(bytes).map_err(|_|"LSP 文档必须是 UTF-8")?
+    };
     let pos=if op=="document_symbols" {None}else{Some(position(&text,&args)?)};
-    let root_uri=file_uri(Path::new(cwd))?;
     let uri=file_uri(&path)?;
+    let raw=execute(cwd,&server,&uri,&text,op,pos).await?;
+    Ok(result_value(cwd,&path,op,raw))
+}
+
+async fn execute(cwd:&str,server:&Server,uri:&str,text:&str,op:&str,pos:Option<Value>)->Result<Value,String>{
+    let root_uri=file_uri(Path::new(cwd))?;
+    let stderr=if op=="initialize" {Stdio::piped()} else {Stdio::null()};
     let mut cmd=Command::new(command_cwd(&server.program));
     cmd.args(&server.args).current_dir(command_cwd(cwd))
         .env_remove("ASTRISM_MCP_TOKEN").env_remove("ASTRISM_MCP_URL").env_remove("ASTRISM_SESSION_ID")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).kill_on_drop(true);
     #[cfg(windows)] {cmd.creation_flags(0x0800_0000);}
     #[cfg(unix)] {cmd.process_group(0);}
     let mut child=cmd.spawn().map_err(|err| format!("无法启动 LSP 服务器 {}: {err}", server.program))?;
@@ -362,8 +391,58 @@ pub(super) async fn query(cwd:&str, config:&str,args:Value)->Result<Value,String
     let stdin=child.stdin.take().ok_or("LSP 缺少 stdin")?;
     let stdout=child.stdout.take().ok_or("LSP 缺少 stdout")?;
     let mut client=Client{reader:BufReader::new(stdout),writer:stdin,next_id:0,root_uri};
-    let res=protocol(&mut client,&server,&uri,&text,op,pos).await;
-    drop(client);
-    if timeout(Duration::from_secs(2),child.wait()).await.is_err() { let _=child.start_kill(); }
-    Ok(result_value(cwd,&path,op,res?))
+    let stderr=child.stderr.take();
+    let session=async {
+        let res=protocol(&mut client,server,uri,text,op,pos).await;
+        drop(client);
+        if timeout(Duration::from_secs(2),child.wait()).await.is_err() {let _=child.start_kill();}
+        res
+    };
+    // Only the explicit local probe gets launch diagnostics. Drain concurrently
+    // to avoid blocking a noisy launcher or returning its output to an Agent.
+    let Some(mut stderr)=stderr else {return session.await};
+    let mut details=Vec::new();
+    let drain=async {
+        let _=(&mut stderr).take(4096).read_to_end(&mut details).await;
+        let _=tokio::io::copy(&mut stderr,&mut tokio::io::sink()).await;
+    };
+    tokio::pin!(session);
+    let result=tokio::select! {
+        biased;
+        _=drain=>session.await,
+        res=&mut session=>res,
+    };
+    result.map_err(|err| {
+        let text=String::from_utf8_lossy(&details);
+        let detail=text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if detail.is_empty(){err}else{format!("{err} · {}",detail.chars().take(500).collect::<String>())}
+    })
+}
+
+#[tauri::command]
+pub async fn project_lsp_discover(state: tauri::State<'_,crate::models::AppState>,token:String)->Result<Value,String>{
+    let config=state.config.read().await.plugins.agent_config("native").lsp_servers;
+    tokio::task::spawn_blocking(move||{
+        let root=crate::commands::project_files::project_path(&token,"")?;
+        discovery::report(&root,&config)
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn project_lsp_query(state: tauri::State<'_,crate::models::AppState>,token:String,mut args:Value)->Result<Value,String>{
+    let config=state.config.read().await.plugins.agent_config("native").lsp_servers;
+    let root=crate::commands::project_files::project_path(&token,"")?;
+    let cwd=root.to_str().ok_or("无效的工作目录")?;
+    if args["operation"]=="initialize" {
+        let ext=args["extension"].as_str().ok_or("缺少扩展名")?;
+        let server=configured_server(&config,cwd,Path::new(&format!("file.{ext}")))?;
+        return execute(cwd,&server,"","","initialize",None).await;
+    }
+    let relative=args["path"].as_str().ok_or("请指定源码文件")?;
+    let path=crate::commands::project_files::project_path(&token,relative)?;
+    if !path.is_file(){return Err("请选择项目内的源码文件".into());}
+    let buffer=args.as_object_mut().and_then(|obj|obj.remove("text")).and_then(|value|match value {
+        Value::String(s)=>Some(s),_=>None,
+    });
+    query_document(cwd,&config,args,buffer).await
 }

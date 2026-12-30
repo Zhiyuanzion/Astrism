@@ -1,3 +1,4 @@
+import { openLspSetup } from "./project-lsp.js";
 import { openAcpMarket, loginAgent } from "./acp-market.js";
 import { api, isTauriEnv } from "../api.js";
 import { escapeHtml as esc, store, notifyStore } from "../store.js";
@@ -329,6 +330,21 @@ export function initPluginPanel(container, host) {
       ${active.def.local || active.def.agent ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
+    const lsp = detail.querySelector("#plugin-setting-lsp_servers");
+    if (active.id === "agent-native" && lsp) {
+      const setup = document.createElement("button");
+      setup.type = "button";
+      setup.className = "btn btn-sm";
+      setup.textContent = "一键配置 LSP…";
+      setup.onclick = async () => {
+        if (lsp.value !== (active.settings.lsp_servers || "")) return feedback("请先保存已编辑的 LSP 配置。", true);
+        try {
+          const cwd = await api.pickFolder(null);
+          if (cwd) await openLspSetup(cwd, host, value => { lsp.value = value; });
+        } catch (error) { feedback(msg(error), true); }
+      };
+      lsp.after(setup);
+    }
     const selectHosts = detail.querySelectorAll("[data-select-picker-for]");
     if (selectHosts.length) {
       const fieldsByKey = new Map((active.manifest.fields || []).map((f) => [f.key, f]));

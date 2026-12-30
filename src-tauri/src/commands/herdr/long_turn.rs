@@ -99,6 +99,10 @@ pub(crate) struct Tree {
 #[cfg(windows)]
 impl Tree {
     pub(crate) fn attach(child: &Child) -> Result<Self, String> {
+        Self::attach_handle(child.raw_handle().ok_or("Agent 进程已退出")?)
+    }
+
+    pub(crate) fn attach_handle(handle: std::os::windows::io::RawHandle) -> Result<Self, String> {
         use std::os::windows::io::FromRawHandle;
         use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
         unsafe {
@@ -114,7 +118,6 @@ impl Tree {
                 std::mem::size_of_val(&info) as u32,
             )
             .map_err(|e| format!("配置 Agent 进程组失败：{e}"))?;
-            let handle = child.raw_handle().ok_or("Agent 进程已退出")?;
             AssignProcessToJobObject(raw, HANDLE(handle))
                 .map_err(|e| format!("关联 Agent 进程组失败：{e}"))?;
             Ok(Self { _handle: owned })

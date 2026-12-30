@@ -1,3 +1,8 @@
+import { openCodePreview } from "./project-files.js";
+import { saveBeforeTask } from "./project-editor.js";
+import { sendProjectContext } from "./project-context.js";
+import { editTasks, taskCommands, terminalArgs, taskNames } from "./project-tasks.js";
+import { taskOutput } from "./task-output.js";
 import { api } from "../api.js";
 
 // The terminal emulator is only needed when a user actually opens a shell.
@@ -26,84 +31,171 @@ function encode(bytes) {
 }
 function decode(data) {return Uint8Array.from(atob(data), ch=>ch.charCodeAt(0));}
 
-export function installProjectTerminal(container) {
+export function installProjectTerminal(container,{targetFor,notify}) {
   const panel = container.querySelector("#project-terminal-panel");
   const trigger = container.querySelector("#project-terminal-open");
-  const screen = panel.querySelector("[data-terminal-screen]");
-  const status = panel.querySelector("[data-terminal-status]");
-  const cwd = panel.querySelector("[data-terminal-cwd]");
-  const interrupt = panel.querySelector("[data-terminal-interrupt]");
-  const restart = panel.querySelector("[data-terminal-restart]");
-  const runs=new Map();
-  let session=null, lifecycle=Promise.resolve();
-  const selected=()=>runs.get(session);
-  const queue=fn=>{lifecycle=lifecycle.then(fn,fn).catch(e=>{status.textContent=String(e);});return lifecycle;};
-  function live(run){return runs.get(run.owner)===run && !run.closed;}
-  function call(run,action,extra={}){return api.projectTerminalAction(run.owner,run.id,action,extra);}
+  const button = key => panel.querySelector("[data-terminal-"+key+"]");
+  const screen = button("screen"), status = button("status"), tabs = button("tabs");
+  const runs = new Map(), active = new Map(), names = {shell:"Shell",...taskNames};
+  const tasks = [...container.querySelectorAll(".project-tools [data-task]")];
+  let context, visible = false, lifecycle = Promise.resolve();
+  const key = (id,kind) => JSON.stringify([id,kind]);
+  const selected = () => context && runs.get(active.get(context.id));
+  const queue = fn => {lifecycle=lifecycle.then(fn,fn).catch(e=>notify(String(e?.message || e)));};
+  const live = run => runs.get(run.key)===run;
+  const current = ctx => !!ctx && context?.id===ctx.id && context.cwd===ctx.cwd;
+  const call = (run,action,extra={}) => api.projectTerminalAction(run.owner,run.id,action,extra);
+  function focus(run) {
+    if (!run || !live(run) || run.owner!==context?.id) return;
+    visible = true;
+    active.set(run.owner,run.key);
+    render();
+    run.term?.focus();
+  }
+  function paintIssues(run) {
+    const issues = button("issues"), stop = run?.output?.stop, rows = run?.output?.issues || [];
+    button("problems").textContent = "问题 "+rows.length;
+    button("problems").disabled = !rows.length;
+    button("problems").setAttribute("aria-pressed",String(!!run?.showIssues));
+    issues.hidden = !rows.length || !run?.showIssues;
+    issues.replaceChildren();
+    if (!issues.hidden) {
+      const fragment = document.createDocumentFragment();
+      for (const issue of rows) {
+        const el = document.createElement(issue.location ? "button" : "div");
+        el.textContent = issue.label;
+        if (issue.location) el.onclick = () => openCodePreview(run.cwd,issue.location.path,issue.location);
+        fragment.append(el);
+      }
+      issues.append(fragment);
+    }
+    const where = button("location");
+    where.hidden = !stop;
+    if (stop) {
+      where.textContent = `暂停位置 · ${stop.path}:${stop.line}`;
+      where.onclick = () => openCodePreview(run.cwd,stop.path,stop);
+    }
+  }
   function render() {
-    const run=selected();
-    panel.hidden=!run;trigger.setAttribute("aria-expanded",String(!!run));
-    for(const other of runs.values())other.screen.hidden=other!==run;
-    status.textContent=run?.message||"";
-    cwd.textContent=run?.cwd||"";cwd.title=run?.cwd||"";
-    interrupt.disabled=!run?.id||run.exited;
-    restart.hidden=!run?.exited;
-    if(run?.fit)requestAnimationFrame(()=>fit(run));
+    const run = selected();
+    trigger.hidden = !context;
+    panel.hidden = !context || !visible;
+    trigger.setAttribute("aria-expanded",String(!panel.hidden));
+    for (const task of tasks) {
+      const job = context && runs.get(key(context.id,task.dataset.task));
+      task.dataset.state = job?.state || "";
+      task.title = job ? job.command+" · "+job.message : taskNames[task.dataset.task];
+    }
+    tabs.replaceChildren();
+    for (const item of runs.values()) {
+      item.screen.hidden = item!==run;
+      if (item.owner!==context?.id) continue;
+      const tab = document.createElement("button");
+      tab.textContent = names[item.kind];
+      tab.title = item.message;
+      tab.setAttribute("aria-pressed",String(item===run));
+      tab.dataset.slot = item.kind;
+      tab.dataset.state = item.state;
+      tab.onclick = () => focus(item);
+      tabs.append(tab);
+    }
+    status.textContent = run?.message || "选择任务，或打开 Shell";
+    status.dataset.state = run?.state || "";
+    const meta = [run?.cwd || context?.cwd,run?.command].filter(Boolean).join("  ·  ");
+    button("cwd").title = button("cwd").textContent = meta;
+    button("interrupt").disabled = !run?.id || run.exited;
+    button("restart").hidden = !run?.exited;
+    button("cancel").hidden = !run || run.kind==="shell" || run.exited;
+    button("cancel").disabled = !run?.id || run.cancelling;
+    button("handoff").hidden = !run?.target || run.kind==="shell";
+    button("close").disabled = !run;
+    paintIssues(run);
+    if (run?.fit && visible) requestAnimationFrame(()=>fit(run));
   }
-  function message(run,text) {
-    run.message=text;
-    if(selected()===run)render();
-  }
-  function control(run,action,extra={}){
-    if(!live(run)||!run.id||run.exited)return;
+  function control(run,action,extra={}) {
+    if (!live(run) || !run.id || run.exited) return;
     run.writes=run.writes.then(()=>{
-      if(live(run)&&!run.exited)return call(run,action,extra);
-    }).catch(e=>{if(live(run))message(run,String(e));});
+      if (live(run) && !run.exited) return call(run,action,extra);
+    }).catch(e=>{
+      if (live(run) && !run.exited) {run.cancelling=false;run.message=String(e);render();}
+    });
   }
   function fit(run) {
-    if(!live(run)||selected()!==run||!run.screen.offsetWidth||!run.screen.offsetHeight)return;
+    if (!live(run) || selected()!==run || !run.screen.offsetWidth || !run.screen.offsetHeight) return;
     run.fit.fit();
   }
-  async function end(run,text) {
-    if(!live(run))return;
-    run.exited=true;
-    if(run.term)run.term.options.disableStdin=true;
-    message(run,text);
-    if(run.id){
-      const id=run.id;run.id=null;
-      await api.projectTerminalAction(run.owner,id,"close").catch(()=>{});
-    }
+  async function release(run) {
+    if (!run.id) return;
+    const id=run.id;run.id=null;
+    await api.projectTerminalAction(run.owner,id,"close");
+  }
+  async function end(run,out) {
+    if (!live(run)) return;
+    run.exited = true;
+    if (run.term) run.term.options.disableStdin=true;
+    run.state = out.cancelled ? "cancelled" : out.error || out.exit_code!==0 ? "failed" : "success";
+    run.message = out.cancelled ? "已取消" : out.error || (out.exit_code==null ? "已结束，退出码未知" :
+      (out.exit_code===0 ? "成功" : "失败")+" · 退出码 "+out.exit_code);
+    if (run.state==="failed" && run.output?.issues.length) run.showIssues = true;
+    render();
+    await release(run).catch(e=>notify(String(e)));
   }
   async function poll(run) {
-    if(!live(run)||!run.id||run.exited)return;
-    try{
-      const out=await call(run,"read");
-      if(!live(run))return;
-      if(out.data)await new Promise(resolve=>run.term.write(decode(out.data),resolve));
-      if(!live(run))return;
-      if(out.exited){await end(run,out.error? "终端已结束："+out.error:"终端已结束");return;}
-      run.timer=setTimeout(()=>poll(run),out.data?20:selected()===run?100:300);
-    }catch(e){if(live(run))await end(run,"终端连接已断开："+String(e));}
+    if (!live(run) || !run.id || run.exited) return;
+    try {
+      const out = await call(run,"read");
+      if (!live(run)) return;
+      if (out.data || out.exited) {
+        const bytes = decode(out.data || ""), version = run.output?.version;
+        run.output?.feed(bytes,out.exited);
+        if (version!==run.output?.version && selected()===run && visible) paintIssues(run);
+        if (bytes.length) await new Promise(resolve=>run.term.write(bytes,resolve));
+      }
+      if (!live(run)) return;
+      if (out.exited) return await end(run,out);
+      run.timer=setTimeout(()=>poll(run),out.data ? 20 : selected()===run && visible ? 100 : 300);
+    } catch(e) { if (live(run)) await end(run,{error:"终端连接已断开 · "+String(e)}); }
   }
   async function close(run) {
-    if(!run||!live(run))return;
-    run.closed=true;runs.delete(run.owner);
-    clearTimeout(run.timer);run.observer?.disconnect();run.term?.dispose();run.screen.remove();
-    render();
-    if(run.id) {
-      const id=run.id;run.id=null;
-      await api.projectTerminalAction(run.owner,id,"close");
+    if (!run || !live(run)) return;
+    runs.delete(run.key);
+    clearTimeout(run.timer);
+    run.observer?.disconnect();
+    run.term?.dispose();
+    run.screen.remove();
+    if (active.get(run.owner)===run.key) {
+      const other=[...runs.values()].find(item=>item.owner===run.owner);
+      if (other) active.set(run.owner,other.key);
+      else { active.delete(run.owner); if (context?.id===run.owner) visible=false; }
     }
+    render();
+    await release(run);
   }
-  async function open(owner) {
-    if(!owner||runs.has(owner))return;
-    const view=document.createElement("div");
-    view.className="project-terminal-instance";screen.append(view);
-    const run={owner,id:null,screen:view,writes:Promise.resolve(),closed:false,exited:false,message:"正在启动本地 Shell…"};
-    runs.set(owner,run);render();
+  async function start(ctx,kind,command) {
+    if (!current(ctx)) return;
+    const runKey=key(ctx.id,kind), existing=runs.get(runKey);
+    if (existing && !existing.exited) return focus(existing);
+    if (kind!=="shell") {
+      command ||= (await taskCommands(ctx))[kind];
+      if (!current(ctx)) return;
+      if (!command) command=await editTasks(ctx,kind,()=>current(ctx));
+      if (!command || !current(ctx) || !await saveBeforeTask(ctx.cwd,names[kind])) return;
+    }
+    if (!current(ctx)) return;
+    const args=await terminalArgs(ctx);
+    if (!current(ctx)) return;
+    if (existing) await close(existing);
+    if (!current(ctx)) return;
+    const holder=document.createElement("div");
+    holder.className="project-terminal-instance";screen.append(holder);
+    const run={key:runKey,id:null,owner:ctx.id,cwd:ctx.cwd,kind,command,screen:holder,
+      writes:Promise.resolve(),message:"正在启动…",state:"running",target:kind!=="shell" && targetFor(ctx.id),
+      output:kind==="shell"?null:taskOutput(ctx.cwd,kind==="debug")};
+    runs.set(runKey,run);
+    focus(run);
     try {
       await loadEmulator();
-      if(!live(run))return;
+      if (!current(ctx)) return await close(run);
       run.term=new globalThis.Terminal({
         cursorBlink:true,fontSize:13,scrollback:3000,
         fontFamily:'"Cascadia Mono", Consolas, monospace',
@@ -111,41 +203,59 @@ export function installProjectTerminal(container) {
       });
       run.fit=new globalThis.FitAddon.FitAddon();
       run.term.loadAddon(run.fit);
-      run.term.open(run.screen);fit(run);
+      run.term.open(run.screen);
+      fit(run);
       run.term.onData(data=>control(run,"input",{data:encode(new TextEncoder().encode(data))}));
       run.term.onBinary(data=>control(run,"input",{data:encode(Uint8Array.from(data,c=>c.charCodeAt(0)))}));
       run.term.onResize(({rows,cols})=>control(run,"resize",{rows,cols}));
-      const opened=await api.projectTerminalOpen(run.owner,run.term.rows,run.term.cols);
+      const opened=await api.projectTerminalOpen(args,run.term.rows,run.term.cols,kind,command);
       run.id=opened.terminal_id;
       run.cwd=opened.cwd;
-      message(run,"本地 Shell · 切换对话时继续运行，关闭终端时结束");
+      run.message=kind==="shell" ? "本地 Shell" : kind==="debug" ? "调试中" : "运行中";
       run.observer=new ResizeObserver(()=>fit(run));run.observer.observe(run.screen);
-      if(selected()===run){fit(run);run.term.focus();}
+      render();
+      if (selected()===run && visible) run.term.focus();
       control(run,"resize",{rows:run.term.rows,cols:run.term.cols});
       void poll(run);
-    }catch(e) {
-      if(live(run)){
-        await end(run,String(e));
-        if(run.term)run.term.writeln("\r\n终端启动失败。");
-      }
+    } catch(e) {
+      if (live(run)) await end(run,{error:"启动失败 · "+String(e?.message || e)});
     }
   }
-  // Terminal keyboard shortcuts belong to the shell, not the chat library.
+  function launch(kind,command) {
+    const ctx=context;
+    queue(()=>start(ctx,kind,command));
+  }
   screen.addEventListener("keydown",e=>e.stopPropagation());
-  trigger.addEventListener("click",()=>{
-    const owner=session,run=selected();void queue(()=>run?close(run):open(owner));
-  });
-  panel.querySelector("[data-terminal-close]").addEventListener("click",()=>{
-    const run=selected();void queue(()=>close(run));
-  });
-  interrupt.addEventListener("click",()=>{const run=selected();if(run){control(run,"interrupt");run.term?.focus();}});
-  restart.addEventListener("click",()=>{
-    const run=selected();if(run)void queue(async()=>{await close(run);await open(run.owner);});
-  });
-  // Keep the PTY and emulator instance with their originating conversation.
-  // Switching views/conversations only changes visibility, never shell ownership.
-  return {sync(sid){
-    if(session!==sid){session=sid;render();}
-    trigger.hidden=!sid;
+  for (const task of tasks) task.onclick=()=>launch(task.dataset.task);
+  container.querySelector("[data-task-settings]").onclick=()=>{
+    const ctx=context;
+    queue(()=>editTasks(ctx,null,()=>current(ctx)));
+  };
+  trigger.onclick=()=>{
+    if (!visible && !selected()) return launch("shell");
+    visible=!visible;render();
+    if (visible) selected()?.term?.focus();
+  };
+  button("shell").onclick=()=>launch("shell");
+  button("hide").onclick=()=>{visible=false;render();};
+  button("close").onclick=()=>{const run=selected();queue(()=>close(run));};
+  button("restart").onclick=()=>{const run=selected();if(run)launch(run.kind,run.command);};
+  button("interrupt").onclick=()=>{const run=selected();if(run){control(run,"interrupt");run.term?.focus();}};
+  button("cancel").onclick=()=>{const run=selected();if(run?.id){run.cancelling=true;control(run,"cancel");render();}};
+  button("problems").onclick=()=>{const run=selected();if(run){run.showIssues=!run.showIssues;paintIssues(run);}};
+  button("handoff").onclick=()=>{
+    const run=selected();
+    if (!run?.output) return;
+    const locations=run.output.issues.map(issue=>issue.location).filter(Boolean);
+    if (run.output.stop) locations.unshift(run.output.stop);
+    void sendProjectContext({target:run.target,cwd:run.cwd,title:names[run.kind]+" · 交给 Agent",
+      instruction:"请分析这个项目任务的结果，定位原因，提出修复并说明如何验证。",
+      details:[run.command,run.message,run.output.log].join("\n"),locations}).catch(e=>notify(String(e?.message||e)));
+  };
+  return {sync(next,restore=false) {
+    if (current(next) || (!next && !context)) return;
+    context=next;
+    visible=!!context && restore;
+    render();
   }};
 }

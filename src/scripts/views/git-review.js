@@ -1,3 +1,6 @@
+import { createGitHubChecks } from "./github-checks.js";
+import { bindPaneGrip } from "./project-resize.js";
+import { openCodePreview } from "./project-files.js";
 import { api } from "../api.js";
 import { showConfirmDialog } from "../ui-utils.js";
 import { parseUnifiedDiff, renderDiffElement, sanitizeVisibleText } from "./herdr-changes.js";
@@ -59,24 +62,42 @@ export function closeGitReview() { current?.(); }
 
 // A worktree entry has no evidence of who authored its changes. Git actions
 // work there, but sending is available only from a specific conversation.
-export function openGitReview({ host, cwd, target, initialFile="", dock=false, onChanged }) {
+export function openGitReview({ host, cwd, target, recipients, initialFile="", dock=false, onChanged }) {
   closeGitReview();
   const previous = document.activeElement;
   const panel=el("section",null,dock?"code-preview-panel git-review":"git-review git-review-inline");
   panel.tabIndex=-1;panel.setAttribute("aria-label","工作树代码审阅");
   panel.innerHTML='<header class="cp-head"><strong class="cp-title">Git · 代码审阅</strong><div class="cp-actions"><button type="button" class="pf-icon-btn" data-refresh aria-label="刷新差异">↻</button><button type="button" class="pf-icon-btn" data-close aria-label="关闭审阅">×</button></div></header><div class="gr-scroll"><p data-info></p><div data-actions></div><p data-status role="status" aria-live="polite"></p><div class="gr-row" data-scopes></div><div data-files class="gr-files"></div><div data-patch></div><div data-compose></div><div data-drafts></div></div>';
-  host.append(panel); panel.focus({preventScroll:true});
+  let grip;
+  if (dock) {
+    panel.id="project-git-review";
+    panel.dataset.worktree=cwd;
+    grip=el("div",null,"code-preview-resizer");
+    grip.id="project-git-grip";
+    grip.tabIndex=0;
+    grip.setAttribute("role","separator");
+    grip.setAttribute("aria-orientation","vertical");
+    grip.setAttribute("aria-label","调整 Git 审阅宽度");
+    bindPaneGrip(grip,panel,panel,"--gr-width",250,()=>host.clientWidth-270);
+    host.append(grip);
+  }
+  host.append(panel);
+  if (dock) host.dispatchEvent(new CustomEvent("astrism:git-focus"));
+  panel.focus({preventScroll:true});
   const q=s=>panel.querySelector(s);
   const key=JSON.stringify([target?.id||"",cwd]);
   const notes=drafts.get(key)||[];if(target) drafts.set(key,notes);
   let state, file=initialFile, scope="working", patch, selection, anchor, epoch=0, busy=false, closed=false;
   const status=(value="",bad=false)=>{q("[data-status]").textContent=sanitizeVisibleText(value);q("[data-status]").classList.toggle("br-bad",bad);};
   function close(){
+    checks?.close();
     closed=true;epoch++;document.removeEventListener("keydown",escape);
+    window.removeEventListener("astrism:project-written",written);
+    grip?.remove();
     panel.remove();if(current===close)current=null;
     if(previous?.isConnected) previous.focus({preventScroll:true});
   }
-  function escape(e){ if(e.key==="Escape" && panel.getClientRects().length && !document.querySelector('[aria-modal="true"]') && !busy){e.preventDefault();close();} }
+  function escape(e){ if(!e.defaultPrevented && e.key==="Escape" && panel.contains(e.target) && panel.getClientRects().length && !document.querySelector('[aria-modal="true"]') && !busy){e.preventDefault();close();} }
   document.addEventListener("keydown",escape);current=close;
   q("[data-close]").onclick=()=>{if(!busy)close()};
   q("[data-refresh]").onclick=()=>{if(!busy)void refresh()};
@@ -196,41 +217,12 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
         if(!closed)await refresh(result);
     });
   }
-  function prLookup(box){
-    const slot=el("div",null,"gr-checks");
-    slot.setAttribute("role","status");
-    const lookup=btn("查询 PR / CI",async()=>{
-      if(lookup.disabled||closed||!slot.isConnected)return;
-      const same=()=>!closed && slot.isConnected && (!target||target.same());
-      if(!same()){slot.textContent="原会话已切换，请重新打开";return}
-      lookup.disabled=true;
-      slot.textContent="正在查询 GitHub…";
-      try{
-        const {pr,more}=await invoke("pr_status");
-        if(!same())return;
-        slot.replaceChildren();
-        if(!pr){
-          slot.append(el("small",more?"最近结果未匹配到同仓库 PR，仍有更早记录":"未找到同仓库的开放 PR 或与当前提交匹配的历史 PR"));
-          return;
-        }
-        const phase=({OPEN:"开放",MERGED:"已合并",CLOSED:"已关闭"})[pr.state]||"状态未知";
-        slot.append(el("strong",`#${pr.number} · ${phase}${pr.draft?" · 草稿":""} · ${pr.head.slice(0,12)}`));
-        if(!pr.current)slot.append(el("small","远端提交与本地 HEAD 不同，以下检查仅属于远端提交","br-bad"));
-        const summary=["CI "+(pr.ci||"未报告"),pr.review,pr.merge].filter(Boolean).join(" · ");
-        const bad=s=>["FAILURE","ERROR","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"].includes(s);
-        slot.append(el("span",sanitizeVisibleText(summary),bad(pr.ci)?"br-bad":""));
-        for(const check of pr.checks){
-          slot.append(el("small",sanitizeVisibleText(check.name+" · "+check.state),bad(check.state)?"br-bad":""));
-        }
-        if(pr.total>pr.checks.length)slot.append(el("small",`已显示 ${pr.checks.length}/${pr.total} 项，完整列表见 GitHub`));
-        slot.append(el("code",pr.url));
-      }catch(e){
-        if(same())slot.replaceChildren(el("small",sanitizeVisibleText(String(e?.message||e)),"br-bad"));
-      }finally{lookup.disabled=false}
-    });
-    box.append(lookup,slot);
-  }
+  let checks;
   function actions(){
+    if (mode!=="pr" || checks?.version!==state.version) {
+      checks?.close();
+      checks=null;
+    }
     const host=q("[data-actions]");
     host.replaceChildren();
     const v=state.version;
@@ -238,7 +230,7 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
     const branch=el("strong",sanitizeVisibleText(v.branch));
     branch.title=cwd;
     bar.append(branch,el("code",v.head.slice(0,8)));
-    const choose=next=>{mode=next;status("");actions();q("[data-actions] input")?.focus()};
+    const choose=next=>{mode=next;status("");actions();if (next!=="pr") q("[data-actions] input")?.focus()};
     bar.append(btn("新建分支",()=>choose("branch")));
     if(v.remote){
       const push=btn("Push",()=>run("push"));
@@ -247,7 +239,7 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
     }
     if(!v.remote) bar.append(el("small","未识别 GitHub 远端，推送不可用"));
     const tabs=el("div",null,"gr-mode");
-    for(const [key,title] of [["commit","提交"],["pr","Pull Request"],...(state.linked?[["tree","工作树"]]:[])]){
+    for(const [key,title] of [["commit","提交"],["pr","PR / CI"],...(state.linked?[["tree","工作树"]]:[])]){
       const tab=btn(title,()=>choose(key));
       tab.setAttribute("aria-pressed",String(mode===key));
       tabs.append(tab);
@@ -265,12 +257,15 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
     }
     if(mode==="pr"){
       if(!v.remote){box.append(el("small","未识别 GitHub 远端。请配置 origin 或唯一的 GitHub 远端。"));return}
+      const fresh=!checks;
+      if (fresh) checks=createGitHubChecks({cwd,target:target||recipients,invoke,version:v,el,btn});
+      box.append(checks.root);
+      if (fresh) void checks.refresh();
       if(v.branch===v.base){
-        box.append(el("small","当前没有独立的来源分支。请从功能分支或关联工作树发起 PR。"),btn("创建功能分支",()=>choose("branch")));
+        box.append(el("small","本地未识别到独立的目标分支。请核对远端默认分支，或从关联工作树发起 PR。"),btn("创建功能分支",()=>choose("branch")));
         return;
       }
       box.append(el("small",v.remote+"  ·  "+v.branch+" → "+v.base));
-      prLookup(box);
     }
     const field=el("input",null,"input");
     field.placeholder={branch:"新分支名，例如 feature/sidebar",commit:"提交说明",pr:"PR 标题"}[mode];
@@ -335,7 +330,16 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
       const result=knownDiff||await invoke("diff",{scope,file});
       if(id!==epoch||closed)return;
       patch=result;const view=renderDiffElement(patch.text,{maxChars:96000,ariaLabel:file+" 的 Git 差异"});
-      q("[data-patch]").replaceChildren(el("h4",sanitizeVisibleText(file)),view);
+      const heading=el("h4",sanitizeVisibleText(file));
+      if (dock) {
+        const jump=line=>openCodePreview(cwd,file,{line});
+        heading.append(btn("打开源码",()=>jump(1)));
+        view.ondblclick=e=>{
+          const line=Number(e.target.closest(".diff-line")?.dataset.new);
+          if (line>0) void jump(line);
+        };
+      }
+      q("[data-patch]").replaceChildren(heading,view);
       if(!target)return;
       const lines=[...view.querySelectorAll(".diff-line")];
       const rows=lines.map(n=>({old:n.dataset.old,new:n.dataset.new,text:n.textContent}));
@@ -371,6 +375,7 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
     }catch(e){if(id===epoch&&!closed)status(String(e?.message||e),true)}
   }
   async function refresh(message=""){
+    checks?.close();checks=null;
     resetDiff();const id=epoch;state=null;q("[data-status]").textContent="正在读取 Git…";
     for(const k of ["files","scopes","actions","drafts"])q("[data-"+k+"]").replaceChildren();
     try{const next=await api.reviewGit(cwd,"state");if(id!==epoch||closed)return;state=next;
@@ -379,5 +384,12 @@ export function openGitReview({ host, cwd, target, initialFile="", dock=false, o
       initialFile="";status(message);void load();
     }catch(e){if(id===epoch&&!closed)status(String(e?.message||e),true)}
   }
+  function written(e) {
+    if (closed || e.detail.root!==cwd || busy) return;
+    if (q("[data-compose] textarea")?.value || mode!=="commit") {
+      status("文件已保存，刷新可查看最新差异。");
+    } else void refresh();
+  }
+  if (dock) window.addEventListener("astrism:project-written",written);
   void refresh();return close;
 }

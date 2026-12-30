@@ -9,6 +9,13 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
+pub(crate) static WRITES: Mutex<()> = Mutex::new(());
+
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 static PROJECTS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -16,7 +23,7 @@ fn real_path(path: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(path).map_err(|e| format!("无法访问 {}: {e}", path.display()))
 }
 
-fn project_path(token: &str, relative: &str) -> Result<PathBuf, String> {
+pub(crate) fn project_path(token: &str, relative: &str) -> Result<PathBuf, String> {
     let root = PROJECTS
         .lock()
         .map_err(|_| "项目目录不可用")?

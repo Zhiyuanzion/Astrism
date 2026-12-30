@@ -67,7 +67,7 @@ struct ScannedFile {
     component_id: String,
 }
 
-fn should_skip_dir(name: &str) -> bool {
+pub(crate) fn should_skip_dir(name: &str) -> bool {
     if matches!(
         name,
         ".git"

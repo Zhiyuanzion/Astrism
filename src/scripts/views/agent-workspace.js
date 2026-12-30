@@ -89,7 +89,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
   function renderRows(){
     q("[data-rows]").innerHTML=rows.map((r,i)=>`<div class="br-row">
       <div><b>${esc(r.branch||"分离 HEAD")}</b> <small>${esc(r.head.slice(0,12))} ${r.primary?"主工作树":""} ${r.current?"当前":""} ${r.locked?"锁定":""} ${r.missing?"路径失效":""}</small><code>${esc(r.path)}</code></div>
-      ${!r.missing&&!r.bare?`<button class="btn btn-sm" data-inspect="${i}">审阅</button><button class="btn btn-sm" data-open="${i}">新对话</button>`:""}
+      ${!r.missing&&!r.bare?`<button class="btn btn-sm" data-workbench="${i}">打开工作区</button><button class="btn btn-sm" data-inspect="${i}">审阅</button><button class="btn btn-sm" data-open="${i}">新对话</button>`:""}
       ${!r.current&&!r.primary&&!r.locked&&!r.missing&&!r.bare?`<button class="btn btn-sm" data-remove="${i}">移除</button>`:""}
     </div>`).join("");
     const source=rows.find(r=>r.current);
@@ -165,10 +165,11 @@ export function initAgentWorkspace(root, openProject, onBack) {
         if(!path||id!==generation||tab!=="trees")return;
         if("dest" in d)form.elements.dest.value=path;
         else {resetTrees();repo.value=path;await trees()}
-      } else if("inspect" in d || "open" in d){
-        const r=rows[d.inspect??d.open];
+      } else if("inspect" in d || "open" in d || "workbench" in d){
+        const r=rows[d.inspect??d.open??d.workbench];
         if(!r||!await trees("open",r.path,null,r)||id!==generation)return;
-        if("open" in d)openProject(r.path);
+        if("workbench" in d)openProject(r.path,{workspace:true});
+        else if("open" in d)openProject(r.path);
         else closeReview=openGitReview({host:q("[data-review-host]"),cwd:r.path,onChanged:()=>void trees()});
       } else if("remove" in d){
         const r=rows[d.remove], base=rows.find(row=>row.primary);

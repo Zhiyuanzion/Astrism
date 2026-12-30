@@ -14,7 +14,7 @@ use std::{
 use zip::ZipArchive;
 
 const CHUNK: usize = 4 * 1024 * 1024;
-const TEXT_PAGE: usize = 1024 * 1024;
+pub(super) const TEXT_PAGE: usize = 1024 * 1024;
 // Bound the amount of expanded XML/material rendered in the preview, not the
 // source file size. The original document remains available via Open.
 const XML_PAGE: u64 = 32 * 1024 * 1024;
@@ -28,7 +28,7 @@ fn ordinary_path(raw: &str) -> Result<PathBuf, String> {
     fs::canonicalize(path).map_err(|e| format!("文件不存在或无法访问: {e}"))
 }
 
-fn display_path(path: &Path) -> String {
+pub(super) fn display_path(path: &Path) -> String {
     let s = path.to_string_lossy();
     #[cfg(windows)]
     {
@@ -74,7 +74,7 @@ fn media_mime(head: &[u8], ext: &str) -> Option<&'static str> {
     }
 }
 
-fn text_page(bytes: &[u8], partial: bool) -> Option<String> {
+pub(super) fn text_page(bytes: &[u8], partial: bool) -> Option<String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let le = bytes[0] == 0xff;
         let units = bytes[2..]
@@ -367,7 +367,12 @@ pub(super) fn preview_path(path: &Path) -> Result<Value, String> {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         match text_page(&bytes, size > bytes.len() as u64) {
-            Some(text) => json!({"kind":"text","text":text,"truncated":size>bytes.len()as u64}),
+            Some(text) => {
+                let truncated = size != bytes.len() as u64;
+                let revision = if truncated || meta.permissions().readonly() { None }
+                    else { super::project_editor::revision(&bytes, &text) };
+                json!({"kind":"text","text":text,"truncated":truncated,"revision":revision})
+            },
             None => {
                 json!({"kind":"metadata","reason":"此格式暂不支持内嵌预览，可以使用默认应用打开。"})
             }

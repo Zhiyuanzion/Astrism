@@ -393,6 +393,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
+                    "quit" if !commands::project_editor::allow_quit() => show_main_window(app),
                     "quit" => {
                         commands::hypernova::wake::stop_wake_loop();
                         let quit_app = app.clone();
@@ -525,6 +526,10 @@ pub fn run() {
             commands::project_files::project_files_pick,
             commands::project_files::project_files_list,
             commands::project_files::project_files_preview,
+            commands::project_editor::project_files_save,
+            commands::project_editor::project_editor_dirty,
+            commands::aureole_agent::lsp::project_lsp_discover,
+            commands::aureole_agent::lsp::project_lsp_query,
             commands::project_files::project_files_revoke,
             commands::file_preview::local_file_preview,
             commands::file_preview::local_file_chunk,
@@ -568,6 +573,7 @@ pub fn run() {
             commands::hypernova::hypernova_set_mode,
             commands::side_chat::aureole_side_chat,
             commands::webdev::browser_panel,
+            commands::project_terminal::project_terminal_commands,
             commands::project_terminal::project_terminal_open,
             commands::project_terminal::project_terminal_action,
             commands::aureole_agent::user_input::aureole_user_input_pending,

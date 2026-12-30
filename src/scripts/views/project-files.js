@@ -1,3 +1,5 @@
+import { bindPaneGrip } from "./project-resize.js";
+import { createSourceEditor, projectDrafts } from "./project-editor.js";
 import { api } from "../api.js";
 import { formatTime as formatTimeHmS, subscribeStore } from "../store.js";
 import { getService } from "../plugins/services.js";
@@ -325,7 +327,7 @@ function hint(parent, text) {
   parent.replaceChildren(node("p", text, "pf-hint"));
 }
 
-async function ensureToken(root) {
+export async function ensureToken(root) {
   const key = root.toLowerCase();
   const cached = granted.get(key);
   if (cached) return cached;
@@ -609,8 +611,8 @@ function renderCodePreview(area, file, relPath, change, viewMode = "code", opts 
   }
 }
 
-function openExpandedPreview(path, file, change) {
-  let mode = "code";
+function openExpandedPreview(path, file, change, {snapshotText = null, line = 0} = {}) {
+  let mode = snapshotText !== null ? "liveDiff" : "code";
   const dlg = node("dialog", null, "pf-expand-dialog");
   dlg.setAttribute("aria-label", path || "代码预览");
   dlg.innerHTML =
@@ -632,7 +634,12 @@ function openExpandedPreview(path, file, change) {
       renderCodePreview(previewArea, file, path, change, mode);
     };
   }
-  renderCodePreview(previewArea, file, path, change, mode);
+  renderCodePreview(previewArea, file, path, change, mode, {snapshotText});
+  if (line) requestAnimationFrame(() => {
+    const row = previewArea.querySelector('[data-source-line="'+line+'"]');
+    row?.classList.add("is-intent-target");
+    row?.scrollIntoView({block:"center"});
+  });
   const copyBtn = dlg.querySelector("[data-copy]");
   copyBtn.onclick = async () => {
     try {
@@ -653,6 +660,11 @@ function openExpandedPreview(path, file, change) {
 // =========================================================================
 // 1. Standalone Code Preview Side Panel (#code-preview-panel, beside Galaxia)
 // =========================================================================
+
+export function projectFileLayout(cwd) {
+  const key = localPath(cwd).toLowerCase();
+  return {files:activeDock?.key===key,source:activePreview?.key===key ? activePreview.state() : null};
+}
 
 export function closeCodePreview() {
   if (activePreview) activePreview.close();
@@ -694,6 +706,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
       '</div>' +
       '<div class="cp-actions">' +
         '<button type="button" class="pf-icon-btn" data-pro-only data-arch title="打开项目功能与调用关系">逻辑图</button>' +
+        '<button type="button" class="pf-icon-btn" data-edit hidden>编辑</button>' +
         '<button type="button" class="pf-icon-btn" data-mode title="切换完整代码 / 仅看差异" hidden>差异</button>' +
         '<button type="button" class="pf-icon-btn" data-copy title="复制完整路径" disabled>复制</button>' +
         '<button type="button" class="pf-icon-btn" data-expand title="放大查看" disabled>放大</button>' +
@@ -726,13 +739,34 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   let currentData = null;
   let viewMode = "code";
   let reading = 0;
-  const openTabs = []; // array of relPaths
+  const openTabs = [...new Set([...(Array.isArray(opts.tabs) ? opts.tabs : []),...projectDrafts(root)]
+    .map(p => changeRelativePath(root,p)).filter(Boolean))];
+  const editBtn = $("[data-edit]");
+  const editor = createSourceEditor({
+    root,area:previewEl,authorize:ensureToken,jump:openFile,external:openExpandedPreview,compare:openExpandedPreview,
+    setup:() => window.dispatchEvent(new CustomEvent("astrism:project-lsp",{detail:{root}})),
+    saved:file => { currentData=file; sizeEl.textContent=sizeOf(file.size); },
+  });
+  function tabsChanged() {
+    window.dispatchEvent(new CustomEvent("astrism:source-tabs",{detail:{root}}));
+  }
+  function updateDrafts(e) { if (e.detail.root===root) renderTabs(); }
+  window.addEventListener("astrism:project-drafts",updateDrafts);
+  async function closeTab(path) {
+    if (!await editor.discard(path) || closed) return;
+    const index = openTabs.indexOf(path);
+    if (index<0) return;
+    openTabs.splice(index,1);
+    if (!openTabs.length) close();
+    else if (currentFile===path) await openFile(openTabs[Math.min(index,openTabs.length-1)]);
+    else { renderTabs(); tabsChanged(); }
+  }
 
   function changeMap() {
     return changesByRoot.get(key) || new Map();
   }
 
-  function renderCurrent() {
+  function renderCurrent({line,column,focus}={}) {
     if (!currentData || !currentFile) return;
     const ch = changeMap().get(currentFile.toLowerCase()) || null;
     const ik = intentKey(key, currentFile);
@@ -741,8 +775,25 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     const snapshotText = !currentData.truncated && snap && typeof snap.text === "string" ? snap.text : null;
 
     modeBtn.hidden = !(ch?.diffs?.length || (snapshotText !== null && snapshotText !== currentData.text));
-    modeBtn.textContent = viewMode === "code" ? "差异" : "代码";
-
+    const canEdit = isProMode() && !!(currentData.revision || editor.dirty(currentFile));
+    if (!canEdit && viewMode==="edit") viewMode="code";
+    modeBtn.textContent = ["code","edit"].includes(viewMode) ? "差异" : "代码";
+    editBtn.hidden = !canEdit;
+    editBtn.textContent = viewMode==="edit" ? "预览" : "编辑";
+    $(".cp-title").textContent = viewMode==="edit" ? "源码" : "文件预览";
+    panel.classList.toggle("is-editing",viewMode==="edit");
+    tabsChanged();
+    if (viewMode==="edit") {
+      releaseFilePreview(previewEl);
+      previewEl.replaceChildren();
+      return editor.open(currentFile,currentData,{line,column,focus}).catch(error => {
+        if (!closed && viewMode==="edit") {
+          editor.hide();
+          hint(previewEl,"无法加载编辑器 · "+String(error?.message||error));
+        }
+      });
+    }
+    editor.hide();
     renderCodePreview(previewEl, currentData, currentFile, ch, viewMode, {
       intent,
       snapshotText,
@@ -765,7 +816,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
         merged.push(ch.relPath);
       }
     }
-    if (merged.length <= 1 && !chMap.size) {
+    if (!isProMode() && merged.length <= 1 && !chMap.size) {
       tabsEl.hidden = true;
       tabsEl.replaceChildren();
       return;
@@ -783,93 +834,90 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
         const sc = changeShortCode(ch.kind);
         tab.append(node("span", sc.code, "pf-chg-dot " + sc.cls));
       }
-      tab.append(node("span", name, "cp-tab-name"));
+      tab.append(node("span", (editor.dirty(relPath) ? "● " : "") + name, "cp-tab-name"));
       if (ch && (ch.added || ch.removed)) {
         tab.append(node("small", `+${ch.added}`, "pf-chg-stat"));
       }
       tab.onclick = () => openFile(relPath);
-      frag.append(tab);
+      if (isProMode() && openTabs.includes(relPath)) {
+        const pair = node("div",null,"cp-tab-pair");
+        const close = node("button","×","cp-tab-close");
+        close.type = "button";
+        close.setAttribute("aria-label","关闭 "+relPath);
+        close.onclick = () => void closeTab(relPath);
+        pair.append(tab,close);
+        frag.append(pair);
+      } else frag.append(tab);
     }
     tabsEl.replaceChildren(frag);
   }
 
-  async function openFile(relPath, { silent = false, preserveViewMode = false, fromIntent = false, line = 0 } = {}) {
-    const reveal = () => {
-      renderCurrent();
-      if(Number.isInteger(line) && line>0)requestAnimationFrame(()=>{
-        if(closed||req!==reading)return;
-        const row=previewEl.querySelector('[data-source-line="'+line+'"]');
-        if(row){row.classList.add("is-intent-target");row.scrollIntoView({block:"center"});}
-      });
-    };
-    const clean = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  async function openFile(relPath, {silent=false,preserveViewMode=false,fromIntent=false,line=0,column=1,edit,restoring}={}) {
+    const clean = changeRelativePath(root,relPath);
     if (!clean || closed) return;
-    if (!openTabs.some(p => p.toLowerCase() === clean.toLowerCase())) {
-      openTabs.push(clean);
-    }
+    if (!openTabs.includes(clean)) openTabs.push(clean);
     const req = ++reading;
-    const change = changeMap().get(clean.toLowerCase()) || null;
+    const previous = currentData;
     currentFile = clean;
     if (!silent) {
       currentData = null;
-      if (!preserveViewMode) viewMode = "code";
-      pathEl.textContent = clean;
-      pathEl.title = clean;
+      if (!preserveViewMode) viewMode = isProMode() && (edit ?? !fromIntent) ? "edit" : "code";
+      editor.hide();
+      pathEl.textContent = pathEl.title = clean;
       sizeEl.textContent = "";
-      copyBtn.disabled = true;
-      expandBtn.disabled = true;
+      copyBtn.disabled = expandBtn.disabled = true;
+      editBtn.hidden = modeBtn.hidden = true;
       copyBtn.textContent = "复制";
       releaseFilePreview(previewEl);
       hint(previewEl, "正在读取…");
+      if (isProMode()) window.dispatchEvent(new CustomEvent("astrism:source-focus",{detail:{root}}));
     }
     renderTabs();
-    modeBtn.hidden = !(change?.diffs?.length);
-    modeBtn.textContent = viewMode === "code" ? "差异" : "代码";
-    if (activeDock && activeDock.key === key) activeDock.highlightFile(clean);
-
+    if (activeDock?.key === key) activeDock.highlightFile(clean);
+    let file;
     try {
-      const token = await ensureToken(root);
-      const file = await api.projectFilesPreview(token, clean);
-      if (closed || req !== reading) return;
-      currentData = file;
-      sizeEl.textContent = sizeOf(file.size);
-      copyBtn.disabled = false;
-      expandBtn.disabled = false;
-      if (fromIntent && !preserveViewMode) {
-        const snap = preEditSnapshots.get(intentKey(key, clean));
-        if (snap && !file.truncated && file.kind === "text" && typeof file.text === "string" && snap.text !== file.text) {
-          viewMode = "liveDiff";
-        }
-      }
-      reveal();
-    } catch (err) {
-      if (closed || req !== reading) return;
-      const msg = String(err?.message || err);
-      if (msg.includes("项目授权已失效")) {
+      file = await api.projectFilesPreview(await ensureToken(root),clean);
+    } catch (error) {
+      if (closed || req!==reading) return;
+      if (String(error?.message || error).includes("项目授权已失效")) {
         granted.delete(key);
-        try {
-          const retryToken = await ensureToken(root);
-          const file = await api.projectFilesPreview(retryToken, clean);
-          if (closed || req !== reading) return;
-          currentData = file;
-          sizeEl.textContent = sizeOf(file.size);
-          copyBtn.disabled = false;
-          expandBtn.disabled = false;
-          reveal();
-          return;
-        } catch (err2) {
-          hint(previewEl, String(err2?.message || err2));
-          return;
-        }
+        try { file = await api.projectFilesPreview(await ensureToken(root),clean); }
+        catch (retry) { error = retry; }
       }
-      hint(previewEl, msg);
+      if (closed || req!==reading) return;
+      if (!file && editor.dirty(clean)) file = {...editor.data(clean),revision:null};
+      if (!file) {
+        editor.hide();
+        hint(previewEl,String(error?.message||error));
+        tabsChanged();
+        return;
+      }
     }
+    if (closed || req!==reading) return;
+    currentData = file;
+    sizeEl.textContent = sizeOf(file.size);
+    copyBtn.disabled = expandBtn.disabled = false;
+    if (silent && editor.active && previous?.revision && previous.revision===file.revision) return;
+    if (fromIntent && !preserveViewMode) {
+      const snap = preEditSnapshots.get(intentKey(key,clean));
+      if (snap && !file.truncated && file.kind==="text" && typeof snap.text==="string" && snap.text!==file.text) {
+        viewMode = "liveDiff";
+      }
+    }
+    await renderCurrent({line,column,focus:!silent && !fromIntent && !restoring});
+    if (viewMode!=="edit" && Number.isInteger(line) && line>0) requestAnimationFrame(()=>{
+      if (closed || req!==reading) return;
+      const row=previewEl.querySelector('[data-source-line="'+line+'"]');
+      if (row) { row.classList.add("is-intent-target"); row.scrollIntoView({block:"center"}); }
+    });
   }
 
   function close() {
     if (closed) return;
     closed = true;
     ++reading;
+    window.removeEventListener("astrism:project-drafts",updateDrafts);
+    editor.hide();
     followButtons.delete(followBtn);
     releaseFilePreview(previewEl);
     resizer.remove();
@@ -892,49 +940,23 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     }
   }
 
-  // Draggable width resizer (matches #galaxia-resizer feel)
-  if (workspace) {
-    let raf = 0;
-    let dragX = 0;
-    const minW = 300;
-    const maxW = () => Math.max(minW, Math.min(820, workspace.clientWidth - 280));
-    const applyW = (px) => {
-      const clamped = Math.max(minW, Math.min(maxW(), Math.round(px)));
-      panel.style.setProperty("--cp-width", clamped + "px");
-    };
-    resizer.onpointerdown = (e) => {
-      if (e.button !== 0) return;
-      resizer.setPointerCapture(e.pointerId);
-      resizer.classList.add("is-dragging");
-      workspace.classList.add("is-sizing");
-    };
-    resizer.onpointermove = (e) => {
-      if (!resizer.hasPointerCapture(e.pointerId)) return;
-      dragX = e.clientX;
-      if (!raf) {
-        raf = requestAnimationFrame(() => {
-          raf = 0;
-          const rect = panel.getBoundingClientRect();
-          applyW(rect.right - dragX);
-        });
-      }
-    };
-    resizer.onlostpointercapture = () => {
-      if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      resizer.classList.remove("is-dragging");
-      workspace.classList.remove("is-sizing");
-    };
-    resizer.ondblclick = () => panel.style.removeProperty("--cp-width");
-  }
+  if (workspace) bindPaneGrip(resizer,panel,panel,"--cp-width",270,()=>workspace.clientWidth-260);
 
   $("[data-close]").onclick = close;
   archBtn.onclick = () => openArchModal(root, { onOpenFile: (r,line) => void openCodePreview(root, r,{line}) });
-  reloadBtn.onclick = () => { if (currentFile) void openFile(currentFile); };
+  reloadBtn.onclick = async () => {
+    const path = currentFile;
+    if (path && await editor.discard(path) && currentFile===path) await openFile(path);
+  };
+  editBtn.onclick = () => {
+    viewMode = viewMode==="edit" ? "code" : "edit";
+    renderCurrent({focus:true});
+  };
   modeBtn.onclick = () => {
     if (!currentFile || !currentData) return;
     const ch = changeMap().get(currentFile.toLowerCase()) || null;
     const snap = preEditSnapshots.get(intentKey(key, currentFile));
-    if (viewMode === "code") {
+    if (viewMode === "code" || viewMode === "edit") {
       if (snap && snap.text !== currentData.text) viewMode = "liveDiff";
       else if (ch?.diffs?.length) viewMode = "diff";
     } else {
@@ -944,7 +966,8 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   };
   expandBtn.onclick = () => {
     if (currentFile && currentData) {
-      openExpandedPreview(currentFile, currentData, changeMap().get(currentFile.toLowerCase()) || null);
+      const file = editor.active ? {...currentData,text:editor.text()} : currentData;
+      openExpandedPreview(currentFile, file, changeMap().get(currentFile.toLowerCase()) || null);
     }
   };
   copyBtn.onclick = async () => {
@@ -961,7 +984,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     }
   };
   panel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && !e.defaultPrevented && !editor.active) {
       e.preventDefault();
       close();
     }
@@ -985,7 +1008,8 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     close,
     openFile,
     onChangesUpdated,
-    refreshBanner: renderCurrent,
+    state: () => ({path:currentFile,edit:viewMode==="edit",tabs:[...openTabs]}),
+    refreshBanner: () => { if (!editor.active) renderCurrent(); },
     getCurrentFile: () => currentFile,
     getCurrentText: () => (currentData?.kind === "text" && !currentData.truncated && typeof currentData.text === "string" ? currentData.text : null),
   };
@@ -1440,37 +1464,10 @@ export async function openProjectFiles(cwd, relativePath = "") {
     }
   }
 
-  if (isDocked && grip) {
-    let dragRaf = 0;
-    let dragX = 0;
-    const widthMin = 220;
-    const widthMax = () => Math.max(widthMin, Math.min(480, layout.clientWidth - 420));
-    const applyWidth = (px) => {
-      const clamped = Math.max(widthMin, Math.min(widthMax(), Math.round(px)));
-      layout.style.setProperty("--pf-dock-width", clamped + "px");
-      grip.setAttribute("aria-valuenow", String(clamped));
-    };
-    grip.onpointerdown = (e) => {
-      if (e.button !== 0) return;
-      grip.setPointerCapture(e.pointerId);
-      layout.classList.add("is-sizing");
-    };
-    grip.onpointermove = (e) => {
-      if (!grip.hasPointerCapture(e.pointerId)) return;
-      dragX = e.clientX;
-      if (!dragRaf) {
-        dragRaf = requestAnimationFrame(() => {
-          dragRaf = 0;
-          applyWidth(layout.getBoundingClientRect().right - dragX);
-        });
-      }
-    };
-    grip.onlostpointercapture = () => {
-      if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
-      layout.classList.remove("is-sizing");
-    };
-    grip.ondblclick = () => layout.style.removeProperty("--pf-dock-width");
-  }
+  if (isDocked && grip) bindPaneGrip(grip,panel,layout,"--pf-dock-width",200,()=>{
+    const sidebar=layout.querySelector(".harness-sidebar")?.offsetWidth || 0;
+    return Math.max(200,layout.clientWidth-sidebar-300);
+  });
 
   function close() {
     if (closed) return;

@@ -320,6 +320,14 @@ async function invokeCmd(cmd, args = {}) {
     throw new Error("浏览器预览不能上传或读取本机附件，请使用 Panel 桌面客户端。");
   }
   switch (cmd) {
+    case "project_files_save":
+      throw Error("请在 Astrism 桌面客户端中保存项目源码。");
+    case "project_editor_dirty":
+      return null;
+    case "project_lsp_discover":
+    case "project_lsp_query":
+      throw Error("请在 Astrism 桌面客户端中检查本地语言服务器。");
+    case "project_terminal_commands":
     case "project_terminal_open":
     case "project_terminal_action":
       throw new Error("浏览器预览无法使用本机终端，请在 Astrism 桌面应用打开。");
@@ -1135,7 +1143,8 @@ async function invokeCmd(cmd, args = {}) {
 }
 
 export const api = {
-  projectTerminalOpen: (sessionId, rows, cols) => invokeCmd("project_terminal_open", {sessionId, rows, cols}),
+  projectTerminalCommands: args => invokeCmd("project_terminal_commands",args),
+  projectTerminalOpen: (args,rows,cols,kind,command) => invokeCmd("project_terminal_open",{...args,rows,cols,kind,command}),
   projectTerminalAction: (sessionId, terminalId, action, extra={}) => invokeCmd("project_terminal_action", {sessionId, terminalId, action, ...extra}),
   browserPanel: (sessionId, action, extra={}) => invokeCmd("browser_panel",{sessionId,action,...extra}),
   bridgeStatus: () => invokeCmd("hub_mcp_info"),
@@ -1226,6 +1235,10 @@ export const api = {
   createProject: ({ parentDir, name, initGit = true, createReadme = true }) =>
     invokeCmd("herdr_create_project", { parentDir, name, initGit, createReadme }),
   pickFolder: (defaultDir = null) => invokeCmd("hub_pick_folder", { defaultDir }),
+  projectLspDiscover: token => invokeCmd("project_lsp_discover", {token}),
+  projectLspQuery: (token, args) => invokeCmd("project_lsp_query", {token, args}),
+  projectFilesSave: args => invokeCmd("project_files_save", args),
+  projectEditorDirty: dirty => invokeCmd("project_editor_dirty", {dirty}),
   projectFilesPick: (project) => invokeCmd("project_files_pick", { project }),
   projectFilesList: (token, relative) => invokeCmd("project_files_list", { token, relative }),
   projectFilesPreview: (token, relative) => invokeCmd("project_files_preview", { token, relative }),
