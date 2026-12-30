@@ -1,7 +1,6 @@
 // Hub Plugin API v1 entry for Iris (3-tier visualization service: Light / Standard / Boost).
 import { IRIS_TIERS, hasMarkup, normalizeTier } from "./compiler.js";
-import { renderMarkdownWithUi } from "./renderer.js";
-import { renderBoostHtml } from "./boost-sandbox.js";
+import { renderMarkdownWithUi, renderBoostArtifact } from "./renderer.js";
 import { hydrateContainer, loadWidgetState, saveWidgetState } from "./runtime.js";
 
 const TIER_LABELS = {
@@ -53,7 +52,7 @@ export function activate(ctx) {
       });
     },
     renderBoostHtml(html, options = {}) {
-      return renderBoostHtml(html, {
+      return renderBoostArtifact(html, {
         ...options,
         tier: options.tier ? normalizeTier(options.tier, getTier()) : getTier(),
       });

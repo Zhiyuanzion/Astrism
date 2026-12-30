@@ -148,7 +148,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
 
 ### 7. `iris_render` — 渲染 Iris 三档可视化组件
 
-向当前对话流实时推送 Iris 可视化组件，总载荷 ≤ 64 KiB。支持三档渲染：
+向当前对话流实时推送 Iris 可视化组件，总载荷 ≤ 256 MiB。支持三档渲染：
 - `light`（默认）：原生声明式 `<ui-*>` 轻量组件或 `ui-spec` JSON（禁止 `<script>`、`<iframe>`、`on*`、内联 `style`）
 - `standard`：增强交互组件（可筛选/排序表格、Tab、清单、表单），按 `session_id + widget_id` 持久化状态
 - `boost`：受限沙箱 HTML（通过 `html` 参数传入），前端在 `<iframe sandbox="allow-scripts">` 严格 CSP 中渲染并通过 `postMessage` 桥接主题与动作

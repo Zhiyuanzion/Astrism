@@ -450,6 +450,7 @@ fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 
 async fn read_chunked_body<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
+    body_limit: usize,
 ) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
     loop {
@@ -475,7 +476,7 @@ async fn read_chunked_body<R: AsyncBufReadExt + Unpin>(
             }
             break;
         }
-        if out.len().saturating_add(chunk_len) > MAX_HTTP_BODY_BYTES {
+        if out.len().saturating_add(chunk_len) > body_limit {
             return Err("payload_too_large");
         }
         let start = out.len();
@@ -492,6 +493,7 @@ async fn read_chunked_body<R: AsyncBufReadExt + Unpin>(
 
 async fn read_http_request(
     reader: &mut BufReader<TcpStream>,
+    expected_token: &str,
 ) -> Result<(String, String, Vec<(String, String)>, Vec<u8>), (&'static str, &'static str)> {
     let mut request_line = String::new();
     let n = tokio::time::timeout(Duration::from_secs(15), reader.read_line(&mut request_line))
@@ -536,9 +538,6 @@ async fn read_http_request(
                 let parsed = val
                     .parse::<usize>()
                     .map_err(|_| ("400 Bad Request", "invalid content-length"))?;
-                if parsed > MAX_HTTP_BODY_BYTES {
-                    return Err(("413 Payload Too Large", "body exceeds limit"));
-                }
                 content_length = Some(parsed);
             } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
                 is_chunked = true;
@@ -547,8 +546,21 @@ async fn read_http_request(
         }
     }
 
+    // Only authenticated loopback MCP requests can carry large Iris artifacts.
+    // Tool-specific validation below retains the ordinary body cap elsewhere.
+    let body_limit = if method == "POST" && path == "/mcp"
+        && is_origin_allowed(find_header(&headers, "origin"))
+        && is_authorized(find_header(&headers, "authorization"), expected_token)
+    {
+        crate::native_plugin_tools::MAX_UI_WIRE_BYTES
+    } else {
+        MAX_HTTP_BODY_BYTES
+    };
+    if content_length.is_some_and(|n| n > body_limit) {
+        return Err(("413 Payload Too Large", "body exceeds limit"));
+    }
     let body = if is_chunked {
-        tokio::time::timeout(Duration::from_secs(30), read_chunked_body(reader))
+        tokio::time::timeout(Duration::from_secs(30), read_chunked_body(reader, body_limit))
             .await
             .map_err(|_| ("408 Request Timeout", "body timeout"))?
             .map_err(|code| match code {
@@ -587,7 +599,7 @@ async fn handle_connection(
     let mut reader = BufReader::new(stream);
     // Limit the aggregate request-header/body ingestion time as well as the
     // per-read limits; do not include authenticated dispatch in this budget.
-    let request = tokio::time::timeout(Duration::from_secs(60), read_http_request(&mut reader))
+    let request = tokio::time::timeout(Duration::from_secs(60), read_http_request(&mut reader, &expected_token))
         .await
         .unwrap_or(Err(("408 Request Timeout", "request timeout")));
     let (method, path, headers, body) = match request {
@@ -652,6 +664,15 @@ async fn handle_connection(
                     .await;
                 }
             };
+            if body.len() > MAX_HTTP_BODY_BYTES
+                && !(req["method"] == "tools/call" && req["params"]["name"] == "iris_render")
+            {
+                return write_json(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    &rpc_error(Value::Null, -32600, "body exceeds limit"),
+                ).await;
+            }
             let Some(obj) = req.as_object() else {
                 return write_json(
                     &mut stream,
@@ -810,4 +831,27 @@ async fn handle_connection(
             .await
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn authenticated_mcp_accepts_iris_body_above_old_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "iris_render", "arguments": {"tier": "boost", "html": "x".repeat(MAX_HTTP_BODY_BYTES)}}
+    }).to_string();
+    let expected = payload.len();
+    assert!(expected > MAX_HTTP_BODY_BYTES);
+    let sender = tokio::spawn(async move {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let headers = format!("POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-token\r\nContent-Length: {}\r\n\r\n", payload.len());
+        client.write_all(headers.as_bytes()).await.unwrap();
+        client.write_all(payload.as_bytes()).await.unwrap();
+    });
+    let (stream, _) = listener.accept().await.unwrap();
+    let (_, _, _, body) = read_http_request(&mut BufReader::new(stream), "fixture-token").await.unwrap();
+    assert_eq!(body.len(), expected);
+    sender.await.unwrap();
 }

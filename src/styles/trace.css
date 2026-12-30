@@ -394,10 +394,15 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background:
-    radial-gradient(ellipse at 85% 47%, light-dark(#fff9, #24baff33), transparent 37%),
-    radial-gradient(ellipse at 31% 63%, light-dark(#fff8, #8d67fd30), transparent 48%),
+    radial-gradient(ellipse at 85% 47%, light-dark(#fffdf1a0, #24baff33), transparent 37%),
+    radial-gradient(ellipse at 31% 63%, light-dark(#fffdf5b0, #8d67fd30), transparent 48%),
     linear-gradient(115deg, light-dark(#badeff, #101632), light-dark(#cdeeff, #20234a) 53%, light-dark(#a3d7ff, #0c2039));
   color: light-dark(#163965, #f4f6ff);
+  --mail-edge: light-dark(#fffdf0, #edfaff);
+  --mail-edge-soft: light-dark(#fffdf4, #e6efff);
+  --mail-fold-shadow: light-dark(#ded4b6, #587bc7);
+  --mail-postmark: light-dark(#c2b28b, #668cce);
+  --mail-cloud-shadow: light-dark(#d8c9a4, #6875e3);
 }
 .tr-mail header {
   display: flex;
@@ -424,21 +429,31 @@
 .tr-playback, .tr-playback label { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px }
 .tr-playback label { cursor: pointer; margin-right: 4px }
 .tr-playback input { margin: 0; accent-color: light-dark(#246cba, #85e1fa) }
-#tr-beam stop:first-child { stop-color: light-dark(#6a67c4, #be90ff) }
-#tr-beam stop:last-child { stop-color: light-dark(#087ebf, #68f6ff) }
-.tr-dust circle:nth-child(3n+1) { fill: light-dark(#7257df, #d9beff) }
-.tr-dust circle:nth-child(3n+2) { fill: light-dark(#0085d6, #92eeff) }
+#tr-beam stop:first-child { stop-color: light-dark(#c6b995, #be90ff) }
+#tr-beam stop:last-child { stop-color: light-dark(#d8c8a0, #68f6ff) }
+#tr-paper stop:nth-child(1) { stop-color: light-dark(#fffffc, #fcfffe) }
+#tr-paper stop:nth-child(2) { stop-color: light-dark(#fffdf5, #bfdcff) }
+#tr-paper stop:nth-child(3) { stop-color: light-dark(#eee6d2, #beaafa) }
+#tr-fold stop:first-child { stop-color: light-dark(#e2d8bc, #648ed8) }
+#tr-fold stop:last-child { stop-color: light-dark(#ffffff, #d1eaff) }
+#tr-cloud stop:nth-child(2) { stop-color: light-dark(#fffdf5, #a1eaff) }
+#tr-cloud stop:nth-child(3) { stop-color: light-dark(#e5ddc5, #628deb) }
+#tr-glass stop:nth-child(1) { stop-color: light-dark(#e8dcc0, #8a75f9) }
+#tr-glass stop:nth-child(2) { stop-color: light-dark(#fffdf5, #69e6ff) }
+#tr-glass stop:nth-child(4) { stop-color: light-dark(#e5ddc5, #00bcd4) }
+.tr-dust circle:nth-child(3n+1) { fill: light-dark(#e8d5a5, #d9beff) }
+.tr-dust circle:nth-child(3n+2) { fill: light-dark(#fff7df, #92eeff) }
 @media (prefers-reduced-motion: reduce) {
   .tr-playback { display: none }
   .tr-assembly { opacity: 1 }
 }
 .tr-sky { display: block; width: 100%; max-width: 1050px; margin: auto }
 .tr-cloud { transform-box: fill-box; transform-origin: center }
-.tr-paper { filter: drop-shadow(0 7px 12px light-dark(#3163b66b, #779cff60)) }
+.tr-paper { filter: drop-shadow(0 7px 12px light-dark(#d5c5a15c, #779cff60)) }
 .tr-flap { transform-box: fill-box; transform-origin: center top }
 .tr-polarizer { filter: drop-shadow(0 2px 5px #087dbea8) }
 .tr-postage { filter: drop-shadow(0 3px 3px #132c6777) }
-.tr-cloud, .tr-dust { filter: drop-shadow(0 0 9px light-dark(#2972b780, #64ceffad)) }
+.tr-cloud, .tr-dust { filter: drop-shadow(0 0 9px light-dark(#eee1bd80, #64ceffad)) }
 @media (max-width: 1100px) {
   .tr-body { grid-template-columns: 235px minmax(0, 1fr) }
   .tr-detail { padding: 12px }
@@ -450,5 +465,3 @@
   .tr-item { flex: 0 0 245px; min-width: 0 }
   .tr-head { padding: 8px 12px }
 }
-
-@media (prefers-reduced-motion: reduce) { .tr-mail .tr-assembly { opacity:1 } }

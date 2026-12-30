@@ -62,20 +62,20 @@ const polarizer = `<g class="tr-polarizer" opacity="0">
 
 function envelope(sealed = false) {
   return `<g class="tr-paper">
-    <rect class="tr-back" x="320" y="33" width="232" height="146" rx="13" fill="url(#tr-fold)" stroke="#edfaff" stroke-width="2"/>
+    <rect class="tr-back" x="320" y="33" width="232" height="146" rx="13" fill="url(#tr-fold)" stroke="var(--mail-edge)" stroke-width="2"/>
     ${sealed ? "" : `<g class="tr-sheet" transform="translate(0 92)">
       ${sheet}
       <path clip-path="url(#tr-reveal)" d="${marks}" stroke="#00b8c8" stroke-width="8.4" stroke-linecap="round"/>
     </g>`}
     <g class="tr-pocket">
-    <path d="M321 45L436 125L551 45V166Q551 178 539 178H333Q321 178 321 166Z" fill="url(#tr-fold)" stroke="#edfaff"/>
-    <path d="M321 167L419 87Q436 75 453 87L551 167Q551 178 539 178H333Q321 178 321 167" fill="url(#tr-paper)" stroke="#e6efff"/>
+    <path d="M321 45L436 125L551 45V166Q551 178 539 178H333Q321 178 321 166Z" fill="url(#tr-fold)" stroke="var(--mail-edge)"/>
+    <path d="M321 167L419 87Q436 75 453 87L551 167Q551 178 539 178H333Q321 178 321 167" fill="url(#tr-paper)" stroke="var(--mail-edge-soft)"/>
     <g class="tr-flap">
-    <path d="M321 47L422 126Q436 136 450 126L551 47Q551 34 538 34H334Q321 34 321 47" fill="#587bc7" opacity=".36"/>
+    <path d="M321 47L422 126Q436 136 450 126L551 47Q551 34 538 34H334Q321 34 321 47" fill="var(--mail-fold-shadow)" opacity=".36"/>
     <path d="M321 45L422 120Q436 130 450 120L551 45Q551 34 538 34H334Q321 34 321 45" fill="url(#tr-paper)" stroke="white" stroke-width="2"/>
     </g>
-    <path d="M335 168H537" stroke="#668cce" stroke-width="5" stroke-dasharray="10 11" opacity=".5"/>
-    <path d="M345 143h35m-35 7h22" stroke="#6785b8" stroke-width="2" opacity=".55"/>
+    <path d="M335 168H537" stroke="var(--mail-postmark)" stroke-width="5" stroke-dasharray="10 11" opacity=".5"/>
+    <path d="M345 143h35m-35 7h22" stroke="var(--mail-postmark)" stroke-width="2" opacity=".55"/>
     </g>
   </g>`;
 }
@@ -130,7 +130,7 @@ export function renderMail(trace, external) {
       <g class="tr-dust" fill="#fff">${series(72,i => `<circle opacity="0" cx="${378+i*83%116}" cy="${71+i*43%68}" r="${1+i%5*.53}" fill="${["#d9beff","#92eeff","#fff"][i%3]}"/>`)}</g>
       <g class="tr-cloud">
         <path d="M733 138a28 28 0 0 1-1-56 39 39 0 0 1 75 5 26 26 0 0 1 0 51Z" fill="url(#tr-cloud)" stroke="#eeffff" stroke-width="2.5"/>
-        <path d="M734 137q-17-1-22-15 20 8 32-6 21 15 40 1 24 10 48-9 3 24-25 29Z" fill="#6875e3" opacity=".23"/>
+        <path d="M734 137q-17-1-22-15 20 8 32-6 21 15 40 1 24 10 48-9 3 24-25 29Z" fill="var(--mail-cloud-shadow)" opacity=".23"/>
         <path transform="translate(770 102) scale(1.95)" fill="white" d="${star}"/>
       </g>
       </g>
@@ -159,8 +159,11 @@ export function playMail(scene) {
   // Hand off the sealed letter at the cycle boundary. While the central copy
   // is stamped and sent, the next sheet starts the same preparation on the left.
   const scan = scene.querySelector("[data-polarize]").checked;
-  const pack = scan ? 1580 : 600;
-  const cycle = pack + 1540;
+  const pack = scan ? 2400 : 700;
+  const rise = scan ? 610 : 960;
+  const tuck = scan ? 1180 : 2000;
+  const flap = scan ? 1420 : 2410;
+  const cycle = scan ? 6000 : 5000;
   const loop = (target, keys, delay = 0) => {
     const node = typeof target === "string" ? scene.querySelector(target) : target;
     const frames = keys.map(([ms, props]) => ({ offset: ms / cycle, easing: "ease-in-out", ...props }));
@@ -170,26 +173,27 @@ export function playMail(scene) {
   };
   const x = n => ({ transform: `translateX(${n}px)` });
   const y = n => ({ transform: `translateY(${n}px)` });
-  loop(".tr-letter", [[0, { opacity: 0 }], [140, { opacity: 1 }]]);
-  loop(".tr-letter", [[pack + 980, x(-293)], [cycle, x(0)]]);
+  // At the hand-off boundary the next sheet is visible immediately.
+  loop(".tr-letter", [[0, { opacity: 1 }]]);
+  loop(".tr-letter", [[pack + flap + 80, x(-293)], [cycle, x(0)]]);
   if (scan) {
-    const sweep = [[310, x(332)], [1390, x(540)]];
+    const sweep = [[300, x(332)], [2210, x(540)]];
     loop("#tr-reveal rect", sweep);
     loop(".tr-polarizer", sweep);
-    loop(".tr-polarizer", [[200, { opacity: 0 }], [350, { opacity: 1 }],
-      [1350, { opacity: 1 }], [1500, { opacity: 0 }]]);
+    loop(".tr-polarizer", [[170, { opacity: 0 }], [320, { opacity: 1 }],
+      [2140, { opacity: 1 }], [2350, { opacity: 0 }]]);
   }
   for (const part of [".tr-back", ".tr-pocket"]) {
-    loop(".tr-letter " + part, [[pack, y(310)], [pack + 390, y(0)]]);
+    loop(".tr-letter " + part, [[pack, y(310)], [pack + rise, y(0)]]);
   }
-  loop(".tr-sheet", [[pack, y(75)], [pack + 340, y(0)], [pack + 750, y(92)]]);
-  loop(".tr-letter .tr-flap", [[pack + 715, { transform: "scaleY(0)" }], [pack + 920, { transform: "scaleY(1)" }]]);
+  loop(".tr-sheet", [[pack, y(75)], [pack + rise*.85, y(0)], [pack + tuck, y(92)]]);
+  loop(".tr-letter .tr-flap", [[pack + tuck-50, { transform: "scaleY(0)" }], [pack + flap, { transform: "scaleY(1)" }]]);
 
   // Keep the centre hidden on the initial pass, then cut directly to the
   // identical closed envelope as the moving copy resets off to the left.
   const assembly = scene.querySelector(".tr-assembly");
-  const dissolve = 890;
-  loop(assembly, [[dissolve, { opacity: 1 }], [dissolve + 270, { opacity: 0 }]], cycle);
+  const dissolve = 820;
+  loop(assembly, [[dissolve, { opacity: 1 }], [dissolve + 470, { opacity: 0 }]], cycle);
   loop(".tr-postage", [[55, { opacity: 0 }], [140, { opacity: 1 }]], cycle);
   const scale = Number(scene.style.getPropertyValue("--stamp-scale")) || 1;
   const stamps = scene.querySelectorAll(".tr-stamp-drop");
@@ -201,7 +205,7 @@ export function playMail(scene) {
   scene.querySelectorAll(".tr-dust circle").forEach((dot, i) => {
     const dx = 770 - dot.cx.baseVal.value, dy = 104 - dot.cy.baseVal.value;
     const start = dissolve + 40 + i % 11 * 14;
-    const flight = 695 + i % 7 * 35;
+    const flight = 1250 + i % 7 * 65;
     loop(dot, [
       [start, { opacity: 0, transform: "translate(0,0)" }],
       [start + flight * .13, { opacity: 1, transform: `translate(${dx*.05}px,${dy*.05}px)` }],
@@ -209,6 +213,6 @@ export function playMail(scene) {
       [start + flight, { opacity: 0, transform: `translate(${dx}px,${dy}px)` }],
     ], cycle);
   });
-  loop(".tr-cloud", [[1500, { transform: "scale(1)" }], [1790, { transform: "scale(1.14)" }],
-    [2110, { transform: "scale(1)" }]], cycle);
+  loop(".tr-cloud", [[2050, { transform: "scale(1)" }], [2400, { transform: "scale(1.14)" }],
+    [2920, { transform: "scale(1)" }]], cycle);
 }

@@ -1136,7 +1136,7 @@ export function parseUiSegments(raw, options = {}) {
     if (!uiBuffer.length) return;
     const rawUi = uiBuffer.join("\n");
     const compiled = compileUiBlock(rawUi, { streaming: streaming || isPartial, maxNodes });
-    segments.push({ kind: "ui", raw: rawUi, ...compiled });
+    segments.push({ kind: "ui", format: "markup", raw: rawUi, ...compiled });
     uiBuffer = [];
     uiStack = [];
   };
@@ -1144,7 +1144,7 @@ export function parseUiSegments(raw, options = {}) {
   const flushJson = (isPartial = false) => {
     const rawJson = jsonBuffer.join("\n");
     const compiled = compileJsonSpec(rawJson, { streaming: streaming || isPartial, maxNodes });
-    segments.push({ kind: "ui", raw: rawJson, ...compiled });
+    segments.push({ kind: "ui", format: "json", raw: rawJson, ...compiled });
     jsonBuffer = [];
   };
 
