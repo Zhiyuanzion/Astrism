@@ -1,11 +1,11 @@
-.run-confirm:is(.lsp-setup,.project-context-dialog,.project-tasks){margin:auto;background:var(--surface-glass),var(--surface-paper);box-shadow:0 16px 60px #0003;max-height:88vh;overflow:auto}
+.run-confirm:is(.lsp-setup,.project-context-dialog,.project-tasks){margin:auto;background:var(--surface-paper);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow-lift);max-height:88vh;overflow:auto;font-family:var(--font-sans)}
 .lsp-setup p{margin:8px 0}
 .lsp-setup [role=status]{padding:5px 0}
 .lsp-setup output[data-success=true]{color:var(--success)}
 .lsp-setup output[data-success=false]{color:var(--danger)}
 .run-confirm.lsp-setup{width:min(640px,92vw);max-width:92vw;max-height:88vh;overflow:auto;font-size:13px}
 .lsp-setup :is(header,footer){display:flex;align-items:center;justify-content:space-between;gap:10px}
-.lsp-setup header strong{font-size:16px}
+.lsp-setup header strong{font-size:15px;font-weight:600}
 .lsp-setup :is(code,.lsp-root,small,output,p){overflow-wrap:anywhere}
 .lsp-setup .lsp-root,.lsp-setup code,.lsp-setup textarea{font-family:var(--font-mono,monospace);font-size:12px}
 .lsp-setup section{display:flex;flex-wrap:wrap;gap:5px 10px;align-items:center;padding:10px 0;border-block-start:1px solid var(--line)}

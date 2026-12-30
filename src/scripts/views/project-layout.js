@@ -4,7 +4,7 @@ import { bindPaneGrip } from "./project-resize.js";
 import { closeGitReview } from "./git-review.js";
 import { localFilePath } from "./file-preview.js";
 
-const minimum = {chat:300,source:270,git:250};
+const minimum = {chat:180,source:180,git:180};
 const paneKeys = Object.keys(minimum);
 const widthKey = {source:"--cp-width",git:"--gr-width"};
 const storageKey = cwd => "astrism.pro.layout:"+(/^[a-z]:|^\\\\/i.test(cwd) ? cwd.toLowerCase() : cwd);
@@ -55,7 +55,7 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
     const width=Math.max(0,workspace.clientWidth-8-side);
     const visible=[prefs.focus];
     let remaining=width-minimum[prefs.focus];
-    for (const name of ["source","chat","git"]) {
+    for (const name of ["chat","git","source"]) {
       if (!prefs.pinned || !available.includes(name) || name===prefs.focus || remaining<minimum[name]+8) continue;
       visible.push(name);
       remaining-=minimum[name]+8;
@@ -63,7 +63,7 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
     const first=paneKeys.find(name=>visible.includes(name));
     for (const name of paneKeys) {
       const el=elements[name], shown=visible.includes(name);
-      buttons[name].hidden=name==="source" ? !el : name==="chat" && !elements.source && !elements.git;
+      buttons[name].hidden=name==="source" ? !el : false;
       buttons[name].setAttribute("aria-pressed",String(shown));
       if (!el) continue;
       el.classList.toggle("project-pane-hidden",!shown);
@@ -87,11 +87,16 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
     if (!current) return;
     const els=panes(), el=els[name];
     if (name==="git" && !el) {
+      prefs.pinned=true;
       openGit(current.cwd);
       if (panes().git) focus("git");
       return;
     }
-    if (!el || !prefs.pinned || el.classList.contains("project-pane-hidden")) return focus(name);
+    if (!el || el.classList.contains("project-pane-hidden")) {
+      prefs.pinned=true;
+      return focus(name);
+    }
+    if (!prefs.pinned) return focus(name);
     const other=paneKeys.find(k=>k!==name && els[k] && prefs[flag(k)]);
     if (!other) return focus("chat");
     prefs[flag(name)]=false;
@@ -134,7 +139,15 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
   });
   bindPaneGrip(q("#project-terminal-grip"),consolePane,bench,"--terminal-height",130,()=>Math.min(bench.clientHeight*.68,bench.clientHeight-346),true);
   function sync(next) {
-    if (current?.id===next?.id && current?.cwd===next?.cwd) return;
+    const setMainLabel = info => {
+      if (!info) return;
+      const text = info.mainLabel || (info.id.startsWith("project:") ? "项目" : "会话");
+      (buttons.chat.querySelector("[data-pane-label]") || buttons.chat).textContent = text;
+    };
+    if (current?.id===next?.id && current?.cwd===next?.cwd) {
+      if (next) { current.mainLabel = next.mainLabel; setMainLabel(next); }
+      return;
+    }
     const old=current;
     remember();
     restoring=true;
@@ -155,8 +168,9 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
       syncProjectFilesRoot(cwd);
       const label=q("[data-worktree]");
       label.title=cwd;
+      if (label.parentElement) label.parentElement.title=cwd;
       label.textContent=cwd.split(/[\\/]/).filter(Boolean).pop()||cwd;
-      buttons.chat.textContent=next.id.startsWith("project:")?"项目":"对话";
+      setMainLabel(next);
       if (prefs.sizes["--pf-dock-width"]) grid.style.setProperty("--pf-dock-width",prefs.sizes["--pf-dock-width"]+"px");
       if (prefs.sizes["--terminal-height"]) bench.style.setProperty("--terminal-height",prefs.sizes["--terminal-height"]+"px");
       const {source,files}=currentFiles();

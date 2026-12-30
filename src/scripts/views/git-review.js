@@ -78,7 +78,7 @@ export function openGitReview({ host, cwd, target, recipients, initialFile="", d
     grip.setAttribute("role","separator");
     grip.setAttribute("aria-orientation","vertical");
     grip.setAttribute("aria-label","调整 Git 审阅宽度");
-    bindPaneGrip(grip,panel,panel,"--gr-width",250,()=>host.clientWidth-270);
+    bindPaneGrip(grip,panel,panel,"--gr-width",180,()=>host.clientWidth-180);
     host.append(grip);
   }
   host.append(panel);

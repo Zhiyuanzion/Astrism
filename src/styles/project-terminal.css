@@ -1,45 +1,590 @@
-.project-workbench{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
-.project-workbench>.harness-workspace{flex:1;min-height:0}
-.project-tools[hidden],.project-tools [hidden],#project-terminal-panel[hidden],#project-terminal-panel [hidden],#project-terminal-grip:not(:has(+#project-terminal-panel:not([hidden]))){display:none!important}
-.project-tools,.project-tools>div,#project-terminal-panel header,[data-terminal-tabs],.terminal-meta{display:flex;align-items:center;gap:3px;min-width:0}
-.project-tools{flex:none;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;padding:5px 8px;margin-bottom:6px;background:var(--surface-paper);border:1px solid var(--line);border-radius:10px}
-.project-tools>div{flex-wrap:wrap}
-.project-tools [data-worktree]{font:600 12px var(--font-mono);max-width:20%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto}
-.project-tools button,#project-terminal-panel button{display:inline-flex;align-items:center;justify-content:center;gap:4px;border:1px solid transparent;background:none;border-radius:6px;padding:4px 7px;font:500 12px/1.4 var(--font-ui,system-ui);cursor:pointer;color:var(--ink-soft);white-space:nowrap}
-.project-tools button:hover,#project-terminal-panel button:hover:enabled{background:var(--surface-hover);color:var(--ink)}
-.project-tools [data-task=run] svg{color:var(--success)}
-.project-tools :is([aria-pressed=true],[aria-expanded=true]),#project-terminal-panel [aria-pressed=true]{background:var(--surface-selected);color:var(--accent)}
-:is(.project-tools,#project-terminal-panel) button[data-state=running]::after{content:"";display:block;height:6px;width:6px;border-radius:50%;background:var(--success)}
-:is(.project-tools,#project-terminal-panel) [data-state=failed]{color:var(--danger)}
-#project-terminal-panel{display:flex;flex-direction:column;min-width:0;min-height:0;flex:0 0 clamp(130px,var(--terminal-height,32%),min(68%,100% - 346px));border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#101720;color:#e2e8f1}
-#project-terminal-grip{height:8px;flex:none;cursor:row-resize;touch-action:none;display:grid;place-items:center}
-#project-terminal-grip::after{content:"";width:38px;height:3px;border-radius:3px;background:var(--line-strong)}
-#project-terminal-grip:hover::after,#project-terminal-grip.is-dragging::after{background:var(--accent)}
-#project-terminal-panel header{flex-wrap:wrap;padding:3px 6px;border-bottom:1px solid var(--line);background:var(--surface-input-focus);color:var(--ink);flex:none}
-#project-terminal-panel header button:disabled{opacity:.5;cursor:default}
-#project-terminal-panel [data-terminal-status]{flex:1;min-width:60px;font-size:11px;text-align:end;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#project-terminal-panel [data-terminal-status][data-state=success]{color:var(--success)}
-#project-terminal-panel [data-terminal-cwd]{color:#9aaabc;font:11px/1.4 var(--font-mono);padding:4px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-#project-terminal-panel [data-terminal-location]{color:#94ccff}
-#project-terminal-panel [data-terminal-issues]{max-height:38%;overflow:auto;padding:3px 6px;border-bottom:1px solid #344963}
-#project-terminal-panel [data-terminal-issues]>*{display:block;color:#ffafa8;font:12px/1.5 var(--font-mono);padding:2px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
-#project-terminal-panel [data-terminal-issues] button{color:#acd9ff;text-decoration:underline;text-underline-offset:2px}
-#project-terminal-panel [data-terminal-screen]{flex:1;min-height:0;overflow:hidden;padding:3px 6px}
-#project-terminal-panel [data-terminal-screen] .xterm{height:100%}
-#project-terminal-panel .project-terminal-instance{width:100%;height:100%}
-.run-confirm:is(.project-tasks,.project-context-dialog){width:min(580px,92vw);max-width:92vw;font-size:13px}
-:is(.project-tasks,.project-context-dialog) p{margin:8px 0;overflow-wrap:anywhere}
-.project-tasks label{display:flex;align-items:center;gap:10px;margin:8px 0}
-.project-tasks label input{flex:1;min-width:0;font:12px var(--font-mono)}
-.project-context-dialog footer{display:flex;justify-content:end;gap:10px}
-.project-context-dialog .input{display:block;width:100%;margin-bottom:10px}
-.project-context-dialog [hidden]{display:none}
-.project-context-dialog textarea.input{font:12px/1.55 var(--font-mono);height:auto;resize:vertical}
-.agent-workspace [data-pane=trees] .br-row{flex-wrap:wrap}
-.agent-workspace [data-pane=trees] .br-row>div{min-width:min(160px,100%)}
+/* ==========================================================================
+   Project Workbench Command Strip & Adaptive Fluent Terminal Panel
+   Follows Astrism WinUI 3 / Fluent tokens across light & dark themes.
+   ========================================================================== */
 
-#project-terminal-panel:has([data-slot=shell]) [data-terminal-shell],#project-terminal-panel:has([data-slot=shell][aria-pressed=true]) [data-terminal-problems]{display:none}
-#project-terminal-panel header{max-height:54%;overflow:auto}
-#project-terminal-panel header button{flex:none}
-#project-terminal-panel [data-terminal-tabs]{flex-wrap:wrap}
-#project-terminal-panel [data-terminal-screen]{min-height:40px}
+:root {
+  --terminal-surface: #f6f8fc;
+}
+
+:root[data-theme="dark"] {
+  --terminal-surface: #141924;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    --terminal-surface: #141924;
+  }
+}
+
+.project-workbench {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container: project-workbench / inline-size;
+}
+
+.project-workbench > .harness-workspace {
+  flex: 1;
+  min-height: 0;
+}
+
+.project-tools[hidden],
+.project-tools [hidden],
+#project-terminal-panel[hidden],
+#project-terminal-panel [hidden],
+#project-terminal-grip:not(:has(+ #project-terminal-panel:not([hidden]))) {
+  display: none !important;
+}
+
+/* 1. Borderless Mica-integrated Project Workbench Strip */
+.project-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+  padding: 2px 2px 7px 2px;
+  background: transparent;
+  border: none;
+}
+
+.project-tools-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(220px, 26%);
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--control-radius, 8px);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-subtle);
+  color: var(--ink-soft);
+  flex: 0 1 auto;
+}
+
+.project-tools-context svg {
+  flex: none;
+  color: var(--blue);
+  opacity: 0.88;
+}
+
+.project-tools [data-worktree] {
+  font: 600 12px/1.2 var(--font-sans);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Independent Fluent Toolbar Groups (non-exclusive toggles, not segmented tabs) */
+.project-pane-group,
+.project-task-group,
+.project-utility-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+.project-dev-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.project-dev-group > .project-utility-group {
+  padding-left: 6px;
+  margin-left: 2px;
+  border-left: 1px solid var(--line);
+}
+
+.project-tools-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--line);
+  flex: none;
+}
+
+.project-tools button,
+#project-terminal-panel button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--ink-soft);
+  font: 500 12px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+
+.project-tools button.is-icon-only,
+#project-terminal-panel button.is-icon-only {
+  width: 27px;
+  padding: 0;
+}
+
+.project-tools button svg,
+#project-terminal-panel button svg {
+  flex: none;
+}
+
+.project-tools button:hover,
+#project-terminal-panel button:hover:enabled {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.project-tools button:focus-visible,
+#project-terminal-panel button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+/* Fluent ToggleButton Checked State (multi-select, non-exclusive) */
+.project-pane-group button[aria-pressed="true"],
+.project-utility-group [aria-expanded="true"],
+.project-tools [data-pin-layout][aria-pressed="true"] {
+  background: var(--blue-soft);
+  border-color: color-mix(in srgb, var(--blue) 22%, transparent);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.project-pane-group button[aria-pressed="true"]:hover,
+.project-utility-group [aria-expanded="true"]:hover,
+.project-tools [data-pin-layout][aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+  color: var(--blue);
+}
+
+/* Subtle Semantic Accents for Run / Debug */
+.project-task-group [data-task="run"] svg {
+  color: var(--success);
+}
+
+.project-task-group [data-task="debug"] svg {
+  color: var(--gold);
+}
+
+:is(.project-tools, #project-terminal-panel) button[data-state="running"]::after {
+  content: "";
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--success);
+  box-shadow: 0 0 0 2px var(--success-soft);
+  flex: none;
+}
+
+:is(.project-tools, #project-terminal-panel) button[data-state="failed"] {
+  color: var(--danger);
+}
+
+:is(.project-tools, #project-terminal-panel) button[data-state="failed"]::after {
+  content: "";
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--danger);
+  flex: none;
+}
+
+/* Compact secondary labels gracefully on narrower workbench widths */
+@container project-workbench (max-width: 820px) {
+  .project-tools-context {
+    max-width: 140px;
+  }
+  .project-task-group [data-task]:not([data-task="run"]) span,
+  .project-utility-group [data-lsp-setup] span {
+    display: none;
+  }
+  .project-task-group [data-task]:not([data-task="run"]),
+  .project-utility-group [data-lsp-setup] {
+    width: 26px;
+    padding: 0;
+  }
+}
+
+@container project-workbench (max-width: 620px) {
+  .project-tools-context {
+    display: none;
+  }
+}
+
+/* 2. Resize Grip matching .code-preview-resizer */
+#project-terminal-grip {
+  height: 8px;
+  flex: none;
+  cursor: row-resize;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  outline: none;
+}
+
+#project-terminal-grip::after {
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  opacity: 0.45;
+  transition: background 0.14s var(--ease), width 0.14s var(--ease), opacity 0.14s var(--ease);
+}
+
+#project-terminal-grip:hover::after,
+#project-terminal-grip:focus-visible::after,
+#project-terminal-grip.is-dragging::after {
+  background: var(--blue);
+  width: 52px;
+  opacity: 1;
+}
+
+/* 3. Adaptive Fluent Terminal & Debug Panel */
+#project-terminal-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 0 0 clamp(140px, var(--terminal-height, 32%), min(68%, 100% - 346px));
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface-canvas);
+  box-shadow: var(--shadow-canvas);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+#project-terminal-panel header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-height: 38px;
+  max-height: 54%;
+  overflow: auto;
+  padding: 5px 8px 5px 10px;
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--surface-topbar);
+  color: var(--ink);
+  flex: none;
+}
+
+.terminal-head-left,
+.terminal-head-actions,
+[data-terminal-tabs],
+.terminal-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.terminal-head-left {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+}
+
+.terminal-head-actions {
+  flex: none;
+  margin-left: auto;
+}
+
+#project-terminal-panel [data-terminal-tabs] {
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-subtle);
+}
+
+#project-terminal-panel [data-terminal-tabs]:empty {
+  display: none;
+}
+
+#project-terminal-panel [data-terminal-tabs] button {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+#project-terminal-panel [data-terminal-tabs] button[aria-pressed="true"] {
+  background: var(--surface-paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+
+#project-terminal-panel header button {
+  flex: none;
+}
+
+#project-terminal-panel header button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+#project-terminal-panel [data-terminal-status] {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font: 500 11px/1.35 var(--font-sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#project-terminal-panel [data-terminal-status][data-state="running"] {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+#project-terminal-panel [data-terminal-status][data-state="success"] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+#project-terminal-panel [data-terminal-status][data-state="failed"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+#project-terminal-panel [data-terminal-problems][data-has-issues="true"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+#project-terminal-panel [data-terminal-problems][aria-pressed="true"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+#project-terminal-panel [data-terminal-handoff] {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+#project-terminal-panel [data-terminal-handoff]:hover:enabled {
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+  color: var(--blue);
+}
+
+/* Meta & Debug Location Strip */
+#project-terminal-panel .terminal-meta {
+  flex: none;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+#project-terminal-panel [data-terminal-cwd] {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-muted);
+  font: 11px/1.4 var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+#project-terminal-panel [data-terminal-location] {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font: 500 11px/1 var(--font-mono);
+}
+
+#project-terminal-panel [data-terminal-location]:hover {
+  background: color-mix(in srgb, var(--blue) 20%, transparent);
+  color: var(--blue);
+}
+
+/* Diagnostics / Issues Drawer */
+#project-terminal-panel [data-terminal-issues] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 36%;
+  overflow: auto;
+  padding: 6px 8px;
+  background: var(--surface-paper);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+#project-terminal-panel [data-terminal-issues] > * {
+  display: block;
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--danger);
+  font: 12px/1.5 var(--font-mono);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+#project-terminal-panel [data-terminal-issues] button {
+  color: var(--blue);
+}
+
+#project-terminal-panel [data-terminal-issues] button:hover {
+  background: var(--surface-hover);
+  color: var(--blue);
+}
+
+/* Terminal Canvas */
+#project-terminal-panel [data-terminal-screen] {
+  flex: 1;
+  min-height: 44px;
+  overflow: hidden;
+  padding: 6px 10px 8px;
+  background: var(--terminal-surface);
+}
+
+#project-terminal-panel [data-terminal-screen] .xterm {
+  height: 100%;
+}
+
+#project-terminal-panel .project-terminal-instance {
+  width: 100%;
+  height: 100%;
+}
+
+#project-terminal-panel:has([data-slot="shell"]) [data-terminal-shell],
+#project-terminal-panel:has([data-slot="shell"][aria-pressed="true"]) [data-terminal-problems] {
+  display: none;
+}
+
+/* 4. Task / Debug & Context Dialogs matching Fluent .herdr-dialog */
+.run-confirm:is(.project-tasks, .project-context-dialog) {
+  width: min(560px, 92vw);
+  max-width: 92vw;
+  font-size: 13px;
+}
+
+:is(.project-tasks, .project-context-dialog) strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+:is(.project-tasks, .project-context-dialog) p {
+  margin: 6px 0 10px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.project-tasks [data-path] {
+  font: 11.5px/1.4 var(--font-mono);
+  color: var(--ink-muted);
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+}
+
+.project-tasks label {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.project-tasks label input {
+  flex: 1;
+  min-width: 0;
+  font: 12px/1.45 var(--font-mono);
+}
+
+.project-tasks [data-debug] {
+  font-size: 12px;
+  color: var(--ink-muted);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-subtle);
+}
+
+.project-tasks form > div {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.project-context-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.project-context-dialog .input {
+  display: block;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.project-context-dialog [hidden] {
+  display: none;
+}
+
+.project-context-dialog textarea.input {
+  font: 12px/1.55 var(--font-mono);
+  height: auto;
+  resize: vertical;
+}
+
+.agent-workspace [data-pane="trees"] .br-row {
+  flex-wrap: wrap;
+}
+
+.agent-workspace [data-pane="trees"] .br-row > div {
+  min-width: min(160px, 100%);
+}

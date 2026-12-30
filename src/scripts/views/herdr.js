@@ -274,20 +274,55 @@ export function initHerdrView(container, hooks = {}) {
       </aside>
 
       <div class="project-workbench">
-      <div class="project-tools" data-pro-only hidden role="toolbar" aria-label="项目开发">
-        <span data-worktree></span>
-        <div class="project-task-group">
-          ${Object.entries(taskNames).map(([kind,label])=>`<button type="button" data-task="${kind}">${kind==="run"?'<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>':""}${label}</button>`).join("")}
-          <button type="button" data-task-settings title="配置项目任务" aria-label="配置项目任务">${icon("options",15)}</button>
+      <div class="project-tools" data-pro-only hidden role="toolbar" aria-label="项目工作台">
+        <div class="project-tools-context">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2.4H19a2 2 0 0 1 2 2v7.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+          <span data-worktree></span>
         </div>
-        <div class="project-pane-group">
-          <button type="button" data-show-chat hidden>对话</button>
-          <button type="button" data-show-files>文件</button>
-          <button type="button" data-show-source hidden>源码</button>
-          <button type="button" data-show-git>Diff</button>
-          <button type="button" data-lsp-setup title="配置项目语言服务器">LSP</button>
-          <button type="button" data-pro-only id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false">终端</button>
-          <button type="button" data-pin-layout hidden aria-label="固定并排布局" title="固定并排布局">${icon("pin",14)}</button>
+        <div class="project-pane-group" role="group" aria-label="工作区视图">
+          <button type="button" data-show-chat hidden>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Z"/></svg>
+            <span data-pane-label>会话</span>
+          </button>
+          <button type="button" data-show-files>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+            <span>文件</span>
+          </button>
+          <button type="button" data-show-source hidden>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span>源码</span>
+          </button>
+          <button type="button" data-show-git>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M13 6h3a2 2 0 0 1 2 2v7.5M6 8.5V18"/></svg>
+            <span>Diff</span>
+          </button>
+          <span class="project-tools-sep" aria-hidden="true"></span>
+          <button type="button" class="is-icon-only" data-pin-layout hidden aria-label="固定并排布局" title="固定并排布局">${icon("pin",13)}</button>
+        </div>
+        <div class="project-dev-group">
+          <div class="project-task-group" role="group" aria-label="运行与调试">
+            ${Object.entries(taskNames).map(([kind,label])=>{
+              const glyphs={
+                run:'<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.2v13.6a1 1 0 0 0 1.52.85l10.8-6.8a1 1 0 0 0 0-1.7L8.52 4.35A1 1 0 0 0 7 5.2Z"/></svg>',
+                build:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5 12 12l8-4.5L12 3Z"/><path d="M4 12.5 12 17l8-4.5"/><path d="M4 16.5 12 21l8-4.5"/></svg>',
+                test:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v5.4L5.6 17.6A2 2 0 0 0 7.4 20.5h9.2a2 2 0 0 0 1.8-2.9L14 8.4V3"/></svg>',
+                debug:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="7" width="8" height="11" rx="4"/><path d="M9 7V5a3 3 0 0 1 6 0v2M4 10h4M16 10h4M4 15h4M16 15h4M6 6l2.2 1.8M18 6l-2.2 1.8"/></svg>',
+              };
+              return `<button type="button" data-task="${kind}">${glyphs[kind]||""}<span>${label}</span></button>`;
+            }).join("")}
+            <span class="project-tools-sep" aria-hidden="true"></span>
+            <button type="button" class="is-icon-only" data-task-settings title="配置运行与调试命令" aria-label="配置项目任务">${icon("options",13)}</button>
+          </div>
+          <div class="project-utility-group" role="group" aria-label="终端与语言服务">
+            <button type="button" data-pro-only id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false" title="展开或收起项目终端">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              <span>终端</span>
+            </button>
+            <button type="button" data-lsp-setup title="配置项目语言服务器 (LSP)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2"/></svg>
+              <span>LSP</span>
+            </button>
+          </div>
         </div>
       </div>
       <div class="harness-workspace">
@@ -389,18 +424,50 @@ export function initHerdrView(container, hooks = {}) {
       </div>
       <div data-pro-only id="project-terminal-grip" role="separator" aria-orientation="horizontal" aria-label="调整终端高度" tabindex="0"></div>
       <aside data-pro-only id="project-terminal-panel" hidden aria-label="项目终端">
-        <header><div data-terminal-tabs></div>
-          <button data-terminal-shell title="打开本地 Shell">＋ Shell</button>
-          <button data-terminal-problems>问题</button>
-          <button data-terminal-handoff>交给 Agent</button>
+        <header>
+          <div class="terminal-head-left">
+            <div data-terminal-tabs role="tablist" aria-label="终端标签"></div>
+            <button type="button" data-terminal-shell title="打开本地 Shell">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>Shell</span>
+            </button>
+          </div>
           <span data-terminal-status role="status"></span>
-          <button data-terminal-interrupt disabled title="向当前程序发送 Ctrl+C">中断</button>
-          <button data-terminal-cancel hidden title="结束任务及子进程">取消任务</button>
-          <button data-terminal-restart hidden>重新启动</button>
-          <button data-terminal-hide title="最小化，保留运行状态" aria-label="最小化终端">−</button>
-          <button data-terminal-close title="关闭并结束当前终端" aria-label="关闭并结束当前终端">×</button>
+          <div class="terminal-head-actions">
+            <button type="button" data-terminal-problems>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><circle cx="12" cy="16" r=".8" fill="currentColor"/></svg>
+              <span data-problems-label>问题 0</span>
+            </button>
+            <button type="button" data-terminal-handoff title="将日志和定位信息交给 Agent 分析">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8Z"/></svg>
+              <span>交给 Agent</span>
+            </button>
+            <span class="project-tools-sep" aria-hidden="true"></span>
+            <button type="button" data-terminal-interrupt disabled title="向当前程序发送 Ctrl+C">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+              <span>中断</span>
+            </button>
+            <button type="button" data-terminal-cancel hidden title="结束任务及子进程">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6m0-6 6 6"/></svg>
+              <span>取消</span>
+            </button>
+            <button type="button" data-terminal-restart hidden title="重新运行当前任务">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><polyline points="20.5 3.5 20.5 8.5 15.5 8.5"/></svg>
+              <span>重启</span>
+            </button>
+            <span class="project-tools-sep" aria-hidden="true"></span>
+            <button type="button" class="is-icon-only" data-terminal-hide title="最小化，保留运行状态" aria-label="最小化终端">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="12" x2="18" y2="12"/></svg>
+            </button>
+            <button type="button" class="is-icon-only" data-terminal-close title="关闭并结束当前终端" aria-label="关闭并结束当前终端">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
         </header>
-        <div class="terminal-meta"><span data-terminal-cwd></span><button data-terminal-location hidden></button></div>
+        <div class="terminal-meta">
+          <span data-terminal-cwd></span>
+          <button type="button" data-terminal-location hidden></button>
+        </div>
         <div data-terminal-issues hidden></div>
         <div data-terminal-screen></div>
       </aside>
@@ -1420,7 +1487,8 @@ export function initHerdrView(container, hooks = {}) {
     const cwd = isProMode() && selectedLocalProject();
     const sid = store.herdr.selectedSessionId;
     const id = activeSubView==="chat" && sid?.startsWith("chat-") ? sid : "project:"+cwd;
-    projectLayout.sync(cwd ? {id,cwd} : null);
+    const mainLabel = activeSubView.startsWith("project:") ? "项目" : "会话";
+    projectLayout.sync(cwd ? {id,cwd,mainLabel} : null);
   }
   const devBrowser = installDevBrowser(container);
   window.addEventListener("dev-browser-error",e=>library.notify(e.detail));

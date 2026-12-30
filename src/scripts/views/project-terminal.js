@@ -31,6 +31,62 @@ function encode(bytes) {
 }
 function decode(data) {return Uint8Array.from(atob(data), ch=>ch.charCodeAt(0));}
 
+const darkQuery = window.matchMedia?.("(prefers-color-scheme: dark)");
+function isDarkSurface() {
+  const mode = document.documentElement.dataset.theme;
+  return mode === "dark" || (mode !== "light" && !!darkQuery?.matches);
+}
+function terminalTheme() {
+  if (isDarkSurface()) {
+    return {
+      background: "#141924",
+      foreground: "#e5eaf2",
+      cursor: "#d47aa6",
+      cursorAccent: "#0f172a",
+      selectionBackground: "rgba(212, 122, 166, 0.24)",
+      black: "#1e2636",
+      red: "#f87171",
+      green: "#6ccb5f",
+      yellow: "#f0c975",
+      blue: "#7ab4f8",
+      magenta: "#e7a2c4",
+      cyan: "#67d4e8",
+      white: "#e2e8f0",
+      brightBlack: "#64748b",
+      brightRed: "#fca5a5",
+      brightGreen: "#86efac",
+      brightYellow: "#fde68a",
+      brightBlue: "#93c5fd",
+      brightMagenta: "#f5c2db",
+      brightCyan: "#a5f3fc",
+      brightWhite: "#f8fafc",
+    };
+  }
+  return {
+    background: "#f6f8fc",
+    foreground: "#1e293b",
+    cursor: "#0067c0",
+    cursorAccent: "#ffffff",
+    selectionBackground: "rgba(0, 103, 192, 0.18)",
+    black: "#1e293b",
+    red: "#c42b1c",
+    green: "#0f7b0f",
+    yellow: "#a16207",
+    blue: "#0067c0",
+    magenta: "#8b3dbf",
+    cyan: "#0e7490",
+    white: "#cbd5e1",
+    brightBlack: "#64748b",
+    brightRed: "#dc2626",
+    brightGreen: "#15803d",
+    brightYellow: "#b45309",
+    brightBlue: "#2563eb",
+    brightMagenta: "#9333ea",
+    brightCyan: "#0891b2",
+    brightWhite: "#f8fafc",
+  };
+}
+
 export function installProjectTerminal(container,{targetFor,notify}) {
   const panel = container.querySelector("#project-terminal-panel");
   const trigger = container.querySelector("#project-terminal-open");
@@ -39,6 +95,14 @@ export function installProjectTerminal(container,{targetFor,notify}) {
   const runs = new Map(), active = new Map(), names = {shell:"Shell",...taskNames};
   const tasks = [...container.querySelectorAll(".project-tools [data-task]")];
   let context, visible = false, lifecycle = Promise.resolve();
+  function syncTheme() {
+    const theme = terminalTheme();
+    for (const run of runs.values()) {
+      if (run.term) run.term.options.theme = theme;
+    }
+  }
+  new MutationObserver(syncTheme).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+  darkQuery?.addEventListener?.("change",syncTheme);
   const key = (id,kind) => JSON.stringify([id,kind]);
   const selected = () => context && runs.get(active.get(context.id));
   const queue = fn => {lifecycle=lifecycle.then(fn,fn).catch(e=>notify(String(e?.message || e)));};
@@ -54,9 +118,11 @@ export function installProjectTerminal(container,{targetFor,notify}) {
   }
   function paintIssues(run) {
     const issues = button("issues"), stop = run?.output?.stop, rows = run?.output?.issues || [];
-    button("problems").textContent = "问题 "+rows.length;
-    button("problems").disabled = !rows.length;
-    button("problems").setAttribute("aria-pressed",String(!!run?.showIssues));
+    const problemsBtn = button("problems");
+    (problemsBtn.querySelector("[data-problems-label]") || problemsBtn).textContent = "问题 "+rows.length;
+    problemsBtn.disabled = !rows.length;
+    problemsBtn.dataset.hasIssues = rows.length ? "true" : "false";
+    problemsBtn.setAttribute("aria-pressed",String(!!run?.showIssues));
     issues.hidden = !rows.length || !run?.showIssues;
     issues.replaceChildren();
     if (!issues.hidden) {
@@ -81,6 +147,9 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     trigger.hidden = !context;
     panel.hidden = !context || !visible;
     trigger.setAttribute("aria-expanded",String(!panel.hidden));
+    const ownerRuns = context ? [...runs.values()].filter(item => item.owner===context.id) : [];
+    trigger.dataset.state = ownerRuns.some(item => item.state==="running") ? "running" :
+      ownerRuns.some(item => item.state==="failed") ? "failed" : "";
     for (const task of tasks) {
       const job = context && runs.get(key(context.id,task.dataset.task));
       task.dataset.state = job?.state || "";
@@ -91,9 +160,12 @@ export function installProjectTerminal(container,{targetFor,notify}) {
       item.screen.hidden = item!==run;
       if (item.owner!==context?.id) continue;
       const tab = document.createElement("button");
+      tab.type = "button";
+      tab.setAttribute("role","tab");
       tab.textContent = names[item.kind];
       tab.title = item.message;
       tab.setAttribute("aria-pressed",String(item===run));
+      tab.setAttribute("aria-selected",String(item===run));
       tab.dataset.slot = item.kind;
       tab.dataset.state = item.state;
       tab.onclick = () => focus(item);
@@ -197,9 +269,9 @@ export function installProjectTerminal(container,{targetFor,notify}) {
       await loadEmulator();
       if (!current(ctx)) return await close(run);
       run.term=new globalThis.Terminal({
-        cursorBlink:true,fontSize:13,scrollback:3000,
-        fontFamily:'"Cascadia Mono", Consolas, monospace',
-        theme:{background:"#101720",foreground:"#e2e8f1",cursor:"#93c5fd",selectionBackground:"#344963"},
+        cursorBlink:true,fontSize:12.5,lineHeight:1.35,scrollback:3000,
+        fontFamily:'"Cascadia Code", "Cascadia Mono", Consolas, monospace',
+        theme:terminalTheme(),
       });
       run.fit=new globalThis.FitAddon.FitAddon();
       run.term.loadAddon(run.fit);
