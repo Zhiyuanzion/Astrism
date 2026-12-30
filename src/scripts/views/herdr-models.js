@@ -386,12 +386,13 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         .map((entry, idx) => {
           if (!entry.grouped) {
             const o = entry.option;
-            const active = o.value === currentModel;
+            const active = o.value === currentModel || (entry.isOrchestrator && isOrchestratorModel(currentModel));
+            const isDefault = o.value === cached?.configuredModel || (entry.isOrchestrator && isOrchestratorModel(cached?.configuredModel));
             const label = shortModelName(o.label);
             return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}"
               title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
               <span class="mtp-name">${escapeHtml(label)}<small>${escapeHtml(o.sub)}</small></span>
-              ${o.value === cached?.configuredModel ? '<span class="mtp-default">默认</span>' : ""}
+              ${isDefault ? '<span class="mtp-default">默认</span>' : ""}
               ${active ? messageIcon("done") : ""}
             </button>`;
           }

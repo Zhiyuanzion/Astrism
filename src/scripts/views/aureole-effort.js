@@ -434,7 +434,6 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
     const pos = visible.indexOf(idx);
     if (pos < 0) return "0%";
     if (visible.length === 1) return "100%";
-    if (pos === 0) return "20px";
     const r = pos / (visible.length - 1);
     return `calc(20px + ${r} * (100% - 20px))`;
   };

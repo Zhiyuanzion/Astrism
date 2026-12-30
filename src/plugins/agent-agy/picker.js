@@ -60,7 +60,25 @@ export function parseEmbeddedEffortOption(option) {
 export function groupEmbeddedModelOptions(options) {
   const groups = [];
   const byBase = new Map();
+  const orchOptions = options.filter((opt) => isOrchestratorModel(opt?.value, opt?.label));
+  const primaryOrch = orchOptions.find((opt) => String(opt.value || "").trim().toLowerCase() === "orchestrator") || orchOptions[0] || null;
+  let orchInserted = false;
   for (const opt of options) {
+    if (isOrchestratorModel(opt?.value, opt?.label)) {
+      if (!orchInserted && primaryOrch) {
+        orchInserted = true;
+        groups.push({
+          grouped: false,
+          isOrchestrator: true,
+          option: {
+            ...primaryOrch,
+            label: "Orchestrator",
+            sub: "规划 + 执行",
+          },
+        });
+      }
+      continue;
+    }
     const parsed = parseEmbeddedEffortOption(opt);
     if (!parsed) {
       groups.push({ grouped: false, option: opt });
@@ -125,15 +143,25 @@ function baseFamiliesFromOptions(options) {
   return families;
 }
 
+const ORCH_PLAN_RE = /\b(neon|carbon|opus)\b/i;
+const ORCH_EXEC_RE = /\b(neon|helium|hydrogen|sonnet)\b/i;
+
+function filterOrchFamilies(families, role) {
+  const re = role === "plan" ? ORCH_PLAN_RE : ORCH_EXEC_RE;
+  const matched = families.filter((f) => re.test(`${f.id} ${f.label}`));
+  return matched.length ? matched : families;
+}
+
 function defaultOrchFamily(modelId, families, role) {
-  if (!families.length) return { id: "gemini-4-neon", label: "Gemini Neon", levels: DEFAULT_ORCH_LEVELS };
+  const scoped = filterOrchFamilies(families, role);
+  if (!scoped.length) return { id: role === "plan" ? "gemini-4-neon" : "gemini-4-helium", label: role === "plan" ? "Gemini Neon" : "Gemini Helium", levels: DEFAULT_ORCH_LEVELS };
   const id = String(modelId || "").toLowerCase();
-  const find = (pat) => families.find((f) => f.id.toLowerCase().includes(pat) || f.label.toLowerCase().includes(pat));
+  const find = (pat) => scoped.find((f) => f.id.toLowerCase().includes(pat) || f.label.toLowerCase().includes(pat));
   if (role === "plan") {
-    if (id.includes("neon")) return find("neon") || families[0];
-    return find("carbon") || families[0];
+    if (id.includes("carbon")) return find("carbon") || scoped[0];
+    return find("neon") || find("carbon") || scoped[0];
   }
-  return find("carbon") || find("helium") || families[0];
+  return find("helium") || find("hydrogen") || find("neon") || scoped[0];
 }
 
 export function parseOrchestratorThinking(thinking, modelId, options = []) {
@@ -142,9 +170,9 @@ export function parseOrchestratorThinking(thinking, modelId, options = []) {
   const defExec = defaultOrchFamily(modelId, families, "exec");
   const state = {
     planModel: defPlan.id,
-    planEffort: defPlan.levels.includes("high") ? "high" : (defPlan.levels[0] || "high"),
+    planEffort: defPlan.levels.includes("medium") ? "medium" : (defPlan.levels.includes("high") ? "high" : (defPlan.levels[0] || "medium")),
     execModel: defExec.id,
-    execEffort: defExec.levels.includes("medium") ? "medium" : (defExec.levels[0] || "medium"),
+    execEffort: defExec.levels.includes("high") ? "high" : (defExec.levels.includes("medium") ? "medium" : (defExec.levels[0] || "high")),
   };
   const raw = String(thinking || "").trim();
   if (raw) {
@@ -162,6 +190,14 @@ export function parseOrchestratorThinking(thinking, modelId, options = []) {
         state.execEffort = eff;
       }
     }
+  }
+  const planList = filterOrchFamilies(families, "plan");
+  const execList = filterOrchFamilies(families, "exec");
+  if (planList.length && !planList.some((f) => f.id === state.planModel)) {
+    state.planModel = defPlan.id;
+  }
+  if (execList.length && !execList.some((f) => f.id === state.execModel)) {
+    state.execModel = defExec.id;
   }
   return { ...state, families };
 }
@@ -208,7 +244,7 @@ export const agyPicker = {
       const pLabel = EMBEDDED_EFFORT_DISPLAY[parsed.planEffort] || parsed.planEffort;
       const eLabel = EMBEDDED_EFFORT_DISPLAY[parsed.execEffort] || parsed.execEffort;
       return {
-        label: selected?.label || currentModel,
+        label: "Orchestrator",
         level: `规 ${pLabel} · 执 ${eLabel}`,
       };
     }
@@ -226,6 +262,20 @@ export const agyPicker = {
   paintEffort({ levelsHost, currentModel, currentThinking, options, mountOrbit, onUpdate }) {
     if (isOrchestratorModel(currentModel)) {
       levelsHost.hidden = false;
+      levelsHost.classList.remove(
+        "aureole-effort",
+        "is-max",
+        "is-ultra",
+        "is-peak",
+        "is-persistent",
+        "is-hypernova",
+        "is-kimi-staff",
+        "is-kimi-notes",
+        "is-hypernova-entering",
+        "is-hypernova-exiting",
+        "is-persistent-entering",
+        "is-persistent-exiting"
+      );
       const parsed = parseOrchestratorThinking(currentThinking, currentModel, options);
       const families = parsed.families;
 
@@ -235,6 +285,7 @@ export const agyPicker = {
             <div class="agy-orch-lane-bar">
               <span class="agy-orch-tag">规划</span>
               <div class="agy-orch-select-host" data-orch-model="plan" aria-label="规划模型"></div>
+              <span class="agy-orch-effort-pill" data-orch-effort="plan"></span>
             </div>
             <div class="agy-orch-orbit" data-orch-orbit="plan"></div>
           </div>
@@ -242,6 +293,7 @@ export const agyPicker = {
             <div class="agy-orch-lane-bar">
               <span class="agy-orch-tag">执行</span>
               <div class="agy-orch-select-host" data-orch-model="exec" aria-label="执行模型"></div>
+              <span class="agy-orch-effort-pill" data-orch-effort="exec"></span>
             </div>
             <div class="agy-orch-orbit" data-orch-orbit="exec"></div>
           </div>
@@ -249,13 +301,19 @@ export const agyPicker = {
 
         const planHost = levelsHost.querySelector('[data-orch-model="plan"]');
         const execHost = levelsHost.querySelector('[data-orch-model="exec"]');
+        const planEffortEl = levelsHost.querySelector('[data-orch-effort="plan"]');
+        const execEffortEl = levelsHost.querySelector('[data-orch-effort="exec"]');
         const planOrbitEl = levelsHost.querySelector('[data-orch-orbit="plan"]');
         const execOrbitEl = levelsHost.querySelector('[data-orch-orbit="exec"]');
 
         const ctrl = {
           state: parsed,
+          currentModel,
+          onUpdate,
           planHost,
           execHost,
+          planEffortEl,
+          execEffortEl,
           planPicker: null,
           execPicker: null,
           planOrbit: null,
@@ -266,7 +324,7 @@ export const agyPicker = {
 
         const emit = () => {
           const nextThinking = serializeOrchestratorThinking(ctrl.state);
-          onUpdate(currentModel, nextThinking, { preservePicker: true });
+          ctrl.onUpdate(ctrl.currentModel, nextThinking, { preservePicker: true });
         };
         ctrl.emit = emit;
 
@@ -307,6 +365,8 @@ export const agyPicker = {
       }
 
       const ctrl = levelsHost._agyOrch;
+      ctrl.currentModel = currentModel;
+      ctrl.onUpdate = onUpdate;
       ctrl.state = {
         planModel: parsed.planModel,
         planEffort: parsed.planEffort,
@@ -316,29 +376,38 @@ export const agyPicker = {
       ctrl.families = families;
 
       const syncPicker = (hostEl, pickerKey, role, currentVal) => {
-        const list = families.length
-          ? families
+        const scoped = filterOrchFamilies(families, role);
+        const list = scoped.length
+          ? scoped
           : [{ id: currentVal, label: currentVal, levels: DEFAULT_ORCH_LEVELS }];
+        const activeVal = list.some((f) => f.id === currentVal) ? currentVal : list[0].id;
         const sig = list.map((f) => f.id).join("|");
         if (hostEl.dataset.sig !== sig || !ctrl[pickerKey]) {
           hostEl.dataset.sig = sig;
           ctrl[pickerKey] = mountPopoverSelect(hostEl, {
-            value: currentVal,
+            value: activeVal,
             options: list.map((f) => ({ value: f.id, label: f.label })),
             placeholder: role === "plan" ? "规划模型" : "执行模型",
             compact: true,
             searchable: list.length > 8,
-            dropDirection: "down",
+            dropDirection: role === "exec" ? "up" : "down",
             onChange: (nextId) => ctrl.applyModel(role, nextId),
           });
           const trigger = hostEl.querySelector(".popover-select-trigger");
           if (trigger) trigger.setAttribute("aria-label", role === "plan" ? "规划模型" : "执行模型");
-        } else if (list.some((f) => f.id === currentVal)) {
-          ctrl[pickerKey].setValue(currentVal);
+        } else if (list.some((f) => f.id === activeVal)) {
+          ctrl[pickerKey].setValue(activeVal);
         }
       };
       syncPicker(ctrl.planHost, "planPicker", "plan", parsed.planModel);
       syncPicker(ctrl.execHost, "execPicker", "exec", parsed.execModel);
+
+      if (ctrl.planEffortEl) {
+        ctrl.planEffortEl.textContent = EMBEDDED_EFFORT_DISPLAY[parsed.planEffort] || parsed.planEffort;
+      }
+      if (ctrl.execEffortEl) {
+        ctrl.execEffortEl.textContent = EMBEDDED_EFFORT_DISPLAY[parsed.execEffort] || parsed.execEffort;
+      }
 
       const planFam = families.find((f) => f.id === parsed.planModel);
       const execFam = families.find((f) => f.id === parsed.execModel);
