@@ -5495,12 +5495,16 @@ export function initHerdrView(container, hooks = {}) {
       summary: String(payload.summary || ""),
       status: String(payload.status || "running"),
       detail: payload.detail ? String(payload.detail) : "",
+      ref_id: payload.ref_id ? String(payload.ref_id) : "",
     };
     const idx = id ? list.findIndex((t) => t.id === id) : -1;
     if (idx >= 0) list[idx] = item;
     else list.push(item);
     store.stella.streamingTools = list;
-    if (activeSubView === "chief") subpanelPaneEl.__orchStreamChief?.();
+    if (activeSubView === "chief") {
+      subpanelPaneEl.__orchStreamChief?.();
+      subpanelPaneEl.__orchPaintDrawer?.();
+    }
   });
 
   api.listen("galaxia-delta", ({ payload }) => {

@@ -89,7 +89,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
           <div class="stella-drawer-tabs" id="chief-drawer-tabs" style="grid-template-columns:repeat(4,1fr);">
             <button class="tab-btn ${sharedUiState.chiefDrawerTab === "cloud" ? "is-active" : ""}" data-tab="cloud">云图</button>
             <button class="tab-btn ${sharedUiState.chiefDrawerTab === "docs" ? "is-active" : ""}" data-tab="docs">档案 MD</button>
-            <button class="tab-btn ${sharedUiState.chiefDrawerTab === "missions" ? "is-active" : ""}" data-tab="missions">任务</button>
+            <button class="tab-btn ${sharedUiState.chiefDrawerTab === "missions" ? "is-active" : ""}" data-tab="missions">动态<span class="stella-tab-live-dot" id="chief-activity-dot" hidden></span></button>
             <button class="tab-btn ${sharedUiState.chiefDrawerTab === "schedules" ? "is-active" : ""}" data-tab="schedules">定时</button>
           </div>
           <div class="stella-drawer-body" id="chief-drawer-body"></div>
@@ -278,13 +278,43 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       .catch(() => {});
   }
 
+  function syncActivityLiveDot() {
+    const dot = drawerTabsEl.querySelector("#chief-activity-dot");
+    if (!dot) return;
+    const hasLiveTool = Boolean(store.stella.thinking && (store.stella.streamingTools || []).length);
+    const hasLiveMission = (store.stella.missions || []).some(
+      (m) => m.status === "active" || (m.steps || []).some((s) => s.status === "pending" || s.status === "dispatched")
+    );
+    const hasLiveSched = (store.stella.schedules || []).some((s) => s.last_status === "运行中");
+    const hasLiveRoom = (store.stella.swarm_rooms || []).some(
+      (r) => ["planning", "running", "working"].includes(r.hive?.status) || (r.members || []).some((m) => m.status === "working")
+    );
+    dot.hidden = !(hasLiveTool || hasLiveMission || hasLiveSched || hasLiveRoom);
+  }
+
   function paintDrawerBody() {
     for (const b of drawerTabsEl.querySelectorAll("[data-tab]")) {
       b.classList.toggle("is-active", b.dataset.tab === sharedUiState.chiefDrawerTab);
     }
-    drawerBodyEl.innerHTML = renderDrawerBodyHtml(sharedUiState.chiefDrawerTab, sharedUiState);
-    wireDrawerInteractions(drawerBodyEl, sharedUiState, paintDrawerBody, { openHerdrSession });
+    syncActivityLiveDot();
+    drawerBodyEl.innerHTML = renderDrawerBodyHtml(sharedUiState.chiefDrawerTab, sharedUiState, {
+      agentDisplayName,
+    });
+    wireDrawerInteractions(drawerBodyEl, sharedUiState, paintDrawerBody, {
+      openHerdrSession,
+      openGalaxiaRoom,
+      agentSvg,
+      agentDisplayName,
+    });
   }
+  paneEl.__orchPaintDrawer = () => {
+    if (!drawerBodyEl.isConnected) return;
+    syncActivityLiveDot();
+    if (sharedUiState.chiefDrawerTab !== "missions" && sharedUiState.chiefDrawerTab !== "schedules") return;
+    const editing = drawerBodyEl.contains(document.activeElement) &&
+      document.activeElement.matches("input, textarea");
+    if (!editing) paintDrawerBody();
+  };
 
   function buildToolTracesHtml(traces, { live = false } = {}) {
     if (!Array.isArray(traces) || !traces.length) return "";
@@ -645,6 +675,9 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       pickerCatalog = gateway()?.models;
       pickerMode = gateway()?.settings?.magpieEnabled;
       mountChiefModelPicker();
+    }
+    if (topic === "stella" && drawerBodyEl.isConnected) {
+      paneEl.__orchPaintDrawer?.();
     }
     if (topic === "stella-docs" && sharedUiState.chiefDrawerTab === "docs" && drawerBodyEl.isConnected) {
       paintDrawerBody();

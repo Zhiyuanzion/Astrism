@@ -1294,6 +1294,15 @@ pub(crate) async fn stella_ask_brain(
                     detail.clone().unwrap_or_else(|| summary.clone()),
                     Some(&tool_content),
                 );
+                let ref_id = if status == "done"
+                    && matches!(tc.name.as_str(), "create_agent_session" | "send_to_session")
+                {
+                    serde_json::from_str::<Value>(&tool_content)
+                        .ok()
+                        .and_then(|v| v.get("session_id").and_then(Value::as_str).map(str::to_string))
+                } else {
+                    None
+                };
                 let trace = StellaToolTrace {
                     id: trace_id,
                     name: tc.name.clone(),
@@ -1301,6 +1310,7 @@ pub(crate) async fn stella_ask_brain(
                     summary,
                     status,
                     detail,
+                    ref_id,
                 };
                 let mut event = json!(&trace);
                 event["turn_id"] = json!(turn_state.id);
