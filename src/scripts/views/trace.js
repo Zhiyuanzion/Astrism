@@ -68,7 +68,7 @@ function contextBlocks(payload) {
   return blocks;
 }
 
-function renderRequest(trace, requestIndex, selectedBlock) {
+function renderRequest(trace, requestIndex) {
   const requests = trace.requests || [];
   if (!requests.length) return '<div class="tr-request-note">此通道未公开模型请求及 Token 遥测。</div>';
   const req = requests[requestIndex] || requests[requests.length - 1];
@@ -82,13 +82,12 @@ function renderRequest(trace, requestIndex, selectedBlock) {
   const pct = used != null && windowTokens ? Math.min(100, used / windowTokens * 100) : null;
   const remain = used != null && windowTokens ? Math.max(0, windowTokens - used) : null;
   const breakdownTotal = blocks.reduce((sum, block) => sum + block.bytes, 0);
-  const active = selectedBlock != null ? blocks[selectedBlock] : null;
   const elapsed = req.duration_ms;
   const ttft = req.ttft_ms;
   const stream = elapsed != null && ttft != null && elapsed >= ttft ? elapsed - ttft : null;
   const timeline = elapsed > 0 && stream != null ? `<div class="tr-timing-bar"><i style="width:${Math.max(0,ttft/elapsed*100)}%"></i><i class="tr-stream-bar" style="width:${stream/elapsed*100}%"></i></div>` : "";
   const stat = (title, value) => `<div class="tr-kv"><span>${title}</span><strong>${esc(value)}</strong></div>`;
-  const blockTile = (block,i) => `<button type="button" class="tr-context-tile kind-${block.kind}${selectedBlock===i?" is-selected":""}" data-context-block="${i}" title="${esc(block.label)} · ~${tokenFormat(Math.ceil(block.bytes/3))} token" style="flex-grow:${block.bytes}"><b>${esc(block.label)}</b><small>~${tokenFormat(Math.ceil(block.bytes/3))}</small></button>`;
+  const blockTile = (block,i) => `<button type="button" class="tr-context-tile kind-${block.kind}" data-context-block="${i}" title="${esc(block.label)} · ~${tokenFormat(Math.ceil(block.bytes/3))} token" style="flex-grow:${block.bytes}"><b>${esc(block.label)}</b><small>~${tokenFormat(Math.ceil(block.bytes/3))}</small></button>`;
   return `<section class="tr-request-card">
     <div class="tr-request-head"><h3>模型请求 <small>${requests.length} 次</small></h3><div class="tr-request-tabs">${requests.map((row,i)=>`<button type="button" class="btn btn-sm ${i === requestIndex ? "is-active":""}" data-request-index="${i}">${i+1} · ${esc(fmtDur(row.duration_ms))}</button>`).join("")}</div></div>
     <div class="tr-request-provider">${esc(req.provider)} · <b>${esc(req.model)}</b> · ${esc(statusLabel(req.status))}</div>
@@ -105,7 +104,7 @@ function renderRequest(trace, requestIndex, selectedBlock) {
     ${blocks.length?`<div class="tr-context-map"><header>上下文组成 <small>色块按 JSON 字节比例（为可读性放大） · 分项 token 估算</small></header>
       <div class="tr-window-map"><div class="tr-context-tiles" style="flex:${pct==null?1:Math.max(.001,pct)}">${blocks.map(blockTile).join("")}</div>${remain>0&&pct!=null?`<div class="tr-window-remain" style="flex:${100-pct}">剩余空间<br/>${tokenFormat(remain)}</div>`:""}</div>
       <div class="tr-legend">${Object.entries(BLOCK_LABELS).map(([kind,label])=>{const count=blocks.filter(b=>b.kind===kind).reduce((a,b)=>a+b.bytes,0);return `<span class="kind-${kind}"><i></i>${label} · ${breakdownTotal?(count/breakdownTotal*100).toFixed(1):0}%</span>`;}).join("")}</div>
-      ${active?`<div class="tr-block-detail"><b>${esc(BLOCK_LABELS[active.kind])} · ${esc(active.label)}</b><pre>${esc(jsonText(active.content))}</pre></div>`:"<small>点击色块查看具体内容</small>"}</div>`:""}
+      <small>点击色块查看具体内容</small></div>`:""}
     ${req.request?`<details class="tr-preview"><summary>完整请求 JSON（不含认证头）</summary><pre>${esc(jsonText(req.request))}</pre></details>`:""}
     ${req.response?`<details class="tr-preview"><summary>模型回复与工具调用</summary><pre>${esc(jsonText(req.response))}</pre></details>`:""}
     ${trace.archived?'<div class="tr-request-note">历史摘要 · 原始请求与回复仅保留在当前应用运行期间</div>':""}
@@ -117,11 +116,40 @@ export function initTrace(root) {
   let traces = [];
   let selectedId = null;
   let requestIndex = null;
-  let selectedBlock = null;
+  let blockDialog = null;
   let filterCaller = "all";
   let listener = null;
   let epoch = 0;
   let refreshTimer = null;
+
+  function openBlockDialog(block) {
+    if (blockDialog?.open) blockDialog.close();
+    const dialog = document.createElement("dialog");
+    blockDialog = dialog;
+    dialog.className = "panel-file-view tr-context-dialog";
+    dialog.setAttribute("aria-labelledby", "tr-context-title");
+    dialog.innerHTML = `<header><strong id="tr-context-title">${esc(BLOCK_LABELS[block.kind])} · ${esc(block.label)}</strong><button type="button" class="btn btn-sm" data-copy-block>复制内容</button><button type="button" class="btn btn-sm" data-close-block autofocus>关闭</button></header><div class="panel-file-body"><pre></pre></div><footer><span role="status"></span></footer>`;
+    const content = jsonText(block.content);
+    dialog.querySelector("pre").textContent = content;
+    dialog.querySelector("[data-close-block]").onclick = () => dialog.close();
+    dialog.querySelector("[data-copy-block]").onclick = async () => {
+      const status = dialog.querySelector("[role=status]");
+      try { await api.copyText(content); status.textContent = "已复制"; }
+      catch (err) { status.textContent = String(err?.message || err); }
+    };
+    dialog.addEventListener("click", event => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right ||
+          event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    });
+    dialog.addEventListener("close", () => {
+      if (blockDialog === dialog) blockDialog = null;
+      dialog.remove();
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
 
   async function load() {
     const id = ++epoch;
@@ -133,7 +161,7 @@ export function initTrace(root) {
       if (!selectedId || !traces.some((t) => t.id === selectedId)) {
         const filtered = filteredTraces();
         selectedId = filtered[0]?.id || null;
-        requestIndex = selectedBlock = null;
+        requestIndex = null;
       }
       render();
     } catch (err) {
@@ -227,7 +255,7 @@ export function initTrace(root) {
         <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
       </div>
       ${trace.prompt && !trace.archived ? `<details class="tr-preview"><summary>完整用户输入</summary><pre>${esc(trace.prompt)}</pre></details>` : ""}
-      ${renderRequest(trace, Math.min(requestIndex ?? (trace.requests?.length || 1)-1, Math.max(0,(trace.requests?.length||1)-1)), selectedBlock)}
+      ${renderRequest(trace, Math.min(requestIndex ?? (trace.requests?.length || 1)-1, Math.max(0,(trace.requests?.length||1)-1)))}
       <div class="tr-flow">
         <h3 class="tr-flow-title">调用组件与上下文流转链路</h3>
         ${entryNode}
@@ -240,7 +268,7 @@ export function initTrace(root) {
   function render() {
     const items = filteredTraces();
     const active = items.find((t) => t.id === selectedId) || items[0] || null;
-    if (active && active.id !== selectedId) { selectedId = active.id; requestIndex = selectedBlock = null; }
+    if (active && active.id !== selectedId) { selectedId = active.id; requestIndex = null; }
 
     const filterHtml = Object.entries(CALLER_LABELS)
       .map(
@@ -311,14 +339,21 @@ export function initTrace(root) {
     const itemBtn = ev.target.closest("[data-trace-id]");
     if (itemBtn) {
       selectedId = itemBtn.getAttribute("data-trace-id");
-      requestIndex = selectedBlock = null;
+      requestIndex = null;
       render();
       return;
     }
     const reqBtn = ev.target.closest("[data-request-index]");
-    if (reqBtn) { requestIndex = Number(reqBtn.dataset.requestIndex); selectedBlock = null; render(); return; }
+    if (reqBtn) { requestIndex = Number(reqBtn.dataset.requestIndex); render(); return; }
     const blockBtn = ev.target.closest("[data-context-block]");
-    if (blockBtn) { selectedBlock = Number(blockBtn.dataset.contextBlock); render(); return; }
+    if (blockBtn) {
+      const trace = traces.find(t => t.id === selectedId);
+      const requests = trace?.requests || [];
+      const request = requests[Math.min(requestIndex ?? requests.length - 1, requests.length - 1)];
+      const block = contextBlocks(request?.request)[Number(blockBtn.dataset.contextBlock)];
+      if (block) openBlockDialog(block);
+      return;
+    }
     const actionBtn = ev.target.closest("[data-action]");
     if (actionBtn) {
       const act = actionBtn.getAttribute("data-action");
@@ -357,6 +392,7 @@ export function initTrace(root) {
       load();
     },
     hide() {
+      if (blockDialog?.open) blockDialog.close();
       visible = false;
       ++epoch;
       clearTimeout(refreshTimer);

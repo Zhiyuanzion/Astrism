@@ -380,5 +380,6 @@
 .kind-system { --kind-color:#8b68db }.kind-tools { --kind-color:#219ba4 }.kind-result { --kind-color:#cf8734 }.kind-conversation { --kind-color:#4579d3 }
 .tr-legend { display:flex; flex-wrap:wrap; gap:14px; font-size:11px; color:var(--ink-muted,#777) }
 .tr-legend i { display:inline-block; width:8px;height:8px;border-radius:2px;background:var(--kind-color);margin-right:5px }
-.tr-block-detail { border:1px solid var(--line); border-radius:8px; padding:10px; min-width:0 }
-.tr-block-detail pre,.tr-request-card pre { max-height:420px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--font-mono,monospace); font-size:12px }
+.tr-context-dialog .panel-file-body { display:block; min-height:0; }
+.tr-context-dialog pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--font-mono,monospace); font-size:12px; }
+.tr-request-card pre { max-height:420px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--font-mono,monospace); font-size:12px }
