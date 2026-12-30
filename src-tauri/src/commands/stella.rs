@@ -696,7 +696,7 @@ fn target_agent(target: &str, brain_agent: &str) -> String {
 
 #[derive(Clone)]
 enum PromptEvents {
-    Brain(AppHandle, Arc<BrainTurn>),
+    Brain(AppHandle, Arc<BrainTurn>, super::agent_engine::TraceHandle),
     Galaxia {
         chain: GalaxiaChain,
         member_id: Option<String>,
@@ -708,7 +708,7 @@ enum PromptEvents {
 impl PromptEvents {
     async fn is_active(&self) -> bool {
         match self {
-            Self::Brain(_, _) => true,
+            Self::Brain(_, _, _) => true,
             Self::Galaxia {
                 chain, member_id, ..
             } => {
@@ -728,7 +728,7 @@ impl PromptEvents {
 
     async fn emit_delta(&self, delta: &str, accumulated: &str) {
         match self {
-            Self::Brain(app, turn) => {
+            Self::Brain(app, turn, _) => {
                 turn.record(accumulated);
                 let _ = app.emit(
                     "stella-brain-delta",
@@ -854,8 +854,12 @@ async fn keyed_lock(
 }
 
 impl plugins::DeltaSink for PromptEvents {
+    fn trace(&self) -> Option<&super::agent_engine::TraceHandle> {
+        match self { Self::Brain(_, _, trace) => Some(trace), _ => None }
+    }
     fn request(&self, payload: &serde_json::Map<String, Value>) {
-        if let Self::Brain(_, turn) = self {
+        if let Self::Brain(_, turn, trace) = self {
+            trace.model_request_body(payload);
             let effort = payload
                 .get("reasoning_effort")
                 .and_then(Value::as_str)
@@ -876,7 +880,7 @@ impl plugins::DeltaSink for PromptEvents {
 
     fn emit_thinking<'a>(&'a self, delta: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let Self::Brain(app, turn) = self {
+            if let Self::Brain(app, turn, _) = self {
                 let accumulated = turn.append_thinking(delta);
                 let _ = app.emit(
                     "stella-brain-thinking",
@@ -1186,7 +1190,7 @@ pub(crate) async fn stella_ask_brain(
                 snapshot.brain_reasoning_effort.as_deref(),
                 api_messages.clone(),
                 tool_defs,
-                &PromptEvents::Brain(app.clone(), turn_state.clone()),
+                &PromptEvents::Brain(app.clone(), turn_state.clone(), stella_trace.clone()),
             )
             .await?;
             super::aureole_agent::context::check_response(&turn, &stella_trace)?;
@@ -1323,7 +1327,7 @@ pub(crate) async fn stella_ask_brain(
                 snapshot.brain_reasoning_effort.as_deref(),
                 api_messages,
                 None,
-                &PromptEvents::Brain(app.clone(), turn_state.clone()),
+                &PromptEvents::Brain(app.clone(), turn_state.clone(), stella_trace.clone()),
             )
             .await?;
             raw_reply = final_turn.content;

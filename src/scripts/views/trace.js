@@ -5,7 +5,7 @@ const CALLER_LABELS = {
   all: "全部",
   chat: "主聊天",
   stella: "Stella",
-  galaxia: "群聊",
+  swarm: "群聊",
   galaxia: "分光",
   background: "后台",
   mission: "任务",
@@ -42,10 +42,82 @@ function statusLabel(s) {
   return STATUS_LABELS[s] || s || "未知";
 }
 
+const tokenFormat = n => n == null ? "—" : Number(n).toLocaleString("zh-CN");
+const jsonText = value => JSON.stringify(value, null, 2);
+const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+const BLOCK_LABELS = { system: "系统提示词", tools: "工具定义", result: "工具结果", conversation: "会话内容" };
+
+function contextBlocks(payload) {
+  if (!payload) return [];
+  const blocks = [];
+  const add = (kind, label, content) => blocks.push({ kind, label, content, bytes: bytes(content) });
+  for (const key of ["system", "systemInstruction"]) if (payload[key] != null) add("system", key, payload[key]);
+  for (const def of payload.tools || []) {
+    if (Array.isArray(def.functionDeclarations)) {
+      for (const tool of def.functionDeclarations) add("tools", tool.name || "工具", tool);
+    } else add("tools", def.function?.name || def.name || "工具", def);
+  }
+  for (const [i, msg] of (payload.messages || payload.contents || []).entries()) {
+    const parts = Array.isArray(msg.content) ? msg.content : msg.parts || [];
+    const result = msg.role === "tool" || parts.some(p => p.type === "tool_result" || p.functionResponse);
+    const kind = ["developer", "system"].includes(msg.role) ? "system" : result ? "result" : "conversation";
+    const label = msg.name || msg.tool_call_id || parts.find(p => p.functionResponse)?.functionResponse?.name
+      || (msg.role || "内容") + " · " + (i + 1);
+    add(kind, label, msg);
+  }
+  return blocks;
+}
+
+function renderRequest(trace, requestIndex, selectedBlock) {
+  const requests = trace.requests || [];
+  if (!requests.length) return '<div class="tr-request-note">此通道未公开模型请求及 Token 遥测。</div>';
+  const req = requests[requestIndex] || requests[requests.length - 1];
+  const blocks = contextBlocks(req.request);
+  const reported = req.input_tokens != null;
+  const used = req.input_tokens ?? (req.request ? Math.ceil(bytes(req.request) / 3) : null);
+  const windowTokens = req.context_window || null;
+  const cache = req.cached_tokens;
+  const validCache = reported && cache != null && req.input_tokens >= cache;
+  const hit = validCache && req.input_tokens > 0 ? (100 * cache / req.input_tokens) : null;
+  const pct = used != null && windowTokens ? Math.min(100, used / windowTokens * 100) : null;
+  const remain = used != null && windowTokens ? Math.max(0, windowTokens - used) : null;
+  const breakdownTotal = blocks.reduce((sum, block) => sum + block.bytes, 0);
+  const active = selectedBlock != null ? blocks[selectedBlock] : null;
+  const elapsed = req.duration_ms;
+  const ttft = req.ttft_ms;
+  const stream = elapsed != null && ttft != null && elapsed >= ttft ? elapsed - ttft : null;
+  const timeline = elapsed > 0 && stream != null ? `<div class="tr-timing-bar"><i style="width:${Math.max(0,ttft/elapsed*100)}%"></i><i class="tr-stream-bar" style="width:${stream/elapsed*100}%"></i></div>` : "";
+  const stat = (title, value) => `<div class="tr-kv"><span>${title}</span><strong>${esc(value)}</strong></div>`;
+  const blockTile = (block,i) => `<button type="button" class="tr-context-tile kind-${block.kind}${selectedBlock===i?" is-selected":""}" data-context-block="${i}" title="${esc(block.label)} · ~${tokenFormat(Math.ceil(block.bytes/3))} token" style="flex-grow:${block.bytes}"><b>${esc(block.label)}</b><small>~${tokenFormat(Math.ceil(block.bytes/3))}</small></button>`;
+  return `<section class="tr-request-card">
+    <div class="tr-request-head"><h3>模型请求 <small>${requests.length} 次</small></h3><div class="tr-request-tabs">${requests.map((row,i)=>`<button type="button" class="btn btn-sm ${i === requestIndex ? "is-active":""}" data-request-index="${i}">${i+1} · ${esc(fmtDur(row.duration_ms))}</button>`).join("")}</div></div>
+    <div class="tr-request-provider">${esc(req.provider)} · <b>${esc(req.model)}</b> · ${esc(statusLabel(req.status))}</div>
+    <div class="tr-summary-grid">
+      ${stat("请求耗时",fmtDur(elapsed))}${stat("首 token",ttft==null?"—":fmtDur(ttft))}${stat("首 token 后",stream==null?"—":fmtDur(stream))}
+      ${stat("重试",tokenFormat(req.retried))}${stat("输出 token",tokenFormat(req.output_tokens))}${stat("输出速率（约）",stream>0&&req.output_tokens!=null?(req.output_tokens/stream*1000).toFixed(1)+" t/s":"—")}
+    </div>${timeline}
+    <div class="tr-context-overview">
+      <div class="tr-window"><span>上下文窗口 ${reported ? "(服务端输入 token)" : used==null?"":"(估算)"}</span><strong>${tokenFormat(used)} <small>/ ${tokenFormat(windowTokens)} token</small></strong>
+        <div class="tr-meter"><i style="width:${pct??0}%"></i></div><small>${pct==null?"容量未提供":pct.toFixed(1)+"% 已使用"} · 剩余 ${tokenFormat(remain)}</small></div>
+      <div class="tr-cache"><span>Prompt 缓存命中率</span><strong>${hit==null?"—":hit.toFixed(2)+"%"}</strong>
+        <div class="tr-meter"><i style="width:${hit==null?0:Math.min(100,hit)}%"></i></div><small>${validCache?tokenFormat(cache)+" 命中 · "+tokenFormat(req.input_tokens-cache)+" 新输入":"服务端未提供完整缓存统计"}</small></div>
+    </div>
+    ${blocks.length?`<div class="tr-context-map"><header>上下文组成 <small>色块按 JSON 字节比例（为可读性放大） · 分项 token 估算</small></header>
+      <div class="tr-window-map"><div class="tr-context-tiles" style="flex:${pct==null?1:Math.max(.001,pct)}">${blocks.map(blockTile).join("")}</div>${remain>0&&pct!=null?`<div class="tr-window-remain" style="flex:${100-pct}">剩余空间<br/>${tokenFormat(remain)}</div>`:""}</div>
+      <div class="tr-legend">${Object.entries(BLOCK_LABELS).map(([kind,label])=>{const count=blocks.filter(b=>b.kind===kind).reduce((a,b)=>a+b.bytes,0);return `<span class="kind-${kind}"><i></i>${label} · ${breakdownTotal?(count/breakdownTotal*100).toFixed(1):0}%</span>`;}).join("")}</div>
+      ${active?`<div class="tr-block-detail"><b>${esc(BLOCK_LABELS[active.kind])} · ${esc(active.label)}</b><pre>${esc(jsonText(active.content))}</pre></div>`:"<small>点击色块查看具体内容</small>"}</div>`:""}
+    ${req.request?`<details class="tr-preview"><summary>完整请求 JSON（不含认证头）</summary><pre>${esc(jsonText(req.request))}</pre></details>`:""}
+    ${req.response?`<details class="tr-preview"><summary>模型回复与工具调用</summary><pre>${esc(jsonText(req.response))}</pre></details>`:""}
+    ${trace.archived?'<div class="tr-request-note">历史摘要 · 原始请求与回复仅保留在当前应用运行期间</div>':""}
+  </section>`;
+}
+
 export function initTrace(root) {
   let visible = false;
   let traces = [];
   let selectedId = null;
+  let requestIndex = null;
+  let selectedBlock = null;
   let filterCaller = "all";
   let listener = null;
   let epoch = 0;
@@ -61,6 +133,7 @@ export function initTrace(root) {
       if (!selectedId || !traces.some((t) => t.id === selectedId)) {
         const filtered = filteredTraces();
         selectedId = filtered[0]?.id || null;
+        requestIndex = selectedBlock = null;
       }
       render();
     } catch (err) {
@@ -100,7 +173,7 @@ export function initTrace(root) {
         const cls = `st-${esc(st.status || "active")}`;
         const charsTag = st.chars > 0 ? `<span class="tr-item-meta">${st.chars} 字</span>` : "";
         const previewHtml = st.preview
-          ? `<details class="tr-preview"><summary>展开注入/输出内容预览</summary><pre>${esc(st.preview)}</pre></details>`
+          ? `<details class="tr-preview"><summary>展开记录内容</summary><pre>${esc(st.preview)}</pre></details>`
           : "";
         return `
           <div class="tr-node-wrap">
@@ -110,7 +183,7 @@ export function initTrace(root) {
                 <div class="tr-node-name">
                   <span>${idx + 2}. ${esc(st.component)}</span>
                   <span class="tr-badge ${cls}">${esc(statusLabel(st.status))}</span>
-                  <span style="font-weight:400;font-size:12px;color:var(--text-muted)">${esc(st.action)}</span>
+                  <span style="font-weight:400;font-size:12px;color:var(--ink-muted)">${esc(st.action)}</span>
                 </div>
                 ${charsTag}
               </div>
@@ -153,6 +226,8 @@ export function initTrace(root) {
         </div>
         <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
       </div>
+      ${trace.prompt && !trace.archived ? `<details class="tr-preview"><summary>完整用户输入</summary><pre>${esc(trace.prompt)}</pre></details>` : ""}
+      ${renderRequest(trace, Math.min(requestIndex ?? (trace.requests?.length || 1)-1, Math.max(0,(trace.requests?.length||1)-1)), selectedBlock)}
       <div class="tr-flow">
         <h3 class="tr-flow-title">调用组件与上下文流转链路</h3>
         ${entryNode}
@@ -165,7 +240,7 @@ export function initTrace(root) {
   function render() {
     const items = filteredTraces();
     const active = items.find((t) => t.id === selectedId) || items[0] || null;
-    if (active) selectedId = active.id;
+    if (active && active.id !== selectedId) { selectedId = active.id; requestIndex = selectedBlock = null; }
 
     const filterHtml = Object.entries(CALLER_LABELS)
       .map(
@@ -204,6 +279,7 @@ export function initTrace(root) {
           .join("")
       : `<div class="tr-empty">${traces.length ? '当前分类没有记录。<button class="btn btn-sm" data-filter="all">显示全部</button>' : "暂无调用记录。"}<br/>发起一次主聊天、Stella、群聊或分光调用后，这里会实时展示每个参与组件和注入的上下文。</div>`;
 
+    const scroll = root.querySelector(".tr-detail")?.scrollTop || 0;
     root.innerHTML = `
       <div class="tr-shell">
         <div class="tr-head">
@@ -222,6 +298,7 @@ export function initTrace(root) {
         </div>
       </div>
     `;
+    if (root.querySelector(".tr-detail")) root.querySelector(".tr-detail").scrollTop = scroll;
   }
 
   root.addEventListener("click", async (ev) => {
@@ -234,9 +311,14 @@ export function initTrace(root) {
     const itemBtn = ev.target.closest("[data-trace-id]");
     if (itemBtn) {
       selectedId = itemBtn.getAttribute("data-trace-id");
+      requestIndex = selectedBlock = null;
       render();
       return;
     }
+    const reqBtn = ev.target.closest("[data-request-index]");
+    if (reqBtn) { requestIndex = Number(reqBtn.dataset.requestIndex); selectedBlock = null; render(); return; }
+    const blockBtn = ev.target.closest("[data-context-block]");
+    if (blockBtn) { selectedBlock = Number(blockBtn.dataset.contextBlock); render(); return; }
     const actionBtn = ev.target.closest("[data-action]");
     if (actionBtn) {
       const act = actionBtn.getAttribute("data-action");

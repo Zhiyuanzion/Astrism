@@ -365,6 +365,7 @@ pub(crate) async fn download(state: &AppState, url: &str) -> Result<String, Stri
 }
 
 pub(crate) trait DeltaSink: Sync {
+    fn trace(&self) -> Option<&crate::commands::agent_engine::TraceHandle> { None }
     fn request(&self, _payload: &serde_json::Map<String, Value>) {}
     fn require_complete(&self) -> bool { false }
     fn source(&self) -> (&'static str, Option<&str>) { ("astrism", None) }
