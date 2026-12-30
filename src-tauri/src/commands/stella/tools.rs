@@ -10,7 +10,7 @@ use discovery::{normalize_path_key, Discovery};
 mod status;
 
 use crate::commands::transcripts;
-use crate::models::AppState;
+use crate::models::{AppState, HerdrConversationDetail};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -149,11 +149,11 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "list_projects",
-                "description": "查看工作区和面板中已知的本机项目。未传 scope 且无绑定项目时默认返回全部已知项目（all）；传 query 时按名称或路径搜索（search）。默认不遍历历史或执行 Git。",
+                "description": "查看已知项目。默认 current；未绑定项目时返回空结果，可按名称或路径 search，或主动指定 all 列出全部项目。已知目标路径时直接使用其它工具。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "scope": {"type":"string","enum":["all","search","current"],"description":"all 列出全部已知项目，search 按 query 搜索，current 仅查当前项目（未指定时自动回退为 all）"},
+                        "scope": {"type":"string","enum":["all","search","current"],"description":"all 列出全部已知项目，search 按 query 搜索，current 仅查当前项目（无绑定时为空）"},
                         "query": {"type":"string","description":"search 的项目文件夹名称或路径关键词"},
                         "include_history": {"type":"boolean","description":"是否包含旧会话历史项目，默认 false"},
                         "include_git_branch": {"type":"boolean","description":"是否探测 Git 分支信息，最多检查五个返回项目，默认 false"},
@@ -237,8 +237,22 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "inspect_lsp",
+                "description": "检查项目实际的 LSP 配置、已安装/缺失的服务器与路径。可选 probe_extension 实际启动对应语言服务器并做 initialize 握手；不修改配置，不必搜索 Astrism 源码来诊断 LSP。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type":"string","description":"项目目录绝对路径，省略使用当前项目"},
+                        "probe_extension": {"type":"string","description":"可选：需要真实握手验证的源码后缀，例如 rs、ts、py"}
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "list_sessions",
-                "description": "只读查看近期面板会话，按 Agent 或具体项目筛选；默认不扫描历史。需要历史时可选已有索引中的相关会话。",
+                "description": "只读查看近期面板会话，适用于查找 Agent 会话和历史对话。按 Agent 或项目筛选，默认不扫描历史。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -275,7 +289,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_session",
-                "description": "只读查看指定 Agent 会话的最近若干轮对话摘要（可通过 list_sessions 获取 path 或 session_id）。",
+                "description": "只读查看指定 Agent 会话的最近对话（可使用 list_sessions 返回的 session_id 或 panel_managed_id，也可提供历史记录 path）。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -314,8 +328,8 @@ pub fn definitions() -> Vec<Value> {
                     "properties": {
                         "program": { "type": "string", "description": "推荐：直接执行的程序名（不经 shell），与 args 配合使用。" },
                         "args": { "type": "array", "items": { "type": "string" }, "description": "推荐：传给 program 的参数数组。" },
-                        "command": { "type": "string", "description": "兼容：shell 命令行字符串（未传 program 时生效）。" },
-                        "cwd": { "type": "string", "description": "可选，命令工作目录的绝对路径；省略时使用当前绑定项目目录。" },
+                        "command": { "type": "string", "description": "shell 命令行字符串（Windows 使用 PowerShell，查找程序用 Get-Command 或 where.exe；未传 program 时生效）。" },
+                        "cwd": { "type": "string", "description": "可选，工作目录绝对路径；省略使用当前项目，无项目时使用应用工作目录。" },
                         "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 180, "description": "可选，超时秒数，默认 60，最大 180。" }
                     }
                 }
@@ -458,6 +472,12 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
                 if p.is_empty() { "当前绑定项目".to_string() } else { compact_path_label(p) },
             )
         }
+        "inspect_lsp" => {
+            let path = str_arg("path");
+            let probe = str_arg("probe_extension");
+            ("检查 LSP".into(), format!("{}{}", if path.is_empty() { "当前项目".into() } else { compact_path_label(path) },
+                if probe.is_empty() { "".into() } else { format!(" · {probe}") }))
+        }
         "list_sessions" => {
             let agent = str_arg("agent");
             let project = str_arg("project");
@@ -594,9 +614,17 @@ pub(crate) async fn execute_scoped(
         "search_files" => exec_search_files(&args).await,
         "git_inspect" => exec_git_inspect(&args).await,
         "read_project_lumen" => exec_read_project_lumen(state, &args, context).await,
+        "inspect_lsp" => {
+            let path = args["path"].as_str().filter(|p| !p.trim().is_empty()).or(context.cwd)
+                .ok_or("请指定需要检查 LSP 的项目目录")?;
+            let root = validate_safe_path(path, false, true)?;
+            let probe = args["probe_extension"].as_str().map(str::to_owned);
+            let report = super::super::aureole_agent::lsp::inspect_status(state, root, probe).await?;
+            Ok((report.to_string(), "已读取实际 LSP 状态".into()))
+        }
         "list_sessions" => exec_list_sessions(state, &args, context).await,
         "query_agent_status" => status::query(state, &args).await,
-        "read_session" => exec_read_session(&args).await,
+        "read_session" => exec_read_session(state, &args).await,
         "inspect_hub_state" => exec_inspect_hub_state(state, &args).await,
         "write_file" => exec_write_file(state, app, &args, context).await,
         "run_command" => exec_run_command(&args, context).await,
@@ -1067,8 +1095,13 @@ async fn exec_read_project_lumen(
 }
 
 async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContext<'_>) -> Result<(String,String),String> {
-    // Parse and reject an unscoped request before touching any project state.
+    // Resolve the requested scope; an unbound current project is not all projects.
     let discovery = Discovery::parse(args, context)?;
+    if discovery.name() == "current" && context.cwd.is_none() {
+        return Ok((json!({"scope":"current","current_project":null,"matched_metadata":0,
+            "offset":0,"returned_projects":0,"projects":[],"truncated":false}).to_string(),
+            "当前未绑定项目".into()));
+    }
     let panel_sessions = state.agent_sessions.read().await.clone();
     let swarm_dirs: Vec<(String,String)> = state.stella_state.read().await.swarm_rooms.iter()
         .map(|r| (r.project_dir.clone(),r.title.clone())).collect();
@@ -1137,6 +1170,7 @@ async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContex
     }
     let mut base = serde_json::Map::new();
     base.insert("scope".into(),json!(discovery.name()));
+    base.insert("current_project".into(),json!(context.cwd));
     base.insert("offset".into(),json!(offset));
     base.insert("matched_metadata".into(),json!(total));
     base.insert("history".into(),json!(if discovery.scan_history() {"explicit_history_scan"} else if discovery.include_history {"matching_cached_metadata"} else {"not_requested"}));
@@ -1686,7 +1720,7 @@ async fn exec_list_sessions(state: &AppState, args: &Value, context: &ToolContex
     ))
 }
 
-async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
+async fn exec_read_session(state: &AppState, args: &Value) -> Result<(String, String), String> {
     let raw_path = args
         .get("path")
         .and_then(Value::as_str)
@@ -1709,6 +1743,27 @@ async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
         return Err("请至少提供 path 或 session_id".to_string());
     }
 
+    // A list_sessions row may be a panel session, not an external history index.
+    // Use the same transcript reader as the conversation UI for either type.
+    if raw_path.is_none() {
+        if let Some(sid) = session_id.as_deref() {
+            let panel = state.agent_sessions.read().await;
+            let found = panel.iter().find(|s| s.id == sid)
+                .or_else(|| panel.iter().find(|s| s.agent_session_id.as_deref() == Some(sid)))
+                .cloned();
+            drop(panel);
+            if let Some(session) = found {
+                let result = super::super::herdr::load_panel_chat_transcript(state, session, Some(last_turns), None).await?;
+                if result["available"] != true {
+                    return Err(result["reason"].as_str().unwrap_or("该面板会话暂无可读记录").to_string());
+                }
+                let detail: HerdrConversationDetail = serde_json::from_value(result["detail"].clone())
+                    .map_err(|e| format!("读取面板会话记录失败: {e}"))?;
+                return session_summary(detail, result["session_id"].as_str().or(Some(sid)), last_turns);
+            }
+        }
+    }
+
     tokio::task::spawn_blocking(move || {
         let target_path = if let Some(p) = raw_path {
             PathBuf::from(p)
@@ -1716,7 +1771,7 @@ async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
             let sid = session_id.as_deref().unwrap_or("");
             let found = transcripts::cached_history_sessions(|h| h.session_id == sid || h.id == sid, 1)
                 .into_iter().next()
-                .ok_or_else(|| format!("已有索引未找到会话 {sid}；请提供已知 transcript 路径或先从会话列表加载。"))?;
+                .ok_or_else(|| format!("未找到会话 {sid}（面板和已有历史索引均未命中）；请提供已知 transcript 路径。"))?;
             PathBuf::from(found.path)
         };
 
@@ -1727,57 +1782,62 @@ async fn exec_read_session(args: &Value) -> Result<(String, String), String> {
         let (transcript, _) = transcripts::load_session_path(&target_path, Some(400), None)
             .ok_or_else(|| "无法读取或解析该会话记录".to_string())?;
 
-        let total = transcript.detail.turns.len();
-        let start = total.saturating_sub(last_turns);
-        let turns_json: Vec<Value> = transcript.detail.turns[start..]
-            .iter()
-            .map(|turn| {
-                let mut text_parts = Vec::new();
-                let mut tool_names = Vec::new();
-                for block in &turn.blocks {
-                    if block.block_type == "text" {
-                        if let Some(t) = block.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                            text_parts.push(truncate_chars(t, 1200));
-                        }
-                    } else if let Some(tn) = block.tool_name.as_deref().filter(|s| !s.is_empty()) {
-                        tool_names.push(tn.to_string());
-                    }
-                }
-                json!({
-                    "role": turn.role,
-                    "timestamp": turn.timestamp,
-                    "text": truncate_chars(&text_parts.join("\n"), 1600),
-                    "tools": tool_names,
-                })
-            })
-            .collect();
-
-        let initially_truncated = turns_json.len() < transcript.detail.total_turns.max(total);
-        let mut base = serde_json::Map::new();
-        base.insert("agent".to_string(), json!(transcript.detail.agent_type));
-        base.insert("session_id".to_string(), json!(transcript.session_id));
-        base.insert("title".to_string(), json!(transcript.detail.title));
-        base.insert("model".to_string(), json!(transcript.detail.model));
-        base.insert("total_turns".to_string(), json!(transcript.detail.total_turns));
-        let (out, shown, final_truncated) = serialize_bounded_json_list(
-            base,
-            "turns",
-            Some("shown_turns"),
-            &turns_json,
-            initially_truncated,
-            true,
-            MAX_TOOL_OUTPUT_CHARS,
-        );
-        Ok((
-            out,
-            format!(
-                "最近 {shown}/{total} 轮{}",
-                if final_truncated { "（已截断）" } else { "" }
-            ),
-        ))
+        session_summary(transcript.detail, transcript.session_id.as_deref().or(session_id.as_deref()), last_turns)
     })
     .await
     .map_err(|err| format!("读取会话记录任务失败: {err}"))?
+}
+
+fn session_summary(detail: HerdrConversationDetail, session_id: Option<&str>, last_turns: usize) -> Result<(String,String),String> {
+    let loaded = detail.turns.len();
+    let total = detail.total_turns.max(loaded);
+    let start = loaded.saturating_sub(last_turns);
+    let turns_json: Vec<Value> = detail.turns[start..]
+        .iter()
+        .map(|turn| {
+            let mut text_parts = Vec::new();
+            let mut tool_names = Vec::new();
+            for block in &turn.blocks {
+                if block.block_type == "text" {
+                    if let Some(t) = block.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        text_parts.push(truncate_chars(t, 1200));
+                    }
+                } else if let Some(tn) = block.tool_name.as_deref().filter(|s| !s.is_empty()) {
+                    tool_names.push(tn.to_string());
+                }
+            }
+            json!({
+                "role": turn.role,
+                "timestamp": turn.timestamp,
+                "text": truncate_chars(&text_parts.join("\n"), 1600),
+                "tools": tool_names,
+            })
+        })
+        .collect();
+
+    let initially_truncated = turns_json.len() < total;
+    let mut base = serde_json::Map::new();
+    base.insert("agent".to_string(), json!(detail.agent_type));
+    base.insert("session_id".to_string(), json!(session_id));
+    base.insert("title".to_string(), json!(detail.title));
+    base.insert("model".to_string(), json!(detail.model));
+    base.insert("total_turns".to_string(), json!(detail.total_turns));
+    let (out, shown, final_truncated) = serialize_bounded_json_list(
+        base,
+        "turns",
+        Some("shown_turns"),
+        &turns_json,
+        initially_truncated,
+        true,
+        MAX_TOOL_OUTPUT_CHARS,
+    );
+    Ok((
+        out,
+        format!(
+            "最近 {shown}/{total} 轮{}",
+            if final_truncated { "（已截断）" } else { "" }
+        ),
+    ))
 }
 
 async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(String, String), String> {
@@ -2015,7 +2075,10 @@ async fn exec_run_command(args: &Value, context: &ToolContext<'_>) -> Result<(St
         .or(context.cwd);
     let cwd_path = match cwd_raw {
         Some(raw) => validate_safe_path(raw, false, true)?,
-        None => std::env::current_dir().map_err(|e| format!("无法获取当前工作目录: {e}"))?,
+        None => {
+            let cwd = std::env::current_dir().map_err(|e| format!("无法获取当前工作目录: {e}"))?;
+            validate_safe_path(&cwd.to_string_lossy(), false, true)?
+        },
     };
     let cwd_str = cwd_path.to_string_lossy().into_owned();
 

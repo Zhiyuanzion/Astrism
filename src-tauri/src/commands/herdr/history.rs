@@ -319,6 +319,16 @@ pub async fn herdr_get_chat_transcript(
     let Some(session) = session else {
         return Ok(json!({"available": false, "reason": "会话不存在"}));
     };
+    load_panel_chat_transcript(&state, session, limit, snapshot_end).await
+}
+
+/// Shared by the chat panel and Stella, including standalone Aureole transcripts.
+pub(crate) async fn load_panel_chat_transcript(
+    state: &AppState,
+    session: AgentChatSession,
+    limit: Option<usize>,
+    snapshot_end: Option<u64>,
+) -> Result<Value, String> {
     if crate::commands::aureole_agent::is_native(&session.agent) {
         return crate::commands::aureole_agent::history(&state.config_path, &session, limit, snapshot_end);
     }

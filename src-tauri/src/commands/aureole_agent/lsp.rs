@@ -419,6 +419,39 @@ async fn execute(cwd:&str,server:&Server,uri:&str,text:&str,op:&str,pos:Option<V
     })
 }
 
+/// Stella's diagnostic uses the same launcher discovery and initialize
+/// request as the project's one-click LSP configuration interface.
+pub(crate) async fn inspect_status(
+    state: &crate::models::AppState,
+    root: PathBuf,
+    probe_extension: Option<String>,
+) -> Result<Value, String> {
+    let config = state.config.read().await.plugins.agent_config("native").lsp_servers;
+    let scan_root = root.clone();
+    let scan_config = config.clone();
+    let report = tokio::task::spawn_blocking(move || discovery::report(&scan_root, &scan_config))
+        .await.map_err(|e| e.to_string())??;
+    let mut result = json!({
+        "project": command_cwd(&root.to_string_lossy()),
+        "rows": report["rows"],
+        "other": report["other"],
+        "partial": report["partial"],
+    });
+    if let Some(ext) = probe_extension.filter(|s| !s.trim().is_empty()) {
+        let cwd = root.to_str().ok_or("无效的工作目录")?;
+        let extension = ext.trim().trim_start_matches('.');
+        let probe = match configured_server(&config, cwd, Path::new(&format!("file.{extension}"))) {
+            Ok(server) => execute(cwd, &server, "", "", "initialize", None).await,
+            Err(err) => Err(err),
+        };
+        result["probe"] = match probe {
+            Ok(value) => json!({"extension": extension, "result": value}),
+            Err(err) => json!({"extension": extension, "error": err}),
+        };
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn project_lsp_discover(state: tauri::State<'_,crate::models::AppState>,token:String)->Result<Value,String>{
     let config=state.config.read().await.plugins.agent_config("native").lsp_servers;
