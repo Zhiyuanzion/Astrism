@@ -51,23 +51,19 @@ const sheet = `<g>
   </g>
 </g>`;
 
-const lens = `<g class="tr-lens" opacity="0">
-  <g stroke-linecap="round">
-    <path d="M26 26L51 51" stroke="#426193" stroke-width="13"/>
-    <path d="M26 26L51 51" stroke="url(#tr-beam)" stroke-width="9"/>
-    <circle r="37" fill="url(#tr-glass)" stroke="#446394" stroke-width="7"/>
-    <circle r="37" fill="none" stroke="url(#tr-beam)" stroke-width="4"/>
-    <path d="M-28-10A30 30 0 0 1-8-29" fill="none" stroke="white" stroke-width="3"/>
-    <path d="M0-43V42" stroke="#00ebff" stroke-width="4" opacity=".45"/>
-    <path d="M0-43V42" stroke="white" stroke-width="1.5"/>
-  </g>
-  <path transform="translate(0 -42) scale(.7)" fill="white" d="${star}"/>
+const polarizer = `<g class="tr-polarizer" opacity="0">
+  <rect x="-31" y="-59" width="62" height="148" rx="7" fill="url(#tr-glass)" stroke="#d7fdff" stroke-width="1.8"/>
+  <rect x="-29" y="-57" width="58" height="144" rx="6" fill="url(#tr-grating)" stroke="#3869a4" stroke-width=".8"/>
+  <path d="M0-58V88" stroke="#00ebff" stroke-width="4" opacity=".5"/>
+  <path d="M0-58V88" stroke="white" stroke-width="1.4"/>
+  <path d="M-7-58H7L0-50ZM-7 88H7L0 80Z" fill="#f2ffff"/>
+  <path transform="translate(0 -58) scale(.7)" fill="white" d="${star}"/>
 </g>`;
 
-function envelope(waiting = false) {
+function envelope(sealed = false) {
   return `<g class="tr-paper">
     <rect class="tr-back" x="320" y="33" width="232" height="146" rx="13" fill="url(#tr-fold)" stroke="#edfaff" stroke-width="2"/>
-    ${waiting ? "" : `<g class="tr-sheet" transform="translate(0 92)">
+    ${sealed ? "" : `<g class="tr-sheet" transform="translate(0 92)">
       ${sheet}
       <path clip-path="url(#tr-reveal)" d="${marks}" stroke="#00b8c8" stroke-width="8.4" stroke-linecap="round"/>
     </g>`}
@@ -91,20 +87,29 @@ export function renderMail(trace, external) {
   const row = items.map((item, i) => `<g transform="translate(${(i - (items.length - 1) / 2) * 55} 0)"><g class="tr-stamp-drop">${stamp(item)}</g></g>`).join("");
   const description = external ? "Agent 自带提示词未公开" : "系统提示词与调用上下文";
   return `<section class="tr-mail" style="--stamp-scale:${scale}" aria-label="${esc(names)} · ${description} · 红青扫描仅为示意，不代表已对请求脱敏">
-    <header><strong>请求组装</strong><button type="button" data-action="replay" aria-label="重播请求组装动画">
-      <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 6"/></svg>重播</button></header>
-    <svg class="tr-sky" viewBox="0 0 900 270" aria-hidden="true">
+    <header><strong>请求组装</strong>
+    <div class="tr-playback">
+      <label title="仅演示红青标记变化，不处理实际请求"><input type="checkbox" data-polarize>偏振演示</label>
+      <button type="button" data-action="pause-mail" aria-label="暂停请求动画">暂停</button>
+      <button type="button" data-action="replay" aria-label="重播请求组装动画">
+      <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 6"/></svg>重播</button>
+    </div></header>
+    <svg class="tr-sky" viewBox="0 0 900 228" aria-hidden="true">
       <defs>
         <clipPath id="tr-reveal"><rect x="-220" y="-46" width="220" height="90"/></clipPath>
-        <linearGradient id="tr-glass" x2=".65" y2="1"><stop stop-color="#fff" stop-opacity=".68"/><stop offset=".52" stop-color="#88f5ff" stop-opacity=".1"/><stop offset="1" stop-color="#55adff" stop-opacity=".38"/></linearGradient>
+        <pattern id="tr-grating" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(27)">
+          <path d="M0 0V5" stroke="#175b94" stroke-width="1.7" opacity=".58"/>
+          <path d="M2 0V5" stroke="white" opacity=".45"/>
+        </pattern>
+        <linearGradient id="tr-glass" x2=".85" y2=".45"><stop stop-color="#8a75f9" stop-opacity=".7"/><stop offset=".46" stop-color="#69e6ff" stop-opacity=".27"/><stop offset=".54" stop-color="#fff" stop-opacity=".56"/><stop offset="1" stop-color="#00bcd4" stop-opacity=".52"/></linearGradient>
         <linearGradient id="tr-paper" x2=".85" y2="1"><stop stop-color="#fcfffe"/><stop offset=".52" stop-color="#bfdcff"/><stop offset="1" stop-color="#beaafa"/></linearGradient>
         <linearGradient id="tr-fold" x2=".1" y2="1"><stop stop-color="#648ed8"/><stop offset="1" stop-color="#d1eaff"/></linearGradient>
         <linearGradient id="tr-cloud" x2=".35" y2="1"><stop stop-color="#fff"/><stop offset=".55" stop-color="#a1eaff"/><stop offset="1" stop-color="#628deb"/></linearGradient>
         <linearGradient id="tr-beam"><stop stop-color="#be90ff"/><stop offset="1" stop-color="#68f6ff"/></linearGradient>
       </defs>
-      ${series(80, i => `<circle fill="currentColor" opacity="${.16+i%6*.1}" cx="${i*347%900}" cy="${i*i*7%266}" r="${.45+i%4*.28}"/>`)}
+      ${series(80, i => `<circle fill="white" opacity="${.16+i%6*.1}" cx="${i*347%900}" cy="${i*i*7%226}" r="${.45+i%4*.28}"/>`)}
       <g fill="url(#tr-beam)">${[[45,48,0.65],[249,161,0.6],[558,33,.74],[672,142,.6],[848,40,.92]].map(([x,y,s]) => `<path transform="translate(${x} ${y}) scale(${s})" d="${star}"/>`).join("")}</g>
-      <g transform="translate(0 65)">
+      <g transform="translate(0 40)">
       <g fill="none" stroke="url(#tr-beam)">
         ${series(9, i => `<path opacity=".21" d="M135 105 Q260 ${25+i*19} 420 106 T770 104"/>`)}
         <path d="M145 105H770" stroke-dasharray="3 6"/>
@@ -112,13 +117,17 @@ export function renderMail(trace, external) {
         <ellipse cx="770" cy="104" rx="100" ry="49" transform="rotate(-25 770 104)" opacity=".6"/>
         <circle cx="770" cy="104" r="80" opacity=".26" stroke-dasharray="2 6"/>
       </g>
-      <g class="tr-assembly">
-        <g class="tr-letter">${envelope()}</g>
+      <g class="tr-letter" opacity="0">
+        <g transform="translate(436 105) scale(.56) translate(-436 -105)">
+          ${envelope()}
+          <g transform="translate(0 75)">${polarizer}</g>
+        </g>
+      </g>
+      <g class="tr-assembly" opacity="0" transform="translate(436 105) scale(.56) translate(-436 -105)">
+        ${envelope(true)}
         <g class="tr-postage" transform="translate(436 94) scale(${scale})">${row}</g>
       </g>
-      <g transform="translate(-293 0)"><g class="tr-next" opacity="0">${envelope(true)}</g></g>
-      <g transform="translate(-293 50)">${lens}</g>
-      <g class="tr-dust" fill="#fff">${series(72,i => `<circle opacity="0" cx="${332+i*83%209}" cy="${45+i*43%122}" r="${1+i%5*.53}" fill="${["#d9beff","#92eeff","#fff"][i%3]}"/>`)}</g>
+      <g class="tr-dust" fill="#fff">${series(72,i => `<circle opacity="0" cx="${378+i*83%116}" cy="${71+i*43%68}" r="${1+i%5*.53}" fill="${["#d9beff","#92eeff","#fff"][i%3]}"/>`)}</g>
       <g class="tr-cloud">
         <path d="M733 138a28 28 0 0 1-1-56 39 39 0 0 1 75 5 26 26 0 0 1 0 51Z" fill="url(#tr-cloud)" stroke="#eeffff" stroke-width="2.5"/>
         <path d="M734 137q-17-1-22-15 20 8 32-6 21 15 40 1 24 10 48-9 3 24-25 29Z" fill="#6875e3" opacity=".23"/>
@@ -129,52 +138,77 @@ export function renderMail(trace, external) {
   </section>`;
 }
 
+export function pauseMail(scene, paused) {
+  const animations = scene.querySelector(".tr-sky").getAnimations({ subtree: true });
+  paused ??= animations.some(a => a.playState === "running");
+  for (const animation of animations) {
+    if (paused) animation.pause();
+    else animation.play();
+  }
+  const button = scene.querySelector("[data-action=pause-mail]");
+  button.textContent = paused ? "继续" : "暂停";
+  button.setAttribute("aria-label", button.textContent + "请求动画");
+}
+
 export function playMail(scene) {
   if (!scene) return;
-  for (const animation of scene.getAnimations({ subtree: true })) animation.cancel();
+  for (const animation of scene.querySelector(".tr-sky").getAnimations({ subtree: true })) animation.cancel();
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const animate = (selector, frames, duration, delay = 0, fill = "both") =>
-    scene.querySelector(selector).animate(frames, { duration, delay, easing: "ease-in-out", fill });
+  pauseMail(scene, false);
 
-  // The paper starts uncovered. Move the colour boundary with the lens
-  // in the same local coordinates, before the envelope arrives.
-  const sweep = [{ transform: "translateX(332px)" }, { transform: "translateX(540px)" }];
-  animate("#tr-reveal rect", sweep, 1850, 790);
-  animate(".tr-lens", sweep, 1850, 790);
-  animate(".tr-lens", [{ opacity: 0 }, { opacity: 1, offset: .1 }, { opacity: 1, offset: .9 }, { opacity: 0 }], 2130, 650);
-
-  for (const part of [".tr-back", ".tr-pocket"]) {
-    animate(".tr-letter " + part, [{ transform: "translateY(175px)" }, { transform: "translateY(0)" }], 600, 3100);
+  // Hand off the sealed letter at the cycle boundary. While the central copy
+  // is stamped and sent, the next sheet starts the same preparation on the left.
+  const scan = scene.querySelector("[data-polarize]").checked;
+  const pack = scan ? 1580 : 600;
+  const cycle = pack + 1540;
+  const loop = (target, keys, delay = 0) => {
+    const node = typeof target === "string" ? scene.querySelector(target) : target;
+    const frames = keys.map(([ms, props]) => ({ offset: ms / cycle, easing: "ease-in-out", ...props }));
+    // Hold each endpoint instead of interpolating back to the SVG defaults.
+    node.animate([{ ...frames[0], offset: 0 }, ...frames, { ...frames.at(-1), offset: 1 }],
+      { duration: cycle, iterations: Infinity, delay, fill: delay ? "none" : "backwards" });
+  };
+  const x = n => ({ transform: `translateX(${n}px)` });
+  const y = n => ({ transform: `translateY(${n}px)` });
+  loop(".tr-letter", [[0, { opacity: 0 }], [140, { opacity: 1 }]]);
+  loop(".tr-letter", [[pack + 980, x(-293)], [cycle, x(0)]]);
+  if (scan) {
+    const sweep = [[310, x(332)], [1390, x(540)]];
+    loop("#tr-reveal rect", sweep);
+    loop(".tr-polarizer", sweep);
+    loop(".tr-polarizer", [[200, { opacity: 0 }], [350, { opacity: 1 }],
+      [1350, { opacity: 1 }], [1500, { opacity: 0 }]]);
   }
-  animate(".tr-letter .tr-sheet", [
-    { transform: "translateY(50px)" }, { transform: "translateY(0)", offset: .42 },
-    { transform: "translateY(92px)" },
-  ], 1250, 3000);
-  animate(".tr-letter .tr-flap", [{ transform: "scaleY(0)" }, { transform: "scaleY(1)" }], 350, 4210);
-  animate(".tr-letter", [
-    { transform: "translateX(-293px)" }, { transform: "translateX(0)" },
-  ], 850, 4700);
-  animate(".tr-next", [{ opacity: 0, transform: "translateX(-18px)" }, { opacity: 1, transform: "translateX(0)" }], 280, 5270);
+  for (const part of [".tr-back", ".tr-pocket"]) {
+    loop(".tr-letter " + part, [[pack, y(310)], [pack + 390, y(0)]]);
+  }
+  loop(".tr-sheet", [[pack, y(75)], [pack + 340, y(0)], [pack + 750, y(92)]]);
+  loop(".tr-letter .tr-flap", [[pack + 715, { transform: "scaleY(0)" }], [pack + 920, { transform: "scaleY(1)" }]]);
 
+  // Keep the centre hidden on the initial pass, then cut directly to the
+  // identical closed envelope as the moving copy resets off to the left.
+  const assembly = scene.querySelector(".tr-assembly");
+  const dissolve = 890;
+  loop(assembly, [[dissolve, { opacity: 1 }], [dissolve + 270, { opacity: 0 }]], cycle);
+  loop(".tr-postage", [[55, { opacity: 0 }], [140, { opacity: 1 }]], cycle);
   const scale = Number(scene.style.getPropertyValue("--stamp-scale")) || 1;
-  const stamps = [...scene.querySelectorAll(".tr-postage .tr-stamp-drop")];
-  animate(".tr-postage", [{ opacity: 0 }, { opacity: 1 }], 260, 5640);
-  stamps.forEach((stamp, i) => stamp.animate([
-    { transform: `translateY(${-118/scale}px)` },
-    { transform: `translateY(${7/scale}px)`, offset: .84 },
-    { transform: "translateY(0)" },
-  ], { duration: 650, delay: 6030 + i*440/Math.max(1,stamps.length-1), easing: "ease-in-out", fill: "both" }));
+  const stamps = scene.querySelectorAll(".tr-stamp-drop");
+  stamps.forEach((stamp, i) => {
+    const drop = 175 + 105 * i / Math.max(1, stamps.length - 1);
+    loop(stamp, [[drop, y(-134 / scale)], [drop + 210, y(0)]], cycle);
+  });
 
-  // Letter and attached stamps have a single dissolve, so neither lingers.
-  const dissolve = 7640;
-  animate(".tr-assembly", [{ opacity: 1 }, { opacity: 0 }], 520, dissolve);
   scene.querySelectorAll(".tr-dust circle").forEach((dot, i) => {
     const dx = 770 - dot.cx.baseVal.value, dy = 104 - dot.cy.baseVal.value;
-    dot.animate([
-      { opacity: 0 }, { opacity: 1, offset: .13 },
-      { transform: `translate(${dx*.56}px,${dy*.6+Math.sin(i)*38}px)`, opacity: 1, offset: .55 },
-      { transform: `translate(${dx}px,${dy}px)`, opacity: 0 },
-    ], { duration: 1250+i%7*60, delay: dissolve+110+i%11*32, easing: "ease-in-out" });
+    const start = dissolve + 40 + i % 11 * 14;
+    const flight = 695 + i % 7 * 35;
+    loop(dot, [
+      [start, { opacity: 0, transform: "translate(0,0)" }],
+      [start + flight * .13, { opacity: 1, transform: `translate(${dx*.05}px,${dy*.05}px)` }],
+      [start + flight * .55, { opacity: 1, transform: `translate(${dx*.56}px,${dy*.6+Math.sin(i)*38}px)` }],
+      [start + flight, { opacity: 0, transform: `translate(${dx}px,${dy}px)` }],
+    ], cycle);
   });
-  animate(".tr-cloud", [{ transform: "scale(1)" }, { transform: "scale(1.18)", filter: "drop-shadow(0 0 21px #70eeff)" }, { transform: "scale(1)" }], 930, dissolve+1290);
+  loop(".tr-cloud", [[1500, { transform: "scale(1)" }], [1790, { transform: "scale(1.14)" }],
+    [2110, { transform: "scale(1)" }]], cycle);
 }

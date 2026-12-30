@@ -1,4 +1,4 @@
-import { renderMail, playMail } from "./trace-mail.js";
+import { renderMail, playMail, pauseMail } from "./trace-mail.js";
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
 
@@ -378,9 +378,20 @@ export function initTrace(root) {
     if (root.querySelector(".tr-detail")) root.querySelector(".tr-detail").scrollTop = scroll;
     // A second load follows event subscription. Keep the in-flight animation on refresh.
     const mail = root.querySelector(".tr-mail");
-    if (mail && previous === active.id && previousMail?.isEqualNode(mail)) mail.replaceWith(previousMail);
-    else playMail(mail);
+    if (mail && previous === active.id && previousMail?.getAttribute("aria-label") === mail.getAttribute("aria-label")
+        && previousMail.querySelector(".tr-sky").isEqualNode(mail.querySelector(".tr-sky"))) {
+      mail.replaceWith(previousMail);
+      if (!previousMail.querySelector(".tr-sky").getAnimations({ subtree: true }).length) playMail(previousMail);
+    } else playMail(mail);
   }
+
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+    if (visible) playMail(root.querySelector(".tr-mail"));
+  });
+
+  root.addEventListener("change", event => {
+    if (event.target.matches("[data-polarize]")) playMail(event.target.closest(".tr-mail"));
+  });
 
   root.addEventListener("click", async (ev) => {
     const filterBtn = ev.target.closest("[data-filter]");
@@ -411,6 +422,7 @@ export function initTrace(root) {
     const actionBtn = ev.target.closest("[data-action]");
     if (actionBtn) {
       const act = actionBtn.getAttribute("data-action");
+      if (act === "pause-mail") pauseMail(actionBtn.closest(".tr-mail"));
       if (act === "replay") playMail(root.querySelector(".tr-mail"));
       if (act === "refresh") {
         await load();
@@ -449,6 +461,8 @@ export function initTrace(root) {
     hide() {
       if (blockDialog?.open) blockDialog.close();
       visible = false;
+      // Continuous mail animation should not run in a hidden panel.
+      for (const animation of root.querySelector(".tr-sky")?.getAnimations({ subtree: true }) || []) animation.cancel();
       ++epoch;
       clearTimeout(refreshTimer);
       refreshTimer = null;
