@@ -386,3 +386,51 @@
 
 .kind-injection { --kind-color:#8b68db }
 .kind-input { --kind-color:#4579d3 }
+
+/* Input → recorded context injection → agent. One replay, no simulated progress. */
+.tr-injection-strip { container-type:inline-size; border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin:14px 0; background:var(--surface-paper,transparent) }
+.tr-injection-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px }
+.tr-injection-head h3 { margin:0; font-size:13px; font-weight:600 }
+.tr-flow-replay { display:grid; place-items:center; padding:4px 6px }
+.tr-injection-diagram { display:grid; grid-template-columns:minmax(82px,1fr) minmax(20px,.4fr) minmax(155px,2.5fr) minmax(20px,.4fr) minmax(82px,1fr); align-items:center; gap:8px }
+.tr-injection-endpoint { display:grid; justify-items:center; gap:5px; min-width:0; text-align:center }
+.tr-injection-endpoint b { font-size:12px; line-height:1.25; overflow-wrap:anywhere }
+.tr-injection-endpoint small,.tr-injection-caption small { color:var(--ink-muted,#777); font-size:11px }
+.tr-flow-icon { width:37px; height:37px; display:grid; place-items:center; color:var(--kind-color); background:color-mix(in srgb,var(--kind-color) 12%,transparent); border:1px solid color-mix(in srgb,var(--kind-color) 32%,var(--line)); border-radius:11px }
+.tr-flow-icon svg { width:21px; height:21px }
+.tr-injection-middle { background:var(--surface-subtle,transparent); border:1px solid var(--line); border-radius:10px; min-width:0; padding:10px; display:grid; gap:8px }
+.tr-injection-middle.has-injection { border-color:color-mix(in srgb,#8b68db 35%,var(--line)) }
+.tr-injection-caption { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px }
+.tr-injection-parts { display:flex; flex-wrap:wrap; gap:5px }
+.tr-injection-parts:empty { display:none }
+.tr-injection-part { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; border-radius:5px; padding:4px 7px; border:1px solid var(--line); font-size:11px; line-height:1.15; color:var(--ink-muted,#777); background:transparent }
+.tr-injection-part > i { width:6px;height:6px;border-radius:50%;background:currentColor;flex:none }
+.tr-injection-part > span { overflow-wrap:anywhere }
+.tr-injection-part small { font-size:10px; white-space:nowrap }
+.tr-injection-part.is-injected { color:var(--ink); background:color-mix(in srgb,#8b68db 12%,transparent);border-color:color-mix(in srgb,#8b68db 28%,var(--line)) }
+.tr-injection-part.is-injected > i { background:#8b68db }
+button.tr-injection-part { cursor:pointer;font-family:inherit;text-align:left }
+button.tr-injection-part:hover { border-color:#8b68db }
+.tr-flow-link { position:relative; display:block; width:100%; height:2px; color:var(--accent,#4579d3); background:color-mix(in srgb,currentColor 35%,var(--line)); border-radius:2px }
+.tr-flow-link::after { content:""; position:absolute; right:0; top:50%; width:5px;height:5px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor; transform:translateY(-50%) rotate(45deg) }
+.tr-flow-link.is-outgoing { color:#8b68db }
+.tr-flow-link.is-pending { color:var(--ink-muted,#777);opacity:.4 }
+.tr-flow-link > i { opacity:0;position:absolute;top:50%;left:0;width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 9px currentColor;transform:translate(-50%,-50%) }
+.tr-injection-strip.is-replaying .tr-flow-link:not(.is-pending) > i { animation:tr-flow-travel .65s ease-in-out both }
+.tr-injection-strip.is-replaying .tr-flow-link.is-outgoing > i { animation-delay:.85s }
+.tr-injection-strip.is-replaying .tr-injection-part.is-injected { animation:tr-flow-inject .65s ease-out var(--flow-delay) both }
+.tr-injection-strip.is-replaying .tr-flow-link.is-outgoing:not(.is-pending) + .tr-injection-agent .tr-flow-icon { animation:tr-flow-inject .7s ease-out 1.35s both }
+@keyframes tr-flow-travel { 0% { left:0;opacity:0 } 12%,88% { opacity:1 } 100% { left:100%;opacity:0 } }
+@keyframes tr-flow-inject { 0%,100% { box-shadow:none } 45% { box-shadow:0 0 12px color-mix(in srgb,#8b68db 50%,transparent); border-color:#8b68db } }
+@container (max-width:475px) {
+  .tr-injection-diagram { grid-template-columns:1fr; justify-items:center; gap:9px }
+  .tr-injection-middle { width:100%; box-sizing:border-box }
+  .tr-flow-link { width:2px; height:20px }
+  .tr-flow-link::after { top:auto;bottom:0;right:auto;left:50%;transform:translateX(-50%) rotate(135deg) }
+  .tr-flow-link > i { left:50%;top:0 }
+  @keyframes tr-flow-travel-vertical { 0% {top:0;opacity:0} 12%,88% {opacity:1} 100% {top:100%;opacity:0} }
+  .tr-injection-strip.is-replaying .tr-flow-link:not(.is-pending) > i { animation-name:tr-flow-travel-vertical }
+}
+@media (prefers-reduced-motion:reduce) {
+  .tr-injection-strip.is-replaying * { animation:none !important }
+}

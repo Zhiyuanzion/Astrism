@@ -156,6 +156,37 @@ function renderRequest(trace, requestIndex) {
   </section>`;
 }
 
+// Render only context stages recorded for this turn; skipped and deduplicated
+// components remain visible but never animate as newly injected content.
+function injectionStages(trace) {
+  return (trace.stages || []).map((stage, index) => ({ stage, index }))
+    .filter(({ stage }) => ["injected", "skipped", "dedup"].includes(stage.status));
+}
+
+function renderInjectionFlow(trace, stages, animate) {
+  const injected = stages.some(({ stage }) => stage.status === "injected");
+  const routed = trace.transport !== "resolving" && !["error", "cancelled"].includes(trace.status);
+  const agent = trace.caller === "stella" ? "Stella" : trace.agent === "native" ? "Aureole" : trace.agent;
+  return `<section class="tr-injection-strip ${animate?"is-replaying":""}">
+    <header class="tr-injection-head"><h3>上下文流转</h3><button type="button" class="btn btn-sm tr-flow-replay" data-flow-replay title="重播" aria-label="重播注入动画"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a5.3 5.3 0 1 1 .5 5.2M3 2v4h4"/></svg></button></header>
+    <div class="tr-injection-diagram">
+      <div class="tr-injection-endpoint"><span class="tr-flow-icon kind-input" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg></span><b>${trace.caller === "chat" || trace.caller === "stella" ? "用户输入" : "调用输入"}</b><small>${tokenFormat(trace.prompt_chars)} 字</small></div>
+      <span class="tr-flow-link is-incoming" aria-hidden="true"><i></i></span>
+      <div class="tr-injection-middle ${injected?"has-injection":""}">
+        <div class="tr-injection-caption"><b>注入提示词</b><small>${injected ? "已注入" : trace.status === "running" ? "准备中" : "无新增注入"}</small></div>
+        <div class="tr-injection-parts">${stages.map(({stage,index},i)=>{
+          const live = stage.status === "injected";
+          const clickable = live && stage.preview;
+          const tag = clickable ? "button" : "span";
+          return `<${tag} ${clickable?`type="button" data-flow-stage="${index}"`:""} class="tr-injection-part ${live?"is-injected":"is-skipped"}" style="--flow-delay:${.35+Math.min(i,5)*.07}s" title="${esc(stage.component)} · ${esc(statusLabel(stage.status))}"><i aria-hidden="true"></i><span>${esc(stage.component)}</span>${!live?`<small>${stage.status==="dedup"?"去重":"跳过"}</small>`:""}</${tag}>`;
+        }).join("")}</div>
+      </div>
+      <span class="tr-flow-link is-outgoing ${routed?"":"is-pending"}" aria-hidden="true"><i></i></span>
+      <div class="tr-injection-endpoint tr-injection-agent"><span class="tr-flow-icon kind-injection" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/></svg></span><b>${esc(agent)}</b><small>${esc(trace.transport === "resolving" && trace.status === "running" ? "准备中" : statusLabel(trace.status))}</small></div>
+    </div>
+  </section>`;
+}
+
 export function initTrace(root) {
   let visible = false;
   let traces = [];
@@ -166,6 +197,7 @@ export function initTrace(root) {
   let listener = null;
   let epoch = 0;
   let refreshTimer = null;
+  let flowKey = null;
 
   function openBlockDialog(block) {
     if (blockDialog?.open) blockDialog.close();
@@ -222,6 +254,10 @@ export function initTrace(root) {
 
   function renderFlow(trace) {
     const stages = Array.isArray(trace.stages) ? trace.stages : [];
+    const injection = injectionStages(trace);
+    const nextFlowKey = JSON.stringify([trace.id, trace.transport, trace.status, injection.map(({stage})=>[stage.component,stage.status,stage.chars])]);
+    const animate = flowKey !== nextFlowKey;
+    flowKey = nextFlowKey;
     const entryNode = `
       <div class="tr-node-wrap">
         <div class="tr-node st-active">
@@ -300,6 +336,7 @@ export function initTrace(root) {
         <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
       </div>
       ${trace.prompt && !trace.archived ? `<details class="tr-preview"><summary>完整用户输入</summary><pre>${esc(trace.prompt)}</pre></details>` : ""}
+      ${renderInjectionFlow(trace, injection, animate)}
       ${renderRequest(trace, Math.min(requestIndex ?? (trace.requests?.length || 1)-1, Math.max(0,(trace.requests?.length||1)-1)))}
       <div class="tr-flow">
         <h3 class="tr-flow-title">调用组件与上下文流转链路</h3>
@@ -390,6 +427,20 @@ export function initTrace(root) {
     }
     const reqBtn = ev.target.closest("[data-request-index]");
     if (reqBtn) { requestIndex = Number(reqBtn.dataset.requestIndex); render(); return; }
+    const replay = ev.target.closest("[data-flow-replay]");
+    if (replay) {
+      const strip = replay.closest(".tr-injection-strip");
+      strip.classList.remove("is-replaying");
+      void strip.offsetWidth;
+      strip.classList.add("is-replaying");
+      return;
+    }
+    const stageBtn = ev.target.closest("[data-flow-stage]");
+    if (stageBtn) {
+      const stage = traces.find(t => t.id === selectedId)?.stages?.[Number(stageBtn.dataset.flowStage)];
+      if (stage?.preview) openBlockDialog({kind:"injection",label:stage.component,content:stage.preview});
+      return;
+    }
     const blockBtn = ev.target.closest("[data-context-block]");
     if (blockBtn) {
       const trace = traces.find(t => t.id === selectedId);
@@ -440,6 +491,7 @@ export function initTrace(root) {
     hide() {
       if (blockDialog?.open) blockDialog.close();
       visible = false;
+      flowKey = null;
       ++epoch;
       clearTimeout(refreshTimer);
       refreshTimer = null;
