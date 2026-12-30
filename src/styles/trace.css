@@ -386,6 +386,3 @@
 
 .kind-injection { --kind-color:#8b68db }
 .kind-input { --kind-color:#4579d3 }
-.tr-external-tiles { min-height:62px; margin-bottom:10px }
-.tr-external-unknown { padding:12px; border:1px dashed var(--line); border-radius:6px; color:var(--ink-muted) }
-.tr-external-unknown small { display:block; margin-top:4px }
