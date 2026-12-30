@@ -11,6 +11,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use std::path::Path;
 use tokio::time::{timeout, Instant as AsyncInstant};
 
+#[path = "../../plugins/agents/kimi/acp.rs"]
+mod kimi;
+pub(in crate::commands) use kimi::kimi_model_catalog;
+
 pub(crate) const TRANSPORT: &str = "herdr-acp";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(6);
@@ -52,17 +56,7 @@ fn select_launch(
     let override_path = Some(cfg.cli_path.trim()).filter(|s| !s.is_empty());
     let extension = cfg.acp_adapter_path.trim();
     if agent == "kimi" {
-        let mut argv = crate::commands::agents::kimi::resolve_launch(override_path).ok()?;
-        let mode = match mode {
-            "inherit" => None,
-            "default" => Some("default"),
-            "plan" => Some("plan"),
-            "yolo" => Some("yolo"),
-            "auto" => Some("auto"),
-            _ => return None,
-        };
-        argv.push("acp".into());
-        return Some(Launch { registry: None, argv, mode });
+        return kimi::launch(override_path, mode);
     }
     let native = built_in_acp(agent);
     let (program, mut args, mode) = match agent {
@@ -863,54 +857,6 @@ pub(in crate::commands) async fn maybe_turn(
     .await
 }
 
-/// Headless Kimi turns still use ACP, so project context, MCP and the exact
-/// permission/model selection are delivered through the same transport.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::commands) async fn kimi_headless_turn(
-    state: &AppState,
-    cwd: Option<&str>,
-    native_session: Option<&str>,
-    model: Option<&str>,
-    thinking: Option<&str>,
-    ephemeral: bool,
-    prompt: &str,
-    prepared: crate::commands::agent_engine::PreparedTurnContext,
-) -> AcpResult<crate::commands::herdr::AgentTurnResult> {
-    // An unbound background request gets a neutral directory; do not infer
-    // whichever project happens to be visible in the UI.
-    let neutral = std::env::temp_dir().to_string_lossy().into_owned();
-    let cwd = cwd.filter(|d| !d.trim().is_empty()).unwrap_or(&neutral);
-    let cfg = &prepared.plugin_cfg;
-    let launch = select_launch("kimi", cfg, None).ok_or("Kimi Code ACP 配置或 CLI 路径不可用")?;
-    static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let session = AgentChatSession {
-        id: format!("kimi-headless-{}-{}", now_ms(), NEXT_TURN.fetch_add(1, Ordering::Relaxed)),
-        agent: "kimi".into(),
-        cwd: cwd.into(),
-        agent_session_id: native_session.map(str::to_owned),
-        ..Default::default()
-    };
-    let thinking = crate::plugins::agents::resolve_thinking(thinking, cfg);
-    let result = run_acp_turn(None, state, &session, "kimi", launch,
-        !ephemeral && resume_id(&session).is_some(), false, false,
-        prompt, model, thinking, &[], prepared.system_prompt.as_deref(),
-        prepared.memory_block.as_deref(), ephemeral
-    ).await?.ok_or("Kimi Code ACP 未返回结果")?;
-    let native = result["agent_session_id"].as_str().map(str::to_owned);
-    crate::agent_hooks::commit_session_turn_context(
-        native.as_deref().unwrap_or(""), prepared.memory_block.as_deref());
-    Ok(crate::commands::herdr::AgentTurnResult {
-        reply: result["reply"].as_str().unwrap_or_default().to_owned(),
-        mode: "acp".into(),
-        agent_session_id: native,
-        actual_model: result["actual_model"].as_str().map(str::to_owned),
-        actual_thinking: result["actual_thinking"].as_str().map(str::to_owned),
-        thinking_text: result["thinking_text"].as_str().unwrap_or_default().to_owned(),
-        tools: result["tools"].as_array().cloned().unwrap_or_default(),
-        ..Default::default()
-    })
-}
-
 /// Unified Herdr + ACP turn for installed custom or standalone ACP Registry plugins.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::commands) async fn custom_turn(
@@ -1073,55 +1019,6 @@ fn model_catalog_from_session(res: &Value) -> (Vec<Value>, Value, Value) {
         .unwrap_or(Value::Null);
     let configured_thinking = current_thinking.map(|s| json!(s)).unwrap_or(Value::Null);
     (models, configured_model, configured_thinking)
-}
-
-/// Kimi models advertise different thinking choices, so only attach the
-/// choices confirmed for each model. The probe never sends a user prompt.
-pub(in crate::commands) async fn kimi_model_catalog(
-    state: &AppState,
-    cfg: &AgentPluginConfig,
-) -> AcpResult<Value> {
-    let mut argv = crate::commands::agents::kimi::resolve_launch(Some(cfg.cli_path.trim()))?;
-    argv.push("acp".into());
-    let launch = Launch { argv, mode: None, registry: None };
-    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-    let (mut conn, _) = Connection::open(state, launch, "kimi", &cwd, None, false).await?;
-    let session = conn.rpc("session/new", json!({"cwd": cwd, "mcpServers": []})).await;
-    let out = match session {
-        Ok(res) => {
-            conn.session = res["sessionId"].as_str().unwrap_or_default().to_owned();
-            conn.config = res["configOptions"].clone();
-            let (mut models, configured_model, configured_thinking) = model_catalog_from_session(&res);
-            for m in &mut models {
-                let levels = if m["id"] == configured_model {
-                    thought_levels(&res["configOptions"]).0
-                } else if let Some(id) = m["id"].as_str() {
-                    match conn.select_config("model", id).await {
-                        Ok(()) => thought_levels(&conn.config).0,
-                        Err(_) => Vec::new(),
-                    }
-                } else { Vec::new() };
-                m["thinking"] = json!(levels);
-            }
-            if let Some(orig) = configured_model.as_str() {
-                let _ = conn.select_config("model", orig).await;
-            }
-            let empty = models.is_empty();
-            Ok(json!({
-                "models": models, "thinking_embedded": false,
-                "configured_model": configured_model, "configured_thinking": configured_thinking,
-                "source": "Kimi Code ACP", "problem": if empty { json!("empty") } else { Value::Null },
-                "warning": if empty { json!("Kimi Code 未公开模型目录") } else { Value::Null },
-            }))
-        }
-        Err(err) => Err(err),
-    };
-    if !conn.session.is_empty() {
-        let sid = conn.session.clone();
-        let _ = conn.rpc("session/delete", json!({"sessionId": sid})).await;
-    }
-    let _ = conn.relay.close(state).await;
-    out
 }
 
 /// Ephemeral ACP `session/new` probe feeding the model picker for custom ACP plugins.
@@ -1318,7 +1215,7 @@ async fn run_acp_turn(
         let mut conn = if let Some(conn) = existing {
             conn
         } else {
-            let keep_alive = !ephemeral && (agent_key != "kimi" || app.is_some());
+            let keep_alive = !ephemeral;
             let opened = tokio::select! {
                 biased;
                 _ = &mut cancellation => return Err(CANCELLED.into()),
@@ -1813,10 +1710,6 @@ async fn drive_turn(
                 if app.is_some() { turn.logs.clear(); }
                 match method {
                     Some("session/request_permission") if packet.get("id").is_some() => {
-                        if conn.agent == "kimi" && app.is_none() && !stopping && p["sessionId"] == conn.session {
-                            conn.send(&option_result(&packet["id"], None)).await.map_err(|_| UNCERTAIN.to_string())?;
-                            return Err("Kimi Code 本次后台任务需要交互确认；请在对话中执行，或选择适合无人值守任务的 Kimi 原生权限模式。".into());
-                        }
                         if !stopping && p["sessionId"] == conn.session
                             && conn.launch.mode != Some("read-only")
                         {

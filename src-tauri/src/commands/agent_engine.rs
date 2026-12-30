@@ -370,7 +370,8 @@ pub(crate) async fn prepare_turn_context(
         if enforce_enabled {
             herdr::check_agent_dispatch_allowed_for(&cfg, agent, custom_cmd.is_some())?;
         }
-        let has_mcp = custom_cmd.is_none() && state.mcp.is_some();
+        let has_mcp = custom_cmd.is_none() && state.mcp.is_some() &&
+            (enforce_enabled || super::agents::adapter_for(agent).headless_injected_mcp());
         let iris_enabled = !cfg.plugins.is_plugin_disabled("iris");
         let lumen_disabled = cfg.plugins.is_plugin_disabled("lumen");
         let mirage_disabled = cfg.plugins.is_plugin_disabled("mirage");
@@ -669,14 +670,12 @@ pub(crate) async fn invoke_headless(
 
     let transport_label = if prepared.custom_cmd.is_some() {
         "custom-cli"
-    } else if canonical == "kimi" {
-        "herdr-acp"
     } else {
-        "headless-cli"
+        super::agents::adapter_for(req.agent).headless_transport().unwrap_or("headless-cli")
     };
     trace.set_transport(
         transport_label,
-        if prepared.custom_cmd.is_none() && canonical != "kimi" {
+        if transport_label == "headless-cli" {
             Some("无头协作通道（群聊/分光/任务）使用本地管道执行".to_string())
         } else {
             None

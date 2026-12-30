@@ -2,6 +2,9 @@
 use super::{apply_patch, capabilities_value, settings_value, AgentPluginSpec, PermissionOption};
 use crate::plugins::Plugin;
 
+pub(crate) mod adapter;
+mod kap;
+
 pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption { value: "inherit", label: "跟随 CLI", hint: "沿用 Kimi 当前权限模式", danger: false },
     PermissionOption { value: "default", label: "手动审批", hint: "按需询问工具权限", danger: false },

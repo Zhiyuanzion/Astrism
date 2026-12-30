@@ -76,16 +76,8 @@ fn prose(agent: &str, line: &str, end: u64) -> Option<Message> {
     }
     let value: Value = serde_json::from_str(line).ok()?;
     if agent == "kimi" {
-        let (role, text) = if value["type"] == "turn.prompt" && value["origin"]["kind"] == "user" {
-            ("user", super::content_text(&value["input"]))
-        } else if value["type"] == "context.append_loop_event" && value["event"]["type"] == "content.part"
-            && value["event"]["part"]["type"] == "text" {
-            ("assistant", value["event"]["part"]["text"].as_str()?.to_owned())
-        } else { return None; };
-        let text = if role == "user" { crate::plugins::mirage::strip_injected_memory_blocks(&text) } else { text };
-        if text.trim().is_empty() || (role == "user" && is_noise_user_text(&text)) { return None; }
-        return Some(Message { role: role.into(), text, timestamp: super::event_time_ms(&value["time"])
-            .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64)).map(|dt| dt.to_rfc3339()), end });
+        let (role, text, timestamp) = super::kimi::visible_prose(&value)?;
+        return Some(Message { role, text, timestamp, end });
     }
     let message = match agent {
         "codex" if value["type"] == "response_item" && value["payload"]["type"] == "message" => {

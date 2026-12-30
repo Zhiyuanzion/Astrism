@@ -112,6 +112,20 @@ pub(super) fn last_assistant(text: &str) -> Option<String> {
     })
 }
 
+pub(super) fn visible_prose(value: &Value) -> Option<(String, String, Option<String>)> {
+    let (role, text) = if value["type"] == "turn.prompt" && value["origin"]["kind"] == "user" {
+        ("user", content_text(&value["input"]))
+    } else if value["type"] == "context.append_loop_event" && value["event"]["type"] == "content.part"
+        && value["event"]["part"]["type"] == "text" {
+        ("assistant", value["event"]["part"]["text"].as_str()?.to_owned())
+    } else { return None; };
+    let text = if role == "user" { crate::plugins::mirage::strip_injected_memory_blocks(&text) } else { text };
+    if text.trim().is_empty() || (role == "user" && is_noise_user_text(&text)) { return None; }
+    let stamp = event_time_ms(&value["time"])
+        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64)).map(|dt| dt.to_rfc3339());
+    Some((role.into(), text, stamp))
+}
+
 pub(super) fn parse(text: &str) -> Parsed {
     let mut out = Parsed::default();
     for line in text.lines() {

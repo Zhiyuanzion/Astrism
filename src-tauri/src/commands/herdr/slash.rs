@@ -1,3 +1,6 @@
+#[path = "../../plugins/agents/kimi/slash.rs"]
+mod kimi;
+
 use super::*;
 
 pub(super) const MAX_SLASH_SCAN_FILES: usize = 128;
@@ -476,22 +479,7 @@ pub(super) fn collect_agent_slash_commands(
                 &mut seen,
             );
         }
-        "kimi" | "kimi-code" => {
-            // These are Kimi's ACP commands, not TUI-only actions.
-            for (cmd, desc) in [
-                ("/compact", "压缩上下文"), ("/status", "会话状态"),
-                ("/usage", "Token 用量"), ("/mcp", "MCP 状态"),
-                ("/tasks", "后台任务"), ("/help", "ACP 命令"),
-            ] { push_slash_cmd(&mut commands, &mut seen, cmd, desc, false, "builtin", None); }
-            let kimi_home = std::env::var_os("KIMI_CODE_HOME").filter(|v| !v.is_empty())
-                .map(PathBuf::from).unwrap_or_else(|| home.join(".kimi-code"));
-            scan_skill_dirs(&kimi_home.join("skills"), &mut budget, &mut commands, &mut seen);
-            scan_skill_dirs(&home.join(".agents/skills"), &mut budget, &mut commands, &mut seen);
-            if let Some(project) = cwd {
-                scan_skill_dirs(&project.join(".kimi-code/skills"), &mut budget, &mut commands, &mut seen);
-                scan_skill_dirs(&project.join(".agents/skills"), &mut budget, &mut commands, &mut seen);
-            }
-        }
+        "kimi" | "kimi-code" => kimi::collect(home, cwd, &mut budget, &mut commands, &mut seen),
         "dsh" => {
             for (cmd, desc) in [
                 ("/compact", "压缩当前对话上下文"),

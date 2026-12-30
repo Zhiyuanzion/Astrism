@@ -8,11 +8,11 @@ export const AGENT_DEF = {
   magpieId: "kimi",
   name: "Kimi Code",
   shortName: "Kimi",
-  avatar: "assets/agents/kimi.svg",
+  avatar: "plugins/agent-kimi/kimi.svg",
   theme: { color: "#4263eb", badge: "K" },
   accent: "blue",
   icon: "terminal",
-  description: "Kimi Code CLI · Herdr + 原生 ACP",
+  description: "Kimi Code CLI · ACP 对话 · KAP 协作",
   cliPlaceholder: "留空自动探测 kimi",
   permissions: [
     { value: "inherit", label: "跟随 CLI", danger: false },

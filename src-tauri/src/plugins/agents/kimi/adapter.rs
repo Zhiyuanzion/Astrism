@@ -1,5 +1,5 @@
 //! Kimi Code uses its installed CLI and existing login/configuration.
-use super::TurnSpec;
+use crate::commands::agents::{AgentAdapter, TurnSpec};
 use crate::commands::herdr::{find_agent_executable, AgentTurnResult};
 use std::path::{Path, PathBuf};
 
@@ -46,7 +46,7 @@ fn node_launch(entry: &Path) -> Result<Vec<String>, String> {
     Ok(vec![node, entry.to_string_lossy().into_owned()])
 }
 
-impl super::AgentAdapter for Kimi {
+impl AgentAdapter for Kimi {
     fn key(&self) -> &'static str { "kimi" }
     fn aliases(&self) -> &'static [&'static str] { &["kimi-code"] }
     fn terminal_launch(&self, model: Option<&str>) -> Vec<String> {
@@ -55,13 +55,29 @@ impl super::AgentAdapter for Kimi {
         argv
     }
     fn turn_argv(&self, _spec: &TurnSpec, _pi_entry: Option<&str>, _pi_ext: Option<&Path>) -> Vec<String> {
-        // All managed Kimi turns use ACP. Print mode has implicit auto approval,
+        // Managed Kimi turns use ACP or KAP. Print mode has implicit auto approval,
         // so it is not a compatible fallback.
         Vec::new()
     }
     fn turn_argv_with_config(&self, _spec: &TurnSpec, _pi_entry: Option<&str>, _pi_ext: Option<&Path>, _cfg: &crate::plugins::agents::AgentPluginConfig) -> Result<Vec<String>, String> {
         Err("Kimi Code 的 Astrism 会话使用原生 ACP".into())
     }
+    fn headless_transport(&self) -> Option<&'static str> { Some("kimi-kap") }
+    fn headless_injected_mcp(&self) -> bool { false }
+    fn headless_turn<'a>(
+        &self,
+        state: &'a crate::models::AppState,
+        cwd: Option<&'a str>,
+        native_session: Option<&'a str>,
+        model: Option<&'a str>,
+        thinking: Option<&'a str>,
+        ephemeral: bool,
+        prompt: &'a str,
+        prepared: &'a crate::commands::agent_engine::PreparedTurnContext,
+    ) -> Option<futures_util::future::BoxFuture<'a, Result<AgentTurnResult, String>>> {
+        Some(Box::pin(super::kap::headless_turn(state, cwd, native_session, model, thinking, ephemeral, prompt, prepared)))
+    }
+
     fn parse_turn_output(&self, _stdout: &str, _fallback_session: Option<&str>, fallback: &AgentTurnResult) -> AgentTurnResult {
         fallback.clone()
     }

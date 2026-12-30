@@ -12,7 +12,7 @@ pub mod claude;
 pub mod codex;
 pub mod dsh;
 pub mod generic;
-pub mod kimi;
+pub(crate) use crate::plugins::agents::kimi::adapter as kimi;
 pub mod omp;
 pub mod pi;
 
@@ -114,6 +114,24 @@ pub trait AgentAdapter: Send + Sync {
         let _ = pi_entry;
         Vec::new()
     }
+
+    /// Managed collaboration transport, if this agent has its own native
+    /// cross-agent API instead of the generic subprocess path.
+    fn headless_transport(&self) -> Option<&'static str> { None }
+    fn headless_injected_mcp(&self) -> bool { true }
+
+    #[allow(clippy::too_many_arguments)]
+    fn headless_turn<'a>(
+        &self,
+        _state: &'a crate::models::AppState,
+        _cwd: Option<&'a str>,
+        _native_session: Option<&'a str>,
+        _model: Option<&'a str>,
+        _thinking: Option<&'a str>,
+        _ephemeral: bool,
+        _prompt: &'a str,
+        _prepared: &'a crate::commands::agent_engine::PreparedTurnContext,
+    ) -> Option<futures_util::future::BoxFuture<'a, Result<AgentTurnResult, String>>> { None }
 
     /// Terminal program stem used for matching live terminals to this adapter.
     fn matches_program(&self, program: &str) -> bool {

@@ -118,12 +118,12 @@ struct WatchHandle {
 }
 
 #[cfg(target_os = "windows")]
-fn hide_console(cmd: &mut Command) {
+pub(crate) fn hide_console(cmd: &mut Command) {
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 }
 
 #[cfg(not(target_os = "windows"))]
-fn hide_console(_cmd: &mut Command) {}
+pub(crate) fn hide_console(_cmd: &mut Command) {}
 
 #[cfg(target_os = "windows")]
 fn normalize_proxy_url(raw: &str, default_scheme: &str) -> Option<String> {
@@ -1392,10 +1392,12 @@ pub(crate) async fn run_prepared_headless_turn(
     subagent_ext_path: Option<&PathBuf>,
     prepared: super::agent_engine::PreparedTurnContext,
 ) -> Result<AgentTurnResult, String> {
-    if prepared.custom_cmd.is_none() && crate::plugins::agents::canonical_key(agent) == Some("kimi") {
-        return super::approvals::acp::kimi_headless_turn(
-            state, cwd, agent_session_id, model, thinking, ephemeral, prompt, prepared,
-        ).await;
+    if prepared.custom_cmd.is_none() {
+        if let Some(turn) = super::agents::adapter_for(agent).headless_turn(
+            state, cwd, agent_session_id, model, thinking, ephemeral, prompt, &prepared,
+        ) {
+            return turn.await;
+        }
     }
     let custom_cmd = prepared.custom_cmd;
     let plugin_cfg = prepared.plugin_cfg;

@@ -11,6 +11,7 @@
 //! Other terminals render their own Herdr screen.
 
 mod identity;
+#[path = "../plugins/agents/kimi/transcript.rs"]
 mod kimi;
 pub(super) mod panes;
 pub mod message_pages;
