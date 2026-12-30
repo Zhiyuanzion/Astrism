@@ -1,5 +1,9 @@
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
+import { glyph } from "../plugins/packages.js";
+import { spectrum } from "./galaxia-prism.js";
+import { agentSvg } from "./herdr-agents.js";
+import { agentShortName } from "../../plugins/agents/shared.js";
 
 const CALLER_LABELS = {
   all: "全部",
@@ -156,33 +160,90 @@ function renderRequest(trace, requestIndex) {
   </section>`;
 }
 
-// Render only context stages recorded for this turn; skipped and deduplicated
-// components remain visible but never animate as newly injected content.
-function injectionStages(trace) {
-  return (trace.stages || []).map((stage, index) => ({ stage, index }))
-    .filter(({ stage }) => ["injected", "skipped", "dedup"].includes(stage.status));
+// Like the Mirage and Galaxia scenes, the optical paths describe recorded
+// sources, not a simulation of additional work performed by the agent.
+function injectionSources(trace) {
+  const groups = new Map();
+  for (const stage of trace.stages || []) {
+    if (!["injected", "skipped", "dedup"].includes(stage.status)) continue;
+    const name = stage.component.split(" · ")[0];
+    if (!groups.has(name)) groups.set(name, { name, stages: [] });
+    groups.get(name).stages.push(stage);
+  }
+  return [...groups.values()].map(group => ({
+    ...group, injected: group.stages.some(st => st.status === "injected")
+  }));
 }
 
-function renderInjectionFlow(trace, stages, animate) {
-  const injected = stages.some(({ stage }) => stage.status === "injected");
+function injectionGlyph(name, index) {
+  if (/^Mirage/i.test(name)) return ["mirage", "var(--spectrum-violet)"];
+  if (/^Lumen/i.test(name)) return ["lumen", "var(--spectrum-amber)"];
+  if (/^Iris/i.test(name)) return ["iris", "var(--spectrum-cyan)"];
+  if (/^Aureole/i.test(name)) return ["aster", "var(--spectrum-blue)"];
+  if (/^Stella/i.test(name)) return ["stella", "var(--spectrum-rose)"];
+  return ["note", spectrum(index)];
+}
+
+function flowRay(d, color, delay, active, main = false) {
+  return `<g class="tr-optic-ray ${active?"":"is-quiet"} ${main?"is-main":""}" style="--ray:${color};--delay:${delay}s">
+    <path d="${d}" class="tr-optic-bloom"/><path d="${d}" class="tr-optic-line"/>
+    ${active?`<path d="${d}" pathLength="100" class="tr-optic-packet"/>`:""}</g>`;
+}
+
+function renderInjectionFlow(trace, sources, animate) {
+  const injected = sources.some(source => source.injected);
   const routed = trace.transport !== "resolving" && !["error", "cancelled"].includes(trace.status);
-  const agent = trace.caller === "stella" ? "Stella" : trace.agent === "native" ? "Aureole" : trace.agent;
-  return `<section class="tr-injection-strip ${animate?"is-replaying":""}">
+  const isStella = trace.caller === "stella";
+  const agent = isStella ? "Stella" : agentShortName(trace.agent);
+  const topCount = Math.ceil(sources.length / 2);
+  const bands = Math.max(0, Math.ceil(topCount / 4)-1);
+  const height = 280 + bands*130, cy = height/2;
+  const yPct = y => (100*y/height).toFixed(3)+"%";
+  const at = (x,y) => `left:${x/10}%;top:${yPct(y)}`;
+  let rays = "", nodes = "";
+  sources.forEach((source,index) => {
+    const top = index < topCount, sideIndex = top ? index : index-topCount;
+    const level = Math.floor(sideIndex/4), col = sideIndex%4;
+    const count = Math.min(4,(top?topCount:sources.length-topCount)-level*4);
+    const centered = 500 + (col-(count-1)/2)*164;
+    const x = !top && centered === 500 ? 603 : centered;
+    const y = cy + (top?-70:78) + (top?-1:1)*level*65;
+    const endX = 500+(x-500)*.085;
+    const endY = cy + (top?-20:20);
+    const [icon,color] = injectionGlyph(source.name,index);
+    const status = source.injected ? "已注入" : source.stages.some(st=>st.status==="dedup")?"去重":"跳过";
+    rays += flowRay(`M${x} ${y} C${x} ${cy+(top?-29:29)} ${endX} ${y} ${endX} ${endY}`,color,.32+Math.min(index,7)*.075,source.injected);
+    nodes += `<button type="button" data-flow-source="${index}" class="tr-optic-source ${top?"is-top":"is-bottom"} ${source.injected?"is-injected":"is-quiet"}" style="${at(x,y)};--signal:${color}" title="${esc(source.name)} · ${status}"><span class="tr-optic-disc">${glyph(icon,24)}</span><span class="tr-optic-label"><b>${esc(source.name)}</b>${!source.injected?`<small>${status}</small>`:""}</span></button>`;
+  });
+  const stars = Array.from({length:64},(_,i)=>{
+    const x=(i*157.31+31)%1000, y=(i*i*11.43+19)%height;
+    return i%11?`<circle cx="${x}" cy="${y}" r="${i%3*.25+.5}" opacity="${.13+i%4*.10}"/>`:`<path transform="translate(${x} ${y})" opacity=".32" d="M0 -3L.8 -.8 3 0 .8 .8 0 3 -.8 .8 -3 0 -.8 -.8Z"/>`;
+  }).join("");
+  return `<section class="tr-injection-strip ${animate?"is-replaying":""}" style="--flow-height:${height}px">
     <header class="tr-injection-head"><h3>上下文流转</h3><button type="button" class="btn btn-sm tr-flow-replay" data-flow-replay title="重播" aria-label="重播注入动画"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a5.3 5.3 0 1 1 .5 5.2M3 2v4h4"/></svg></button></header>
-    <div class="tr-injection-diagram">
-      <div class="tr-injection-endpoint"><span class="tr-flow-icon kind-input" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg></span><b>${trace.caller === "chat" || trace.caller === "stella" ? "用户输入" : "调用输入"}</b><small>${tokenFormat(trace.prompt_chars)} 字</small></div>
-      <span class="tr-flow-link is-incoming" aria-hidden="true"><i></i></span>
-      <div class="tr-injection-middle ${injected?"has-injection":""}">
-        <div class="tr-injection-caption"><b>注入提示词</b><small>${injected ? "已注入" : trace.status === "running" ? "准备中" : "无新增注入"}</small></div>
-        <div class="tr-injection-parts">${stages.map(({stage,index},i)=>{
-          const live = stage.status === "injected";
-          const clickable = live && stage.preview;
-          const tag = clickable ? "button" : "span";
-          return `<${tag} ${clickable?`type="button" data-flow-stage="${index}"`:""} class="tr-injection-part ${live?"is-injected":"is-skipped"}" style="--flow-delay:${.35+Math.min(i,5)*.07}s" title="${esc(stage.component)} · ${esc(statusLabel(stage.status))}"><i aria-hidden="true"></i><span>${esc(stage.component)}</span>${!live?`<small>${stage.status==="dedup"?"去重":"跳过"}</small>`:""}</${tag}>`;
-        }).join("")}</div>
+    <div class="tr-optic-scene">
+      <svg class="tr-optic-sky" viewBox="0 0 1000 ${height}" preserveAspectRatio="none" aria-hidden="true">
+        <g fill="var(--flow-stars)">${stars}</g>
+        <g fill="none" stroke="var(--flow-stars)" opacity=".12" stroke-width=".7"><ellipse cx="500" cy="${cy}" rx="362" ry="${cy*.73}"/><ellipse cx="500" cy="${cy}" rx="290" ry="${cy*.49}" stroke-dasharray="3 7"/></g>
+        ${flowRay(`M120 ${cy} H480`,"var(--flow-beam)",0,true,true)}
+        ${rays}
+        ${flowRay(`M520 ${cy} H880`,"var(--flow-beam)",1.2,routed,true)}
+      </svg>
+      <div class="tr-optic-endpoint tr-optic-input" style="${at(90,cy)}"><span class="tr-optic-disc">${glyph("note",28)}</span><span class="tr-optic-label"><b>${trace.caller === "chat" || isStella?"用户输入":"调用输入"}</b><small>${tokenFormat(trace.prompt_chars)} 字</small></span></div>
+      ${nodes}
+      <div class="tr-optic-focus ${injected?"has-sources":""}" style="${at(500,cy)}">
+        <svg class="tr-optic-crystal" viewBox="0 0 116 116" fill="none" aria-hidden="true">
+          <defs><radialGradient id="tr-focus-glow"><stop stop-color="var(--flow-beam)" stop-opacity=".65"/><stop offset=".42" stop-color="var(--spectrum-cyan)" stop-opacity=".16"/><stop offset="1" stop-color="var(--spectrum-violet)" stop-opacity="0"/></radialGradient><linearGradient id="tr-focus-glass" x1="0" y1="0" x2="1" y2="1"><stop stop-color="var(--dream-light)" stop-opacity=".78"/><stop offset=".42" stop-color="var(--spectrum-cyan)" stop-opacity=".26"/><stop offset="1" stop-color="var(--spectrum-violet)" stop-opacity=".78"/></linearGradient></defs>
+          <circle cx="58" cy="58" r="56" fill="url(#tr-focus-glow)"/>
+          <g class="tr-focus-orbit" stroke="var(--flow-beam)"><ellipse cx="58" cy="58" rx="46" ry="23" transform="rotate(-26 58 58)" stroke-opacity=".56"/><ellipse cx="58" cy="58" rx="46" ry="23" transform="rotate(26 58 58)" stroke-opacity=".36"/><ellipse cx="58" cy="58" rx="37" ry="37" stroke-dasharray="2 5" stroke-opacity=".45"/></g>
+          <path d="M58 22 88 58 58 94 28 58Z" fill="url(#tr-focus-glass)" stroke="var(--flow-beam)" stroke-width="1.4"/>
+          <path d="M58 22 69 57 58 94 48 58Z" fill="var(--dream-light)" fill-opacity=".20" stroke="var(--flow-beam)" stroke-opacity=".42"/>
+          <path d="M28 58 58 49 88 58 58 68Z" fill="var(--spectrum-blue)" opacity=".40"/>
+          <path d="M58 42 61 54 74 58 61 62 58 74 55 62 42 58 55 54Z" fill="var(--dream-light)" class="tr-focus-heart"/>
+          <circle cx="58" cy="58" r="3" fill="white"/>
+        </svg><span class="tr-optic-label"><b>注入提示词</b><small>${injected?"已汇聚":trace.status==="running"?"准备中":"无新增注入"}</small></span>
       </div>
-      <span class="tr-flow-link is-outgoing ${routed?"":"is-pending"}" aria-hidden="true"><i></i></span>
-      <div class="tr-injection-endpoint tr-injection-agent"><span class="tr-flow-icon kind-injection" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/></svg></span><b>${esc(agent)}</b><small>${esc(trace.transport === "resolving" && trace.status === "running" ? "准备中" : statusLabel(trace.status))}</small></div>
+      <div class="tr-optic-endpoint tr-optic-agent ${routed?"has-route":""}" style="${at(910,cy)}"><span class="tr-optic-disc">${isStella?glyph("stella",31):agentSvg(trace.agent)}</span><span class="tr-optic-label"><b>${esc(agent)}</b><small>${esc(trace.transport==="resolving" && trace.status==="running"?"准备中":statusLabel(trace.status))}</small></span></div>
     </div>
   </section>`;
 }
@@ -254,8 +315,8 @@ export function initTrace(root) {
 
   function renderFlow(trace) {
     const stages = Array.isArray(trace.stages) ? trace.stages : [];
-    const injection = injectionStages(trace);
-    const nextFlowKey = JSON.stringify([trace.id, trace.transport, trace.status, injection.map(({stage})=>[stage.component,stage.status,stage.chars])]);
+    const injection = injectionSources(trace);
+    const nextFlowKey = JSON.stringify([trace.id, trace.transport, trace.status, injection.map(source=>[source.name,source.stages.map(st=>[st.status,st.chars])])]);
     const animate = flowKey !== nextFlowKey;
     flowKey = nextFlowKey;
     const entryNode = `
@@ -435,10 +496,16 @@ export function initTrace(root) {
       strip.classList.add("is-replaying");
       return;
     }
-    const stageBtn = ev.target.closest("[data-flow-stage]");
-    if (stageBtn) {
-      const stage = traces.find(t => t.id === selectedId)?.stages?.[Number(stageBtn.dataset.flowStage)];
-      if (stage?.preview) openBlockDialog({kind:"injection",label:stage.component,content:stage.preview});
+    const sourceBtn = ev.target.closest("[data-flow-source]");
+    if (sourceBtn) {
+      const trace = traces.find(t => t.id === selectedId);
+      const source = trace && injectionSources(trace)[Number(sourceBtn.dataset.flowSource)];
+      if (source) {
+        const text = source.stages.length === 1 && source.stages[0].preview
+          ? source.stages[0].preview
+          : source.stages.map(st=>`【${st.component} · ${statusLabel(st.status)}】\n${st.preview ?? st.detail ?? "原文未保留"}`).join("\n\n");
+        openBlockDialog({kind:"injection",label:source.name,content:text});
+      }
       return;
     }
     const blockBtn = ev.target.closest("[data-context-block]");

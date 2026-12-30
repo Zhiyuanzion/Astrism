@@ -387,50 +387,74 @@
 .kind-injection { --kind-color:#8b68db }
 .kind-input { --kind-color:#4579d3 }
 
-/* Input → recorded context injection → agent. One replay, no simulated progress. */
-.tr-injection-strip { container-type:inline-size; border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin:14px 0; background:var(--surface-paper,transparent) }
-.tr-injection-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px }
+/* Context optics: a reverse prism, with the same spectral palette as Galaxia. */
+.tr-injection-strip {
+  --flow-sky:#f1f3ff; --flow-horizon:#dce5ff; --flow-stars:#6575bd;
+  --flow-ink:#303e75; --flow-muted:#6573a0; --flow-beam:#7189e9;
+  --flow-disc:#fcfdff; --flow-packet:#fff;
+  container-type:inline-size; position:relative; overflow:hidden; flex:none;
+  border:1px solid var(--line); border-radius:12px; margin:14px 0;
+  color:var(--flow-ink);
+  background:radial-gradient(ellipse at 50% 57%,var(--flow-horizon),transparent 62%),linear-gradient(122deg,var(--flow-sky),color-mix(in srgb,var(--flow-sky) 87%,var(--spectrum-blue)),var(--flow-sky));
+}
+:root[data-theme="dark"] .tr-injection-strip {
+  --flow-sky:var(--dream-night); --flow-horizon:color-mix(in srgb,var(--dream-horizon) 70%,var(--dream-night));
+  --flow-stars:var(--dream-mist); --flow-ink:var(--dream-light); --flow-muted:var(--dream-mist);
+  --flow-beam:var(--dream-light); --flow-disc:#20264c; --flow-packet:#fff;
+}
+@media (prefers-color-scheme:dark) {
+  :root[data-theme="auto"] .tr-injection-strip {
+    --flow-sky:var(--dream-night); --flow-horizon:color-mix(in srgb,var(--dream-horizon) 70%,var(--dream-night));
+    --flow-stars:var(--dream-mist); --flow-ink:var(--dream-light); --flow-muted:var(--dream-mist);
+    --flow-beam:var(--dream-light); --flow-disc:#20264c; --flow-packet:#fff;
+  }
+}
+.tr-injection-head { position:absolute; z-index:3; inset:12px 14px auto; display:flex; justify-content:space-between; align-items:center; pointer-events:none }
 .tr-injection-head h3 { margin:0; font-size:13px; font-weight:600 }
-.tr-flow-replay { display:grid; place-items:center; padding:4px 6px }
-.tr-injection-diagram { display:grid; grid-template-columns:minmax(82px,1fr) minmax(20px,.4fr) minmax(155px,2.5fr) minmax(20px,.4fr) minmax(82px,1fr); align-items:center; gap:8px }
-.tr-injection-endpoint { display:grid; justify-items:center; gap:5px; min-width:0; text-align:center }
-.tr-injection-endpoint b { font-size:12px; line-height:1.25; overflow-wrap:anywhere }
-.tr-injection-endpoint small,.tr-injection-caption small { color:var(--ink-muted,#777); font-size:11px }
-.tr-flow-icon { width:37px; height:37px; display:grid; place-items:center; color:var(--kind-color); background:color-mix(in srgb,var(--kind-color) 12%,transparent); border:1px solid color-mix(in srgb,var(--kind-color) 32%,var(--line)); border-radius:11px }
-.tr-flow-icon svg { width:21px; height:21px }
-.tr-injection-middle { background:var(--surface-subtle,transparent); border:1px solid var(--line); border-radius:10px; min-width:0; padding:10px; display:grid; gap:8px }
-.tr-injection-middle.has-injection { border-color:color-mix(in srgb,#8b68db 35%,var(--line)) }
-.tr-injection-caption { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px }
-.tr-injection-parts { display:flex; flex-wrap:wrap; gap:5px }
-.tr-injection-parts:empty { display:none }
-.tr-injection-part { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; border-radius:5px; padding:4px 7px; border:1px solid var(--line); font-size:11px; line-height:1.15; color:var(--ink-muted,#777); background:transparent }
-.tr-injection-part > i { width:6px;height:6px;border-radius:50%;background:currentColor;flex:none }
-.tr-injection-part > span { overflow-wrap:anywhere }
-.tr-injection-part small { font-size:10px; white-space:nowrap }
-.tr-injection-part.is-injected { color:var(--ink); background:color-mix(in srgb,#8b68db 12%,transparent);border-color:color-mix(in srgb,#8b68db 28%,var(--line)) }
-.tr-injection-part.is-injected > i { background:#8b68db }
-button.tr-injection-part { cursor:pointer;font-family:inherit;text-align:left }
-button.tr-injection-part:hover { border-color:#8b68db }
-.tr-flow-link { position:relative; display:block; width:100%; height:2px; color:var(--accent,#4579d3); background:color-mix(in srgb,currentColor 35%,var(--line)); border-radius:2px }
-.tr-flow-link::after { content:""; position:absolute; right:0; top:50%; width:5px;height:5px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor; transform:translateY(-50%) rotate(45deg) }
-.tr-flow-link.is-outgoing { color:#8b68db }
-.tr-flow-link.is-pending { color:var(--ink-muted,#777);opacity:.4 }
-.tr-flow-link > i { opacity:0;position:absolute;top:50%;left:0;width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 9px currentColor;transform:translate(-50%,-50%) }
-.tr-injection-strip.is-replaying .tr-flow-link:not(.is-pending) > i { animation:tr-flow-travel .65s ease-in-out both }
-.tr-injection-strip.is-replaying .tr-flow-link.is-outgoing > i { animation-delay:.85s }
-.tr-injection-strip.is-replaying .tr-injection-part.is-injected { animation:tr-flow-inject .65s ease-out var(--flow-delay) both }
-.tr-injection-strip.is-replaying .tr-flow-link.is-outgoing:not(.is-pending) + .tr-injection-agent .tr-flow-icon { animation:tr-flow-inject .7s ease-out 1.35s both }
-@keyframes tr-flow-travel { 0% { left:0;opacity:0 } 12%,88% { opacity:1 } 100% { left:100%;opacity:0 } }
-@keyframes tr-flow-inject { 0%,100% { box-shadow:none } 45% { box-shadow:0 0 12px color-mix(in srgb,#8b68db 50%,transparent); border-color:#8b68db } }
-@container (max-width:475px) {
-  .tr-injection-diagram { grid-template-columns:1fr; justify-items:center; gap:9px }
-  .tr-injection-middle { width:100%; box-sizing:border-box }
-  .tr-flow-link { width:2px; height:20px }
-  .tr-flow-link::after { top:auto;bottom:0;right:auto;left:50%;transform:translateX(-50%) rotate(135deg) }
-  .tr-flow-link > i { left:50%;top:0 }
-  @keyframes tr-flow-travel-vertical { 0% {top:0;opacity:0} 12%,88% {opacity:1} 100% {top:100%;opacity:0} }
-  .tr-injection-strip.is-replaying .tr-flow-link:not(.is-pending) > i { animation-name:tr-flow-travel-vertical }
+.tr-flow-replay { pointer-events:auto; display:grid; place-items:center; padding:4px 6px; color:var(--flow-ink); border-color:color-mix(in srgb,var(--flow-stars) 28%,transparent); background:color-mix(in srgb,var(--flow-sky) 70%,transparent) }
+.tr-optic-scene { height:var(--flow-height); position:relative; isolation:isolate }
+.tr-optic-sky { width:100%; height:100%; position:absolute; inset:0; overflow:visible }
+.tr-optic-ray { fill:none; stroke:var(--ray); stroke-linecap:round }
+.tr-optic-bloom { stroke-width:10; opacity:.13; filter:blur(2px) }
+.tr-optic-line { stroke-width:1.65; opacity:.72 }
+.tr-optic-ray.is-main .tr-optic-bloom { stroke-width:16; opacity:.23; filter:blur(3px) }
+.tr-optic-ray.is-main .tr-optic-line { stroke-width:3.2; opacity:.82 }
+.tr-optic-ray.is-quiet { opacity:.23; stroke:var(--flow-stars); stroke-dasharray:3 6 }
+.tr-optic-ray.is-quiet .tr-optic-bloom { display:none }
+.tr-optic-packet { stroke:var(--flow-packet); stroke-width:4; stroke-dasharray:3 97; stroke-dashoffset:100; opacity:0; filter:drop-shadow(0 0 4px var(--ray)) }
+.tr-optic-ray.is-main .tr-optic-packet { stroke-width:5; stroke-dasharray:5 95 }
+.tr-optic-source,.tr-optic-endpoint,.tr-optic-focus { position:absolute; transform:translate(-50%,-50%); text-align:center; z-index:2 }
+.tr-optic-source { --size:38px; width:var(--size); height:var(--size); padding:0; border:0; background:none; cursor:pointer; color:var(--flow-ink); font-family:inherit }
+.tr-optic-endpoint { --size:54px; width:var(--size); height:var(--size); --signal:var(--flow-beam) }
+.tr-optic-disc { width:100%; height:100%; display:grid; place-items:center; box-sizing:border-box; color:color-mix(in srgb,var(--signal) 76%,var(--flow-ink)); border-radius:50%; background:var(--flow-disc); border:1.5px solid color-mix(in srgb,var(--signal) 72%,var(--flow-ink)); box-shadow:0 0 0 4px color-mix(in srgb,var(--signal) 15%,transparent),0 0 18px color-mix(in srgb,var(--signal) 38%,transparent) }
+.tr-optic-agent .tr-optic-disc { background:var(--dream-light); box-shadow:0 0 0 4px color-mix(in srgb,var(--flow-beam) 28%,transparent),0 0 26px color-mix(in srgb,var(--spectrum-blue) 45%,transparent) }
+.tr-optic-agent .tr-optic-disc :is(img,svg) { width:35px;height:35px;object-fit:contain;border-radius:9px }
+.tr-optic-source.is-quiet .tr-optic-disc { color:var(--flow-muted); border-color:color-mix(in srgb,var(--flow-muted) 50%,transparent); box-shadow:none; background:color-mix(in srgb,var(--flow-disc) 65%,transparent); opacity:.62 }
+.tr-optic-source:hover .tr-optic-disc,.tr-optic-source:focus-visible .tr-optic-disc { outline:2px solid var(--signal); outline-offset:4px }
+.tr-optic-label { position:absolute; top:calc(100% + 8px); left:50%; transform:translateX(-50%); width:clamp(64px,13cqw,142px); display:grid; gap:2px; justify-items:center; pointer-events:none; color:var(--flow-ink); font-size:12px; line-height:1.15 }
+.tr-optic-source.is-top .tr-optic-label { top:auto; bottom:calc(100% + 7px) }
+.tr-optic-label b { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600 }
+.tr-optic-label small { color:var(--flow-muted); font-size:10px }
+.tr-optic-focus { width:108px;height:108px; z-index:1; pointer-events:none }
+.tr-optic-crystal { width:100%;height:100%; filter:drop-shadow(0 0 12px color-mix(in srgb,var(--spectrum-violet) 45%,transparent)) }
+.tr-optic-focus .tr-optic-label { top:calc(100% - 6px) }
+.tr-injection-strip.is-replaying .tr-optic-packet { animation:tr-optic-travel .86s ease-in-out var(--delay) both }
+.tr-injection-strip.is-replaying .tr-optic-ray:not(.is-quiet) .tr-optic-line { animation:tr-optic-light .85s ease-out var(--delay) both }
+.tr-injection-strip.is-replaying .tr-optic-ray:not(.is-quiet) .tr-optic-bloom { animation:tr-optic-bloom .85s ease-out var(--delay) both }
+.tr-injection-strip.is-replaying .tr-optic-focus.has-sources .tr-optic-crystal { animation:tr-optic-focus-pulse 1.1s ease-in-out .76s both }
+.tr-injection-strip.is-replaying .tr-optic-agent.has-route .tr-optic-disc { animation:tr-optic-arrive .9s ease-out 1.86s both }
+@keyframes tr-optic-light { from {opacity:.17} to {opacity:.82} }
+@keyframes tr-optic-bloom { from {opacity:.025} to {opacity:.17} }
+@keyframes tr-optic-travel { 0%{stroke-dashoffset:0;opacity:0} 12%,85%{opacity:1} 100%{stroke-dashoffset:-100;opacity:0} }
+@keyframes tr-optic-focus-pulse { 50% { transform:scale(1.12);filter:drop-shadow(0 0 20px var(--flow-beam)) } }
+@keyframes tr-optic-arrive { 50% { box-shadow:0 0 0 7px color-mix(in srgb,var(--flow-beam) 35%,transparent),0 0 36px var(--spectrum-blue) } }
+@container (max-width:560px) {
+  .tr-optic-source { --size:30px }
+  .tr-optic-source .tr-optic-disc svg { width:19px;height:19px }
+  .tr-optic-endpoint { --size:40px }
+  .tr-optic-agent .tr-optic-disc :is(img,svg) { width:26px;height:26px }
+  .tr-optic-focus { width:80px;height:80px }
+  .tr-optic-label { font-size:10px;width:clamp(46px,15cqw,90px) }
+  .tr-optic-label small { font-size:9px }
 }
-@media (prefers-reduced-motion:reduce) {
-  .tr-injection-strip.is-replaying * { animation:none !important }
-}
+@media (prefers-reduced-motion:reduce) { .tr-injection-strip.is-replaying * { animation:none !important } }
