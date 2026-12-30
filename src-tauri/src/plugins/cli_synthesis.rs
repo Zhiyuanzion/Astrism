@@ -10,7 +10,7 @@ const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
 pub fn normalize_provider(value: &Value) -> Result<String,String> {
     match value.as_str() {
         Some(s @ ("magpie" | "qoder" | "codebuddy")) => Ok(s.into()),
-        _ => Err("请选择 Magpie、Qoder CLI 或 CodeBuddy CLI".into()),
+        _ => Err("请选择 Astrism 模型网关、Qoder CN CLI 或 CodeBuddy CLI".into()),
     }
 }
 pub fn parse_text(value: &Value, max: usize) -> Result<String,String> {
@@ -22,7 +22,8 @@ pub fn parse_text(value: &Value, max: usize) -> Result<String,String> {
 }
 
 pub fn model_label(provider: &str, model: &str) -> String {
-    format!("{provider} · {}", if model.trim().is_empty() {"CLI 默认模型"} else {model})
+    let label = match provider { "qoder" => "Qoder CN CLI", "codebuddy" => "CodeBuddy CLI", _ => provider };
+    format!("{label} · {}", if model.trim().is_empty() {"CLI 默认模型"} else {model})
 }
 
 fn executable(path: &Path) -> Option<PathBuf> {
@@ -42,12 +43,25 @@ fn executable(path: &Path) -> Option<PathBuf> {
     Some(path)
 }
 fn resolve(provider: &str, configured: &str) -> Result<PathBuf,String> {
-    if !matches!(provider, "qoder" | "codebuddy") { return Err("不支持的 CLI 提供方".into()); }
-    let missing = || format!("未找到 {provider} 原生 CLI，请安装并登录，或配置其可执行文件的绝对路径");
+    let (label, names): (&str, &[&str]) = match provider {
+        // The CN runtime and its documented command alias. Do not silently
+        // launch the international client with a different account.
+        "qoder" => ("Qoder CN CLI", &["qoderclicn", "qodercn"]),
+        "codebuddy" => ("CodeBuddy CLI", &["codebuddy"]),
+        _ => return Err("不支持的 CLI 提供方".into()),
+    };
+    let missing = || format!("未找到 {label}，请安装并登录，或配置其可执行文件的绝对路径");
     if !configured.is_empty() { return executable(Path::new(configured)).ok_or_else(missing); }
-    let name = if cfg!(windows) { format!("{provider}.exe") } else { provider.into() };
-    std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .find_map(|dir| executable(&dir.join(&name))).ok_or_else(missing)
+    if provider == "qoder" {
+        if let Some(path) = std::env::var_os("QODERCN_PATH") {
+            if !path.is_empty() { return executable(Path::new(&path)).ok_or_else(missing); }
+        }
+    }
+    let dirs = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>());
+    dirs.flat_map(|dir| names.iter().map(move |name| {
+        let name = if cfg!(windows) { format!("{name}.exe") } else { (*name).to_owned() };
+        dir.join(name)
+    })).find_map(|path| executable(&path)).ok_or_else(missing)
 }
 
 fn args(model: &str, mcp: &Path) -> Vec<std::ffi::OsString> {

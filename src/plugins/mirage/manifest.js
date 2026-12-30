@@ -61,14 +61,14 @@ export default {
       default: "magpie",
       options: [
         { value: "magpie", label: "Astrism 模型网关" },
-        { value: "qoder", label: "Qoder CLI" },
+        { value: "qoder", label: "Qoder CN CLI" },
         { value: "codebuddy", label: "CodeBuddy CLI" },
       ],
     },
     {
       key: "synthesis_cli_path",
       label: "CLI 可执行文件",
-      hint: "留空从 PATH 查找；也可指定官方客户端绝对路径（Windows 原生 .exe）。需自行安装并登录。",
+      hint: "留空自动查找 Qoder CN（qoderclicn / qodercn）或 CodeBuddy；也可配置已安装的官方客户端绝对路径（Windows 原生 .exe）。需自行登录。",
       type: "text",
       default: "",
     },
