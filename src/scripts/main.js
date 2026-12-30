@@ -13,6 +13,7 @@ import {
 } from "./store.js";
 import { FONT_MIN, FONT_MAX, applyUiPrefsToDocument, isProMode, readUiPrefs, updateUiPrefs } from "./ui-prefs.js";
 import { copyWithButtonFeedback, renderHighlightedMatch } from "./ui-utils.js";
+import { initModelGateway, mountModelGateway } from "./views/model-gateway.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
 import { messageIcon } from "./views/herdr-messages.js";
@@ -92,6 +93,10 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           <span>桌面与核心</span>
         </button>
+        <button type="button" class="dsh-nav-btn" data-stab="gateway" role="tab" aria-selected="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h1m-1 9h1"/></svg>
+          <span>模型网关</span>
+        </button>
         <div class="dsh-nav-sep"></div>
         <button type="button" class="dsh-nav-btn" data-manage-plugins>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></svg>
@@ -100,6 +105,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       </aside>
 
       <div class="dsh-settings-body">
+        <div class="dsh-settings-pane is-hidden" data-spane="gateway"></div>
         <div class="dsh-settings-pane" data-spane="general">
           <div class="dsh-row">
             <div class="dsh-row-meta">
@@ -278,6 +284,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
   const themeSeg = container.querySelector("#settings-theme-seg");
   const agentsListEl = container.querySelector("#settings-agents-list");
   const navEl = container.querySelector("#settings-nav");
+  const gatewayView = mountModelGateway(container.querySelector('[data-spane="gateway"]'));
   let lastEnabledVibrancy = readUiPrefs().vibrancy !== "off" ? readUiPrefs().vibrancy : "acrylic";
 
   navEl?.addEventListener("click", (e) => {
@@ -293,6 +300,8 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       pane.classList.toggle("is-hidden", pane.dataset.spane !== target);
     }
     if (target === "agents") loadAgents();
+    if (target === "gateway") gatewayView.refresh();
+    saveBtn.hidden = resetBtn.hidden = target === "gateway";
   });
 
   const modeToggle = document.getElementById("interface-mode-toggle");
@@ -829,6 +838,10 @@ async function bootstrap() {
     plugins: document.getElementById("view-plugins"),
     settings: document.getElementById("view-settings"),
   };
+  initModelGateway(() => {
+    if (views.settings.classList.contains("is-hidden")) switchView("settings");
+    views.settings.querySelector('[data-stab="gateway"]')?.click();
+  });
   installHeadPortraits();
   const herdrCtrl = initHerdrView(views.herdr, {
     openPlugins: id=>switchView("plugins",id),

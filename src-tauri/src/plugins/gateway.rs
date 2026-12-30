@@ -864,12 +864,41 @@ pub(super) async fn stream_chat_with_tools(
 
 /// The direct endpoint follows the OpenAI-compatible API base URL convention
 /// (e.g. https://api.openai.com/v1 or http://localhost:11434/v1).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Config {
+    providers: Vec<Provider>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Config {
+struct Provider {
+    id: String,
+    name: String,
     url: String,
     token: String,
     models: String,
+}
+
+// One-time read of the old single-endpoint config; subsequent saves use providers only.
+// Preserve the direct/ model identifier used by existing sessions.
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Stored {
+            providers: Option<Vec<Provider>>,
+            url: String,
+            token: String,
+            models: String,
+        }
+        let old = Stored::deserialize(d)?;
+        Ok(Self { providers: old.providers.unwrap_or_else(|| {
+            if old.url.is_empty() { vec![] } else {
+                vec![Provider { id: "direct".into(), name: "直连".into(), url: old.url,
+                    token: old.token, models: old.models }]
+            }
+        })})
+    }
 }
 
 #[derive(Clone)]
@@ -878,6 +907,8 @@ pub(crate) struct Endpoint {
     token: String,
     direct: bool,
     models: String,
+    id: String,
+    name: String,
 }
 
 impl Endpoint {
@@ -887,44 +918,50 @@ impl Endpoint {
             token,
             direct: false,
             models: String::new(),
+            id: "magpie".into(),
+            name: "Magpie".into(),
         }
     }
 
-    fn native(cfg: &Config) -> Self {
-        Self { base_url: cfg.url.clone(), token: cfg.token.clone(), direct: true, models: cfg.models.clone() }
+    fn native(cfg: &Provider) -> Self {
+        Self { base_url: cfg.url.clone(), token: cfg.token.clone(), direct: true,
+            models: cfg.models.clone(), id: cfg.id.clone(), name: cfg.name.clone() }
     }
 
+    fn prefix(&self) -> String {
+        if self.id == "direct" { "direct/".into() } else { format!("provider/{}/", self.id) }
+    }
     fn model_id<'a>(&self, model: &'a str) -> &'a str {
-        if self.direct { model.strip_prefix("direct/").unwrap_or(model) } else { model }
+        if self.direct { model.strip_prefix(&self.prefix()).unwrap_or(model) } else { model }
     }
 
-    fn label(&self) -> &'static str {
-        if self.direct { "Astrism" } else { "Magpie" }
-    }
+    fn label(&self) -> &str { &self.name }
 
     fn manual_models(&self) -> Vec<ModelItem> {
         self.models.split([',', '\n']).map(str::trim).filter(|m| !m.is_empty())
-            .map(|id| ModelItem { id: id.into(), display_name: id.into(), owned_by: "direct".into(), ..Default::default() })
+            .map(|id| ModelItem { id: id.into(), display_name: id.into(), owned_by: self.name.clone(), ..Default::default() })
             .collect()
     }
 }
 
 pub(crate) fn available(cfg: &super::PluginConfig) -> bool {
-    (!cfg.is_plugin_disabled("gateway") && !cfg.gateway.url.is_empty())
-        || !cfg.is_plugin_disabled("magpie")
+    !cfg.gateway.providers.is_empty() || !cfg.is_plugin_disabled("magpie")
 }
 
 fn endpoint(cfg: &super::PluginConfig, model: &str) -> Result<Endpoint, String> {
-    let native = !cfg.is_plugin_disabled("gateway") && !cfg.gateway.url.is_empty();
-    let magpie = !cfg.is_plugin_disabled("magpie");
-    if model.starts_with("direct/") || (model.trim().is_empty() && native) || (!magpie && !model.starts_with("magpie/")) {
-        if native { return Ok(Endpoint::native(&cfg.gateway)); }
-        return Err("请在 Astrism 模型网关配置 API 地址".into());
+    if let Some(id) = model.strip_prefix("provider/").and_then(|s| s.split_once('/').map(|(id, _)| id))
+        .or_else(|| model.starts_with("direct/").then_some("direct")) {
+        return cfg.gateway.providers.iter().find(|p| p.id == id).map(Endpoint::native)
+            .ok_or_else(|| format!("模型提供方 {id} 不存在，请重新选择模型"));
     }
-    if magpie {
+    if !cfg.is_plugin_disabled("magpie") && !model.trim().is_empty() {
         return Ok(Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone()));
     }
-    Err("此模型来自 Magpie，请启用该插件或选择直连模型".into())
+    // A sole provider can still serve explicit raw model IDs in CLI calls.
+    if cfg.gateway.providers.len() == 1 && !model.trim().is_empty() && !model.starts_with("magpie/") {
+        return Ok(Endpoint::native(&cfg.gateway.providers[0]));
+    }
+    Err("请在设置 → 模型网关配置提供方并选择模型".into())
 }
 
 pub(crate) fn selected_secret(cfg: &super::PluginConfig, model: &str) -> String {
@@ -941,29 +978,35 @@ pub(crate) async fn warm_context_window(http: &reqwest::Client, cfg: &super::Plu
     ensure_context_window(http, &route, route.model_id(model)).await
 }
 
-async fn catalogs(http: &reqwest::Client, cfg: &super::PluginConfig) -> Result<Vec<ModelItem>, String> {
-    let direct = (!cfg.is_plugin_disabled("gateway") && !cfg.gateway.url.is_empty()).then(|| Endpoint::native(&cfg.gateway));
-    let magpie = (!cfg.is_plugin_disabled("magpie")).then(|| Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone()));
-    let query = |route: Option<Endpoint>| async move {
-        match route {
-            Some(route) => {
-                let mut models = list_endpoint_models(http, &route).await?;
-                if route.direct {
-                    for item in &mut models {
-                        item.id = format!("direct/{}", item.id);
-                    }
-                }
-                Ok::<_, String>(models)
-            }
-            None => Ok(vec![]),
-        }
-    };
-    let (direct, magpie) = tokio::join!(query(direct), query(magpie));
-    match (direct, magpie) {
-        (Ok(mut a), Ok(b)) => { a.extend(b); Ok(a) }
-        (Ok(a), Err(_)) | (Err(_), Ok(a)) if !a.is_empty() => Ok(a),
-        (Err(e), _) | (_, Err(e)) => Err(e),
+async fn catalog_report(http: &reqwest::Client, cfg: &super::PluginConfig) -> (Vec<ModelItem>, Vec<String>) {
+    let mut routes: Vec<_> = cfg.gateway.providers.iter().map(Endpoint::native).collect();
+    if !cfg.is_plugin_disabled("magpie") {
+        routes.push(Endpoint::magpie(cfg.magpie.magpie_url.clone(), cfg.magpie.magpie_token.clone()));
     }
+    let results = futures_util::future::join_all(routes.iter().map(|route| async move {
+        let mut models = list_endpoint_models(http, route).await?;
+        if route.direct {
+            for item in &mut models {
+                item.id = format!("{}{}", route.prefix(), item.id);
+                item.owned_by = route.name.clone();
+            }
+        }
+        Ok::<_, String>(models)
+    })).await;
+    let mut models = vec![];
+    let mut errors = vec![];
+    for (route, result) in routes.iter().zip(results) {
+        match result {
+            Ok(mut rows) => models.append(&mut rows),
+            Err(err) => errors.push(format!("{}: {err}", route.label())),
+        }
+    }
+    (models, errors)
+}
+
+async fn catalogs(http: &reqwest::Client, cfg: &super::PluginConfig) -> Result<Vec<ModelItem>, String> {
+    let (models, errors) = catalog_report(http, cfg).await;
+    if models.is_empty() && !errors.is_empty() { Err(errors.join("\n")) } else { Ok(models) }
 }
 
 pub(crate) async fn models(state: &AppState) -> Result<Vec<ModelItem>, String> {
@@ -976,18 +1019,17 @@ pub(crate) async fn complete(
     tools: Option<&[Value]>, sink: &dyn super::DeltaSink,
 ) -> Result<ChatCompletionTurn, String> {
     let route = endpoint(&state.config.read().await.plugins, model)?;
-    let plugin = if route.direct { &PLUGIN } else { &super::magpie::PLUGIN };
-    let (_cfg, mut changed) = super::permit(state, plugin, None).await?;
-    // Re-read the route from the snapshot used for cancellation.
-    let route = endpoint(&_cfg, model)?;
-    if route.direct != (plugin.id == PLUGIN.id) {
-        return Err("模型网关配置已更新，请重新发送".into());
-    }
-    let turn = tokio::select! {
-        biased;
-        _=changed.changed()=>Err("模型网关配置已更新".into()),
-        response=stream_chat_with_tools(&state.http,&route,route.model_id(model),effort,messages,tools,None,sink)=>response,
-    }?;
+    let turn = if route.direct {
+        stream_chat_with_tools(&state.http,&route,route.model_id(model),effort,messages,tools,None,sink).await?
+    } else {
+        let (_cfg, mut changed) = super::permit(state, &super::magpie::PLUGIN, None).await?;
+        let route = Endpoint::magpie(_cfg.magpie.magpie_url.clone(), _cfg.magpie.magpie_token.clone());
+        tokio::select! {
+            biased;
+            _=changed.changed()=>Err("Magpie 配置已更新".into()),
+            response=stream_chat_with_tools(&state.http,&route,route.model_id(model),effort,messages,tools,None,sink)=>response,
+        }?
+    };
     if let Err(e) = record_usage(&usage_path(state), &route, &turn) {
         eprintln!("保存本地模型用量失败: {e}");
     }
@@ -998,6 +1040,8 @@ pub(crate) async fn complete(
 struct Usage {
     time_ms: u64,
     route: String,
+    #[serde(default)]
+    provider_id: String,
     model: String,
     input: Option<usize>,
     output: Option<usize>,
@@ -1011,7 +1055,7 @@ fn usage_path(state: &AppState) -> std::path::PathBuf {
 fn record_usage(path: &std::path::Path, route: &Endpoint, turn: &ChatCompletionTurn) -> Result<(), String> {
     use std::io::Write;
     let entry = Usage {
-        time_ms: crate::models::now_ms(), route: route.label().into(), model: turn.model.clone(),
+        time_ms: crate::models::now_ms(), route: route.label().into(), provider_id: route.id.clone(), model: turn.model.clone(),
         input: turn.prompt_tokens, output: turn.completion_tokens, cached: turn.cached_tokens,
     };
     let mut bytes = serde_json::to_vec(&entry).map_err(|e|e.to_string())?;
@@ -1041,70 +1085,98 @@ fn usage_totals(path: &std::path::Path) -> Result<Value, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!([])),
         Err(e) => return Err(e.to_string()),
     };
-    let mut totals = BTreeMap::<(String,String), UsageTotals>::new();
+    let mut totals = BTreeMap::<(String,String), (String,UsageTotals)>::new();
     for line in std::io::BufReader::new(file).lines() {
         let line = line.map_err(|e|e.to_string())?;
         // A truncated final line after an abrupt process exit isn't a usage report.
         let Ok(entry) = serde_json::from_str::<Usage>(&line) else { continue; };
-        let total = totals.entry((entry.route,entry.model)).or_default();
+        let id = if entry.provider_id.is_empty() {
+            match entry.route.as_str() { "Astrism" => "direct".into(), "Magpie" => "magpie".into(), _ => entry.route.clone() }
+        } else { entry.provider_id };
+        let (name, total) = totals.entry((id,entry.model)).or_default();
+        *name = entry.route;
         total.requests += 1;
         if let Some(n) = entry.input { total.input_reports += 1; total.input += n as u64; }
         if let Some(n) = entry.output { total.output_reports += 1; total.output += n as u64; }
         if let Some(n) = entry.cached { total.cache_reports += 1; total.cached += n as u64; }
     }
-    Ok(json!(totals.into_iter().map(|((route,model),usage)| json!({"route":route,"model":model,"usage":usage})).collect::<Vec<_>>()))
+    Ok(json!(totals.into_iter().map(|((_id,model),(route,usage))| json!({"route":route,"model":model,"usage":usage})).collect::<Vec<_>>()))
 }
 
 #[derive(Deserialize)]
 struct Patch {
-    url: Option<String>,
+    id: String,
+    name: String,
+    url: String,
     token: Option<String>,
-    models: Option<String>,
+    models: String,
 }
 
-fn apply(config: &mut Config, patch: Patch) -> Result<(), String> {
-    if let Some(url) = patch.url {
-        let url = url.trim().trim_end_matches('/');
-        let normalized = if url.is_empty() { String::new() } else {
-            super::validate_endpoint(url)?;
-            let parsed = url::Url::parse(url).map_err(|e| e.to_string())?;
-            if parsed.query().is_some() || parsed.fragment().is_some() {
-                return Err("API 地址请勿包含查询参数或片段".into());
-            }
-            if parsed.path() == "/" { format!("{url}/v1") } else { url.into() }
-        };
-        if normalized != config.url { config.token.clear(); }
-        config.url = normalized;
+fn apply(config: &mut Config, patch: Patch) -> Result<Provider, String> {
+    let name = patch.name.trim();
+    let url = patch.url.trim().trim_end_matches('/');
+    if name.is_empty() || url.is_empty() { return Err("请填写提供方名称和 API 地址".into()); }
+    // Stable route identifiers cannot contain a path separator.
+    if patch.id.is_empty() || !patch.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("无效的提供方 ID".into());
     }
-    if let Some(token) = patch.token { config.token = token; }
-    if let Some(models) = patch.models { config.models = models; }
-    Ok(())
+    super::validate_endpoint(url)?;
+    let parsed = url::Url::parse(url).map_err(|e| e.to_string())?;
+    if parsed.query().is_some() || parsed.fragment().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("API 地址请勿包含用户信息、查询参数或片段".into());
+    }
+    let normalized = if parsed.path() == "/" { format!("{url}/v1") } else { url.into() };
+    let old = config.providers.iter().find(|p| p.id == patch.id);
+    let token = patch.token.unwrap_or_else(|| old.filter(|p| p.url == normalized).map(|p| p.token.clone()).unwrap_or_default());
+    let provider = Provider { id: patch.id, name: name.into(), url: normalized, token, models: patch.models };
+    if let Some(existing) = config.providers.iter_mut().find(|p| p.id == provider.id) {
+        *existing = provider.clone();
+    } else { config.providers.push(provider.clone()); }
+    Ok(provider)
 }
 
-pub(super) const PLUGIN: super::Plugin = super::Plugin {
-    id: "gateway",
-    commands: &["models", "usage", "test"],
-    menu: &[],
-    settings: |all| json!({"url":all.gateway.url,"hasToken":!all.gateway.token.is_empty(),"models":all.gateway.models}),
-    configure: |all, patch| apply(&mut all.gateway, super::decode(patch)?),
-    invoke: |state, all, command, input| Box::pin(async move {
-        match command {
-            "models" => Ok(json!(catalogs(&state.http,all).await?)),
-            "usage" => usage_totals(&usage_path(state)),
-            "test" => {
-                let mut cfg = all.gateway.clone();
-                apply(&mut cfg,super::decode(input)?)?;
-                if cfg.url.is_empty() { return Err("请填写 API 地址".into()); }
-                // Test always probes the provider, not a manual model list.
-                let mut route = Endpoint::native(&cfg);
-                route.models.clear();
-                Ok(json!(list_endpoint_models(&state.http,&route).await?))
+fn public_settings(cfg: &super::PluginConfig) -> Value {
+    json!({"magpieEnabled": !cfg.is_plugin_disabled("magpie"),
+        "nativeDefaultThinking": cfg.agent_config("native").default_thinking,
+        "providers": cfg.gateway.providers.iter().map(|p| json!({
+            "id": p.id, "name": p.name, "url": p.url, "hasToken": !p.token.is_empty(), "models": p.models
+        })).collect::<Vec<_>>()})
+}
+
+#[tauri::command]
+pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, params: Option<Value>) -> Result<Value, String> {
+    let params = params.unwrap_or_else(|| json!({}));
+    match action.as_str() {
+        "settings" => Ok(public_settings(&state.config.read().await.plugins)),
+        "catalog" => {
+            let cfg = state.config.read().await.plugins.clone();
+            let (models, errors) = catalog_report(&state.http, &cfg).await;
+            Ok(json!({"models": models, "errors": errors}))
+        },
+        "usage" => usage_totals(&usage_path(&state)),
+        "save" | "remove" => {
+            let mut current = state.config.write().await;
+            let mut next = current.clone();
+            if action == "save" {
+                apply(&mut next.plugins.gateway, super::decode(params)?)?;
+            } else {
+                let id = params["id"].as_str().ok_or("缺少提供方 ID")?;
+                next.plugins.gateway.providers.retain(|p| p.id != id);
             }
-            _ => Err("未知模型网关命令".into()),
+            crate::commands::persist_config(&state, &next)?;
+            *current = next;
+            Ok(public_settings(&current.plugins))
         }
-    }),
-    background: |_, _| Box::pin(async {}),
-};
+        "test" => {
+            let mut config = state.config.read().await.plugins.gateway.clone();
+            let provider = apply(&mut config, super::decode(params)?)?;
+            let mut route = Endpoint::native(&provider);
+            route.models.clear();
+            Ok(json!(list_endpoint_models(&state.http, &route).await?))
+        }
+        _ => Err("未知模型网关命令".into()),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1118,6 +1190,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn named_routes_preserve_identity_and_keys() {
+        let mut cfg = super::super::PluginConfig::default();
+        cfg.gateway = serde_json::from_value(json!({
+            "url":"http://localhost:8080/v1","token":"legacy","models":"same-model"
+        })).unwrap();
+        assert_eq!(endpoint(&cfg, "direct/same-model").unwrap().token, "legacy");
+        apply(&mut cfg.gateway, Patch { id:"other".into(), name:"Other".into(),
+            url:"http://localhost:9090/v1".into(), token:Some("other-key".into()),
+            models:"same-model".into() }).unwrap();
+        let a = endpoint(&cfg,"direct/same-model").unwrap();
+        let b = endpoint(&cfg,"provider/other/same-model").unwrap();
+        assert_eq!((a.model_id("direct/same-model"),b.model_id("provider/other/same-model")),("same-model","same-model"));
+        assert_eq!((a.base_url.as_str(), b.base_url.as_str()), ("http://localhost:8080/v1","http://localhost:9090/v1"));
+        assert_eq!((a.token.as_str(),b.token.as_str()),("legacy","other-key"));
+        assert!(endpoint(&cfg,"provider/missing/same-model").is_err());
+        assert!(endpoint(&cfg,"same-model").is_err());
+        assert!(!public_settings(&cfg).to_string().contains("other-key"));
+        let migrated = serde_json::to_value(&cfg.gateway).unwrap();
+        assert!(migrated.get("url").is_none());
+        assert_eq!(migrated["providers"].as_array().unwrap().len(),2);
+        // URL changes must not carry credentials to a different host.
+        let changed = apply(&mut cfg.gateway,Patch{id:"other".into(),name:"Other".into(),
+            url:"https://example.org/v1".into(),token:None,models:"same-model".into()}).unwrap();
+        assert!(changed.token.is_empty());
+    }
+
     #[tokio::test]
     async fn direct_catalog_stream_and_metering_without_magpie() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1125,8 +1224,8 @@ mod tests {
         assert!(cfg.is_plugin_disabled("magpie"));
         assert!(!available(&cfg));
         apply(&mut cfg.gateway, Patch {
-            url: Some(format!("http://{}",listener.local_addr().unwrap())),
-            token: Some("fixture-key".into()), models: None,
+            id: "direct".into(), name: "Fixture".into(), url: format!("http://{}",listener.local_addr().unwrap()),
+            token: Some("fixture-key".into()), models: String::new(),
         }).unwrap();
         let route = endpoint(&cfg,"direct/fixture-model").unwrap();
         assert!(route.direct);

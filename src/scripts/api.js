@@ -359,6 +359,8 @@ async function invokeCmd(cmd, args = {}) {
       writeLocalConfig(merged);
       return merged;
     }
+    case "model_gateway":
+      return (await import("./views/model-gateway-preview.js")).gatewayPreview(args.action,args.params || {});
     case "plugin_list":
     case "plugin_configure":
     case "plugin_invoke":
@@ -1147,6 +1149,7 @@ export const api = {
   loadConfig: () => invokeCmd("hub_load_config"),
   copyText: (text) => invokeCmd("hub_copy_text", { text }),
   saveConfig: (config) => invokeCmd("hub_save_config", { config }),
+  modelGateway: (action, params = {}) => invokeCmd("model_gateway", { action, params }),
   pluginList: () => invokeCmd("plugin_list"),
   pluginConfigure: (id, {enabled = null, settings = null}) =>
     invokeCmd("plugin_configure", {id,enabled,settings}),

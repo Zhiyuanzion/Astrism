@@ -2,11 +2,31 @@ import { agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.j
 import { agyPicker, isOrchestratorModel, parseEmbeddedEffortOption } from "../../plugins/agent-agy/picker.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import { api } from "../api.js";
-import { escapeHtml } from "../store.js";
+import { escapeHtml, notifyStore, subscribeStore } from "../store.js";
+import { getService } from "../plugins/services.js";
 import { messageIcon } from "./herdr-messages.js";
 import { mountAureoleEffort } from "./aureole-effort.js";
 
 export const AGENT_CATALOG_CACHE = new Map();
+let lastGatewayCatalog, lastGatewayThinking;
+subscribeStore(topic => {
+  if (topic !== "plugin:modelGateway") return;
+  const gateway = getService("modelGateway");
+  if (!gateway || (gateway.models === lastGatewayCatalog && gateway.settings.nativeDefaultThinking === lastGatewayThinking)) return;
+  lastGatewayCatalog = gateway.models;
+  lastGatewayThinking = gateway.settings.nativeDefaultThinking;
+  // Shared model catalog already contains provider-qualified model IDs and reasoning info.
+  // Preserve the existing native picker defaults, not another network request.
+  const old = AGENT_CATALOG_CACHE.get("native");
+  AGENT_CATALOG_CACHE.set("native", {
+    ...old, source: "Astrism · Aureole", fetchedAt: Date.now(), thinkingEmbedded: false,
+    models: gateway.models.map(m => ({ id: m.id, label: m.display_name, sub: m.owned_by,
+      context_length: m.context_length, thinking: m.reasoning_levels })),
+    configuredModel: gateway.models[0]?.id || null, configuredThinking: lastGatewayThinking || null,
+    problem: gateway.error && !gateway.models.length ? "failed" : null, warning: gateway.error || "",
+  });
+  notifyStore("agent-catalog");
+});
 export const THINKING_LABELS = { none: "关闭", off: "无", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
 const PROBLEM_LABELS = {
   missing: "CLI 未安装",

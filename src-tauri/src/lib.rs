@@ -534,6 +534,7 @@ pub fn run() {
             commands::project_arch::iris_scan_project_arch,
             commands::project_arch::features::iris_feature_catalog,
             hub_set_theme,
+            plugins::gateway::model_gateway,
             plugin_list,
             plugin_configure,
             plugin_invoke,

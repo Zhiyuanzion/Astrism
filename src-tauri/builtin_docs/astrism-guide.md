@@ -17,14 +17,14 @@ Astrism（Astra + Prism，星与棱镜）是面向 Windows 的本地优先多 Ag
 ## galaxia-routing | 群聊发言、协作与独立会话
 关键词：Galaxia|群聊|蜂巢|@all|@成员|@|接力|自动回复|消息|上下文|独立|分工|工作树|NO_REPLY|Stella
 
-在群聊发言时用 @成员显示名 或 @all 精准指定响应对象；开启「主动 @ 接力回复」后成员的有效 @ 可触发后续接力（有轮次/循环控制），关闭接力不妨碍用户主动 @。未点名时由 Stella 协调判断；模型网关禁用时应直接 @ 群成员。成员独立会话只接收协作所需的上下文，续轮基于增量看板，不自动把全量历史同步给所有人。群聊内部转录不污染普通会话侧栏。成员完成无需客套回应时可用 [NO_REPLY]；失速监控、空回复一次补充与真实执行超时不是同一机制。如果是单纯问界面怎么用，不必为了回答另派代理。明确需要并行执行时再使用 Galaxia/Dispersion。
+在群聊发言时用 @成员显示名 或 @all 精准指定响应对象；开启「主动 @ 接力回复」后成员的有效 @ 可触发后续接力（有轮次/循环控制），关闭接力不妨碍用户主动 @。未点名时由 Stella 协调判断；模型网关未配置时应直接 @ 群成员。成员独立会话只接收协作所需的上下文，续轮基于增量看板，不自动把全量历史同步给所有人。群聊内部转录不污染普通会话侧栏。成员完成无需客套回应时可用 [NO_REPLY]；失速监控、空回复一次补充与真实执行超时不是同一机制。如果是单纯问界面怎么用，不必为了回答另派代理。明确需要并行执行时再使用 Galaxia/Dispersion。
 群聊删除或清空会取消在途运行，但不撤销已完成的磁盘改动。开始并行写之前确认实际工作树与成员职责。
 
 ## agents | Stella、Aureole 与外部 Agent 的区别
 关键词：Stella|Aureole|Aster|Native|Astrism Native|Agent|总控|内置|原生|Alma|CLI|Magpie|模型|附件|切换|调度
 
-Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话，问答、规划及协调。当用户明确要求改代码、跑命令或协作时给出执行计划供确认；Stella 不等同于独立的内置 Agent Aureole。普通项目或临时会话中新建并选择 Aureole，从 Magpie 模型目录选择模型。Aureole 在 Rust 后端直接运行函数调用工具循环，有自己的本地会话与历史、逐次审批和取消能力，不要求 Herdr、MCP 或外部 Agent CLI；推理仍使用配置的 Magpie，需要模型网关及正常模型额度。当前不支持附件或切换到外部终端；普通 Aureole 会话可在运行中补充条件，参见主题 aureole-collaboration。Stella/Galaxia 可调用 Aureole 的只读协作入口。
-外部 Agent 包括 Claude、Codex、Antigravity、Pi、OMP、DSH 及已配置的自定义代理；插件启用不保证 CLI 已安装或所选模型可用。Magpie 是模型网关/目录与用量服务，而非 Agent 本身。通过「插件」配置模型、权限和可用性，再创建/恢复相应会话。
+Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话，问答、规划及协调。当用户明确要求改代码、跑命令或协作时给出执行计划供确认；Stella 不等同于独立的内置 Agent Aureole。普通项目或临时会话中新建并选择 Aureole，从模型网关共享目录选择模型。Aureole 在 Rust 后端直接运行函数调用工具循环，有自己的本地会话与历史、逐次审批和取消能力，不要求 Herdr、MCP 或外部 Agent CLI；推理使用配置的 OpenAI 兼容提供方或可选 Magpie，需要模型网关及正常模型额度。当前不支持附件或切换到外部终端；普通 Aureole 会话可在运行中补充条件，参见主题 aureole-collaboration。Stella/Galaxia 可调用 Aureole 的只读协作入口。
+外部 Agent 包括 Claude、Codex、Antigravity、Pi、OMP、DSH 及已配置的自定义代理；插件启用不保证 CLI 已安装或所选模型可用。通过「设置 → 模型网关」管理多个提供方的 API 地址、密钥、目录与本机用量；Magpie 是可选接入，并非必需。外部 CLI 的权限与可用性仍通过插件配置。
 
 
 ## aureole-collaboration | Aureole 目标、计划与用户提问
@@ -59,7 +59,7 @@ Windows 会话右上角「··· → 开发浏览器」打开独立 WebView2 面
 ## aureole-cli-terminal | Aureole 终端客户端与项目终端
 关键词：终端|TUI|CLI|Aureole|PowerShell|PTY|命令行|aureole.exe|会话恢复|项目终端
 
-Windows 发布构建同时提供独立控制台程序 aureole.exe；从项目目录启动，使用 --models 查看可用 Magpie 模型，-C 项目目录 --model 模型ID 启动对话。--sessions 列出终端会话，--resume 会话ID 恢复，/help 查看交互命令。终端复用 Aureole 原生工具、按需 Skill、流式输出、Lumen 上下文、Hook 和交互审批；权限默认继承原配置，也能明确指定 confirm、readonly、acceptEdits、yolo。CLI 只读取桌面配置，拥有独立会话元数据。当前为逐行交互，Iris 图形、Galaxia 派发及开发浏览器仍使用桌面版。
+Windows 发布构建同时提供独立控制台程序 aureole.exe；从项目目录启动，使用 --models 查看模型网关内可用模型，-C 项目目录 --model 模型ID 启动对话。--sessions 列出终端会话，--resume 会话ID 恢复，/help 查看交互命令。终端复用 Aureole 原生工具、按需 Skill、流式输出、Lumen 上下文、Hook 和交互审批；权限默认继承原配置，也能明确指定 confirm、readonly、acceptEdits、yolo。CLI 只读取桌面配置，拥有独立会话元数据。当前为逐行交互，Iris 图形、Galaxia 派发及开发浏览器仍使用桌面版。
 
 Astrism 桌面项目对话的「··· → 项目终端」启动本地 Shell（Windows 默认 PowerShell），支持真实 PTY/ConPTY、ANSI 颜色、键盘输入、Ctrl+C、调整大小。终端独立于 Agent 会话，按来源对话保活；切换对话或视图不会结束，返回时恢复终端与滚动历史。显式关闭面板才结束该 Shell；有意分离的后台进程可能继续运行。此终端由人直接操作，Aureole 仍使用原生 run_command 工具。
 

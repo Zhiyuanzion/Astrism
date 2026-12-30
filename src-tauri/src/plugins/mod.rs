@@ -26,7 +26,6 @@ use tokio::sync::watch;
 const API_VERSION: u32 = 1;
 const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, "magpie"];
 const PLUGINS: &[Plugin] = &[
-    gateway::PLUGIN,
     magpie::PLUGIN,
     local_llm::PLUGIN,
     aria2::PLUGIN,

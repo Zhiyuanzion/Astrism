@@ -167,7 +167,7 @@ Aureole 的 `lsp_query` 支持定义、引用、Hover 和文件符号查询，�
 
 ### 配置模型网关
 
-在插件面板的「模型网关」设置中填写 OpenAI 兼容服务的 API Base URL（如 `https://api.openai.com/v1`）与 API Key；本地服务无需认证时可留空 Key。不提供模型目录的服务可另外填写模型 ID（逗号分隔）。保存后在 Stella、Aureole 等功能的原有模型选择器中选择直连模型。可选的 Magpie 设置仍然保留；启用后其模型也会出现在共享目录中。
+在「设置 → 模型网关」添加 OpenAI 兼容提供方，分别填写名称、API Base URL（如 `https://api.openai.com/v1`）和 API Key；本地服务无需认证时可留空 Key。不提供模型目录的服务可手动补充模型 ID（逗号或换行分隔）。使用「测试连接」检查目录，保存后在 Stella、Aureole 等原有模型选择器中按提供方选择模型。模型目录与本机实际 Token 用量统一显示在此页面。Magpie 是独立的可选插件，启用后其模型也合并到共享目录。
 
 用量面板统计 Astrism 本机完成的模型请求，以及服务端返回的输入、输出和缓存 Token。没有返回用量字段的响应会标记为无数据，不会估算订阅额度、费用或外部 CLI 的使用量。Hypernova 的专用 Magpie 路由保持原样。
 

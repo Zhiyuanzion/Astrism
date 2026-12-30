@@ -259,7 +259,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
     mountChiefModelPicker();
   } else {
     inputEl.disabled = sendBtn.disabled = true;
-    inputEl.placeholder = "请先在插件面板启用模型网关";
+    inputEl.placeholder = "请先在设置中配置模型网关";
   }
 
   if (gateway() && !gatewayModels().length) {
@@ -437,7 +437,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
       if (!msgs.length && !thinking) {
         feedEl.innerHTML = `
           <div class="stella-welcome">
-            <p>${gateway() ? "主 Bot 已接入本地项目读写、Agent 会话通信、Lumen 状态与 Galaxia 集群；可在下方切换 自动 / Chat / Work 模式。" : "启用模型网关插件后即可使用 Stella 主 Bot 对话。"}</p>
+            <p>${gateway() ? "主 Bot 已接入本地项目读写、Agent 会话通信、Lumen 状态与 Galaxia 集群；可在下方切换 自动 / Chat / Work 模式。" : "在设置中配置模型网关后即可使用 Stella 主 Bot 对话。"}</p>
             <div class="stella-starter-grid">
               ${starters.map(
                 (item, idx) => `
@@ -677,6 +677,7 @@ export function renderChiefWorkspace(paneEl, { renderSafeMarkdown, agentSvg, age
 
   function askChief(text) {
     if (!gateway()) return openPlugins?.();
+    if (!gateway().models.length && !String(store.stella.brain_model || "").trim()) return gateway().open();
     const clean = String(text || "").trim();
     if (!clean) return;
     if (chiefTurn) return interruptChief(clean);
