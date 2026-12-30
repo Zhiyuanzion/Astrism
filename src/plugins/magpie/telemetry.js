@@ -24,7 +24,7 @@ export function telemetry(ctx, state) {
       .toLowerCase()
       .trim();
     // Routed providers belong to the selected model, not the globally lowest account.
-    const route = String(modelId || "")
+    const route = String(modelId || "").replace(/^magpie:/, "")
       .split("/")
       .filter(Boolean);
     const modelProvider = route[0]?.toLowerCase() === "magpie" ? route[1] : route.length > 1 ? route[0] : "";

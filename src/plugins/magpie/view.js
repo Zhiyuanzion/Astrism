@@ -273,8 +273,7 @@ export const createState = ()=>({
     online: false,
     error: "",
     items: [],
-    models: [],
-    modelsFetchedAtMs: 0,
+    modelCount: null,
     lowestRemainingPct: null,
     usage: null,
     history: [],
@@ -282,7 +281,7 @@ export const createState = ()=>({
     showDisabled: false,
   });
 
-export function initMagpieView(ctx,state,loadModels) {
+export function initMagpieView(ctx,state) {
   const container=ctx.root;
   const urlDefault=ctx.manifest.fields.find(f=>f.key==="url").default;
   let prefs = readMagpiePrefs();
@@ -790,7 +789,7 @@ export function initMagpieView(ctx,state,loadModels) {
     try {
       const [res, modelsRes] = await Promise.all([
         ctx.call("quotas"),
-        loadModels().catch(() => null),
+        ctx.services.get("modelGateway")?.loadModels().catch(() => null),
       ]);
       state.online = true;
       state.error = "";
@@ -799,10 +798,7 @@ export function initMagpieView(ctx,state,loadModels) {
         res?.lowest_remaining_pct !== undefined ? res.lowest_remaining_pct : null;
       state.usage = res?.usage || null;
       state.fetchedAtMs = res?.fetched_at_ms || Date.now();
-      if (Array.isArray(modelsRes) && modelsRes.length) {
-        state.models = modelsRes;
-        state.modelsFetchedAtMs = Date.now();
-      }
+      state.modelCount = Array.isArray(modelsRes) ? modelsRes.length : null;
     } catch (err) {
       state.online = false;
       state.error = String(err?.message || err);
@@ -815,7 +811,7 @@ export function initMagpieView(ctx,state,loadModels) {
     const pct=state.lowestRemainingPct;
     ctx.metric("最低额度",state.online ? (pct==null ? "--" : pct.toFixed(0)+"%") : "离线",
       !state.online || pct==null ? "" : pct<=10 ? "danger" : pct<=25 ? "warn" : "");
-    ctx.status(state.online ? "online" : "offline",state.online ? `${state.items.length} 个账户 · ${state.models.length} 个模型` : state.error);
+    ctx.status(state.online ? "online" : "offline",state.online ? `${state.items.length} 个账户 · ${state.modelCount == null ? "模型目录不可用" : state.modelCount + " 个模型"}` : state.error);
     ctx.changed();
   }
 

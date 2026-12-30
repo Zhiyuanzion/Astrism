@@ -388,7 +388,7 @@ export function getGatewayModelOptions() {
   const cur = String(store.stella.brain_model || "").trim();
   const magpieMode = gateway()?.settings?.magpieEnabled;
   const nativeRoute = cur.startsWith("direct/") || cur.startsWith("provider/");
-  const activeRoute = !cur || (magpieMode ? !nativeRoute : !cur.startsWith("magpie/"));
+  const activeRoute = !cur || (magpieMode ? !nativeRoute : !/^magpie[:/]/.test(cur));
   if (cur && activeRoute && !opts.some((o) => o.value === cur)) {
     opts.unshift({ value: cur, label: cur, sub: "当前" });
   }

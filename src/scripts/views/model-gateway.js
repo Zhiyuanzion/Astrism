@@ -7,7 +7,7 @@ const count = (n, reports, requests) => !reports ? "—" : fmt(n) + (reports < r
 
 export function initModelGateway(open) {
   let models = [], usage = [], settings = { providers: [], magpieEnabled: false };
-  let pending, revision = 0, error = "", usageError = "";
+  let pending, latest, revision = 0, error = "", usageError = "";
   const listeners = new Set();
   function changed() {
     for (const fn of listeners) fn();
@@ -16,16 +16,15 @@ export function initModelGateway(open) {
   function loadModels() {
     if (pending) return pending;
     const version = revision;
-    pending = api.modelGateway("catalog").then(report => {
-      if (version === revision) { models = report.models; error = report.errors.join("\n"); changed(); }
-      return report.models;
-    }).catch(e => {
-      if (version === revision) { error = String(e.message || e); models = []; changed(); }
+    latest = pending = api.modelGateway("catalog").then(report => {
+      if (version !== revision) return latest;
+      models = report.models; error = report.errors.join("\n"); changed();
+      return models;
+    }, e => {
+      if (version !== revision) return latest;
+      error = String(e.message || e); models = []; changed();
       throw e;
-    }).finally(() => {
-      pending = null;
-      if (version !== revision) void loadModels().catch(() => {});
-    });
+    }).finally(() => { if (version === revision) pending = null; });
     return pending;
   }
   async function refresh() {
@@ -37,9 +36,13 @@ export function initModelGateway(open) {
         .catch(e => { usageError = String(e.message || e); changed(); }),
     ]);
   }
+  function invalidate() {
+    revision++; pending = null; models = []; error = "";
+    changed();
+  }
   async function update(action, params) {
     settings = await api.modelGateway(action, params);
-    revision++; models = []; changed();
+    invalidate();
     void refresh();
   }
   const service = {
@@ -59,8 +62,7 @@ export function initModelGateway(open) {
   provideService({ id: "core-gateway", phase: "active" }, "modelGateway", service);
   subscribeStore(topic => {
     if (topic !== "gateway-mode") return;
-    revision++;
-    models = []; error = ""; changed();
+    invalidate();
     void refresh();
   });
   void refresh();

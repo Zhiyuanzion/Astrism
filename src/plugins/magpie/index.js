@@ -3,23 +3,7 @@ import { telemetry } from "./telemetry.js";
 
 export function activate(ctx) {
   const state = createState();
-  let pending;
-  function loadModels() {
-    if (!pending)
-      pending = ctx
-        .call("models")
-        .then((rows) => {
-          if (!Array.isArray(rows)) throw Error("模型目录无效");
-          state.models = rows;
-          state.modelsFetchedAtMs = Date.now();
-          return rows;
-        })
-        .finally(() => {
-          pending = null;
-        });
-    return pending;
-  }
-  const view = initMagpieView(ctx, state, loadModels);
+  const view = initMagpieView(ctx, state);
   ctx.commands.register("refresh", "刷新额度和模型", ctx.refresh);
   ctx.commands.register("librarySync", "同步 Magpie 资源库到接入 Agent", view.syncLibrary);
   ctx.commands.register("settings", "配置模型网关", ctx.settings.open);

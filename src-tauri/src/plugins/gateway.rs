@@ -709,9 +709,7 @@ pub(super) async fn stream_chat_with_tools(
             payload.insert("tools".to_string(), json!(t));
             payload.insert("tool_choice".to_string(), json!("auto"));
         }
-        if cfg.direct || delta_sink.include_usage() {
-            payload.insert("stream_options".into(), json!({"include_usage":true}));
-        }
+        payload.insert("stream_options".into(), json!({"include_usage":true}));
         apply_refused_params_to_payload(&mut payload, &refused, has_tool_history);
         let sent_stream_options = payload.contains_key("stream_options");
         let sent_reasoning_effort = payload.contains_key("reasoning_effort");
@@ -931,8 +929,17 @@ impl Endpoint {
     fn prefix(&self) -> String {
         if self.id == "direct" { "direct/".into() } else { format!("provider/{}/", self.id) }
     }
+    // Keep Magpie's own routed IDs intact. Other upstream IDs need a source
+    // tag in saved picker selections, just like native-provider IDs.
+    fn catalog_id(&self, wire: &str) -> String {
+        if self.direct { format!("{}{wire}", self.prefix()) }
+        else if wire.starts_with("magpie/") { wire.into() }
+        else { format!("magpie:{wire}") }
+    }
+
     fn model_id<'a>(&self, model: &'a str) -> &'a str {
-        if self.direct { model.strip_prefix(&self.prefix()).unwrap_or(model) } else { model }
+        if self.direct { model.strip_prefix(&self.prefix()).unwrap_or(model) }
+        else { model.strip_prefix("magpie:").unwrap_or(model) }
     }
 
     fn label(&self) -> &str { &self.name }
@@ -962,11 +969,11 @@ fn endpoint(cfg: &super::PluginConfig, model: &str) -> Result<Endpoint, String> 
         return cfg.gateway.providers.iter().find(|p| p.id == id).map(Endpoint::native)
             .ok_or_else(|| format!("模型提供方 {id} 不存在，请重新选择模型"));
     }
-    if model.starts_with("magpie/") {
+    if model.starts_with("magpie/") || model.starts_with("magpie:") {
         return Err("Magpie 已关闭，请重新选择原生网关模型".into());
     }
     // A sole provider can still serve explicit raw model IDs in CLI calls.
-    if cfg.gateway.providers.len() == 1 && !model.trim().is_empty() && !model.starts_with("magpie/") {
+    if cfg.gateway.providers.len() == 1 && !model.trim().is_empty() {
         return Ok(Endpoint::native(&cfg.gateway.providers[0]));
     }
     Err("请在设置 → 模型网关配置提供方并选择模型".into())
@@ -994,11 +1001,9 @@ async fn catalog_report(http: &reqwest::Client, cfg: &super::PluginConfig) -> (V
     };
     let results = futures_util::future::join_all(routes.iter().map(|route| async move {
         let mut models = list_endpoint_models(http, route).await?;
-        if route.direct {
-            for item in &mut models {
-                item.id = format!("{}{}", route.prefix(), item.id);
-                item.owned_by = route.name.clone();
-            }
+        for item in &mut models {
+            item.id = route.catalog_id(&item.id);
+            if route.direct { item.owned_by = route.name.clone(); }
         }
         Ok::<_, String>(models)
     })).await;
@@ -1241,15 +1246,31 @@ mod tests {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let mut request = Vec::new();
                     let mut buf = [0; 1024];
-                    while !request.ends_with(b"\r\n\r\n") {
+                    let headers_end = loop {
                         let n = stream.read(&mut buf).await.unwrap();
                         assert!(n > 0);
                         request.extend_from_slice(&buf[..n]);
-                    }
-                    let request = String::from_utf8(request).unwrap();
-                    assert!(request.starts_with("GET /v1/models "));
-                    assert!(request.to_ascii_lowercase().contains(&format!("authorization: bearer {key}")));
-                    let body = json!({"data":[{"id": model}]}).to_string();
+                        if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") { break end + 4; }
+                    };
+                    let head = String::from_utf8_lossy(&request[..headers_end]).to_ascii_lowercase();
+                    assert!(head.contains(&format!("authorization: bearer {key}")));
+                    let body = if head.starts_with("get /v1/models ") {
+                        json!({"data":[{"id":model}]})
+                    } else {
+                        assert!(head.starts_with("post /v1/chat/completions "));
+                        let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length: "))
+                            .unwrap().parse().unwrap();
+                        while request.len() < headers_end + len {
+                            let n = stream.read(&mut buf).await.unwrap();
+                            assert!(n > 0);
+                            request.extend_from_slice(&buf[..n]);
+                        }
+                        let payload: Value = serde_json::from_slice(&request[headers_end..]).unwrap();
+                        assert_eq!(payload["model"], model);
+                        assert_eq!(payload["stream_options"]["include_usage"], true);
+                        json!({"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],
+                            "usage":{"prompt_tokens":5,"completion_tokens":2}})
+                    }.to_string();
                     let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                     stream.write_all(header.as_bytes()).await.unwrap();
                     stream.write_all(body.as_bytes()).await.unwrap();
@@ -1258,7 +1279,7 @@ mod tests {
             (url, task)
         }
         let (native_url, native_server) = provider("native-key", "native-model", 2).await;
-        let (magpie_url, magpie_server) = provider("magpie-key", "magpie/model", 1).await;
+        let (magpie_url, magpie_server) = provider("magpie-key", "same-model", 2).await;
         let mut cfg = super::super::PluginConfig::default();
         apply(&mut cfg.gateway, Patch { id:"native-one".into(), name:"Native".into(),
             url:native_url.clone(), token:Some("native-key".into()), models:String::new() }).unwrap();
@@ -1269,7 +1290,17 @@ mod tests {
         let model_ids = |rows: Vec<ModelItem>| rows.into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["provider/native-one/native-model"]);
         cfg.enabled_plugins.insert("magpie".into());
-        assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["magpie/model"]);
+        let ids = model_ids(catalogs(&http, &cfg).await.unwrap());
+        assert_eq!(ids, ["magpie:same-model"]);
+        let chosen = &ids[0];
+        let route = endpoint(&cfg, chosen).unwrap();
+        assert_eq!(route.model_id("magpie/model"), "magpie/model");
+        for wire in ["magpie/model", "provider/some/model", "magpie:upstream", "same-model"] {
+            assert_eq!(route.model_id(&route.catalog_id(wire)), wire);
+        }
+        let turn = stream_chat_with_tools(&http, &route, route.model_id(chosen), None,
+            vec![json!({"role":"user","content":"hello"})], None, None, &Sink).await.unwrap();
+        assert_eq!((turn.content.as_str(),turn.prompt_tokens),("OK",Some(5)));
         assert!(endpoint(&cfg, "provider/native-one/native-model").is_err());
         assert!(endpoint(&cfg, "direct/legacy").is_err());
         assert_eq!(endpoint(&cfg, "magpie/model").unwrap().token, "magpie-key");
@@ -1277,7 +1308,9 @@ mod tests {
         cfg.set_plugin_disabled_for_test("magpie");
         assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["provider/native-one/native-model"]);
         assert_eq!(endpoint(&cfg, "provider/native-one/native-model").unwrap().token, "native-key");
-        assert!(endpoint(&cfg, "magpie/model").is_err());
+        assert!(endpoint(&cfg, chosen).is_err());
+        // CLI can still explicitly choose a raw model at the active sole provider.
+        assert_eq!(endpoint(&cfg, "same-model").unwrap().token, "native-key");
         assert_eq!(before, serde_json::to_value(&cfg.gateway).unwrap());
         native_server.await.unwrap();
         magpie_server.await.unwrap();

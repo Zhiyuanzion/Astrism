@@ -717,7 +717,6 @@ struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>
     actual_model:Mutex<Option<String>>,actual_thinking:Mutex<Option<String>>,estimated_request:AtomicUsize }
 impl plugins::DeltaSink for Sink<'_> {
     fn require_complete(&self)->bool {true}
-    fn include_usage(&self) -> bool { true }
     fn request(&self,payload:&serde_json::Map<String,Value>){
         self.estimated_request.store(context::compaction::raw_estimate(payload),Ordering::Relaxed);
         *self.actual_model.lock().unwrap_or_else(|e|e.into_inner())=payload.get("model").and_then(Value::as_str).map(str::to_owned);

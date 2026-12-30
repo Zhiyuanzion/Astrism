@@ -305,7 +305,6 @@ pub(crate) async fn download(state: &AppState, url: &str) -> Result<String, Stri
 }
 
 pub(crate) trait DeltaSink: Sync {
-    fn include_usage(&self) -> bool { false }
     fn request(&self, _payload: &serde_json::Map<String, Value>) {}
     fn require_complete(&self) -> bool { false }
     fn emit<'a>(&'a self, delta: &'a str, accumulated: &'a str) -> BoxFuture<'a, ()>;
