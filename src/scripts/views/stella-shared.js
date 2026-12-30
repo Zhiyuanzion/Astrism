@@ -367,11 +367,11 @@ export function normalizeAgentKey(raw) {
   return agentGalaxiaType(raw, "antigravity");
 }
 
-export function buildLiveContextSnapshot(context = null) {
+export function buildLiveContextSnapshot() {
+  // Stella is global; neither the most recent conversation nor a terminal
+  // defines an active project. Only aggregate service state is needed here.
   const liveCount = (store.herdr.sessions || []).filter(s => s.is_live).length;
   return [
-    context?.cwd ? `当前项目: ${context.cwd}` : "当前项目: 未绑定",
-    ...(context?.sessionId ? [`从当前面板会话进入: ${context.sessionId}`] : []),
     `Herdr: ${store.herdr.online ? "在线" : "离线"}; 活跃终端: ${liveCount}`,
     gateway() ? "模型用量: "+gateway().summary() : "模型网关不可用",
     downloads() ? "下载服务: "+downloads().summary() : "下载服务未启用，请勿生成下载计划",
