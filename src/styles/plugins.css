@@ -621,3 +621,172 @@ dialog.plugin-dialog:has(.acp-market) {
 }
 .acp-results p { font-size: 13px; line-height: 1.5; margin: 4px 0 0; }
 .acp-actions { flex: none; flex-wrap: wrap; }
+
+/* Marketplace uses the registered plugins, not a second package catalog. */
+.plugin-market-nav {
+  display: flex;
+  gap: 4px;
+  padding: 14px 14px 0;
+}
+.plugin-market-nav button,
+.plugin-market-categories button {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.plugin-market-nav button {
+  flex: 1;
+  padding: 8px;
+}
+.plugin-market-nav button:hover,
+.plugin-market-categories button:hover {
+  background: var(--surface-hover);
+}
+.plugin-market-nav button[aria-pressed="true"],
+.plugin-market-categories button[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--blue-soft);
+  font-weight: 600;
+}
+.plugin-market-categories {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 10px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.plugin-market-categories button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 10px;
+  gap: 12px;
+  text-align: left;
+  flex: none;
+}
+.plugin-market-body {
+  width: min(100%, 1250px);
+  margin-inline: auto;
+  padding: clamp(18px, 3vw, 38px);
+}
+.plugin-market-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.plugin-market-summary h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 650;
+}
+.plugin-market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 226px), 1fr));
+  gap: 12px;
+}
+.plugin-market-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-paper);
+}
+.plugin-market-card:hover {
+  border-color: color-mix(in srgb, var(--blue) 32%, var(--line));
+}
+.plugin-market-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.plugin-market-title > span:last-child {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.plugin-market-title strong {
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.plugin-market-card p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.plugin-market-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+.plugin-market-status::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--ink-muted);
+}
+.plugin-market-status[data-level="active"]::before {
+  background: var(--success);
+}
+.plugin-market-status[data-level="starting"]::before {
+  background: var(--gold);
+}
+.plugin-market-status[data-level="failed"]::before {
+  background: var(--danger);
+}
+.plugin-market-body [data-feedback]:empty {
+  display: none;
+}
+.plugin-market-body [data-feedback]:not(:empty) {
+  margin-bottom: 10px;
+}
+.plugin-market-body .plugin-blank {
+  min-height: 180px;
+}
+@container plugin-page (width < 660px) {
+  .plugin-market-nav {
+    padding: 6px 10px 0;
+  }
+  .plugin-market-categories {
+    flex: none;
+    flex-direction: row;
+    padding: 0 10px 8px;
+  }
+  .plugin-market-categories button {
+    gap: 5px;
+    padding: 6px 9px;
+    white-space: nowrap;
+  }
+  .plugin-market-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  }
+}

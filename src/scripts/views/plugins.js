@@ -26,6 +26,31 @@ const phase = (item) =>
   item.busy
     ? "应用中"
     : { disabled: "已停用", starting: "启动中", active: "已启用", failed: "加载失败" }[item.phase];
+const categoryOf = ({ manifest: m }) =>
+  m.category === "本地代理" || m.category?.startsWith("Agent") ? "Agent" : m.category || "其他";
+const sourceOf = (item) =>
+  item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "内置 · ACP" : "内置";
+const versionOf = item => item.def.agent?.adapter?.registry?.version || item.manifest.version;
+
+function marketCard(item) {
+  const m = item.manifest;
+  const status = item.incompatible ? "不兼容" : phase(item);
+  const details = `data-market-detail="${esc(item.id)}"`;
+  return `<article class="plugin-market-card">
+    <button type="button" class="plugin-market-title" ${details}>
+      ${badge(m)}
+      <span><strong>${esc(m.name)}</strong><small>${esc(categoryOf(item))} · ${esc(sourceOf(item))}</small></span>
+    </button>
+    <p title="${esc(m.description)}">${esc(m.description)}</p>
+    <div class="plugin-market-foot">
+      <small class="plugin-market-status" data-level="${esc(item.phase)}">${esc(status)}</small>
+      ${item.enabled || item.incompatible
+        ? `<button type="button" class="btn btn-sm" ${details}>管理</button>`
+        : `<button type="button" class="btn btn-sm btn-primary" data-market-enable="${esc(item.id)}" ${item.busy ? "disabled" : ""}>启用</button>`}
+    </div>
+  </article>`;
+}
+
 const tags = (values) => values.map((s) => `<span>${esc(s)}</span>`).join("");
 const sample = {
   id: "work-notes",
@@ -187,27 +212,31 @@ function capabilities(item) {
 
 export function initPluginPanel(container, host) {
   container.innerHTML = `<div class="view-header">
-    <div class="view-title-group"><span class="view-title">插件</span><small data-total></small></div>
+    <div class="view-title-group"><span class="view-title">插件市场</span><small data-total></small></div>
     <div class="plugin-actions">
-      <button type="button" class="btn btn-sm" data-action="add-agent">添加 Agent</button>
-      <button type="button" class="btn btn-sm" data-action="guide">开发指南</button>
+      <button type="button" class="btn btn-sm" data-action="add-agent">ACP 官方目录</button>
       <button type="button" class="btn btn-sm btn-primary" data-action="import">＋ 导入插件</button>
       <input type="file" accept=".json,application/json" hidden data-import-file>
     </div></div>
     <div class="plugin-layout">
-      <aside class="plugin-catalog" aria-label="已安装插件">
+      <aside class="plugin-catalog" aria-label="插件分类与管理">
+        <div class="plugin-market-nav" role="group" aria-label="插件市场">
+          <button type="button" data-market-page="discover" aria-pressed="true">发现</button>
+          <button type="button" data-market-page="manage" aria-pressed="false">已安装</button>
+        </div>
         <div class="plugin-search"><input class="input" type="search" placeholder="搜索插件" aria-label="搜索插件">
-        <div class="plugin-filters">${[
+        <div class="plugin-filters" hidden>${[
           ["all", "全部"],
           ["on", "已启用"],
           ["off", "已停用"],
         ]
           .map(([value, label]) => `<button type="button" data-filter="${value}">${label}</button>`)
           .join("")}</div></div>
-        <div class="plugin-list"></div>
+        <div class="plugin-market-categories" aria-label="插件分类"></div>
+        <div class="plugin-list" hidden></div>
         <button type="button" class="plugin-api" data-action="guide">${glyph("blocks", 16)} Hub Plugin API v${API_VERSION} <span>↗</span></button>
       </aside>
-      <section class="plugin-detail" aria-label="插件详情"></section>
+      <section class="plugin-detail" aria-label="插件市场内容"></section>
     </div>
     <dialog class="hub-modal plugin-dialog"></dialog>`;
   const q = (sel) => container.querySelector(sel);
@@ -217,6 +246,8 @@ export function initPluginPanel(container, host) {
     file = q("[data-import-file]"),
     dialog = q("dialog");
   let selected = "",
+    page = "discover",
+    category = "",
     filter = "all",
     tab = "overview",
     signature = "",
@@ -262,19 +293,59 @@ export function initPluginPanel(container, host) {
       query = search.value.trim().toLowerCase();
     const count = all.filter((p) => p.enabled).length;
     q("[data-total]").textContent = `已启用 ${count} / ${all.length}`;
-    const visible = all.filter(
-      (p) =>
-        (filter === "all" || p.enabled === (filter === "on")) &&
-        [p.id, p.manifest.name, p.manifest.description, p.manifest.category]
+    const categories = [...new Set(all.map(categoryOf))];
+    if (category && !categories.includes(category)) category = "";
+    const categoryBar = q(".plugin-market-categories");
+    const isDiscover = page === "discover";
+    for (const b of container.querySelectorAll("[data-market-page]"))
+      b.setAttribute("aria-pressed", String(b.dataset.marketPage === page));
+    categoryBar.hidden = !isDiscover;
+    q(".plugin-filters").hidden = isDiscover;
+    const counts = { all: all.length, on: count, off: all.length - count };
+    const labels = { all: "全部", on: "已启用", off: "已停用" };
+    for (const b of container.querySelectorAll("[data-filter]"))
+      b.textContent = `${labels[b.dataset.filter]} ${counts[b.dataset.filter]}`;
+    list.hidden = isDiscover;
+    const matches = all.filter(
+      p => [p.id, p.manifest.name, p.manifest.description, p.manifest.author,
+        p.manifest.category, categoryOf(p), sourceOf(p)]
           .join(" ")
           .toLowerCase()
           .includes(query),
     );
+    if (isDiscover) {
+      const next = JSON.stringify([
+        page, category, query,
+        matches.map(p => [p.id, p.phase, p.enabled, p.busy, p.incompatible, versionOf(p), sourceOf(p)]),
+        categories,
+      ]);
+      if (next !== signature || force) {
+        signature = next;
+        categoryBar.innerHTML = ["", ...categories].map(c =>
+          `<button type="button" data-market-category="${esc(c)}" aria-pressed="${category === c}">
+            <span>${esc(c || "全部分类")}</span><small>${c ? matches.filter(p => categoryOf(p) === c).length : matches.length}</small>
+          </button>`).join("");
+        const visible = matches.filter(p => !category || categoryOf(p) === category);
+        detail.innerHTML = `<div class="plugin-market-body">
+          <div class="plugin-market-summary"><h2>${esc(category || "发现插件")}</h2><small>${visible.length} 个插件</small></div>
+          <div data-feedback role="status"></div>
+          ${visible.length ? `<div class="plugin-market-grid">${visible.map(marketCard).join("")}</div>` : `<div class="plugin-blank">${glyph("blocks", 35)}<h3>没有匹配的插件</h3>
+            <div class="plugin-actions">
+              <button type="button" data-action="reset" class="btn btn-sm">显示全部插件</button>
+              <button type="button" data-action="add-agent" class="btn btn-sm">搜索 ACP 官方目录</button>
+            </div></div>`}
+        </div>`;
+      }
+      currentKey = "";
+      return;
+    }
+    const visible = matches.filter(p => filter === "all" || p.enabled === (filter === "on"));
     if (!visible.some((p) => p.id === selected)) {
       selected = visible[0]?.id || "";
       tab = "overview";
     }
     const next = JSON.stringify([
+      page,
       selected,
       filter,
       visible.map((p) => [p.id, p.phase, p.status?.level, p.busy, p.enabled, p.connection?.adapter?.registry?.version]),
@@ -442,7 +513,9 @@ export function initPluginPanel(container, host) {
   }
   function show(id, initialTab = "settings") {
     if (id && host.get(id)) {
+      page = "manage";
       filter = "all";
+      category = "";
       search.value = "";
       selected = id;
       tab = initialTab;
@@ -568,11 +641,7 @@ export function initPluginPanel(container, host) {
       "安装并启用",
       async () => {
         const next = await host.install(def);
-        filter = "all";
-        search.value = "";
-        selected = next.id;
-        tab = "overview";
-        render(true);
+        show(next.id, "overview");
         dialog.close();
       },
     );
@@ -591,11 +660,7 @@ export function initPluginPanel(container, host) {
       () => {
         if (host.get(sample.id)) {
           dialog.close();
-          selected = sample.id;
-          tab = "overview";
-          filter = "all";
-          search.value = "";
-          render();
+          show(sample.id, "overview");
         } else review(parsePackage(JSON.stringify(sample)));
       },
     );
@@ -659,6 +724,28 @@ export function initPluginPanel(container, host) {
       prompt("无法导入", `<p>${esc(msg(e))}</p>`);
     }
   };
+  async function togglePlugin(active) {
+    if (!active || active.busy || active.incompatible) return;
+    if (!active.enabled && active.manifest.enableWarning) {
+      const w = active.manifest.enableWarning;
+      const paragraphs = (Array.isArray(w.body) ? w.body : [w.body])
+        .filter(Boolean)
+        .map(line => `<p>${esc(line)}</p>`)
+        .join("");
+      prompt(
+        w.title || `开启 ${active.manifest.name}`,
+        `<div class="plugin-risk-banner"><strong>实验性功能 · Token 消耗风险提示</strong>${paragraphs}</div>`,
+        w.confirmLabel || "确认开启",
+        async () => {
+          await host.configure(active.id, { enabled: true });
+          dialog.close();
+          render(true);
+        },
+      );
+    } else {
+      await host.configure(active.id, { enabled: !active.enabled });
+    }
+  }
   search.oninput = () => render();
   container.onsubmit = (e) => {
     e.preventDefault();
@@ -685,6 +772,33 @@ export function initPluginPanel(container, host) {
         } finally {
           b.disabled = false;
         }
+        return;
+      }
+      if (b.dataset.marketPage) {
+        if (page !== b.dataset.marketPage) {
+          page = b.dataset.marketPage;
+          detail.scrollTop = 0;
+          render(true);
+        }
+        return;
+      }
+      if (b.hasAttribute("data-market-category")) {
+        category = b.dataset.marketCategory;
+        detail.scrollTop = 0;
+        render();
+        return;
+      }
+      if (b.dataset.marketDetail) {
+        page = "manage";
+        filter = "all";
+        selected = b.dataset.marketDetail;
+        tab = "overview";
+        render(true);
+        return;
+      }
+      if (b.dataset.marketEnable) {
+        const candidate = host.get(b.dataset.marketEnable);
+        if (candidate && !candidate.enabled) await togglePlugin(candidate);
         return;
       }
       if (b.dataset.filter) {
@@ -716,7 +830,7 @@ export function initPluginPanel(container, host) {
       }
       switch (action) {
         case "add-agent":
-          addAgent();
+          addAgent(search.value.trim());
           break;
         case "acp-market":
           addAgent(active.registryId);
@@ -748,6 +862,7 @@ export function initPluginPanel(container, host) {
           break;
         case "reset":
           filter = "all";
+          category = "";
           search.value = "";
           render(true);
           break;
@@ -755,25 +870,7 @@ export function initPluginPanel(container, host) {
           file.click();
           break;
         case "toggle":
-          if (!active.enabled && active.manifest.enableWarning) {
-            const w = active.manifest.enableWarning;
-            const paragraphs = (Array.isArray(w.body) ? w.body : [w.body])
-              .filter(Boolean)
-              .map((line) => `<p>${esc(line)}</p>`)
-              .join("");
-            prompt(
-              w.title || `开启 ${active.manifest.name}`,
-              `<div class="plugin-risk-banner"><strong>实验性功能 · Token 消耗风险提示</strong>${paragraphs}</div>`,
-              w.confirmLabel || "确认开启",
-              async () => {
-                await host.configure(active.id, { enabled: true });
-                dialog.close();
-                render(true);
-              },
-            );
-          } else {
-            await host.configure(active.id, { enabled: !active.enabled });
-          }
+          await togglePlugin(active);
           break;
         case "open":
           host.open(active.id);
