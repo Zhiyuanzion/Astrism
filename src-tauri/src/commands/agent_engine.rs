@@ -64,7 +64,7 @@ fn summary(t: &TurnTrace) -> TurnTrace {
             provider: r.provider.clone(), model: r.model.clone(), started_at_ms: r.started_at_ms,
             context_window: r.context_window, input_tokens: r.input_tokens, cached_tokens: r.cached_tokens,
             output_tokens: r.output_tokens, duration_ms: r.duration_ms, ttft_ms: r.ttft_ms,
-            retried: r.retried, status: r.status.clone(), request: None, response: None
+            retried: r.retried, status: r.status.clone(), masked_values: r.masked_values, request: None, response: None
         }).collect(),
         ..Default::default()
     }
@@ -151,6 +151,8 @@ pub struct ModelRequestTrace {
     pub ttft_ms: Option<u64>,
     pub retried: Option<u32>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_values: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -293,6 +295,14 @@ impl TraceHandle {
             provider: provider.into(), model: model.into(), context_window,
             started_at_ms: now_ms(), status: "running".into(), ..Default::default()
         }));
+    }
+
+    pub(crate) fn model_request_masking(&self, count: usize) {
+        self.mutate(|t| {
+            if let Some(r) = t.requests.last_mut().filter(|r| r.status == "running") {
+                r.masked_values = Some(count);
+            }
+        });
     }
 
     pub(crate) fn model_request_body(&self, payload: &Map<String, Value>) {

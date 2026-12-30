@@ -47,7 +47,8 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let dir = tempfile::TempDir::new().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let cfg=json!({"disabled_plugins":["lumen","mirage"],"gateway":{"providers":[
+        let secret = "example-worker-secret-42";
+        let cfg=json!({"disabled_plugins":["lumen","mirage"],"gateway":{"masking_enabled":true,"providers":[
             {"id":"fixture","name":"Fixture","url":format!("http://{}",listener.local_addr().unwrap()),"models":"fixture","token":"test-token"}
         ]}});
         let config=dir.path().join("config.json");
@@ -57,21 +58,29 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
         let provider=tokio::spawn(async move {
             let (mut first,request)=model_request(&listener).await;
             assert_eq!(request["model"],"fixture");
-            respond(&mut first,json!({"tool_calls":[{"index":0,"id":"read-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}}]}),"tool_calls").await;
+            let wire = request["messages"].to_string();
+            assert!(!wire.contains(secret));
+            let start = wire.find("API_KEY=[ASTRISM_SECRET_").expect("masked prompt") + "API_KEY=".len();
+            let tag = wire[start..].split_once(']').unwrap().0.to_owned() + "]";
+            respond(&mut first,json!({"tool_calls":[{"index":0,"id":"read-1","type":"function","function":{"name":"read_file","arguments":json!({"path":"fixture.txt","secret":tag}).to_string()}}]}),"tool_calls").await;
             drop(first);
             let (mut second,request)=model_request(&listener).await;
             assert!(request["messages"].to_string().contains("IPC fixture file"));
-            respond(&mut second,json!({"content":"worker completed"}),"stop").await;
+            assert!(!request["messages"].to_string().contains(secret));
+            assert!(request["messages"].to_string().contains(&tag));
+            respond(&mut second,json!({"content":format!("worker completed {tag}")}),"stop").await;
             drop(second);
             let (mut third,request)=model_request(&listener).await;
             assert_eq!(request["model"],"fixture");
+            assert!(!request["messages"].to_string().contains(secret));
+            assert!(request["messages"].to_string().contains(&tag));
             started.send(()).unwrap();
             // Hold a third model request open; parent can terminate the worker.
             let mut data=[0u8;1];
             assert!(matches!(third.read(&mut data).await, Ok(0)|Err(_)));
         });
         let turn=json!({"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
-            "prompt":"Read fixture.txt","model":"provider/fixture/fixture","thinking":null,
+            "prompt":format!("Read fixture.txt. API_KEY={secret}"),"model":"provider/fixture/fixture","thinking":null,
             "mode":null,"collaboration_mode":"default","goal":""});
         let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
@@ -88,14 +97,14 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
                         "config"=>cfg.clone(),
                         "finish"=>json!(true),
                         "notes_pending"=>json!(false),
-                        "tool"=>{assert_eq!(msg["args"]["name"],"read_file");tool=true;json!("IPC fixture file")},
+                        "tool"=>{assert_eq!(msg["args"]["name"],"read_file");assert_eq!(msg["args"]["args"]["secret"],secret);tool=true;json!("IPC fixture file")},
                         method=>panic!("Unexpected call {method}"),
                     };
                     send(&mut input,&json!({"Ok":reply})).await;
                 }
-                "event"=>{if msg["payload"]["content"]=="worker completed" {delta=true;}},
+                "event"=>{if msg["payload"]["content"]==format!("worker completed {secret}") {delta=true;}},
                 "trace"=>trace=true,
-                "done"=>{assert_eq!(msg["result"]["Ok"]["reply"],"worker completed");break;},
+                "done"=>{assert_eq!(msg["result"]["Ok"]["reply"],format!("worker completed {secret}"));break;},
                 other=>panic!("Unexpected message {other}"),
             }
         }

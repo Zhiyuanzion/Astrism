@@ -404,31 +404,6 @@
   --mail-postmark: light-dark(#b7a47b, #668cce);
   --mail-cloud-shadow: light-dark(#b8cce0, #6875e3);
 }
-.tr-mail header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 18px 0;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 14px;
-}
-.tr-mail button {
-  background: light-dark(#ffffff66, #ffffff0d);
-  border: 1px solid light-dark(#375d912f, #ffffff29);
-  color: inherit;
-  padding: 4px 9px;
-  border-radius: 14px;
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  font-size: 12px;
-  cursor: pointer;
-}
-.tr-mail button:hover { background: light-dark(#ffffffbc, #ffffff24) }
-.tr-playback, .tr-playback label { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px }
-.tr-playback label { cursor: pointer; margin-right: 4px }
-.tr-playback input { margin: 0; accent-color: light-dark(#246cba, #85e1fa) }
 #tr-beam stop:first-child { stop-color: light-dark(#a9c8df, #be90ff) }
 #tr-beam stop:last-child { stop-color: light-dark(#9bbbd5, #68f6ff) }
 #tr-paper stop:nth-child(1) { stop-color: light-dark(#ffffff, #fcfffe) }
@@ -445,7 +420,6 @@
 .tr-dust circle:nth-child(3n+1) { fill: light-dark(#d4c29a, #d9beff) }
 .tr-dust circle:nth-child(3n+2) { fill: light-dark(#ffffff, #92eeff) }
 @media (prefers-reduced-motion: reduce) {
-  .tr-playback { display: none }
   .tr-assembly { opacity: 1 }
 }
 .tr-sky { display: block; width: 100%; max-width: 1050px; margin: auto }

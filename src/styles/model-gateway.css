@@ -744,3 +744,9 @@
     grid-template-columns: 1fr;
   }
 }
+
+.gw-masking { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.gw-masking.is-hidden { display: none }
+.gw-masking-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.gw-masking-status .input { width: 180px; }
+.gw-masking #gw-masking-error:empty { display: none; }

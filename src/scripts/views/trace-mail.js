@@ -80,20 +80,14 @@ function envelope(sealed = false) {
   </g>`;
 }
 
-export function renderMail(trace, external) {
+export function renderMail(trace, external, request) {
+  const scanned = Number(request?.masked_values) > 0;
   const items = postage(trace);
   const names = items.map(item => item.name).join(" + ");
   const scale = Math.min(1, 220 / (items.length * 55));
   const row = items.map((item, i) => `<g transform="translate(${(i - (items.length - 1) / 2) * 55} 0)"><g class="tr-stamp-drop">${stamp(item)}</g></g>`).join("");
   const description = external ? "Agent 自带提示词未公开" : "系统提示词与调用上下文";
-  return `<section class="tr-mail" style="--stamp-scale:${scale}" aria-label="${esc(names)} · ${description} · 红青扫描仅为示意，不代表已对请求脱敏">
-    <header><strong>请求组装</strong>
-    <div class="tr-playback">
-      <label title="仅演示红青标记变化，不处理实际请求"><input type="checkbox" data-polarize>偏振演示</label>
-      <button type="button" data-action="pause-mail" aria-label="暂停请求动画">暂停</button>
-      <button type="button" data-action="replay" aria-label="重播请求组装动画">
-      <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 6"/></svg>重播</button>
-    </div></header>
+  return `<section class="tr-mail" data-masked="${scanned}" style="--stamp-scale:${scale}" aria-label="${esc(names)} · ${description}${scanned ? ` · 已脱敏 ${request.masked_values} 处` : ""}">
     <svg class="tr-sky" viewBox="0 0 900 228" aria-hidden="true">
       <defs>
         <clipPath id="tr-reveal"><rect x="-220" y="-46" width="220" height="90"/></clipPath>
@@ -138,27 +132,14 @@ export function renderMail(trace, external) {
   </section>`;
 }
 
-export function pauseMail(scene, paused) {
-  const animations = scene.querySelector(".tr-sky").getAnimations({ subtree: true });
-  paused ??= animations.some(a => a.playState === "running");
-  for (const animation of animations) {
-    if (paused) animation.pause();
-    else animation.play();
-  }
-  const button = scene.querySelector("[data-action=pause-mail]");
-  button.textContent = paused ? "继续" : "暂停";
-  button.setAttribute("aria-label", button.textContent + "请求动画");
-}
-
 export function playMail(scene) {
   if (!scene) return;
   for (const animation of scene.querySelector(".tr-sky").getAnimations({ subtree: true })) animation.cancel();
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  pauseMail(scene, false);
 
   // Hand off the sealed letter at the cycle boundary. While the central copy
   // is stamped and sent, the next sheet starts the same preparation on the left.
-  const scan = scene.querySelector("[data-polarize]").checked;
+  const scan = scene.dataset.masked === "true";
   const pack = scan ? 2400 : 700;
   const rise = scan ? 610 : 960;
   const tuck = scan ? 1180 : 2000;

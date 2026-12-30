@@ -217,6 +217,19 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
           <div class="gw-preset-grid" id="gw-preset-grid"></div>
         </div>
 
+        <div class="gw-masking" id="gw-masking">
+          <div class="gw-masking-status">
+            <span>请求脱敏</span>
+            <button id="gw-masking-toggle" class="dsh-switch" type="button" role="switch" aria-label="请求脱敏" aria-checked="false" title="原生模型网关文本请求；不扫描图片和外部 CLI"><span class="dsh-switch-thumb"></span></button>
+            <span id="gw-masking-memory" class="gw-updated-at"></span>
+          </div>
+          <form id="gw-masking-form" class="gw-masking-status">
+            <input id="gw-masking-value" class="input" type="password" placeholder="添加敏感内容" autocomplete="off" aria-label="添加敏感内容" />
+            <button type="submit" class="btn btn-sm">记住</button>
+            <button id="gw-masking-clear" type="button" class="btn btn-sm">清除记忆</button>
+          </form>
+          <span id="gw-masking-error" role="status" class="gw-provider-status is-error"></span>
+        </div>
         <div class="gw-providers-grid" id="gw-providers-grid"></div>
       </section>
 
@@ -624,6 +637,11 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
     modePillEl.className = `gw-mode-pill ${isMagpie ? "is-magpie" : "is-native"}`;
     updatedAtEl.textContent = gw.updatedAtMs ? `更新于 ${formatTime(gw.updatedAtMs)}` : "";
     magpieBannerEl.classList.toggle("is-hidden", !isMagpie);
+    root.querySelector("#gw-masking").classList.toggle("is-hidden", isMagpie);
+    const maskingToggle = root.querySelector("#gw-masking-toggle");
+    maskingToggle.classList.toggle("is-on", Boolean(gw.settings.maskingEnabled));
+    maskingToggle.setAttribute("aria-checked", String(Boolean(gw.settings.maskingEnabled)));
+    root.querySelector("#gw-masking-memory").textContent = gw.settings.maskingMemory == null ? "" : `${gw.settings.maskingMemory} 条指纹`;
 
     renderKpiStrip();
     syncTabs();
@@ -652,6 +670,27 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
   root.querySelector("#gw-refresh-btn").addEventListener("click", () => gw.refresh());
   root.querySelector("#gw-open-magpie-btn").addEventListener("click", () => openMagpie?.());
 
+  const maskingError = root.querySelector("#gw-masking-error");
+  async function updateMasking(action, params) {
+    maskingError.textContent = "";
+    try { await gw.update(action, params); }
+    catch (err) { maskingError.textContent = String(err?.message || err); }
+  }
+  root.querySelector("#gw-masking-toggle").addEventListener("click", () =>
+    updateMasking("masking_toggle", { enabled: !gw.settings.maskingEnabled }));
+  root.querySelector("#gw-masking-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const input = root.querySelector("#gw-masking-value");
+    const value = input.value;
+    if (!value) return;
+    input.value = "";
+    await updateMasking("masking_remember", { value });
+  });
+  root.querySelector("#gw-masking-clear").addEventListener("click", async () => {
+    if (await showConfirmDialog({ title: "清除脱敏记忆？", confirmLabel: "清除", danger: true })) {
+      await updateMasking("masking_clear", {});
+    }
+  });
   root.querySelector("#gw-toggle-presets").addEventListener("click", () => {
     presetDrawerOpen = !presetDrawerOpen;
     renderPresets();

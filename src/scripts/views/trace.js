@@ -1,4 +1,4 @@
-import { renderMail, playMail, pauseMail } from "./trace-mail.js";
+import { renderMail, playMail } from "./trace-mail.js";
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
 
@@ -290,7 +290,7 @@ export function initTrace(root) {
     `;
 
     return `
-      ${renderMail(trace, isExternal(trace))}
+      ${renderMail(trace, isExternal(trace), (trace.requests || [])[requestIndex] || trace.requests?.at(-1))}
       <div class="tr-summary-card">
         <div class="tr-summary-grid">
           <div class="tr-kv"><span>来源 / Agent</span><strong>${esc(callerLabel(trace.caller))} · ${esc(trace.agent)}</strong></div>
@@ -389,10 +389,6 @@ export function initTrace(root) {
     if (visible) playMail(root.querySelector(".tr-mail"));
   });
 
-  root.addEventListener("change", event => {
-    if (event.target.matches("[data-polarize]")) playMail(event.target.closest(".tr-mail"));
-  });
-
   root.addEventListener("click", async (ev) => {
     const filterBtn = ev.target.closest("[data-filter]");
     if (filterBtn) {
@@ -422,8 +418,6 @@ export function initTrace(root) {
     const actionBtn = ev.target.closest("[data-action]");
     if (actionBtn) {
       const act = actionBtn.getAttribute("data-action");
-      if (act === "pause-mail") pauseMail(actionBtn.closest(".tr-mail"));
-      if (act === "replay") playMail(root.querySelector(".tr-mail"));
       if (act === "refresh") {
         await load();
       } else if (act === "clear") {
