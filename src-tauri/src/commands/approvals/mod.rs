@@ -2,9 +2,11 @@
 //! stdin can answer a request. UI events are invalidation signals, never grants.
 //! No stored decisions, terminal scraping, command injection, or fallback to a
 //! less restrictive transport if one of these clients cannot start.
-pub(super) mod acp;
+pub mod acp;
 mod claude;
+#[path = "../../plugins/agents/codex/app_server.rs"]
 mod codex;
+pub(super) use codex::{codex_models, codex_turn};
 pub(super) mod fork;
 
 use super::herdr::{find_agent_executable, AgentChatSession};
@@ -637,64 +639,6 @@ pub(super) fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> R
     Ok(cmd)
 }
 
-/// Query only the CLI catalog. Never start a thread or answer approval requests here.
-pub(super) async fn codex_models() -> Result<Vec<Value>, String> {
-    let mut child = native_command("codex")?
-        .args(["app-server", "--stdio"])
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let mut input = child.stdin.take().ok_or("Codex stdin")?;
-    let mut output = BufReader::new(child.stdout.take().ok_or("Codex stdout")?).lines();
-    let query = async {
-        send(&mut input, &codex::initialize()).await?;
-        let mut rows = Vec::new();
-        let mut id = 1;
-        let mut cursors = HashSet::new();
-        while let Some(line) = output.next_line().await.map_err(|e| e.to_string())? {
-            let event: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-            if event.get("method").is_some() || event["id"] != id {
-                continue;
-            }
-            let result = event.get("result").ok_or("Codex 未返回模型目录")?;
-            let cursor = if id == 1 {
-                send(&mut input, &json!({"method":"initialized","params":{}})).await?;
-                None
-            } else {
-                rows.extend(
-                    result["data"]
-                        .as_array()
-                        .ok_or("无法解析模型目录")?
-                        .iter()
-                        .cloned(),
-                );
-                let Some(next) = result["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
-                    return Ok(rows);
-                };
-                if !cursors.insert(next.to_string()) {
-                    return Err("Codex 模型列表分页重复".into());
-                }
-                Some(next.to_string())
-            };
-            id += 1;
-            send(
-                &mut input,
-                &json!({"id":id,"method":"model/list",
-                "params":{"limit":100,"includeHidden":false,"cursor":cursor}}),
-            )
-            .await?;
-        }
-        Err("Codex 模型目录请求中断".to_string())
-    };
-    let result = tokio::time::timeout(Duration::from_secs(8), query).await;
-    drop(input);
-    if tokio::time::timeout(Duration::from_millis(500), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-    }
-    result.map_err(|_| "Codex 模型目录请求超时".to_string())?
-}
 
 async fn run(
     app: &AppHandle,
@@ -753,52 +697,6 @@ async fn run(
             }
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn codex_turn(
-    app: &AppHandle,
-    session: &AgentChatSession,
-    prompt: &str,
-    model: Option<&str>,
-    thinking: Option<&str>,
-    images: &[PathBuf],
-    approval_mode: Option<&str>,
-    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
-    mcp: Option<&crate::mcp_bridge::McpBridge>,
-    system_tools_prompt: Option<&str>,
-    memory_prompt: Option<&str>,
-) -> Result<Value, String> {
-    let effective_mode =
-        crate::plugins::agents::resolve_permission_mode(approval_mode, plugin_cfg);
-    let effective_thinking =
-        crate::plugins::agents::resolve_thinking(thinking, plugin_cfg);
-    super::run_control::controlled(app, &session.id, async {
-        let mut cmd = local_command_with_path(session, Some(&plugin_cfg.cli_path))?;
-        if let Some(bridge) = mcp {
-            codex::apply_mcp(&mut cmd, &session.id, bridge);
-        }
-        if let Some(sys_prompt) = system_tools_prompt
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            codex::apply_system_prompt(&mut cmd, Some(sys_prompt));
-        }
-        codex::apply_fast_mode(&mut cmd, plugin_cfg.fast_mode);
-        let effective_prompt =
-            crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
-        cmd.args(["app-server", "--stdio"]);
-        run(
-            app,
-            session,
-            cmd,
-            codex::Codex::new(&effective_prompt, model, effective_thinking, images)
-                .with_permissions(Some(effective_mode))?,
-            codex::initialize(),
-        )
-        .await
-    })
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]

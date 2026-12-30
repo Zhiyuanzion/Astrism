@@ -1,7 +1,26 @@
 import { buildAgentListing } from "../agents/factory.js";
 
 // Discovery metadata only; the installed adapter definition is supplied by its package.
+export const gijinka = {
+    key: "codex",
+    code: "01",
+    agentType: "codex",
+    house: "OpenAI Codex",
+    img: "assets/gijinka/codex.webp",
+    title: "GPT 娘",
+    color: "#8b7ad6",
+    glow: "rgba(139, 122, 214, 0.28)",
+    soft: "rgba(139, 122, 214, 0.12)",
+    test: (p) => /^(codex|gpt|chatgpt|openai)$/i.test(String(p || "").trim()),
+    frame: [0.50, -0.107, 0.94],
+  style: new URL("./identity.css", import.meta.url).href,
+};
+
 export const AGENT_DEF = {
+  localAcp: true,
+  extraFields: [{ key: "fast_mode", label: "快速模式 (Fast Mode)", type: "checkbox", default: false }],
+  settingSummary: settings => settings?.fast_mode ? "快速模式" : "",
+  gijinka,
   "key": "codex",
   "aliases": [
     "codex-cli",

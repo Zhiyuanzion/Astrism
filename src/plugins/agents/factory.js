@@ -25,7 +25,8 @@ function summarizeSettings(def, settings) {
   const cliPath = String(settings?.cli_path || "").trim();
   if (mode) parts.push(`权限 ${mode}`);
   if (thinking) parts.push(`思考 ${thinking}`);
-  if (settings?.fast_mode) parts.push("快速模式");
+  const summary = def.settingSummary?.(settings);
+  if (summary) parts.push(summary);
   if (cliPath) parts.push("自定义路径");
   if (String(settings?.acp_adapter_path || "").trim()) parts.push("Herdr · 本地 ACP");
   if (!parts.length) {
@@ -168,21 +169,16 @@ export function mergeCapabilities(def, remote) {
 // New marketplace downloads always provide their own complete fields and capabilities.
 export function legacyAgentDefinition(catalog, capabilities = {}) {
   const def = mergeCapabilities({ ...catalog, permissions: [], thinkingLevels: [] }, capabilities);
-  const extras = [];
-  if (catalog.key === "codex") extras.push({
-    key: "fast_mode", label: "快速模式 (Fast Mode)", type: "checkbox", default: false,
-  });
-  if (["claude", "codex", "pi"].includes(catalog.key)) extras.push({
+  const extras = [...(catalog.extraFields || [])];
+  if (catalog.localAcp) extras.push({
     key: "acp_adapter_path", label: "本地 ACP 适配器", type: "select", default: "",
     options: [{ value: "", label: "自动（优先官方 ACP，未安装时回退 CLI）" }],
   });
   def.extraFields = extras;
-  def.magpieMatchesAny = ["pi", "omp"].includes(catalog.key);
+  def.magpieMatchesAny = Boolean(catalog.magpieMatchesAny);
   def.magpieProviderKeywords = [catalog.key, catalog.magpieId, ...(catalog.fuzzyKeywords || [])];
-  if (["codex", "agy"].includes(catalog.key)) def.picker = catalog.key;
-  if (catalog.key === "kimi") {
-    def.fields = buildAgentManifest(def).fields.filter(f =>
-      !["allowed_tools", "disallowed_tools", "extra_args"].includes(f.key));
+  if (catalog.omitSettingsFields?.length) {
+    def.fields = buildAgentManifest(def).fields.filter(f => !catalog.omitSettingsFields.includes(f.key));
   }
   return def;
 }
@@ -217,6 +213,7 @@ export function buildAgentDescriptor(def, getSettings) {
     magpieProviderKeywords: [...(def.magpieProviderKeywords || [])],
     magpieProviderPattern: def.magpieProviderPattern,
     picker: def.picker,
+    ui: def.ui,
     getSettings,
   };
 }

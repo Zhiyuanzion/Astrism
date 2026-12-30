@@ -23,8 +23,8 @@ import agentKimi, { AGENT_DEF as kimiCatalog } from "./agent-kimi/manifest.js";
 import agentNative from "./agent-native/manifest.js";
 
 // Only discovery metadata is registered before a managed adapter is installed.
-function managedListing(manifest, catalog, pickerLoader = null) {
-  return { manifest, catalog, pickerLoader, managed: true };
+function managedListing(manifest, catalog, uiLoader = null, style = null) {
+  return { manifest, catalog, uiLoader, style, managed: true };
 }
 
 export function managedAgentDefinition(listing, info) {
@@ -38,7 +38,7 @@ export function managedAgentDefinition(listing, info) {
 
 export function hydrateManagedAgent(listing, info) {
   if (!listing.managed) return listing;
-  if (!info?.installed) return managedListing(buildAgentListing(listing.catalog), listing.catalog, listing.pickerLoader);
+  if (!info?.installed) return managedListing(buildAgentListing(listing.catalog), listing.catalog, listing.uiLoader, listing.style);
   const def = managedAgentDefinition(listing, info);
   const manifest = buildAgentManifest(def);
   manifest.version = info.agentPackage?.version || listing.manifest.version;
@@ -46,9 +46,8 @@ export function hydrateManagedAgent(listing, info) {
     ...listing,
     manifest,
     async load() {
-      const picker = def.picker === listing.catalog.key && listing.pickerLoader
-        ? await listing.pickerLoader() : null;
-      return createAgentPlugin({ ...def, picker });
+      const ui = listing.uiLoader ? await listing.uiLoader() : null;
+      return createAgentPlugin({ ...def, ui, picker: ui?.picker || null });
     },
     preview: async () => ({ preview: createAgentPreview(def) }),
   };
@@ -108,12 +107,12 @@ export const bundled = [
     load: () => import("./swarm-rooms/index.js"),
   },
   managedListing(agentClaude, claudeCatalog),
-  managedListing(agentCodex, codexCatalog, () => import("./agent-codex/picker.js").then(m => m.codexPicker)),
+  managedListing(agentCodex, codexCatalog, () => import("./agent-codex/picker.js").then(m => ({picker:m.codexPicker})), new URL("./agent-codex/style.css", import.meta.url).href),
   managedListing(agentPi, piCatalog),
   managedListing(agentOmp, ompCatalog),
-  managedListing(agentAgy, agyCatalog, () => import("./agent-agy/picker.js").then(m => m.agyPicker)),
+  managedListing(agentAgy, agyCatalog, () => import("./agent-agy/picker.js").then(m => ({picker:m.agyPicker})), new URL("./agent-agy/style.css", import.meta.url).href),
   managedListing(agentDsh, dshCatalog),
-  managedListing(agentKimi, kimiCatalog),
+  managedListing(agentKimi, kimiCatalog, () => import("./agent-kimi/ui.js").then(m => m.kimiUi), new URL("./agent-kimi/style.css", import.meta.url).href),
   { manifest: agentNative, load: () => import("./agent-native/index.js"), preview: () => import("./agent-native/preview.js") },
 ];
 

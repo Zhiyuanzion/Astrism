@@ -16,6 +16,17 @@ pub(super) fn is_main_wire(path: &Path) -> bool {
         && path.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|v| v == "agents")
 }
 
+pub(super) fn owns_session_path(path: &Path, root: &Path) -> bool {
+    let Ok(resolved) = path.canonicalize() else { return false };
+    let Ok(root) = root.canonicalize() else { return false };
+    is_main_wire(&resolved) && resolved.strip_prefix(root).is_ok_and(|relative| relative.components().count() == 5)
+}
+
+pub(super) fn delete_session(_path: &Path) -> Result<(), String> {
+    // Kimi owns a session as a whole; its wire log is only one component.
+    Err("请使用 Kimi Code 的会话管理删除原生会话".into())
+}
+
 fn session_dir(path: &Path) -> Option<&Path> {
     is_main_wire(path).then(|| path.parent()?.parent()?.parent()).flatten()
 }

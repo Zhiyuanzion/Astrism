@@ -13,7 +13,8 @@ use tokio::time::{timeout, Instant as AsyncInstant};
 
 #[path = "../../plugins/agents/kimi/acp.rs"]
 mod kimi;
-pub(in crate::commands) use kimi::kimi_model_catalog;
+pub(in crate::commands) use kimi::catalog as kimi_catalog;
+pub(crate) use kimi::PROFILE as KIMI_PROFILE;
 
 pub(crate) const TRANSPORT: &str = "herdr-acp";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
@@ -36,8 +37,26 @@ struct Launch {
     mode: Option<&'static str>,
 }
 
+/// Native transport extension: connection lifecycle stays here; provider-specific
+/// launch, protocol quirks and diagnostic text are supplied by the adapter.
+pub struct NativeAcp {
+    launch: fn(Option<&str>, &str) -> Option<Launch>,
+    invalid_launch: fn(&AgentPluginConfig) -> String,
+    prefer_resume: bool,
+    reuse_mode_changes: bool,
+    thinking_optional: bool,
+    auth_message: &'static str,
+    busy_code: &'static str,
+    busy_message: &'static str,
+    pub(crate) required_message: &'static str,
+}
+
+fn native_profile(agent: &str) -> Option<&'static NativeAcp> {
+    crate::commands::agents::adapter_for(agent).native_acp()
+}
+
 fn built_in_acp(agent: &str) -> bool {
-    matches!(agent, "omp" | "agy" | "dsh" | "kimi")
+    matches!(agent, "omp" | "agy" | "dsh") || native_profile(agent).is_some()
 }
 
 fn select_launch(
@@ -55,8 +74,8 @@ fn select_launch(
     let mode = crate::plugins::agents::resolve_permission_mode(approved_mode, cfg);
     let override_path = Some(cfg.cli_path.trim()).filter(|s| !s.is_empty());
     let extension = cfg.acp_adapter_path.trim();
-    if agent == "kimi" {
-        return kimi::launch(override_path, mode);
+    if let Some(profile) = native_profile(agent) {
+        return (profile.launch)(override_path, mode);
     }
     let native = built_in_acp(agent);
     let (program, mut args, mode) = match agent {
@@ -166,9 +185,8 @@ enum Route {
 }
 
 fn route(session: &AgentChatSession, key: &str, cfg: &AgentPluginConfig) -> Route {
-    // Kimi's managed and imported native sessions use their exact ACP ID.
-    // Never switch an interactive turn to auto-approving print mode.
-    if key == "kimi" {
+    // A managed native transport owns both new and imported sessions.
+    if native_profile(key).is_some() {
         return if resume_id(session).is_some() || session.transport.as_deref() == Some(TRANSPORT) {
             Route::Resume
         } else {
@@ -212,8 +230,7 @@ fn invalid_method(id: &Value) -> Value {
 fn api_error(packet: &Value, agent: &str) -> Option<String> {
     let err = packet.get("error")?;
     Some(match err["code"].as_i64() {
-        Some(-32000) if agent == "kimi" => "请先在终端执行 kimi login，再继续 Kimi Code 对话。".into(),
-        Some(-32000) => "ACP 需要在本地 CLI 登录后才能继续。".into(),
+        Some(-32000) => native_profile(agent).map_or("ACP 需要在本地 CLI 登录后才能继续。", |p| p.auth_message).into(),
         Some(code) => format!("ACP CLI 拒绝请求（{code}）。请检查 CLI 状态和会话配置。"),
         None => "ACP CLI 返回无效的错误响应".into(),
     })
@@ -429,7 +446,7 @@ impl Connection {
     }
 
     fn resume_method(&self) -> Option<&'static str> {
-        if self.agent == "kimi" && self.caps["sessionCapabilities"]["resume"].is_object() {
+        if native_profile(&self.agent).is_some_and(|p| p.prefer_resume) && self.caps["sessionCapabilities"]["resume"].is_object() {
             Some("session/resume")
         } else if self.caps["loadSession"] == true {
             Some("session/load")
@@ -779,7 +796,7 @@ pub(in crate::commands) async fn maybe_turn(
 ) -> AcpResult<Option<Value>> {
     let mut route = route(session, key, plugin_cfg);
     // Only unbound chats opt in. Existing sessions keep their original provider.
-    let may_start = key != "kimi" && session.id.starts_with("chat-") && route != Route::Resume
+    let may_start = native_profile(key).is_none() && session.id.starts_with("chat-") && route != Route::Resume
         && resume_id(session).is_none() && !plugin_cfg.force_legacy_connection
         && plugin_cfg.acp_adapter_path.trim().is_empty();
     let connection = if may_start || session.registry_id.is_some() {
@@ -823,9 +840,8 @@ pub(in crate::commands) async fn maybe_turn(
         select_launch(key, plugin_cfg, approval_mode)
     };
     let Some(launch) = selected else {
-        if key == "kimi" {
-            crate::commands::agents::kimi::resolve_launch(Some(plugin_cfg.cli_path.trim()))?;
-            return Err("Kimi Code ACP 不支持当前插件参数，请使用 Kimi 原生配置".into());
+        if let Some(profile) = native_profile(key) {
+            return Err((profile.invalid_launch)(plugin_cfg));
         }
         if route == Route::Resume {
             return Err(
@@ -836,7 +852,7 @@ pub(in crate::commands) async fn maybe_turn(
         return Ok(None);
     };
     let thinking_resolved = crate::plugins::agents::resolve_thinking(thinking, plugin_cfg);
-    let allow_legacy_fallback = key != "kimi" && route == Route::Start && registry.is_none();
+    let allow_legacy_fallback = native_profile(key).is_none() && route == Route::Start && registry.is_none();
     run_acp_turn(
         Some(app),
         state,
@@ -1187,7 +1203,7 @@ async fn run_acp_turn(
         } else {
             match take_connection(&session.id) {
                 Some(mut conn)
-                    if (conn.launch == launch || (agent_key == "kimi" && conn.launch.argv == launch.argv
+                    if (conn.launch == launch || (native_profile(agent_key).is_some_and(|p| p.reuse_mode_changes) && conn.launch.argv == launch.argv
                         && conn.launch.registry == launch.registry))
                         && conn.cwd == session.cwd
                         && Some(conn.session.as_str()) == native =>
@@ -1285,10 +1301,8 @@ async fn run_acp_turn(
                 }
             }
             if let Some(thinking) = thinking {
-                // Kimi's active model may have no thinking option at all
-                // (e.g. switching from a reasoning model to a basic one).
-                // In that case the native model's own settings apply.
-                if (!is_custom && agent_key != "kimi") || config_option(&conn.config, "thought_level").is_some() {
+                // Some adapters expose thinking only for compatible models.
+                if (!is_custom && !native_profile(agent_key).is_some_and(|p| p.thinking_optional)) || config_option(&conn.config, "thought_level").is_some() {
                     conn.select_config("thought_level", thinking).await?;
                 }
             }
@@ -1353,7 +1367,7 @@ async fn run_acp_turn(
                 } else {
                     let _ = conn.relay.close(state).await;
                 }
-                Err("Kimi Code 正在执行后台任务，当前消息未提交；可在任务结束后继续。".into())
+                Err(native_profile(agent_key).map_or("ACP 正在执行后台任务，当前消息未提交。", |p| p.busy_message).into())
             }
             Ok(Outcome::Cancelled) => {
                 stop_or_remember(state, &session.id, conn.relay).await;
@@ -1666,7 +1680,7 @@ async fn drive_turn(
                         let _ = msg.receipt.send(Err("当前轮次已结束，未收到插话确认。".into()));
                     }
                     if stopping || packet["result"]["stopReason"] == "cancelled" { return Ok(Outcome::Cancelled); }
-                    if conn.agent == "kimi" && packet["error"]["data"]["code"] == "turn.agent_busy" {
+                    if native_profile(&conn.agent).is_some_and(|p| packet["error"]["data"]["code"] == p.busy_code) {
                         return Ok(Outcome::Busy);
                     }
                     if let Some(err) = api_error(&packet, &conn.agent) {

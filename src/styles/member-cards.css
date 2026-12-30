@@ -578,97 +578,7 @@
    INDEPENDENT HARMONIZED THEMES (All 4 with cohesive high-contrast top scrim & crisp frosted panel)
    ========================================================================== */
 
-/* 1. CODEX */
-[data-member="codex"] .mcard-front {
-  background: #ffffff;
-  box-shadow: inset 0 0 0 1px rgba(13, 13, 13, 0.08);
-}
-
-[data-member="codex"] .mcard-front::before {
-  content: "";
-  position: absolute;
-  inset: 2.8cqw;
-  border-radius: 3.3cqw;
-  background: linear-gradient(135deg, #1e2a78, #6e7bff 55%, var(--glow, #9DB2FF));
-}
-
-[data-member="codex"] .mcard-art { background: #141c58; }
-
-[data-member="codex"] .mcard-art-shade {
-  background:
-    linear-gradient(180deg, rgba(6, 10, 44, 0.72) 0%, rgba(6, 10, 44, 0.25) 16%, transparent 32%),
-    linear-gradient(0deg, rgba(10, 14, 52, 0.56) 0%, rgba(10, 14, 52, 0.14) 32%, transparent 48%);
-}
-
-[data-member="codex"] .mcard-foil {
-  background-image: repeating-linear-gradient(112deg, #9fb4ff 0%, #c9b6ff 6%, #f3d3ff 12%, #fff1c9 18%, #bff3e2 24%, #9fb4ff 30%);
-  opacity: calc(0.05 + var(--engage) * 0.22);
-}
-
-[data-member="codex"] .mcard-frame-foil {
-  background:
-    radial-gradient(rgba(13, 13, 13, 0.12) 0.12cqw, transparent 0.22cqw) 0 0 / 1.8cqw 1.8cqw,
-    conic-gradient(from calc(var(--px) * 140deg + 200deg) at var(--mx) var(--my), #cfd8ff, #e2d6ff, #f6dcf0, #fdf0d2, #d6f2e6, #cfd8ff);
-  opacity: calc(0.30 + var(--engage) * 0.34);
-}
-
-[data-member="codex"] .mcard-hdr { color: #ffffff; }
-
-[data-member="codex"] .mcard-panel {
-  color: #0d0d0d;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 1.2cqw 3.8cqw rgba(10, 16, 70, 0.34), inset 0 0 0 1px rgba(255, 255, 255, 0.75);
-}
-
-[data-member="codex"] .cdx-tile {
-  background: conic-gradient(from 30deg, #dfe5ff, #a9b6ff, #f2e9ff, var(--glow, #9DB2FF), #fff, #c7d2ff, #dfe5ff);
-  box-shadow: 0 1.4cqw 3cqw rgba(6, 10, 50, 0.45);
-}
-
-[data-member="codex"] .cdx-tile .mcard-tile-in {
-  color: #ffffff;
-  background: radial-gradient(130% 100% at 30% 15%, #2c3a96 0%, #17205e 55%, #0b0f33 100%);
-}
-
-[data-member="codex"] .cdx-tile .mcard-tile-tr { color: rgba(255, 255, 255, 0.68); }
-[data-member="codex"] .cdx-tile .mcard-tile-svg { color: var(--glow, #9DB2FF); }
-
 /* 2. ANTIGRAVITY */
-[data-member="agy"] .mcard-front {
-  background: #f8fafd;
-  box-shadow: inset 0 0 0 1px rgba(31, 31, 31, 0.08);
-}
-
-[data-member="agy"] .mcard-front::before {
-  content: "";
-  position: absolute;
-  inset: 2.8cqw;
-  border-radius: 3.3cqw;
-  background: linear-gradient(135deg, #4796e3, #9177c7 52%, #ca6673);
-}
-
-[data-member="agy"] .mcard-art { background: #3b49a8; }
-
-[data-member="agy"] .mcard-art-shade {
-  background:
-    linear-gradient(180deg, rgba(16, 22, 66, 0.68) 0%, rgba(16, 22, 66, 0.24) 16%, transparent 32%),
-    linear-gradient(0deg, rgba(24, 20, 80, 0.54) 0%, rgba(24, 20, 80, 0.14) 32%, transparent 48%);
-}
-
-[data-member="agy"] .mcard-foil {
-  background-image: repeating-linear-gradient(112deg, #8ab4f8 0%, #c58af9 6%, #f6aea9 12%, #fde293 18%, #81c995 24%, #8ab4f8 30%);
-  opacity: calc(0.05 + var(--engage) * 0.22);
-}
-
-[data-member="agy"] .mcard-frame-foil {
-  background:
-    linear-gradient(rgba(31, 31, 31, 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
-    linear-gradient(90deg, rgba(31, 31, 31, 0.05) 1px, transparent 1px) 0 0 / 1.6cqw 1.6cqw,
-    conic-gradient(from calc(var(--px) * 140deg + 200deg) at var(--mx) var(--my), #c6dafc, #dccbf7, #f6d3d0, #fbe9b5, #cdebd5, #c6dafc);
-  opacity: calc(0.30 + var(--engage) * 0.34);
-}
-
-[data-member="agy"] .mcard-hdr { color: #ffffff; }
 
 .mcard-ag-mark {
   width: 5.4cqw;
@@ -682,36 +592,6 @@
 }
 
 .mcard-ag-mark img { width: 100%; height: 100%; }
-
-[data-member="agy"] .mcard-panel {
-  color: #1f1f1f;
-  background: rgba(248, 250, 253, 0.96);
-  box-shadow: 0 1.2cqw 3.8cqw rgba(20, 24, 90, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.75);
-}
-
-[data-member="agy"] .mcard-chip-btn.is-active {
-  background: linear-gradient(120deg, #4796e3 0%, #9177c7 52%, #ca6673 100%);
-  color: #ffffff;
-}
-
-[data-member="agy"] .agy-tile {
-  background: conic-gradient(from 30deg, #4796e3, #9177c7, #ca6673, #fbe9b5, #81c995, #4796e3);
-  box-shadow: 0 1.4cqw 3cqw rgba(20, 24, 90, 0.40);
-}
-
-[data-member="agy"] .agy-tile .mcard-tile-in {
-  color: #1f1f1f;
-  background: radial-gradient(130% 100% at 30% 15%, #ffffff 0%, #f2f5ff 55%, #e6e9fb 100%);
-}
-
-[data-member="agy"] .agy-tile .mcard-tile-sym {
-  background: linear-gradient(120deg, #4796e3, #9177c7 55%, #ca6673);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-[data-member="agy"] .agy-tile .mcard-tile-tr { color: #5f6368; }
 
 /* 3. PI (Ivory Porcelain + Obsidian + Burnished Gold) */
 [data-member="pi"] .mcard-front {
@@ -843,41 +723,6 @@
 [data-member="qwen"] .mcard-art { background: #2e1065; }
 [data-member="qwen"] .mcard-hdr { color: #ffffff; }
 [data-member="qwen"] .mcard-panel { color: #1e1145; background: rgba(248, 245, 255, 0.96); }
-
-/* 6. KIMI (Moonshot Midnight Indigo + Lunar Silver-Pearl + Crescent Foil) */
-[data-member="kimi"] .mcard-front {
-  background: #f5f8ff;
-  box-shadow: inset 0 0 0 1px rgba(24, 38, 86, 0.12);
-}
-[data-member="kimi"] .mcard-front::before {
-  content: "";
-  position: absolute;
-  inset: 2.8cqw;
-  border-radius: 3.3cqw;
-  background: linear-gradient(135deg, #0c132b 0%, #2b4498 52%, var(--glow, #8fb0ff));
-}
-[data-member="kimi"] .mcard-art { background: #10193a; }
-[data-member="kimi"] .mcard-art-shade {
-  background:
-    linear-gradient(180deg, rgba(8, 13, 36, 0.72) 0%, rgba(8, 13, 36, 0.24) 16%, transparent 32%),
-    linear-gradient(0deg, rgba(10, 16, 42, 0.56) 0%, rgba(10, 16, 42, 0.14) 32%, transparent 48%);
-}
-[data-member="kimi"] .mcard-foil {
-  background-image: repeating-linear-gradient(112deg, #dbe8ff 0%, #9ebcff 6%, #c6d5ff 12%, #f4f7ff 18%, #a6b9ff 24%, #dbe8ff 30%);
-  opacity: calc(0.06 + var(--engage) * 0.24);
-}
-[data-member="kimi"] .mcard-frame-foil {
-  background:
-    radial-gradient(rgba(16, 26, 68, 0.12) 0.12cqw, transparent 0.22cqw) 0 0 / 1.8cqw 1.8cqw,
-    conic-gradient(from calc(var(--px) * 140deg + 190deg) at var(--mx) var(--my), #dbe8ff, #c5d4ff, #eef3ff, #b3c9ff, #dbe8ff);
-  opacity: calc(0.32 + var(--engage) * 0.34);
-}
-[data-member="kimi"] .mcard-hdr { color: #f4f8ff; }
-[data-member="kimi"] .mcard-panel {
-  color: #10193a;
-  background: rgba(246, 249, 255, 0.96);
-  box-shadow: 0 1.2cqw 3.8cqw rgba(12, 20, 58, 0.34), inset 0 0 0 1px rgba(154, 184, 255, 0.52);
-}
 
 [data-member="minimal"] .mcard-front { background: #f6f8fc; }
 [data-member="minimal"] .mcard-front::before {

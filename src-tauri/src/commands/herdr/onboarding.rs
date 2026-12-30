@@ -217,7 +217,7 @@ fn installed_profile<'a>(cfg: &'a crate::models::HubConfig, agent: &str) -> Opti
     if let Some(managed) = crate::plugins::agents::canonical_key(agent) {
         // Managed Kimi is ACP for interactive turns and KAP for collaboration.
         // A separately installed ACP Registry Kimi must not shadow either.
-        if managed == "kimi" { return None; }
+        if crate::commands::agents::adapter_for(managed).native_acp().is_some() { return None; }
         let settings = cfg.plugins.agent_config(managed);
         return if settings.force_legacy_connection || !settings.acp_adapter_path.is_empty() {
             None

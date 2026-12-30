@@ -1,29 +1,7 @@
+import { BUILTIN_AGENT_DEFS } from "../../plugins/agents/shared.js";
 import { stellaBlinkFrame } from "./stella-avatar.js";
 export const GIJINKA_ROSTER = [
-  {
-    key: "codex",
-    code: "01",
-    agentType: "codex",
-    house: "OpenAI Codex",
-    img: "assets/gijinka/codex.webp",
-    title: "GPT 娘",
-    color: "#8b7ad6",
-    glow: "rgba(139, 122, 214, 0.28)",
-    soft: "rgba(139, 122, 214, 0.12)",
-    test: (p) => /^(codex|gpt|chatgpt|openai)$/i.test(String(p || "").trim()),
-  },
-  {
-    key: "agy",
-    code: "02",
-    agentType: "antigravity",
-    house: "Google Antigravity",
-    img: "assets/gijinka/agy.webp",
-    title: "Gemini 娘",
-    color: "#256ce0",
-    glow: "rgba(37, 108, 224, 0.26)",
-    soft: "rgba(37, 108, 224, 0.10)",
-    test: (p) => /^(agy-cli|agy|antigravity)$/i.test(String(p || "").trim()),
-  },
+  ...BUILTIN_AGENT_DEFS.map(def => def.gijinka).filter(Boolean),
   {
     key: "zcode",
     code: "03",
@@ -61,18 +39,6 @@ export const GIJINKA_ROSTER = [
     test: (p) => /^(deepseek|deepseek-chat|deepseek-coder)$/i.test(String(p || "").trim()),
   },
   {
-    key: "kimi",
-    code: "06",
-    agentType: "kimi",
-    house: "Moonshot Kimi",
-    img: "assets/gijinka/kimi.webp",
-    title: "Kimi 娘",
-    color: "#6572b8",
-    glow: "rgba(101, 114, 184, 0.26)",
-    soft: "rgba(101, 114, 184, 0.10)",
-    test: (p) => /^(kimi|moonshot)$/i.test(String(p || "").trim()),
-  },
-  {
     key: "minimax",
     code: "07",
     agentType: "minimax",
@@ -84,7 +50,7 @@ export const GIJINKA_ROSTER = [
     soft: "rgba(220, 113, 132, 0.10)",
     test: (p) => /^(minimax|abab)$/i.test(String(p || "").trim()),
   },
-];
+].sort((a,b) => a.code.localeCompare(b.code));
 
 export function matchAgentGijinka(agentOrProvider) {
   const norm = String(agentOrProvider || "").trim();
@@ -95,13 +61,11 @@ export function matchAgentGijinka(agentOrProvider) {
 // Square in source-width units, including transparent space above horns and ears.
 // Only avatar slots use these frames. Cards and saved paths keep the full PNG.
 const headFrames = new Map([
+  ...BUILTIN_AGENT_DEFS.filter(def => def.gijinka).map(def => [def.gijinka.key, def.gijinka.frame]),
   ["stella",   [0.50,  0, 1]],
-  ["agy",      [0.50,  0.012, 0.74]],
-  ["codex",    [0.50, -0.107, 0.94]],
   ["qwen",     [0.50, -0.045, 0.82]],
   ["zcode",    [0.50, -0.072, 0.86]],
   ["deepseek", [0.50, -0.088, 0.86]],
-  ["kimi",     [0.50, -0.095, 0.86]],
   ["minimax",  [0.50, -0.083, 0.84]],
 ]);
 
@@ -174,6 +138,14 @@ async function installBlink(src, key, rule) {
 }
 
 export function installHeadPortraits() {
+  // Static identity artwork is also used by model-provider cards and historical chats.
+  for (const {style} of GIJINKA_ROSTER) {
+    if (!style) continue;
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = style;
+    document.head.append(link);
+  }
   document.addEventListener("load", e => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;

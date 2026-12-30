@@ -1,0 +1,35 @@
+/* member-cards.css */
+/* 6. KIMI (Moonshot Midnight Indigo + Lunar Silver-Pearl + Crescent Foil) */
+[data-member="kimi"] .mcard-front {
+  background: #f5f8ff;
+  box-shadow: inset 0 0 0 1px rgba(24, 38, 86, 0.12);
+}
+[data-member="kimi"] .mcard-front::before {
+  content: "";
+  position: absolute;
+  inset: 2.8cqw;
+  border-radius: 3.3cqw;
+  background: linear-gradient(135deg, #0c132b 0%, #2b4498 52%, var(--glow, #8fb0ff));
+}
+[data-member="kimi"] .mcard-art { background: #10193a; }
+[data-member="kimi"] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgba(8, 13, 36, 0.72) 0%, rgba(8, 13, 36, 0.24) 16%, transparent 32%),
+    linear-gradient(0deg, rgba(10, 16, 42, 0.56) 0%, rgba(10, 16, 42, 0.14) 32%, transparent 48%);
+}
+[data-member="kimi"] .mcard-foil {
+  background-image: repeating-linear-gradient(112deg, #dbe8ff 0%, #9ebcff 6%, #c6d5ff 12%, #f4f7ff 18%, #a6b9ff 24%, #dbe8ff 30%);
+  opacity: calc(0.06 + var(--engage) * 0.24);
+}
+[data-member="kimi"] .mcard-frame-foil {
+  background:
+    radial-gradient(rgba(16, 26, 68, 0.12) 0.12cqw, transparent 0.22cqw) 0 0 / 1.8cqw 1.8cqw,
+    conic-gradient(from calc(var(--px) * 140deg + 190deg) at var(--mx) var(--my), #dbe8ff, #c5d4ff, #eef3ff, #b3c9ff, #dbe8ff);
+  opacity: calc(0.32 + var(--engage) * 0.34);
+}
+[data-member="kimi"] .mcard-hdr { color: #f4f8ff; }
+[data-member="kimi"] .mcard-panel {
+  color: #10193a;
+  background: rgba(246, 249, 255, 0.96);
+  box-shadow: 0 1.2cqw 3.8cqw rgba(12, 20, 58, 0.34), inset 0 0 0 1px rgba(154, 184, 255, 0.52);
+}

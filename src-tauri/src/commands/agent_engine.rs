@@ -8,6 +8,7 @@ use crate::commands::herdr::{self, AgentChatSession, AgentTurnResult, TurnLimit}
 use crate::models::{now_ms, AppState};
 use crate::plugins::agents::AgentPluginConfig;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value, Map};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,6 +60,12 @@ fn summary(t: &TurnTrace) -> TurnTrace {
                 preview: None,
             })
             .collect(),
+        requests: t.requests.iter().map(|r| ModelRequestTrace {
+            provider: r.provider.clone(), model: r.model.clone(), started_at_ms: r.started_at_ms,
+            context_window: r.context_window, input_tokens: r.input_tokens, cached_tokens: r.cached_tokens,
+            output_tokens: r.output_tokens, duration_ms: r.duration_ms, ttft_ms: r.ttft_ms,
+            retried: r.retried, status: r.status.clone(), request: None, response: None
+        }).collect(),
         ..Default::default()
     }
 }
@@ -130,8 +137,32 @@ pub struct TraceStage {
     pub at_ms: u64,
 }
 
+/// Live model request detail; bodies are never copied into the durable summary.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ModelRequestTrace {
+    pub provider: String,
+    pub model: String,
+    pub started_at_ms: u64,
+    pub context_window: Option<usize>,
+    pub input_tokens: Option<usize>,
+    pub cached_tokens: Option<usize>,
+    pub output_tokens: Option<usize>,
+    pub duration_ms: Option<u64>,
+    pub ttft_ms: Option<u64>,
+    pub retried: Option<u32>,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TurnTrace {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<ModelRequestTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     #[serde(default)]
     pub archived: bool,
     pub id: String,
@@ -186,6 +217,8 @@ impl TraceHandle {
         let seq = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
         let id = format!("trace-{now}-{seq}");
         let trace = TurnTrace {
+            requests: Vec::new(),
+            prompt: Some(prompt.to_owned()),
             archived: false,
             id: id.clone(),
             caller: caller.to_string(),
@@ -241,6 +274,45 @@ impl TraceHandle {
         }
     }
 
+    pub(crate) fn begin_model_request(&self, provider: &str, model: &str, context_window: Option<usize>) {
+        self.mutate(|t| t.requests.push(ModelRequestTrace {
+            provider: provider.into(), model: model.into(), context_window,
+            started_at_ms: now_ms(), status: "running".into(), ..Default::default()
+        }));
+    }
+
+    pub(crate) fn model_request_body(&self, payload: &Map<String, Value>) {
+        self.mutate(|t| {
+            if let Some(r) = t.requests.last_mut().filter(|r| r.status == "running") {
+                // Only the JSON body, never authentication headers, URLs or provider configuration.
+                r.request = Some(Value::Object(payload.clone()));
+            }
+        });
+    }
+
+    pub(crate) fn finish_model_request(&self, turn: Option<&crate::plugins::ChatCompletionTurn>,
+        duration_ms: u64, ttft_ms: Option<u64>, retried: Option<u32>, context_window: Option<usize>) {
+        self.mutate(|t| {
+            if let Some(r) = t.requests.last_mut().filter(|r| r.status == "running") {
+                r.duration_ms = Some(duration_ms);
+                r.ttft_ms = ttft_ms;
+                r.retried = retried;
+                r.context_window = context_window.or(r.context_window);
+                r.status = if turn.is_some() { "ok" } else { "error" }.into();
+                if let Some(turn) = turn {
+                    if !turn.model.is_empty() { r.model = turn.model.clone(); }
+                    r.input_tokens = turn.prompt_tokens;
+                    r.cached_tokens = turn.cached_tokens;
+                    r.output_tokens = turn.completion_tokens;
+                    r.response = Some(json!({
+                        "content": turn.content, "tool_calls": turn.tool_calls,
+                        "finish_reason": turn.finish_reason,
+                    }));
+                }
+            }
+        });
+    }
+
     pub(crate) fn set_transport(&self, transport: &str, fallback_reason: Option<String>) {
         let transport = transport.to_string();
         self.mutate(|t| {
@@ -270,8 +342,8 @@ impl TraceHandle {
     ) {
         let detail = detail.into();
         let preview = preview
-            .map(|p| truncate_preview(p, 800))
-            .filter(|p| !p.is_empty());
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
         let stage = TraceStage {
             component: component.to_string(),
             action: action.to_string(),
@@ -304,6 +376,10 @@ impl TraceHandle {
         let msg = truncate_preview(err, 400);
         self.mutate(|t| {
             t.status = "error".to_string();
+            if let Some(r) = t.requests.last_mut().filter(|r| r.status == "running") {
+                r.status = "error".into();
+                r.duration_ms = Some(now.saturating_sub(r.started_at_ms));
+            }
             t.error = Some(msg);
             t.finished_at_ms = Some(now);
             t.duration_ms = Some(now.saturating_sub(t.started_at_ms));
@@ -314,6 +390,10 @@ impl TraceHandle {
         let now = now_ms();
         self.mutate(|t| {
             t.status = "cancelled".to_string();
+            if let Some(r) = t.requests.last_mut().filter(|r| r.status == "running") {
+                r.status = "cancelled".into();
+                r.duration_ms = Some(now.saturating_sub(r.started_at_ms));
+            }
             t.error = Some("用户已中止".to_string());
             t.finished_at_ms = Some(now);
             t.duration_ms = Some(now.saturating_sub(t.started_at_ms));
@@ -734,4 +814,32 @@ pub async fn agent_engine_clear_traces() -> Result<(), String> {
     }
     emit_trace_update("cleared");
     save_history()
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    #[test]
+    fn summary_retains_request_metrics_but_not_content() {
+        let trace = TurnTrace {
+            prompt: Some("private prompt".into()),
+            requests: vec![ModelRequestTrace {
+                input_tokens: Some(100),
+                cached_tokens: Some(80),
+                request: Some(json!({"messages":[{"content":"private message"}]})),
+                response: Some(json!({"content":"private response"})),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let archived = summary(&trace);
+        assert!(archived.archived);
+        assert!(archived.prompt.is_none());
+        assert!(archived.requests[0].request.is_none());
+        assert!(archived.requests[0].response.is_none());
+        assert_eq!(archived.requests[0].input_tokens, Some(100));
+        assert_eq!(archived.requests[0].cached_tokens, Some(80));
+        assert!(!serde_json::to_string(&archived).unwrap().contains("private"));
+    }
 }

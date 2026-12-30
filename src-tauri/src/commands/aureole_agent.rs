@@ -716,8 +716,10 @@ fn emit(app: &AppHandle, sid: &str, kind: &str, content: &str, raw: Value) {
 struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>, sid: &'a str, round_id: String, stream_assistant:bool, terminal:bool,
     actual_model:Mutex<Option<String>>,actual_thinking:Mutex<Option<String>>,estimated_request:AtomicUsize }
 impl plugins::DeltaSink for Sink<'_> {
+    fn trace(&self) -> Option<&TraceHandle> { Some(self.trace) }
     fn require_complete(&self)->bool {true}
     fn request(&self,payload:&serde_json::Map<String,Value>){
+        self.trace.model_request_body(payload);
         self.estimated_request.store(context::compaction::raw_estimate(payload),Ordering::Relaxed);
         *self.actual_model.lock().unwrap_or_else(|e|e.into_inner())=payload.get("model").and_then(Value::as_str).map(str::to_owned);
         *self.actual_thinking.lock().unwrap_or_else(|e|e.into_inner())=payload.get("reasoning_effort").and_then(Value::as_str).map(str::to_owned);

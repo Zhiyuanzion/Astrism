@@ -122,7 +122,7 @@ pub async fn acp_registry_list() -> Result<Value, String> {
     let npx_error = runner("npx").err();
     let uvx_error = runner("uvx").err();
     for e in entries {
-        if matches!(e["id"].as_str(), Some("kimi" | "kimi-code")) {
+        if e["id"].as_str().is_some_and(|id| crate::commands::agents::adapter_for(id).native_acp().is_some()) {
             continue;
         }
         let (kind, d) = distribution(&e).unwrap_or(("", &Value::Null));

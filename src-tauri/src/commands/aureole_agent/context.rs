@@ -324,7 +324,7 @@ pub(super) fn trace_request(
         .get("messages")
         .map_or(0, |v| v.to_string().chars().count());
     trace.stage(
-        "Magpie",
+        "模型网关",
         &format!("第 {} 轮请求", round + 1),
         "active",
         messages + schema,
@@ -350,13 +350,14 @@ pub(crate) fn check_response(
 ) -> Result<(), String> {
     if let Some(n)=turn.prompt_tokens {
         let cache = match turn.cached_tokens {
-            Some(c) => format!("缓存命中 {c}/{n}（{:.1}%），未命中 {} token", 100.0*c as f64/n as f64, n-c),
+            Some(c) if n > 0 && c <= n => format!("缓存命中 {c}/{n}（{:.1}%），未命中 {} token", 100.0*c as f64/n as f64, n-c),
+            Some(c) => format!("缓存命中量 {c}，输入 {n}，比例不可计算"),
             None => "网关未报告缓存命中量".into(),
         };
-        trace.stage("Magpie","输入用量","active",0,format!("prompt_tokens={n} · {cache}"),None);
+        trace.stage("模型网关","输入用量","active",0,format!("prompt_tokens={n} · {cache}"),None);
     }
     trace.stage(
-        "Magpie",
+        "模型网关",
         "响应",
         "active",
         turn.content.chars().count(),

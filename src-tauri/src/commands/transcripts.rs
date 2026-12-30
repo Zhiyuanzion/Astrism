@@ -1766,12 +1766,8 @@ pub fn session_agent_for_path(path: &Path) -> Option<&'static str> {
     for (root, agent) in session_roots() {
         let root_norm = normalize_fs_path(&root);
         if candidate.starts_with(&format!("{root_norm}/")) {
-            if agent == "kimi" {
-                let resolved = path.canonicalize().ok()?;
-                let root = root.canonicalize().ok()?;
-                if !kimi::is_main_wire(&resolved) || resolved.strip_prefix(root).ok()?.components().count() != 5 {
-                    return None;
-                }
+            if agent == "kimi" && !kimi::owns_session_path(path, &root) {
+                return None;
             }
             return Some(agent);
         }
@@ -1785,7 +1781,7 @@ pub fn delete_history_session(path: &Path) -> Result<(), String> {
         None => return Err("只能删除 agent 会话目录下的转录文件".to_string()),
         // Kimi's authoritative session includes state, tasks and a derived
         // session index. Removing only its wire log would corrupt the store.
-        Some("kimi") => return Err("请使用 Kimi Code 的会话管理删除原生会话".into()),
+        Some("kimi") => return kimi::delete_session(path),
         _ => {}
     }
     std::fs::remove_file(path).map_err(|e| format!("删除失败: {e}"))?;

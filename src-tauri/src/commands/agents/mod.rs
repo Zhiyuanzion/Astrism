@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub mod agy;
 pub mod claude;
+#[path = "../../plugins/agents/codex/adapter.rs"]
 pub mod codex;
 pub mod dsh;
 pub mod generic;
@@ -70,6 +71,12 @@ pub trait AgentAdapter: Send + Sync {
     }
     /// Interactive terminal launcher (herdr terminal.run argv).
     fn terminal_launch(&self, model: Option<&str>) -> Vec<String>;
+    /// Configured terminal launch when the adapter has a specialized executable.
+    fn terminal_launch_with_config(&self, model: Option<&str>, _cfg: &crate::plugins::agents::AgentPluginConfig) -> Result<Vec<String>, String> {
+        Ok(self.terminal_launch(model))
+    }
+    /// Native ACP policy owned by a managed adapter, rather than a registry CLI.
+    fn native_acp(&self) -> Option<&'static crate::commands::approvals::acp::NativeAcp> { None }
     /// Non-interactive turn argv; `pi_ext` is the panel's subagent extension
     /// for agents that support pi extensions.
     fn turn_argv(&self, spec: &TurnSpec, pi_entry: Option<&str>, pi_ext: Option<&Path>) -> Vec<String>;

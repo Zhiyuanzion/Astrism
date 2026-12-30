@@ -1179,6 +1179,9 @@ pub(crate) async fn complete(
     let started_at = Instant::now();
     let (agent, session) = sink.source();
     let wire_model = route.model_id(model).to_string();
+    if let Some(trace) = sink.trace() {
+        trace.begin_model_request(route.label(), &wire_model, context_window(&route.base_url, &wire_model));
+    }
     let result = if route.direct {
         stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink).await
     } else {
@@ -1192,6 +1195,10 @@ pub(crate) async fn complete(
     };
     match result {
         Ok((turn, metrics)) => {
+            if let Some(trace) = sink.trace() {
+                trace.finish_model_request(Some(&turn), metrics.duration_ms, metrics.ttft_ms,
+                    Some(metrics.retried), context_window(&route.base_url, &turn.model));
+            }
             if let Err(e) = record_usage_full(
                 &usage_path(state),
                 &route,
@@ -1205,6 +1212,10 @@ pub(crate) async fn complete(
             Ok(turn)
         }
         Err(err) => {
+            if let Some(trace) = sink.trace() {
+                trace.finish_model_request(None, started_at.elapsed().as_millis() as u64, None, None,
+                    context_window(&route.base_url, &wire_model));
+            }
             let entry = usage::UsageRecord {
                 time_ms: crate::models::now_ms(),
                 route: route.label().into(),
