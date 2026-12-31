@@ -161,7 +161,6 @@ pub(super) async fn messages(
     goal:&str,
     hypernova_exec: bool,
     freeze_mirage: bool,
-    lumen_write_available: bool,
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
@@ -203,9 +202,6 @@ pub(super) async fn messages(
     add("协作模式", collab.to_owned());
     if hypernova_exec && permission != "readonly" {
         add("Hypernova 持续协同", HYPERNOVA_EXEC_INSTRUCTIONS.to_owned());
-    }
-    if let Some(hook) = crate::agent_hooks::lumen_write_hook(cfg, lumen_write_available) {
-        add("Lumen · TurnStart Hook", hook.to_owned());
     }
     add("项目约定与技能", project);
     let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {

@@ -1047,7 +1047,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     } else { None };
     let lumen_prior = lumen_scope.as_ref().map(|s|
         plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
-    let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,matches!(policy,RunPolicy::Normal),matches!(policy,RunPolicy::Normal) && catalog.available("lumen_update_state"),budget,trace,
+    let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,matches!(policy,RunPolicy::Normal),budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
     if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
@@ -1067,6 +1067,23 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
         budget.window,cfg.lumen.aster_compaction_percent,true));
     let mut compacted = false;
+    // Some(false): the current agent is about to write before trimming.
+    // Some(true): the request was already over its window, so it was trimmed
+    // first and the frozen snapshot must be refreshed after the write.
+    let mut lumen_hook_pending: Option<bool> = None;
+    let hook_prompt = crate::agent_hooks::LUMEN_COMPACTION_HOOK;
+    let apply_compaction = |compactor: &mut context::compaction::Compactor, messages: &mut Vec<Value>,
+        defs: &[Value], history: &mut context::History, turns: &[HerdrTurn],
+        scope: &super::project_arch::features::Scope, cp: &plugins::lumen::aureole::TurnCheckpoint,
+        refresh: bool| -> Result<bool, String> {
+        let limit = budget.lumen.min(cfg.lumen.max_prompt_chars);
+        let candidate = history.candidate(&state.config_path,&session.id,scope,turns,prompt,limit)?;
+        let trimmed = compactor.compact(messages,defs,model,thinking,trace,Some(&mut *history));
+        if trimmed || refresh {
+            history.commit(candidate,limit,trace,messages,cp,&user_id)?;
+        }
+        Ok(trimmed || refresh)
+    };
     let outcome: Result<Value,String> = async {
     let mut calls = 0usize;
     let mut successful_writes=0usize;
@@ -1113,24 +1130,47 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if let Some(mut cp)=checkpoint.take() {cp.suspend();}
             // Drop Lumen layers before the next request if the user disabled
             // the plugin while tools were running; keep current turn protocol.
-            messages.retain(|m| !context::is_lumen_layer(m));
+            messages.retain(|m| !context::is_lumen_layer(m)
+                && !(m["role"] == "system" && m["content"] == hook_prompt));
+            lumen_hook_pending = None;
         }
         let defs=catalog.active.clone();
-        if let Some(compactor)=&mut compactor {
-            if compactor.should_compact(&messages,&defs,model,thinking) {
-                if let (Some(scope), Some(cp)) = (&lumen_scope, &checkpoint) {
-                    let limit = budget.lumen.min(cfg.lumen.max_prompt_chars);
-                    let candidate = history.candidate(&state.config_path,&session.id,scope,&turns,prompt,limit)?;
-                    if compactor.compact(&mut messages,&defs,model,thinking,trace,Some(&mut history)) {
-                        history.commit(candidate,limit,trace,&mut messages,cp,&user_id)?;
-                        if !compacted && matches!(policy, RunPolicy::Normal) && crate::agent_hooks::lumen_write_hook(&cfg, catalog.available("lumen_update_state")).is_some() {
-                            messages.push(json!({"role":"system","content":"Lumen 压缩 Hook：如果任务状态已有实质变化，请通过 lumen_update_state 写入现状、任务和关键轨迹，供后续接续；随后继续当前工作。不需要重复已保存的信息。"}));
+        if let (Some(compactor), Some(scope), Some(cp)) = (&mut compactor, &lumen_scope, &checkpoint) {
+            if let Some(refresh) = lumen_hook_pending.take() {
+                // The previous model request received the hook and its tool
+                // results are now recorded in Lumen. Freeze that state.
+                messages.retain(|m| !(m["role"] == "system" && m["content"] == hook_prompt));
+                compacted |= apply_compaction(compactor,&mut messages,&defs,&mut history,&turns,scope,cp,refresh)?;
+            } else if compactor.should_compact(&messages,&defs,model,thinking) {
+                let write_requested = matches!(policy, RunPolicy::Normal)
+                    && crate::agent_hooks::lumen_write_hook(&cfg, catalog.available("lumen_update_state"));
+                if write_requested {
+                    messages.push(json!({"role":"system","content":hook_prompt}));
+                    if compactor.fits_window(&messages,&defs,model,thinking) {
+                        lumen_hook_pending=Some(false);
+                    } else {
+                        // A large tool result may already exceed the window.
+                        // Trim to a sendable request before asking for the handoff.
+                        messages.pop();
+                        let trimmed = apply_compaction(compactor,&mut messages,&defs,&mut history,&turns,scope,cp,false)?;
+                        compacted |= trimmed;
+                        if trimmed {
+                            messages.push(json!({"role":"system","content":hook_prompt}));
+                            if compactor.fits_window(&messages,&defs,model,thinking) {
+                                lumen_hook_pending=Some(true);
+                            } else {
+                                messages.pop();
+                            }
                         }
-                        compacted = true;
                     }
+                    if lumen_hook_pending.is_some() {
+                        trace.stage("Lumen", "压缩 Hook", "injected", hook_prompt.chars().count(), "由当前 Agent 更新上下文", None);
+                    }
+                } else {
+                    compacted |= apply_compaction(compactor,&mut messages,&defs,&mut history,&turns,scope,cp,false)?;
                 }
             }
-        } else {context::compact_results(&mut messages,budget.tools);}
+        } else if compactor.is_none() {context::compact_results(&mut messages,budget.tools);}
         let response = plugins::chat_with_tools(state,model,thinking,messages.clone(),Some(&defs[..]),&sink).await?;
         if let Some(c)=&mut compactor { c.observe(sink.estimated_request.load(Ordering::Relaxed),response.prompt_tokens); }
         if !matches!(policy,RunPolicy::Normal){
@@ -1159,7 +1199,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             // Capture only ordinary desktop turns for Spark. The exact logical
             // model prefix is still here, including tool calls and tool results.
             if remote && matches!(policy, RunPolicy::Normal) && plugins::spark::native_boost_enabled(&state.config.read().await.plugins) {
-                let mut actual = std::mem::take(&mut messages);
+                let mut actual = if lumen_hook_pending.is_some() { messages.clone() } else { std::mem::take(&mut messages) };
                 if !response.content.is_empty() {
                     actual.push(json!({"role":"assistant","content":response.content}));
                 }
@@ -1167,6 +1207,13 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                     model: model.to_owned(), thinking: thinking.map(str::to_owned),
                     messages: actual, tools: defs,
                 });
+            }
+            // If the agent finished without further tool calls, complete the
+            // pending compaction locally rather than making another model call.
+            if let (Some(refresh), Some(compactor), Some(scope), Some(cp)) =
+                (lumen_hook_pending.take(), &mut compactor, &lumen_scope, &checkpoint) {
+                messages.retain(|m| !(m["role"] == "system" && m["content"] == hook_prompt));
+                compacted |= apply_compaction(compactor,&mut messages,&defs,&mut history,&turns,scope,cp,refresh)?;
             }
             break;
         }
@@ -1383,7 +1430,7 @@ async fn headless_inner(
         (Some(scope), Some(w)) => plugins::lumen::aureole::checked_state(&state.config_path, &w.session_id, scope).ok(),
         _ => None,
     };
-    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,false,false,budget,trace,
+    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,false,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
         budget.window,cfg.lumen.aster_compaction_percent,false));

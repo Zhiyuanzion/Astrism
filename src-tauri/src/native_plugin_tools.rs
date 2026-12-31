@@ -368,7 +368,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "lumen_update_state",
-            "description": "更新项目级（scope=\"project\"）或会话级（scope=\"session\"）的 Lumen 状态，支持写入现状摘要、会话目标、需求条目（按 id 或标题新增/更新）、下一步/等待事项/关键标识与工作轨迹。若用户将 Lumen 设为 model-only 自动填充模式，将返回提示且不覆盖状态。",
+            "description": "更新项目级（scope=\"project\"）或会话级（scope=\"session\"）的 Lumen 状态，支持写入现状摘要、会话目标、需求条目（按 id 或标题新增/更新）、下一步/等待事项/关键标识与工作轨迹。主动维护在收到上下文压缩 Hook 时进行；用户明确要求写入时也可直接调用。若用户将 Lumen 设为 model-only 自动填充模式，将返回提示且不覆盖状态。",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1153,11 +1153,11 @@ fn fnv1a_64(text: &str) -> u64 {
     hash
 }
 
-/// Turn-start guidance shared by native agents and MCP-enabled CLI agents.
-/// Only the agent already doing the work writes context; no extra model run.
-pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> Option<&'static str> {
-    (available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen.fill_mode.as_str(), "agent" | "both"))
-        .then_some("Lumen：当用户明确新目标或需求、任务有实质进展、方案改变、出现阻塞或完成一个阶段时，用 lumen_update_state 主动维护当前会话或项目。现状写 summary；任务写 goal、requirements、active_work（下一步、等待事项、关键标识）；轨迹用 trail_entry 记录有价值的已完成工作、真实验证与依据。仅更新有变化的字段，不重复记录 Git/工具已自动记录的事实，不为闲聊或无变化的回合写入。压缩或结束长任务前保留足够的接续信息。")
+/// Advice sent to the working agent at the actual context compaction point.
+pub(crate) const LUMEN_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：正在进行上下文压缩。请使用 lumen_update_state 保留后续工作所需的信息：现状 summary；任务 goal、requirements、active_work；轨迹 trail_entry（重要完成事项和真实验证依据）。只写有价值的变化，不重复自动记录的事实；完成后继续当前任务。";
+
+pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> bool {
+    available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen.fill_mode.as_str(), "agent" | "both")
 }
 
 /// Build the static, session-invariant system prompt (Iris UI + MCP tools).
@@ -1166,20 +1166,14 @@ pub fn build_static_system_prompt(
     cfg: &crate::plugins::PluginConfig,
     has_mcp: bool,
 ) -> Option<String> {
-    let mut prompt = if !cfg.is_plugin_disabled("iris") {
+    if !cfg.is_plugin_disabled("iris") {
         // The Iris prompt already lists the MCP tools.
         Some(crate::mcp_bridge::iris_ui_system_prompt(has_mcp).to_string())
     } else if has_mcp {
         Some(crate::mcp_bridge::astrism_mcp_tools_system_prompt().to_string())
     } else {
         None
-    };
-    if let Some(hook) = lumen_write_hook(cfg, has_mcp) {
-        let prompt = prompt.get_or_insert_with(String::new);
-        if !prompt.is_empty() { prompt.push_str("\n\n"); }
-        prompt.push_str(hook);
     }
-    prompt
 }
 
 /// Deduplicate dynamic turn context (`Lumen + Mirage`) per session.
@@ -1227,7 +1221,7 @@ pub fn commit_session_turn_context(session_id: &str, context: Option<&str>) {
 }
 
 /// Unified `TurnStart` context injection hook for Iris/MCP and Mirage.
-/// Lumen write guidance is static; live project state is available on demand.
+/// Lumen project state is available on demand; Aureole writes at compaction.
 /// Returns `(static_system_prompt, dynamic_memory_context)`.
 pub fn build_turn_context_hooks(
     _config_path: &Path,
