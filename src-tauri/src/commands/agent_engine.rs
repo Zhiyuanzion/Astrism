@@ -17,13 +17,12 @@ use tauri::{AppHandle, Emitter, Manager};
 
 mod history;
 
-const MAX_TRACES: usize = 80;
 const TRACE_EVENT: &str = "hub-agent-trace-updated";
 
 static TRACE_SEQ: AtomicU64 = AtomicU64::new(1);
 static TRACE_APP: LazyLock<Mutex<Option<AppHandle>>> = LazyLock::new(|| Mutex::new(None));
 static TURN_TRACES: LazyLock<Mutex<VecDeque<TurnTrace>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::with_capacity(MAX_TRACES)));
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 static HISTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -54,7 +53,7 @@ pub(crate) fn set_app_handle(app: AppHandle) {
             .and_then(|data| serde_json::from_slice::<Vec<TurnTrace>>(&data).ok())
         {
             if let Ok(mut traces) = TURN_TRACES.lock() {
-                traces.extend(rows.into_iter().take(MAX_TRACES));
+                traces.extend(rows);
             }
         }
         if let Ok(mut history) = HISTORY.lock() {
@@ -298,9 +297,6 @@ impl TraceHandle {
             stages: Vec::new(),
         };
         if let Ok(mut guard) = TURN_TRACES.lock() {
-            if guard.len() >= MAX_TRACES {
-                guard.pop_back();
-            }
             guard.push_front(trace);
         }
         emit_trace_update(&id);
@@ -563,6 +559,7 @@ pub(crate) async fn prepare_turn_context(
             cwd,
             prompt,
             has_mcp,
+            enforce_enabled.then_some(!is_resumed),
         );
         (
             custom_cmd,

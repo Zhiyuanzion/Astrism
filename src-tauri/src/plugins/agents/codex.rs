@@ -41,7 +41,12 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     },
 ];
 
+mod discovery;
+
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    slash_commands: Some(discovery::slash_commands),
+    mentions: Some(discovery::mentions),
+    adapter: Some(|| &crate::commands::agents::codex::Codex),
     plugin_id: "agent-codex",
     agent_key: "codex",
     aliases: &["codex-cli", "openai codex"],
@@ -50,7 +55,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "codex",
     display_name: "Codex",
     full_name: "Codex",
-    lead_priority: 1,
+    transcript: Some(crate::commands::transcripts::codex_transcript::SPEC),
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,
     thinking_embedded: false,

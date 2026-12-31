@@ -274,7 +274,14 @@ pub(super) async fn list_gemini_models(
             .map(str::to_string)
             .unwrap_or_else(|| id.clone());
         let context_length = obj.get("inputTokenLimit").and_then(Value::as_u64);
-        let reasoning = id.contains("thinking") || id.contains("2.5") || id.contains("gemini-3") || id.contains("gemini-4");
+        let reasoning_levels: Vec<String> = obj.get("supportedThinkingLevels")
+            .or_else(|| obj.get("reasoning_levels"))
+            .and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|v| v.as_str().or_else(|| v.get("effort").and_then(Value::as_str)))
+            .filter(|level| !level.trim().is_empty()).map(str::to_owned).collect();
+        let reasoning = obj.get("thinking").and_then(Value::as_bool)
+            .or_else(|| obj.get("reasoning").and_then(Value::as_bool)).unwrap_or(false)
+            || !reasoning_levels.is_empty();
         out.push(ModelItem {
             id,
             display_name: display_name.clone(),
@@ -282,11 +289,7 @@ pub(super) async fn list_gemini_models(
             owned_by: "Google".to_string(),
             context_length,
             reasoning,
-            reasoning_levels: if reasoning {
-                vec!["low".into(), "medium".into(), "high".into()]
-            } else {
-                vec![]
-            },
+            reasoning_levels,
         });
     }
     Ok(out)
@@ -649,6 +652,7 @@ pub(super) async fn stream_anthropic_chat(
             prompt_tokens,
             cached_tokens,
             completion_tokens,
+            reported_cost: None,
             model: model.to_string(),
         },
         ttft_ms,
@@ -918,6 +922,7 @@ pub(super) async fn stream_gemini_chat(
             prompt_tokens,
             cached_tokens,
             completion_tokens,
+            reported_cost: None,
             model: clean_model.to_string(),
         },
         ttft_ms,

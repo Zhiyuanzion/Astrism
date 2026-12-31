@@ -2254,10 +2254,9 @@ fn parse_project_synthesis(raw: &str) -> Result<ProjectSynthesisOutput, String> 
                 return None;
             }
             r.detail = r.detail.trim().to_string();
-            r.status = normalize_requirement_status(&r.status);
+            if !r.status.trim().is_empty() { r.status = normalize_requirement_status(&r.status); }
             Some(r)
         })
-        .take(20)
         .collect();
     Ok(parsed)
 }
@@ -2293,10 +2292,9 @@ fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, String> 
                 return None;
             }
             r.detail = r.detail.trim().to_string();
-            r.status = normalize_requirement_status(&r.status);
+            if !r.status.trim().is_empty() { r.status = normalize_requirement_status(&r.status); }
             Some(r)
         })
-        .take(20)
         .collect();
     Ok(parsed)
 }
@@ -2491,85 +2489,6 @@ fn merge_requirements(
     snapshot_started_at_ms: u64,
     now: u64,
 ) {
-    if force {
-        let old = std::mem::take(existing);
-        let mut seen_keys = std::collections::HashSet::new();
-        let mut matched_indices = std::collections::HashSet::new();
-        let mut next = Vec::with_capacity(incoming.len());
-
-        for item in incoming {
-            let trimmed_title = item.title.trim();
-            if trimmed_title.is_empty() {
-                continue;
-            }
-            let key = normalize_title_key(trimmed_title);
-            if !seen_keys.insert(key.clone()) {
-                continue;
-            }
-            let matched = old
-                .iter()
-                .enumerate()
-                .find(|(_, r)| normalize_title_key(&r.title) == key);
-
-            if let Some((idx, existing_req)) = matched {
-                matched_indices.insert(idx);
-                if is_requirement_tombstoned(
-                    tombstones,
-                    &existing_req.id,
-                    &existing_req.title,
-                    Some(existing_req.updated_at_ms),
-                ) {
-                    continue;
-                }
-                if existing_req.updated_at_ms > snapshot_started_at_ms {
-                    next.push(existing_req.clone());
-                } else {
-                    next.push(UserRequirement {
-                        id: existing_req.id.clone(),
-                        title: trimmed_title.to_string(),
-                        detail: item.detail.trim().to_string(),
-                        status: normalize_requirement_status(&item.status),
-                        updated_at_ms: now,
-                    });
-                }
-            } else {
-                if is_requirement_tombstoned(tombstones, "", trimmed_title, None) {
-                    continue;
-                }
-                next.push(UserRequirement {
-                    id: next_id(id_prefix),
-                    title: trimmed_title.to_string(),
-                    detail: item.detail.trim().to_string(),
-                    status: normalize_requirement_status(&item.status),
-                    updated_at_ms: now,
-                });
-            }
-        }
-
-        // Preserve any concurrent live writes added after snapshot_started_at_ms
-        // that were omitted from the stale synthesis snapshot.
-        let mut preserved_live = Vec::new();
-        for (idx, existing_req) in old.into_iter().enumerate() {
-            if matched_indices.contains(&idx) {
-                continue;
-            }
-            if is_requirement_tombstoned(
-                tombstones,
-                &existing_req.id,
-                &existing_req.title,
-                Some(existing_req.updated_at_ms),
-            ) {
-                continue;
-            }
-            if existing_req.updated_at_ms > snapshot_started_at_ms {
-                preserved_live.push(existing_req);
-            }
-        }
-        preserved_live.append(&mut next);
-        *existing = preserved_live;
-        return;
-    }
-
     existing.retain(|r| {
         !is_requirement_tombstoned(tombstones, &r.id, &r.title, Some(r.updated_at_ms))
     });
@@ -2589,8 +2508,13 @@ fn merge_requirements(
             if found.updated_at_ms > snapshot_started_at_ms {
                 continue;
             }
-            if found.detail.trim().is_empty() && !item.detail.trim().is_empty() {
+            if (force || found.detail.trim().is_empty()) && !item.detail.trim().is_empty() {
                 found.detail = item.detail.trim().to_string();
+                found.updated_at_ms = now;
+            }
+            let new_status = normalize_requirement_status(&item.status);
+            if !item.status.trim().is_empty() && found.status != new_status {
+                found.status = new_status;
                 found.updated_at_ms = now;
             }
         } else {
@@ -2749,7 +2673,7 @@ fn apply_active_work_update(work: &mut ActiveWork, args: &Value) -> bool {
 }
 
 /// Apply an agent-originated MCP update to either project-level or session-level Lumen state.
-pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, String> {
+pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usize) -> Result<Value, String> {
     let scope = args
         .get("scope")
         .and_then(Value::as_str)
@@ -2809,7 +2733,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             if let Some(entry_val) = args.get("trail_entry").filter(|v| v.is_object()) {
                 if let Some(ev) = parse_trail_entry(entry_val, "trail", now) {
                     state.work_trail.insert(0, ev);
-                    state.work_trail.truncate(DEFAULT_MAX_TRAIL_ITEMS);
+                    state.work_trail.truncate(max_trail_items);
                     changed = true;
                 }
             }
@@ -2879,7 +2803,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
                         }
                     }
                     data.trail.insert(0, ev);
-                    data.trail.truncate(DEFAULT_MAX_TRAIL_ITEMS);
+                    data.trail.truncate(max_trail_items);
                     changed = true;
                 }
             }
@@ -3248,7 +3172,8 @@ async fn resolve_synthesis_model(
 
 // Background lifecycle synthesis also uses this path; a revoked or changed
 // provider must not receive a later request captured under stale settings.
-async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, messages: Vec<Value>) -> Result<String, String> {
+async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, cwd: &str, messages: Vec<Value>) -> Result<String, String> {
+    let scope = format!("lumen:{}", normalize_cwd(cwd));
     let (live, mut changed) = super::permit(state, &PLUGIN, None).await?;
     if live.lumen != cfg.lumen {
         return Err("Lumen 设置已更新".into());
@@ -3261,6 +3186,7 @@ async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, messages: Vec<Valu
             &cfg.lumen.synthesis_provider,
             &cfg.lumen.synthesis_cli_path,
             &cfg.lumen.synthesis_cli_model,
+            &scope,
             messages,
         ) => result,
     }
@@ -3521,8 +3447,7 @@ fn invoke<'a>(
                 let existing_reqs = current
                     .user_requirements
                     .iter()
-                    .take(20)
-                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, truncate_chars(&r.detail, 80)))
+                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, r.detail))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let trail_text = current
@@ -3545,7 +3470,7 @@ fn invoke<'a>(
 }
 规则：
 1. status 只能是 active、done 或 paused。
-2. 最多输出 8 条最具价值的需求，保留已有仍有效的需求。
+2. 只返回新增或明确变化的需求，沿用原有标题；只有实际验证满足原需求时才标为 done。未验证或部分完成仍为 active；未提到的旧需求保留。
 3. 严禁虚构不存在的改动或任务。"#;
 
                 let user_prompt = format!(
@@ -3558,7 +3483,7 @@ fn invoke<'a>(
                     truncate_chars(&current.active_work.waiting_on, 80),
                     current.active_work.key_identifiers.join(", "),
                     truncate_chars(&current.project_status.summary, 300),
-                    truncate_chars(&existing_reqs, 1600),
+                    existing_reqs,
                     truncate_chars(&trail_text, 1600),
                     truncate_chars(&session_lines.join("\n"), 1800),
                 );
@@ -3572,7 +3497,7 @@ fn invoke<'a>(
                     if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
                     crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
                 } else {
-                    synthesize_cli(state, cfg, llm_messages).await?
+                    synthesize_cli(state, cfg, &cwd, llm_messages).await?
                 };
                 let parsed = parse_project_synthesis(&reply).map_err(|e| {
                     if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
@@ -3932,8 +3857,7 @@ fn invoke<'a>(
                 let existing_reqs = current
                     .requirements
                     .iter()
-                    .take(20)
-                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, truncate_chars(&r.detail, 80)))
+                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, r.detail))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let trail_text = current
@@ -3972,7 +3896,7 @@ fn invoke<'a>(
 2. 上一份摘要中的关键决策、已完成工作、文件改动与未处理要求必须继承并更新，除非新对话明确推翻；不要从零重写导致遗忘。
 3. 严格区分"已验证完成"与"计划做/未验证"；严禁虚构结论、测试通过或文件改动。
 4. 每个字段控制在 400 字以内，精炼 bullet，不写流水账；无内容字段留空字符串或空数组。
-5. status 只能是 active、done 或 paused，requirements 最多 8 条并保留未过时的已有条目。"#;
+5. status 只能是 active、done 或 paused；只返回新增或明确变化的需求，沿用原有标题。实际验证满足验收条件才标为 done，未验证或部分完成仍为 active；未提到的旧需求保留。"#;
 
                 let prev_summary = if current.summary.trim().is_empty() {
                     String::from("（尚无摘要，请根据对话与轨迹建立第一份完整结构化摘要）")
@@ -3995,7 +3919,7 @@ fn invoke<'a>(
                     truncate_chars(&current.active_work.next_action, 120),
                     truncate_chars(&current.active_work.waiting_on, 80),
                     current.active_work.key_identifiers.join(", "),
-                    truncate_chars(&existing_reqs, 1200),
+                    existing_reqs,
                     truncate_chars(&trail_text, 1000),
                     new_turns_block,
                 );
@@ -4016,7 +3940,7 @@ fn invoke<'a>(
                     if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
                     crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
                 } else {
-                    synthesize_cli(state, cfg, llm_messages).await?
+                    synthesize_cli(state, cfg, &cwd, llm_messages).await?
                 };
                 let parsed = parse_session_synthesis(&reply).map_err(|e| {
                     if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }

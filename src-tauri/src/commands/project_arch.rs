@@ -16,12 +16,6 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use tauri::State;
 
-const MAX_SOURCE_FILES: usize = 600;
-const MAX_FILE_BYTES: u64 = 512 * 1024;
-const MAX_EXPORTS_PER_NODE: usize = 8;
-const MAX_FILES_LISTED_PER_NODE: usize = 80;
-const MAX_AI_NODES: usize = 40;
-const MAX_AI_EDGES: usize = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProjectArchNode {
@@ -62,7 +56,7 @@ pub struct ProjectArchGraph {
 struct ScannedFile {
     rel_path: String,
     ext: String,
-    content: String,
+    abs_path: PathBuf,
     loc: usize,
     component_id: String,
 }
@@ -133,21 +127,14 @@ fn parent_rel(rel_path: &str) -> String {
 }
 
 fn walk_source_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, truncated: &mut bool) {
-    if out.len() >= MAX_SOURCE_FILES {
-        *truncated = true;
-        return;
-    }
     let Ok(entries) = fs::read_dir(dir) else {
+        *truncated = true;
         return;
     };
     let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     paths.sort();
 
     for path in paths {
-        if out.len() >= MAX_SOURCE_FILES {
-            *truncated = true;
-            return;
-        }
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
@@ -161,7 +148,7 @@ fn walk_source_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, truncated:
             }
             continue;
         }
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        if !meta.is_file() {
             continue;
         }
         let ext = path
@@ -897,8 +884,13 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
         };
         let rel_path = normalize_slashes(&rel.to_string_lossy());
         let Ok(content) = fs::read_to_string(&abs_path) else {
+            truncated = true;
             continue;
         };
+        if content.contains('\0') {
+            truncated = true;
+            continue;
+        }
         let ext = abs_path
             .extension()
             .and_then(|s| s.to_str())
@@ -915,7 +907,7 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
         scanned.push(ScannedFile {
             rel_path,
             ext,
-            content,
+            abs_path,
             loc,
             component_id: comp_id,
         });
@@ -938,13 +930,18 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
         acc.files.push(file.rel_path.clone());
         acc.loc += file.loc;
 
+        // Keep only one source file in memory at a time.
+        let Ok(content) = fs::read_to_string(&file.abs_path) else {
+            truncated = true;
+            continue;
+        };
         let mut target_comps = Vec::new();
         match file.ext.as_str() {
             "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" => {
-                for exp in parse_js_exports(&file.content) {
+                for exp in parse_js_exports(&content) {
                     acc.exports.insert(exp);
                 }
-                for spec in parse_js_imports(&file.content) {
+                for spec in parse_js_imports(&content) {
                     if let Some(target_file) = resolve_js_target(&file.rel_path, &spec, &file_set) {
                         if let Some(tc) = file_to_comp.get(&target_file) {
                             target_comps.push(tc.clone());
@@ -953,10 +950,10 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
                 }
             }
             "rs" => {
-                for exp in parse_rust_exports(&file.content) {
+                for exp in parse_rust_exports(&content) {
                     acc.exports.insert(exp);
                 }
-                let (mods, uses) = parse_rust_deps(&file.content);
+                let (mods, uses) = parse_rust_deps(&content);
                 for m in mods {
                     if let Some(target_file) = resolve_rust_mod(&file.rel_path, &m, &file_set) {
                         if let Some(tc) = file_to_comp.get(&target_file) {
@@ -973,10 +970,10 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
                 }
             }
             "py" => {
-                for exp in parse_python_exports(&file.content) {
+                for exp in parse_python_exports(&content) {
                     acc.exports.insert(exp);
                 }
-                for m in parse_python_imports(&file.content) {
+                for m in parse_python_imports(&content) {
                     if let Some(target_file) = resolve_python_target(&file.rel_path, &m, &file_set)
                     {
                         if let Some(tc) = file_to_comp.get(&target_file) {
@@ -986,10 +983,10 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
                 }
             }
             "go" => {
-                for exp in parse_go_exports(&file.content) {
+                for exp in parse_go_exports(&content) {
                     acc.exports.insert(exp);
                 }
-                for spec in parse_go_imports(&file.content) {
+                for spec in parse_go_imports(&content) {
                     if let Some(tc) = resolve_go_target(&spec, &go_dirs) {
                         target_comps.push(tc);
                     }
@@ -1014,9 +1011,8 @@ pub fn scan_project_architecture(cwd: &Path) -> Result<ProjectArchGraph, String>
         let file_count = acc.files.len();
         let layer = classify_layer(&dir, &acc.files);
         let name = component_display_name(&dir);
-        let key_exports: Vec<String> = acc.exports.into_iter().take(MAX_EXPORTS_PER_NODE).collect();
+        let key_exports: Vec<String> = acc.exports.into_iter().collect();
         let summary = build_auto_summary(&name, &layer, file_count, &key_exports);
-        acc.files.truncate(MAX_FILES_LISTED_PER_NODE);
         layer_map.insert(dir.clone(), layer.clone());
         nodes.push(ProjectArchNode {
             id: dir.clone(),
@@ -1104,50 +1100,65 @@ async fn annotate_with_ai(state: &AppState, graph: &mut ProjectArchGraph) {
     let node_lines: Vec<Value> = graph
         .nodes
         .iter()
-        .take(MAX_AI_NODES)
         .map(|n| {
             json!({
                 "id": n.id,
                 "name": n.name,
                 "layer": n.layer,
                 "file_count": n.file_count,
-                "exports": n.key_exports.iter().take(5).collect::<Vec<_>>(),
+                "exports": n.key_exports,
             })
         })
         .collect();
     let edge_lines: Vec<Value> = graph
         .edges
         .iter()
-        .take(MAX_AI_EDGES)
         .map(|e| json!({ "from": e.from, "to": e.to, "count": e.count }))
         .collect();
 
     let system_prompt = "你是软件架构分析师。请基于静态扫描出的组件列表和依赖边，为每个组件给出简洁准确的中文职责说明（15-36字），并为每条边给出2-6字的中文关系标签。只输出严格 JSON，格式：{\"nodes\":{\"<id>\":\"<中文职责>\"},\"edges\":[{\"from\":\"<id>\",\"to\":\"<id>\",\"relation\":\"<关系>\"}]}。不要输出 markdown 解释。";
-    let user_prompt = json!({
-        "nodes": node_lines,
-        "edges": edge_lines,
-    })
-    .to_string();
-
-    let messages = vec![
-        json!({ "role": "system", "content": system_prompt }),
-        json!({ "role": "user", "content": user_prompt }),
-    ];
-
-    let reply = match tokio::time::timeout(
-        std::time::Duration::from_secs(28),
-        crate::plugins::chat(state, "", None, messages, &NoopSink),
-    )
-    .await
-    {
-        Ok(Ok(text)) => text,
-        _ => return,
-    };
-
-    let Some(parsed) = extract_json_object(&reply) else {
+    let model = state.stella_state.read().await.brain_model.clone();
+    if model.trim().is_empty() {
         return;
-    };
+    }
+    let cfg = state.config.read().await.plugins.clone();
+    let _ = crate::plugins::gateway::warm_context_window(&state.http, &cfg, &model).await;
+    // Use the same context-budget estimate as Aureole rather than a fixed
+    // number of graph elements. Preserve the entire static index regardless
+    // of model availability or annotation success.
+    let budget = super::aureole_agent::context::Budget::for_model(&cfg, &model).tools;
+    let mut nodes = node_lines.into_iter().peekable();
+    let mut edges = edge_lines.into_iter().peekable();
+    while nodes.peek().is_some() || edges.peek().is_some() {
+        let mut page_nodes = Vec::new();
+        let mut page_edges = Vec::new();
+        let mut size = system_prompt.len();
+        for (source, page) in [(&mut nodes, &mut page_nodes), (&mut edges, &mut page_edges)] {
+            while let Some(item) = source.peek() {
+                let len = item.to_string().len();
+                if size.saturating_add(len) > budget && size > system_prompt.len() {
+                    break;
+                }
+                size = size.saturating_add(len);
+                page.push(source.next().expect("peeked item"));
+            }
+        }
+        let messages = vec![
+            json!({ "role": "system", "content": system_prompt }),
+            json!({ "role": "user", "content": json!({
+                "nodes": page_nodes, "edges": page_edges,
+            }).to_string() }),
+        ];
+        let reply = match crate::plugins::chat(state, &model, None, messages, &NoopSink).await {
+            Ok(text) => text,
+            Err(_) => break,
+        };
+        let Some(parsed) = extract_json_object(&reply) else { break };
+        apply_ai_annotation(graph, &parsed);
+    }
+}
 
+fn apply_ai_annotation(graph: &mut ProjectArchGraph, parsed: &Value) {
     let mut applied = false;
     if let Some(node_map) = parsed.get("nodes").and_then(Value::as_object) {
         for node in &mut graph.nodes {
@@ -1157,7 +1168,7 @@ async fn annotate_with_ai(state: &AppState, graph: &mut ProjectArchGraph) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                node.summary = desc.chars().take(120).collect();
+                node.summary = desc.to_owned();
                 applied = true;
             }
         }
@@ -1179,7 +1190,7 @@ async fn annotate_with_ai(state: &AppState, graph: &mut ProjectArchGraph) {
             else {
                 continue;
             };
-            labels.insert((from.to_string(), to.to_string()), rel.chars().take(24).collect());
+            labels.insert((from.to_string(), to.to_string()), rel.to_owned());
         }
         for edge in &mut graph.edges {
             if let Some(rel) = labels.get(&(edge.from.clone(), edge.to.clone())) {

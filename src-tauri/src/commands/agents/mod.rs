@@ -62,7 +62,25 @@ impl CatalogResult {
     }
 }
 
+pub struct PredictionSample<'a> {
+    pub session: &'a crate::commands::herdr::AgentChatSession,
+    pub prompt: &'a str,
+    pub model: Option<&'a str>,
+    pub thinking: Option<&'a str>,
+    pub permission_mode: Option<&'a str>,
+    pub plugin_cfg: &'a crate::plugins::agents::AgentPluginConfig,
+    pub mcp: Option<&'a crate::mcp_bridge::McpBridge>,
+    pub static_system_prompt: Option<&'a str>,
+    pub timeout_secs: u64,
+    pub cancel_rx: tokio::sync::watch::Receiver<bool>,
+}
+
 pub trait AgentAdapter: Send + Sync {
+    /// Input prediction supplied by the agent itself, not a Spark request.
+    fn owns_input_prediction(&self) -> bool { false }
+    /// Optional full-context prediction transport owned by this adapter.
+    fn boost_strategy(&self) -> Option<(&'static str, &'static str)> { None }
+    fn boost_sample<'a>(&self, _sample: PredictionSample<'a>) -> Option<futures_util::future::BoxFuture<'a, Result<String, String>>> { None }
     /// Canonical key (`pi`, `codex`, `agy`, `omp`).
     fn key(&self) -> &'static str;
     /// Alternative keys this adapter answers to (e.g. `antigravity` → agy).
@@ -104,6 +122,9 @@ pub trait AgentAdapter: Send + Sync {
         fallback_session: Option<&str>,
         fallback: &AgentTurnResult,
     ) -> AgentTurnResult;
+    /// Discover the adapter's model catalogue using its own protocol and local configuration.
+    fn model_catalog<'a>(&'a self, _state: &'a crate::models::AppState) -> Option<futures_util::future::BoxFuture<'a, Result<Value, String>>> { None }
+    fn configured_model(&self) -> (Option<String>, Option<String>) { (None, None) }
     /// argv to fetch the model catalog, when the agent offers one.
     fn catalog_argv(&self) -> Option<Vec<String>> {
         None
@@ -157,16 +178,10 @@ pub fn normalize_agent_key(raw: &str) -> String {
 /// Registry lookup; unknown keys fall back to a generic adapter that treats
 /// the key as the executable name and stdout as the reply.
 pub fn adapter_for(agent: &str) -> &'static dyn AgentAdapter {
-    match crate::plugins::agents::canonical_key(agent) {
-        Some("pi") => &pi::Pi,
-        Some("codex") => &codex::Codex,
-        Some("agy") => &agy::Agy,
-        Some("omp") => &omp::Omp,
-        Some("claude") => &claude::Claude,
-        Some("dsh") => &dsh::Dsh,
-        Some("kimi") => &kimi::Kimi,
-        _ => &generic::Generic,
-    }
+    crate::plugins::agents::spec_for(agent)
+        .and_then(|spec| spec.adapter)
+        .map(|adapter| adapter())
+        .unwrap_or(&generic::Generic)
 }
 
 pub fn agent_matches_terminal(term_program: &str, agent_type: &str) -> bool {

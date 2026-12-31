@@ -57,24 +57,20 @@ export default {
     {
       key: "synthesis_provider",
       label: "合成提供方",
-      hint: "选择 CLI 表示允许将现有合成上下文交给所选官方客户端及其账号处理；不启用工具或保存会话。Magpie 仍为默认。",
-      type: "select",
+      hint: "输入 Agent ID（已安装的内置或自定义适配器），或 magpie（Astrism 模型网关）、qoder（Qoder CN）、codebuddy。CLI 合成使用独立的持久会话。",
+      type: "text",
       default: "magpie",
-      options: [
-        { value: "magpie", label: "Astrism 模型网关" },
-        { value: "qoder", label: "Qoder CN CLI" },
-        { value: "codebuddy", label: "CodeBuddy CLI" },
-      ],
     },
     {
       key: "synthesis_cli_path",
       label: "CLI 可执行文件",
-      hint: "留空自动查找 Qoder CN（qoderclicn / qodercn）或 CodeBuddy；也可配置已安装的官方客户端绝对路径（Windows 原生 .exe）。需自行登录。",
+      hint: "留空使用所选 Agent 已有连接配置，Qoder CN / CodeBuddy 自动发现。指定路径时，程序须支持 print/JSON 与 resume 协议。",
       type: "text",
       default: "",
     },
     {
       key: "synthesis_cli_model",
+      picker: "agent-model",
       label: "CLI 模型（可选）",
       hint: "只用于 CLI 提供方，按其官方客户端支持的模型名称填写；留空使用 CLI 默认模型。",
       type: "text",

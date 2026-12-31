@@ -47,6 +47,10 @@ fn node_launch(entry: &Path) -> Result<Vec<String>, String> {
 }
 
 impl AgentAdapter for Kimi {
+    fn model_catalog<'a>(&'a self, state: &'a crate::models::AppState) -> Option<futures_util::future::BoxFuture<'a, Result<serde_json::Value, String>>> {
+        Some(Box::pin(crate::commands::approvals::acp::kimi_catalog(state)))
+    }
+
     fn key(&self) -> &'static str { "kimi" }
     fn aliases(&self) -> &'static [&'static str] { &["kimi-code"] }
     fn terminal_launch(&self, model: Option<&str>) -> Vec<String> {

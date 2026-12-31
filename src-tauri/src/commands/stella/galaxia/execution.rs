@@ -927,7 +927,7 @@ pub(super) async fn run_auto_loop(
         }
     }
 
-    // Reached max_turns without explicit completion -> auto-converge summary.
+    // An explicit turn limit stops the run; it is not evidence that the goal is complete.
     if is_run_cancelled(state, &room_id, &ctrl).await {
         return Ok(());
     }
@@ -937,17 +937,17 @@ pub(super) async fn run_auto_loop(
         let room = galaxia_room_mut(m, &room_id)?;
         reset_all_members_waiting(room);
         let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
-        run.status = "completed".into();
+        run.status = "interrupted".into();
         run.paused = false;
         run.summary = Some(summary.clone());
         run.steps.push(HiveStep {
             id: format!("step-{}-max-turns", stella_id()),
             agent: active_agent.clone(),
-            kind: "complete".into(),
-            status: "done".into(),
+            kind: "summary".into(),
+            status: "interrupted".into(),
             turn: max_turns,
-            role: Some("护栏自动收束".into()),
-            title: Some("达到轮次上限，自动收束".into()),
+            role: Some("轮次上限".into()),
+            title: Some("达到轮次上限，协作未完成".into()),
             result: Some(summary.clone()),
             started_at_ms: Some(now),
             finished_at_ms: Some(now),
@@ -966,7 +966,7 @@ pub(super) async fn run_auto_loop(
         &cwd,
         "galaxia",
         &active_agent,
-        "Galaxia 自动收束",
+        "Galaxia 达到指定轮次上限",
         &summary.chars().take(280).collect::<String>(),
         vec![],
     );

@@ -1,6 +1,3 @@
-#[path = "../../plugins/agents/kimi/slash.rs"]
-mod kimi;
-
 use super::*;
 
 pub(super) const MAX_SLASH_SCAN_FILES: usize = 128;
@@ -9,7 +6,7 @@ const MAX_SLASH_DEPTH: usize = 4;
 pub(super) const MAX_SLASH_DESC_CHARS: usize = 120;
 const MAX_SLASH_CMD_CHARS: usize = 64;
 
-pub(super) fn truncate_chars(text: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() && max_chars > 1 {
@@ -20,7 +17,7 @@ pub(super) fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-pub(super) fn clean_slash_token(raw: &str) -> Option<String> {
+pub(crate) fn clean_slash_token(raw: &str) -> Option<String> {
     let token = raw.trim().trim_start_matches('/').trim();
     if token.is_empty() || token.len() > MAX_SLASH_CMD_CHARS {
         return None;
@@ -35,7 +32,7 @@ pub(super) fn clean_slash_token(raw: &str) -> Option<String> {
     Some(token.to_string())
 }
 
-fn push_slash_cmd(
+pub(crate) fn push_slash_cmd(
     commands: &mut Vec<Value>,
     seen: &mut std::collections::HashSet<String>,
     cmd: &str,
@@ -66,7 +63,7 @@ fn push_slash_cmd(
     commands.push(entry);
 }
 
-pub(super) fn unquote_yaml_scalar(raw: &str) -> String {
+pub(crate) fn unquote_yaml_scalar(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.len() >= 2 {
         let bytes = trimmed.as_bytes();
@@ -81,7 +78,7 @@ pub(super) fn unquote_yaml_scalar(raw: &str) -> String {
 
 /// Extract YAML frontmatter `name`/`description` (bounded 4 KiB text) or fall back
 /// to the first non-empty body line.
-pub(super) fn parse_markdown_command_meta(raw: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn parse_markdown_command_meta(raw: &str) -> (Option<String>, Option<String>) {
     let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut name: Option<String> = None;
     let mut desc: Option<String> = None;
@@ -164,7 +161,7 @@ pub(super) fn parse_markdown_command_meta(raw: &str) -> (Option<String>, Option<
     (name, desc)
 }
 
-pub(super) fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Option<String> {
+pub(crate) fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Option<String> {
     use std::io::Read;
     let file = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
@@ -178,7 +175,7 @@ fn is_within_root(root_canon: &Path, candidate: &Path) -> bool {
         .is_ok_and(|resolved| resolved.starts_with(root_canon))
 }
 
-fn scan_markdown_commands(
+pub(crate) fn scan_markdown_commands(
     root: &Path,
     budget: &mut usize,
     commands: &mut Vec<Value>,
@@ -270,7 +267,7 @@ fn scan_markdown_commands(
     walk(root, &root_canon, &mut rel_parts, 0, budget, commands, seen);
 }
 
-pub(super) fn scan_skill_dirs(
+pub(crate) fn scan_skill_dirs(
     root: &Path,
     budget: &mut usize,
     commands: &mut Vec<Value>,
@@ -329,7 +326,7 @@ pub(super) fn scan_skill_dirs(
     }
 }
 
-pub(super) fn validate_slash_cwd(cwd: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn validate_slash_cwd(cwd: Option<&str>) -> Option<PathBuf> {
     let raw = cwd?.trim();
     if raw.is_empty() || raw.chars().any(char::is_control) {
         return None;
@@ -338,12 +335,9 @@ pub(super) fn validate_slash_cwd(cwd: Option<&str>) -> Option<PathBuf> {
     path.is_dir().then_some(path)
 }
 
-pub(super) fn collect_agent_slash_commands(
+pub(crate) fn collect_agent_slash_commands(
     key: &str,
     home: &Path,
-    claude_dir: Option<&Path>,
-    codex_dir: Option<&Path>,
-    pi_doc: Option<&str>,
     cwd: Option<&Path>,
 ) -> Vec<Value> {
     let mut commands = Vec::new();
@@ -360,144 +354,8 @@ pub(super) fn collect_agent_slash_commands(
     }
 
     let mut budget = MAX_SLASH_SCAN_FILES;
-    match key {
-        "native" => {
-            if let Some(project) = cwd {
-                scan_skill_dirs(&project.join(".agents").join("skills"), &mut budget, &mut commands, &mut seen);
-            }
-            for skill in crate::builtin_skills::AUREOLE_SKILLS {
-                push_slash_cmd(&mut commands, &mut seen, skill.id, skill.description(), false, "skill", None);
-            }
-        }
-        "claude" => {
-            for (cmd, desc) in [
-                ("/compact", "压缩当前对话上下文"),
-                ("/clear", "清空当前对话历史"),
-                ("/cost", "查看当前会话 Token 与费用"),
-                ("/doctor", "诊断 Claude Code 环境与安装状态"),
-                ("/init", "为项目生成 CLAUDE.md"),
-                ("/memory", "编辑项目或用户记忆文件"),
-                ("/review", "审查当前 PR 或代码变更"),
-                ("/status", "查看会话、账户与连接状态"),
-                ("/permissions", "查看或管理权限规则"),
-                ("/mcp", "管理 MCP 服务器与连接状态"),
-                ("/plan", "进入或切换规划模式"),
-            ] {
-                push_slash_cmd(&mut commands, &mut seen, cmd, desc, false, "builtin", None);
-            }
-            let base = claude_dir
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| home.join(".claude"));
-            scan_markdown_commands(&base.join("commands"), &mut budget, &mut commands, &mut seen);
-            scan_skill_dirs(&base.join("skills"), &mut budget, &mut commands, &mut seen);
-            if let Some(project) = cwd {
-                let local = project.join(".claude");
-                scan_markdown_commands(&local.join("commands"), &mut budget, &mut commands, &mut seen);
-                scan_skill_dirs(&local.join("skills"), &mut budget, &mut commands, &mut seen);
-            }
-        }
-        "codex" => {
-            for (cmd, desc) in [
-                ("/compact", "压缩当前对话上下文"),
-                ("/diff", "查看当前 Git 变更差异"),
-                ("/review", "审查代码变更"),
-                ("/init", "为项目生成 AGENTS.md"),
-                ("/status", "查看会话与模型状态"),
-                ("/mention", "引用文件或目录"),
-                ("/approvals", "管理命令审批策略"),
-                ("/mcp", "查看已配置的 MCP 服务器"),
-            ] {
-                push_slash_cmd(&mut commands, &mut seen, cmd, desc, false, "builtin", None);
-            }
-            let base = codex_dir
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| home.join(".codex"));
-            scan_markdown_commands(&base.join("prompts"), &mut budget, &mut commands, &mut seen);
-            scan_skill_dirs(&base.join("skills"), &mut budget, &mut commands, &mut seen);
-            if let Some(project) = cwd {
-                scan_skill_dirs(&project.join(".codex").join("skills"), &mut budget, &mut commands, &mut seen);
-            }
-        }
-        "omp" => {
-            for (cmd, desc) in [
-                ("/compact", "压缩当前对话上下文"),
-                ("/plan", "进入或切换规划模式"),
-                ("/prewalk", "执行变更前检查"),
-                ("/review", "审查当前代码变更"),
-                ("/status", "查看会话与模型状态"),
-                ("/clear", "清空当前对话历史"),
-                ("/checkpoint", "创建会话检查点"),
-                ("/rewind", "回退到先前检查点"),
-            ] {
-                push_slash_cmd(&mut commands, &mut seen, cmd, desc, false, "builtin", None);
-            }
-            let base = home.join(".omp").join("agent");
-            scan_markdown_commands(&base.join("commands"), &mut budget, &mut commands, &mut seen);
-            scan_skill_dirs(&base.join("skills"), &mut budget, &mut commands, &mut seen);
-            if let Some(project) = cwd {
-                scan_skill_dirs(&project.join(".omp").join("skills"), &mut budget, &mut commands, &mut seen);
-            }
-        }
-        "pi" => {
-            if let Some(doc) = pi_doc {
-                for line in doc.lines() {
-                    let trimmed = line.trim();
-                    if !trimmed.starts_with("| `/") {
-                        continue;
-                    }
-                    let cells: Vec<&str> = trimmed.split('|').map(str::trim).collect();
-                    if cells.len() < 3 {
-                        continue;
-                    }
-                    let cmd = cells[1].trim_matches('`');
-                    let desc = cells[2];
-                    if cmd.is_empty() || desc.is_empty() || desc.starts_with('-') {
-                        continue;
-                    }
-                    let cmd_name = cmd.split(' ').next().unwrap_or(cmd);
-                    push_slash_cmd(&mut commands, &mut seen, cmd_name, desc, false, "builtin", Some(cmd));
-                }
-            }
-            let base = home.join(".pi").join("agent");
-            scan_markdown_commands(&base.join("commands"), &mut budget, &mut commands, &mut seen);
-            scan_skill_dirs(&base.join("skills"), &mut budget, &mut commands, &mut seen);
-        }
-        "agy" | "antigravity" => {
-            for (cmd, desc) in [
-                ("/compact", "压缩当前对话上下文"),
-                ("/status", "查看会话与模型状态"),
-                ("/clear", "清空当前对话历史"),
-                ("/review", "审查代码变更"),
-                ("/plan", "进入或切换规划模式"),
-            ] {
-                push_slash_cmd(&mut commands, &mut seen, cmd, desc, false, "builtin", None);
-            }
-            scan_skill_dirs(
-                &home.join(".gemini").join("config").join("skills"),
-                &mut budget,
-                &mut commands,
-                &mut seen,
-            );
-        }
-        "kimi" | "kimi-code" => kimi::collect(home, cwd, &mut budget, &mut commands, &mut seen),
-        "dsh" => {
-            for (cmd, desc) in [
-                ("/compact", "压缩当前对话上下文"),
-                ("/status", "查看会话与模型状态"),
-                ("/clear", "清空当前对话历史"),
-                ("/review", "审查代码变更"),
-                ("/plan", "进入或切换规划模式"),
-            ] {
-                push_slash_cmd(&mut commands, &mut seen, cmd, desc, false, "builtin", None);
-            }
-            scan_markdown_commands(
-                &home.join(".dsh").join("commands"),
-                &mut budget,
-                &mut commands,
-                &mut seen,
-            );
-        }
-        _ => {}
+    if let Some(collect) = crate::plugins::agents::spec_for(key).and_then(|s| s.slash_commands) {
+        collect(home, cwd, &mut budget, &mut commands, &mut seen);
     }
 
     commands
@@ -514,32 +372,10 @@ pub async fn herdr_agent_slash_commands(
     let key = normalize_agent_key(&agent);
     let commands = tokio::task::spawn_blocking(move || {
         let home = home_dir_path();
-        let claude_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let codex_dir = crate::commands::agents::codex::home();
-        let pi_doc = if key == "pi" {
-            pi_cli_entry().and_then(|entry| {
-                // The npm package ships the reference next to cli.js
-                // (dist/bundle/slash-commands.md); fall back to pkg-root docs/.
-                let bundle_dir = Path::new(&entry).parent()?.to_path_buf();
-                let beside = bundle_dir.join("slash-commands.md");
-                if beside.is_file() {
-                    return std::fs::read_to_string(beside).ok();
-                }
-                let pkg = bundle_dir.parent()?.parent()?.to_path_buf();
-                std::fs::read_to_string(pkg.join("docs").join("slash-commands.md")).ok()
-            })
-        } else {
-            None
-        };
         let cwd_path = validate_slash_cwd(cwd.as_deref());
         collect_agent_slash_commands(
             &key,
             &home,
-            claude_dir.as_deref(),
-            codex_dir.as_deref(),
-            pi_doc.as_deref(),
             cwd_path.as_deref(),
         )
     })

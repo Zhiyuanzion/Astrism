@@ -28,8 +28,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
-const MESSAGE_LIMIT: usize = 120;
-const MISSION_LIMIT: usize = 60;
 const SCHEDULE_RUNNING: &str = "运行中";
 const GALAXIA_MAX_HOP: u8 = 2;
 const PROFILE_DEFAULT_REVISION: u32 = 3;
@@ -219,18 +217,7 @@ async fn read_orchestrator_docs(state: &AppState) -> Result<OrchestratorDocs, St
     ensure_orchestrator_docs_seeded(&orchestrator_docs_dir(&state.stella_state_path), &nexus)
 }
 
-fn trim_history(state: &mut StellaState) {
-    let discard = state.messages.len().saturating_sub(MESSAGE_LIMIT);
-    state.messages.drain(..discard);
-    if state.missions.len() > MISSION_LIMIT {
-        state
-            .missions
-            .sort_by_key(|mission| std::cmp::Reverse(mission.created_at_ms));
-        state.missions.truncate(MISSION_LIMIT);
-    }
-}
-
-fn persist_stella_state_trimmed(path: &PathBuf, snapshot: &StellaState) -> Result<(), String> {
+pub fn persist_stella_state(path: &PathBuf, snapshot: &StellaState) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(snapshot)
         .map_err(|err| format!("序列化 Stella 状态失败: {err}"))?;
     if let Some(parent) = path
@@ -240,12 +227,6 @@ fn persist_stella_state_trimmed(path: &PathBuf, snapshot: &StellaState) -> Resul
         fs::create_dir_all(parent).map_err(|err| format!("创建 Stella 状态目录失败: {err}"))?;
     }
     write_atomic(path, &json).map_err(|err| format!("保存 Stella 状态失败: {err}"))
-}
-
-pub fn persist_stella_state(path: &PathBuf, state: &StellaState) -> Result<(), String> {
-    let mut snapshot = state.clone();
-    trim_history(&mut snapshot);
-    persist_stella_state_trimmed(path, &snapshot)
 }
 
 async fn update_state<T>(
@@ -259,16 +240,6 @@ async fn update_state<T>(
     let mut current = state.stella_state.write().await;
     let mut next = current.clone();
     let result = edit(&mut next)?;
-    let discard = next.messages.len().saturating_sub(MESSAGE_LIMIT);
-    next.messages.drain(..discard);
-    // Keep work in progress addressable by callbacks even if it ages out of disk history.
-    let mut retained = 0;
-    next.missions.retain(|mission| {
-        retained += 1;
-        retained <= MISSION_LIMIT || mission.status == "active"
-    });
-    let mut disk_snapshot = next.clone();
-    trim_history(&mut disk_snapshot);
     let memories_changed = next.memories != current.memories;
     if memories_changed && !mirage_takeover {
         let docs_dir = orchestrator_docs_dir(&state.stella_state_path);
@@ -279,7 +250,7 @@ async fn update_state<T>(
             Err(err) => return Err(format!("读取 {} 失败: {err}", path.display())),
         };
         sync_memory_md(&docs_dir, &next.memories)?;
-        if let Err(err) = persist_stella_state_trimmed(&state.stella_state_path, &disk_snapshot) {
+        if let Err(err) = persist_stella_state(&state.stella_state_path, &next) {
             let rollback = match previous {
                 Some(bytes) => write_atomic(&path, &bytes),
                 None => fs::remove_file(&path),
@@ -288,7 +259,7 @@ async fn update_state<T>(
             return Err(err);
         }
     } else {
-        persist_stella_state_trimmed(&state.stella_state_path, &disk_snapshot)?;
+        persist_stella_state(&state.stella_state_path, &next)?;
     }
     *current = next.clone();
     Ok((next, result))
@@ -457,7 +428,6 @@ fn compact_stella_memory(memories: &[StellaMemory]) -> String {
     lines.join("\n")
 }
 
-const MAX_STELLA_TOOL_ROUNDS: usize = 16;
 const STELLA_PLAN_GUIDE: &str = r#"
 常规的文件读写/编辑（read_file / write_file Hashline）、执行本机命令（run_command）、与 Agent 会话通信（send_to_session / create_agent_session）、记忆管理（manage_memory）请直接调用工具完成，不要强行输出 stella-plan。
 仅当需要创建 Galaxia 多人群聊（swarm）、创建定时任务（schedule）、发起 aria2 下载，或需要用户逐项勾选确认的多步批量派发时，才附带以下可选的 stella-plan 代码块：
@@ -1170,8 +1140,8 @@ pub(crate) async fn stella_ask_brain(
         };
         api_messages.push(json!({ "role": "user", "content": prompt }));
 
-        let mut raw_reply = String::new();
-        for round in 0..MAX_STELLA_TOOL_ROUNDS {
+        let mut round = 0usize;
+        loop {
             if round > 0 {
                 turn_state.record("");
                 let _ = app.emit(
@@ -1196,8 +1166,7 @@ pub(crate) async fn stella_ask_brain(
             super::aureole_agent::context::check_response(&turn, &stella_trace)?;
 
             if turn.tool_calls.is_empty() {
-                raw_reply = turn.content;
-                break;
+                break Ok(turn.content);
             }
             let assistant_tool_calls: Vec<Value> = turn
                 .tool_calls
@@ -1313,31 +1282,8 @@ pub(crate) async fn stella_ask_brain(
                     "content": tool_content,
                 }));
             }
+            round += 1;
         }
-
-        if raw_reply.trim().is_empty() {
-            turn_state.record("");
-            let _ = app.emit(
-                "stella-brain-delta",
-                json!({ "turn_id": turn_state.id, "delta": "", "accumulated": "", "reset": true }),
-            );
-            let final_turn = plugins::chat_with_tools(
-                &state,
-                &snapshot.brain_model,
-                snapshot.brain_reasoning_effort.as_deref(),
-                api_messages,
-                None,
-                &PromptEvents::Brain(app.clone(), turn_state.clone(), stella_trace.clone()),
-            )
-            .await?;
-            raw_reply = final_turn.content;
-        }
-
-        if raw_reply.trim().is_empty() {
-            return Err("Magpie 未返回有效回复正文".to_string());
-        }
-
-        Ok(raw_reply)
     };
     let result = match turn_state.generate(cancel, generation).await {
         Ok(val) => {

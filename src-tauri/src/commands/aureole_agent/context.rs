@@ -234,7 +234,7 @@ pub(super) async fn messages(
     let mut retained = turns;
     let mut window = History::default();
     if let Some((scope, current)) = lumen {
-        let limit = budget.lumen.min(cfg.lumen.max_prompt_chars);
+        let limit = if freeze_mirage { budget.lumen } else { budget.lumen.min(cfg.lumen.max_prompt_chars) };
         // Headless workers do not own the parent session's transcript.
         let frozen = current.and_then(|s| s.aureole_prompt.as_ref())
             .filter(|_| !turns.is_empty())
@@ -246,10 +246,10 @@ pub(super) async fn messages(
             window.excerpts = s.excerpts.clone();
         }
         let snapshot = match frozen {
-            Some(s) if s.grouped => s,
+            Some(s) if s.grouped && (!freeze_mirage || s.full) => s,
             previous => {
                 let mut snapshot = plugins::lumen::aureole::context(
-                    &state.config_path, scope, &session.id, current, turns, prompt, limit);
+                    &state.config_path, scope, &session.id, current, turns, prompt, if freeze_mirage { usize::MAX } else { limit });
                 // Rebuild the old layout once without undoing its history trim.
                 if let Some(s) = previous {
                     snapshot.history_start.clone_from(&s.history_start);
@@ -258,7 +258,7 @@ pub(super) async fn messages(
                 initial.insert(snapshot)
             }
         };
-        let [status, tasks, trail] = snapshot.layers(limit);
+        let [status, tasks, trail] = if freeze_mirage { snapshot.layers(limit) } else { snapshot.legacy_layers(limit) };
         add("Lumen · 现状", status);
         add("Lumen · 任务", tasks);
         add("Lumen · 轨迹", trail);
@@ -348,10 +348,10 @@ impl History {
 
     pub(super) fn candidate(
         &mut self, config: &Path, sid: &str, scope: &crate::commands::project_arch::features::Scope,
-        turns: &[HerdrTurn], prompt: &str, limit: usize,
+        turns: &[HerdrTurn], prompt: &str, limit: usize, normal: bool,
     ) -> Result<PromptSnapshot, String> {
         let current = plugins::lumen::aureole::checked_state(config, sid, scope)?;
-        let snapshot = plugins::lumen::aureole::context(config, scope, sid, Some(&current), turns, prompt, limit);
+        let snapshot = plugins::lumen::aureole::context(config, scope, sid, Some(&current), turns, prompt, if normal { usize::MAX } else { limit });
         self.summary_chars = limit;
         self.covered = if snapshot.includes_summary() {
             self.covered_messages(turns, current.summarized_turns)
@@ -361,11 +361,11 @@ impl History {
 
     pub(super) fn commit(
         &self, mut snapshot: PromptSnapshot, limit: usize,
-        trace: &TraceHandle, messages: &mut Vec<Value>, cp: &TurnCheckpoint, user_id: &str,
+        trace: &TraceHandle, messages: &mut Vec<Value>, cp: &TurnCheckpoint, user_id: &str, normal: bool,
     ) -> Result<(), String> {
         snapshot.history_start = Some(self.ids.first().map_or(user_id, String::as_str).to_owned());
         snapshot.excerpts.clone_from(&self.excerpts);
-        let layers = snapshot.layers(limit);
+        let layers = if normal { snapshot.layers(limit) } else { snapshot.legacy_layers(limit) };
         cp.save_prompt(snapshot)?;
         messages.retain(|m| !is_lumen_layer(m));
         let index = messages.iter().position(|m|m["role"]!="system").unwrap_or(messages.len());

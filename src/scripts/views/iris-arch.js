@@ -403,7 +403,7 @@ export function mountIrisArch(container, {
       metaBadges.append(el("span", "代码已变更", "iris-arch-chip is-dirty"));
     }
     if (graph.truncated) {
-      metaBadges.append(el("span", "前 600 文件", "iris-arch-chip"));
+      metaBadges.append(el("span", "部分源码无法读取", "iris-arch-chip"));
     }
   }
 

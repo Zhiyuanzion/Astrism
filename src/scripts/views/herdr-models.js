@@ -21,7 +21,7 @@ subscribeStore(topic => {
     ...old, source: "Astrism · Aureole", fetchedAt: Date.now(), thinkingEmbedded: false,
     models: gateway.models.map(m => ({ id: m.id, label: m.display_name, sub: m.owned_by,
       context_length: m.context_length, thinking: m.reasoning_levels })),
-    configuredModel: gateway.models[0]?.id || null, configuredThinking: lastGatewayThinking || null,
+    configuredModel: null, configuredThinking: lastGatewayThinking || null,
     problem: gateway.error && !gateway.models.length ? "failed" : null, warning: gateway.error || "",
   });
   notifyStore("agent-catalog");

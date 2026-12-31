@@ -280,6 +280,7 @@ pub struct ChatCompletionTurn {
     pub prompt_tokens: Option<usize>,
     pub cached_tokens: Option<usize>,
     pub completion_tokens: Option<usize>,
+    pub reported_cost: Option<f64>,
     pub model: String,
 }
 
@@ -292,11 +293,15 @@ struct StreamAccumulator {
     prompt_tokens: Option<usize>,
     cached_tokens: Option<usize>,
     completion_tokens: Option<usize>,
+    reported_cost: Option<f64>,
 }
 
 impl StreamAccumulator {
     fn ingest_usage(&mut self,event:&Value) {
         let usage = &event["usage"];
+        if let Some(cost) = usage["cost"].as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
+            self.reported_cost = Some(cost);
+        }
         if let Some(n) = usage["completion_tokens"].as_u64().or_else(|| usage["output_tokens"].as_u64()).and_then(|n| usize::try_from(n).ok()) {
             self.completion_tokens = Some(n);
         }
@@ -977,6 +982,7 @@ pub(super) async fn stream_chat_with_tools_metered(
     let prompt_tokens = acc.prompt_tokens;
     let cached_tokens = acc.cached_tokens.filter(|&c| prompt_tokens.is_some_and(|n| c <= n));
     let completion_tokens = acc.completion_tokens;
+    let reported_cost = acc.reported_cost;
     let tool_calls = acc.finish();
     Ok((
         ChatCompletionTurn {
@@ -987,6 +993,7 @@ pub(super) async fn stream_chat_with_tools_metered(
             prompt_tokens,
             cached_tokens,
             completion_tokens,
+            reported_cost,
             model,
         },
         TurnMetrics {
@@ -1265,6 +1272,7 @@ pub(crate) async fn complete(
                 ttft_ms: None,
                 duration_ms: Some(started_at.elapsed().as_millis() as u64),
                 cost: None,
+                cost_reported: false,
                 input: None,
                 output: None,
                 cached: None,
@@ -1289,12 +1297,6 @@ fn record_usage_full(
     agent: &str,
     session: &str,
 ) -> Result<(), String> {
-    let cost = usage::estimate_cost(
-        &turn.model,
-        turn.prompt_tokens,
-        turn.completion_tokens,
-        turn.cached_tokens,
-    );
     let entry = usage::UsageRecord {
         time_ms: crate::models::now_ms(),
         route: route.label().into(),
@@ -1307,7 +1309,8 @@ fn record_usage_full(
         retried: metrics.retried,
         ttft_ms: metrics.ttft_ms,
         duration_ms: Some(metrics.duration_ms),
-        cost: (cost > 0.0).then_some(cost),
+        cost: turn.reported_cost,
+        cost_reported: turn.reported_cost.is_some(),
         input: turn.prompt_tokens,
         output: turn.completion_tokens,
         cached: turn.cached_tokens,

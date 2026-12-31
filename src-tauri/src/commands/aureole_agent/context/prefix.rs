@@ -135,28 +135,20 @@ impl Prefix {
     }
 }
 
-// Bound retained sessions and aggregate serialized bytes. Never save command
-// output, file data or model arguments to the transcript or trace.
-static CACHE: LazyLock<Mutex<VecDeque<(String, Prefix, usize)>>> = LazyLock::new(Default::default);
-const LIMIT: usize = 16 * 1024 * 1024;
+// Retain accepted prefixes in memory until consumed/replaced or session deletion.
+// Never persist this cache to disk.
+static CACHE: LazyLock<Mutex<VecDeque<(String, Prefix)>>> = LazyLock::new(Default::default);
 
 pub(crate) fn take(id: &str) -> Option<Prefix> {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let i = cache.iter().position(|(key, ..)| key == id)?;
-    cache.remove(i).map(|(_, prefix, _)| prefix)
+    cache.remove(i).map(|(_, prefix)| prefix)
 }
 
 pub(crate) fn remember(id: &str, prefix: Prefix) {
-    let size = serde_json::to_vec(&prefix).map_or(usize::MAX, |bytes| bytes.len());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache.retain(|(key, ..)| key != id);
-    if size > LIMIT {
-        return;
-    }
-    while cache.len() >= 16 || cache.iter().map(|(_, _, n)| n).sum::<usize>() + size > LIMIT {
-        cache.pop_front();
-    }
-    cache.push_back((id.to_owned(), prefix, size));
+    cache.push_back((id.to_owned(), prefix));
 }
 
 #[cfg(test)]
