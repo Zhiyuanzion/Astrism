@@ -4,8 +4,9 @@
 //! memory items, taking over Stella memory and injecting per-agent memory slices.
 
 use crate::commands::stella::write_memory_md_raw;
-use crate::commands::{persist_config, transcripts, write_atomic};
-use crate::models::{now_ms, AppState, StellaMemory};
+use crate::commands::{aureole_agent, persist_config, transcripts, write_atomic};
+use crate::models::{now_ms, AppState, HerdrTurn, StellaMemory};
+use crate::commands::herdr::AgentChatSession;
 use crate::plugins::{chat, decode, DeltaSink, Plugin, PluginConfig};
 use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike};
 use futures_util::future::BoxFuture;
@@ -22,8 +23,6 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const PLUGIN_ID: &str = "mirage";
 const EVENT_UPDATED: &str = "mirage-updated";
-// Limit automatic additions without evicting existing or user-supplied memories.
-const MAX_ITEMS: usize = 80;
 const MAX_RUNS: usize = 20;
 const STALE_PLANNED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_SEARCH_LIMIT: usize = 8;
@@ -308,6 +307,9 @@ pub struct MirageState {
     pub runs: Vec<MirageRunRecord>,
     pub last_dream_at_ms: u64,
     pub last_source_watermark_ms: u64,
+    /// Native conversations have their own cursor: older ones were never
+    /// included in the external CLI transcript scan.
+    pub last_native_watermark_ms: u64,
     pub takeover_migrated: bool,
     pub extraction_health: MirageExtractionHealth,
 }
@@ -1446,7 +1448,7 @@ fn import_legacy_into_state(mirage: &mut MirageState, legacy: &[StellaMemory]) -
         });
         added += 1;
     }
-    if mirage.items.len() > MAX_ITEMS {
+    if added > 0 {
         sort_items(&mut mirage.items);
     }
     added
@@ -1603,6 +1605,7 @@ pub async fn mirror_stella_clear(state: &AppState) {
     guard.manual_summary = false;
     guard.reset_at_ms = now;
     guard.last_source_watermark_ms = now;
+    guard.last_native_watermark_ms = now;
     let _ = persist_mirage_state(&state.mirage_state_path, &guard);
     maybe_sync_memory_md(state, &cfg, &guard);
 }
@@ -1751,6 +1754,7 @@ async fn state_payload(state: &AppState) -> Value {
         "runs": mirage.runs,
         "last_dream_at_ms": mirage.last_dream_at_ms,
         "last_source_watermark_ms": mirage.last_source_watermark_ms,
+        "last_native_watermark_ms": mirage.last_native_watermark_ms,
         "extraction_health": extraction_health,
         "stats": {
             "total_items": total_items,
@@ -1777,14 +1781,95 @@ struct SourceDigest {
     legacy_memories: Vec<StellaMemory>,
     brain_model: String,
     watermark_ms: u64,
+    native_watermark_ms: u64,
     time_zone: String,
 }
 
-async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDigest {
+fn user_snippets(
+    turns: &[HerdrTurn],
+    agent: &str,
+    fallback_ms: u64,
+    after: u64,
+    snippets: &mut Vec<(String, String, u64)>,
+) -> Option<String> {
+    let mut latest = None;
+    for turn in turns.iter().rev().filter(|t| t.role == "user").take(6).collect::<Vec<_>>().into_iter().rev() {
+        let timestamp = turn.timestamp.as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
+            .unwrap_or(fallback_ms);
+        let text = turn.blocks.iter().filter(|b| b.block_type == "text")
+            .filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n");
+        let clean = strip_injected_memory_blocks(&text);
+        if clean.len() < 8 { continue; }
+        latest = Some(truncate_chars(&clean, 140));
+        if timestamp > after {
+            snippets.push((format!("{agent}:user"), truncate_chars(&clean, 240), timestamp));
+        }
+    }
+    latest
+}
+
+fn record_signal(map: &mut BTreeMap<String, AgentSignalSnapshot>, agent: &str,
+    title: &str, cwd: &str, updated: u64, excerpt: &str) {
+    let entry = map.entry(agent.to_owned()).or_insert_with(|| AgentSignalSnapshot {
+        agent: agent.to_owned(), ..Default::default()
+    });
+    entry.session_count += 1;
+    if entry.session_count == 1 || updated > entry.latest_at_ms {
+        entry.latest_title = title.to_owned();
+        entry.latest_cwd = cwd.to_owned();
+        entry.latest_at_ms = updated;
+        entry.excerpt = truncate_chars(&strip_injected_memory_blocks(excerpt), 140);
+    }
+}
+
+/// Panel and TUI use the same native transcript store. Reuse their existing
+/// session metadata and inspect transcripts only when they have changed.
+fn collect_native_sources(config: &Path, mut sessions: Vec<AgentChatSession>, after: u64,
+    prior: Option<&AgentSignalSnapshot>, snippets: &mut Vec<(String, String, u64)>,
+    signals: &mut BTreeMap<String, AgentSignalSnapshot>) -> (usize, u64) {
+    if let Some(parent) = config.parent() {
+        sessions.extend(aureole_agent::tui::sessions(&parent.join("tui_sessions")).unwrap_or_default());
+    }
+    let mut seen = HashSet::new();
+    let mut recent: Vec<_> = sessions.into_iter()
+        .filter(|s| aureole_agent::is_native(&s.agent) && seen.insert(s.id.clone()))
+        .filter_map(|s| aureole_agent::transcript_modified_ms(config, &s.id).map(|ts| (s, ts)))
+        .collect();
+    recent.sort_by_key(|(_, ts)| std::cmp::Reverse(*ts));
+    let mut scanned = 0;
+    let mut watermark = after;
+    for (session, timestamp) in recent {
+        let mut excerpt = prior.filter(|p| p.latest_at_ms == timestamp)
+            .map(|p| p.excerpt.clone()).unwrap_or_default();
+        if timestamp > after {
+            let turns = aureole_agent::load_turns(config, &session.id);
+            if turns.is_empty() { continue; }
+            scanned += 1;
+            watermark = watermark.max(timestamp);
+            if let Some(text) = user_snippets(&turns, "native", timestamp, after, snippets) {
+                excerpt = text;
+            }
+        }
+        record_signal(signals, "native", &session.title, &session.cwd, timestamp, &excerpt);
+    }
+    (scanned, watermark)
+}
+
+async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current: &MirageState, force: bool) -> SourceDigest {
     let allow_nexus = is_source_enabled_for_target(cfg, "nexus");
     let allow_swarm = is_source_enabled_for_target(cfg, "swarm");
     let scan_agent_logs = cfg.mirage.scan_agent_logs;
     let source_map = cfg.mirage.source_agents.clone();
+    let after = if force { 0 } else { current.last_source_watermark_ms };
+    let native_after = if force { 0 } else { current.last_native_watermark_ms };
+    let allow_native = scan_agent_logs && is_source_enabled_for_target(cfg, "native");
+    let native_sessions: Vec<_> = if allow_native {
+        state.agent_sessions.read().await.iter().filter(|s| aureole_agent::is_native(&s.agent)).cloned().collect()
+    } else { Vec::new() };
+    let config = state.config_path.clone();
+    let prior_native = current.agent_signals.iter().find(|s| s.agent == "native").cloned();
 
     let (nexus_msgs, swarm_msgs, legacy_memories, brain_model, mut watermark_ms) = {
         let nexus = state.stella_state.read().await;
@@ -1801,6 +1886,7 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
                 .filter(|m| m.role == "user")
                 .filter_map(|m| {
                     max_ts = max_ts.max(m.timestamp_ms);
+                    if m.timestamp_ms <= after { return None; }
                     let clean = strip_injected_memory_blocks(&m.content);
                     if clean.is_empty() {
                         return None;
@@ -1816,8 +1902,11 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
         if allow_swarm {
             for room in &nexus.swarm_rooms {
                 for msg in room.messages.iter().rev().take(8) {
-                    max_ts = max_ts.max(msg.timestamp_ms);
                     if msg.sender_type != "user" {
+                        continue;
+                    }
+                    max_ts = max_ts.max(msg.timestamp_ms);
+                    if msg.timestamp_ms <= after {
                         continue;
                     }
                     let clean = strip_injected_memory_blocks(&msg.content);
@@ -1835,13 +1924,13 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
         }
 
         let legacy = if allow_nexus {
-            nexus.memories.clone()
+            nexus.memories.iter().filter_map(|mem| {
+                max_ts = max_ts.max(mem.created_at_ms);
+                (force || mem.created_at_ms > after).then(|| mem.clone())
+            }).collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        for mem in &legacy {
-            max_ts = max_ts.max(mem.created_at_ms);
-        }
 
         (
             nexus_msgs,
@@ -1852,86 +1941,51 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
         )
     };
 
-    let (rollout_snippets, agent_signals, scanned_rollout_sessions, rollout_ts) =
+    let (rollout_snippets, agent_signals, scanned_rollout_sessions, rollout_ts, native_watermark_ms) =
         if scan_agent_logs {
             tokio::task::spawn_blocking(move || {
                 let sessions = transcripts::list_history_sessions(None, 24);
                 let mut snippets = Vec::new();
-                let mut signals_map: BTreeMap<String, AgentSignalSnapshot> = BTreeMap::new();
-                let mut max_ts = 0u64;
+                let mut signals_map = BTreeMap::new();
+                let mut max_ts = after;
                 let mut scanned = 0usize;
                 for sess in sessions.into_iter().take(16) {
                     let agent_key = canonical_target_key(&sess.agent);
-                    if source_map.get(&agent_key) == Some(&false) {
-                        continue;
+                    if source_map.get(&agent_key) == Some(&false) { continue; }
+                    let mut excerpt = sess.last_message.clone().unwrap_or_default();
+                    if sess.updated_at > after {
+                        let path = PathBuf::from(&sess.path);
+                        let Some((transcript, _page)) =
+                            transcripts::load_session_path(&path, Some(10), None)
+                        else { continue; };
+                        scanned += 1;
+                        max_ts = max_ts.max(sess.updated_at);
+                        if let Some(text) = user_snippets(&transcript.detail.turns,
+                            &agent_key, sess.updated_at, after, &mut snippets) {
+                            excerpt = text;
+                        }
                     }
-                    max_ts = max_ts.max(sess.updated_at);
-                    let path = PathBuf::from(&sess.path);
-                    let Some((transcript, _page)) =
-                        transcripts::load_session_path(&path, Some(10), None)
-                    else {
-                        continue;
-                    };
-                    scanned += 1;
-                    let mut latest_excerpt = sess.last_message.clone().unwrap_or_default();
-                    for turn in transcript.detail.turns.into_iter().rev().take(6).rev() {
-                        if turn.role != "user" {
-                            continue;
-                        }
-                        let joined: String = turn
-                            .blocks
-                            .into_iter()
-                            .filter(|b| b.block_type == "text")
-                            .filter_map(|b| b.text)
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let clean = strip_injected_memory_blocks(&joined);
-                        if clean.len() < 8 {
-                            continue;
-                        }
-                        if turn.role == "user" {
-                            latest_excerpt = truncate_chars(&clean, 140);
-                        }
-                        snippets.push((
-                            format!("{agent_key}:{}", turn.role),
-                            truncate_chars(&clean, 240),
-                            sess.updated_at,
-                        ));
-                    }
-                    let entry = signals_map.entry(agent_key.clone()).or_insert_with(|| {
-                        AgentSignalSnapshot {
-                            agent: agent_key.clone(),
-                            session_count: 0,
-                            latest_title: sess.title.clone(),
-                            latest_cwd: sess.cwd.clone(),
-                            latest_at_ms: sess.updated_at,
-                            excerpt: truncate_chars(
-                                &strip_injected_memory_blocks(&latest_excerpt),
-                                140,
-                            ),
-                        }
-                    });
-                    entry.session_count += 1;
-                    if sess.updated_at > entry.latest_at_ms {
-                        entry.latest_at_ms = sess.updated_at;
-                        entry.latest_title = sess.title.clone();
-                        entry.latest_cwd = sess.cwd.clone();
-                        entry.excerpt =
-                            truncate_chars(&strip_injected_memory_blocks(&latest_excerpt), 140);
-                    }
+                    record_signal(&mut signals_map, &agent_key, &sess.title, &sess.cwd,
+                        sess.updated_at, &excerpt);
                 }
-                if snippets.len() > 36 {
-                    let drain = snippets.len() - 36;
-                    snippets.drain(..drain);
-                }
-                let mut signals: Vec<AgentSignalSnapshot> = signals_map.into_values().collect();
-                signals.sort_by(|a, b| b.latest_at_ms.cmp(&a.latest_at_ms));
-                (snippets, signals, scanned, max_ts)
+                let native_ts = if allow_native {
+                    let (n, ts) = collect_native_sources(&config, native_sessions, native_after,
+                        prior_native.as_ref(), &mut snippets, &mut signals_map);
+                    scanned += n;
+                    ts
+                } else { native_after };
+                // Agent sessions are enumerated newest first, but the actual
+                // evidence is chronological. Retain the newest snippets.
+                snippets.sort_by_key(|(_, _, ts)| *ts);
+                if snippets.len() > 36 { let drop_count = snippets.len() - 36; snippets.drain(..drop_count); }
+                let mut signals: Vec<_> = signals_map.into_values().collect();
+                signals.sort_by_key(|s| std::cmp::Reverse(s.latest_at_ms));
+                (snippets, signals, scanned, max_ts, native_ts)
             })
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|_| (Vec::new(), Vec::new(), 0, after, native_after))
         } else {
-            (Vec::new(), Vec::new(), 0, 0)
+            (Vec::new(), Vec::new(), 0, after, native_after)
         };
 
     watermark_ms = watermark_ms.max(rollout_ts);
@@ -1945,6 +1999,7 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig) -> SourceDi
         legacy_memories,
         brain_model,
         watermark_ms,
+        native_watermark_ms,
         time_zone: local_time_zone_offset(),
     }
 }
@@ -2433,7 +2488,7 @@ fn apply_llm_output(
             updated += 1;
             old
         } else {
-            if next.items.len() >= MAX_ITEMS || item.temporal_state == "expired" {
+            if item.temporal_state == "expired" {
                 continue;
             }
             next.items.push(MirageMemoryItem {
@@ -3041,7 +3096,7 @@ pub(crate) async fn run_consolidation_cycle(
         return Err(format!("插件 {PLUGIN_ID} 已停用，请在插件面板启用"));
     }
     let current = state.mirage_state.read().await.clone();
-    let mut digest = collect_source_digest(state, &cfg).await;
+    let mut digest = collect_source_digest(state, &cfg, &current, force).await;
     let cutoff = current.reset_at_ms;
     let allowed = |text: &str, ts: u64| {
         (cutoff == 0 || ts > cutoff) && !current.deleted_content.contains(&content_digest(text))
@@ -3061,6 +3116,7 @@ pub(crate) async fn run_consolidation_cycle(
     if !force
         && current.last_dream_at_ms > 0
         && digest.watermark_ms <= current.last_source_watermark_ms
+        && digest.native_watermark_ms <= current.last_native_watermark_ms
     {
         return Ok(false);
     }
@@ -3075,7 +3131,9 @@ pub(crate) async fn run_consolidation_cycle(
 
     let secret = super::gateway::selected_secret(&cfg, &target_model);
     let cli_selected = cfg.mirage.synthesis_provider != "magpie";
-    let llm_outcome = if prefer_llm && (cli_selected || super::gateway::available(&cfg)) {
+    let new_evidence = force || !digest.nexus_msgs.is_empty() || !digest.swarm_msgs.is_empty()
+        || !digest.rollout_snippets.is_empty() || !digest.legacy_memories.is_empty();
+    let llm_outcome = if new_evidence && prefer_llm && (cli_selected || super::gateway::available(&cfg)) {
         let current_ref = &current;
         let digest_ref = &digest;
         let config_ref = &cfg.mirage;
@@ -3142,7 +3200,8 @@ pub(crate) async fn run_consolidation_cycle(
 
     next.last_dream_at_ms = finished_at_ms;
     if advance_watermark {
-        next.last_source_watermark_ms = digest.watermark_ms;
+        next.last_source_watermark_ms = next.last_source_watermark_ms.max(digest.watermark_ms);
+        next.last_native_watermark_ms = next.last_native_watermark_ms.max(digest.native_watermark_ms);
     }
     next.runs.insert(
         0,
@@ -3635,6 +3694,7 @@ fn invoke<'a>(
                     guard.items.clear();
                     guard.reset_at_ms = now_ms();
                     guard.last_source_watermark_ms = guard.reset_at_ms;
+                    guard.last_native_watermark_ms = guard.reset_at_ms;
                     guard.deleted_content.clear();
                     guard.deleted_legacy_ids.clear();
                     guard.cross_agent_brief.clear();
@@ -3690,4 +3750,58 @@ fn background(app: AppHandle, _cfg: PluginConfig) -> BoxFuture<'static, ()> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+
+    #[test]
+    fn native_panel_and_tui_history_is_incremental() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let panel = AgentChatSession { id: "chat-native-fixture".into(), agent: "native".into(),
+            cwd: dir.path().to_string_lossy().into_owned(), title: "Panel".into(), ..Default::default() };
+        let terminal = AgentChatSession { id: "chat-tui-fixture".into(), title: "Terminal".into(), ..panel.clone() };
+        let tui = dir.path().join("tui_sessions");
+        let transcripts = dir.path().join("native_sessions");
+        fs::create_dir_all(&tui).unwrap();
+        fs::create_dir_all(&transcripts).unwrap();
+        fs::write(tui.join(format!("{}.json", terminal.id)), serde_json::to_vec(&terminal).unwrap()).unwrap();
+        for session in [&panel, &terminal] {
+            let turns = json!([
+                {"id":"u","role":"user","timestamp":"2026-01-01T00:00:00+00:00","blocks":[
+                    {"block_type":"text","text":format!("{} durable preference", session.title),"is_error":false}]},
+                {"id":"a","role":"assistant","timestamp":"2026-01-01T00:00:01+00:00","blocks":[
+                    {"block_type":"text","text":"Assistant conjecture must not become memory","is_error":false}]}
+            ]);
+            fs::write(transcripts.join(format!("{}.json", session.id)), turns.to_string()).unwrap();
+        }
+        let mut snippets = Vec::new();
+        let mut signals = BTreeMap::new();
+        let (scanned, watermark) = collect_native_sources(&config, vec![panel.clone()], 0,
+            None, &mut snippets, &mut signals);
+        assert_eq!(scanned, 2);
+        assert_eq!(snippets.len(), 2);
+        assert!(snippets.iter().all(|(source, text, _)| source == "native:user" && text.contains("durable preference")));
+        let mut next = Vec::new();
+        let (scanned, same) = collect_native_sources(&config, vec![panel], watermark,
+            signals.get("native"), &mut next, &mut BTreeMap::new());
+        assert_eq!(scanned, 0);
+        assert_eq!(same, watermark);
+        assert!(next.is_empty());
+    }
+
+    #[test]
+    fn dream_can_add_memory_after_old_capacity() {
+        let mut state = MirageState::default();
+        for i in 0..80 {
+            state.items.push(MirageMemoryItem { id: format!("old-{i}"), content: format!("Existing fact {i}"),
+                scope: "global".into(), category: "fact".into(), temporal_state: "active".into(), ..Default::default() });
+        }
+        let output = serde_json::from_value(json!({"items":[{"content":"Distinct new preference","category":"preference"}]})).unwrap();
+        let (added, _, _, _, _) = apply_llm_output(&mut state, output, now_ms());
+        assert_eq!(added, 1);
+        assert_eq!(state.items.len(), 81);
+    }
 }

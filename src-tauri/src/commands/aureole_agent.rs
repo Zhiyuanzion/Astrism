@@ -136,6 +136,10 @@ fn path_for(config: &Path, id: &str) -> Result<PathBuf, String> {
     }
     Ok(config.parent().unwrap_or(Path::new(".")).join("native_sessions").join(format!("{id}.json")))
 }
+pub(crate) fn transcript_modified_ms(config: &Path, id: &str) -> Option<u64> {
+    let modified = std::fs::metadata(path_for(config, id).ok()?).ok()?.modified().ok()?;
+    modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
 fn load(config: &Path, id: &str) -> Result<Vec<HerdrTurn>, String> {
     let path = path_for(config, id)?;
     match std::fs::read(path) {
