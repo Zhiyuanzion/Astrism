@@ -8,6 +8,7 @@ use crate::plugins::Plugin;
 
 pub const THINKING_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 pub const READONLY_TOOLS: &str = "read,grep,glob,find";
+pub(crate) const STANDARD_APPROVAL: &str = "--approval-mode=write";
 pub(crate) const AUTO_APPROVE: &str = "--auto-approve";
 
 pub const PERMISSIONS: &[PermissionOption] = &[
@@ -20,19 +21,19 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption {
         value: "readonly",
         label: "只读模式",
-        hint: "通过 --tools read,grep,glob,find 限制为只读工具",
+        hint: "切入 OMP 原生 ACP plan 模式，仅做只读分析与规划，不修改文件",
         danger: false,
     },
     PermissionOption {
         value: "standard",
         label: "标准模式",
-        hint: "使用 OMP 默认工具集",
+        hint: "传入 --approval-mode=write，只读放行，写入与命令执行经 ACP 审批",
         danger: false,
     },
     PermissionOption {
         value: "yolo",
         label: "完全放开",
-        hint: "允许全部操作（高风险）",
+        hint: "传入 --auto-approve，自动放行全部工具调用（高风险）",
         danger: true,
     },
 ];
@@ -66,6 +67,7 @@ pub fn extra_turn_args(plugin_cfg: &AgentPluginConfig) -> Vec<String> {
     let mut args = Vec::new();
     match resolve_permission_mode(None, plugin_cfg) {
         "readonly" => args.extend(["--tools".into(), READONLY_TOOLS.into()]),
+        "standard" | "default" => args.push(STANDARD_APPROVAL.into()),
         "yolo" => args.push(AUTO_APPROVE.into()),
         _ => {}
     }

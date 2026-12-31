@@ -85,8 +85,10 @@ fn omp_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
     argv.append(&mut args);
     argv.push("acp".into());
     // OMP exposes default/plan over ACP. Approval policy belongs to the process.
-    if mode == "yolo" {
-        argv.push(crate::plugins::agents::omp::AUTO_APPROVE.into());
+    match mode {
+        "standard" | "default" => argv.push(crate::plugins::agents::omp::STANDARD_APPROVAL.into()),
+        "yolo" => argv.push(crate::plugins::agents::omp::AUTO_APPROVE.into()),
+        _ => {}
     }
     Some(Launch { registry: None, argv, mode: target })
 }
@@ -102,11 +104,22 @@ fn omp_approval_policy_follows_the_effective_mode() {
     assert_eq!(launch.mode, Some("default"));
     assert_eq!(&launch.argv[1..], ["acp", "--auto-approve"]);
     assert_eq!(crate::plugins::agents::omp::extra_turn_args(&cfg), ["--auto-approve"]);
-    for (mode, target) in [("standard", "default"), ("readonly", "plan")] {
-        let restricted = select_launch("omp", &cfg, Some(mode)).unwrap();
-        assert_eq!(restricted.mode, Some(target));
-        assert_eq!(&restricted.argv[1..], ["acp"]);
-    }
+
+    let inherit_cfg = AgentPluginConfig {
+        cli_path: cfg.cli_path.clone(),
+        ..Default::default()
+    };
+    let inherit = select_launch("omp", &inherit_cfg, None).unwrap();
+    assert_eq!(inherit.mode, None);
+    assert_eq!(&inherit.argv[1..], ["acp"]);
+
+    let standard = select_launch("omp", &cfg, Some("standard")).unwrap();
+    assert_eq!(standard.mode, Some("default"));
+    assert_eq!(&standard.argv[1..], ["acp", "--approval-mode=write"]);
+
+    let readonly = select_launch("omp", &cfg, Some("readonly")).unwrap();
+    assert_eq!(readonly.mode, Some("plan"));
+    assert_eq!(&readonly.argv[1..], ["acp"]);
 }
 
 fn agy_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
