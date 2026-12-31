@@ -1,4 +1,5 @@
 import { openLspSetup } from "./project-lsp.js";
+import { fetchMarketCatalog } from "../plugins/market-catalog.js";
 import { openAcpMarket, loginAgent } from "./acp-market.js";
 import { api, isTauriEnv } from "../api.js";
 import { escapeHtml as esc, store, notifyStore } from "../store.js";
@@ -28,7 +29,7 @@ const phase = (item) =>
 const categoryOf = ({ manifest: m }) =>
   m.category === "本地代理" || m.category?.startsWith("Agent") ? "Agent" : m.category || "其他";
 const sourceOf = (item) =>
-  item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
+  item.def.catalogPackage ? "Astrism 市场" : item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
 const versionOf = item => item.def.agent?.adapter?.registry?.version || item.manifest.version;
 
 function marketCard(item) {
@@ -45,7 +46,7 @@ function marketCard(item) {
     <div class="plugin-market-foot">
       <small class="plugin-market-status" data-level="${esc(item.phase)}">${esc(status)}</small>
       ${!item.installed && item.downloadable && !item.incompatible
-        ? `<button type="button" class="btn btn-sm btn-primary" data-market-install="${esc(item.id)}" ${item.busy ? "disabled" : ""} title="下载适配包；不安装或替换 Agent CLI">${item.busy ? "下载中" : "下载"}</button>`
+        ? `<button type="button" class="btn btn-sm btn-primary" data-market-install="${esc(item.id)}" ${item.busy ? "disabled" : ""} title="${item.def.catalogPackage ? "下载插件包" : "下载适配包；不安装或替换 Agent CLI"}">${item.busy ? "下载中" : "下载"}</button>`
         : item.enabled || item.incompatible
           ? `<button type="button" class="btn btn-sm" ${details}>管理</button>`
           : `<button type="button" class="btn btn-sm btn-primary" data-market-enable="${esc(item.id)}" ${item.busy ? "disabled" : ""}>启用</button>`}
@@ -280,6 +281,25 @@ export function initPluginPanel(container, host) {
     currentKey = "",
     dialogAction = null;
   const item = () => host.get(selected);
+  let catalog = [], catalogLoaded = false, catalogPending = null;
+  function loadMarketCatalog() {
+    if (catalogLoaded || catalogPending || !isTauriEnv()) return;
+    catalogPending = fetchMarketCatalog(api.pluginPackageFetch).then(items => {
+      catalog = items;
+      catalogLoaded = true;
+      render(true);
+    }).catch(error => {
+      console.warn("插件目录暂不可用",error);
+      catalogLoaded = true;
+    }).finally(()=>{catalogPending=null;});
+  }
+  function catalogEntry(id) { return catalog.find(entry => entry.id === id); }
+  async function downloadCatalogPackage(entry) {
+    const source = await api.pluginPackageFetch(entry.def.catalogPackage);
+    const def = parsePackage(source);
+    if (def.manifest.id !== entry.id) throw Error("插件包标识与目录不一致");
+    review(def);
+  }
   function paintHealth() {
     const active = item();
     if (!active) return;
@@ -318,7 +338,9 @@ export function initPluginPanel(container, host) {
       return;
     }
     loadDiscoveryStyle(host.list());
-    const all = host.list(),
+    const registered = host.list();
+    if (page === "discover") loadMarketCatalog();
+    const all = [...registered, ...catalog.filter(entry => !registered.some(item => item.id === entry.id))],
       query = search.value.trim().toLowerCase();
     const installed = all.filter(p => p.installed);
     const count = installed.filter(p => p.enabled).length;
@@ -585,6 +607,7 @@ export function initPluginPanel(container, host) {
       tab = initialTab;
     }
     if (!hasSettings(item()) && tab === "settings") tab = "overview";
+    if (page === "discover" && !catalog.length && !catalogPending) catalogLoaded = false;
     render();
   }
   function prompt(title, body, button, action) {
@@ -854,11 +877,23 @@ export function initPluginPanel(container, host) {
         return;
       }
       if (b.dataset.marketInstall) {
+        const remote = catalogEntry(b.dataset.marketInstall);
+        if (remote && !host.get(remote.id)) {
+          b.disabled = true;
+          try { await downloadCatalogPackage(remote); }
+          finally { b.disabled = false; }
+          return;
+        }
         const next = await host.installManaged(b.dataset.marketInstall);
         if (next.installed) show(next.id, "overview");
         return;
       }
       if (b.dataset.marketDetail) {
+        const remote = catalogEntry(b.dataset.marketDetail);
+        if (remote && !host.get(remote.id)) {
+          prompt(remote.manifest.name, "<p>"+esc(remote.manifest.description)+"</p>", "下载", () => downloadCatalogPackage(remote));
+          return;
+        }
         const candidate = host.get(b.dataset.marketDetail);
         if (!candidate?.installed) {
           if (!candidate || candidate.incompatible) return;

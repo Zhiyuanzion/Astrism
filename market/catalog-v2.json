@@ -1,0 +1,15 @@
+{
+  "apiVersion": 2,
+  "packages": [
+    {
+      "id": "quaere",
+      "name": "Quaere",
+      "version": "0.1.0",
+      "description": "项目级科研工作台：实验记录、IRIS Analyze、文件式文献库与证据逻辑图。",
+      "author": "Astrism",
+      "category": "科研",
+      "icon": "compass",
+      "package": "quaere/package-v2.json"
+    }
+  ]
+}
