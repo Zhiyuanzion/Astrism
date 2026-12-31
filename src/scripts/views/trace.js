@@ -429,26 +429,35 @@ function renderExternal(trace) {
 
 function archivedRequestBlocks(trace, used) {
   const blocks = [];
-  const stages = (trace.stages || []).filter(st => (st.status === "injected" || st.status === "active") && st.chars > 0);
+  const SKIP_STAGES = new Set(["模型网关", "Aureole 进程", "Herdr + ACP", "Herdr"]);
+  const stages = (trace.stages || []).filter(st =>
+    (st.status === "injected" || st.status === "active") && st.chars > 0 && !SKIP_STAGES.has(st.component)
+  );
   const sysItems = [];
-  let sysWeight = 0;
-  let toolWeight = 0;
-  let convWeight = 0;
+  let sysChars = 0;
+  let toolChars = 0;
+  let convChars = 0;
   for (const st of stages) {
     const name = st.component || "系统段";
-    if (/工具/.test(name)) toolWeight += st.chars;
-    else if (/会话历史|对话/.test(name)) convWeight += st.chars;
+    if (/工具/.test(name)) toolChars += st.chars;
+    else if (/会话历史|对话/.test(name)) convChars += st.chars;
     else {
-      sysWeight += st.chars;
-      sysItems.push({ label: name, weight: st.chars, content: st.preview ?? "原文未保留" });
+      sysChars += st.chars;
+      sysItems.push({ label: name, weight: Math.max(1, Math.ceil(st.chars / 3)), content: st.preview ?? "原文未保留" });
     }
   }
-  if (trace.prompt_chars > 0) convWeight += trace.prompt_chars;
-  if (sysWeight > 0) blocks.push({ kind: "system", label: "系统提示词", weight: sysWeight, items: sysItems, content: "原文未保留" });
-  if (toolWeight > 0) blocks.push({ kind: "tools", label: "工具", weight: toolWeight, content: "原文未保留" });
-  if (convWeight > 0) blocks.push({ kind: "conversation", label: "会话内容", weight: convWeight, content: "原文未保留" });
+  if (trace.prompt_chars > 0) convChars += trace.prompt_chars;
+  const sysTokens = Math.ceil(sysChars / 3);
+  const convTokens = Math.ceil(convChars / 3);
+  let toolTokens = Math.ceil(toolChars / 3);
+  if (used > 0 && toolTokens === 0 && used > sysTokens + convTokens + 200) {
+    toolTokens = used - sysTokens - convTokens;
+  }
+  if (sysTokens > 0) blocks.push({ kind: "system", label: "系统提示词", weight: sysTokens, items: sysItems, content: "原文未保留" });
+  if (toolTokens > 0) blocks.push({ kind: "tools", label: "工具", weight: toolTokens, content: "原文未保留" });
+  if (convTokens > 0) blocks.push({ kind: "conversation", label: "会话内容", weight: convTokens, content: "原文未保留" });
   if (!blocks.length && used > 0) {
-    blocks.push({ kind: "conversation", label: "请求上下文", weight: used, content: "原文未保留" });
+    blocks.push({ kind: "conversation", label: "会话内容", weight: used, content: "原文未保留" });
   }
   return blocks;
 }
@@ -487,7 +496,6 @@ function renderRequest(trace, requestIndex) {
     ${contextMapHtml}
     ${req.request?`<details class="tr-preview"><summary>完整请求 JSON（不含认证头）</summary><pre>${esc(jsonText(req.request))}</pre></details>`:""}
     ${req.response?`<details class="tr-preview"><summary>模型回复与工具调用</summary><pre>${esc(jsonText(req.response))}</pre></details>`:""}
-    ${trace.archived?'<div class="tr-request-note">历史摘要 · 原始请求与回复仅保留在当前应用运行期间</div>':""}
   </section>`;
 }
 
@@ -587,7 +595,7 @@ export function initTrace(root) {
             <span class="tr-item-meta">${esc(fmtTime(trace.started_at_ms))} · Prompt ${trace.prompt_chars} 字</span>
           </div>
           <div class="tr-node-detail">
-            ${trace.archived ? "历史摘要" : "工作目录：<code>" + esc(trace.cwd || "未绑定") + "</code>"} · 权限模式：<code>${esc(trace.permission_mode || "inherit")}</code>
+            工作目录：<code>${esc(trace.cwd || "未绑定")}</code> · 权限模式：<code>${esc(trace.permission_mode || "inherit")}</code>
             ${trace.model ? ` · 模型：<code>${esc(trace.model)}</code>` : ""}
             ${trace.thinking ? ` · 思考：<code>${esc(trace.thinking)}</code>` : ""}
           </div>
@@ -653,9 +661,9 @@ export function initTrace(root) {
           <div class="tr-kv"><span>${["native-agent", "aureole-worker"].includes(trace.transport) ? "系统与历史（工具另计）" : "Astrism 注入"}</span><strong>${trace.injected_chars} 字</strong></div>
           <div class="tr-kv"><span>耗时 / 状态</span><strong>${esc(fmtDur(trace.duration_ms))} · ${esc(statusLabel(trace.status))}</strong></div>
         </div>
-        <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
+        <div class="tr-prompt-box">${esc(trace.prompt_preview || "（空输入）")}</div>
       </div>
-      ${trace.prompt && !trace.archived ? `<details class="tr-preview"><summary>完整用户输入</summary><pre>${esc(trace.prompt)}</pre></details>` : ""}
+      ${trace.prompt ? `<details class="tr-preview"><summary>完整用户输入</summary><pre>${esc(trace.prompt)}</pre></details>` : ""}
       ${renderRequest(trace, Math.min(requestIndex ?? (trace.requests?.length || 1)-1, Math.max(0,(trace.requests?.length||1)-1)))}
       <div class="tr-flow">
         <h3 class="tr-flow-title">调用组件与上下文流转链路</h3>
@@ -693,7 +701,7 @@ export function initTrace(root) {
                   </div>
                   <span class="tr-badge ${stCls}">${esc(statusLabel(t.status))}</span>
                 </div>
-                <div class="tr-item-prompt">${esc(t.archived ? "历史摘要 · " + new Date(t.started_at_ms).toLocaleDateString() : t.prompt_preview || "（无预览）")}</div>
+                <div class="tr-item-prompt">${esc(t.prompt_preview || "（无预览）")}</div>
                 <div class="tr-item-meta">
                   <span>${esc(transportLabel(t.transport))}</span>
                   <span>·</span>

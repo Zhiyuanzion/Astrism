@@ -27,52 +27,6 @@ static TURN_TRACES: LazyLock<Mutex<VecDeque<TurnTrace>>> =
 
 static HISTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-// Only operational metadata crosses restarts. Never persist prompt, tool
-// arguments/results, paths, session IDs, error text or stage previews.
-fn summary(t: &TurnTrace) -> TurnTrace {
-    TurnTrace {
-        archived: true,
-        id: t.id.clone(),
-        caller: t.caller.clone(),
-        agent: t.agent.clone(),
-        canonical_agent: t.canonical_agent.clone(),
-        transport: t.transport.clone(),
-        permission_mode: t.permission_mode.clone(),
-        prompt_chars: t.prompt_chars,
-        injected_chars: t.injected_chars,
-        reply_chars: t.reply_chars,
-        status: t.status.clone(),
-        started_at_ms: t.started_at_ms,
-        finished_at_ms: t.finished_at_ms,
-        duration_ms: t.duration_ms,
-        external_usage: t.external_usage.clone(),
-        stages: t
-            .stages
-            .iter()
-            .map(|st| TraceStage {
-                component: st.component.clone(),
-                action: if st.component.starts_with("Stella Tool ·") {
-                    String::new()
-                } else {
-                    st.action.clone()
-                },
-                status: st.status.clone(),
-                chars: st.chars,
-                at_ms: st.at_ms,
-                detail: String::new(),
-                preview: None,
-            })
-            .collect(),
-        requests: t.requests.iter().map(|r| ModelRequestTrace {
-            provider: r.provider.clone(), model: r.model.clone(), started_at_ms: r.started_at_ms,
-            context_window: r.context_window, input_tokens: r.input_tokens, cached_tokens: r.cached_tokens,
-            output_tokens: r.output_tokens, duration_ms: r.duration_ms, ttft_ms: r.ttft_ms,
-            retried: r.retried, status: r.status.clone(), masked_values: r.masked_values, masking_ms: r.masking_ms, request: None, response: None
-        }).collect(),
-        ..Default::default()
-    }
-}
-
 fn save_history() -> Result<(), String> {
     let history = HISTORY.lock().map_err(|e| e.to_string())?;
     let Some(path) = history.as_ref() else {
@@ -83,7 +37,7 @@ fn save_history() -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .iter()
         .filter(|t| t.finished_at_ms.is_some())
-        .map(summary)
+        .cloned()
         .collect();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -100,7 +54,7 @@ pub(crate) fn set_app_handle(app: AppHandle) {
             .and_then(|data| serde_json::from_slice::<Vec<TurnTrace>>(&data).ok())
         {
             if let Ok(mut traces) = TURN_TRACES.lock() {
-                traces.extend(rows.iter().take(MAX_TRACES).map(summary));
+                traces.extend(rows.into_iter().take(MAX_TRACES));
             }
         }
         if let Ok(mut history) = HISTORY.lock() {
@@ -1036,34 +990,33 @@ mod trace_tests {
     }
 
     #[test]
-    fn summary_retains_request_metrics_but_not_content() {
+    fn persisted_trace_round_trips_full_request_and_prompt() {
         let trace = TurnTrace {
-            prompt: Some("private prompt".into()),
+            prompt: Some("full user prompt".into()),
+            cwd: "D:\\code\\demo".into(),
             external_usage: ExternalUsageTrace::from_result(&json!({
-                "context_usage":{"input":888,"window":4096,"extra":"private metadata"},
-                "turn_usage":{"input":1240,"cached":0,"output":22,"tool":"private tool"}
+                "context_usage":{"input":888,"window":4096},
+                "turn_usage":{"input":1240,"cached":0,"output":22}
             })),
             requests: vec![ModelRequestTrace {
                 input_tokens: Some(100),
                 cached_tokens: Some(80),
-                request: Some(json!({"messages":[{"content":"private message"}]})),
-                response: Some(json!({"content":"private response"})),
+                request: Some(json!({"messages":[{"content":"message body"}]})),
+                response: Some(json!({"content":"response body"})),
                 ..Default::default()
             }],
             ..Default::default()
         };
-        let archived = summary(&trace);
-        assert!(archived.archived);
-        assert!(archived.prompt.is_none());
-        assert!(archived.requests[0].request.is_none());
-        assert!(archived.requests[0].response.is_none());
-        assert_eq!(archived.requests[0].input_tokens, Some(100));
-        assert_eq!(archived.requests[0].cached_tokens, Some(80));
-        assert_eq!(archived.external_usage.as_ref().unwrap().context_tokens, Some(888));
-        assert_eq!(archived.external_usage.as_ref().unwrap().cached_tokens, Some(0));
-        let mut old = serde_json::to_value(&archived).unwrap();
-        old.as_object_mut().unwrap().remove("external_usage");
-        assert!(serde_json::from_value::<TurnTrace>(old).unwrap().external_usage.is_none());
-        assert!(!serde_json::to_string(&archived).unwrap().contains("private"));
+        let bytes = serde_json::to_vec(&trace).unwrap();
+        let restored: TurnTrace = serde_json::from_slice(&bytes).unwrap();
+        assert!(!restored.archived);
+        assert_eq!(restored.prompt.as_deref(), Some("full user prompt"));
+        assert_eq!(restored.cwd, "D:\\code\\demo");
+        assert!(restored.requests[0].request.is_some());
+        assert!(restored.requests[0].response.is_some());
+        assert_eq!(restored.requests[0].input_tokens, Some(100));
+        assert_eq!(restored.requests[0].cached_tokens, Some(80));
+        assert_eq!(restored.external_usage.as_ref().unwrap().context_tokens, Some(888));
+        assert_eq!(restored.external_usage.as_ref().unwrap().cached_tokens, Some(0));
     }
 }
