@@ -728,7 +728,7 @@ mod market_tests {
     #[test]
     fn agent_package_install_and_removal_preserve_settings() {
         let mut cfg = HubConfig::default();
-        for spec in crate::plugins::agents::ALL_SPECS.iter().filter(|s| s.agent_key != "native") {
+        for spec in crate::plugins::agents::ALL_SPECS.iter().filter(|s| !s.is_in_process()) {
             assert!(!cfg.plugins.is_plugin_installed(spec.plugin_id));
         }
         assert!(cfg.plugins.is_plugin_installed("agent-native"));

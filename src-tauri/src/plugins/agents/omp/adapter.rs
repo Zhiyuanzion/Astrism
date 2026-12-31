@@ -4,7 +4,7 @@ use super::{CatalogModel, CatalogResult, TurnSpec};
 use crate::commands::herdr::AgentTurnResult;
 use std::path::Path;
 
-#[path = "../../plugins/agents/omp/catalog.rs"]
+#[path = "catalog.rs"]
 mod model_catalog;
 
 pub struct Omp;
@@ -126,6 +126,17 @@ fn parse_models(stdout: &str) -> CatalogResult {
 }
 
 impl super::AgentAdapter for Omp {
+    fn escapes_positional_at_prompt(&self) -> bool { true }
+    fn uses_rpc_streaming(&self) -> bool { true }
+    fn rpc_strip_double_dash(&self) -> bool { true }
+    fn groups_external_usage_by_session(&self) -> bool { true }
+    fn refills_missing_usage_parts(&self) -> bool { true }
+
+
+    fn resolve_launch_argv0(&self, configured_cli: Option<&str>, _argv0: &str) -> (std::path::PathBuf, Vec<String>) {
+        resolve_launch(configured_cli)
+    }
+
     fn configured_model(&self) -> (Option<String>, Option<String>) {
         model_catalog::configured_model()
     }

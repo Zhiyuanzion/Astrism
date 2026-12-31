@@ -41,7 +41,7 @@ pub async fn state_payload(state: &AppState) -> Value {
             "source_enabled": is_source_enabled_for_target(&cfg.plugins, &key),
         }));
     }
-    for (k, _) in &cfg.plugins.mirage.apply_agents {
+    for (k, _) in &cfg.plugins.mirage().apply_agents {
         if !is_builtin_target(k)
             && !cfg
                 .custom_agents
@@ -91,10 +91,10 @@ pub async fn state_payload(state: &AppState) -> Value {
         .filter(|entry| entry["source_enabled"].as_bool() == Some(true))
         .count();
 
-    let effective_primary = if cfg.plugins.mirage.synthesis_provider != "magpie" {
-        crate::plugins::cli_synthesis::model_label(&cfg.plugins.mirage.synthesis_provider, &cfg.plugins.mirage.synthesis_cli_model)
-    } else if !cfg.plugins.mirage.synthesis_model.trim().is_empty() {
-        cfg.plugins.mirage.synthesis_model.trim().to_string()
+    let effective_primary = if cfg.plugins.mirage().synthesis_provider != "magpie" {
+        crate::plugins::cli_synthesis::model_label(&cfg.plugins.mirage().synthesis_provider, &cfg.plugins.mirage().synthesis_cli_model)
+    } else if !cfg.plugins.mirage().synthesis_model.trim().is_empty() {
+        cfg.plugins.mirage().synthesis_model.trim().to_string()
     } else {
         brain_model
     };
@@ -110,12 +110,12 @@ pub async fn state_payload(state: &AppState) -> Value {
 
     json!({
         "enabled": !cfg.plugins.is_plugin_disabled(PLUGIN_ID),
-        "takeover_nexus": cfg.plugins.mirage.takeover_nexus,
-        "unified_memory": cfg.plugins.mirage.unified_memory,
-        "default_for_custom": cfg.plugins.mirage.default_for_custom,
+        "takeover_nexus": cfg.plugins.mirage().takeover_nexus,
+        "unified_memory": cfg.plugins.mirage().unified_memory,
+        "default_for_custom": cfg.plugins.mirage().default_for_custom,
         "settings": settings(&cfg.plugins),
-        "apply_agents": cfg.plugins.mirage.apply_agents,
-        "source_agents": cfg.plugins.mirage.source_agents,
+        "apply_agents": cfg.plugins.mirage().apply_agents,
+        "source_agents": cfg.plugins.mirage().source_agents,
         "agents_catalog": catalog,
         "summary_md": mirage.summary_md,
         "cross_agent_brief": mirage.cross_agent_brief,
@@ -291,7 +291,7 @@ pub fn invoke<'a>(
                 if let Some(takeover) = args.takeover_nexus {
                     let mut cfg_guard = state.config.write().await;
                     let mut next_cfg = cfg_guard.clone();
-                    next_cfg.plugins.mirage.takeover_nexus = takeover;
+                    { let mut val = next_cfg.plugins.mirage(); val.takeover_nexus = takeover; next_cfg.plugins.set_mirage(val); }
                     persist_config(state, &next_cfg)?;
                     *cfg_guard = next_cfg;
                 }
@@ -421,7 +421,7 @@ pub fn invoke<'a>(
                                 continue;
                             }
                             let enabled = parse_bool_value(&v, &k)?;
-                            next_cfg.plugins.mirage.apply_agents.insert(canon, enabled);
+                            next_cfg.plugins.mirage().apply_agents.insert(canon, enabled);
                         }
                     }
                     if let Some(map) = args.source_agents {
@@ -431,17 +431,17 @@ pub fn invoke<'a>(
                                 continue;
                             }
                             let enabled = parse_bool_value(&v, &k)?;
-                            next_cfg.plugins.mirage.source_agents.insert(canon, enabled);
+                            next_cfg.plugins.mirage().source_agents.insert(canon, enabled);
                         }
                     }
                     if let Some(def) = args.default_for_custom {
-                        next_cfg.plugins.mirage.default_for_custom = def;
+                        { let mut val = next_cfg.plugins.mirage(); val.default_for_custom = def; next_cfg.plugins.set_mirage(val); }
                     }
                     if let Some(takeover) = args.takeover_nexus {
-                        next_cfg.plugins.mirage.takeover_nexus = takeover;
+                        { let mut val = next_cfg.plugins.mirage(); val.takeover_nexus = takeover; next_cfg.plugins.set_mirage(val); }
                     }
                     if let Some(unified) = args.unified_memory {
-                        next_cfg.plugins.mirage.unified_memory = unified;
+                        { let mut val = next_cfg.plugins.mirage(); val.unified_memory = unified; next_cfg.plugins.set_mirage(val); }
                     }
                     if !state.config_path.as_os_str().is_empty() {
                         persist_config(state, &next_cfg)?;
@@ -460,7 +460,8 @@ pub fn invoke<'a>(
                 {
                     let mut cfg_guard = state.config.write().await;
                     let mut next_cfg = cfg_guard.clone();
-                    let r = &mut next_cfg.plugins.mirage;
+                    let mut r_val = next_cfg.plugins.mirage();
+                    let r = &mut r_val;
                     if let Some(provider) = args.synthesis_provider {
                         let next = crate::plugins::cli_synthesis::normalize_provider(&json!(provider))?;
                         model_changed |= next != r.synthesis_provider;
@@ -511,6 +512,7 @@ pub fn invoke<'a>(
                     if let Some(def) = args.default_for_custom {
                         r.default_for_custom = def;
                     }
+                    next_cfg.plugins.set_mirage(r_val);
                     if !state.config_path.as_os_str().is_empty() {
                         persist_config(state, &next_cfg)?;
                     }
@@ -638,7 +640,7 @@ pub fn background(app: AppHandle, _cfg: PluginConfig) -> BoxFuture<'static, ()> 
                 if cfg.plugins.is_plugin_disabled(PLUGIN_ID) {
                     0
                 } else {
-                    cfg.plugins.mirage.auto_dream_minutes
+                    cfg.plugins.mirage().auto_dream_minutes
                 }
             };
             if minutes == 0 {

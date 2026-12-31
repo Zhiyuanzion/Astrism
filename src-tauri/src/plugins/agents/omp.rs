@@ -83,6 +83,9 @@ pub fn extra_turn_args(plugin_cfg: &AgentPluginConfig) -> Vec<String> {
 }
 
 pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: SPEC.plugin_id,
     commands: &["capabilities"],
     menu: &[],

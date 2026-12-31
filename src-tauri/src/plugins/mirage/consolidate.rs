@@ -571,22 +571,22 @@ pub async fn run_consolidation_cycle(
         return Ok(false);
     }
 
-    let target_model = if cfg.mirage.synthesis_provider != "magpie" {
-        crate::plugins::cli_synthesis::model_label(&cfg.mirage.synthesis_provider, &cfg.mirage.synthesis_cli_model)
-    } else if !cfg.mirage.synthesis_model.trim().is_empty() {
-        cfg.mirage.synthesis_model.trim().to_string()
+    let target_model = if cfg.mirage().synthesis_provider != "magpie" {
+        crate::plugins::cli_synthesis::model_label(&cfg.mirage().synthesis_provider, &cfg.mirage().synthesis_cli_model)
+    } else if !cfg.mirage().synthesis_model.trim().is_empty() {
+        cfg.mirage().synthesis_model.trim().to_string()
     } else {
         digest.brain_model.clone()
     };
 
     let secret = crate::plugins::gateway::selected_secret(&cfg, &target_model);
-    let cli_selected = cfg.mirage.synthesis_provider != "magpie";
+    let cli_selected = cfg.mirage().synthesis_provider != "magpie";
     let new_evidence = force || !digest.nexus_msgs.is_empty() || !digest.swarm_msgs.is_empty()
         || !digest.rollout_snippets.is_empty() || !digest.legacy_memories.is_empty();
     let llm_outcome = if new_evidence && prefer_llm && (cli_selected || crate::plugins::gateway::available(&cfg)) {
         let current_ref = &current;
         let digest_ref = &digest;
-        let config_ref = &cfg.mirage;
+        let config_ref = &cfg.mirage();
         // Explicit CLI choice never silently sends the private digest to the model gateway.
         let fallback = if cli_selected { "" } else { digest.brain_model.as_str() };
         run_llm_with_fallback(&target_model, fallback, &secret, |model| async move {
@@ -600,7 +600,7 @@ pub async fn run_consolidation_cycle(
     let finished_at_ms = now_ms();
     // Compare under the write lock after inference. An edit or reset always wins.
     let live = state.config.read().await;
-    if live.plugins.is_plugin_disabled(PLUGIN_ID) || live.plugins.mirage != cfg.mirage {
+    if live.plugins.is_plugin_disabled(PLUGIN_ID) || live.plugins.mirage() != cfg.mirage() {
         return Err("记忆配置已改变，已丢弃本轮旧结果".into());
     }
     let mut guard = state.mirage_state.write().await;

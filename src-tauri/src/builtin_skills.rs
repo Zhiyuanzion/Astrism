@@ -103,7 +103,7 @@ pub async fn sync_builtin_skills(plugins_cfg: &PluginConfig) {
     for skill in ALL_BUILTIN_SKILLS {
         if let Err(err) = crate::plugins::magpie::library::register_builtin_skill(
             plugins_cfg,
-            &plugins_cfg.magpie,
+            &plugins_cfg.magpie(),
             skill.id,
             skill.content,
         )

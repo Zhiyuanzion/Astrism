@@ -24,14 +24,19 @@ struct RegisteredTool {
     schema: fn() -> Value,
     enabled: fn(&crate::plugins::PluginConfig) -> bool,
     confirmation: fn(&Value) -> bool,
+    native_schema: fn(&mut Value),
+    normalize_args: fn(&NativeScope, &mut serde_json::Map<String, Value>) -> Result<(), String>,
     dispatch: ToolDispatch,
 }
+
+fn noop_native_schema(_: &mut Value) {}
+fn noop_normalize_args(_: &NativeScope, _: &mut serde_json::Map<String, Value>) -> Result<(), String> { Ok(()) }
 
 #[path = "plugins/lumen/native_tools.rs"]
 mod lumen_tools;
 #[path = "plugins/mirage/native_tools.rs"]
 mod mirage_tools;
-#[path = "commands/project_arch/native_tools.rs"]
+#[path = "plugins/iris/native_tools.rs"]
 mod iris_tools;
 #[path = "commands/stella/galaxia/native_tools.rs"]
 mod galaxia_tools;
@@ -274,12 +279,6 @@ pub(crate) fn native_definitions(cfg: &crate::plugins::PluginConfig) -> Vec<Valu
         let name = tool.name.to_owned();
         let mut def = (tool.schema)();
         if let Some(props) = def["inputSchema"]["properties"].as_object_mut() {
-            if name == "mirage_search" {
-                props.insert("scope".into(), json!({
-                    "type":"string", "enum":["global", "native", "all"],
-                    "description":"仅查询共享记忆与 Aureole 专属记忆，可进一步缩小范围。"
-                }));
-            }
             for key in ["session_id", "cwd", "agent"] {
                 // A Galaxia task's agent (as opposed to iris_edit_intent
                 // actor) remains a normal model argument.
@@ -290,11 +289,9 @@ pub(crate) fn native_definitions(cfg: &crate::plugins::PluginConfig) -> Vec<Valu
                 task_props.remove("cwd");
             }
         }
+        (tool.native_schema)(&mut def);
         let mut description = def["description"].as_str().unwrap_or_default().to_owned();
         description.push_str("。项目目录与所属会话由 Aureole 当前工作上下文提供，不接受跨项目路由。");
-        if name == "galaxia_disperse" {
-            description.push_str(" preview_only 仅预览，不派发任务。");
-        }
         Some(json!({"type":"function","function":{
             "name":name,
             "description":description,
@@ -352,27 +349,21 @@ pub(crate) fn validate_project_path(cwd: &Path, raw: &str) -> Result<(), String>
 /// persisted. Never trust a model-supplied session id, agent, or alternate
 /// checkout (including per-worker cwd overrides).
 fn normalize_native_args(scope: &NativeScope, name: &str, args: Value) -> Result<Value, String> {
-    if plugin_for(name).is_none() {
-        return Err(format!("未知原生插件工具: {name}"));
-    }
+    let tool = registered_tool(name).ok_or_else(|| format!("未知原生插件工具: {name}"))?;
     let mut obj = args.as_object().cloned().ok_or("工具参数必须是 JSON 对象")?;
     let session = &scope.session_id;
-    if name == "mirage_search" && obj.get("scope").is_some_and(|value| {
-        !matches!(value.as_str(), Some("global" | "native" | "all"))
-    }) {
-        return Err("只能检索共享记忆和 Aureole 专属记忆".into());
-    }
     if let Some(sid) = obj.remove("session_id") {
         if sid.as_str() != Some(session.as_str()) {
             return Err("不能指定其它会话；使用当前 Aureole 会话".into());
         }
     }
-    let project_tool = registered_tool(name).is_some_and(|tool| tool.project);
+    let project_tool = tool.project;
     if let Some(dir) = obj.remove("cwd") {
         if dir.as_str() != scope.cwd.as_deref() {
             return Err("不能指定其它项目目录；使用当前 Aureole 项目".into());
         }
     }
+    let mut project_dir: Option<&str> = None;
     if project_tool {
         let dir = scope.cwd.as_deref().ok_or("当前没有选定项目目录，请先在 Astrism 打开目标项目")?;
         let cwd = Path::new(dir);
@@ -397,38 +388,11 @@ fn normalize_native_args(scope: &NativeScope, name: &str, args: Value) -> Result
                 }
             }
         }
-        if name == "iris_edit_intent" {
-            validate_project_path(cwd, obj.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?)?;
-            if let Some(agent) = obj.remove("agent") {
-                if agent.as_str() != Some(scope.agent.as_str()) {
-                    return Err("不能代替其它 Agent 上报修改".into());
-                }
-            }
-            obj.insert("agent".into(), json!(scope.agent));
-        }
-        if name == "lumen_update_state" {
-            if let Some(files) = obj.get("files") {
-                for path in files.as_array().ok_or("files 必须是路径数组")? {
-                    validate_project_path(cwd, path.as_str().ok_or("文件路径必须为字符串")?)?;
-                }
-            }
-            if let Some(trail) = obj.get_mut("trail_entry").and_then(Value::as_object_mut) {
-                if let Some(files) = trail.get("files") {
-                    for path in files.as_array().ok_or("trail_entry.files 必须是路径数组")? {
-                        validate_project_path(cwd, path.as_str().ok_or("文件路径必须为字符串")?)?;
-                    }
-                }
-                if let Some(actor) = trail.remove("actor") {
-                    if actor.as_str() != Some(scope.agent.as_str()) {
-                        return Err("不能代替其它 Agent 写入工作轨迹".into());
-                    }
-                }
-                trail.insert("actor".into(), json!(scope.agent));
-            }
-        }
+        project_dir = Some(dir);
+    }
+    (tool.normalize_args)(scope, &mut obj)?;
+    if let Some(dir) = project_dir {
         obj.insert("cwd".into(), json!(dir));
-        obj.insert("session_id".into(), json!(session));
-    } else if name == "iris_render" {
         obj.insert("session_id".into(), json!(session));
     }
     Ok(Value::Object(obj))

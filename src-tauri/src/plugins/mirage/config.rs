@@ -161,7 +161,7 @@ pub fn parse_bool_value(val: &Value, field: &str) -> Result<bool, String> {
 }
 
 pub fn settings(cfg: &PluginConfig) -> Value {
-    let c = &cfg.mirage;
+    let c = &cfg.mirage();
     json!({
         "takeover_nexus": bool_str(c.takeover_nexus),
         "unified_memory": bool_str(c.unified_memory),
@@ -180,7 +180,7 @@ pub fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
     let obj = patch
         .as_object()
         .ok_or_else(|| "Mirage 设置格式不正确".to_string())?;
-    let mut next = cfg.mirage.clone();
+    let mut next = cfg.mirage().clone();
     for (key, value) in obj {
         match key.as_str() {
             "takeover_nexus" => next.takeover_nexus = parse_bool_value(value, key)?,
@@ -246,7 +246,7 @@ pub fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
             _ => return Err(format!("Mirage 不支持设置项 {key}")),
         }
     }
-    cfg.mirage = next;
+    cfg.set_mirage(next);
     Ok(())
 }
 
@@ -271,7 +271,7 @@ pub fn canonical_target_key(raw: &str) -> String {
 }
 
 pub fn is_taking_over_stella(cfg: &PluginConfig) -> bool {
-    !cfg.is_plugin_disabled(PLUGIN_ID) && cfg.mirage.takeover_nexus
+    !cfg.is_plugin_disabled(PLUGIN_ID) && cfg.mirage().takeover_nexus
 }
 
 pub fn is_enabled_for_target(cfg: &PluginConfig, target: &str) -> bool {
@@ -282,7 +282,7 @@ pub fn is_enabled_for_target(cfg: &PluginConfig, target: &str) -> bool {
     if key.is_empty() {
         return false;
     }
-    if let Some(&enabled) = cfg.mirage.apply_agents.get(&key) {
+    if let Some(&enabled) = cfg.mirage().apply_agents.get(&key) {
         return enabled;
     }
     if key == STELLA_TARGET {
@@ -290,7 +290,7 @@ pub fn is_enabled_for_target(cfg: &PluginConfig, target: &str) -> bool {
     } else if is_builtin_target(&key) {
         false
     } else {
-        cfg.mirage.default_for_custom
+        cfg.mirage().default_for_custom
     }
 }
 
@@ -299,7 +299,7 @@ pub fn is_source_enabled_for_target(cfg: &PluginConfig, target: &str) -> bool {
     if key.is_empty() {
         return false;
     }
-    if let Some(&enabled) = cfg.mirage.source_agents.get(&key) {
+    if let Some(&enabled) = cfg.mirage().source_agents.get(&key) {
         return enabled;
     }
     true

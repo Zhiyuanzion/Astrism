@@ -457,7 +457,7 @@ pub(crate) async fn send(
                 &state.config_path,
                 &session.id,
                 &session.cwd,
-                cfg.plugins.lumen.max_prompt_chars.clamp(1200, 4000),
+                cfg.plugins.lumen().max_prompt_chars.clamp(1200, 4000),
             );
             if !session_ctx.trim().is_empty() {
                 trace.stage("Lumen · 会话上下文", "生成应用上下文", "injected", session_ctx.chars().count(), "", Some(&session_ctx));

@@ -17,7 +17,7 @@ pub fn prompt_items<'a>(
 pub fn context_index(cfg:&PluginConfig,state:&MirageState,target:&str) -> String {
     if !is_enabled_for_target(cfg, target) { return String::new(); }
     let target = canonical_target_key(target);
-    let mut budget = cfg.mirage.max_prompt_chars.min(1600);
+    let mut budget = cfg.mirage().max_prompt_chars.min(1600);
     let mut lines = Vec::new();
     let summary = strip_injected_memory_blocks(&state.summary_md).split_whitespace().collect::<Vec<_>>().join(" ");
     if !summary.is_empty() && budget > 20 {
@@ -147,12 +147,12 @@ pub fn render_prompt(
     query_aware: bool,
 ) -> Option<String> {
     let summary = strip_injected_memory_blocks(&mirage.summary_md);
-    let cross_brief = if cfg.mirage.unified_memory {
+    let cross_brief = if cfg.mirage().unified_memory {
         strip_injected_memory_blocks(&mirage.cross_agent_brief)
     } else {
         String::new()
     };
-    let budget = cfg.mirage.max_prompt_chars.min(16000);
+    let budget = cfg.mirage().max_prompt_chars.min(16000);
     let key = key
         .replace('&', "&amp;")
         .replace('<', "&lt;")

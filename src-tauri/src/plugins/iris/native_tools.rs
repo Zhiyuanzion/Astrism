@@ -15,7 +15,7 @@ async fn handle_iris_render(
 
     let tier = opt_str(&args, "tier")
         .map(|t| t.to_ascii_lowercase())
-        .unwrap_or_else(|| cfg.plugins.iris.tier.clone());
+        .unwrap_or_else(|| cfg.plugins.iris().tier.clone());
     if !matches!(tier.as_str(), "light" | "standard" | "boost") {
         return Err(ToolError::Execution(format!(
             "iris_render 参数 tier 仅支持 light、standard 或 boost（收到：{tier}）"
@@ -166,6 +166,23 @@ async fn handle_project_features(backend: &Backend, args: Value) -> Result<Value
             Ok(result)
 }
 
+fn iris_render_normalize_args(scope: &NativeScope, obj: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    obj.insert("session_id".into(), json!(scope.session_id));
+    Ok(())
+}
+
+fn iris_edit_intent_normalize_args(scope: &NativeScope, obj: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    let cwd = Path::new(scope.cwd.as_deref().unwrap_or(""));
+    validate_project_path(cwd, obj.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?)?;
+    if let Some(agent) = obj.remove("agent") {
+        if agent.as_str() != Some(scope.agent.as_str()) {
+            return Err("不能代替其它 Agent 上报修改".into());
+        }
+    }
+    obj.insert("agent".into(), json!(scope.agent));
+    Ok(())
+}
+
 pub(super) const TOOLS: &[RegisteredTool] = &[
     RegisteredTool {
         name: "iris_render", plugin: "iris", native_only: false, project: false,
@@ -210,6 +227,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("iris"),
         confirmation: |_| false,
+        native_schema: noop_native_schema,
+        normalize_args: iris_render_normalize_args,
         dispatch: |backend, args, sid| Box::pin(handle_iris_render(backend, args, sid)),
     },
     RegisteredTool {
@@ -257,6 +276,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("iris"),
         confirmation: |_| true,
+        native_schema: noop_native_schema,
+        normalize_args: iris_edit_intent_normalize_args,
         dispatch: |backend, args, sid| Box::pin(handle_iris_edit_intent(backend, args, sid)),
     },
     RegisteredTool {
@@ -264,6 +285,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         schema: || json!({"name":"iris_project_features","description":"查询当前工作树的 Iris 功能、用途和源码依据。不传 reference 返回可分页目录；再用返回的 reference 展开一个功能、与其文件匹配的 Lumen 记录及当前会话关联。不会调用模型或执行项目代码。","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"reference":{"type":"object","description":"目录条目随附的 reference 原样传入"}},"additionalProperties":false}}),
         enabled: |cfg| !cfg.is_plugin_disabled("iris"),
         confirmation: |_| false,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend, args, _sid| Box::pin(handle_project_features(backend, args)),
     },
 ];

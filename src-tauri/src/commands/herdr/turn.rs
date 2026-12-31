@@ -75,7 +75,8 @@ pub fn pi_cli_entry() -> Option<String> {
 pub fn prepare_project_argv(
     agent: &str, cli: &str, cwd: &str, argv: &mut Vec<String>,
 ) -> Result<(), String> {
-    if !matches!(agent, "codex" | "claude") {
+    let adapter = crate::commands::agents::adapter_for(agent);
+    if !adapter.uses_native_project_exec() {
         return Ok(());
     }
     let cwd = cwd.trim();
@@ -83,8 +84,8 @@ pub fn prepare_project_argv(
         if !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
             return Err(format!("项目目录不可用，请重新选择项目：{cwd}"));
         }
-        if agent == "codex" && argv.get(1).is_some_and(|a| a == "exec") {
-            argv.splice(2..2, ["--cd".into(), cwd.into()]);
+        if let Some(flag) = adapter.project_cwd_exec_flag().filter(|_| argv.get(1).is_some_and(|a| a == "exec")) {
+            argv.splice(2..2, [flag.to_string(), cwd.into()]);
         }
     }
     let cmd = crate::commands::approvals::native_command_with_path(agent, Some(cli))?;
@@ -113,11 +114,9 @@ pub fn local_agent_command(
         let trimmed = plugin_cfg.cli_path.trim();
         (!trimmed.is_empty()).then_some(trimmed)
     };
-    let (executable, prefix) = if agent == "omp" {
-        crate::commands::agents::omp::resolve_launch(configured_cli)
-    } else {
-        (PathBuf::from(argv.first().ok_or("Agent 缺少启动命令")?), Vec::new())
-    };
+    let argv0 = argv.first().ok_or("Agent 缺少启动命令")?;
+    let (executable, prefix) =
+        crate::commands::agents::adapter_for(agent).resolve_launch_argv0(configured_cli, argv0);
     let mut cmd = Command::new(executable);
     cmd.args(&prefix).args(&argv[1..]);
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) { cmd.current_dir(dir); }
@@ -213,9 +212,10 @@ pub async fn run_prepared_headless_turn(
         ephemeral,
         prompt: &effective_prompt,
     };
+    let adapter = crate::commands::agents::adapter_for(agent);
     let pi_entry = if !plugin_cfg.cli_path.trim().is_empty()
         && Path::new(plugin_cfg.cli_path.trim()).is_file()
-        && normalize_agent_key(agent) == "pi"
+        && adapter.uses_entry_script()
     {
         Some(plugin_cfg.cli_path.trim().to_string())
     } else {
@@ -239,35 +239,36 @@ pub async fn run_prepared_headless_turn(
     #[cfg(windows)]
     let argv = {
         let mut argv = argv;
-        if !custom && matches!(agent, "claude" | "dsh") {
-            if let Some(bin) = find_agent_executable_with_plugin(agent, &plugin_cfg)
-                .filter(|p| p.ends_with(".cmd"))
-            {
+        if !custom {
+            let bin_cmd = find_agent_executable_with_plugin(agent, &plugin_cfg)
+                .filter(|p| p.ends_with(".cmd"));
+            let shim_bin = bin_cmd.filter(|_| adapter.windows_shim_exe().is_some() || adapter.windows_shim_script().is_some());
+            if let Some(bin) = shim_bin {
                 let modules = Path::new(&bin).parent().unwrap_or(Path::new(".")).join("node_modules");
-                let claude = modules.join("@anthropic-ai/claude-code/bin/claude.exe");
-                let dsh = modules.join("@deepseek-ai/dsh/lib/bin.js");
-                if agent == "claude" && claude.is_file() {
-                    argv[0] = claude.to_string_lossy().into_owned();
-                } else if agent == "dsh" && dsh.is_file() {
-                    argv[0] = "node".to_string();
-                    argv.insert(1, dsh.to_string_lossy().into_owned());
+                if let Some(rel) = adapter.windows_shim_exe() {
+                    let exe = modules.join(rel);
+                    if exe.is_file() {
+                        argv[0] = exe.to_string_lossy().into_owned();
+                    }
+                } else if let Some(rel) = adapter.windows_shim_script() {
+                    let script = modules.join(rel);
+                    if script.is_file() {
+                        argv[0] = "node".to_string();
+                        argv.insert(1, script.to_string_lossy().into_owned());
+                    }
                 }
             } else if !plugin_cfg.cli_path.trim().is_empty()
                 && Path::new(plugin_cfg.cli_path.trim()).is_file()
+                && adapter.overrides_cli_argv0()
             {
                 argv[0] = plugin_cfg.cli_path.trim().to_string();
             }
-        } else if !custom && !plugin_cfg.cli_path.trim().is_empty()
-            && Path::new(plugin_cfg.cli_path.trim()).is_file()
-            && normalize_agent_key(agent) != "pi"
-        {
-            argv[0] = plugin_cfg.cli_path.trim().to_string();
         }
         argv
     };
     let mut argv = argv;
     let canonical = normalize_agent_key(agent);
-    let native_project = !custom && matches!(canonical.as_str(), "claude" | "codex");
+    let native_project = !custom && adapter.uses_native_project_exec();
     if native_project {
         prepare_project_argv(&canonical, &plugin_cfg.cli_path, cwd.unwrap_or_default(), &mut argv)?;
     }
@@ -279,22 +280,10 @@ pub async fn run_prepared_headless_turn(
     let (stdout, stderr, exit, timed_out) =
         if !use_fixture && (native_project || bridge.is_some() || matches!(limit, TurnLimit::Collaboration)) {
             let bridge_session_id = agent_session_id.map(str::trim).unwrap_or("");
-            let mut _mcp_cfg = None;
-            let canonical = normalize_agent_key(agent);
-            if let Some(bridge) = bridge.filter(|_| canonical == "codex") {
-                let extra = bridge.codex_mcp_args(bridge_session_id);
-                let insert_at = argv
-                    .iter()
-                    .position(|a| a == "--")
-                    .unwrap_or_else(|| argv.len().saturating_sub(1));
-                argv.splice(insert_at..insert_at, extra);
-            } else if let Some(bridge) = bridge.filter(|_| canonical == "claude") {
-                let cfg_guard = bridge.write_claude_mcp_config(bridge_session_id)?;
-                let extra = crate::plugins::agents::claude::mcp_args(cfg_guard.path());
-                let insert_at = argv.len().saturating_sub(1);
-                argv.splice(insert_at..insert_at, extra);
-                _mcp_cfg = Some(cfg_guard);
-            }
+            let mut _mcp_cfg = match bridge {
+                Some(bridge) => adapter.inject_mcp_bridge_args(bridge, bridge_session_id, &mut argv)?,
+                None => None,
+            };
             let mut cmd = local_agent_command(&argv, if custom { "custom" } else { &canonical }, cwd, &plugin_cfg)?;
             if let Some(bridge) = bridge { bridge.apply_env(&mut cmd, bridge_session_id); }
             let out = long_turn::run(cmd).await?;
@@ -325,9 +314,8 @@ pub async fn run_prepared_headless_turn(
                 .unwrap_or(0);
             (stdout, stderr, exit, res["timed_out"] == true)
         };
-    if !custom && agent == "dsh" && stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|ev| ev["type"] == "final" && ev["reason"]["error"].is_object()) {
-        return Err("DSH 未完成回复，请检查本机配置与额度".into());
+    if !custom {
+        adapter.check_turn_stdout(&stdout)?;
     }
     let mut result = if custom {
         AgentTurnResult { reply: stdout.trim().to_string(), mode: "text".into(), ..Default::default() }
@@ -699,7 +687,7 @@ pub async fn dispatch_chat_inner(
         }
     };
     usage.finish_traced(result.as_ref().map_err(String::as_str), &trace);
-    if result.is_ok() && !custom && (matches!(key, "codex" | "claude") || adapter.streams()) {
+    if result.is_ok() && !custom && adapter.commit_context_on_turn_result() {
         crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
     }
     match &result {

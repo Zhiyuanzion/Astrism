@@ -427,7 +427,7 @@ fn build_input(root: &Path, agent: &str, text: &str, ids: &[String]) -> Result<P
                 }
             }
             receipt["source"] = json!("image");
-            if canonical == "agy" {
+            if crate::commands::agents::adapter_for(canonical).keeps_image_path_in_receipt() {
                 receipt["path"] = json!(m.path);
             }
             images.push(m.path);
@@ -447,7 +447,7 @@ fn build_input(root: &Path, agent: &str, text: &str, ids: &[String]) -> Result<P
         prompt.push_str(&format!("\n[Panel附件:{id}] {receipt}"));
     }
     // Pi/OMP parse positional @files. A user prompt is never a file argument.
-    if matches!(canonical, "pi" | "omp") && (prompt.starts_with('@') || prompt.starts_with('-')) {
+    if crate::commands::agents::adapter_for(canonical).escapes_positional_at_prompt() && (prompt.starts_with('@') || prompt.starts_with('-')) {
         prompt.insert_str(0, "用户消息：");
     }
     Ok(Prepared { prompt, images })

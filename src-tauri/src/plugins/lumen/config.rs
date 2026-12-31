@@ -150,7 +150,7 @@ pub fn parse_bool_value(val: &Value, field: &str) -> Result<bool, String> {
 }
 
 pub fn settings(cfg: &PluginConfig) -> Value {
-    let c = &cfg.lumen;
+    let c = &cfg.lumen();
     json!({
         "auto_track_git": bool_str(c.auto_track_git),
         "auto_extract_requirements": bool_str(c.auto_extract_requirements),
@@ -169,7 +169,7 @@ pub fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
     let obj = patch
         .as_object()
         .ok_or_else(|| "Lumen 设置格式不正确".to_string())?;
-    let mut next = cfg.lumen.clone();
+    let mut next = cfg.lumen().clone();
     for (key, value) in obj {
         match key.as_str() {
             "auto_track_git" => next.auto_track_git = parse_bool_value(value, key)?,
@@ -219,7 +219,7 @@ pub fn configure(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
             _ => return Err(format!("Lumen 不支持设置项 {key}")),
         }
     }
-    cfg.lumen = next;
+    cfg.set_lumen(next);
     Ok(())
 }
 

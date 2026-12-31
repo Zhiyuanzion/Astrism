@@ -703,7 +703,8 @@ pub async fn resolve_synthesis_model(
     session_model: Option<&str>,
     cwd: Option<&str>,
 ) -> String {
-    let explicit = cfg.lumen.synthesis_model.trim();
+    let lumen_cfg = cfg.lumen();
+    let explicit = lumen_cfg.synthesis_model.trim();
     if !explicit.is_empty() {
         return explicit.to_string();
     }
@@ -731,17 +732,18 @@ pub async fn resolve_synthesis_model(
 pub async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, cwd: &str, messages: Vec<Value>) -> Result<String, String> {
     let scope = format!("lumen:{}", normalize_cwd(cwd));
     let (live, mut changed) = crate::plugins::permit(state, &PLUGIN, None).await?;
-    if live.lumen != cfg.lumen {
+    if live.lumen() != cfg.lumen() {
         return Err("Lumen 设置已更新".into());
     }
+    let lumen_cfg = cfg.lumen();
     tokio::select! {
         biased;
         _ = changed.changed() => Err("Lumen 设置已更新".into()),
         result = crate::plugins::cli_synthesis::synthesize(
             state,
-            &cfg.lumen.synthesis_provider,
-            &cfg.lumen.synthesis_cli_path,
-            &cfg.lumen.synthesis_cli_model,
+            &lumen_cfg.synthesis_provider,
+            &lumen_cfg.synthesis_cli_path,
+            &lumen_cfg.synthesis_cli_model,
             &scope,
             messages,
         ) => result,

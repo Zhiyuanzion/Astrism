@@ -91,8 +91,8 @@ pub fn collect_native_sources(config: &Path, mut sessions: Vec<AgentChatSession>
 pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current: &MirageState, force: bool) -> SourceDigest {
     let allow_nexus = is_source_enabled_for_target(cfg, "nexus");
     let allow_swarm = is_source_enabled_for_target(cfg, "swarm");
-    let scan_agent_logs = cfg.mirage.scan_agent_logs;
-    let source_map = cfg.mirage.source_agents.clone();
+    let scan_agent_logs = cfg.mirage().scan_agent_logs;
+    let source_map = cfg.mirage().source_agents.clone();
     let after = if force { 0 } else { current.last_source_watermark_ms };
     let native_after = if force { 0 } else { current.last_native_watermark_ms };
     let allow_native = scan_agent_logs && is_source_enabled_for_target(cfg, "native");
@@ -613,7 +613,7 @@ pub async fn try_llm_synthesis(
             .map_err(|e| sanitize_extraction_error_with_secret(&e, &secret))?
     } else {
         let (live, mut changed) = crate::plugins::permit(state, &PLUGIN, None).await?;
-        if &live.mirage != config {
+        if &live.mirage() != config {
             return Err("Mirage 设置已更新".into());
         }
         tokio::select! {

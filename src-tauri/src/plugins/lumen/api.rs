@@ -70,7 +70,7 @@ pub fn state_payload(config_path: &Path, cfg: &PluginConfig, state: &LumenState)
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let stitched_trail =
-        stitch_project_work_trail(config_path, state, cfg.lumen.max_trail_items);
+        stitch_project_work_trail(config_path, state, cfg.lumen().max_trail_items);
     let trail_count = stitched_trail.len();
     json!({
         "cwd": state.cwd,
@@ -452,7 +452,7 @@ pub fn invoke<'a>(
                     &args.title,
                     args.detail.as_deref().unwrap_or(""),
                     args.files.unwrap_or_default(),
-                    cfg.lumen.max_trail_items,
+                    cfg.lumen().max_trail_items,
                 )?;
                 Ok(state_payload(&state.config_path, cfg, &updated))
             }
@@ -477,7 +477,7 @@ pub fn invoke<'a>(
                 let cwd = resolve_cwd(state, args.cwd.as_deref()).await;
                 let max_chars = args
                     .max_chars
-                    .unwrap_or(cfg.lumen.max_prompt_chars)
+                    .unwrap_or(cfg.lumen().max_prompt_chars)
                     .clamp(200, 12000);
                 let prompt = format_prompt_context(&state.config_path, &cwd, max_chars);
                 Ok(json!({
@@ -578,7 +578,7 @@ pub fn invoke<'a>(
                     json!({ "role": "system", "content": system_prompt }),
                     json!({ "role": "user", "content": user_prompt }),
                 ];
-                let reply = if cfg.lumen.synthesis_provider == "magpie" {
+                let reply = if cfg.lumen().synthesis_provider == "magpie" {
                     let model = resolve_synthesis_model(state, cfg, None, Some(&cwd)).await;
                     if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
                     crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
@@ -586,7 +586,7 @@ pub fn invoke<'a>(
                     synthesize_cli(state, cfg, &cwd, llm_messages).await?
                 };
                 let parsed = parse_project_synthesis(&reply).map_err(|e| {
-                    if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
+                    if cfg.lumen().synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
                 })?;
 
                 let now = now_ms();
@@ -658,7 +658,7 @@ pub fn invoke<'a>(
                         &session_id,
                         "",
                         &data,
-                        cfg.lumen.max_trail_items,
+                        cfg.lumen().max_trail_items,
                     );
                 }
                 Ok(session_state_payload(&data))
@@ -779,7 +779,7 @@ pub fn invoke<'a>(
                 if title.is_empty() {
                     return Err("工作轨迹标题不能为空".to_string());
                 }
-                let cap = cfg.lumen.max_trail_items.clamp(10, 500);
+                let cap = cfg.lumen().max_trail_items.clamp(10, 500);
                 let files = sanitize_files(args.files.unwrap_or_default());
                 let now = now_ms();
                 let event = WorkTrailEvent {
@@ -1014,7 +1014,7 @@ pub fn invoke<'a>(
                     json!({ "role": "system", "content": system_prompt }),
                     json!({ "role": "user", "content": user_prompt }),
                 ];
-                let reply = if cfg.lumen.synthesis_provider == "magpie" {
+                let reply = if cfg.lumen().synthesis_provider == "magpie" {
                     let session_model_opt = session_meta.as_ref().and_then(|s| s.model.as_deref());
                     let model = resolve_synthesis_model(
                         state,
@@ -1029,7 +1029,7 @@ pub fn invoke<'a>(
                     synthesize_cli(state, cfg, &cwd, llm_messages).await?
                 };
                 let parsed = parse_session_synthesis(&reply).map_err(|e| {
-                    if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
+                    if cfg.lumen().synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
                 })?;
 
                 let now = now_ms();
@@ -1087,7 +1087,7 @@ pub fn invoke<'a>(
                     agent_hint,
                     &data,
                 ) {
-                    upsert_edit_trail_vec(&mut data.trail, ev, cfg.lumen.max_trail_items);
+                    upsert_edit_trail_vec(&mut data.trail, ev, cfg.lumen().max_trail_items);
                 }
                 save_session_state_unlocked(&state.config_path, &data)?;
                 if !data.cwd.trim().is_empty() {
@@ -1097,7 +1097,7 @@ pub fn invoke<'a>(
                         &data.session_id,
                         agent_hint,
                         &data,
-                        cfg.lumen.max_trail_items,
+                        cfg.lumen().max_trail_items,
                     );
                 }
                 Ok(session_state_payload(&data))
@@ -1109,7 +1109,7 @@ pub fn invoke<'a>(
 
 pub fn background(app: AppHandle, cfg: PluginConfig) -> BoxFuture<'static, ()> {
     Box::pin(async move {
-        if !cfg.lumen.auto_track_git {
+        if !cfg.lumen().auto_track_git {
             std::future::pending::<()>().await;
             return;
         }

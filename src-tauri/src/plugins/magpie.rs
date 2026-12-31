@@ -991,6 +991,9 @@ fn apply(cfg: &mut Config, patch: Patch) -> Result<(), String> {
 }
 
 pub(super) const PLUGIN: super::Plugin = super::Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: true,
     id: "magpie",
     commands: &[
         "quotas",
@@ -1003,16 +1006,21 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
     menu: &[],
     settings: |all| {
         json!({
-            "url": all.magpie.magpie_url,
-            "hasToken": !all.magpie.magpie_token.is_empty(),
-            "cliPath": all.magpie.magpie_cli_path,
-            "configDir": all.magpie.magpie_config_dir,
+            "url": all.magpie().magpie_url,
+            "hasToken": !all.magpie().magpie_token.is_empty(),
+            "cliPath": all.magpie().magpie_cli_path,
+            "configDir": all.magpie().magpie_config_dir,
         })
     },
-    configure: |all, patch| apply(&mut all.magpie, super::decode(patch)?),
+    configure: |all, patch| {
+        let mut cfg = all.magpie();
+        apply(&mut cfg, super::decode(patch)?)?;
+        all.set_magpie(cfg);
+        Ok(())
+    },
     invoke: |state, all, command, input| {
         Box::pin(async move {
-            let mut cfg = all.magpie.clone();
+            let mut cfg = all.magpie().clone();
             if command == "test" {
                 apply(&mut cfg, super::decode(input)?)?;
                 let url = cfg.magpie_url.clone();
@@ -1039,7 +1047,7 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
     background: |app, all| {
         Box::pin(async move {
             use tauri::Manager;
-            let cfg = all.magpie;
+            let cfg = all.magpie();
             let status = async {
                 let state = app.state::<AppState>();
                 loop {
@@ -1062,3 +1070,10 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
         })
     },
 };
+
+impl crate::plugins::PluginConfig {
+    pub(crate) fn magpie(&self) -> Config {
+        self.flat_typed(&["magpie_url", "magpie_token", "magpie_cli_path", "magpie_config_dir"])
+    }
+    pub(crate) fn set_magpie(&mut self, v: Config) { self.set_flat_typed(&v); }
+}

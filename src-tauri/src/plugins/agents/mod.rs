@@ -217,6 +217,12 @@ pub struct AgentPluginSpec {
     pub mcp_transport: &'static str,
 }
 
+impl AgentPluginSpec {
+    pub fn is_in_process(&self) -> bool {
+        self.adapter.map(|get| (get)().in_process_runtime()).unwrap_or(false)
+    }
+}
+
 pub type DiscoveryFn = fn(&std::path::Path, Option<&std::path::Path>, &mut usize, &mut Vec<Value>, &mut std::collections::HashSet<String>);
 
 pub const ALL_SPECS: &[AgentPluginSpec] = &[
@@ -293,7 +299,7 @@ pub(crate) struct AgentPackage {
 }
 
 pub(crate) fn external_spec(id: &str) -> Option<&'static AgentPluginSpec> {
-    ALL_SPECS.iter().find(|s| s.agent_key != "native" && s.plugin_id == id)
+    ALL_SPECS.iter().find(|s| !s.is_in_process() && s.plugin_id == id)
 }
 
 impl AgentPackage {

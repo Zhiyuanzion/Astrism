@@ -6,6 +6,8 @@ pub static AUREOLE_ADAPTER: AureoleAdapter = AureoleAdapter;
 pub struct AureoleAdapter;
 
 impl crate::commands::agents::AgentAdapter for AureoleAdapter {
+    fn in_process_runtime(&self) -> bool { true }
+
     fn key(&self) -> &'static str {
         "native"
     }
@@ -70,6 +72,9 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     supports_native_system_prompt: true, supports_catalog: true, mcp_transport: "none",
 };
 pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: SPEC.plugin_id, commands: &["capabilities"], menu: &[],
     settings: |all| settings_value(&all.agents.native),
     configure: |all, patch| apply_patch(&SPEC, &mut all.agents.native, crate::plugins::decode(patch)?),

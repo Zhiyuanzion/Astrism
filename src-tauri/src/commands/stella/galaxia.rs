@@ -304,7 +304,7 @@ fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<String, String> {
             let pid = agent_plugins::plugin_id_for(key).unwrap_or(key);
             return Err(format!("插件 {pid} 已停用，请在插件面板启用"));
         }
-        if key == "native" && !crate::plugins::gateway::available(&cfg.plugins) {
+        if crate::commands::agents::adapter_for(key).in_process_runtime() && !crate::plugins::gateway::available(&cfg.plugins) {
             return Err("Aureole 需要配置模型网关".into());
         }
         return Ok(key.to_string());
@@ -347,7 +347,7 @@ fn pick_lead_agent(
 ) -> Result<String, String> {
     if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         let key = check_agent_enabled(cfg, raw)?;
-        if require_executable && key != "native" {
+        if require_executable && !crate::commands::agents::adapter_for(&key).in_process_runtime() {
             if let Some(custom) = find_custom_agent(cfg, &key) {
                 if !std::path::Path::new(&custom.command).is_file() {
                     return Err(format!("未找到 {} 可执行程序", custom.name));
@@ -368,7 +368,7 @@ fn pick_lead_agent(
     }
     if require_executable {
         for key in &candidates {
-            if key == "native" {
+            if crate::commands::agents::adapter_for(key).in_process_runtime() {
                 return Ok(key.clone());
             }
             if let Some(custom) = find_custom_agent(cfg, key) {

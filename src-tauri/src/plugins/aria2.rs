@@ -925,6 +925,9 @@ fn apply(cfg: &mut Config, patch: Patch) -> Result<(), String> {
 }
 
 pub(super) const PLUGIN: super::Plugin = super::Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: "aria2",
     commands: &[
         "overview",
@@ -944,13 +947,18 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
     ],
     menu: &[("pauseAll", "暂停全部 aria2 任务")],
     settings: |all| {
-        let cfg = &all.aria2;
+        let cfg = all.aria2();
         json!({"url":cfg.aria2_rpc_url,"hasSecret":!cfg.aria2_secret.is_empty(),"dir":cfg.aria2_download_dir,"split":cfg.aria2_split})
     },
-    configure: |all, patch| apply(&mut all.aria2, super::decode(patch)?),
+    configure: |all, patch| {
+        let mut cfg = all.aria2();
+        apply(&mut cfg, super::decode(patch)?)?;
+        all.set_aria2(cfg);
+        Ok(())
+    },
     invoke: |state, all, command, input| {
         Box::pin(async move {
-            let mut cfg = all.aria2.clone();
+            let mut cfg = all.aria2();
             if command == "test" {
                 apply(&mut cfg, super::decode(input.clone())?)?;
             }
@@ -1037,7 +1045,7 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
     background: |app, all| {
         Box::pin(async move {
             use tauri::Manager;
-            let cfg = all.aria2;
+            let cfg = all.aria2();
             let status = async {
                 let state = app.state::<AppState>();
                 loop {
@@ -1060,3 +1068,9 @@ pub(super) const PLUGIN: super::Plugin = super::Plugin {
         })
     },
 };
+impl crate::plugins::PluginConfig {
+    pub(crate) fn aria2(&self) -> Config {
+        self.flat_typed(&["aria2_rpc_url", "aria2_secret", "aria2_download_dir", "aria2_split"])
+    }
+    pub(crate) fn set_aria2(&mut self, v: Config) { self.set_flat_typed(&v); }
+}

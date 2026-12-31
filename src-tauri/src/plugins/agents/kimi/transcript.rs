@@ -213,6 +213,16 @@ mod tests {
 }
 
 fn collect_provider(root: &Path, _: usize, files: &mut Vec<PathBuf>) { collect(root, files); }
-pub const SPEC: TranscriptSpec = TranscriptSpec {
-    root, parse, peek, collect: collect_provider, accepts: is_main_wire, titles: no_titles, find: Some(find),
-};
+fn native_titles(_agent: &str, sids: &[String]) -> std::collections::HashMap<String, String> {
+    sids.iter().filter_map(|sid| title(sid).map(|t| (sid.clone(), t))).collect()
+}
+
+fn find_chat_session(sid: &str, cwd: &str) -> Vec<PathBuf> {
+    find(sid, Some(cwd)).into_iter().collect()
+}
+
+fn prose_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    visible_prose(&value)
+}
+pub const SPEC: TranscriptSpec = TranscriptSpec { root, parse, peek, collect: collect_provider, accepts: is_main_wire, titles: no_titles, find: Some(find), terminal_markers: &["@moonshot-ai/kimi-code", "@moonshot-ai\\kimi-code"], terminal_stems: &["kimi"], owns_path: owns_session_path, delete_file: delete_session, native_titles: native_titles, find_chat_session: find_chat_session, prose_line: prose_line, grouping: GroupingKind::Directory, stem_member_name: false, preferred_read_path: default_read_path };

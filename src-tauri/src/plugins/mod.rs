@@ -26,7 +26,6 @@ use tauri::{
 use tokio::sync::watch;
 
 const API_VERSION: u32 = 2;
-const DEFAULT_DISABLED_PLUGINS: &[&str] = &[spark::PLUGIN_ID, "magpie", polarizer::PLUGIN_ID];
 const PLUGINS: &[Plugin] = &[
     magpie::PLUGIN,
     polarizer::PLUGIN,
@@ -47,42 +46,45 @@ const PLUGINS: &[Plugin] = &[
     agents::aureole::PLUGIN,
 ];
 
-fn is_default_disabled(id: &str) -> bool {
-    DEFAULT_DISABLED_PLUGINS.contains(&id)
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PluginConfig {
-    // Preserve the original on-disk fields. A general config save cannot
-    // overwrite these, even if made from a stale webview.
-    #[serde(flatten)]
-    pub(crate) magpie: magpie::Config,
-    pub(crate) gateway: gateway::Config,
-    #[serde(flatten)]
-    pub(crate) local_llm: local_llm::Config,
-    #[serde(flatten)]
-    aria2: aria2::Config,
-    #[serde(default)]
     pub agents: agents::AgentsConfig,
-    #[serde(default)]
-    pub lumen: lumen::Config,
-    #[serde(default)]
-    pub iris: iris::Config,
-    #[serde(default, alias = "rolllog_dreaming")]
-    pub mirage: mirage::Config,
-    #[serde(default, alias = "composer_predictions")]
-    pub spark: spark::Config,
-    pub(crate) trail_watch_disk: Option<bool>,
-    #[serde(default)]
     pub(crate) enabled_plugins: BTreeSet<String>,
-    #[serde(default)]
     pub(crate) disabled_plugins: BTreeSet<String>,
-    #[serde(default)]
     pub(crate) installed_agent_packages: BTreeMap<String, agents::AgentPackage>,
+    /// Plugin-owned settings: nested under plugin key or original top-level flat keys.
+    #[serde(flatten)]
+    pub(crate) plugin_states: BTreeMap<String, Value>,
 }
 
 impl PluginConfig {
+    pub(crate) fn typed<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> T {
+        self.typed_opt(key).unwrap_or_default()
+    }
+    pub(crate) fn typed_opt<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.plugin_states.get(key).and_then(|v| serde_json::from_value(v.clone()).ok())
+    }
+    pub(crate) fn typed_alias<T: serde::de::DeserializeOwned + Default>(&self, key: &str, alias: &str) -> T {
+        self.typed_opt(key).or_else(|| self.typed_opt(alias)).unwrap_or_default()
+    }
+    pub(crate) fn set_typed<T: Serialize>(&mut self, key: &str, value: &T) {
+        if let Ok(v) = serde_json::to_value(value) {
+            self.plugin_states.insert(key.to_string(), v);
+        }
+    }
+    pub(crate) fn flat_typed<T: serde::de::DeserializeOwned + Default>(&self, keys: &[&str]) -> T {
+        let map: serde_json::Map<String, Value> = self.plugin_states.iter()
+            .filter(|(k, _)| keys.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone())).collect();
+        serde_json::from_value(Value::Object(map)).unwrap_or_default()
+    }
+    pub(crate) fn set_flat_typed<T: Serialize>(&mut self, value: &T) {
+        if let Ok(Value::Object(obj)) = serde_json::to_value(value) {
+            for (k, v) in obj { self.plugin_states.insert(k, v); }
+        }
+    }
+
     pub(crate) fn agent_config(&self, agent: &str) -> agents::AgentPluginConfig {
         self.agents.get(agent).cloned().unwrap_or_default()
     }
@@ -91,9 +93,12 @@ impl PluginConfig {
         agents::external_spec(id).is_none() || self.installed_agent_packages.contains_key(id)
     }
 
+    pub(crate) fn plugin_default_disabled(id: &str) -> bool {
+        PLUGINS.iter().any(|p| p.id == id && p.default_disabled)
+    }
     pub(crate) fn is_plugin_disabled(&self, id: &str) -> bool {
         if !self.is_plugin_installed(id) { return true; }
-        if is_default_disabled(id) {
+        if Self::plugin_default_disabled(id) {
             !self.enabled_plugins.contains(id) || self.disabled_plugins.contains(id)
         } else {
             self.disabled_plugins.contains(id)
@@ -129,14 +134,17 @@ type NativeCommand = for<'a> fn(
     Value,
 ) -> BoxFuture<'a, Result<Value, String>>;
 
-struct Plugin {
+pub(crate) struct Plugin {
     id: &'static str,
+    default_disabled: bool,
     commands: &'static [&'static str],
     menu: &'static [(&'static str, &'static str)],
     settings: fn(&PluginConfig) -> Value,
     configure: fn(&mut PluginConfig, Value) -> Result<(), String>,
     invoke: NativeCommand,
     background: fn(AppHandle, PluginConfig) -> BoxFuture<'static, ()>,
+    after_configure: Option<fn(&mut PluginConfig) -> Result<(), String>>,
+    native_gateway: Option<NativeGatewayHandler>,
 }
 
 impl Plugin {
@@ -249,8 +257,8 @@ pub async fn plugin_configure(
         return Err("请先在插件市场下载此适配器".into());
     }
     plugin.update(&mut next.plugins, enabled, settings)?;
-    if plugin.id == spark::PLUGIN_ID {
-        spark::sync_codex_takeover(&mut next.plugins)?;
+    if let Some(hook) = plugin.after_configure {
+        hook(&mut next.plugins)?;
     }
     if let Some(is_enabled) = enabled {
         if let Some(spec) = agents::ALL_SPECS.iter().find(|s| s.plugin_id == plugin.id) {
@@ -390,18 +398,17 @@ type NativeGatewayHandler = for<'a> fn(
     Vec<Value>, Option<&'a [Value]>, &'a dyn DeltaSink,
 ) -> BoxFuture<'a, Result<(ChatCompletionTurn, gateway::TurnMetrics), String>>;
 
-struct NativeGatewayExtension {
-    plugin: &'static Plugin,
-    complete: NativeGatewayHandler,
-}
-const NATIVE_GATEWAY_EXTENSIONS: &[NativeGatewayExtension] = &[polarizer::NATIVE_GATEWAY_EXTENSION];
+
 
 pub(super) async fn complete_native_request(
     state: &AppState, cfg: &PluginConfig, route: &gateway::Endpoint, model: &str,
     effort: Option<&str>, messages: Vec<Value>, tools: Option<&[Value]>, sink: &dyn DeltaSink,
 ) -> Result<(ChatCompletionTurn, gateway::TurnMetrics), String> {
-    if let Some(extension) = NATIVE_GATEWAY_EXTENSIONS.iter().find(|extension| extension.plugin.enabled(cfg)) {
-        return (extension.complete)(state, route, model, effort, messages, tools, sink).await;
+    if let Some(complete) = PLUGINS.iter()
+        .filter(|plugin| plugin.enabled(cfg))
+        .find_map(|plugin| plugin.native_gateway)
+    {
+        return complete(state, route, model, effort, messages, tools, sink).await;
     }
     if let Some(trace) = sink.trace() { trace.model_request_masking(0, None); }
     gateway::stream_chat_with_tools_metered(&state.http, route, model, effort, messages, tools, None, sink).await

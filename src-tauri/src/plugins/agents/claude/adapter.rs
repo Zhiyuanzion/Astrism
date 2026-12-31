@@ -3,14 +3,48 @@
 
 use super::{CatalogResult, TurnSpec};
 use crate::commands::herdr::AgentTurnResult;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-#[path = "../../plugins/agents/claude/catalog.rs"]
+#[path = "catalog.rs"]
 mod model_catalog;
 
 pub struct Claude;
 
 impl super::AgentAdapter for Claude {
+
+    fn commit_context_on_turn_result(&self) -> bool { true }
+    fn uses_native_project_exec(&self) -> bool { true }
+    fn windows_shim_exe(&self) -> Option<&'static str> { Some("@anthropic-ai/claude-code/bin/claude.exe") }
+    #[cfg(windows)]
+    fn windows_native_program(&self, mut bin: PathBuf, modules: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let found_claude = [
+            bin.with_extension("exe"),
+            modules.join("@anthropic-ai/claude-code/bin/claude.exe"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        if let Some(exe) = found_claude {
+            bin = exe;
+            Ok((bin, None))
+        } else {
+            let js_entry = modules.join("@anthropic-ai/claude-code/cli.js");
+            if js_entry.is_file() { Ok((bin, Some(js_entry))) }
+            else { Ok((modules.join("@anthropic-ai/claude-code/bin/claude.exe"), None)) }
+        }
+    }
+    fn inject_mcp_bridge_args(
+        &self,
+        bridge: &crate::mcp_bridge::McpBridge,
+        session_id: &str,
+        argv: &mut Vec<String>,
+    ) -> Result<Option<crate::mcp_bridge::TempMcpConfig>, String> {
+        let guard = bridge.write_claude_mcp_config(session_id)?;
+        let extra = crate::plugins::agents::claude::mcp_args(guard.path());
+        let insert_at = argv.len().saturating_sub(1);
+        argv.splice(insert_at..insert_at, extra);
+        Ok(Some(guard))
+    }
+
     fn configured_model(&self) -> (Option<String>, Option<String>) {
         model_catalog::configured_model()
     }

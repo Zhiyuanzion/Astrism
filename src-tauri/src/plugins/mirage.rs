@@ -22,6 +22,9 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(super) const PLUGIN: Plugin = Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: PLUGIN_ID,
     commands: &[
         "state",
@@ -132,5 +135,13 @@ mod regression {
         let (added, _, _, _, _) = apply_llm_output(&mut state, output, now_ms());
         assert_eq!(added, 1);
         assert_eq!(state.items.len(), 81);
+    }
+}
+
+impl crate::plugins::PluginConfig {
+    pub(crate) fn mirage(&self) -> config::Config { self.typed_alias("mirage", "rolllog_dreaming") }
+    pub(crate) fn set_mirage(&mut self, v: config::Config) {
+        self.set_typed("mirage", &v);
+        self.plugin_states.remove("rolllog_dreaming");
     }
 }

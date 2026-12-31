@@ -1159,7 +1159,7 @@ pub(crate) const LUMEN_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：正在进行
 pub(crate) const LUMEN_NORMAL_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：压缩后你将无法直接看到早期对话。请使用 lumen_update_state 保存足以接续任务的信息：现状（实际实现、关键决策和用户约定）；任务（原始目标、验收条件、未完成事项和具体下一步）；轨迹（尝试过的方案、失败原因、修改位置、真实验证依据）。逐项对照原需求，实际验收条件全部满足才将同一需求 ID 标为 done；未验证或部分完成仍为 active，暂停则 paused。保持原始需求和新修改，不凭回复结束、文件写入或无关测试推断完成。随后继续当前任务。";
 
 pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> bool {
-    available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen.fill_mode.as_str(), "agent" | "both")
+    available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen().fill_mode.as_str(), "agent" | "both")
 }
 
 /// Build the static, session-invariant system prompt (Iris UI + MCP tools).

@@ -59,30 +59,33 @@ struct TestParams {
 }
 
 pub(super) const PLUGIN: Plugin = Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: PLUGIN_ID,
     commands: &["overview", "test"],
     menu: &[],
     settings: |cfg| {
         json!({
-            "endpoints": cfg.local_llm.local_llm_endpoints,
-            "hasApiKey": !cfg.local_llm.local_llm_api_key.trim().is_empty(),
-            "pollSec": cfg.local_llm.local_llm_poll_sec.clamp(2, 120),
+            "endpoints": cfg.local_llm().local_llm_endpoints,
+            "hasApiKey": !cfg.local_llm().local_llm_api_key.trim().is_empty(),
+            "pollSec": cfg.local_llm().local_llm_poll_sec.clamp(2, 120),
         })
     },
     configure: |cfg, patch| {
         let patch: Patch = decode(patch)?;
         if let Some(endpoints) = patch.endpoints {
             let normalized = normalize_endpoints_string(&endpoints)?;
-            cfg.local_llm.local_llm_endpoints = normalized;
+            { let mut val = cfg.local_llm(); val.local_llm_endpoints = normalized; cfg.set_local_llm(val); }
         }
         if let Some(api_key) = patch.api_key {
-            cfg.local_llm.local_llm_api_key = api_key.trim().to_string();
+            { let mut val = cfg.local_llm(); val.local_llm_api_key = api_key.trim().to_string(); cfg.set_local_llm(val); }
         }
         if let Some(poll_sec) = patch.poll_sec {
             if !(2..=120).contains(&poll_sec) {
                 return Err("轮询间隔需在 2 至 120 秒之间".into());
             }
-            cfg.local_llm.local_llm_poll_sec = poll_sec;
+            { let mut val = cfg.local_llm(); val.local_llm_poll_sec = poll_sec; cfg.set_local_llm(val); }
         }
         Ok(())
     },
@@ -136,23 +139,25 @@ async fn invoke(
 ) -> Result<Value, String> {
     match command {
         "overview" => {
-            let endpoints = parse_endpoints(&cfg.local_llm.local_llm_endpoints)?;
-            let api_key = cfg.local_llm.local_llm_api_key.trim();
+            let lc = cfg.local_llm();
+            let endpoints = parse_endpoints(&lc.local_llm_endpoints)?;
+            let api_key = lc.local_llm_api_key.trim();
             Ok(probe_all(&endpoints, api_key).await)
         }
         "test" => {
             let p: TestParams = decode(params)?;
+            let lc = cfg.local_llm();
             let raw_endpoints = p
                 .endpoints
                 .as_deref()
-                .unwrap_or(&cfg.local_llm.local_llm_endpoints);
+                .unwrap_or(&lc.local_llm_endpoints);
             let endpoints = parse_endpoints(raw_endpoints)?;
             let api_key = p
                 .api_key
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| cfg.local_llm.local_llm_api_key.trim());
+                .unwrap_or_else(|| lc.local_llm_api_key.trim());
             let overview = probe_all(&endpoints, api_key).await;
             let online = overview["online_count"].as_u64().unwrap_or(0);
             let total = overview["total_count"].as_u64().unwrap_or(0);
@@ -814,4 +819,11 @@ async fn probe_one(client: &reqwest::Client, base: &str, api_key: &str) -> Value
         "latency_ms": started.elapsed().as_millis() as u64,
         "error": Value::Null,
     })
+}
+
+impl crate::plugins::PluginConfig {
+    pub(crate) fn local_llm(&self) -> Config {
+        self.flat_typed(&["local_llm_endpoints", "local_llm_api_key", "local_llm_poll_sec"])
+    }
+    pub(crate) fn set_local_llm(&mut self, v: Config) { self.set_flat_typed(&v); }
 }

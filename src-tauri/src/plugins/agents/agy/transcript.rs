@@ -86,9 +86,16 @@ fn peek(path: &Path, mtime: u128) -> Option<HistorySession> {
 }
 fn collect_provider(root: &Path, limit: usize, out: &mut Vec<PathBuf>) { collect_agy_transcripts(root, limit, out); }
 fn accepts(path: &Path) -> bool { path.file_name().is_some_and(|v| v == "transcript.jsonl") }
-pub const SPEC: TranscriptSpec = TranscriptSpec {
-    root, parse, peek, collect: collect_provider, accepts: accepts, titles: no_titles, find: None,
-};
+fn find_chat_session(sid: &str, _cwd: &str) -> Vec<PathBuf> {
+    let safe = !sid.is_empty() && sid.len() <= 128
+        && sid.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    if !safe { return Vec::new(); }
+    let Some(home) = home_dir() else { return Vec::new() };
+    let path = home.join(".gemini").join("antigravity-cli").join("brain")
+        .join(sid).join(".system_generated").join("logs").join("transcript.jsonl");
+    if path.is_file() { vec![path] } else { Vec::new() }
+}
+pub const SPEC: TranscriptSpec = TranscriptSpec { root, parse, peek, collect: collect_provider, accepts: accepts, titles: no_titles, find: None, terminal_markers: &[], terminal_stems: &[], owns_path: default_owns_path, delete_file: default_delete_file, native_titles: default_native_titles, find_chat_session: find_chat_session, prose_line: no_prose_line, grouping: GroupingKind::Directory, stem_member_name: false, preferred_read_path: agy_preferred_transcript_path };
 
 fn record(head: &mut HistoryHead, value: &Value, path: &Path) -> Option<()> {
     if head.session_id.is_empty() {

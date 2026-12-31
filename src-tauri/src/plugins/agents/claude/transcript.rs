@@ -96,9 +96,21 @@ fn peek(path: &Path, mtime: u128) -> Option<HistorySession> {
 }
 fn collect_provider(root: &Path, _: usize, out: &mut Vec<PathBuf>) { collect_jsonl(root, 0, 8, out); }
 fn accepts(path: &Path) -> bool { !path.components().any(|c| c.as_os_str() == "subagents") || path.file_name().and_then(|v| v.to_str()).is_some_and(|name| name.starts_with("agent-")) }
-pub const SPEC: TranscriptSpec = TranscriptSpec {
-    root, parse, peek, collect: collect_provider, accepts: accepts, titles: no_titles, find: None,
-};
+fn find_chat_session(sid: &str, cwd: &str) -> Vec<PathBuf> {
+    let Some(home) = home_dir() else { return Vec::new() };
+    let dir = home.join(".claude").join("projects").join(claude_slug(cwd));
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten().map(|e| e.path()).filter(|p| claude_file_matches(p, sid)).collect()
+}
+
+fn prose_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if !matches!(value["type"].as_str(), Some("user" | "assistant")) || value["isMeta"] == true {
+        return None;
+    }
+    standard_prose_from_value(&value, &value["message"])
+}
+pub const SPEC: TranscriptSpec = TranscriptSpec { root, parse, peek, collect: collect_provider, accepts: accepts, titles: no_titles, find: None, terminal_markers: &["claude"], terminal_stems: &["claude"], owns_path: default_owns_path, delete_file: default_delete_file, native_titles: default_native_titles, find_chat_session: find_chat_session, prose_line: prose_line, grouping: GroupingKind::Sidechain, stem_member_name: false, preferred_read_path: default_read_path };
 
 pub(super) fn record(head: &mut HistoryHead, value: &Value, path: &Path) -> Option<()> {
                     head.origin.observe_claude(&value);

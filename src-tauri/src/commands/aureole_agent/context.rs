@@ -234,7 +234,7 @@ pub(super) async fn messages(
     let mut retained = turns;
     let mut window = History::default();
     if let Some((scope, current)) = lumen {
-        let limit = if freeze_mirage { budget.lumen } else { budget.lumen.min(cfg.lumen.max_prompt_chars) };
+        let limit = if freeze_mirage { budget.lumen } else { budget.lumen.min(cfg.lumen().max_prompt_chars) };
         // Headless workers do not own the parent session's transcript.
         let frozen = current.and_then(|s| s.aureole_prompt.as_ref())
             .filter(|_| !turns.is_empty())

@@ -33,7 +33,7 @@ async fn handle_lumen_update_state(
     header_session_id: Option<&str>,
 ) -> Result<Value, ToolError> {
     let cfg = backend.read_config().await;
-    if cfg.plugins.lumen.fill_mode.trim().eq_ignore_ascii_case("model") {
+    if cfg.plugins.lumen().fill_mode.trim().eq_ignore_ascii_case("model") {
         return Ok(json!({
             "ok": false,
             "skipped": true,
@@ -92,7 +92,7 @@ async fn handle_lumen_update_state(
         crate::plugins::lumen::aureole::checked_state(&cfg_path,&native.session_id,&scope)
             .map_err(ToolError::Execution)?;
     }
-    let max_trail_items = cfg.plugins.lumen.max_trail_items;
+    let max_trail_items = cfg.plugins.lumen().max_trail_items;
     let updated = crate::plugins::lumen::apply_agent_update(&cfg_path, &Value::Object(enriched), max_trail_items)
         .map_err(ToolError::Execution)?;
     let _ = backend
@@ -102,6 +102,29 @@ async fn handle_lumen_update_state(
         )
         .await;
     Ok(updated)
+}
+
+fn lumen_normalize_args(scope: &NativeScope, obj: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    let cwd = Path::new(scope.cwd.as_deref().unwrap_or(""));
+    if let Some(files) = obj.get("files") {
+        for path in files.as_array().ok_or("files 必须是路径数组")? {
+            validate_project_path(cwd, path.as_str().ok_or("文件路径必须为字符串")?)?;
+        }
+    }
+    if let Some(trail) = obj.get_mut("trail_entry").and_then(Value::as_object_mut) {
+        if let Some(files) = trail.get("files") {
+            for path in files.as_array().ok_or("trail_entry.files 必须是路径数组")? {
+                validate_project_path(cwd, path.as_str().ok_or("文件路径必须为字符串")?)?;
+            }
+        }
+        if let Some(actor) = trail.remove("actor") {
+            if actor.as_str() != Some(scope.agent.as_str()) {
+                return Err("不能代替其它 Agent 写入工作轨迹".into());
+            }
+        }
+        trail.insert("actor".into(), json!(scope.agent));
+    }
+    Ok(())
 }
 
 pub(super) const TOOLS: &[RegisteredTool] = &[
@@ -127,6 +150,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("lumen"),
         confirmation: |_| false,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend, args, sid| Box::pin(handle_lumen_get_state(backend, args, sid)),
     },
     RegisteredTool {
@@ -211,6 +236,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("lumen"),
         confirmation: |_| true,
+        native_schema: noop_native_schema,
+        normalize_args: lumen_normalize_args,
         dispatch: |backend, args, sid| Box::pin(handle_lumen_update_state(backend, args, sid)),
     },
 ];

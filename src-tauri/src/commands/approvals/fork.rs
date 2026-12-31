@@ -76,8 +76,8 @@ pub(super) async fn run(command: &mut Command, parent: &str) -> Result<String, S
 }
 
 pub(in crate::commands) async fn from_session(source: &AgentChatSession) -> Result<String, String> {
-    if source.agent != "codex" {
-        return Err("此代理不支持 Codex 原生分支".into());
+    if !crate::commands::agents::adapter_for(&source.agent).supports_native_fork() {
+        return Err("此代理不支持原生分支".into());
     }
     let parent = resume_id(source).ok_or("此对话还没有 Codex 线程编号")?;
     let mut command = local_command(source)?;

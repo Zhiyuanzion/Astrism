@@ -23,7 +23,7 @@ impl Default for Config {
 }
 
 fn settings(cfg: &crate::plugins::PluginConfig) -> Value {
-    let c = &cfg.iris;
+    let c = &cfg.iris();
     json!({
         "tier": c.tier,
         "enableInChat": c.enable_in_chat,
@@ -39,13 +39,13 @@ fn configure(cfg: &mut crate::plugins::PluginConfig, patch: Value) -> Result<(),
                 if !matches!(tier, "light" | "standard" | "boost") {
                     return Err(format!("Iris 不支持的档位：{tier}"));
                 }
-                cfg.iris.tier = tier.to_string();
+                { let mut val = cfg.iris(); val.tier = tier.to_string(); cfg.set_iris(val); }
             }
             "enableInChat" => {
-                cfg.iris.enable_in_chat = value.as_bool().ok_or("Iris enableInChat 必须是布尔值")?;
+                { let mut val = cfg.iris(); val.enable_in_chat = value.as_bool().ok_or("Iris enableInChat 必须是布尔值")?; cfg.set_iris(val); }
             }
             "allowJsonFence" => {
-                cfg.iris.allow_json_fence = value.as_bool().ok_or("Iris allowJsonFence 必须是布尔值")?;
+                { let mut val = cfg.iris(); val.allow_json_fence = value.as_bool().ok_or("Iris allowJsonFence 必须是布尔值")?; cfg.set_iris(val); }
             }
             _ => return Err(format!("Iris 不支持设置项 {key}")),
         }
@@ -54,6 +54,9 @@ fn configure(cfg: &mut crate::plugins::PluginConfig, patch: Value) -> Result<(),
 }
 
 pub(super) const PLUGIN: Plugin = Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: PLUGIN_ID,
     commands: &[],
     menu: &[],
@@ -70,8 +73,8 @@ mod tests {
         let mut cfg = crate::plugins::PluginConfig::default();
         assert_eq!(super::settings(&cfg)["tier"], "standard");
         super::configure(&mut cfg, serde_json::json!({"tier": "boost", "enableInChat": false})).unwrap();
-        assert_eq!(cfg.iris.tier, "boost");
-        assert!(!cfg.iris.enable_in_chat);
+        assert_eq!(cfg.iris().tier, "boost");
+        assert!(!cfg.iris().enable_in_chat);
         assert!(super::configure(&mut cfg, serde_json::json!({"tier": "turbo"})).is_err());
         assert!(super::configure(&mut cfg, serde_json::json!({"enableInChat": "yes"})).is_err());
         assert!(super::configure(&mut cfg, serde_json::json!({"unknown": 1})).is_err());
@@ -80,4 +83,9 @@ mod tests {
         assert!(super::PLUGIN.update(&mut cfg, Some(true), None).is_ok());
         assert!(!cfg.is_plugin_disabled(super::PLUGIN_ID));
     }
+}
+
+impl crate::plugins::PluginConfig {
+    pub(crate) fn iris(&self) -> Config { self.typed("iris") }
+    pub(crate) fn set_iris(&mut self, v: Config) { self.set_typed("iris", &v); }
 }

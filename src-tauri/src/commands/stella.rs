@@ -527,11 +527,8 @@ fn build_enabled_agent_roster(cfg: &crate::models::HubConfig) -> String {
         } else {
             "✗"
         };
-        if spec.agent_key == "native" {
-            parts.push(format!("{}{mark}", spec.display_name));
-        } else {
-            parts.push(format!("{}{mark}", spec.agent_key));
-        }
+        let label = if crate::commands::agents::adapter_for(spec.agent_key).in_process_runtime() { spec.display_name } else { spec.agent_key };
+        parts.push(format!("{}{mark}", label));
     }
     for custom in &cfg.custom_agents {
         if custom.adapter.is_none()

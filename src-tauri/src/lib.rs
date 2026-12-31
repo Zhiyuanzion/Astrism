@@ -90,7 +90,7 @@ fn migrate_agent_packages(
             .then_some(stella.brain_agent.as_str()))
         .filter_map(plugins::agents::canonical_key)
         .collect::<std::collections::BTreeSet<_>>();
-    for spec in plugins::agents::ALL_SPECS.iter().filter(|s| s.agent_key != "native") {
+    for spec in plugins::agents::ALL_SPECS.iter().filter(|s| !s.is_in_process()) {
         let configured = cfg.plugins.agents.get(spec.agent_key)
             .is_some_and(|c| c != &plugins::agents::AgentPluginConfig::default());
         let selected = cfg.plugins.enabled_plugins.contains(spec.plugin_id)

@@ -300,7 +300,7 @@ fn panel_row(
         })
     });
     let acp_bound = session.transport.as_deref() == Some(herdr::ACP_TRANSPORT);
-    let native = canonical_agent(&session.agent) == "native";
+    let native = crate::commands::agents::adapter_for(&session.agent).in_process_runtime();
     let (status, source) = if run.is_some_and(|r| r.stopping) {
         ("stopping", "panel_run_control")
     } else if approval_count > 0 {

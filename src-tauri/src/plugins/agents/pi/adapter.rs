@@ -5,7 +5,7 @@ use crate::commands::herdr::AgentTurnResult;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-#[path = "../../plugins/agents/pi/catalog.rs"]
+#[path = "catalog.rs"]
 mod model_catalog;
 
 pub struct Pi;
@@ -184,6 +184,18 @@ pub fn parse_json_output(stdout: &str) -> AgentTurnResult {
 }
 
 impl super::AgentAdapter for Pi {
+    fn escapes_positional_at_prompt(&self) -> bool { true }
+    fn uses_rpc_streaming(&self) -> bool { true }
+    fn streaming_entry_script(&self, configured_cli: Option<&str>) -> Result<Option<String>, String> {
+        if let Some(cli) = configured_cli { return Ok(Some(cli.to_string())); }
+        cli_entry().map(|p| Some(p.to_string_lossy().into_owned())).ok_or_else(|| "未找到 pi（node 入口缺失）".to_string())
+    }
+    fn groups_external_usage_by_session(&self) -> bool { true }
+
+
+    fn uses_entry_script(&self) -> bool { true }
+    fn overrides_cli_argv0(&self) -> bool { false }
+
     fn configured_model(&self) -> (Option<String>, Option<String>) {
         model_catalog::configured_model()
     }

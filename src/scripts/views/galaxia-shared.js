@@ -97,12 +97,15 @@ export function statusTone(st) {
 }
 
 export function agentTone(key) {
+  const raw = String(key || "").trim().toLowerCase();
+  if (raw.startsWith("ext-")) return "custom";
   return agentToneFor(key);
 }
 
 export function shortAgentLabel(key) {
   const k = canonicalAgentKey(key, { fuzzy: true });
   if (!k) return "lead";
+  if (k.startsWith("ext-")) return "自定义代理";
   if (k.length <= 10) return k;
   return k.slice(0, 9) + "…";
 }
@@ -467,6 +470,7 @@ export function buildWorkThreads(room) {
           label: meta.title,
           sublabel: meta.isTaskTitle ? meta.badge : m.display_name,
           agentType: m.agent_type,
+          agentLabel: m.agent_name || "",
           status: m.status || "recorded",
           parent: m.parent || null,
         });
@@ -494,6 +498,7 @@ export function buildWorkThreads(room) {
             label: meta.title,
             sublabel: meta.isTaskTitle ? meta.badge : m.display_name,
             agentType: m.agent_type,
+            agentLabel: m.agent_name || "",
             status: m.status || "recorded",
             parent: m.parent || null,
           });
@@ -508,6 +513,7 @@ export function buildWorkThreads(room) {
             label: meta.title,
             sublabel: meta.isTaskTitle ? meta.badge : m.display_name,
             agentType: m.agent_type,
+            agentLabel: m.agent_name || "",
             status: m.status || "recorded",
             parent: m.parent || null,
           });

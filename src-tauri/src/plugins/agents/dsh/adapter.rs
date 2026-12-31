@@ -49,6 +49,16 @@ pub fn parse_json_output(stdout: &str) -> AgentTurnResult {
 }
 
 impl super::AgentAdapter for Dsh {
+
+    fn windows_shim_script(&self) -> Option<&'static str> { Some("@deepseek-ai/dsh/lib/bin.js") }
+    fn check_turn_stdout(&self, stdout: &str) -> Result<(), String> {
+        if stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|ev| ev["type"] == "final" && ev["reason"]["error"].is_object()) {
+            return Err("DSH 未完成回复，请检查本机配置与额度".into());
+        }
+        Ok(())
+    }
+
     fn key(&self) -> &'static str {
         "dsh"
     }

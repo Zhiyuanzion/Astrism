@@ -7,14 +7,19 @@ use crate::commands::herdr::AgentTurnResult;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+#[path = "../../plugins/agents/agy/adapter.rs"]
 pub mod agy;
+#[path = "../../plugins/agents/claude/adapter.rs"]
 pub mod claude;
 #[path = "../../plugins/agents/codex/adapter.rs"]
 pub mod codex;
+#[path = "../../plugins/agents/dsh/adapter.rs"]
 pub mod dsh;
 pub mod generic;
 pub(crate) use crate::plugins::agents::kimi::adapter as kimi;
+#[path = "../../plugins/agents/omp/adapter.rs"]
 pub mod omp;
+#[path = "../../plugins/agents/pi/adapter.rs"]
 pub mod pi;
 
 /// One non-interactive turn request, already trimmed of panel concerns.
@@ -184,6 +189,42 @@ pub trait AgentAdapter: Send + Sync {
     fn matches_program(&self, program: &str) -> bool {
         program == self.key() || self.aliases().contains(&program)
     }
+    /// In-process runtime (Aureole native loop) rather than an external CLI subprocess.
+    fn in_process_runtime(&self) -> bool { false }
+    /// Commit turn context when a non-streaming turn produces its final result.
+    fn commit_context_on_turn_result(&self) -> bool { self.streams() }
+    /// Launch locally via direct native binary instead of Herdr machine.exec.
+    fn uses_native_project_exec(&self) -> bool { false }
+    fn project_cwd_exec_flag(&self) -> Option<&'static str> { None }
+    #[cfg(windows)]
+    fn windows_native_program(&self, bin: PathBuf, _modules: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+        Ok((bin, None))
+    }
+    fn resolve_launch_argv0(&self, _configured_cli: Option<&str>, argv0: &str) -> (PathBuf, Vec<String>) {
+        (PathBuf::from(argv0), Vec::new())
+    }
+    /// `pi_entry` script path argument is consumed by turn_argv and replaces argv0 on Windows.
+    fn uses_entry_script(&self) -> bool { false }
+    fn overrides_cli_argv0(&self) -> bool { true }
+    fn windows_shim_exe(&self) -> Option<&'static str> { None }
+    fn windows_shim_script(&self) -> Option<&'static str> { None }
+    fn inject_mcp_bridge_args(
+        &self,
+        _bridge: &crate::mcp_bridge::McpBridge,
+        _session_id: &str,
+        _argv: &mut Vec<String>,
+    ) -> Result<Option<crate::mcp_bridge::TempMcpConfig>, String> { Ok(None) }
+    fn check_turn_stdout(&self, _stdout: &str) -> Result<(), String> { Ok(()) }
+    fn is_pending_history_chat(&self, _chat: &crate::commands::herdr::AgentChatSession) -> bool { false }
+    fn supports_native_fork(&self) -> bool { false }
+    fn keeps_image_path_in_receipt(&self) -> bool { false }
+    fn escapes_positional_at_prompt(&self) -> bool { false }
+    fn uses_rpc_streaming(&self) -> bool { false }
+    fn rpc_strip_double_dash(&self) -> bool { false }
+    fn custom_streaming_loop(&self) -> bool { false }
+    fn streaming_entry_script(&self, _configured_cli: Option<&str>) -> Result<Option<String>, String> { Ok(None) }
+    fn groups_external_usage_by_session(&self) -> bool { false }
+    fn refills_missing_usage_parts(&self) -> bool { false }
 }
 
 pub fn normalize_agent_key(raw: &str) -> String {

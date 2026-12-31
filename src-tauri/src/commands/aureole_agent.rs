@@ -1047,7 +1047,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     save(&state.config_path,&session.id,&turns)?;
     let mut checkpoint = match (lumen_scope.as_ref(), lumen_prior.as_ref()) {
         (Some(scope),Some(prior)) => Some(plugins::lumen::aureole::TurnCheckpoint::begin(
-            &state.config_path,&session.id,scope.clone(),&user_id,cfg.lumen.max_trail_items,prior,&turns)?),
+            &state.config_path,&session.id,scope.clone(),&user_id,cfg.lumen().max_trail_items,prior,&turns)?),
         _ => None,
     };
     if remote && checkpoint.is_some(){worker::event("checkpoint",json!({"turn_id":user_id}));}
@@ -1055,7 +1055,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         cp.save_prompt(snapshot)?;
     }
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
-        budget.window,cfg.lumen.aster_compaction_percent,true));
+        budget.window,cfg.lumen().aster_compaction_percent,true));
     let mut compacted = false;
     // Some(false): the current agent is about to write before trimming.
     // Some(true): the request was already over its window, so it was trimmed
@@ -1067,7 +1067,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         defs: &[Value], history: &mut context::History, turns: &[HerdrTurn],
         scope: &super::project_arch::features::Scope, cp: &plugins::lumen::aureole::TurnCheckpoint,
         refresh: bool| -> Result<bool, String> {
-        let limit = if normal { budget.lumen } else { budget.lumen.min(cfg.lumen.max_prompt_chars) };
+        let limit = if normal { budget.lumen } else { budget.lumen.min(cfg.lumen().max_prompt_chars) };
         let candidate = history.candidate(&state.config_path,&session.id,scope,turns,prompt,limit,normal)?;
         let trimmed = compactor.compact(messages,defs,model,thinking,trace,Some(&mut *history));
         if trimmed || refresh {
@@ -1170,7 +1170,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 }
             }
         } else if compactor.is_none() {
-            if history.has_replay() && context::compaction::Compactor::new(budget.window, cfg.lumen.aster_compaction_percent, false)
+            if history.has_replay() && context::compaction::Compactor::new(budget.window, cfg.lumen().aster_compaction_percent, false)
                 .should_compact(&messages,defs,model,thinking) {
                 history.reduce_replay(&mut messages,&turns,budget.history,&mut updates,prompt,terminal);
             }
@@ -1435,7 +1435,7 @@ async fn headless_inner(
     let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,false,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref())), None).await?;
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
-        budget.window,cfg.lumen.aster_compaction_percent,false));
+        budget.window,cfg.lumen().aster_compaction_percent,false));
     for round in 0usize.. {
         if let Some(w)=worker{super::hypernova::validate_worker_scope(state,&session.cwd,w).await?;}
         let (stream_app, stream_sid) = match stream {

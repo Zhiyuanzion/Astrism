@@ -3,11 +3,11 @@ use super::*;
 /// Convert a `pi`/`omp` print-mode argv (`-p --mode json ... [--] <prompt>`)
 /// into an interactive RPC-mode argv (`--mode rpc ...`) that accepts JSONL
 /// commands (`prompt`, `steer`, `get_state`) on stdin.
-pub(super) fn rpc_turn_argv(agent: &str, mut argv: Vec<String>) -> Vec<String> {
+pub(super) fn rpc_turn_argv(strip_ddash: bool, mut argv: Vec<String>) -> Vec<String> {
     if !argv.is_empty() {
         argv.pop();
     }
-    if agent == "omp" && argv.last().map(String::as_str) == Some("--") {
+    if strip_ddash && argv.last().map(String::as_str) == Some("--") {
         argv.pop();
     }
     let mut out = Vec::with_capacity(argv.len());
@@ -86,8 +86,9 @@ pub(super) async fn streaming_agent_turn(
     memory_prompt: Option<&str>,
     trace: &crate::commands::agent_engine::TraceHandle,
 ) -> Result<Value, String> {
-    let agent = crate::commands::agents::adapter_for(&session.agent).key();
-    if agent == "agy" {
+    let adapter = crate::commands::agents::adapter_for(&session.agent);
+    let agent = adapter.key();
+    if adapter.custom_streaming_loop() {
         return streaming_agy_turn(
             app,
             state,
@@ -105,15 +106,7 @@ pub(super) async fn streaming_agent_turn(
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);
-    let pi_entry = if agent == "pi" {
-        if let Some(cli) = configured_cli {
-            Some(cli.to_string())
-        } else {
-            Some(pi_cli_entry().ok_or_else(|| "未找到 pi（node 入口缺失）".to_string())?)
-        }
-    } else {
-        None
-    };
+    let pi_entry = adapter.streaming_entry_script(configured_cli)?;
     let effective_prompt =
         crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
     let static_sys = system_tools_prompt
@@ -133,42 +126,32 @@ pub(super) async fn streaming_agent_turn(
         plugin_cfg,
         static_sys,
     )?;
-    let use_rpc = matches!(agent, "pi" | "omp");
+    let use_rpc = adapter.uses_rpc_streaming();
     let rpc_images = if use_rpc && !images.is_empty() {
         encode_rpc_images(images).await?
     } else {
         Vec::new()
     };
     if use_rpc {
-        argv = rpc_turn_argv(agent, argv);
+        argv = rpc_turn_argv(adapter.rpc_strip_double_dash(), argv);
     } else {
         crate::commands::attachments::add_image_args(&mut argv, images)?;
     }
-    let mut prefix_args: Vec<String> = Vec::new();
-    let executable = if agent == "omp" {
-        let (prog, extra) = crate::commands::agents::omp::resolve_launch(configured_cli);
-        prefix_args = extra;
-        prog
-    } else if agent == "pi" {
+    let (executable, prefix_args) = if adapter.uses_entry_script() {
         if let Some(cli) = configured_cli {
             let cli_path = Path::new(cli);
-            let is_js = cli_path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs") || e.eq_ignore_ascii_case("cjs"));
+            let is_js = cli_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs") || e.eq_ignore_ascii_case("cjs"));
             if is_js {
-                PathBuf::from(&argv[0])
+                (PathBuf::from(&argv[0]), Vec::new())
             } else {
-                // Direct native binary override: drop leading "node" wrapper.
-                if argv.len() >= 2 && argv[0] == "node" {
-                    argv.remove(0);
-                }
-                PathBuf::from(cli)
+                if argv.len() >= 2 && argv[0] == "node" { argv.remove(0); }
+                (PathBuf::from(cli), Vec::new())
             }
         } else {
-            PathBuf::from(&argv[0])
+            (PathBuf::from(&argv[0]), Vec::new())
         }
     } else {
-        PathBuf::from(&argv[0])
+        adapter.resolve_launch_argv0(configured_cli, &argv[0])
     };
     let mut cmd = Command::new(executable);
     cmd.args(&prefix_args);

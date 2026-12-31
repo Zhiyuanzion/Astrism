@@ -112,6 +112,15 @@ fn peek(path: &Path, mtime: u128) -> Option<HistorySession> {
 }
 fn collect_provider(root: &Path, _: usize, out: &mut Vec<PathBuf>) { collect_jsonl(root, 0, 8, out); }
 fn accepts(path: &Path) -> bool { !path.components().any(|c| c.as_os_str() == "subagent-artifacts") }
-pub const SPEC: TranscriptSpec = TranscriptSpec {
-    root, parse, peek, collect: collect_provider, accepts: accepts, titles: no_titles, find: None,
-};
+fn find_chat_session(sid: &str, cwd: &str) -> Vec<PathBuf> {
+    crate::commands::transcripts::pi_session_paths("pi", cwd, sid)
+}
+
+pub(super) fn prose_pi_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value["type"] != "message" {
+        return None;
+    }
+    standard_prose_from_value(&value, &value["message"])
+}
+pub const SPEC: TranscriptSpec = TranscriptSpec { root, parse, peek, collect: collect_provider, accepts: accepts, titles: no_titles, find: None, terminal_markers: &["pi-coding-agent", "@earendil-works/pi"], terminal_stems: &["pi"], owns_path: default_owns_path, delete_file: default_delete_file, native_titles: default_native_titles, find_chat_session: find_chat_session, prose_line: prose_pi_line, grouping: GroupingKind::Directory, stem_member_name: false, preferred_read_path: default_read_path };

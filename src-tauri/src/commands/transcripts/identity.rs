@@ -64,8 +64,12 @@ fn apply_claude_label(row: &mut HistorySession, meta: &Value) {
     };
 }
 
+fn is_claude_format(row: &HistorySession) -> bool {
+    super::session_format_for_path(Path::new(&row.path)).as_deref() == Some("claude")
+}
+
 fn claude_root(row: &HistorySession) -> bool {
-    row.agent == "claude"
+    is_claude_format(row)
         && !row.origin.sidechain
         && Path::new(&row.path).file_stem().and_then(|s| s.to_str()) == Some(&row.session_id)
 }
@@ -99,7 +103,7 @@ impl<'a> ClaudeParents<'a> {
     }
 
     pub fn parent(&self, row: &HistorySession) -> Option<usize> {
-        if row.agent != "claude" {
+        if !is_claude_format(row) {
             return None;
         }
         let dir = Path::new(&row.path).parent()?;
@@ -229,12 +233,7 @@ pub(in crate::commands) fn link_managed(
 }
 
 fn pending(chat: &AgentChatSession) -> bool {
-    chat.agent == "codex"
-        && chat.id.starts_with("chat-")
-        && chat
-            .agent_session_id
-            .as_deref()
-            .is_some_and(|id| id.starts_with("hub-"))
+    crate::commands::agents::adapter_for(&chat.agent).is_pending_history_chat(chat)
 }
 
 fn recover_id(

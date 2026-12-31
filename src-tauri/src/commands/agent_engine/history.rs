@@ -20,9 +20,9 @@ pub(super) async fn recover(state: &AppState) {
                         && t.finished_at_ms.is_some()
                         && t.requests.is_empty()
                         && t.caller == "chat"
-                        && t.canonical_agent != "native"
+                        && !crate::commands::agents::adapter_for(&t.canonical_agent).in_process_runtime()
                         && ((t.archived && t.external_usage.is_none())
-                            || (t.canonical_agent == "omp"
+                            || (crate::commands::agents::adapter_for(&t.canonical_agent).refills_missing_usage_parts()
                                 && t.external_usage.as_ref().is_some_and(|u| u.parts.is_none())))
                 })
                 .map(|t| {
@@ -116,7 +116,7 @@ fn resolve(
         }})) {
             found.insert(t.id.clone(), usage);
         }
-        if matches!(record.agent.as_str(), "pi" | "omp") {
+        if crate::commands::agents::adapter_for(&record.agent).groups_external_usage_by_session() {
             by_session.entry(&record.session).or_default().push(t);
         }
     }

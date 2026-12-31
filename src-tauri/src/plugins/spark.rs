@@ -50,7 +50,7 @@ static NATIVE_CONTEXT: LazyLock<Mutex<HashMap<String, BoostContext>>> =
     LazyLock::new(Mutex::default);
 
 pub(crate) fn native_boost_enabled(cfg: &PluginConfig) -> bool {
-    is_agent_enabled(cfg, "native") && normalize_mode(&cfg.spark.mode) == MODE_BOOST
+    is_agent_enabled(cfg, "native") && normalize_mode(&cfg.spark().mode) == MODE_BOOST
 }
 
 pub(crate) fn remember_native_context(session: &str, context: BoostContext) {
@@ -449,7 +449,7 @@ pub fn is_agent_enabled(cfg: &PluginConfig, agent: &str) -> bool {
     if crate::commands::agents::adapter_for(&key).owns_input_prediction() {
         return false;
     }
-    cfg.spark.agent_policies.get(&key).copied().unwrap_or(false)
+    cfg.spark().agent_policies.get(&key).copied().unwrap_or(false)
 }
 
 fn strategy_for_agent(agent: &str, mode: &str) -> (&'static str, &'static str) {
@@ -522,15 +522,15 @@ fn read_codex_setting_status(cfg: &PluginConfig) -> Value {
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|content| upsert_desktop_composer_predictions(&content, None).ok()?.1);
     let plugin_enabled = !cfg.is_plugin_disabled(PLUGIN_ID);
-    let taking_over = plugin_enabled && cfg.spark.takeover_codex;
-    let desired = taking_over.then(|| cfg.spark.agent_policies.get("codex").copied().unwrap_or(false));
+    let taking_over = plugin_enabled && cfg.spark().takeover_codex;
+    let desired = taking_over.then(|| cfg.spark().agent_policies.get("codex").copied().unwrap_or(false));
     json!({
         "config_path": path.as_ref().map(|p| p.to_string_lossy().into_owned()),
         "config_exists": exists,
         "taking_over": taking_over,
         "current_value": current_value,
         "desired_value": desired,
-        "original_setting": cfg.spark.codex_original_setting,
+        "original_setting": cfg.spark().codex_original_setting,
         "in_sync": desired.map(|d| current_value == Some(d)).unwrap_or(true),
     })
 }
@@ -542,22 +542,24 @@ pub(crate) fn sync_codex_takeover(cfg: &mut PluginConfig) -> Result<(), String> 
         return Ok(());
     };
     let plugin_enabled = !cfg.is_plugin_disabled(PLUGIN_ID);
-    let should_takeover = plugin_enabled && cfg.spark.takeover_codex;
+    let should_takeover = plugin_enabled && cfg.spark().takeover_codex;
 
     if should_takeover {
-        let desired = cfg.spark.agent_policies.get("codex").copied().unwrap_or(false);
+        let desired = cfg.spark().agent_policies.get("codex").copied().unwrap_or(false);
         let existing = if path.is_file() {
             fs::read_to_string(&path).map_err(|e| format!("读取 Codex config.toml 失败：{e}"))?
         } else {
             String::new()
         };
         let (updated, prev) = upsert_desktop_composer_predictions(&existing, Some(desired))?;
-        if cfg.spark.codex_original_setting.is_none() {
-            cfg.spark.codex_original_setting = Some(match prev {
+        if cfg.spark().codex_original_setting.is_none() {
+            let mut sp = cfg.spark();
+            sp.codex_original_setting = Some(match prev {
                 Some(true) => "true".to_string(),
                 Some(false) => "false".to_string(),
                 None => "absent".to_string(),
             });
+            cfg.set_spark(sp);
         }
         if updated != existing || !path.is_file() {
             if let Some(parent) = path.parent() {
@@ -566,7 +568,7 @@ pub(crate) fn sync_codex_takeover(cfg: &mut PluginConfig) -> Result<(), String> 
             write_atomic(&path, updated.as_bytes())
                 .map_err(|e| format!("写入 Codex config.toml 失败：{e}"))?;
         }
-    } else if let Some(orig) = cfg.spark.codex_original_setting.take() {
+    } else if let Some(orig) = cfg.spark().codex_original_setting.take() {
         if path.is_file() {
             let existing = fs::read_to_string(&path)
                 .map_err(|e| format!("读取 Codex config.toml 失败：{e}"))?;
@@ -647,7 +649,7 @@ fn finish_sample(id: &str, owner: &watch::Receiver<bool>) -> bool {
 }
 
 fn build_state_payload(cfg: &PluginConfig) -> Value {
-    let c = &cfg.spark;
+    let c = &cfg.spark();
     let mode = normalize_mode(&c.mode);
     let agents: Vec<Value> = crate::plugins::agents::ALL_SPECS
         .iter()
@@ -683,7 +685,7 @@ fn build_state_payload(cfg: &PluginConfig) -> Value {
 }
 
 fn settings_value(cfg: &PluginConfig) -> Value {
-    let c = &cfg.spark;
+    let c = &cfg.spark();
     let mut map = serde_json::Map::new();
     map.insert("mode".to_string(), json!(normalize_mode(&c.mode)));
     map.insert("efficient_model".into(), json!(c.efficient_model));
@@ -718,7 +720,7 @@ fn parse_bool_field(v: &Value) -> Option<bool> {
 
 fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
     let obj = patch.as_object().ok_or_else(|| "插件设置格式不正确".to_string())?;
-    let mut next = cfg.spark.clone();
+    let mut next = cfg.spark().clone();
     for (k, v) in obj {
         match k.as_str() {
             "mode" => {
@@ -763,7 +765,7 @@ fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
             _ => return Err(format!("Spark 不支持设置项 {k}")),
         }
     }
-    cfg.spark = next;
+    cfg.set_spark(next);
     Ok(())
 }
 
@@ -818,7 +820,7 @@ async fn run_predict(
 
     let mode = match params.mode.as_deref() {
         Some(raw) if !raw.trim().is_empty() => normalize_mode(raw),
-        _ => normalize_mode(&cfg.spark.mode),
+        _ => normalize_mode(&cfg.spark().mode),
     };
 
     let cancel_rx = register_session_inflight(params.session_id.trim());
@@ -826,7 +828,7 @@ async fn run_predict(
         id: params.session_id.trim(),
         owner: cancel_rx.clone(),
     };
-    let timeout_secs = cfg.spark.timeout_secs;
+    let timeout_secs = cfg.spark().timeout_secs;
     let prompt = build_prediction_prompt();
 
     let (plugin_cfg, static_sys_prompt, session_from_store) = {
@@ -901,7 +903,7 @@ async fn run_predict(
     } else {
         (MODE_EFFICIENT, "efficient-lumen")
     };
-    let prediction_model = selected_prediction_model(&cfg.spark, actual_mode,
+    let prediction_model = selected_prediction_model(&cfg.spark(), actual_mode,
         native_context.as_ref(), main_model).map(str::to_owned);
     if actual_mode == MODE_EFFICIENT && prediction_model.is_none() {
         return Ok(json!({"prediction":null,"skipped":true,"reason":"efficient_model_unconfigured",
@@ -1025,15 +1027,15 @@ fn selected_prediction_model<'a>(
 fn efficient_uses_only_its_configured_model() {
     let mut cfg = PluginConfig::default();
     let main = Some("provider/primary/expensive");
-    assert_eq!(selected_prediction_model(&cfg.spark, MODE_EFFICIENT, None, main), None);
+    assert_eq!(selected_prediction_model(&cfg.spark(), MODE_EFFICIENT, None, main), None);
     configure_patch(&mut cfg, json!({"efficient_model":" provider/budget/cheap "})).unwrap();
     assert_eq!(settings_value(&cfg)["efficient_model"], "provider/budget/cheap");
-    assert_eq!(selected_prediction_model(&cfg.spark, MODE_EFFICIENT, None, main), Some("provider/budget/cheap"));
-    assert_eq!(selected_prediction_model(&cfg.spark, MODE_BOOST, None, main), main);
+    assert_eq!(selected_prediction_model(&cfg.spark(), MODE_EFFICIENT, None, main), Some("provider/budget/cheap"));
+    assert_eq!(selected_prediction_model(&cfg.spark(), MODE_BOOST, None, main), main);
     let context = BoostContext { model:"provider/actual/boost".into(), thinking:None, messages:vec![], tools:vec![] };
-    assert_eq!(selected_prediction_model(&cfg.spark, MODE_BOOST, Some(&context), main), Some("provider/actual/boost"));
+    assert_eq!(selected_prediction_model(&cfg.spark(), MODE_BOOST, Some(&context), main), Some("provider/actual/boost"));
     configure_patch(&mut cfg, json!({"efficient_model":""})).unwrap();
-    assert_eq!(selected_prediction_model(&cfg.spark, MODE_EFFICIENT, None, main), None);
+    assert_eq!(selected_prediction_model(&cfg.spark(), MODE_EFFICIENT, None, main), None);
 }
 
 #[test]
@@ -1042,14 +1044,14 @@ fn spark_configure_rejects_invalid_values_loudly() {
     assert!(configure_patch(&mut cfg, json!({"timeout_secs": 0})).is_err());
     assert!(configure_patch(&mut cfg, json!({"timeout_secs": "abc"})).is_err());
     configure_patch(&mut cfg, json!({"timeout_secs": 2})).unwrap();
-    assert_eq!(cfg.spark.timeout_secs, 2);
+    assert_eq!(cfg.spark().timeout_secs, 2);
     assert!(configure_patch(&mut cfg, json!({"agent_codex": "maybe"})).is_err());
     assert!(configure_patch(&mut cfg, json!({"agent_policies": {"codex": "nope"}})).is_err());
     assert!(configure_patch(&mut cfg, json!({"agent_policies": true})).is_err());
     assert!(configure_patch(&mut cfg, json!({"unknown_key": 1})).is_err());
-    assert_eq!(cfg.spark.timeout_secs, 2);
+    assert_eq!(cfg.spark().timeout_secs, 2);
     configure_patch(&mut cfg, json!({"timeout_secs": 45, "agent_codex": true})).unwrap();
-    assert_eq!(cfg.spark.timeout_secs, 45);
+    assert_eq!(cfg.spark().timeout_secs, 45);
 }
 
 /// Efficient mode uses the independently configured lightweight model and
@@ -1110,6 +1112,9 @@ async fn run_native_boost_sample(
 }
 
 pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
+    after_configure: Some(sync_codex_takeover),
+    native_gateway: None,
+    default_disabled: true,
     id: PLUGIN_ID,
     commands: &[
         "state",
@@ -1157,7 +1162,7 @@ pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
                     let mode = parse_mode(raw)?;
                     let mut current = state.config.write().await;
                     let mut next = current.clone();
-                    next.plugins.spark.mode = mode;
+                    { let mut val = next.plugins.spark(); val.mode = mode; next.plugins.set_spark(val); }
                     persist_config(state, &next)?;
                     *current = next;
                     let snapshot = build_state_payload(&current.plugins);
@@ -1199,3 +1204,11 @@ pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
         })
     },
 };
+
+impl crate::plugins::PluginConfig {
+    pub(crate) fn spark(&self) -> Config { self.typed_alias("spark", "composer_predictions") }
+    pub(crate) fn set_spark(&mut self, v: Config) {
+        self.set_typed("spark", &v);
+        self.plugin_states.remove("composer_predictions");
+    }
+}

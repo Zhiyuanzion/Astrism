@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
-const MAX_DETAIL_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_DETAIL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ACTIVITY_BYTES: u64 = 256 * 1024;
 const MAX_LAST_MESSAGE_BYTES: u64 = 32 * 1024;
 const MAX_LAST_MESSAGE_CHARS: usize = 220;
@@ -58,6 +58,13 @@ pub(crate) struct Parsed {
     model: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupingKind {
+    Directory,
+    ThreadId,
+    Sidechain,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TranscriptSpec {
     pub(crate) root: fn() -> Option<PathBuf>,
@@ -67,6 +74,59 @@ pub struct TranscriptSpec {
     pub(crate) accepts: fn(&Path) -> bool,
     pub(crate) titles: fn(&Path) -> HashMap<String, String>,
     pub(crate) find: Option<fn(&str, Option<&str>) -> Option<PathBuf>>,
+    pub(crate) terminal_markers: &'static [&'static str],
+    pub(crate) terminal_stems: &'static [&'static str],
+    pub(crate) owns_path: fn(&Path, &Path) -> bool,
+    pub(crate) delete_file: fn(&Path) -> Result<(), String>,
+    pub(crate) native_titles: fn(&str, &[String]) -> HashMap<String, String>,
+    pub(crate) find_chat_session: fn(&str, &str) -> Vec<PathBuf>,
+    pub(crate) prose_line: fn(&str) -> Option<(String, String, Option<String>)>,
+    pub(crate) grouping: GroupingKind,
+    pub(crate) stem_member_name: bool,
+    pub(crate) preferred_read_path: fn(&Path) -> PathBuf,
+}
+
+fn default_owns_path(_: &Path, _: &Path) -> bool { true }
+fn default_read_path(path: &Path) -> PathBuf { path.to_path_buf() }
+fn default_delete_file(path: &Path) -> Result<(), String> {
+    std::fs::remove_file(path).map_err(|e| format!("删除失败: {e}"))
+}
+fn default_native_titles(agent: &str, sids: &[String]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for sid in sids {
+        if let Some(path) = find_transcript_path_for_session(agent, sid) {
+            if let Ok(tail) = read_tail(&path, 128 * 1024) {
+                if let Some(title) = latest_explicit_title_in_jsonl(&tail) {
+                    out.insert(sid.clone(), title);
+                }
+            }
+        }
+    }
+    out
+}
+fn no_prose_line(_: &str) -> Option<(String, String, Option<String>)> { None }
+pub(crate) fn standard_prose_from_value(value: &Value, message: &Value) -> Option<(String, String, Option<String>)> {
+    let role = message["role"].as_str().or_else(|| value["type"].as_str())?;
+    if !matches!(role, "user" | "assistant") {
+        return None;
+    }
+    let body = match &message["content"] {
+        Value::String(s) => s.to_owned(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|item| match item["type"].as_str() {
+                Some("text" | "input_text" | "output_text") | None => item["text"].as_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let text = body.trim();
+    if text.is_empty() || (role == "user" && is_noise_user_text(text)) {
+        return None;
+    }
+    Some((role.to_string(), text.to_string(), value["timestamp"].as_str().map(str::to_owned)))
 }
 
 fn transcript_spec(agent: &str) -> Option<TranscriptSpec> {
@@ -76,7 +136,7 @@ fn transcript_spec(agent: &str) -> Option<TranscriptSpec> {
 fn accepts_all(_: &Path) -> bool { true }
 fn no_titles(_: &Path) -> HashMap<String,String> { HashMap::new() }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
@@ -119,7 +179,7 @@ fn read_tail_from_file(file: &mut File, max_bytes: u64) -> std::io::Result<Strin
     }
 }
 
-pub(super) fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+pub(crate) fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     read_tail_from_file(&mut file, max_bytes)
 }
@@ -290,7 +350,7 @@ pub fn pi_slug(cwd: &str) -> String {
 }
 
 /// Claude Code replaces every non-alphanumeric character with `-`.
-pub fn claude_slug(cwd: &str) -> String {
+pub(crate) fn claude_slug(cwd: &str) -> String {
     cwd.trim()
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
@@ -353,33 +413,21 @@ pub fn agent_key_for_terminal(term: &Value) -> String {
     }
 
     let joined = probes.join(" ");
-    if joined.contains("claude") {
-        return "claude".to_string();
-    }
-    if joined.contains("codex") {
-        return "codex".to_string();
-    }
-    if joined.contains("@moonshot-ai/kimi-code") || joined.contains("@moonshot-ai\\kimi-code") {
-        return "kimi".to_string();
-    }
-    if joined.contains("@oh-my-pi") || joined.contains("oh-my-pi") {
-        return "omp".to_string();
-    }
-    if joined.contains("pi-coding-agent") || joined.contains("@earendil-works/pi") {
-        return "pi".to_string();
+    let specs = || crate::plugins::agents::ALL_SPECS.iter().filter_map(|s| s.transcript.map(|t| (s.agent_key, t)));
+    for (key, t) in specs() {
+        if t.terminal_markers.iter().any(|m| joined.contains(m)) {
+            return key.to_string();
+        }
     }
     for probe in &probes {
         let stem = Path::new(probe)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        match stem {
-            "claude" => return "claude".to_string(),
-            "codex" => return "codex".to_string(),
-            "pi" => return "pi".to_string(),
-            "omp" => return "omp".to_string(),
-            "kimi" => return "kimi".to_string(),
-            _ => {}
+        for (key, t) in specs() {
+            if t.terminal_stems.contains(&stem) {
+                return key.to_string();
+            }
         }
     }
     String::new()
@@ -572,7 +620,7 @@ fn extract_agy_workspace_cwd(raw: &str) -> Option<String> {
     None
 }
 
-fn agy_preferred_transcript_path(path: &Path) -> PathBuf {
+pub(crate) fn agy_preferred_transcript_path(path: &Path) -> PathBuf {
     if path.file_name().and_then(|n| n.to_str()) == Some("transcript.jsonl") {
         let full = path.with_file_name("transcript_full.jsonl");
         if full.is_file() {
@@ -691,6 +739,7 @@ pub struct HistorySession {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_message: Option<String>,
+    pub status: String,
     pub path: String,
 }
 
@@ -709,7 +758,7 @@ struct HistorySpan {
 // A physical segment has its own UUID after the underscore. The logical
 // conversation ID in its outer session_meta stays constant across segments.
 fn segment_id(row: &HistorySession) -> Option<&str> {
-    if row.agent != "codex" || row.parent_thread.is_some() || row.session_id.is_empty() {
+    if row_grouping(row) != GroupingKind::ThreadId || row.parent_thread.is_some() || row.session_id.is_empty() {
         return None;
     }
     let stem = Path::new(&row.path).file_stem()?.to_str()?;
@@ -825,9 +874,10 @@ fn peek_custom_history(path: &Path, owner: &str, format: &str, mtime: u128) -> O
         identity::read_claude_label(&mut row, path);
     }
     let mut file = reader.into_inner();
-    row.last_message = read_tail_from_file(&mut file, MAX_LAST_MESSAGE_BYTES)
-        .ok()
-        .and_then(|tail| extract_last_assistant_message(format, &tail));
+    if let Ok(tail) = read_tail_from_file(&mut file, MAX_LAST_MESSAGE_BYTES) {
+        row.last_message = extract_last_assistant_message(format, &tail);
+        row.status = history_status(format, &tail, mtime);
+    }
     Some(row)
 }
 
@@ -842,7 +892,7 @@ fn custom_session_candidates(
     Some(files.into_iter().filter(|p| claude_file_matches(p, sid)).collect())
 }
 
-fn session_roots() -> Vec<(PathBuf, &'static str)> {
+pub(crate) fn session_roots() -> Vec<(PathBuf, &'static str)> {
     crate::plugins::agents::ALL_SPECS.iter().filter_map(|spec| {
         let transcript = spec.transcript?;
         Some(((transcript.root)()?, spec.agent_key))
@@ -947,14 +997,40 @@ fn peek_history(path: &Path, agent: &str, mtime: u128) -> Option<HistorySession>
     (spec.peek)(path, mtime)
 }
 
+fn history_status(format: &str, tail: &str, mtime: u128) -> String {
+    if format == "claude" {
+        for line in tail.lines().rev() {
+            let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+            if value["type"].as_str() != Some("assistant") || value["isMeta"] == true {
+                continue;
+            }
+            if is_error_flag(&value) || is_error_flag(&value["message"]) {
+                return "failed".to_string();
+            }
+            break;
+        }
+    }
+    let turns = transcript_spec(format).map(|spec| (spec.parse)(tail)).map(|p| p.turns).unwrap_or_default();
+    let last = turns.iter().rev().find(|t| !t.blocks.is_empty());
+    let finished = last.is_none_or(|t| {
+        t.role == "assistant" && t.blocks.last().is_none_or(|b| b.block_type != "tool_use")
+    });
+    if finished {
+        return "done".to_string();
+    }
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    if now.saturating_sub(mtime) <= 300_000 { "running".to_string() } else { "interrupted".to_string() }
+}
+
 fn peek_json_history(path: &Path, agent: &str, mtime: u128, setup_only: bool, record: HistoryRecord) -> Option<HistorySession> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
     let mut row = read_history_head(&mut reader, path, agent, mtime, setup_only, record)?;
     let mut file = reader.into_inner();
-    row.last_message = read_tail_from_file(&mut file, MAX_LAST_MESSAGE_BYTES)
-        .ok()
-        .and_then(|tail| extract_last_assistant_message(agent, &tail));
+    if let Ok(tail) = read_tail_from_file(&mut file, MAX_LAST_MESSAGE_BYTES) {
+        row.last_message = extract_last_assistant_message(agent, &tail);
+        row.status = history_status(agent, &tail, mtime);
+    }
     Some(row)
 }
 
@@ -1067,17 +1143,25 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
         history_base,
         model,
         last_message: None,
+        status: "done".to_string(),
         path: path.to_string_lossy().into_owned(),
     })
 }
 
 // Claude sidechains share the parent's sessionId. Pi and OMP store
 // child transcripts below a directory named after the parent file.
+fn row_grouping(row: &HistorySession) -> GroupingKind {
+    session_format_for_path(Path::new(&row.path))
+        .and_then(|fmt| transcript_spec(&fmt))
+        .map(|t| t.grouping)
+        .unwrap_or(GroupingKind::Directory)
+}
+
 fn group_members(rows: Vec<HistorySession>) -> Vec<HistorySession> {
     let mut ids = HashMap::new();
     let mut files = HashMap::new();
     for (i, row) in rows.iter().enumerate() {
-        if row.agent == "codex" {
+        if row_grouping(row) == GroupingKind::ThreadId {
             // The scan is newest first. Only the newest segment owns the
             // children, even when older segments carry the same thread ID.
             ids.entry(row.session_id.clone()).or_insert(i);
@@ -1087,7 +1171,7 @@ fn group_members(rows: Vec<HistorySession>) -> Vec<HistorySession> {
     }
     let claude = identity::ClaudeParents::index(&rows);
     let parents: Vec<_> = rows.iter().map(|row| {
-        if row.agent == "codex" {
+        if row_grouping(row) == GroupingKind::ThreadId {
             return row.parent_thread.as_ref().and_then(|id| ids.get(id)).copied();
         }
         Path::new(&row.path).ancestors().skip(1).find_map(|dir| files.get(dir).copied())
@@ -1109,7 +1193,7 @@ fn group_members(rows: Vec<HistorySession>) -> Vec<HistorySession> {
     links.sort_by_key(|&(depth, _, _)| std::cmp::Reverse(depth));
     for (_, index, parent) in links {
         let mut child = rows[index].take().unwrap();
-        if child.member_name.is_none() && child.agent == "omp" {
+        if child.member_name.is_none() && transcript_spec(&child.agent).is_some_and(|t| t.stem_member_name) {
             child.member_name = Path::new(&child.path).file_stem().and_then(|v| v.to_str()).map(str::to_owned);
         }
         rows[parent].as_mut().unwrap().children.push(child);
@@ -1119,7 +1203,7 @@ fn group_members(rows: Vec<HistorySession>) -> Vec<HistorySession> {
 
 // Codex appends renames to its index without necessarily touching the rollout.
 // Apply names after the metadata cache lookup, keyed by the native ID only.
-fn codex_thread_names(index: &str) -> HashMap<String, String> {
+pub(crate) fn codex_thread_names(index: &str) -> HashMap<String, String> {
     let mut names = HashMap::new();
     for line in index.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
@@ -1166,7 +1250,7 @@ fn latest_explicit_title_in_jsonl(text: &str) -> Option<String> {
     found
 }
 
-fn find_transcript_path_for_session(agent: &str, agent_session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_transcript_path_for_session(agent: &str, agent_session_id: &str) -> Option<PathBuf> {
     let spec = transcript_spec(agent)?;
     if let Some(find) = spec.find { return find(agent_session_id, None); }
     if let Ok(cache) = META_CACHE.lock() {
@@ -1203,35 +1287,16 @@ pub fn lookup_native_session_title(agent: &str, agent_session_id: &str) -> Optio
     if sid.is_empty() {
         return None;
     }
-    let canonical = crate::plugins::agents::canonical_key(agent.trim())
-        .map(str::to_string)
-        .unwrap_or_else(|| agent.trim().to_lowercase());
-    if canonical == "kimi" { return kimi::title(sid); }
-    if canonical == "codex" {
-        for (root, root_agent) in session_roots() {
-            if root_agent != "codex" {
-                continue;
-            }
-            if let Ok(text) = read_tail(&root.with_file_name("session_index.jsonl"), MAX_DETAIL_BYTES) {
-                if let Some(name) = codex_thread_names(&text).remove(sid) {
-                    return Some(name);
-                }
-            }
-        }
-        return None;
-    }
-    let path = find_transcript_path_for_session(&canonical, sid)?;
-    let tail = read_tail(&path, 128 * 1024).ok()?;
-    latest_explicit_title_in_jsonl(&tail)
+    lookup_native_session_titles(&[(agent.to_string(), sid.to_string())]).get(sid).cloned()
 }
 
-/// Batch version of `lookup_native_session_title` that reads Codex's `session_index.jsonl` at most once.
+/// Batch version of `lookup_native_session_title` that delegates batch reads to each transcript plugin.
 pub fn lookup_native_session_titles(pairs: &[(String, String)]) -> HashMap<String, String> {
     let mut out = HashMap::new();
     if pairs.is_empty() {
         return out;
     }
-    let mut codex_names: Option<HashMap<String, String>> = None;
+    let mut groups: Vec<(String, TranscriptSpec, Vec<String>)> = Vec::new();
     for (agent, raw_sid) in pairs {
         let sid = raw_sid.trim();
         if sid.is_empty() || out.contains_key(sid) {
@@ -1240,32 +1305,18 @@ pub fn lookup_native_session_titles(pairs: &[(String, String)]) -> HashMap<Strin
         let canonical = crate::plugins::agents::canonical_key(agent.trim())
             .map(str::to_string)
             .unwrap_or_else(|| agent.trim().to_lowercase());
-        if canonical == "codex" {
-            let map = codex_names.get_or_insert_with(|| {
-                let mut combined = HashMap::new();
-                for (root, root_agent) in session_roots() {
-                    if root_agent != "codex" {
-                        continue;
-                    }
-                    if let Ok(text) = read_tail(&root.with_file_name("session_index.jsonl"), MAX_DETAIL_BYTES) {
-                        combined.extend(codex_thread_names(&text));
-                    }
-                }
-                combined
-            });
-            if let Some(name) = map.get(sid) {
-                out.insert(sid.to_string(), name.clone());
+        let Some(spec) = transcript_spec(&canonical) else { continue };
+        if let Some((_, _, sids)) = groups.iter_mut().find(|(key, _, _)| key == &canonical) {
+            if !sids.iter().any(|s| s == sid) {
+                sids.push(sid.to_string());
             }
-        } else if canonical == "kimi" {
-            if let Some(title) = kimi::title(sid) { out.insert(sid.to_string(), title); }
-        } else if matches!(canonical.as_str(), "claude" | "pi" | "omp" | "agy") {
-            if let Some(path) = find_transcript_path_for_session(&canonical, sid) {
-                if let Ok(tail) = read_tail(&path, 128 * 1024) {
-                    if let Some(title) = latest_explicit_title_in_jsonl(&tail) {
-                        out.insert(sid.to_string(), title);
-                    }
-                }
-            }
+        } else {
+            groups.push((canonical, spec, vec![sid.to_string()]));
+        }
+    }
+    for (canonical, spec, sids) in groups {
+        for (sid, title) in (spec.native_titles)(&canonical, &sids) {
+            out.entry(sid).or_insert(title);
         }
     }
     out
@@ -1421,8 +1472,10 @@ fn session_owner_and_format_for_path(path: &Path) -> Option<(String, String)> {
     for (root, agent) in session_roots() {
         let root_norm = normalize_fs_path(&root);
         if candidate.starts_with(&format!("{root_norm}/")) {
-            if agent == "kimi" && !kimi::owns_session_path(path, &root) {
-                return None;
+            if let Some(t) = transcript_spec(&agent) {
+                if !(t.owns_path)(path, &root) {
+                    return None;
+                }
             }
             return Some((agent.to_string(), agent.to_string()));
         }
@@ -1436,10 +1489,14 @@ pub fn delete_history_session(path: &Path) -> Result<(), String> {
         None => return Err("只能删除 agent 会话目录下的转录文件".to_string()),
         // Kimi's authoritative session includes state, tasks and a derived
         // session index. Removing only its wire log would corrupt the store.
-        Some("kimi") => return kimi::delete_session(path),
-        _ => {}
+        Some(owner) => {
+            if let Some(t) = transcript_spec(owner) {
+                (t.delete_file)(path)?;
+            } else {
+                std::fs::remove_file(path).map_err(|e| format!("删除失败: {e}"))?;
+            }
+        }
     }
-    std::fs::remove_file(path).map_err(|e| format!("删除失败: {e}"))?;
     if let Ok(mut guard) = META_CACHE.lock() {
         guard.remove(path);
     }
@@ -1507,6 +1564,7 @@ fn read_history_slice(
 
 fn read_with_history(
     path: &Path, snapshot_end: Option<u64>, max_bytes: u64, previous: &[HistorySpan],
+    span_owner: &str,
     validate: impl Fn(&Path) -> bool,
 ) -> Option<(String, u64, bool)> {
     let (text, end, mut clipped) = read_history_slice(&mut File::open(path).ok()?, snapshot_end, max_bytes)?;
@@ -1517,7 +1575,7 @@ fn read_with_history(
         if clipped || remaining <= 1 { clipped = true; break; }
         // Spans come from the verified in-memory scan, never from a client
         // supplied path. Recheck the root against symlink replacements.
-        let prior = Path::new(span.id.strip_prefix("codex:")?);
+        let prior = Path::new(span.id.strip_prefix(&format!("{span_owner}:"))?);
         if !validate(prior) { return None; }
         let mut file = File::open(prior).ok()?;
         let Some((prefix,_,cut)) = read_history_slice(&mut file,Some(span.before),remaining-1) else {
@@ -1547,17 +1605,18 @@ pub fn load_session_path(
     let max_bytes = effective_limit
         .map(|n| MAX_DETAIL_BYTES.min(4 * 1024 * 1024 * n.div_ceil(MAX_TURNS) as u64))
         .unwrap_or(u64::MAX);
-    let previous = if !is_custom && owner == "codex" && meta.history_base.is_some() && meta.parent_thread.is_none() {
-        list_history_sessions(Some("codex"),0).into_iter()
+    let thread_grouped = transcript_spec(&owner).is_some_and(|t| t.grouping == GroupingKind::ThreadId);
+    let previous = if !is_custom && thread_grouped && meta.history_base.is_some() && meta.parent_thread.is_none() {
+        list_history_sessions(Some(&owner),0).into_iter()
             .find(|r| r.id == meta.id).map(|r| r.previous).unwrap_or_default()
     } else { Vec::new() };
-    let read_path = if !is_custom && owner == "agy" {
-        agy_preferred_transcript_path(path)
+    let read_path = if !is_custom {
+        transcript_spec(&owner).map(|t| (t.preferred_read_path)(path)).unwrap_or_else(|| path.to_path_buf())
     } else {
         path.to_path_buf()
     };
-    let (text, end, byte_clipped) = read_with_history(&read_path, snapshot_end, max_bytes, &previous,
-        |p| session_agent_for_path(p).as_deref() == Some("codex"))?;
+    let (text, end, byte_clipped) = read_with_history(&read_path, snapshot_end, max_bytes, &previous, &owner,
+        |p| session_agent_for_path(p).as_deref() == Some(&owner))?;
     let mut parsed = parse_for(&format, &text);
     let total = parsed.turns.len();
     if total == 0 { return None; }
@@ -1594,7 +1653,7 @@ pub fn load_session_path(
 }
 
 // Compare filenames rather than joining the session id as a path component.
-fn claude_file_matches(path: &Path, sid: &str) -> bool {
+pub(crate) fn claude_file_matches(path: &Path, sid: &str) -> bool {
     path.extension().and_then(|s| s.to_str()) == Some("jsonl")
         && path.file_stem().and_then(|s| s.to_str()) == Some(sid)
 }
@@ -1618,51 +1677,13 @@ pub fn load_chat_session_history(
         return candidates.into_iter().find_map(|path| load_matching(&path));
     }
     let agent = crate::plugins::agents::canonical_key(agent).unwrap_or(agent);
-    if agent == "kimi" {
-        return load_matching(&kimi::find(sid, Some(cwd))?);
-    }
-    if agent == "codex" {
-        if sid.starts_with("hub-") { return None; }
-        // A resumed thread can have newer segments days after creation.
-        // Use the same cached, newest-first index as the sidebar.
-        let entry = list_history_sessions(Some("codex"), 0)
-            .into_iter().find(|row| row.session_id == sid)?;
-        return load_matching(Path::new(&entry.path));
-    }
-    let home = home_dir()?;
-    if agent == "agy" {
-        if !is_safe_agy_session_id(sid) {
-            return None;
-        }
-        let path = home
-            .join(".gemini")
-            .join("antigravity-cli")
-            .join("brain")
-            .join(sid)
-            .join(".system_generated")
-            .join("logs")
-            .join("transcript.jsonl");
-        if path.is_file() {
-            return load_matching(&path);
-        }
-        return None;
-    }
-    if agent == "claude" {
-        let dir = home.join(".claude").join("projects").join(claude_slug(cwd));
-        for entry in std::fs::read_dir(dir).ok()?.flatten() {
-            let path = entry.path();
-            if claude_file_matches(&path, sid) {
-                return load_matching(&path);
-            }
-        }
-        return None;
-    }
-    pi_session_paths(agent, cwd, sid).into_iter().find_map(|path| load_matching(&path))
+    let spec = transcript_spec(agent)?;
+    (spec.find_chat_session)(sid, cwd).into_iter().find_map(|path| load_matching(&path))
 }
 
 /// Match a Pi-format session by project directory and exact filename suffix.
 /// Callers also verify the session header before using any records.
-pub(super) fn pi_session_paths(agent: &str, cwd: &str, sid: &str) -> Vec<PathBuf> {
+pub(crate) fn pi_session_paths(agent: &str, cwd: &str, sid: &str) -> Vec<PathBuf> {
     let Some(home) = home_dir() else { return Vec::new() };
     let mut paths = Vec::new();
     let roots = match agent {
@@ -1703,7 +1724,7 @@ pub(crate) fn check_fixture_fork(root: &Path, parent: &str, child: &str) {
         eprintln!("Codex fixture child: inline messages={inline}, linked history={inherited}");
         assert!(inline || inherited);
         let item = rows.iter().find(|r| r.session_id == child).unwrap();
-        let (merged,_,_) = read_with_history(&file,None,MAX_DETAIL_BYTES,&item.previous,
+        let (merged,_,_) = read_with_history(&file,None,MAX_DETAIL_BYTES,&item.previous,"codex",
             |p| p.starts_with(root)).unwrap();
         assert!(codex_transcript::parse(&merged).turns.iter().any(|t| t.role == "user"),
             "missing fork context, parent={:?} expected={parent}",item.forked_from);

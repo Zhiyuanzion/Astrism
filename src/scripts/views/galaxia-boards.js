@@ -98,7 +98,7 @@ export function overviewHtml(room, avatar, stamp) {
                   <span class="galaxia-thread-task">${esc(item.label)}</span>
                   ${native && item.sublabel && item.sublabel !== item.label ? `<span class="galaxia-thread-member">${esc(item.sublabel)}</span>` : ""}
                 </span>
-                ${agentPill(item.agentType, shortAgentLabel(item.agentType))}
+                ${agentPill(item.agentType, item.agentLabel || shortAgentLabel(item.agentType))}
               </button>`;
             })
             .join("");

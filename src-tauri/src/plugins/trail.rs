@@ -14,16 +14,19 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) const PLUGIN: Plugin = Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: "trail",
     commands: &[],
     menu: &[],
-    settings: |cfg| json!({"watchDisk":cfg.trail_watch_disk.unwrap_or(true)}),
+    settings: |cfg| json!({"watchDisk":cfg.trail_watch_disk().unwrap_or(true)}),
     configure: |cfg, patch| {
         for (key, value) in patch.as_object().ok_or("Trail 设置无效")? {
             if key != "watchDisk" {
                 return Err("未知的 Trail 设置".into());
             }
-            cfg.trail_watch_disk = Some(value.as_bool().ok_or("watchDisk 必须是布尔值")?);
+            cfg.set_trail_watch_disk(Some(value.as_bool().ok_or("watchDisk 必须是布尔值")?));
         }
         Ok(())
     },
@@ -146,7 +149,7 @@ impl TurnWatch {
         let state = app.state::<AppState>();
         let (cfg, mut changed) = permit(&state, &PLUGIN, None).await.ok()?;
         let root = PathBuf::from(&session.cwd);
-        if cfg.trail_watch_disk == Some(false)
+        if cfg.trail_watch_disk() == Some(false)
             || !root.is_absolute()
             || root.parent().is_none()
             || !root.is_dir()
@@ -199,5 +202,15 @@ impl TurnWatch {
     pub(crate) async fn finish(self) -> Vec<Value> {
         let _ = self.stop.send(());
         self.task.await.unwrap_or_default()
+    }
+}
+
+impl crate::plugins::PluginConfig {
+    pub(crate) fn trail_watch_disk(&self) -> Option<bool> { self.typed_opt("trail_watch_disk") }
+    pub(crate) fn set_trail_watch_disk(&mut self, v: Option<bool>) {
+        match v {
+            Some(b) => self.set_typed("trail_watch_disk", &b),
+            None => { self.plugin_states.remove("trail_watch_disk"); }
+        }
     }
 }

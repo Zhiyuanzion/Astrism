@@ -29,6 +29,24 @@ async fn handle_mirage_search(backend: &Backend, args: Value) -> Result<Value, T
     }))
 }
 
+fn mirage_native_schema(def: &mut Value) {
+    if let Some(props) = def["inputSchema"]["properties"].as_object_mut() {
+        props.insert("scope".into(), json!({
+            "type":"string", "enum":["global", "native", "all"],
+            "description":"仅查询共享记忆与 Aureole 专属记忆，可进一步缩小范围。"
+        }));
+    }
+}
+
+fn mirage_normalize_args(_scope: &NativeScope, obj: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    if obj.get("scope").is_some_and(|value| {
+        !matches!(value.as_str(), Some("global" | "native" | "all"))
+    }) {
+        return Err("只能检索共享记忆和 Aureole 专属记忆".into());
+    }
+    Ok(())
+}
+
 pub(super) const TOOLS: &[RegisteredTool] = &[
     RegisteredTool {
         name: "mirage_search", plugin: "mirage", native_only: false, project: false,
@@ -63,6 +81,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| crate::plugins::mirage::is_enabled_for_target(cfg, "native"),
         confirmation: |_| false,
+        native_schema: mirage_native_schema,
+        normalize_args: mirage_normalize_args,
         dispatch: |backend, args, _sid| Box::pin(handle_mirage_search(backend, args)),
     },
 ];

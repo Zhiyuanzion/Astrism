@@ -113,9 +113,37 @@ fn peek(path: &Path, mtime: u128) -> Option<HistorySession> {
 }
 fn collect_provider(root: &Path, _: usize, out: &mut Vec<PathBuf>) { collect_jsonl(root, 0, 4, out); }
 fn titles(root: &Path) -> HashMap<String,String> { read_tail(&root.with_file_name("session_index.jsonl"), MAX_DETAIL_BYTES).map(|text| codex_thread_names(&text)).unwrap_or_default() }
-pub const SPEC: TranscriptSpec = TranscriptSpec {
-    root, parse, peek, collect: collect_provider, accepts: accepts_all, titles: titles, find: None,
-};
+fn native_titles(_agent: &str, sids: &[String]) -> std::collections::HashMap<String, String> {
+    let wanted: std::collections::HashSet<&str> = sids.iter().map(String::as_str).collect();
+    let mut combined = std::collections::HashMap::new();
+    for (root, root_agent) in crate::commands::transcripts::session_roots() {
+        if root_agent != "codex" { continue; }
+        if let Ok(text) = crate::commands::transcripts::read_tail(&root.with_file_name("session_index.jsonl"), crate::commands::transcripts::MAX_DETAIL_BYTES) {
+            combined.extend(crate::commands::transcripts::codex_thread_names(&text));
+        }
+    }
+    combined.into_iter().filter(|(k, _)| wanted.contains(k.as_str())).collect()
+}
+
+fn find_chat_session(sid: &str, _cwd: &str) -> Vec<PathBuf> {
+    if sid.starts_with("hub-") { return Vec::new(); }
+    crate::commands::transcripts::list_history_sessions(Some("codex"), 0)
+        .into_iter().find(|row| row.session_id == sid)
+        .map(|entry| vec![PathBuf::from(entry.path)]).unwrap_or_default()
+}
+
+fn prose_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let head = &line[..line.floor_char_boundary(line.len().min(280))];
+    if !head.contains("\"response_item\"") || !head.contains("\"message\"") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value["type"] != "response_item" || value["payload"]["type"] != "message" {
+        return None;
+    }
+    standard_prose_from_value(&value, &value["payload"])
+}
+pub const SPEC: TranscriptSpec = TranscriptSpec { root, parse, peek, collect: collect_provider, accepts: accepts_all, titles: titles, find: None, terminal_markers: &["codex"], terminal_stems: &["codex"], owns_path: default_owns_path, delete_file: default_delete_file, native_titles: native_titles, find_chat_session: find_chat_session, prose_line: prose_line, grouping: GroupingKind::ThreadId, stem_member_name: false, preferred_read_path: default_read_path };
 
 fn record(head: &mut HistoryHead, value: &Value, _path: &Path) -> Option<()> {
     match value["type"].as_str() {

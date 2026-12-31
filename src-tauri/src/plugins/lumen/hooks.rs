@@ -202,7 +202,7 @@ pub const AUREOLE_COMPACTED: &str = "AureoleCompacted";
 
 pub fn should_auto_synthesize(event: &str, agent: &str, fill_mode: &str, result: &str) -> bool {
     result != "cancelled" && matches!(fill_mode, "model" | "both")
-        && if agent == "native" { event == AUREOLE_COMPACTED } else { event == "TurnEnd" }
+        && if crate::commands::agents::adapter_for(agent).in_process_runtime() { event == AUREOLE_COMPACTED } else { event == "TurnEnd" }
 }
 
 /// Built-in Agent lifecycle hook handler invoked from `agent_hooks.rs`.
@@ -251,7 +251,7 @@ pub fn on_lifecycle_hook(
                     })
                     .await;
                 }
-                if !cwd.is_empty() && plugin_cfg.lumen.auto_track_git && should_refresh_git(&cwd) {
+                if !cwd.is_empty() && plugin_cfg.lumen().auto_track_git && should_refresh_git(&cwd) {
                     let cp = config_path.clone();
                     let cwd_c = cwd.clone();
                     if let Ok(Ok(updated)) =
@@ -263,7 +263,7 @@ pub fn on_lifecycle_hook(
             }
             "ToolCall" => {
                 // Aureole records completed operations itself, after approval and execution.
-                if agent == "native" { return; }
+                if crate::commands::agents::adapter_for(&agent).in_process_runtime() { return; }
                 if (!cwd.is_empty() || !sid.is_empty())
                     && (is_file_edit_tool(&tool) || !result.is_empty())
                 {
@@ -283,7 +283,7 @@ pub fn on_lifecycle_hook(
                 }
             }
             "TurnEnd" | AUREOLE_COMPACTED => {
-                if event == "TurnEnd" && !cwd.is_empty() && plugin_cfg.lumen.auto_track_git && should_refresh_git(&cwd) {
+                if event == "TurnEnd" && !cwd.is_empty() && plugin_cfg.lumen().auto_track_git && should_refresh_git(&cwd) {
                     let cp = config_path.clone();
                     let cwd_c = cwd.clone();
                     if let Ok(Ok(updated)) =
@@ -292,7 +292,8 @@ pub fn on_lifecycle_hook(
                         emit_updated(&app_handle, &updated);
                     }
                 }
-                let fill_mode = plugin_cfg.lumen.fill_mode.as_str();
+                let lc = plugin_cfg.lumen();
+                let fill_mode = lc.fill_mode.as_str();
                 if should_auto_synthesize(&event, &agent, fill_mode, &result) {
                     struct InflightGuard(String);
                     impl Drop for InflightGuard {

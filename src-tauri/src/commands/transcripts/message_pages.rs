@@ -1,8 +1,7 @@
 //! On-demand, bounded reads of user and assistant prose. The renderer passes
 //! IDs from the public sidebar index, never filesystem paths or shell input.
-use super::{is_noise_user_text, session_agent_for_path, session_format_for_path, HistorySession};
+use super::{session_agent_for_path, session_format_for_path, HistorySession};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -65,61 +64,10 @@ struct Message {
 
 // Exclude thinking, tool input/results, attachments, command metadata and
 // duplicate event_msg records even if they contain the requested phrase.
-fn prose(agent: &str, line: &str, end: u64) -> Option<Message> {
-    if agent == "codex" {
-        // Most bytes in large rollouts are tool output, images and traces.
-        // Skip these records before allocating the JSON value.
-        let head = &line[..line.floor_char_boundary(line.len().min(280))];
-        if !head.contains("\"response_item\"") || !head.contains("\"message\"") {
-            return None;
-        }
-    }
-    let value: Value = serde_json::from_str(line).ok()?;
-    if agent == "kimi" {
-        let (role, text, timestamp) = super::kimi::visible_prose(&value)?;
-        return Some(Message { role, text, timestamp, end });
-    }
-    let message = match agent {
-        "codex" if value["type"] == "response_item" && value["payload"]["type"] == "message" => {
-            &value["payload"]
-        }
-        "claude"
-            if matches!(value["type"].as_str(), Some("user" | "assistant"))
-                && value["isMeta"] != true =>
-        {
-            &value["message"]
-        }
-        "pi" | "omp" if value["type"] == "message" => &value["message"],
-        _ => return None,
-    };
-    let role = message["role"]
-        .as_str()
-        .or_else(|| value["type"].as_str())?;
-    if !matches!(role, "user" | "assistant") {
-        return None;
-    }
-    let body = match &message["content"] {
-        Value::String(s) => s.to_owned(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|item| match item["type"].as_str() {
-                Some("text" | "input_text" | "output_text") | None => item["text"].as_str(),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
-    let text = body.trim();
-    if text.is_empty() || (role == "user" && is_noise_user_text(text)) {
-        return None;
-    }
-    Some(Message {
-        role: role.into(),
-        text: text.into(),
-        timestamp: value["timestamp"].as_str().map(str::to_owned),
-        end,
-    })
+fn prose(format: &str, line: &str, end: u64) -> Option<Message> {
+    let spec = super::transcript_spec(format)?;
+    let (role, text, timestamp) = (spec.prose_line)(line)?;
+    Some(Message { role, text, timestamp, end })
 }
 
 fn snippet(text: &str, needle: &str) -> Option<String> {

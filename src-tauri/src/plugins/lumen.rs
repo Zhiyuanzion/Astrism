@@ -23,6 +23,9 @@ use tauri::{AppHandle, Emitter, Manager};
 pub(crate) mod aureole;
 
 pub(super) const PLUGIN: Plugin = Plugin {
+    after_configure: None,
+    native_gateway: None,
+    default_disabled: false,
     id: PLUGIN_ID,
     commands: &[
         "getState",
@@ -83,4 +86,9 @@ mod corrupt_state_tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+impl crate::plugins::PluginConfig {
+    pub(crate) fn lumen(&self) -> config::Config { self.typed("lumen") }
+    pub(crate) fn set_lumen(&mut self, v: config::Config) { self.set_typed("lumen", &v); }
 }

@@ -490,41 +490,6 @@ fn native_command(agent: &str) -> Result<Command, String> {
     native_command_with_path(agent, None)
 }
 
-#[cfg(windows)]
-fn find_codex_exe_under(dir: &std::path::Path, depth: u8) -> Option<PathBuf> {
-    if depth == 0 || !dir.is_dir() {
-        return None;
-    }
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut subdirs = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() {
-            if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("codex.exe"))
-            {
-                return Some(path);
-            }
-        } else if path.is_dir() {
-            let skip = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with('.'));
-            if !skip {
-                subdirs.push(path);
-            }
-        }
-    }
-    for sub in subdirs {
-        if let Some(found) = find_codex_exe_under(&sub, depth - 1) {
-            return Some(found);
-        }
-    }
-    None
-}
-
 pub(super) fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> Result<Command, String> {
     let override_path = cli_path
         .map(str::trim)
@@ -539,76 +504,13 @@ pub(super) fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> R
     let mut node_script: Option<PathBuf> = None;
     #[cfg(windows)]
     {
-        if bin
-            .extension()
-            .is_none_or(|s| !s.eq_ignore_ascii_case("exe"))
-        {
+        if bin.extension().is_none_or(|s| !s.eq_ignore_ascii_case("exe")) {
             // npm shims are not a safe place to interpolate command-line args.
-            let modules = bin
-                .parent()
-                .ok_or("找不到代理安装目录")?
-                .join("node_modules");
-            if agent == "claude" {
-                let found_claude = [
-                    bin.with_extension("exe"),
-                    modules.join("@anthropic-ai/claude-code/bin/claude.exe"),
-                ]
-                .into_iter()
-                .find(|p| p.is_file());
-                if let Some(exe) = found_claude {
-                    bin = exe;
-                } else {
-                    let js_entry = modules.join("@anthropic-ai/claude-code/cli.js");
-                    if js_entry.is_file() {
-                        node_script = Some(js_entry);
-                    } else {
-                        bin = modules.join("@anthropic-ai/claude-code/bin/claude.exe");
-                    }
-                }
-            } else {
-                let arch = if cfg!(target_arch = "aarch64") {
-                    "aarch64"
-                } else {
-                    "x86_64"
-                };
-                let package = if arch == "aarch64" {
-                    "codex-win32-arm64"
-                } else {
-                    "codex-win32-x64"
-                };
-                let vendor =
-                    format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
-                let vendor_bin =
-                    format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/bin/codex.exe");
-                let direct_vendor =
-                    format!("@openai/codex/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
-                let found_exe = [
-                    bin.with_extension("exe"),
-                    modules.join("@openai/codex/node_modules").join(&vendor_bin),
-                    modules.join("@openai/codex/node_modules").join(&vendor),
-                    modules.join(&vendor_bin),
-                    modules.join(&vendor),
-                    modules.join(&direct_vendor),
-                    modules.join(format!("@openai/{package}/bin/codex.exe")),
-                    modules.join("@openai/codex/bin/codex.exe"),
-                ]
-                .into_iter()
-                .find(|p| p.is_file())
-                .or_else(|| find_codex_exe_under(&modules.join("@openai"), 9));
-
-                if let Some(exe) = found_exe {
-                    bin = exe;
-                } else {
-                    let js_entry = modules.join("@openai/codex/bin/codex.js");
-                    if js_entry.is_file() {
-                        node_script = Some(js_entry);
-                    } else {
-                        return Err(
-                            "未找到 Codex 原生程序，请安装支持 app-server 的 CLI。".into(),
-                        );
-                    }
-                }
-            }
+            let modules = bin.parent().ok_or("找不到代理安装目录")?.join("node_modules");
+            let (next_bin, next_script) =
+                crate::commands::agents::adapter_for(agent).windows_native_program(bin, &modules)?;
+            bin = next_bin;
+            node_script = next_script;
         }
     }
     #[cfg(windows)]

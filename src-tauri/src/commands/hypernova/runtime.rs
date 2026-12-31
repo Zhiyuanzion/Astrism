@@ -6,7 +6,7 @@ use crate::commands::aureole_agent;
 pub(super) struct Capability{pub id:String,pub levels:Vec<String>}
 pub(super) async fn catalog(state:&AppState)->Result<Vec<Capability>,String>{
     plugins::require_gateway(state).await?;
-    let cfg=state.config.read().await.plugins.magpie.clone();
+    let cfg=state.config.read().await.plugins.magpie().clone();
     let items=plugins::magpie::magpie_list_models(state,cfg.magpie_url,
         (!cfg.magpie_token.trim().is_empty()).then_some(cfg.magpie_token)).await?;
     Ok(items.into_iter().map(|m|Capability{id:m.id,levels:ordered_levels(m.reasoning_levels)}).collect())
@@ -190,8 +190,8 @@ pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentC
     emit(app,&alignment);
     let cfg=state.config.read().await.plugins.clone();
     let lumen=if !cfg.is_plugin_disabled("lumen"){
-        format!("{}\n{}",plugins::lumen::format_prompt_context(&state.config_path,&session.cwd,cfg.lumen.max_prompt_chars),
-            plugins::lumen::format_session_prompt_context(&state.config_path,&session.id,&session.cwd,cfg.lumen.max_prompt_chars))
+        format!("{}\n{}",plugins::lumen::format_prompt_context(&state.config_path,&session.cwd,cfg.lumen().max_prompt_chars),
+            plugins::lumen::format_session_prompt_context(&state.config_path,&session.id,&session.cwd,cfg.lumen().max_prompt_chars))
     }else{String::new()};
     let request=format!("你是 Aureole，当前处于 Hypernova 规划阶段（只读，不执行写入、命令或派发）。当前 UTC 毫秒：{}。\n用户输入：{}\n已有回答：{}\n用户补充：{}\n上轮问题：{}\n参考上下文：{} {}\n请用自然、简洁的口吻交流，不要输出官样模板（不要写【已核实事实】【非目标】【权限现状】这类套话）：\n- 如果只是打招呼、闲聊或还没提出具体任务，直接自然回应，返回 questions=[]、plan=[]，不要主动读文件，也不要强行出选择题。\n- 如果提出了具体任务且存在关键决策未定，按需只读查看相关代码（不必预先扫描），提出 1-3 个真正影响方案的问题，每题附 2-4 个简明候选选项和 recommended。\n- 当方案足够明确时，返回 questions=[] 和清晰的 plan 步骤（complexity 选 simple/regular/complex/critical，标明 requires_write）。相邻的独立只读步骤（requires_write=false）会自动通过 Galaxia 并行派发给最多 4 个子代理协同执行，请尽量把互不依赖的探索/审查步骤相邻排列。\n输出必须是 JSON 对象：{{\"questions\":[{{\"question\":\"问题\",\"options\":[\"选项 A\",\"选项 B\"],\"recommended\":\"选项 A\"}}],\"plan\":[{{\"task\":\"步骤\",\"complexity\":\"regular\",\"requires_write\":false}}],\"reply\":\"自然简洁的回复\"}}。仅当明确需要定时延迟时附带 wake_at_ms。",now_ms(),alignment.goal,json!(alignment.answers),json!(alignment.notes),json!(alignment.questions),skill,lumen);
     trace.stage("Hypernova","对齐","active",request.chars().count(),format!("来源 {source}；{} / {}",model,effort.as_deref().unwrap_or("模型默认（未报告独立思考等级）")),None);

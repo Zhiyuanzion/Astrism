@@ -71,12 +71,15 @@ fn resolve_agy_effort_arg(raw: &str) -> Option<&'static str> {
     None
 }
 
-#[path = "../../plugins/agents/agy/catalog.rs"]
+#[path = "catalog.rs"]
 mod model_catalog;
 
 pub struct Agy;
 
 impl super::AgentAdapter for Agy {
+    fn keeps_image_path_in_receipt(&self) -> bool { true }
+    fn custom_streaming_loop(&self) -> bool { true }
+
     fn configured_model(&self) -> (Option<String>, Option<String>) {
         model_catalog::configured_model()
     }

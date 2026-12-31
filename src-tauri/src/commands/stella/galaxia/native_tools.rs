@@ -152,6 +152,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("galaxia"),
         confirmation: |_| false,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend, _args, _sid| Box::pin(handle_list_agents(backend)),
     },
     RegisteredTool {
@@ -209,6 +211,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("galaxia"),
         confirmation: |args| args.get("preview_only").and_then(Value::as_bool) != Some(true),
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend, args, sid| Box::pin(handle_galaxia_disperse(backend, args, sid)),
     },
     RegisteredTool {
@@ -258,6 +262,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("galaxia"),
         confirmation: |_| true,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend, args, sid| Box::pin(handle_galaxia_handoff(backend, args, sid)),
     },
 ];

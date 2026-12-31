@@ -6,6 +6,28 @@ use crate::commands::herdr::AgentTurnResult;
 use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
+#[cfg(windows)]
+fn find_codex_exe_under(dir: &Path, depth: u8) -> Option<PathBuf> {
+    if depth == 0 || !dir.is_dir() { return None; }
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("codex.exe")) {
+                return Some(path);
+            }
+        } else if path.is_dir() {
+            let skip = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+            if !skip { subdirs.push(path); }
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = find_codex_exe_under(&sub, depth - 1) { return Some(found); }
+    }
+    None
+}
+
 pub struct Codex;
 
 fn model_flag(argv: &mut Vec<String>, model: Option<&str>) {
@@ -85,6 +107,56 @@ pub fn parse_config_catalog(content: &str) -> CatalogResult {
 }
 
 impl super::AgentAdapter for Codex {
+    fn supports_native_fork(&self) -> bool { true }
+
+
+    fn commit_context_on_turn_result(&self) -> bool { true }
+    fn is_pending_history_chat(&self, chat: &crate::commands::herdr::AgentChatSession) -> bool {
+        chat.id.starts_with("chat-") && chat.agent_session_id.as_deref().is_some_and(|id| id.starts_with("hub-"))
+    }
+    fn uses_native_project_exec(&self) -> bool { true }
+    fn project_cwd_exec_flag(&self) -> Option<&'static str> { Some("--cd") }
+    #[cfg(windows)]
+    fn windows_native_program(&self, mut bin: PathBuf, modules: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+        let package = if arch == "aarch64" { "codex-win32-arm64" } else { "codex-win32-x64" };
+        let vendor = format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
+        let vendor_bin = format!("@openai/{package}/vendor/{arch}-pc-windows-msvc/bin/codex.exe");
+        let direct_vendor = format!("@openai/codex/vendor/{arch}-pc-windows-msvc/codex/codex.exe");
+        let found_exe = [
+            bin.with_extension("exe"),
+            modules.join("@openai/codex/node_modules").join(&vendor_bin),
+            modules.join("@openai/codex/node_modules").join(&vendor),
+            modules.join(&vendor_bin),
+            modules.join(&vendor),
+            modules.join(&direct_vendor),
+            modules.join(format!("@openai/{package}/bin/codex.exe")),
+            modules.join("@openai/codex/bin/codex.exe"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .or_else(|| find_codex_exe_under(&modules.join("@openai"), 9));
+        if let Some(exe) = found_exe {
+            bin = exe;
+            Ok((bin, None))
+        } else {
+            let js_entry = modules.join("@openai/codex/bin/codex.js");
+            if js_entry.is_file() { Ok((bin, Some(js_entry))) }
+            else { Err("未找到 Codex 原生程序，请安装支持 app-server 的 CLI。".into()) }
+        }
+    }
+    fn inject_mcp_bridge_args(
+        &self,
+        bridge: &crate::mcp_bridge::McpBridge,
+        session_id: &str,
+        argv: &mut Vec<String>,
+    ) -> Result<Option<crate::mcp_bridge::TempMcpConfig>, String> {
+        let extra = bridge.codex_mcp_args(session_id);
+        let insert_at = argv.iter().position(|a| a == "--").unwrap_or_else(|| argv.len().saturating_sub(1));
+        argv.splice(insert_at..insert_at, extra);
+        Ok(None)
+    }
+
     fn configured_model(&self) -> (Option<String>, Option<String>) {
         let Some(path) = config_path() else { return (None, None) };
         let content = std::fs::read_to_string(path).unwrap_or_default();

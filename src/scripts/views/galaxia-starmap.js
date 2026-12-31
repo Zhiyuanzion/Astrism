@@ -569,7 +569,7 @@ function buildLevel3Nodes({ room, sessionRecord }) {
       const agentType = child.agent || child.agent_type || "subagent";
       const name = child.member_name || agentShortName(agentType) || `子代理 ${flatNodes.length + 1}`;
       const task = child.title && child.title !== name && child.title !== child.session_id ? child.title : "";
-      const status = child.member_status || child.status || "recorded";
+      const status = child.status || child.member_status || "recorded";
       const member = {
         key: id,
         agent_type: agentType,
