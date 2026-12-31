@@ -1,4 +1,4 @@
-/** Hub Plugin API v2. Build-time JavaScript extensions are trusted application code. */
+/** Hub Plugin API v2. Built-in and installed JavaScript extensions execute as trusted application code. */
 export type MaybePromise<T> = T | Promise<T>;
 export type Dispose = () => void;
 export type Permission =
@@ -118,6 +118,23 @@ export interface LocalPackage {
     | { type: "open"; label: string; target: Destination }
     | { type: "copy"; label: string; text: string }
   )[];
+}
+export interface CodePackage {
+  id: string;
+  apiVersion: 2;
+  version: string;
+  name: string;
+  description: string;
+  author?: string;
+  category?: string;
+  icon?: Manifest["icon"];
+  permissions?: Exclude<Permission, "native">[];
+  fields?: Field[];
+  services?: string[];
+  entry?: string;
+  code?: string;
+  files?: Record<string, string>;
+  style?: string;
 }
 export interface Downloads {
   readonly name: string;

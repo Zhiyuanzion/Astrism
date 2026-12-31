@@ -9,7 +9,6 @@ import {
   glyph,
   permissions,
   parsePackage,
-  PACKAGE_LIMIT,
   targets,
 } from "../plugins/packages.js";
 
@@ -241,6 +240,7 @@ export function initPluginPanel(container, host) {
     <div class="view-title-group"><span class="view-title">插件市场</span><small data-total></small></div>
     <div class="plugin-actions">
       <button type="button" class="btn btn-sm" data-action="add-agent">ACP 官方目录</button>
+      <button type="button" class="btn btn-sm" data-action="download-package">从网址安装</button>
       <button type="button" class="btn btn-sm btn-primary" data-action="import">＋ 导入插件</button>
       <input type="file" accept=".json,application/json" hidden data-import-file>
     </div></div>
@@ -311,6 +311,8 @@ export function initPluginPanel(container, host) {
   function render(force = false) {
     q('[data-action="add-agent"]').disabled = host.loading;
     q('[data-action="import"]').disabled = host.loading;
+    q('[data-action="download-package"]').hidden = !isTauriEnv();
+    q('[data-action="download-package"]').disabled = host.loading;
     if (host.loading) {
       q("[data-total]").textContent = "正在读取插件列表…";
       return;
@@ -691,16 +693,17 @@ export function initPluginPanel(container, host) {
 
   function review(def) {
     const m = def.manifest;
-    if (host.get(m.id)) throw Error("同名插件已安装。请检查插件 ID，现有插件不会被覆盖。");
+    const prior = host.get(m.id);
+    if (prior && !prior.def.local) throw Error("该 ID 已被其他插件使用。");
     prompt(
-      "导入本地插件",
+      prior ? "更新插件" : "安装插件",
       `<div class="plugin-hero">${badge(m)}<div><strong>${esc(m.name)} · v${esc(m.version)}</strong>
       <p>${esc(m.author)} · ${esc(m.id)}</p></div></div>
       <p>${esc(m.description)}</p>
       <h3>请求权限</h3><div class="plugin-tags">${tags(m.permissions.map((p) => permissions[p]))}</div>
-      <h3>操作清单</h3>${def.actions.map((a) => `<p>${esc(a.label)} · ${a.type === "open" ? "打开 " + targets[a.target] : "复制文本"}</p>`).join("")}
+      ${def.runtime ? `<p><code>${esc(def.entry)}</code> · ${Object.keys(def.files).length} 个文件</p><p>代码插件会在应用内运行，请仅安装信任的来源。</p>` : `<h3>操作清单</h3>${def.actions.map((a) => `<p>${esc(a.label)} · ${a.type === "open" ? "打开 " + targets[a.target] : "复制文本"}</p>`).join("")}`}
       <p class="plugin-hint">安装后可停用或卸载。</p>`,
-      "安装并启用",
+      prior ? "更新" : "安装并启用",
       async () => {
         const next = await host.install(def);
         show(next.id, "overview");
@@ -716,8 +719,8 @@ export function initPluginPanel(container, host) {
       <pre>${esc(JSON.stringify(sample, null, 2))}</pre>
       <button type="button" class="btn btn-sm" data-action="copy-sample">复制示例</button>
       <h3>开发代码插件</h3>
-      <p>在 <code>src/plugins</code> 创建目录和清单，在 <code>registry.js</code> 注册入口。导出 <code>activate(ctx)</code>，用 <code>ctx.root</code> 挂载页面，通过 <code>ctx.onDispose</code> 注销资源。</p>
-      <p>完整接口、权限和后端接入方法见仓库中的 <code>docs/plugins.md</code>。</p>`,
+      <p>将 <code>entry</code>、<code>files</code> 或 <code>code</code> 写入 API v2 JSON 包，导出 <code>activate(ctx)</code>。保存或发布 JSON 后直接导入，无需修改主程序。</p>
+      <p>完整接口、权限和后端接入方法见仓库中的 <code>sdk/README.md</code>。</p>`,
       host.get(sample.id) ? "查看示例" : "试装示例",
       () => {
         if (host.get(sample.id)) {
@@ -777,7 +780,6 @@ export function initPluginPanel(container, host) {
     file.value = "";
     if (!f) return;
     try {
-      if (f.size > PACKAGE_LIMIT) throw Error("请选择不超过 128 KB 的插件清单");
       const source = await f.text();
       const data = JSON.parse(source);
       if (data?.transport && data?.command) reviewAgent(data);
@@ -948,6 +950,16 @@ export function initPluginPanel(container, host) {
         case "import":
           file.click();
           break;
+        case "download-package":
+          prompt("从网址安装", '<input type="url" class="input" data-package-url placeholder="https://…/plugin.hub.json" aria-label="插件包网址">', "读取插件", async () => {
+            const input = dialog.querySelector("[data-package-url]");
+            if (!input.value.trim() || !input.reportValidity()) return;
+            const source = await api.pluginPackageFetch(input.value.trim());
+            const data = JSON.parse(source);
+            if (data?.transport && data?.command) reviewAgent(data);
+            else review(parsePackage(source));
+          });
+          break;
         case "toggle":
           await togglePlugin(active);
           break;
@@ -1019,7 +1031,7 @@ export function initPluginPanel(container, host) {
             async () => {
               if (active.downloadable) await host.uninstallManaged(active.id);
               else if (active.def.agent) await host.removeAdapter(active);
-              else host.uninstall(active.id);
+              else await host.uninstall(active.id);
               dialog.close();
               render(true);
             },

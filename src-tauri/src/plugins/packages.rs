@@ -5,13 +5,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Write;
+use std::sync::Mutex;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
-pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_FILES: usize = 64;
+static PACKAGE_IO: Mutex<()> = Mutex::new(());
 
 const ALLOWED_PERMISSIONS: &[&str] = &[
     "view", "settings", "metrics", "search", "commands", "storage", "events", "services",
@@ -55,7 +55,7 @@ fn valid_version(v: &str) -> bool {
 }
 
 fn valid_rel_path(p: &str) -> bool {
-    if p.is_empty() || p.len() > 200 || p.contains('\\') || p.contains('%') || p.starts_with('/') {
+    if p.is_empty() || p.contains('\\') || p.contains('%') || p.starts_with('/') {
         return false;
     }
     if !p.split('/').all(|seg| {
@@ -95,30 +95,13 @@ fn package_files(data: &Value) -> Result<Option<(String, Vec<(String, String)>)>
         files.retain(|(k, _)| k != &entry);
         files.push((entry.clone(), code.to_string()));
     }
-    if files.is_empty() || files.len() > MAX_FILES {
-        return Err(format!("代码插件需要 1 至 {MAX_FILES} 个文件"));
-    }
     if !files.iter().any(|(k, _)| k == &entry) {
         return Err("代码插件的 files 中缺少入口文件 entry".into());
-    }
-    let mut total = 0usize;
-    for (k, text) in &files {
-        let size = text.len();
-        if size > MAX_FILE_BYTES {
-            return Err(format!("插件文件 {k} 超过 2 MB 上限"));
-        }
-        total += size;
-        if total > MAX_SOURCE_BYTES {
-            return Err("代码插件总体积超过 8 MB 上限".into());
-        }
     }
     Ok(Some((entry, files)))
 }
 
 fn validate_source(source: &str) -> Result<(Value, String, String, Option<(String, Vec<(String, String)>)>), String> {
-    if source.len() > MAX_SOURCE_BYTES {
-        return Err("插件包不能超过 8 MB".into());
-    }
     let data: Value = serde_json::from_str(source).map_err(|_| "无法解析插件 JSON 清单".to_string())?;
     if !data.is_object() || data.get("apiVersion").and_then(Value::as_u64) != Some(super::API_VERSION as u64) {
         return Err("插件需要声明 apiVersion: 2".into());
@@ -167,13 +150,11 @@ fn read_registry(root: &Path) -> Result<Vec<InstalledPackage>, String> {
 
 fn write_registry(root: &Path, items: &[InstalledPackage]) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|e| format!("创建插件目录失败：{e}"))?;
-    let tmp = root.join(format!(".installed-{}.json.tmp", now_ms()));
-    let text = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
-    fs::write(&tmp, text).map_err(|e| format!("写入插件注册表失败：{e}"))?;
-    fs::rename(&tmp, registry_path(root)).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("提交插件注册表失败：{e}")
-    })
+    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(|e| format!("创建插件注册表失败：{e}"))?;
+    tmp.write_all(&serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("写入插件注册表失败：{e}"))?;
+    tmp.persist(registry_path(root)).map_err(|e| format!("提交插件注册表失败：{e}"))?;
+    Ok(())
 }
 
 fn package_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -188,9 +169,9 @@ fn package_root(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn public_record(item: &InstalledPackage) -> Value {
     let base_url = if cfg!(any(target_os = "windows", target_os = "android")) {
-        format!("http://astrism-plugin.localhost/{}/{}/", item.id, item.version)
+        format!("http://astrism-plugin.localhost/{}/{}/{}/", item.id, item.version, item.installed_at_ms)
     } else {
-        format!("astrism-plugin://localhost/{}/{}/", item.id, item.version)
+        format!("astrism-plugin://localhost/{}/{}/{}/", item.id, item.version, item.installed_at_ms)
     };
     json!({
         "id": item.id,
@@ -204,58 +185,48 @@ fn public_record(item: &InstalledPackage) -> Value {
 
 fn install_at(root: &Path, source: &str, enabled_override: Option<bool>) -> Result<InstalledPackage, String> {
     let (_data, id, version, files) = validate_source(source)?;
+    let mut list = read_registry(root)?;
+    let previous = list.iter().find(|p| p.id == id);
+    let generation = now_ms().max(previous.map(|p| p.installed_at_ms.saturating_add(1)).unwrap_or(0));
+    let enabled = enabled_override.or(previous.map(|p| p.enabled)).unwrap_or(true);
     let pkg_root = root.join(&id);
-    fs::create_dir_all(&pkg_root).map_err(|e| format!("创建插件包目录失败：{e}"))?;
-    let tmp = pkg_root.join(format!(".tmp-{}", now_ms()));
+    let version_root = pkg_root.join(&version);
+    let dest = version_root.join(generation.to_string());
+    fs::create_dir_all(&dest).map_err(|e| format!("创建插件包目录失败：{e}"))?;
     let write_result = (|| -> Result<(), String> {
-        for (rel, text) in files.unwrap_or_default() {
-            let dest = tmp.join(&rel);
-            if let Some(parent) = dest.parent() {
+        for (rel, text) in files.map(|(_, files)| files).unwrap_or_default() {
+            let path = dest.join(&rel);
+            if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("创建子目录失败：{e}"))?;
             }
-            fs::write(&dest, text).map_err(|e| format!("写入插件文件 {rel} 失败：{e}"))?;
+            fs::write(&path, text).map_err(|e| format!("写入插件文件 {rel} 失败：{e}"))?;
         }
         Ok(())
     })();
     if let Err(e) = write_result {
-        let _ = fs::remove_dir_all(&tmp);
-        let _ = fs::remove_dir(&pkg_root);
+        let _ = fs::remove_dir_all(&dest);
         return Err(e);
     }
-    let dest = pkg_root.join(&version);
-    if dest.exists() {
-        fs::remove_dir_all(&dest).map_err(|e| format!("替换旧版本目录失败：{e}"))?;
-    }
-    if let Err(e) = fs::rename(&tmp, &dest) {
-        let _ = fs::remove_dir_all(&tmp);
-        return Err(format!("启用新版本目录失败：{e}"));
-    }
-
-    let mut list = read_registry(root)?;
-    let previous_enabled = list.iter().find(|p| p.id == id).map(|p| p.enabled);
-    let enabled = enabled_override.or(previous_enabled).unwrap_or(true);
     list.retain(|p| p.id != id);
-    let record = InstalledPackage {
-        id: id.clone(),
-        version: version.clone(),
-        enabled,
-        source: source.to_string(),
-        installed_at_ms: now_ms(),
-    };
+    let record = InstalledPackage { id: id.clone(), version: version.clone(), enabled,
+        source: source.to_string(), installed_at_ms: generation };
     list.push(record.clone());
     if let Err(e) = write_registry(root, &list) {
         let _ = fs::remove_dir_all(&dest);
         return Err(e);
     }
-
+    // Keep the prior installation intact until the new registry is committed.
     if let Ok(entries) = fs::read_dir(&pkg_root) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            if path.is_dir() && name != version && name.starts_with(".tmp-") {
-                let _ = fs::remove_dir_all(&path);
-            } else if path.is_dir() && valid_version(&name) && name != version {
-                let _ = fs::remove_dir_all(&path);
+            if entry.path() != version_root && entry.path().is_dir() {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&version_root) {
+        for entry in entries.flatten() {
+            if entry.path() != dest {
+                let _ = if entry.path().is_dir() { fs::remove_dir_all(entry.path()) } else { fs::remove_file(entry.path()) };
             }
         }
     }
@@ -266,13 +237,14 @@ fn remove_at(root: &Path, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err("非法插件 ID".into());
     }
+    let mut list = read_registry(root)?;
+    list.retain(|p| p.id != id);
+    write_registry(root, &list)?;
     let dir = root.join(id);
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| format!("删除插件文件失败：{e}"))?;
     }
-    let mut list = read_registry(root)?;
-    list.retain(|p| p.id != id);
-    write_registry(root, &list)
+    Ok(())
 }
 
 fn set_enabled_at(root: &Path, id: &str, enabled: bool) -> Result<(), String> {
@@ -285,13 +257,26 @@ fn set_enabled_at(root: &Path, id: &str, enabled: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn plugin_package_list(app: AppHandle) -> Result<Vec<Value>, String> {
     let root = package_root(&app)?;
+    let _lock = PACKAGE_IO.lock().map_err(|e| e.to_string())?;
     let list = read_registry(&root)?;
     Ok(list.iter().map(public_record).collect())
 }
 
 #[tauri::command]
+pub async fn plugin_package_fetch(state: tauri::State<'_, crate::models::AppState>, url: String) -> Result<String, String> {
+    let url = url::Url::parse(&url).map_err(|e| format!("插件地址无效：{e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("请输入 HTTP(S) 插件包地址".into());
+    }
+    let response = state.http.get(url).send().await.map_err(|e| format!("下载插件失败：{e}"))?;
+    response.error_for_status().map_err(|e| format!("下载插件失败：{e}"))?
+        .text().await.map_err(|e| format!("读取插件包失败：{e}"))
+}
+
+#[tauri::command]
 pub async fn plugin_package_install(app: AppHandle, source: String) -> Result<Value, String> {
     let root = package_root(&app)?;
+    let _lock = PACKAGE_IO.lock().map_err(|e| e.to_string())?;
     let record = install_at(&root, &source, None)?;
     Ok(public_record(&record))
 }
@@ -299,12 +284,14 @@ pub async fn plugin_package_install(app: AppHandle, source: String) -> Result<Va
 #[tauri::command]
 pub async fn plugin_package_remove(app: AppHandle, id: String) -> Result<(), String> {
     let root = package_root(&app)?;
+    let _lock = PACKAGE_IO.lock().map_err(|e| e.to_string())?;
     remove_at(&root, &id)
 }
 
 #[tauri::command]
 pub async fn plugin_package_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
     let root = package_root(&app)?;
+    let _lock = PACKAGE_IO.lock().map_err(|e| e.to_string())?;
     set_enabled_at(&root, &id, enabled)
 }
 
@@ -319,18 +306,19 @@ pub fn serve_asset(app: &AppHandle, uri_path: &str) -> tauri::http::Response<Vec
     };
     let rel_path = uri_path.trim_start_matches('/');
     let segments: Vec<&str> = rel_path.split('/').collect();
-    if segments.len() < 3
+    if segments.len() < 4
         || !valid_id(segments[0])
         || !valid_version(segments[1])
-        || !valid_rel_path(&segments[2..].join("/"))
+        || segments[2].parse::<u64>().is_err()
+        || !valid_rel_path(&segments[3..].join("/"))
     {
         return not_found();
     }
     let Ok(root) = app.path().app_config_dir().map(|p| p.join("plugins")) else {
         return not_found();
     };
-    let base = root.join(segments[0]).join(segments[1]);
-    let candidate = base.join(segments[2..].join("/"));
+    let base = root.join(segments[0]).join(segments[1]).join(segments[2]);
+    let candidate = base.join(segments[3..].join("/"));
     let (Ok(base_canon), Ok(target_canon)) = (fs::canonicalize(&base), fs::canonicalize(&candidate)) else {
         return not_found();
     };
@@ -356,4 +344,38 @@ pub fn serve_asset(app: &AppHandle, uri_path: &str) -> tauri::http::Response<Vec
         .header("Cache-Control", "no-cache")
         .body(bytes)
         .unwrap()
+}
+
+#[cfg(test)]
+mod package_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn installed_code_and_declarative_packages_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = include_str!("../../../market/example-notepad/package-v2.json");
+        let first = install_at(root, source, None).unwrap();
+        let first_path = root.join(&first.id).join(&first.version).join(first.installed_at_ms.to_string());
+        assert!(first_path.join("index.js").is_file());
+        assert!(first_path.join("defaults.js").is_file());
+        set_enabled_at(root, &first.id, false).unwrap();
+        assert!(!read_registry(root).unwrap()[0].enabled);
+        let mut upgraded: Value = serde_json::from_str(source).unwrap();
+        upgraded["files"]["defaults.js"] = json!("export const initial = 'updated';");
+        let second = install_at(root, &upgraded.to_string(), None).unwrap();
+        assert_ne!(public_record(&first)["baseUrl"], public_record(&second)["baseUrl"]);
+        assert!(!second.enabled);
+        assert!(!first_path.exists());
+        let new_path = root.join(&second.id).join(&second.version).join(second.installed_at_ms.to_string());
+        assert_eq!(fs::read_to_string(new_path.join("defaults.js")).unwrap(), "export const initial = 'updated';");
+        set_enabled_at(root, &second.id, true).unwrap();
+        assert!(read_registry(root).unwrap()[0].enabled);
+        remove_at(root, &second.id).unwrap();
+        assert!(read_registry(root).unwrap().is_empty());
+        assert!(!root.join(&second.id).exists());
+        let declarative = json!({"apiVersion":2,"id":"demo-notes","version":"1.0.0","name":"Notes","description":"notes","notes":true,"actions":[]});
+        let installed = install_at(root, &declarative.to_string(), None).unwrap();
+        assert_eq!(read_registry(root).unwrap()[0].id, installed.id);
+    }
 }

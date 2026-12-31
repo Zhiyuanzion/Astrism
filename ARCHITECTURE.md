@@ -59,7 +59,7 @@ Stella 可以在当前聊天中访问一个或多个明确相关的项目（例�
 
 **插件的判定标准：新增或改变某个插件的具体行为，应主要修改插件自己的代码及声明，而不是为这个插件往宿主的通用流程里增加专用分支。** 关闭或卸载后，其贡献的功能消失，宿主和其他插件照常运行，用户配置仍可保留。
 
-现状并非完全没有 API：[hub-plugin.d.ts](sdk/hub-plugin.d.ts) 已有 Manifest、activate/dispose、设置、存储、命令、事件、服务及 native 调用等前端扩展接口。Rust [Plugin host](src-tauri/src/plugins/mod.rs) 已有命令派发与配置、后台任务、启停登记。不过前端 [registry.js](src/plugins/registry.js) 和 [agents/shared.js](src/plugins/agents/shared.js) 仍静态导入各适配器；Rust 的 PLUGINS 也是编译期名单，配置结构含具体插件字段。市场的 [Kimi 包](market/agent-kimi/package-v1.json) 等目前下载的是可参与运行的能力及设置定义，实际协议实现仍随宿主编译和发布。Polarizer 仍由宿主在原生请求函数中直接按插件名分支调用。从这些事实看，目前是**编译期扩展 + 可下载的适配描述**，不是任意第三方功能可独立安装和升级的通用插件平台。
+V2 支持独立 JavaScript 代码包：插件市场可以导入本地 JSON 或从网址下载清单并安装，磁盘注册表管理启停与版本，WebView 通过插件协议加载包内 ES 模块和 CSS，不需要改主程序。开发接口见 [Hub Plugin SDK](sdk/hub-plugin.d.ts) 与 [插件文档](sdk/README.md)。原生 Rust 能力仍随应用编译；各厂商适配器目前仍包括可下载声明与编译期协议桥接。宿主不应因新增功能而增加厂商特有逻辑。
 
 演进现有 SDK 与宿主时，先补足实际缺失的扩展点，而不是建立第二套插件系统：
 

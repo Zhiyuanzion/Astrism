@@ -1,4 +1,4 @@
-import { api } from "../api.js";
+import { api, isTauriEnv } from "../api.js";
 import { store, notifyStore } from "../store.js";
 import { bundled, generatedAgentPlugin, hydrateManagedAgent } from "../../plugins/registry.js";
 import { getService, provideService } from "./services.js";
@@ -66,6 +66,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     if (entries.has(id) || Object.hasOwn(views, id)) throw Error("插件 ID 已存在 " + id);
     const trusted = manifest.permissions.includes("native");
     const saved = trusted ? native : loadJSON(prefix(id) + "settings", {});
+    const record = def.installedPackage;
     const defaults = Object.fromEntries(
       (manifest.fields || []).filter((f) => f.type !== "password").map((f) => [f.key, f.default]),
     );
@@ -80,7 +81,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       downloadable: saved?.downloadable === true,
       packageVersion: saved?.packageVersion || "",
       enabled:
-        saved?.installed !== false && (typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),
+        saved?.installed !== false && (record ? record.enabled : typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),
       settings: { ...defaults, ...saved?.settings },
       phase: "disabled",
       error: "",
@@ -106,18 +107,28 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     return item;
   }
   function persistLocal(defs = [...entries.values()].map((x) => x.def)) {
-    localStorage.setItem(LOCAL, JSON.stringify(defs.filter((d) => d.local).map((d) => d.source)));
+    localStorage.setItem(LOCAL, JSON.stringify(defs.filter((d) => d.local && !d.installedPackage).map((d) => d.source)));
+  }
+  function installedDefinition(record) {
+    return { ...parsePackage(record.source, { baseUrl: record.baseUrl }), installedPackage: record };
   }
   async function install(def) {
     if (loading) throw Error("正在读取插件列表，请稍候");
-    // Re-parse at the installation boundary. A file can never supply a loader.
     const safe = parsePackage(def.source);
-    const item = register(safe);
-    try {
-      persistLocal();
-    } catch (e) {
-      entries.delete(item.id);
-      throw e;
+    const id = safe.manifest.id;
+    const previous = entries.get(id);
+    if (previous && (!previous.def.local || previous.busy)) throw Error("插件 ID 已被占用：" + id);
+    if (!previous && Object.hasOwn(views, id)) throw Error("插件 ID 已被占用：" + id);
+    if (safe.runtime && !isTauriEnv()) throw Error("代码插件需要 Astrism 桌面应用");
+    const installed = isTauriEnv() ? installedDefinition(await api.pluginPackageInstall(safe.source)) : safe;
+    if (previous) {
+      dispose(previous, true);
+      entries.delete(id);
+    }
+    const item = register(installed);
+    if (!installed.installedPackage) {
+      try { persistLocal(); }
+      catch (e) { entries.delete(id); if (previous) { entries.set(id, previous); await activate(previous); } throw e; }
     }
     changed(item);
     if (item.enabled) await activate(item);
@@ -227,10 +238,11 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       notifyStore("agent-catalog");
     }
   }
-  function uninstall(id) {
+  async function uninstall(id) {
     const item = lookup(id);
     if (!item.def.local || item.busy) throw Error("当前插件不可卸载");
-    persistLocal([...entries.values()].filter((x) => x !== item).map((x) => x.def));
+    if (item.def.installedPackage) await api.pluginPackageRemove(id);
+    else persistLocal([...entries.values()].filter((x) => x !== item).map((x) => x.def));
     dispose(item);
     entries.delete(id);
     for (const key of Object.keys(localStorage)) if (key.startsWith(prefix(id))) localStorage.removeItem(key);
@@ -606,6 +618,10 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       } else if (item.native) saved = await api.pluginConfigure(id, { enabled, settings });
       else {
         saved = { enabled: enabled ?? item.enabled, settings: { ...item.settings, ...settings } };
+        if (item.def.installedPackage && saved.enabled !== item.enabled) {
+          await api.pluginPackageSetEnabled(id, saved.enabled);
+          item.def.installedPackage.enabled = saved.enabled;
+        }
         localStorage.setItem(prefix(id) + "settings", JSON.stringify(saved));
       }
       // Endpoint-bound lists, dialogs and pending calls must not migrate to a
@@ -676,15 +692,49 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       try { registerAdapter(agent); }
       catch (e) { console.warn("Agent 插件注册失败", e); }
     }
+    // The disk registry owns package installation, versions, paths and enablement.
+    // Legacy declarative tools are imported once; browser preview retains its
+    // existing localStorage-only implementation without pretending to load code.
+    let registryAvailable = false;
+    if (isTauriEnv()) {
+      try {
+        const records = await api.pluginPackageList();
+        registryAvailable = true;
+        for (const record of records) {
+          try { register(installedDefinition(record)); }
+          catch (e) { console.warn("无法加载已安装插件", record.id, e); }
+        }
+      } catch (e) { console.warn("无法读取本机插件注册表", e); }
+    }
     const packages = loadJSON(LOCAL, []);
-    if (Array.isArray(packages))
+    if (Array.isArray(packages)) {
+      const remaining = [];
       for (const src of packages) {
         try {
-          register(parsePackage(src));
+          const def = parsePackage(src);
+          if (entries.has(def.manifest.id)) continue;
+          if (registryAvailable) {
+            const record = await api.pluginPackageInstall(def.source);
+            const old = loadJSON(prefix(def.manifest.id) + "settings", {});
+            if (old.enabled === false) {
+              await api.pluginPackageSetEnabled(record.id, false);
+              record.enabled = false;
+            }
+            register(installedDefinition(record));
+          } else {
+            remaining.push(src);
+            if (!def.runtime) register(def);
+          }
         } catch (e) {
+          remaining.push(src);
           console.warn("无法加载本地插件", e);
         }
       }
+      if (registryAvailable) {
+        try { localStorage.setItem(LOCAL, JSON.stringify(remaining)); }
+        catch (e) { console.warn("无法保存旧插件迁移状态", e); }
+      }
+    }
     loading = false;
     changed(null);
     await Promise.allSettled([...entries.values()].map(activate));

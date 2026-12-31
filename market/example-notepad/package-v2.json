@@ -1,0 +1,22 @@
+{
+  "id": "example-notepad",
+  "apiVersion": 2,
+  "version": "1.0.0",
+  "name": "项目便签示例",
+  "description": "以独立代码包实现的本地便签，演示插件页面、存储和命令。",
+  "author": "Astrism",
+  "category": "工具",
+  "icon": "note",
+  "permissions": [
+    "view",
+    "storage",
+    "commands"
+  ],
+  "entry": "index.js",
+  "style": "style.css",
+  "files": {
+    "index.js": "import { key, initial } from './defaults.js';\nexport function activate(ctx) {\n  const title = document.createElement('h2');\n  title.textContent = '便签';\n  const note = document.createElement('textarea');\n  note.className = 'example-notepad input';\n  note.rows = 12;\n  note.value = ctx.storage.get(key, initial);\n  ctx.root.append(title, note);\n  ctx.listen(note, 'input', () => ctx.storage.set(key, note.value));\n  ctx.commands.register('open-notepad', '打开项目便签', () => ctx.open());\n}\n",
+    "defaults.js": "export const key = 'note';\nexport const initial = '';\n",
+    "style.css": ".example-notepad { display: block; width: 100%; resize: vertical; }\n"
+  }
+}

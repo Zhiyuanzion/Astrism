@@ -1,5 +1,5 @@
-// Local packages are data, rendered with textContent. They never supply code,
-// CSS, URLs, IPC method names, or references to another plugin's storage.
+// V2 packages can contain an ES module and assets, or declarative tools.
+// Installed modules execute in the application webview as trusted extensions.
 export const API_VERSION = 2;
 export function parseBoolSetting(value, fallback = true) {
   if (typeof value === "boolean") return value;
@@ -11,7 +11,6 @@ export function parseBoolSetting(value, fallback = true) {
 export const ID = /^[a-z][a-z0-9-]{1,47}$/;
 export const reserved = new Set(["herdr", "settings", "plugins", "constructor", "prototype"]);
 export const PACKAGE_LIMIT = 128 * 1024;
-export const CODE_PACKAGE_LIMIT = 8 * 1024 * 1024;
 export const targets = {
   workspace: "工作区",
   stella: "Stella 助手",
@@ -112,7 +111,6 @@ export function isSafeRelPath(p) {
   if (
     typeof p !== "string" ||
     !p ||
-    p.length > 200 ||
     p.includes("\\") ||
     p.includes("%") ||
     p.startsWith("/")
@@ -154,18 +152,10 @@ function buildCodePackage(data, sourceText, opts) {
     }
   }
   if (typeof data.code === "string") {
-    if (data.code.length > 2 * 1024 * 1024) throw Error("入口代码不能超过 2 MB");
     files[entry] = data.code;
   }
   const keys = Object.keys(files);
-  if (!keys.length || keys.length > 64 || !Object.hasOwn(files, entry)) throw Error("代码插件需要包含入口文件 entry");
-  let total = 0;
-  for (const k of keys) {
-    const size = new TextEncoder().encode(files[k]).length;
-    if (size > 2 * 1024 * 1024) throw Error("单个插件文件不能超过 2 MB：" + k);
-    total += size;
-  }
-  if (total > CODE_PACKAGE_LIMIT) throw Error("代码插件总体积不能超过 8 MB");
+  if (!keys.length || !Object.hasOwn(files, entry)) throw Error("代码插件需要包含入口文件 entry");
   if (data.style !== undefined && (!isSafeRelPath(data.style) || !data.style.endsWith(".css"))) {
     throw Error("style 必须是包内 .css 相对路径");
   }
@@ -213,6 +203,8 @@ function buildCodePackage(data, sourceText, opts) {
     },
   };
 }
+export function parsePackage(text, opts = {}) {
+  const byteLen = new TextEncoder().encode(text).length;
   let data;
   try {
     data = JSON.parse(text);

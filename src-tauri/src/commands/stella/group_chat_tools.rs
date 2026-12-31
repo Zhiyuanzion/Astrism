@@ -71,6 +71,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("swarm-rooms"),
         confirmation: |_| false,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend,args,_sid| Box::pin(list_groups(backend,args)),
     },
     RegisteredTool {
@@ -92,6 +94,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("swarm-rooms"),
         confirmation: |_| true,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend,args,_sid| Box::pin(create_group(backend,args)),
     },
     RegisteredTool {
@@ -103,6 +107,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("swarm-rooms"),
         confirmation: |_| false,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend,args,_sid| Box::pin(inspect_group(backend,args)),
     },
     RegisteredTool {
@@ -116,6 +122,8 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         }),
         enabled: |cfg| !cfg.is_plugin_disabled("swarm-rooms"),
         confirmation: |_| true,
+        native_schema: noop_native_schema,
+        normalize_args: noop_normalize_args,
         dispatch: |backend,args,_sid| Box::pin(send_group(backend,args)),
     },
 ];
