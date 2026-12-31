@@ -71,15 +71,15 @@ const sample = {
   ],
 };
 
-function gatewayModelOptions(currentValue = "") {
+function gatewayModelOptions(currentValue = "", field = {}) {
   const gw = getService("modelGateway");
   const models = Array.isArray(gw?.models) ? gw.models : [];
   const brainModel = String(store.stella?.brain_model || "").trim();
   const opts = [
     {
       value: "",
-      label: "跟随 Stella 模型",
-      sub: brainModel || "默认",
+      label: field.pickerEmptyLabel || "跟随 Stella 模型",
+      sub: field.pickerEmptyLabel ? "" : brainModel || "默认",
     },
   ];
   for (const m of models) {
@@ -503,10 +503,11 @@ export function initPluginPanel(container, host) {
           const fieldKey = hostEl.dataset.modelPickerFor;
           const hiddenInput = detail.querySelector(`#plugin-setting-${fieldKey}`);
           if (!hiddenInput) continue;
+          const field = (active.manifest.fields || []).find(f => f.key === fieldKey) || {};
           const ctrl = mountPopoverSelect(hostEl, {
             value: hiddenInput.value,
-            options: gatewayModelOptions(hiddenInput.value),
-            placeholder: "跟随 Stella 模型",
+            options: gatewayModelOptions(hiddenInput.value, field),
+            placeholder: field.pickerEmptyLabel || "跟随 Stella 模型",
             searchable: true,
             dropDirection: "down",
             onChange: (val) => {
@@ -963,8 +964,8 @@ export function initPluginPanel(container, host) {
             if (hostEl) {
               mountPopoverSelect(hostEl, {
                 value: input.value,
-                options: gatewayModelOptions(input.value),
-                placeholder: "跟随 Stella 模型",
+                options: gatewayModelOptions(input.value, f),
+                placeholder: f.pickerEmptyLabel || "跟随 Stella 模型",
                 searchable: true,
                 dropDirection: "down",
                 onChange: (val) => {

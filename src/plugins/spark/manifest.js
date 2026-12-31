@@ -14,7 +14,7 @@ export default {
     title: "开启实验性功能：Spark 输入预测",
     confirmLabel: "了解风险并开启",
     body: [
-      "「Spark 输入预测」属于实验性质功能。默认采用 Efficient 档：发送 Lumen 项目状态摘要、完整用户输入和剥离过程噪声后的最终回复，并沿用当前会话模型。",
+      "「Spark 输入预测」属于实验性质功能。默认采用 Efficient 档：发送 Lumen 项目状态摘要、完整用户输入和剥离过程噪声后的最终回复，并使用你指定的预测模型。",
       "Boost 直接复用 Aureole 上下文、Claude 会话分支或 Antigravity 原生旁聊；不支持时使用 Efficient。预测消耗模型用量。",
       "对于 Codex，启用设置接管后插件将接管 ~/.codex/config.toml 中的 [desktop] composer-predictions-enabled 设置；停用插件时会自动恢复原有配置。",
     ],
@@ -38,9 +38,17 @@ export default {
       type: "select",
       default: "efficient",
       options: [
-        { value: "efficient", label: "Efficient（Lumen + 精简结果 · 沿用当前模型）" },
+        { value: "efficient", label: "Efficient（指定模型）" },
         { value: "boost", label: "Boost（完整上下文）" },
       ],
+    },
+    {
+      key: "efficient_model",
+      label: "Efficient 模型",
+      type: "text",
+      picker: "gateway-model",
+      pickerEmptyLabel: "请选择模型",
+      default: "",
     },
     {
       key: "takeover_codex",
@@ -66,7 +74,7 @@ export default {
     {
       key: "agent_claude",
       label: "Claude Code",
-      hint: "Efficient 档沿用当前模型精简预测；Boost 档使用 --resume --fork-session 完整前缀分支",
+      hint: "Efficient 使用指定模型；Boost 档使用 --resume --fork-session 完整前缀分支",
       type: "checkbox",
       default: false,
     },
