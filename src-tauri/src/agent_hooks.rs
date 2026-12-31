@@ -1153,6 +1153,13 @@ fn fnv1a_64(text: &str) -> u64 {
     hash
 }
 
+/// Advice sent to the working agent at the actual context compaction point.
+pub(crate) const LUMEN_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：正在进行上下文压缩。请使用 lumen_update_state 保留后续工作所需的信息：现状 summary；任务 goal、requirements、active_work；轨迹 trail_entry（重要完成事项和真实验证依据）。只写有价值的变化，不重复自动记录的事实；完成后继续当前任务。";
+
+pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> bool {
+    available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen.fill_mode.as_str(), "agent" | "both")
+}
+
 /// Build the static, session-invariant system prompt (Iris UI + MCP tools).
 /// Kept free of per-turn dynamic data so provider prompt caches stay warm.
 pub fn build_static_system_prompt(
@@ -1160,8 +1167,7 @@ pub fn build_static_system_prompt(
     has_mcp: bool,
 ) -> Option<String> {
     if !cfg.is_plugin_disabled("iris") {
-        // `IRIS_UI_PROMPT_WITH_MCP` already lists all 8 MCP tools;
-        // avoid duplicating `ASTRISM_MCP_TOOLS_PROMPT` on top of it.
+        // The Iris prompt already lists the MCP tools.
         Some(crate::mcp_bridge::iris_ui_system_prompt(has_mcp).to_string())
     } else if has_mcp {
         Some(crate::mcp_bridge::astrism_mcp_tools_system_prompt().to_string())
@@ -1215,7 +1221,7 @@ pub fn commit_session_turn_context(session_id: &str, context: Option<&str>) {
 }
 
 /// Unified `TurnStart` context injection hook for Iris/MCP and Mirage.
-/// Lumen is intentionally NOT passively injected into agent prompts.
+/// Lumen project state is available on demand; Aureole writes at compaction.
 /// Returns `(static_system_prompt, dynamic_memory_context)`.
 pub fn build_turn_context_hooks(
     _config_path: &Path,

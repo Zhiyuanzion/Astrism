@@ -14,7 +14,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
   - 当前阶段已定位问题或完成前置分析，需要把后续工作完整移交给更擅长的专长 Agent 接管 → 使用 `galaxia_handoff`。
   - 在委派或移交前，需要确认本机哪些 Agent 已启用、已安装以及支持的 `thinking` / `permission_mode` → 先调用 `galaxia_list_agents`。
   - 需要了解当前项目的 Git 状态、活跃需求、工作轨迹与架构缓存 → 调用 `lumen_get_state`。
-  - 在完成关键里程碑、确认新需求或总结会话目标后（且 Lumen 未设为纯模型填充模式）→ 主动调用 `lumen_update_state` 更新项目级或会话级 Lumen。
+  - 在上下文压缩时（且 Lumen 未设为纯模型填充模式）→ 主动调用 `lumen_update_state` 更新项目级或会话级 Lumen。
   - 需要检索跨会话的历史偏好、约定、决策或项目经验 → 调用 `mirage_search`。
   - **修改任何代码或配置文件前** → **必须先调用 `iris_edit_intent`** 上报目标文件路径、行号范围与修改原因，驱动 Trail 在右侧面板实时跟随、定位并展示修改理由。
   - 需要向用户直观呈现指标卡片、对比表、进度条、柱状图/折线图、可筛选/可勾选交互面板或沙箱可视化 → 使用 `iris_render`。

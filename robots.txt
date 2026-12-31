@@ -1,0 +1,10 @@
+# Anthropic crawler preference. Deploy at the root of an Astrism-controlled website.
+# This file does not control crawling of the repository on github.com.
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-User
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /

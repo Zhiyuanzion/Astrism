@@ -128,6 +128,36 @@ pub(super) struct Prepared {
     pub updates: prefix::Updates,
 }
 
+// The worker is restarted for each desktop turn. Persist the session's
+// rendered Mirage index beside its transcript, not a copy of the memory store.
+// An empty index is also a snapshot; new memories are retrieved by the tool.
+async fn frozen_mirage(state: &AppState, cfg: &plugins::PluginConfig, session: &AgentChatSession, trace: &TraceHandle) -> String {
+    let Ok(path) = path_for(&state.config_path, &session.id).map(|p| p.with_extension("mirage")) else {
+        return String::new();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(snapshot) => return snapshot,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => {
+            trace.stage("Mirage", "读取会话快照", "error", 0, e.to_string(), None);
+            return String::new();
+        }
+    }
+    let index = {
+        let mem = state.mirage_state.read().await;
+        plugins::mirage::context_index(cfg, &mem, "native")
+    };
+    let snapshot = if index.is_empty() { index } else {
+        format!("Mirage 会话初始记忆索引（仅作参考；需要最新或完整记忆时按需调用 mirage_search）\n{index}")
+    };
+    let result = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
+        .and_then(|()| crate::commands::write_atomic(&path, snapshot.as_bytes()));
+    if let Err(e) = result {
+        trace.stage("Mirage", "保存会话快照", "error", 0, e.to_string(), None);
+    }
+    snapshot
+}
+
 pub(super) async fn messages(
     state: &AppState,
     cfg: &plugins::PluginConfig,
@@ -138,6 +168,7 @@ pub(super) async fn messages(
     collaboration_mode: &str,
     goal:&str,
     hypernova_exec: bool,
+    freeze_mirage: bool,
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
@@ -183,19 +214,19 @@ pub(super) async fn messages(
         base_at = add("Hypernova 持续协同", HYPERNOVA_EXEC_INSTRUCTIONS.to_owned());
     }
     let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {
-        let mem = state.mirage_state.read().await;
-        plugins::mirage::build_query_aware_prompt(
-            cfg,
-            &mem,
-            "native",
-            Some(prompt),
-            Some(&session.cwd),
-        )
+        if freeze_mirage {
+            frozen_mirage(state, cfg, session, trace).await
+        } else {
+            let mem = state.mirage_state.read().await;
+            plugins::mirage::build_query_aware_prompt(
+                cfg, &mem, "native", Some(prompt), Some(&session.cwd),
+            ).unwrap_or_default()
+        }
     } else {
-        None
+        String::new()
     };
     let mut updates = prefix::Updates {
-        project, memory: memory.unwrap_or_default(), goal: goal.trim().into(),
+        project, memory, goal: goal.trim().into(),
         base_at,
         ..Default::default()
     };
@@ -215,14 +246,22 @@ pub(super) async fn messages(
             window.excerpts = s.excerpts.clone();
         }
         let snapshot = match frozen {
-            Some(s) => s,
-            None => initial.insert(plugins::lumen::aureole::context(
-                &state.config_path, scope, &session.id, current, turns, prompt, limit)),
+            Some(s) if s.grouped => s,
+            previous => {
+                let mut snapshot = plugins::lumen::aureole::context(
+                    &state.config_path, scope, &session.id, current, turns, prompt, limit);
+                // Rebuild the old layout once without undoing its history trim.
+                if let Some(s) = previous {
+                    snapshot.history_start.clone_from(&s.history_start);
+                    snapshot.excerpts.clone_from(&s.excerpts);
+                }
+                initial.insert(snapshot)
+            }
         };
-        let [project, links, session] = snapshot.layers(turns, limit);
-        add("Lumen · 项目摘要/需求索引", project);
-        add("Lumen · Iris 已关联功能索引", links);
-        add("Lumen · 会话快照", session);
+        let [status, tasks, trail] = snapshot.layers(limit);
+        add("Lumen · 现状", status);
+        add("Lumen · 任务", tasks);
+        add("Lumen · 轨迹", trail);
         if snapshot.history_start.is_some() {
             add("Lumen · 压缩边界", compaction::NOTE.to_owned());
         }
@@ -321,21 +360,22 @@ impl History {
     }
 
     pub(super) fn commit(
-        &self, mut snapshot: PromptSnapshot, turns: &[HerdrTurn], limit: usize,
+        &self, mut snapshot: PromptSnapshot, limit: usize,
         trace: &TraceHandle, messages: &mut Vec<Value>, cp: &TurnCheckpoint, user_id: &str,
     ) -> Result<(), String> {
         snapshot.history_start = Some(self.ids.first().map_or(user_id, String::as_str).to_owned());
         snapshot.excerpts.clone_from(&self.excerpts);
-        let layers = snapshot.layers(turns, limit);
+        let layers = snapshot.layers(limit);
         cp.save_prompt(snapshot)?;
         messages.retain(|m| !is_lumen_layer(m));
         let index = messages.iter().position(|m|m["role"]!="system").unwrap_or(messages.len());
-        let chars = layers.iter().map(|s| s.chars().count()).sum();
+        for (name, content) in ["Lumen · 现状", "Lumen · 任务", "Lumen · 轨迹"].into_iter().zip(&layers) {
+            trace.stage(name, "压缩后刷新", if content.is_empty() { "skipped" } else { "injected" },
+                content.chars().count(), "后续回合复用", None);
+        }
         messages.splice(index..index, layers.into_iter().filter(|s|!s.trim().is_empty())
             .chain(std::iter::once(compaction::NOTE.to_owned()))
             .map(|content|json!({"role":"system","content":content})));
-        trace.stage("Lumen · 会话快照","压缩后刷新","injected",chars,
-            "保留目标、计划、未解决操作、已保存需求与关联功能，后续回合复用",None);
         Ok(())
     }
 }
@@ -464,7 +504,8 @@ impl Catalog {
             let key = name(def);
             if WORKTREE_READS.contains(&key) || matches!(key,
                 "write_file" | "run_command" | "read_command_output" | "lsp_query" |
-                "request_user_input" | "read_skill" | "iris_render") { continue; }
+                "request_user_input" | "read_skill" | "iris_render" |
+                "mirage_search" | "lumen_update_state" | "lumen_get_state") { continue; }
             let full = def.clone();
             if let Some(props) = def["function"]["parameters"]["properties"].as_object_mut() {
                 for prop in props.values_mut().filter_map(Value::as_object_mut) {
@@ -615,6 +656,7 @@ pub(super) fn read_history(turns:&[HerdrTurn],args:&Value) -> Result<Value,Strin
         let mut blocks: Vec<String> = t.blocks.iter().filter(|b| b.block_type=="text")
             .filter_map(|b|b.text.clone()).collect();
         blocks.extend(super::question_answer_context(t).into_iter().map(|a|format!("[用户回答] {a}")));
+        blocks.extend(super::mirage_recall_context(t).map(|r|format!("[历史 Mirage 检索结果] {r}")));
         for b in t.blocks.iter().filter(|b| b.block_type=="tool_use" && b.tool_name.as_deref()==Some("update_plan")) {
             if t.blocks.iter().any(|e|e.block_type=="tool_result" && !e.is_error && e.tool_use_id==b.tool_use_id) {
                 if let Some(p)=b.input_preview.as_deref().and_then(|p|serde_json::from_str(p).ok())
