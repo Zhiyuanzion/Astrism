@@ -64,19 +64,34 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
             assert!(!wire.contains(secret));
             let start = wire.find("API_KEY=[ASTRISM_SECRET_").expect("masked prompt") + "API_KEY=".len();
             let tag = wire[start..].split_once(']').unwrap().0.to_owned() + "]";
-            respond(&mut first,json!({"tool_calls":[{"index":0,"id":"read-1","type":"function","function":{"name":"read_file","arguments":json!({"path":"fixture.txt","secret":tag}).to_string()}}]}),"tool_calls").await;
+            let first_messages = request["messages"].as_array().unwrap().clone();
+            let tools = request["tools"].clone();
+            respond(&mut first,json!({"reasoning_content":format!("before tool {tag}"),"tool_calls":[{"index":0,"id":"read-1","type":"function","function":{"name":"read_file","arguments":json!({"path":"fixture.txt","secret":tag}).to_string()}}]}),"tool_calls").await;
             drop(first);
             let (mut second,request)=model_request(&listener).await;
+            let mut history = request["messages"].as_array().unwrap().clone();
+            assert_eq!(request["tools"], tools);
+            assert!(history.starts_with(&first_messages));
+            assert_eq!(history[first_messages.len()]["reasoning_content"], format!("before tool {tag}"));
+            assert_eq!(history[first_messages.len()]["tool_calls"][0]["id"], "read-1");
+            assert_eq!(history[first_messages.len()+1]["tool_call_id"], "read-1");
+            assert!(history[first_messages.len()+1].get("reasoning_content").is_none());
             assert!(request["messages"].to_string().contains("IPC fixture file"));
             assert!(!request["messages"].to_string().contains(secret));
             assert!(request["messages"].to_string().contains(&tag));
-            let mut actual: Value = serde_json::from_str(&request["messages"].to_string().replace(&tag,secret)).unwrap();
-            actual.as_array_mut().unwrap().push(json!({"role":"assistant","content":format!("worker completed {secret}")}));
+            let answer = json!({"role":"assistant","content":format!("worker completed {tag}"),"reasoning_content":"after tool\n"});
+            history.push(answer.clone());
+            let actual: Value = serde_json::from_str(&json!(history).to_string().replace(&tag,secret)).unwrap();
             expected_context.send(json!({"messages":actual,"tools":request["tools"]})).unwrap();
-            respond(&mut second,json!({"content":format!("worker completed {tag}")}),"stop").await;
+            respond(&mut second,answer,"stop").await;
             drop(second);
             let (mut third,request)=model_request(&listener).await;
             assert_eq!(request["model"],"fixture");
+            assert_eq!(request["tools"], tools);
+            let continued = request["messages"].as_array().unwrap();
+            assert!(continued.starts_with(&history));
+            assert_eq!(continued.len(), history.len()+1);
+            assert_eq!(continued.last().unwrap()["content"], "continue");
             assert!(!request["messages"].to_string().contains(secret));
             assert!(request["messages"].to_string().contains(&tag));
             started.send(()).unwrap();
@@ -84,7 +99,7 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
             let mut data=[0u8;1];
             assert!(matches!(third.read(&mut data).await, Ok(0)|Err(_)));
         });
-        let turn=json!({"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
+        let mut turn=json!({"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
             "prompt":format!("Read fixture.txt. API_KEY={secret}"),"model":"provider/fixture/fixture","thinking":null,
             "mode":null,"collaboration_mode":"default","goal":""});
         let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
@@ -110,6 +125,7 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
                 }
                 "event"=>{if msg["payload"]["content"]==format!("worker completed {secret}") {delta=true;}},
                 "trace"=>trace=true,
+                "prefix"=>turn["previous"]=msg["prefix"].clone(),
                 "spark_context"=>{
                     let expected=expected_rx.take().unwrap().await.unwrap();
                     assert_eq!(msg["context"]["model"],"provider/fixture/fixture");
@@ -123,6 +139,10 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
         }
         assert!(tool && delta && trace && spark);
         assert!(child.wait().await.unwrap().success());
+        assert!(turn["previous"].is_object());
+        let transcript = std::fs::read_to_string(dir.path().join("native_sessions/chat-native-test.json")).unwrap();
+        assert!(!transcript.contains("before tool") && !transcript.contains("after tool"));
+        turn["prompt"] = json!("continue");
         let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut input=child.stdin.take().unwrap();

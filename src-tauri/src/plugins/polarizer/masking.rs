@@ -362,6 +362,7 @@ impl Masked {
 
     pub(super) fn restore_turn(&self, turn: &mut ChatCompletionTurn) {
         turn.content = self.restore(&turn.content);
+        turn.reasoning_content = self.restore(&turn.reasoning_content);
         for call in &mut turn.tool_calls {
             let mut value = Value::String(std::mem::take(&mut call.arguments));
             structured_text(&mut value, &mut |s, _| {
@@ -512,10 +513,14 @@ mod tests {
         let cut = placeholder.len() / 2;
         assert_eq!(stream.push(&two, &format!("hello {}", &placeholder[..cut]), false), "hello ");
         assert_eq!(stream.push(&two, &placeholder[cut..], false), secret);
-        let mut turn = ChatCompletionTurn { content: placeholder.clone(), tool_calls: vec![crate::plugins::gateway::ToolCallItem{
+        let mut turn = ChatCompletionTurn { content: placeholder.clone(), reasoning_content: placeholder.clone(), tool_calls: vec![crate::plugins::gateway::ToolCallItem{
             name:"shell".into(), id:"id".into(), arguments:json!({"value":placeholder}).to_string()}], ..Default::default() };
         two.restore_turn(&mut turn);
         assert_eq!(turn.content, secret);
+        assert_eq!(turn.reasoning_content, secret);
+        let mut replay = [json!({"role":"assistant", "reasoning_content":turn.reasoning_content})];
+        assert_eq!(prepare(&path, &mut replay).unwrap().hits, 1);
+        assert_eq!(replay[0]["reasoning_content"], placeholder);
         assert_eq!(serde_json::from_str::<Value>(&turn.tool_calls[0].arguments).unwrap()["value"],secret);
         // Changing the fingerprint set invalidates cached match positions.
         let custom = "a custom confidential phrase";

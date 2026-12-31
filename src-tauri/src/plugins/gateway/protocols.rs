@@ -474,6 +474,7 @@ pub(super) async fn stream_anthropic_chat(
     delta_sink.request(&payload);
     let mut req = http
         .post(&url)
+        .header(reqwest::header::USER_AGENT, super::request_user_agent(delta_sink))
         .header("anthropic-version", ANTHROPIC_VERSION)
         .json(&Value::Object(payload));
     if let Some(timeout_secs) = timeout_secs {
@@ -642,6 +643,7 @@ pub(super) async fn stream_anthropic_chat(
     Ok((
         ChatCompletionTurn {
             content: accumulated,
+            reasoning_content: String::new(),
             tool_calls: final_tools,
             finish_reason,
             prompt_tokens,
@@ -794,7 +796,10 @@ pub(super) async fn stream_gemini_chat(
     }
 
     delta_sink.request(&payload);
-    let mut req = http.post(&url).json(&Value::Object(payload));
+    let mut req = http
+        .post(&url)
+        .header(reqwest::header::USER_AGENT, super::request_user_agent(delta_sink))
+        .json(&Value::Object(payload));
     if let Some(timeout_secs) = timeout_secs {
         req = req.timeout(Duration::from_secs(timeout_secs));
     }
@@ -907,6 +912,7 @@ pub(super) async fn stream_gemini_chat(
     Ok((
         ChatCompletionTurn {
             content: accumulated,
+            reasoning_content: String::new(),
             tool_calls,
             finish_reason,
             prompt_tokens,

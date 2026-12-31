@@ -2,13 +2,14 @@ use super::*;
 use std::io::Read;
 
 pub(super) mod compaction;
+pub(super) mod prefix;
 
 // Approximate character budgets, not provider token counts. Leave room for
 // the current prompt, schemas, tool arguments and the model's answer.
 #[derive(Clone, Copy)]
 pub(crate) struct Budget {
     rules: usize,
-    history: usize,
+    pub(super) history: usize,
     pub(crate) tools: usize,
     pub lumen: usize,
     pub window: Option<usize>,
@@ -106,8 +107,14 @@ const HYPERNOVA_EXEC_INSTRUCTIONS: &str = "当前处于 Hypernova 持续协同�
 
 use plugins::lumen::aureole::{PromptSnapshot, TurnCheckpoint};
 
+struct Replay {
+    turns: std::ops::Range<usize>,
+    message_count: usize,
+}
+
 #[derive(Default)]
 pub(super) struct History {
+    replay: Option<Replay>,
     covered: usize,
     summary_chars: usize,
     ids: Vec<String>,
@@ -118,6 +125,7 @@ pub(super) struct Prepared {
     pub messages: Vec<Value>,
     pub history: History,
     pub initial: Option<PromptSnapshot>,
+    pub updates: prefix::Updates,
 }
 
 pub(super) async fn messages(
@@ -133,6 +141,7 @@ pub(super) async fn messages(
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
+    previous: Option<prefix::Prefix>,
 ) -> Result<Prepared, String> {
     let cwd = session.cwd.clone();
     let project = tokio::task::spawn_blocking(move || project_context(&cwd, budget.rules))
@@ -161,6 +170,7 @@ pub(super) async fn messages(
         } else {
             trace.stage(name, "跳过", "skipped", 0, "未启用或没有适用内容", None);
         }
+        out.len()
     };
     add("Aureole", system);
     let collab = if collaboration_mode == "plan" {
@@ -168,11 +178,10 @@ pub(super) async fn messages(
     } else {
         DEFAULT_MODE_INSTRUCTIONS
     };
-    add("协作模式", collab.to_owned());
+    let mut base_at = add("协作模式", collab.to_owned());
     if hypernova_exec && permission != "readonly" {
-        add("Hypernova 持续协同", HYPERNOVA_EXEC_INSTRUCTIONS.to_owned());
+        base_at = add("Hypernova 持续协同", HYPERNOVA_EXEC_INSTRUCTIONS.to_owned());
     }
-    add("项目约定与技能", project);
     let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {
         let mem = state.mirage_state.read().await;
         plugins::mirage::build_query_aware_prompt(
@@ -185,7 +194,11 @@ pub(super) async fn messages(
     } else {
         None
     };
-    add("Mirage", memory.unwrap_or_default());
+    let mut updates = prefix::Updates {
+        project, memory: memory.unwrap_or_default(), goal: goal.trim().into(),
+        base_at,
+        ..Default::default()
+    };
     let mut initial = None;
     let mut retained = turns;
     let mut window = History::default();
@@ -216,15 +229,18 @@ pub(super) async fn messages(
     } else {
         trace.stage("Lumen", "跳过", "skipped", 0, "插件未启用或没有适用内容", None);
     }
-    let (ids, history): (Vec<_>, Vec<_>) = history_entries(
-        retained, if lumen.is_some() { usize::MAX } else { budget.history }
-    ).into_iter().map(|(id, mut m)| {
-        if let Some(&keep) = window.excerpts.get(&id) {
-            compaction::excerpt(&mut m, keep);
-        }
-        (id, m)
-    }).unzip();
-    window.ids = ids;
+    let previous = previous.filter(|p| p.matches(turns, &out));
+    let prior = previous.as_ref().map(|p| &p.updates);
+    let current = updates.append_changes(prior, prompt, trace);
+    let history = if let Some(p) = previous {
+        updates.base = p.updates.base;
+        window.replay = Some(Replay { turns: turns.len() - retained.len()..turns.len(), message_count: p.history.len() });
+        p.history
+    } else {
+        updates.rebase();
+        window.read_transcript(retained, if lumen.is_some() { usize::MAX } else { budget.history })
+    };
+    out.splice(updates.base_at..updates.base_at, updates.base.iter().cloned());
     let chars = history
         .iter()
         .filter_map(|m| m["content"].as_str())
@@ -232,21 +248,15 @@ pub(super) async fn messages(
         .sum();
     trace.stage(
         "会话历史",
-        if lumen.is_some() { "候选历史，待占用评估" } else { "文本与工具摘要" },
+        if window.replay.is_some() { "原样续接工具轮" } else if lumen.is_some() { "候选历史，待占用评估" } else { "文本与工具摘要" },
         if chars > 0 { if lumen.is_some() { "active" } else { "injected" } } else { "skipped" },
         chars,
         format!("{} 条消息", history.len()),
         None,
     );
     out.extend(history);
-    // Goal belongs to the user, not the system. Keep it only in the
-    // current model request alongside the real prompt; the transcript
-    // stores the user's message separately without this generated prefix.
-    let current=if goal.trim().is_empty(){prompt.to_owned()}else{
-        format!("[当前置顶目标（用户设定，不覆盖本轮明确要求）]\n{}\n[本轮用户消息]\n{prompt}",goal.trim())
-    };
     out.push(json!({"role":"user","content":current}));
-    Ok(Prepared { messages: out, history: window, initial })
+    Ok(Prepared { messages: out, history: window, initial, updates })
 }
 
 pub(super) fn is_lumen_layer(m: &Value) -> bool {
@@ -256,6 +266,30 @@ pub(super) fn is_lumen_layer(m: &Value) -> bool {
 }
 
 impl History {
+    pub(super) fn has_replay(&self) -> bool { self.replay.is_some() }
+    fn read_transcript(&mut self, turns: &[HerdrTurn], budget: usize) -> Vec<Value> {
+        let (ids, messages) = history_entries(turns, budget).into_iter().map(|(id, mut m)| {
+            if let Some(&keep) = self.excerpts.get(&id) {
+                compaction::excerpt(&mut m, keep);
+            }
+            (id, m)
+        }).unzip();
+        self.ids = ids;
+        messages
+    }
+
+    // Only at a compaction boundary return to one message per transcript ID.
+    pub(super) fn reduce_replay(&mut self, messages: &mut Vec<Value>, turns: &[HerdrTurn], budget: usize, updates: &mut prefix::Updates, prompt: &str, terminal: bool) {
+        let Some(replay) = self.replay.take() else { return };
+        let base = updates.base_at + usize::from(terminal);
+        let end = base + updates.base.len();
+        updates.rebase();
+        messages.splice(base..end, updates.base.iter().cloned());
+        let first = messages.iter().take_while(|m| m["role"] == "system").count();
+        messages.splice(first..first + replay.message_count, self.read_transcript(&turns[replay.turns], budget));
+        messages[first + self.ids.len()]["content"] = json!(updates.current(prompt));
+    }
+
     // Lumen's counter indexes the full transcript, including omitted empty
     // replies. Translate via IDs; never count a partial exchange as covered.
     fn covered_messages(&self, turns: &[HerdrTurn], n: usize) -> usize {
@@ -377,6 +411,25 @@ pub(crate) fn check_response(
     Ok(())
 }
 
+/// One assistant message per completed model turn, even for parallel calls.
+/// The in-memory prefix carries this exact message across worker invocations.
+pub(super) fn assistant_message(turn: &plugins::ChatCompletionTurn) -> Value {
+    let mut message = json!({"role": "assistant", "content": null});
+    if !turn.content.trim().is_empty() {
+        message["content"] = json!(turn.content);
+    }
+    if !turn.reasoning_content.is_empty() {
+        message["reasoning_content"] = json!(turn.reasoning_content);
+    }
+    if !turn.tool_calls.is_empty() {
+        message["tool_calls"] = Value::Array(turn.tool_calls.iter().map(|call| json!({
+            "id": call.id, "type": "function",
+            "function": {"name": call.name, "arguments": call.arguments}
+        })).collect());
+    }
+    message
+}
+
 // Only a filtered, session-local catalog can be activated. No new privileges
 // are granted by loading a schema. Explicit tool lists still work directly.
 pub(super) struct Catalog {
@@ -402,11 +455,24 @@ impl Catalog {
                 deferred: vec![],
             };
         }
-        let (active, deferred) = defs.into_iter().partition(|d| {
-            let key = name(d);
-            WORKTREE_READS.contains(&key)
-                || matches!(key, "write_file" | "run_command" | "read_command_output" | "lsp_query" | "request_user_input" | "read_skill")
-        });
+        // Keep every callable name and its argument constraints visible. Some
+        // providers only allow functions declared in the request's tools list.
+        // Only verbose field documentation is deferred to load_tools.
+        let mut active = defs;
+        let mut deferred = Vec::new();
+        for def in &mut active {
+            let key = name(def);
+            if WORKTREE_READS.contains(&key) || matches!(key,
+                "write_file" | "run_command" | "read_command_output" | "lsp_query" |
+                "request_user_input" | "read_skill" | "iris_render") { continue; }
+            let full = def.clone();
+            if let Some(props) = def["function"]["parameters"]["properties"].as_object_mut() {
+                for prop in props.values_mut().filter_map(Value::as_object_mut) {
+                    prop.remove("description");
+                }
+            }
+            if *def != full { deferred.push(full); }
+        }
         let mut this = Self { active, deferred };
         this.refresh();
         this
@@ -418,7 +484,7 @@ impl Catalog {
             return;
         }
         self.active.push(json!({"type":"function","function":{
-            "name":"load_tools","description":"按需查看扩展工具参数。已知参数可直接调用列表中的工具，无需预加载。",
+            "name":"load_tools","description":"仅在参数含义不清时查询字段说明，所有工具已可直接调用，无需加载。",
             "parameters":{"type":"object","properties":{"names":{"type":"array","minItems":1,"items":{"type":"string","enum":names}}},"required":["names"],"additionalProperties":false}
         }}));
     }
@@ -431,9 +497,9 @@ impl Catalog {
     // The filtered catalog already enforces plugin, user and mode settings.
     // Deferred schemas are an input-size optimization, not a second ACL.
     pub fn available(&self, key: &str) -> bool {
-        self.active.iter().chain(&self.deferred).any(|d| name(d)==key)
+        self.active.iter().any(|d| name(d)==key)
     }
-    pub fn activate(&mut self, args: &Value) -> Result<String, String> {
+    pub fn describe(&self, args: &Value) -> Result<String, String> {
         let names = args["names"]
             .as_array()
             .filter(|ns| !ns.is_empty())
@@ -444,13 +510,12 @@ impl Catalog {
         {
             return Err("工具未启用".into());
         }
-        let (new, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred)
-            .into_iter()
-            .partition(|d| names.iter().any(|v| v == name(d)));
-        self.deferred = rest;
-        self.active.extend(new);
-        self.refresh();
-        Ok(json!({"loaded":names}).to_string())
+        // Tools are serialized before messages by local chat templates. Return
+        // schemas at the tail instead of changing the entire request prefix.
+        let definitions: Vec<_> = names.iter()
+            .filter_map(|key| self.deferred.iter().chain(&self.active).find(|d| key == name(d)))
+            .map(|d| &d["function"]).collect();
+        Ok(json!({"loaded":names,"definitions":definitions}).to_string())
     }
 }
 

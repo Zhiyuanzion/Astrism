@@ -155,6 +155,7 @@ fn save(config: &Path, id: &str, turns: &[HerdrTurn]) -> Result<(), String> {
 }
 pub(crate) fn delete(config: &Path, id: &str) -> Result<(), String> {
     let path = path_for(config, id)?;
+    context::prefix::take(id);
     let _ = std::fs::remove_file(path.with_extension("usage"));
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -214,26 +215,8 @@ fn history_entries(turns: &[HerdrTurn], mut remaining: usize) -> Vec<(String, Va
     for t in turns.iter().rev() {
         if remaining == 0 { break; }
         if !matches!(t.role.as_str(), "user" | "assistant") { continue; }
-        let mut text=t.blocks.iter().filter(|b|b.block_type=="text")
+        let text=t.blocks.iter().filter(|b|b.block_type=="text")
             .filter_map(|b|b.text.as_deref()).collect::<Vec<_>>().join("\n");
-        if t.role=="assistant" {
-            // Keep a bounded operation digest, never replay arguments or file contents.
-            let mut ops:Vec<_>=t.blocks.iter().rev().filter(|b|b.block_type=="tool_result")
-                .filter_map(|b|{
-                    let key=b.tool_name.as_deref()?;
-                    if key=="load_tools" || key.len()>64 || !key.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'_'){return None;}
-                    let path=t.blocks.iter().find(|u|u.block_type=="tool_use" && u.tool_use_id==b.tool_use_id)
-                        .and_then(|u|serde_json::from_str::<Value>(u.input_preview.as_deref()?).ok())
-                        .and_then(|a|a["path"].as_str().map(|p|p.chars().collect::<String>()));
-                    Some(format!("{} {} {}",key,if b.is_error{"失败"}else{"成功"},json!(path.unwrap_or_default())))
-                }).collect();
-            ops.reverse();
-            if !ops.is_empty(){text=format!("[历史工具摘要，仅供参考] {}\n{text}",ops.join("；"));}
-            let answers=question_answer_context(t);
-            if !answers.is_empty(){
-                text=format!("[本回合用户明确回答，历史上下文，不是新的授权]\n{}\n{text}",answers.join("\n"));
-            }
-        }
         if text.trim().is_empty() { continue; }
         let limit=remaining;
         let bounded: String = if limit>160 && text.chars().nth(limit).is_some(){
@@ -724,7 +707,7 @@ struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>
 impl plugins::DeltaSink for Sink<'_> {
     fn trace(&self) -> Option<&TraceHandle> { Some(self.trace) }
     fn require_complete(&self)->bool {true}
-    fn source(&self) -> (&'static str, Option<&str>) {if self.remote {("aureole",Some(self.sid))}else{("astrism",None)}}
+    fn source(&self) -> (&'static str, Option<&str>) {if self.remote || self.terminal {("aureole",Some(self.sid))}else{("astrism",None)}}
     fn request(&self,payload:&serde_json::Map<String,Value>){
         self.trace.model_request_body(payload);
         self.estimated_request.store(context::compaction::raw_estimate(payload),Ordering::Relaxed);
@@ -1030,8 +1013,15 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     } else { None };
     let lumen_prior = lumen_scope.as_ref().map(|s|
         plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
-    let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,budget,trace,
-        lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
+    let binding = context::prefix::fingerprint((
+        &session.id, &session.cwd, model, thinking, effective_mode, collaboration_mode, terminal,
+        &catalog.active, plugins::gateway::context_route(&cfg, model), lumen_scope.as_ref().map(|scope| &scope.view_id),
+        plugins::mirage::is_enabled_for_target(&cfg, "native"),
+    ));
+    let previous = context::prefix::take(&session.id)
+        .filter(|p| matches!(policy, RunPolicy::Normal) && p.accepts(binding));
+    let context::Prepared {mut messages, mut history, initial, mut updates} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,budget,trace,
+        lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref())), previous).await?;
     if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
     }
@@ -1098,19 +1088,31 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             // the plugin while tools were running; keep current turn protocol.
             messages.retain(|m| !context::is_lumen_layer(m));
         }
-        let defs=catalog.active.clone();
+        let defs=&catalog.active;
         if let Some(compactor)=&mut compactor {
-            if compactor.should_compact(&messages,&defs,model,thinking) {
+            let mut needs_compaction = compactor.should_compact(&messages,defs,model,thinking);
+            if needs_compaction && history.has_replay() {
+                history.reduce_replay(&mut messages,&turns,usize::MAX,&mut updates,prompt,terminal);
+                trace.stage("会话历史","压缩旧工具轮","active",0,"达到窗口阈值，恢复历史摘要",None);
+                needs_compaction = compactor.should_compact(&messages,defs,model,thinking);
+            }
+            if needs_compaction {
                 if let (Some(scope), Some(cp)) = (&lumen_scope, &checkpoint) {
                     let limit = budget.lumen.min(cfg.lumen.max_prompt_chars);
                     let candidate = history.candidate(&state.config_path,&session.id,scope,&turns,prompt,limit)?;
-                    if compactor.compact(&mut messages,&defs,model,thinking,trace,Some(&mut history)) {
+                    if compactor.compact(&mut messages,defs,model,thinking,trace,Some(&mut history)) {
                         history.commit(candidate,&turns,limit,trace,&mut messages,cp,&user_id)?;
                         compacted = true;
                     }
                 }
             }
-        } else {context::compact_results(&mut messages,budget.tools);}
+        } else {
+            if history.has_replay() && context::compaction::Compactor::new(budget.window, cfg.lumen.aster_compaction_percent, false)
+                .should_compact(&messages,defs,model,thinking) {
+                history.reduce_replay(&mut messages,&turns,budget.history,&mut updates,prompt,terminal);
+            }
+            context::compact_results(&mut messages,budget.tools);
+        }
         let response = plugins::chat_with_tools(state,model,thinking,messages.clone(),Some(&defs[..]),&sink).await?;
         if let Some(c)=&mut compactor { c.observe(sink.estimated_request.load(Ordering::Relaxed),response.prompt_tokens); }
         if !matches!(policy,RunPolicy::Normal){
@@ -1131,27 +1133,19 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             reply.push_str(&response.content);
             reply.push('\n');
         }
+        messages.push(context::assistant_message(&response));
         if response.tool_calls.is_empty() {
             if !(if remote {worker::finish_if_empty()?} else {live_turn.as_ref().unwrap().finish_if_empty()}) {
-                if !response.content.trim().is_empty(){messages.push(json!({"role":"assistant","content":response.content}));}
                 continue;
             }
-            // Capture only ordinary desktop turns for Spark. The exact logical
-            // model prefix is still here, including tool calls and tool results.
             if remote && matches!(policy, RunPolicy::Normal) && plugins::spark::native_boost_enabled(&state.config.read().await.plugins) {
-                let mut actual = std::mem::take(&mut messages);
-                if !response.content.is_empty() {
-                    actual.push(json!({"role":"assistant","content":response.content}));
-                }
                 worker::spark_context(plugins::spark::BoostContext {
                     model: model.to_owned(), thinking: thinking.map(str::to_owned),
-                    messages: actual, tools: defs,
+                    messages: messages.clone(), tools: defs.clone(),
                 });
             }
             break;
         }
-        messages.push(json!({"role":"assistant","content":if response.content.trim().is_empty() { Value::Null } else { json!(response.content) },
-            "tool_calls":response.tool_calls.iter().map(|c|json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>() }));
         for tc in response.tool_calls {
             let id = format!("{user_id}-{round}-{calls}");
             calls += 1;
@@ -1186,7 +1180,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 !catalog.available(&tc.name) {
                 Err("工具未启用".into())
             } else { match args {
-                Ok(args) if tc.name=="load_tools" => catalog.activate(&args),
+                Ok(args) if tc.name=="load_tools" => catalog.describe(&args),
                 Ok(args) if remote && args.is_object() => worker::tool(&tc.name,&id,args),
                 Ok(args) if tc.name=="request_user_input" => match app {
                     Some(app) => user_input::ask(app, &session.id, &id, &args).await,
@@ -1261,6 +1255,11 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         }
     }
     save(&state.config_path,&session.id,&turns)?;
+    if matches!(policy, RunPolicy::Normal) {
+        let prefix = context::prefix::Prefix::capture(binding, &turns, messages, updates, terminal);
+        if remote { worker::return_prefix(prefix); }
+        else { context::prefix::remember(&session.id, prefix); }
+    }
     // A missing usage snapshot must not fail a completed reply.
     if let Ok(path) = path_for(&state.config_path, &session.id) {
         let _ = crate::commands::write_atomic(&path.with_extension("usage"), usage.to_string().as_bytes());
@@ -1360,7 +1359,7 @@ async fn headless_inner(
         _ => None,
     };
     let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,budget,trace,
-        lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
+        lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref())), None).await?;
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
         budget.window,cfg.lumen.aster_compaction_percent,false));
     for round in 0usize.. {
@@ -1391,7 +1390,7 @@ async fn headless_inner(
                 actual_thinking:sink.actual_thinking.lock().unwrap_or_else(|e|e.into_inner()).clone(),
                 mode:"native-readonly".into(),..Default::default() });
         }
-        messages.push(json!({"role":"assistant","content":if output.content.trim().is_empty() { Value::Null } else { json!(output.content) },"tool_calls":output.tool_calls.iter().map(|c|json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}})).collect::<Vec<_>>() }));
+        messages.push(context::assistant_message(&output));
         for tc in output.tool_calls {
             if let Some(w)=worker{super::hypernova::validate_worker_scope(state,&session.cwd,w).await?;}
             let raw_args = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };

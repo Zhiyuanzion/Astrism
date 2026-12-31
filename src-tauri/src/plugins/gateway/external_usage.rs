@@ -41,6 +41,13 @@ impl ExternalTurn {
         self.entry.take();
     }
 
+    pub(crate) fn finish_traced(self, result: Result<&Value, &str>, trace: &crate::commands::agent_engine::TraceHandle) {
+        if let Ok(value) = result {
+            trace.observe_external(value);
+        }
+        self.finish(result);
+    }
+
     pub(crate) fn finish(mut self, result: Result<&Value, &str>) {
         if let Some(entry) = self.entry.as_mut() {
             match result {
@@ -87,6 +94,36 @@ pub(crate) fn claude_usage(usage: &Value, cost: &Value) -> Value {
     serde_json::json!({"input": total, "cached": cached, "output": usage["output_tokens"], "cost": cost})
 }
 
+/// ACP's window update is independent of the prompt response's token counts.
+pub(crate) fn acp_context(update: &Value, model: &Value) -> Option<Value> {
+    let used = update["used"].as_u64()?;
+    let size = update["size"].as_u64().filter(|n| *n > 0)?;
+    Some(serde_json::json!({"input": used, "window": size, "model": model, "source": "window"}))
+}
+
+/// OMP reports deltas since prompt start, with separate cache classes.
+/// Other ACP servers may report session totals. Keep those out of turn costs.
+pub(crate) fn acp_counters(agent: &str, usage: &Value) -> (Value, Value) {
+    let input = usage["inputTokens"].as_u64();
+    let output = usage["outputTokens"].as_u64();
+    let read = usage["cachedReadTokens"].as_u64();
+    let write = usage["cachedWriteTokens"].as_u64();
+    if input.is_none() && output.is_none() && read.is_none() {
+        return (Value::Null, Value::Null);
+    }
+    let inclusive = input.map(|n| n.saturating_add(read.unwrap_or(0)).saturating_add(write.unwrap_or(0)));
+    if agent == "omp" {
+        // OMP omits zero cache counts from otherwise complete usage reports.
+        let cached = read.or_else(|| input.map(|_| 0));
+        return (serde_json::json!({"input":inclusive, "output":output, "cached":cached}), Value::Null);
+    }
+    let input = match (usage["totalTokens"].as_u64(), output) {
+        (Some(total), Some(out)) if total.checked_sub(out) == inclusive => inclusive,
+        _ => input,
+    };
+    (Value::Null, serde_json::json!({"input":input, "output":output, "cached":read}))
+}
+
 /// Pi/OMP JSON output includes one usage object per completed assistant
 /// message, including tool-call messages. Missing fields stay unknown.
 pub(crate) fn accumulate_pi_usage(total: &mut Value, usage: &Value) {
@@ -106,4 +143,5 @@ pub(crate) fn accumulate_pi_usage(total: &mut Value, usage: &Value) {
         }
         total["cost"] = serde_json::json!(total["cost"].as_f64().zip(current["cost"].as_f64()).map(|(a,b)| a+b));
     }
+    total["last_input"] = serde_json::json!(input);
 }

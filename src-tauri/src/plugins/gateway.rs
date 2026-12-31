@@ -1,6 +1,7 @@
 //! Astrism's multi-provider model transport. Magpie is an optional provider, not the transport owner.
 mod protocols;
 mod usage;
+pub(crate) use usage::{read_all_records, UsageRecord};
 pub(crate) mod external_usage;
 
 use crate::models::AppState;
@@ -269,6 +270,9 @@ pub struct ToolCallItem {
 #[derive(Debug, Clone, Default)]
 pub struct ChatCompletionTurn {
     pub content: String,
+    /// Reasoning returned by a Chat Completions provider for assistant history.
+    /// Keep it separate from user-visible text and tool arguments.
+    pub reasoning_content: String,
     pub tool_calls: Vec<ToolCallItem>,
     #[allow(dead_code)]
     pub finish_reason: Option<String>,
@@ -364,6 +368,11 @@ enum StreamEvent {
     Thinking(String),
 }
 
+fn openai_reasoning(message: &Value) -> Option<&str> {
+    ["reasoning_content", "reasoning"].into_iter()
+        .find_map(|key| message[key].as_str().filter(|s| !s.is_empty()))
+}
+
 fn chat_stream_events(
     pending: &mut Vec<u8>,
     bytes: &[u8],
@@ -392,11 +401,8 @@ fn chat_stream_events(
             {
                 acc.finish_reason = Some(reason.to_string());
             }
-            if let Some(thinking) = choice["delta"]["reasoning_content"]
-                .as_str()
-                .or_else(|| choice["delta"]["reasoning"].as_str())
-                .or_else(|| choice["message"]["reasoning_content"].as_str())
-                .filter(|text| !text.is_empty())
+            if let Some(thinking) = openai_reasoning(&choice["delta"])
+                .or_else(|| openai_reasoning(&choice["message"]))
             {
                 out.push(StreamEvent::Thinking(thinking.to_string()));
             }
@@ -713,6 +719,15 @@ pub(super) async fn stream_chat_with_tools(
     .map(|(turn, _)| turn)
 }
 
+pub(super) fn request_user_agent(sink: &dyn super::DeltaSink) -> String {
+    let (agent, _) = sink.source();
+    match agent {
+        "aureole" => format!("aureole/{}", crate::AUREOLE_CORE_VERSION),
+        "" => format!("astrism/{}", env!("CARGO_PKG_VERSION")),
+        other => format!("{other}/{}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn stream_chat_with_tools_metered(
     http: &reqwest::Client,
@@ -815,7 +830,10 @@ pub(super) async fn stream_chat_with_tools_metered(
         let sent_tools = payload.contains_key("tools");
 
         delta_sink.request(&payload);
-        let mut req = http.post(&url).json(&Value::Object(payload));
+        let mut req = http
+            .post(&url)
+            .header(reqwest::header::USER_AGENT, request_user_agent(delta_sink))
+            .json(&Value::Object(payload));
         if let Some(timeout_secs) = timeout_secs {
             req = req.timeout(Duration::from_secs(timeout_secs));
         }
@@ -878,6 +896,7 @@ pub(super) async fn stream_chat_with_tools_metered(
     let mut raw_buf = Vec::new();
     let mut pending = Vec::new();
     let mut accumulated = String::new();
+    let mut reasoning_content = String::new();
     let mut acc = StreamAccumulator::default();
     let mut ttft_ms: Option<u64> = None;
     loop {
@@ -887,7 +906,7 @@ pub(super) async fn stream_chat_with_tools_metered(
             .map_err(|err| format!("读取 模型网关 流失败: {err}"))?;
         let bytes = chunk.as_deref().unwrap_or(b"\n");
         // Some gateways return a single JSON message despite stream=true.
-        if accumulated.is_empty() && acc.tool_calls.is_empty() {
+        if accumulated.is_empty() && reasoning_content.is_empty() && acc.tool_calls.is_empty() {
             raw_buf.extend_from_slice(bytes);
         }
         for ev in chat_stream_events(&mut pending, bytes, &mut acc) {
@@ -900,6 +919,7 @@ pub(super) async fn stream_chat_with_tools_metered(
                     delta_sink.emit(&delta, &accumulated).await;
                 }
                 StreamEvent::Thinking(delta) => {
+                    reasoning_content.push_str(&delta);
                     delta_sink.emit_thinking(&delta).await;
                 }
             }
@@ -916,13 +936,18 @@ pub(super) async fn stream_chat_with_tools_metered(
     }
 
     let mut complete_json_response = false;
-    if accumulated.trim().is_empty() && acc.tool_calls.is_empty() {
+    if accumulated.trim().is_empty() && reasoning_content.is_empty() && acc.tool_calls.is_empty() {
         if let Ok(parsed) = serde_json::from_slice::<Value>(&raw_buf) {
             acc.ingest_usage(&parsed);
             let choice = &parsed["choices"][0];
             complete_json_response = choice["message"].is_object();
             if parsed.get("error").is_some_and(|e| !e.is_null()) {
                 return Err("模型网关 模型接口报告错误；未自动重试".into());
+            }
+            if let Some(reasoning) = openai_reasoning(&choice["message"]) {
+                ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                reasoning_content.push_str(reasoning);
+                delta_sink.emit_thinking(reasoning).await;
             }
             if let Some(txt) = choice["message"]["content"].as_str() {
                 accumulated = txt.to_string();
@@ -956,6 +981,7 @@ pub(super) async fn stream_chat_with_tools_metered(
     Ok((
         ChatCompletionTurn {
             content: accumulated,
+            reasoning_content,
             tool_calls,
             finish_reason,
             prompt_tokens,
@@ -1125,6 +1151,12 @@ fn endpoint(cfg: &super::PluginConfig, model: &str) -> Result<Endpoint, String> 
 
 pub(crate) fn selected_secret(cfg: &super::PluginConfig, model: &str) -> String {
     endpoint(cfg, model).map(|route|route.token).unwrap_or_default()
+}
+
+// Only the selected destination matters to a live conversation. Changing an
+// unrelated provider's display name or catalog must not discard the prefix.
+pub(crate) fn context_route(cfg: &super::PluginConfig, model: &str) -> Option<impl Serialize> {
+    endpoint(cfg, model).ok().map(|r| (r.id, r.base_url, r.protocol, r.token))
 }
 
 pub(crate) fn selected_context_window(cfg: &super::PluginConfig, model: &str) -> Option<usize> {
@@ -1509,7 +1541,7 @@ mod tests {
                         let payload: Value = serde_json::from_slice(&request[headers_end..]).unwrap();
                         assert_eq!(payload["model"], model);
                         assert_eq!(payload["stream_options"]["include_usage"], true);
-                        json!({"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],
+                        json!({"choices":[{"message":{"reasoning_content":"single JSON","content":"OK"},"finish_reason":"stop"}],
                             "usage":{"prompt_tokens":5,"completion_tokens":2}})
                     }.to_string();
                     let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -1543,6 +1575,7 @@ mod tests {
         let turn = stream_chat_with_tools(&http, &route, route.model_id(chosen), None,
             vec![json!({"role":"user","content":"hello"})], None, None, &Sink).await.unwrap();
         assert_eq!((turn.content.as_str(),turn.prompt_tokens),("OK",Some(5)));
+        assert_eq!(turn.reasoning_content, "single JSON");
         assert!(endpoint(&cfg, "provider/native-one/native-model").is_err());
         assert!(endpoint(&cfg, "direct/legacy").is_err());
         assert_eq!(endpoint(&cfg, "magpie/model").unwrap().token, "magpie-key");
@@ -1596,6 +1629,8 @@ mod tests {
                     assert_eq!(body["model"], "fixture-model");
                     assert_eq!(body["stream_options"]["include_usage"], true);
                     ("text/event-stream", concat!(
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\" 片段一\\n\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"reasoning\":\"片段二 \"}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"},\"finish_reason\":null}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
                         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\n",
@@ -1614,6 +1649,7 @@ mod tests {
             vec![json!({"role":"user","content":"hello"})],None,None,&Sink).await.unwrap();
         server.await.unwrap();
         assert_eq!(turn.content,"你好");
+        assert_eq!(turn.reasoning_content, " 片段一\n片段二 ");
         assert_eq!((turn.prompt_tokens,turn.completion_tokens,turn.cached_tokens),(Some(12),Some(3),Some(4)));
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("usage.jsonl");

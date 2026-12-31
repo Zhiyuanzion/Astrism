@@ -251,7 +251,7 @@ fn period_cutoff_ms(period: &str, now_ms: u64) -> Option<u64> {
         .or_else(|| Some(now_ms.saturating_sub(days * 86_400_000)))
 }
 
-fn read_all_records(path: &Path) -> Result<Vec<UsageRecord>, String> {
+pub(crate) fn read_all_records(path: &Path) -> Result<Vec<UsageRecord>, String> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -8,6 +8,8 @@ use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
 
 #[derive(Serialize,Deserialize)]
 struct Turn {
+    #[serde(default)]
+    previous: Option<context::prefix::Prefix>,
     config: PathBuf,
     session: AgentChatSession,
     prompt: String,
@@ -23,6 +25,7 @@ enum Message {
     Event { event:String, payload:Value },
     Trace { trace:super::super::agent_engine::TurnTrace },
     SparkContext { context:plugins::spark::BoostContext },
+    Prefix { prefix: context::prefix::Prefix },
     Call { method:String, args:Value },
     Done { result:Result<Value,String> },
 }
@@ -63,6 +66,9 @@ pub(super) fn trace(trace:&TraceHandle) {
 pub(super) fn spark_context(context:plugins::spark::BoostContext) {
     let _ = write_message(&Message::SparkContext { context });
 }
+pub(super) fn return_prefix(prefix: context::prefix::Prefix) {
+    let _ = write_message(&Message::Prefix { prefix });
+}
 fn call(method:&str,args:Value) -> Result<Value,String> {
     write_message(&Message::Call {method:method.into(),args})?;
     read_line::<Result<Value,String>>()?
@@ -88,6 +94,7 @@ pub(super) fn tool(name:&str,id:&str,args:Value)->Result<String,String>{
 pub(crate) fn run()->Result<(),String>{
     let turn:Turn=read_line()?;
     if !is_native(&turn.session.agent) {return Err("Expected native Aureole session".into());}
+    if let Some(prefix) = turn.previous { context::prefix::remember(&turn.session.id, prefix); }
     let state=match tui::state(turn.config.clone()){Ok(s)=>s,Err(e)=>return write_message(&Message::Done{result:Err(e)})};
     let hooks=std::sync::Arc::new(crate::agent_hooks::Hooks::new(turn.config.parent().ok_or("Missing configuration directory")?.join("agent-hooks.json")));
     let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?;
@@ -158,13 +165,15 @@ pub(super) async fn run_desktop(app:&AppHandle,state:&AppState,session:&AgentCha
     let child=worker.child.as_mut().unwrap();
     let mut input=child.stdin.take().ok_or("Aureole worker stdin unavailable")?;
     let mut output=BufReader::new(child.stdout.take().ok_or("Aureole worker stdout unavailable")?).lines();
-    let turn=Turn {config:state.config_path.clone(),session:session.clone(),prompt:prompt.into(),model:model.map(str::to_owned),thinking:thinking.map(str::to_owned),mode:mode.map(str::to_owned),collaboration_mode:collaboration_mode.into(),goal:goal.into()};
+    let turn=Turn {previous:context::prefix::take(&session.id),config:state.config_path.clone(),session:session.clone(),prompt:prompt.into(),model:model.map(str::to_owned),thinking:thinking.map(str::to_owned),mode:mode.map(str::to_owned),collaboration_mode:collaboration_mode.into(),goal:goal.into()};
     send(&mut input,&turn).await?;
+    drop(turn);
     trace_handle.set_transport("aureole-worker",None);
     trace_handle.stage("Aureole 进程","启动","active",0,format!("PID {}",child.id().unwrap_or_default()),None);
     let stage_prefix=trace_handle.worker_snapshot().map_or(0,|t|t.stages.len());
     let backend=Backend::app(app.clone()).native(NativeScope::new(Some(&session.cwd),&session.id));
     let mut spark_context = None;
+    let mut next_prefix = None;
     while let Some(line)=output.next_line().await.map_err(|e|e.to_string())? {
         let message:Message=serde_json::from_str(&line).map_err(|_|"Aureole worker returned an invalid protocol message")?;
         match message {
@@ -180,6 +189,7 @@ pub(super) async fn run_desktop(app:&AppHandle,state:&AppState,session:&AgentCha
             Message::Event{..}=>return Err("Unknown Aureole worker event".into()),
             Message::Trace{trace}=>trace_handle.merge_worker_snapshot(trace,stage_prefix),
             Message::SparkContext{context}=>spark_context=Some(context),
+            Message::Prefix{prefix}=>next_prefix=Some(prefix),
             Message::Call{method,args}=>{
                 let reply=match method.as_str(){
                     "sync"=>Ok(json!({"config":&*state.config.read().await,"notes":user_input::drain_live_notes(&session.id)})),
@@ -207,6 +217,9 @@ pub(super) async fn run_desktop(app:&AppHandle,state:&AppState,session:&AgentCha
                 let status=child.wait().await.map_err(|e|e.to_string())?;
                 worker.child.take();
                 if !status.success(){return Err(format!("Aureole worker exited: {status}"));}
+                if result.is_ok() {
+                    if let Some(prefix) = next_prefix { context::prefix::remember(&session.id, prefix); }
+                }
                 if result.is_ok() && plugins::spark::native_boost_enabled(&state.config.read().await.plugins) {
                     if let Some(context) = spark_context { plugins::spark::remember_native_context(&session.id, context); }
                 }
