@@ -635,7 +635,6 @@ pub(super) fn native_command_with_path(agent: &str, cli_path: Option<&str>) -> R
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
-    crate::commands::herdr::inject_proxy_env(&mut cmd);
     Ok(cmd)
 }
 

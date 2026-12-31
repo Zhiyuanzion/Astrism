@@ -563,7 +563,6 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
             let mut cmd = Command::new(&program);
             cmd.args(&argv[1..]).stdin(std::process::Stdio::null()).kill_on_drop(true);
             hide_console(&mut cmd);
-            inject_proxy_env(&mut cmd);
             inject_widened_path(&mut cmd);
             let root = home_dir_path().join(".pi/agent");
             let config = read_json_file(&root.join("models.json")).unwrap_or_default();
@@ -638,7 +637,6 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
             let mut cmd = Command::new(&program);
             cmd.args(&argv[1..]).stdin(std::process::Stdio::null()).kill_on_drop(true);
             hide_console(&mut cmd);
-            inject_proxy_env(&mut cmd);
             inject_widened_path(&mut cmd);
             let (model, thinking) = omp_configured_default();
             let output = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
@@ -717,7 +715,6 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
             let mut cmd = Command::new(&agy_bin);
             cmd.arg("models").stdin(std::process::Stdio::null()).kill_on_drop(true);
             hide_console(&mut cmd);
-            inject_proxy_env(&mut cmd);
             inject_widened_path(&mut cmd);
             let mut issue: Option<(&'static str, String)> = None;
             let mut catalog = adapter.parse_catalog("");

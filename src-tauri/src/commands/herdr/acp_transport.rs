@@ -2,7 +2,7 @@
 //! Each keep-alive relay binds its own loopback listener inside Herdr and keeps
 //! the ACP child process alive across Astrism disconnects/restarts until
 //! explicitly shut down or the child exits.
-use super::{herdr_request, hide_console, inject_proxy_env, inject_widened_path, AppState};
+use super::{herdr_request, hide_console, inject_widened_path, AppState};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{
     hmac,
@@ -864,7 +864,6 @@ async fn relay(port: u16, secret: [u8; 32]) -> Result<(), String> {
         .kill_on_drop(true);
     hide_console(&mut cmd);
     inject_widened_path(&mut cmd);
-    inject_proxy_env(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(_) => {
