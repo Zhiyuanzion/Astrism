@@ -128,7 +128,6 @@ pub async fn synthesize(state: &crate::models::AppState, provider: &str, configu
                 agent_session_id: session.as_deref(), model: (!model.trim().is_empty()).then_some(model),
                 thinking: None, permission_mode: None, ephemeral: false, prompt: &prompt,
                 limit: crate::commands::herdr::TurnLimit::Collaboration, subagent_ext_path: None,
-                hypernova_worker: None,
             },
         )).await?;
         if let Some(id) = turn.agent_session_id {

@@ -171,7 +171,6 @@ pub async fn agent_turn(
             prompt,
             limit,
             subagent_ext_path,
-            hypernova_worker:None,
         },
     )
     .await
@@ -466,7 +465,7 @@ pub async fn dispatch_chat_turn(
     app: &AppHandle, state: &AppState, session: &AgentChatSession, prompt: &str,
     model: Option<&str>, thinking: Option<&str>, attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
-    plan_acceptance: Option<crate::commands::hypernova::PlanAcceptance>,
+    plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
     let mut run = crate::agent_hooks::Run::begin_checked(app, session).await?;
     let mut result = Box::pin(dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode, plan_acceptance)).await;
@@ -493,7 +492,7 @@ pub async fn dispatch_chat_inner(
     thinking: Option<&str>,
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
-    plan_acceptance: Option<crate::commands::hypernova::PlanAcceptance>,
+    plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
     if plan_acceptance.is_some()&&!crate::commands::aureole_agent::is_native(&session.agent){return Err("仅 Aureole 支持执行已审阅计划".into());}
     let canonical = crate::plugins::agents::canonical_key(&session.agent).unwrap_or(&session.agent);
@@ -522,7 +521,16 @@ pub async fn dispatch_chat_inner(
         }
         trace.set_transport("native-agent", None);
         trace.stage("Aureole", "内置模型工具循环", "active", 0, "使用已配置的模型网关", None);
-        let turn = Box::pin(crate::commands::hypernova::dispatch(app, state, session, prompt, model, thinking, approval_mode.as_deref(), plan_acceptance, &trace));
+        let turn = async {
+            let ordinary_plan = crate::commands::aureole_state::read(&state.config_path, &session.id)?.collaboration_mode == "plan";
+            let hypernova_command = matches!(prompt.trim(), crate::commands::hypernova::REPORT_PROMPT | crate::commands::hypernova::RESUME_PROMPT);
+            if plan_acceptance.is_some() || !crate::commands::hypernova::enabled(&state.config_path, &session.id)? || (ordinary_plan && !hypernova_command) {
+                crate::commands::aureole_state::dispatch(app, state, session, prompt, model, thinking, approval_mode.as_deref(), plan_acceptance, &trace).await
+            } else {
+                crate::commands::hypernova::dispatch(app, state, session, prompt, model, thinking, approval_mode.as_deref(), &trace).await
+            }
+        };
+        let turn = Box::pin(turn);
         let res = crate::commands::run_control::controlled(app, &session.id, turn).await;
         match &res {
             Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
@@ -707,7 +715,7 @@ pub async fn send_agent_session_internal(
     thinking: Option<String>,
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
-    plan_acceptance: Option<crate::commands::hypernova::PlanAcceptance>,
+    plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
     let session = state
         .agent_sessions
@@ -811,7 +819,7 @@ pub async fn herdr_agent_send(
     thinking: Option<String>,
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
-    plan_acceptance: Option<crate::commands::hypernova::PlanAcceptance>,
+    plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
     send_agent_session_internal(
         &app,

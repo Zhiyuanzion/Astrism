@@ -282,11 +282,13 @@ pub struct ChatCompletionTurn {
     pub completion_tokens: Option<usize>,
     pub reported_cost: Option<f64>,
     pub model: String,
+    pub reported_model: Option<String>,
 }
 
 #[derive(Default)]
 struct StreamAccumulator {
     tool_calls: std::collections::BTreeMap<usize, ToolCallItem>,
+    reported_model: Option<String>,
     finish_reason: Option<String>,
     done: bool,
     stream_error: Option<String>,
@@ -298,6 +300,7 @@ struct StreamAccumulator {
 
 impl StreamAccumulator {
     fn ingest_usage(&mut self,event:&Value) {
+        if let Some(model) = event["model"].as_str().filter(|s| !s.is_empty()) { self.reported_model = Some(model.to_owned()); }
         let usage = &event["usage"];
         if let Some(cost) = usage["cost"].as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
             self.reported_cost = Some(cost);
@@ -983,6 +986,7 @@ pub(super) async fn stream_chat_with_tools_metered(
     let cached_tokens = acc.cached_tokens.filter(|&c| prompt_tokens.is_some_and(|n| c <= n));
     let completion_tokens = acc.completion_tokens;
     let reported_cost = acc.reported_cost;
+    let reported_model = acc.reported_model.clone();
     let tool_calls = acc.finish();
     Ok((
         ChatCompletionTurn {
@@ -995,6 +999,7 @@ pub(super) async fn stream_chat_with_tools_metered(
             completion_tokens,
             reported_cost,
             model,
+            reported_model,
         },
         TurnMetrics {
             ttft_ms,

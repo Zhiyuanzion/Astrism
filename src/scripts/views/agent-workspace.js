@@ -7,7 +7,7 @@ const events = { SessionStart:"创建会话", TurnStart:"开始一轮", ToolCall
 const time = ms => new Date(ms).toLocaleTimeString("zh-CN", {hour12:false});
 const error = e => String(e?.message || e);
 
-export function initAgentWorkspace(root, openProject, onBack) {
+export function initAgentWorkspace(root, openProject, onBack, recipientsFor) {
   root.innerHTML=`<div class="br-wrap">
     <header><div style="display:flex;align-items:center;gap:8px">${onBack ? '<button class="btn btn-sm" data-back>← 返回</button>' : ""}<h2></h2></div><button class="btn btn-sm" data-refresh>刷新</button></header>
     <div role="status" class="br-message"></div>
@@ -170,7 +170,7 @@ export function initAgentWorkspace(root, openProject, onBack) {
         if(!r||!await trees("open",r.path,null,r)||id!==generation)return;
         if("workbench" in d)openProject(r.path,{workspace:true});
         else if("open" in d)openProject(r.path);
-        else closeReview=openGitReview({host:q("[data-review-host]"),cwd:r.path,onChanged:()=>void trees()});
+        else closeReview=openGitReview({host:q("[data-review-host]"),cwd:r.path,recipients:recipientsFor?.(r.path,()=>root.isConnected&&tab==="trees"&&id===generation),onChanged:()=>void trees()});
       } else if("remove" in d){
         const r=rows[d.remove], base=rows.find(row=>row.primary);
         if(!r||!base)return;

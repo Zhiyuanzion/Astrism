@@ -11,7 +11,6 @@ use std::{
 };
 
 type R<T> = Result<T, String>;
-const CAP: usize = 2 * 1024 * 1024;
 fn run(cwd: &Path, program: &str, args: &[&str], accept_one: bool) -> R<String> {
     capture(cwd, program, args, accept_one, None).map(|(text, _)| text)
 }
@@ -74,17 +73,17 @@ fn capture(
         bytes = buffer.into();
         result
     } else {
-        stdout.take(CAP as u64 + 1).read_to_end(&mut bytes)
+        // Diff and repository-state callers need a complete response. The
+        // UI selects one file at a time; discarding a suffix makes hunk
+        // anchors and changed-line attribution incorrect.
+        stdout.read_to_end(&mut bytes)
     };
-    if result.is_err() || bytes.len() > CAP {
+    if result.is_err() {
         let _ = child.kill();
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     let msg = err.join().unwrap_or_default();
     result.map_err(|e| e.to_string())?;
-    if bytes.len() > CAP {
-        return Err("输出超过 2 MiB，未显示或处理部分结果".into());
-    }
     if !status.success() && !(accept_one && status.code() == Some(1)) {
         let detail = String::from_utf8_lossy(&msg);
         return Err(if detail.trim().is_empty() {

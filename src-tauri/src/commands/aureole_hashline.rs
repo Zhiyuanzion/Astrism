@@ -443,7 +443,7 @@ pub(super) fn prepare(cwd: &str, raw: &Value) -> Result<Prepared, String> {
     Ok(Prepared { path, body: PreparedBody::Full { before, after }, detail })
 }
 
-pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared) -> Result<Value,String> {
+pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared, capture_trail:bool) -> Result<Value,String> {
     // Serialize Aureole file commits across conversations. External processes
     // cannot be locked portably: repeat path and byte checks immediately before
     // same-directory rename; creation uses an atomic no-clobber operation.
@@ -491,7 +491,19 @@ pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared) -> Result<Valu
     if latest.path != approved.path || latest.body != approved.body {
         return Err("文件在写入前发生变化，未执行".into());
     }
+    let hunks = if !capture_trail {Vec::new()}else if exists_before {
+        crate::plugins::trail::provenance::atomic_hunks(&approved.path, tmp.path())
+    } else {
+        tempfile::NamedTempFile::new_in(parent).ok().map(|empty|
+            crate::plugins::trail::provenance::atomic_hunks(empty.path(), tmp.path())).unwrap_or_default()
+    };
+    // The diff was computed from the exact approved revision; reject a file
+    // modified while generating anchors just as before atomic persistence.
+    let latest = prepare(cwd,args)?;
+    if latest.path != approved.path || latest.body != approved.body {
+        return Err("文件在写入前发生变化，未执行".into());
+    }
     let saved = if exists_before { tmp.persist(&approved.path) } else { tmp.persist_noclobber(&approved.path) };
     saved.map_err(|e|format!("原子保存失败: {e}"))?;
-    Ok(json!({"ok":true,"path":approved.path,"bytes":written_bytes,"revision":new_revision}))
+    Ok(json!({"ok":true,"path":approved.path,"bytes":written_bytes,"revision":new_revision,"kind":if exists_before{"update"}else{"add"},"trail_hunks":hunks}))
 }

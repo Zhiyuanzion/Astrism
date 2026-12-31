@@ -22,7 +22,6 @@ const CANCEL_TIMEOUT: Duration = Duration::from_secs(6);
 const CANCELLED: &str = "本轮已停止。已执行的操作不会撤销。";
 const UNCERTAIN: &str = "ACP 本轮未确认完成，Astrism 不会自动重发。请检查会话后再继续。";
 const IDLE_LIMIT: usize = 8;
-const MAX_TOOL_LOGS: usize = 256;
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 static SESSIONS: LazyLock<Mutex<HashMap<String, Connection>>> = LazyLock::new(Mutex::default);
 static STOPPING: LazyLock<Mutex<HashMap<String, Relay>>> = LazyLock::new(Mutex::default);
@@ -1313,6 +1312,7 @@ struct Tool {
     finished: bool,
     failed: bool,
     at: Option<Instant>,
+    diff_evidence: Vec<(String, Vec<String>)>,
 }
 
 fn text_block(block: &Value) -> Option<&str> {
@@ -1329,17 +1329,14 @@ fn append_bounded(s: &mut String, text: &str) -> AcpResult<()> {
     Ok(())
 }
 
-fn tool_update(turn: &mut Turn<'_>, tools: &mut HashMap<String, Tool>, update: &Value) {
+fn tool_update(turn: &mut Turn<'_>, tools: &mut HashMap<String, Tool>, update: &Value, provenance_turn: Option<&str>, requested_model: Option<&str>, capture_trail: bool) {
     let Some(id) = update["toolCallId"]
         .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .filter(|s| !s.is_empty())
     else {
         return;
     };
     let new = !tools.contains_key(id);
-    if new && tools.len() >= MAX_TOOL_LOGS {
-        return;
-    }
     let tool = tools.entry(id.to_string()).or_default();
     if tool.finished {
         return;
@@ -1384,7 +1381,32 @@ fn tool_update(turn: &mut Turn<'_>, tools: &mut HashMap<String, Tool>, update: &
             }
         }
     }
+    for block in update["content"].as_array().into_iter().flatten().filter(|_| capture_trail) {
+        if block["type"] != "diff" { continue; }
+        let (Some(path),Some(new)) = (block["path"].as_str(),block["newText"].as_str()) else { continue };
+        // ACP specifies oldText=null for a newly created file. Missing oldText
+        // is not evidence of its prior contents.
+        let Some(old) = block.get("oldText").and_then(|v|v.as_str().or_else(||v.is_null().then_some(""))) else {continue};
+        let hashes = crate::plugins::trail::provenance::text_hunks(old,new);
+        tool.diff_evidence.retain(|(prior,_)|prior!=path);
+        tool.diff_evidence.push((path.to_owned(),hashes));
+    }
     let done = matches!(update["status"].as_str(), Some("completed" | "failed"));
+    if capture_trail && update["status"] == "completed" {
+        if let Some(app) = turn.app {
+            use tauri::Manager;
+            let state = app.state::<AppState>();
+            let mut files = Vec::new();
+            for (path,hashes) in &tool.diff_evidence {
+                if let Some(source) = crate::plugins::trail::provenance::record(&state.config_path,&turn.session.cwd,path,
+                    &turn.session.agent,None,requested_model.map(str::to_owned),&turn.session.id,provenance_turn.map(str::to_owned),id,
+                    hashes.clone(),"structured_acp_diff") {
+                    files.push(json!({"path":path,"kind":"update","attribution":source}));
+                }
+            }
+            if !files.is_empty() { tool.args["files"] = json!(files); }
+        }
+    }
     if new {
         tool.at = Some(Instant::now());
         turn.log(
@@ -1523,6 +1545,13 @@ async fn drive_turn(
         blocked_reason: None,
         started: Instant::now(),
     };
+    let trace_snapshot=trace.worker_snapshot();
+    let provenance_turn=trace_snapshot.as_ref().map(|t|t.id.clone()).unwrap_or_else(||format!("acp-{turn_id}-{}",now_ms()));
+    let requested_model=trace_snapshot.and_then(|t|t.model).or_else(||conn.config_value("model").as_str().map(str::to_owned));
+    let capture_trail=app.is_some_and(|app| {
+        use tauri::Manager;
+        crate::plugins::trail::provenance::enabled(&app.state::<AppState>())
+    });
     let mut tools: HashMap<String, Tool> = HashMap::new();
     let mut reply = String::new();
     let mut thoughts = String::new();
@@ -1674,7 +1703,7 @@ async fn drive_turn(
                                     }
                                 }
                             }
-                            Some("tool_call"|"tool_call_update") => tool_update(&mut turn, &mut tools, update),
+                            Some("tool_call"|"tool_call_update") => tool_update(&mut turn, &mut tools, update, Some(&provenance_turn), requested_model.as_deref(), capture_trail),
                             Some("plan") => turn.log("plan", "", json!({"plan":update["entries"]})),
                             _ => conn.update_config(update),
                         }

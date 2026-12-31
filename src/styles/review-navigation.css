@@ -984,3 +984,44 @@ select.access-native-select[hidden] {
 .git-review :is(.gr-mode,[data-scopes],.gr-file) .btn:focus-visible { outline:2px solid var(--blue); }
 .git-review [data-scopes] .gr-stage-all { margin-left:auto; color:var(--blue); font-weight:600; }
 .git-review [data-scopes] .gr-stage-all:hover { background:var(--surface-hover); }
+
+/* A comment editor/annotation stays beside the selected lines. */
+.git-review .diff-line.gr-commented { box-shadow:inset 3px 0 0 var(--blue); }
+.git-review .gr-inline-note {
+  display:block;
+  width:100%;
+  box-sizing:border-box;
+  background:var(--surface-paper);
+  border:1px solid var(--line);
+  border-left:3px solid var(--blue);
+  padding:8px 10px;
+  margin:4px 0;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  font-family:var(--font-sans);
+  color:var(--ink);
+}
+.git-review .gr-inline-note textarea { display:block; margin:4px 0; }
+.git-review .gr-inline-note button { margin:4px 6px 0 0; }
+.git-review .gr-hunk-source {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:2px 12px;
+  white-space:normal;
+  color:var(--ink-muted);
+}
+.git-review [data-drafts] select { max-width:100%; margin:5px 0; }
+.gr-review-send {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+  padding:6px 0;
+  position:sticky;
+  top:0;
+  z-index:2;
+  background:var(--surface-paper);
+  border-bottom:1px solid var(--line);
+}
+.gr-review-send select { max-width:100%; min-width:0; flex:1; }

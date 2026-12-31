@@ -9,7 +9,6 @@ pub(crate) struct McpDelegateTask {
     pub files_boundary: Vec<String>,
     pub thinking: Option<String>,
     pub model: Option<String>,
-    pub hypernova_worker:Option<crate::commands::hypernova::WorkerScope>,
     pub permission_mode: Option<String>,
     pub cwd: Option<String>,
 }
@@ -181,15 +180,6 @@ pub(crate) async fn delegate_via_mcp(
     app: Option<&AppHandle>,
     req: McpDelegateRequest,
 ) -> Result<Value, String> {
-    delegate_via_mcp_with_room(state,app,req,|_,_|Ok(())).await
-}
-
-/// The native Hypernova orchestrator records the exact room generation before
-/// dispatching workers, so cancellation cannot leave a hidden child run.
-pub(crate) async fn delegate_via_mcp_with_room(
-    state:&AppState,app:Option<&AppHandle>,req:McpDelegateRequest,
-    on_room:impl FnOnce(&str,u32)->Result<(),String>,
-)->Result<Value,String>{
     if req.tasks.is_empty() {
         return Err("galaxia_disperse 的 tasks 不能为空".into());
     }
@@ -222,11 +212,6 @@ pub(crate) async fn delegate_via_mcp_with_room(
         ctrl: ctrl.clone(),
     };
     let _stall_monitor = StallMonitorGuard::spawn(app, &room_id, &ctrl);
-    if let Err(err)=on_room(&room_id,turn){
-        if let Some(sid)=req.session_id.as_deref(){cancel_hypernova_room(state,app,sid,&req.cwd,&room_id,turn).await;}
-        return Err(err);
-    }
-
     if !wait_if_paused(state, &room_id, &ctrl, app).await {
         return Err("协作运行已中止".into());
     }
@@ -450,10 +435,9 @@ pub(crate) async fn delegate_via_mcp_with_room(
                 permission_mode: task.permission_mode.clone(),
             };
             let result=if task.model.is_some() {
-                // Hypernova chooses a concrete Magpie model and effort. Use
-                // the same checked Galaxia headless path but preserve its
-                // actual gateway route, rather than inventing model metadata.
-                execute_agent_turn_checked_result(state,&canonical,task_cwd,&meta,&worker_prompt,&ctrl,task.hypernova_worker.as_ref()).await
+                // Preserve the actual model and effort reported by the normal
+                // headless adapter when the task specifies a model override.
+                execute_agent_turn_checked_result(state,&canonical,task_cwd,&meta,&worker_prompt,&ctrl).await
                     .map(|r|(r.reply.trim().to_owned(),r.actual_model,r.actual_thinking))
                     .map_err(|err|match err{
                         TurnExecutionError::EmptyOutput=>"未收到有效输出".into(),

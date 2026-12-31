@@ -52,8 +52,7 @@ async fn handle_galaxia_disperse(
             task,
             files_boundary: opt_str_vec(item, "files_boundary"),
             thinking: opt_str(item, "thinking"),
-            model: None,
-            hypernova_worker:None,
+            model: opt_str(item, "model"),
             permission_mode: opt_str(item, "permission_mode"),
             cwd: opt_str(item, "cwd"),
         });
@@ -79,6 +78,7 @@ async fn handle_galaxia_disperse(
                     "task": t.task,
                     "files_boundary": t.files_boundary,
                     "thinking": t.thinking,
+                    "model": t.model,
                     "permission_mode": t.permission_mode,
                     "cwd": t.cwd,
                 })
@@ -198,6 +198,7 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
                                     "items": { "type": "string" },
                                     "description": "允许该子任务修改的文件路径边界"
                                 },
+                                "model": { "type": "string", "description": "可选目标 Agent 的实际模型 ID；省略时采用该 Agent 配置" },
                                 "thinking": { "type": "string", "description": "可选思考等级覆写（如 low/medium/high/max/xhigh）" },
                                 "permission_mode": { "type": "string", "description": "可选权限模式覆写（须在目标 Agent 支持范围内）" },
                                 "cwd": { "type": "string", "description": "可选单任务工作目录覆写" }

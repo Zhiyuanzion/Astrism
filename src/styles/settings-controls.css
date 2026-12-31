@@ -1802,7 +1802,7 @@
 .hn-field { display:grid; gap:4px; margin-top:9px; color:var(--ink); font-size:12px; }
 .hn-field .input { width:100%; min-width:0; }
 .hn-tier-grid { display:grid; gap:5px; margin-top:8px; }
-.hn-tier { display:grid; grid-template-columns:42px minmax(0,1fr) minmax(70px,115px); gap:5px; align-items:center; color:var(--ink); font-size:12px; }
+.hn-tier { display:grid; grid-template-columns:42px minmax(70px,100px) minmax(0,1fr) minmax(70px,100px); gap:5px; align-items:center; color:var(--ink); font-size:12px; }
 .hn-tier select { min-width:0; width:100%; }
 .hn-check { display:flex; align-items:center; gap:6px; margin-top:10px; color:var(--ink); font-size:12px; }
 .hn-settings-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px; margin-top:6px; }

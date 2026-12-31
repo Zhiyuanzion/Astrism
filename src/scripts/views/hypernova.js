@@ -7,7 +7,7 @@ const PHASES = { idle:"等待目标", aligning:"目标对齐中", awaiting_appro
 const ACTIVE_PHASES = ["aligning","awaiting_approval","approved","executing","waiting"];
 const STATUS = { pending:"待处理", running:"进行中", done:"完成", failed:"失败", skipped:"已跳过", returned:"已返回", returned_with_downgrade:"实际档位与请求不同" };
 const errText = e => String(e?.message || e);
-const initialDraft = () => ({enabled:false, network_allowed:false, allow_workspace_writes:false, route_group:null, wake_at_ms:null});
+const initialDraft = () => ({enabled:false, route_group:null, wake_at_ms:null});
 const localTimeValue = ms => {
   if (!Number.isFinite(ms) || !ms) return "";
   const d = new Date(ms);
@@ -19,15 +19,6 @@ export function createHypernovaController({ onUpdate, onError, onContinue }) {
   let draft = initialDraft();
   const put = state => {
     if (!state?.session_id) return null;
-    const aster = state.aster && typeof state.aster === "object" ? state.aster : null;
-    if (aster) {
-      state = {
-        ...state,
-        goal: typeof state.goal === "string" ? state.goal : (aster.goal || ""),
-        collaboration_mode: typeof state.collaboration_mode === "string" ? state.collaboration_mode : (aster.collaboration_mode || "default"),
-        proposed_plan: state.proposed_plan !== undefined ? state.proposed_plan : (aster.proposed_plan ?? null),
-      };
-    }
     const previous = states.get(state.session_id);
     if (previous && Number(previous.updated_at_ms) > Number(state.updated_at_ms)) return previous;
     states.set(state.session_id,state);
@@ -103,9 +94,6 @@ export function createHypernovaController({ onUpdate, onError, onContinue }) {
       finally { cancelling.delete(sid); onUpdate(sid); }
     },
     wake: sid => mutate(sid,()=>api.hypernovaWake(sid)),
-    addNote: (sid, note) => mutate(sid,()=>api.hypernovaAddNote(sid, note)),
-    setGoal: (sid, goal) => mutate(sid,()=>api.hypernovaSetGoal(sid, goal)),
-    setMode: (sid, mode) => mutate(sid,()=>api.hypernovaSetMode(sid, mode)),
   };
 }
 
@@ -125,8 +113,6 @@ async function openHypernovaSettings({value,save}) {
       <div class="hn-tier-grid" data-hn-tiers></div>
       <div class="hn-settings-actions"><button type="button" class="btn btn-sm" data-hn-save-group>保存路由组</button><button type="button" class="btn btn-sm" data-hn-delete-group>删除此组</button></div>
     </div>
-    <label class="hn-check"><input type="checkbox" data-hn-network>允许网络访问（仍遵循工具权限）</label>
-    <label class="hn-check"><input type="checkbox" data-hn-write>允许工作区写入（仍需逐项授权）</label>
     <label class="hn-field">预计唤醒时间（可选）<input class="input" type="datetime-local" data-hn-wake></label>
     <p class="account-note">任务必须先审核。仅在 Astrism 运行时自动执行；关闭后由应用下次启动时检查授权。</p>
     <p role="status" class="hn-settings-error" data-hn-error>正在读取路由组与模型…</p>
@@ -139,12 +125,17 @@ async function openHypernovaSettings({value,save}) {
   q("[data-hn-close]").addEventListener("click",close);
   dlg.addEventListener("cancel",e=>{e.preventDefault();close();});
   dlg.addEventListener("keydown",e=>{if(e.key==="Escape")e.stopPropagation();});
-  q("[data-hn-network]").checked=Boolean(value.network_allowed);
-  q("[data-hn-write]").checked=Boolean(value.allow_workspace_writes);
   q("[data-hn-wake]").value=localTimeValue(value.wake_at_ms);
   const NEW="__new_hypernova_group";
-  let groups=[],models=[],working=false,dirty=false;
-  const modelById=id=>models.find(m=>m.id===id);
+  let groups=[],agents=[],working=false,dirty=false;
+  const catalogs=new Map();
+  async function modelsFor(agent) {
+    if (!catalogs.has(agent)) {
+      const pending=api.herdrAgentCatalog(agent).then(c=>c?.models||[]).catch(e=>{catalogs.delete(agent);throw e;});
+      catalogs.set(agent,pending);
+    }
+    return catalogs.get(agent);
+  }
   function renderGroups(selected) {
     group.replaceChildren(new Option("使用当前模型（按实际支持档位）",""), ...groups.map(g=>new Option(g.name,g.id)), new Option("新建专用组…",NEW));
     if (selected && ![...group.options].some(o=>o.value===selected)) {
@@ -163,22 +154,42 @@ async function openHypernovaSettings({value,save}) {
     if (editor.hidden) return;
     for (const [tier,label] of Object.entries(TIERS)) {
       const row=document.createElement("div");row.className="hn-tier";
-      row.innerHTML=`<span>${label}</span><select class="input" aria-label="${label}模型" data-model></select><select class="input" aria-label="${label}思考强度" data-effort></select>`;
+      row.innerHTML=`<span>${label}</span><select class="input" aria-label="${label} Agent" data-agent></select><select class="input" aria-label="${label}模型" data-model></select><select class="input" aria-label="${label}思考强度" data-effort></select>`;
       row.dataset.tier=tier;
-      const model=row.querySelector("[data-model]"), effort=row.querySelector("[data-effort]");
+      const agent=row.querySelector("[data-agent]"),model=row.querySelector("[data-model]"), effort=row.querySelector("[data-effort]");
       const saved=selected?.tiers?.[tier];
-      model.replaceChildren(new Option("请选择模型",""),...models.map(m=>new Option(m.label||m.id,m.id)));
-      if (saved?.model && !modelById(saved.model)) {const missing=new Option("模型不可用 · "+saved.model,saved.model);missing.disabled=true;model.add(missing);}
-      model.value=saved?.model || "";
+      agent.replaceChildren(...agents.map(a=>new Option(a.name,a.agent_type)));
+      const selectedAgent=saved?.agent||"native";
+      if (![...agent.options].some(o=>o.value===selectedAgent))agent.add(new Option(selectedAgent,selectedAgent));
+      agent.value=selectedAgent;
+      let models=[],loadSequence=0;
       const efforts = preserve => {
-        const levelList=Array.isArray(modelById(model.value)?.thinking)?modelById(model.value).thinking:[];
-        effort.replaceChildren(new Option("模型默认",""),...levelList.map(v=>new Option(v,v)));
-        if(preserve&&!levelList.includes(preserve)){const unavailable=new Option("档位不可用 · "+preserve,preserve);unavailable.disabled=true;effort.add(unavailable);}
+        const levels=models.find(m=>m.id===model.value)?.thinking||[];
+        effort.replaceChildren(new Option("模型默认",""),...levels.map(v=>new Option(v,v)));
+        if(preserve&&!levels.includes(preserve))effort.add(new Option(preserve,preserve));
         effort.value=preserve || "";
       };
-      efforts(saved?.effort);
+      const loadModels=async (priorModel,priorEffort)=>{
+        const key=agent.value,seq=++loadSequence;
+        model.replaceChildren(new Option("加载模型…",""));
+        if(priorModel)model.add(new Option(priorModel,priorModel));
+        model.value=priorModel||"";
+        model.disabled=true;effort.disabled=true;
+        let failure=null,loaded=[];
+        try{loaded=await modelsFor(key);}catch(e){failure=errText(e);}
+        if (seq!==loadSequence || !row.isConnected)return;
+        models=loaded;
+        model.replaceChildren(new Option(failure?"模型目录不可用":"请选择模型",""),...models.map(m=>new Option(m.label||m.id,m.id)));
+        if(priorModel&&!models.some(m=>m.id===priorModel))model.add(new Option(priorModel,priorModel));
+        model.value=priorModel||"";
+        efforts(priorEffort);
+        model.disabled=false;effort.disabled=false;
+        if (failure)error(failure);
+      };
+      agent.addEventListener("change",()=>void loadModels(null,null));
       model.addEventListener("change",()=>efforts(null));
       q("[data-hn-tiers]").append(row);
+      void loadModels(saved?.model,saved?.effort);
     }
   }
   const refresh = async selected => {
@@ -190,11 +201,10 @@ async function openHypernovaSettings({value,save}) {
   function readTiers(){
     const result={};
     for(const row of q("[data-hn-tiers]").children){
+      const agent=row.querySelector("[data-agent]").value;
       const model=row.querySelector("[data-model]").value,effort=row.querySelector("[data-effort]").value||null;
       if(!model)continue;
-      const m=modelById(model);
-      if(!m || (effort&&!m.thinking?.includes(effort)))throw Error(TIERS[row.dataset.tier]+"：请选择可用模型及真实支持的档位");
-      result[row.dataset.tier]={agent:"native",model,effort};
+      result[row.dataset.tier]={agent,model,effort};
     }
     if(!Object.keys(result).length)throw Error("请至少为一个复杂度档位配置模型");
     return result;
@@ -225,26 +235,23 @@ async function openHypernovaSettings({value,save}) {
     if(group.value===NEW||dirty){error("请先保存路由组修改");return;}
     if(group.value&&!groups.some(g=>g.id===group.value)){error("请选择可用路由组");return;}
     try{
-      if(group.value)readTiers();
       const local=q("[data-hn-wake]").value;
       const wake=local?new Date(local).getTime():null;
       if(local&&(!Number.isFinite(wake)||wake<=Date.now()))throw Error("唤醒时间必须在未来");
       setWorking(true);
-      if(await save({route_group:group.value||null,network_allowed:q("[data-hn-network]").checked,allow_workspace_writes:q("[data-hn-write]").checked,wake_at_ms:wake}))close();
+      if(await save({route_group:group.value||null,wake_at_ms:wake}))close();
       else error("无法应用，会话未确认修改");
     }catch(e){error(errText(e));}finally{setWorking(false);}
   });
   try{
-    const catalog=await api.herdrAgentCatalog("native");
-    models=catalog?.models||[];
+    const listed=await api.listAgents();
+    agents=(Array.isArray(listed)?listed:[]).filter(a=>a.enabled && a.available);
+    if(!agents.some(a=>a.agent_type==="native"))agents.unshift({agent_type:"native",name:"Aureole"});
     await refresh(value.route_group);
     error(""); apply.disabled=false;
   }catch(e){error(errText(e)); await showAlertDialog({title:"读取 Hypernova 设置失败",message:errText(e)});}
 }
 
-const questionDrafts = new Map();
-const questionSteps = new Map();
-const submittedQuestionKeys = new Set();
 const planCollapseState = new Map();
 const userInputDrafts = new Map();
 const userInputSteps = new Map();
@@ -255,19 +262,6 @@ function detachUserInputKeys() {
     window.removeEventListener("keydown", activeUserInputKeyHandler);
     activeUserInputKeyHandler = null;
   }
-}
-
-function questionItemsOf(state) {
-  const rich = Array.isArray(state?.question_items) ? state.question_items : [];
-  if (rich.length) {
-    return rich.map(item => ({
-      question: String(item?.question || ""),
-      options: Array.isArray(item?.options) ? item.options.map(String).filter(Boolean) : [],
-      recommended: item?.recommended ? String(item.recommended).trim() : "",
-    })).filter(item => item.question.trim());
-  }
-  const plain = Array.isArray(state?.questions) ? state.questions : [];
-  return plain.map(q => ({ question: String(q || ""), options: [], recommended: "" })).filter(item => item.question.trim());
 }
 
 // Live Codex-style `request_user_input` interactive card (works across all thinking tiers and modes).
@@ -508,7 +502,7 @@ export function renderAureoleUserInput(host, prompt, { onSubmit, onCancel } = {}
   window.addEventListener("keydown", activeUserInputKeyHandler);
 }
 
-export function renderHypernovaGoal(host, state, { busy, onClearGoal, onPlan } = {}) {
+export function renderAureoleGoal(host, state, { busy, onClearGoal, onPlan } = {}) {
   const goal = String(state?.goal || "").trim();
   if (!goal) {
     host.hidden = true;
@@ -532,181 +526,19 @@ export function renderHypernovaGoal(host, state, { busy, onClearGoal, onPlan } =
   host.querySelector('[data-hn-goal-action="clear"]')?.addEventListener("click", () => onClearGoal?.());
 }
 
-// Pure Q&A card for Hypernova alignment questions (never mixed with plan display).
-export function renderHypernovaQuestions(host, state, { busy, onAnswer } = {}) {
-  const questionItems = state?.enabled ? questionItemsOf(state) : [];
-  const qSig = JSON.stringify(questionItems);
-  const draftKey = state?.session_id ? `${state.session_id}:${qSig}` : "";
-  if (!questionItems.length || submittedQuestionKeys.has(draftKey)) {
-    host.hidden = true;
-    host.dataset.signature = "";
-    return;
-  }
-  let drafts = questionDrafts.get(draftKey);
-  if (!Array.isArray(drafts) || drafts.length !== questionItems.length) {
-    drafts = questionItems.map(() => ({ selected: "", custom: "" }));
-    questionDrafts.set(draftKey, drafts);
-  }
-  const sig = JSON.stringify([draftKey, Boolean(busy)]);
-  if (host.dataset.signature === sig && !host.hidden) return;
-  host.dataset.signature = sig;
-  host.hidden = false;
-  const disabled = busy ? " disabled" : "";
-  let qStep = Math.min(Math.max(0, Number(questionSteps.get(draftKey) || 0)), questionItems.length - 1);
-  const qStepBarHtml = questionItems.length > 1
-    ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 6px">${questionItems.map((_, i) =>
-        `<button type="button" class="btn btn-sm" data-hn-q-step="${i}" style="min-width:28px;padding:2px 8px;font-size:11px"${disabled}>${i + 1}</button>`
-      ).join("")}</div>`
-    : "";
-  host.innerHTML = `<div class="herdr-pinned-plan-head hn-plan-head" style="gap:8px">
-    <span class="herdr-pinned-plan-label">提问</span>
-    <span class="herdr-pinned-plan-count" data-hn-q-progress>${questionItems.length > 1 ? `第 ${qStep + 1} / ${questionItems.length} 题` : "1 题待确认"}</span>
-    <span class="herdr-pinned-plan-current">${questionItems.length > 1 ? "选选项自动进入下一题，最后统一提交" : "选候选或手动输入后提交"}</span>
-  </div>
-  <div class="herdr-pinned-plan-body hn-plan-body">
-    ${qStepBarHtml}
-    <div style="display:flex;flex-direction:column;gap:8px;margin:4px 0 8px">
-      ${questionItems.map((item, i) => {
-        const d = drafts[i] || { selected: "", custom: "" };
-        const opts = item.options.length
-          ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px">${item.options.map(opt => {
-              const activeOpt = !d.custom.trim() && d.selected === opt;
-              const isRec = item.recommended && item.recommended === opt;
-              return `<button type="button" class="btn btn-sm${activeOpt ? " btn-primary" : ""}" data-hn-q="${i}" data-hn-opt="${escapeHtml(opt)}"${disabled}>${escapeHtml(opt)}${isRec ? ` <span style="opacity:.75;font-size:11px">· 推荐</span>` : ""}</button>`;
-            }).join("")}</div>`
-          : "";
-        return `<div data-hn-q-card="${i}"${i !== qStep ? " hidden" : ""} style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-paper)">
-          <div><strong>${i + 1}.</strong> ${escapeHtml(item.question)}</div>
-          ${opts}
-          <input type="text" class="input" data-hn-q-input="${i}" value="${escapeHtml(d.custom)}" placeholder="${item.options.length ? "其他 / 手动输入…" : "输入你的回答…"}" style="width:100%;margin-top:4px;font-size:12px"${disabled}>
-        </div>`;
-      }).join("")}
-    </div>
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      ${questionItems.length > 1 ? `<button type="button" class="btn btn-sm" data-hn-q-nav="prev"${disabled}>上一题</button><button type="button" class="btn btn-sm btn-primary" data-hn-q-nav="next"${disabled}>下一题</button>` : ""}
-      ${onAnswer ? `<button type="button" class="btn btn-sm btn-primary" data-hn-action="submit-answers"${disabled}>提交回答</button>` : ""}
-    </div>
-  </div>`;
-  const qProgressEl = host.querySelector("[data-hn-q-progress]");
-  const qPrevBtn = host.querySelector('[data-hn-q-nav="prev"]');
-  const qNextBtn = host.querySelector('[data-hn-q-nav="next"]');
-  const answerButton = host.querySelector('[data-hn-action="submit-answers"]');
-  let answering = false;
-  const qAnswered = i => Boolean(drafts[i]?.custom?.trim() || drafts[i]?.selected?.trim());
-  const allQAnswered = () => drafts.every(d => d.custom.trim() || d.selected.trim());
-  const refreshAnswers = () => {
-    questionSteps.set(draftKey, qStep);
-    for (const card of host.querySelectorAll("[data-hn-q-card]")) {
-      card.hidden = Number(card.dataset.hnQCard) !== qStep;
-    }
-    if (qProgressEl && questionItems.length > 1) qProgressEl.textContent = `第 ${qStep + 1} / ${questionItems.length} 题`;
-    for (const pill of host.querySelectorAll("[data-hn-q-step]")) {
-      const i = Number(pill.dataset.hnQStep);
-      pill.classList.toggle("btn-primary", i === qStep);
-      pill.textContent = qAnswered(i) ? `${i + 1} ✓` : String(i + 1);
-      pill.disabled = Boolean(busy || answering);
-    }
-    const isLast = qStep >= questionItems.length - 1;
-    if (qPrevBtn) qPrevBtn.disabled = Boolean(busy || answering || qStep <= 0);
-    if (qNextBtn) {
-      qNextBtn.hidden = isLast;
-      qNextBtn.disabled = Boolean(busy || answering || !qAnswered(qStep));
-    }
-    if (answerButton) {
-      answerButton.hidden = !isLast;
-      answerButton.disabled = Boolean(busy || answering || !allQAnswered());
-    }
-  };
-  refreshAnswers();
-  for (const pill of host.querySelectorAll("[data-hn-q-step]")) {
-    pill.addEventListener("click", () => { qStep = Number(pill.dataset.hnQStep); refreshAnswers(); });
-  }
-  qPrevBtn?.addEventListener("click", () => { if (qStep > 0) { qStep -= 1; refreshAnswers(); } });
-  qNextBtn?.addEventListener("click", () => { if (qStep < questionItems.length - 1 && qAnswered(qStep)) { qStep += 1; refreshAnswers(); } });
-  for (const btn of host.querySelectorAll("[data-hn-q][data-hn-opt]")) {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.hnQ);
-      const opt = btn.dataset.hnOpt;
-      const d = drafts[idx] || (drafts[idx] = { selected: "", custom: "" });
-      const isLast = qStep >= questionItems.length - 1;
-      d.selected = isLast && d.selected === opt ? "" : opt;
-      d.custom = "";
-      const card = host.querySelector(`[data-hn-q-card="${idx}"]`);
-      if (card) {
-        const input = card.querySelector("[data-hn-q-input]");
-        if (input) input.value = "";
-        for (const sibling of card.querySelectorAll("[data-hn-opt]")) {
-          sibling.classList.toggle("btn-primary", sibling.dataset.hnOpt === d.selected);
-        }
-      }
-      if (!isLast && d.selected) qStep += 1;
-      refreshAnswers();
-    });
-  }
-  for (const input of host.querySelectorAll("[data-hn-q-input]")) {
-    input.addEventListener("input", () => {
-      const idx = Number(input.dataset.hnQInput);
-      const d = drafts[idx] || (drafts[idx] = { selected: "", custom: "" });
-      d.custom = input.value;
-      const card = host.querySelector(`[data-hn-q-card="${idx}"]`);
-      if (card) {
-        const hasCustom = Boolean(d.custom.trim());
-        for (const sibling of card.querySelectorAll("[data-hn-opt]")) {
-          sibling.classList.toggle("btn-primary", !hasCustom && sibling.dataset.hnOpt === d.selected);
-        }
-      }
-      refreshAnswers();
-    });
-    input.addEventListener("keydown", e => {
-      if (e.key === "Enter" && !e.isComposing) {
-        if (qStep < questionItems.length - 1 && qAnswered(qStep)) {
-          e.preventDefault();
-          qStep += 1;
-          refreshAnswers();
-        } else if (qStep >= questionItems.length - 1 && allQAnswered()) {
-          e.preventDefault();
-          submitAnswers();
-        }
-      }
-    });
-  }
-  const submitAnswers = () => {
-    const lines = questionItems.map((item, i) => {
-      const d = drafts[i] || { selected: "", custom: "" };
-      const val = (d.custom.trim() || d.selected.trim());
-      return val ? `${i + 1}. ${item.question}\n回答：${val}` : null;
-    }).filter(Boolean);
-    if (lines.length !== questionItems.length || answerButton?.disabled) return;
-    answering = true;
-    submittedQuestionKeys.add(draftKey);
-    questionDrafts.delete(draftKey);
-    questionSteps.delete(draftKey);
-    host.hidden = true;
-    host.dataset.signature = "";
-    Promise.resolve(onAnswer?.(lines.join("\n\n"))).then(ok => {
-      if (ok === false) {
-        submittedQuestionKeys.delete(draftKey);
-        host.hidden = false;
-        host.dataset.signature = sig;
-        refreshAnswers();
-      }
-    }).finally(() => {
-      answering = false;
-    });
-  };
-  answerButton?.addEventListener("click", submitAnswers);
-}
-
 // Collapsible Hypernova / Plan bar (separate from Q&A card).
-export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onGalaxia, onExitPlan, onExecutePlan, onExecutePlanFresh, onRevisePlan }) {
+export function renderAgentPlan(host, state, { busy, turnActive, cancelling, error, onApprove, onCancel, onWake, onContinue, onSettings, onReport, onExitPlan, onExecutePlan, onExecutePlanFresh, onRevisePlan, liveSteps }) {
   const phases = state?.phase;
   const inPlanMode = Boolean(state?.collaboration_mode === "plan");
   const proposal = state?.proposed_plan;
   const proposedPlan = String(proposal?.markdown || "").trim();
-  const plan = Array.isArray(state?.plan) ? state.plan : [];
-  const notes = Array.isArray(state?.notes) ? state.notes : [];
-  const hasPlanWork = Boolean((state?.enabled && ["awaiting_approval", "approved", "executing", "waiting", "failed"].includes(phases)) || plan.length || error || state?.last_error);
-  const visible = Boolean(hasPlanWork || proposedPlan || plan.length);
+  const approved = state?.enabled && Array.isArray(state?.plan) ? state.plan : [];
+  const beforeApproval = ["aligning", "awaiting_approval", "approved"].includes(phases);
+  const plan = beforeApproval ? [] : (state?.enabled ? (liveSteps || []) : []);
+  const reference = state?.enabled && approved.length > 0;
+
+  const hasPlanWork = Boolean((state?.enabled && ["awaiting_approval", "approved", "executing", "waiting", "failed"].includes(phases)) || reference || plan.length || error || state?.last_error);
+  const visible = Boolean(hasPlanWork || proposedPlan || plan.length || (state?.enabled && phases !== "idle"));
   if (!visible) { host.hidden = true; host.dataset.signature = ""; return; }
   const sid = String(state?.session_id || "");
   const collapseKey = `${host.id || "hn"}:${sid}`;
@@ -717,7 +549,7 @@ export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling,
     collapseEntry = { phase: phaseKey, collapsed: defaultCollapsed };
     planCollapseState.set(collapseKey, collapseEntry);
   }
-  const sig = JSON.stringify([state, busy, turnActive, cancelling, error, collapseEntry.collapsed]);
+  const sig = JSON.stringify([state, plan, busy, turnActive, cancelling, error, collapseEntry.collapsed]);
   if (host.dataset.signature === sig && !host.hidden) return;
   host.dataset.signature = sig;
   host.hidden = false;
@@ -726,26 +558,6 @@ export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling,
   const disabled = busy ? " disabled" : "";
   const canApprove = state.enabled && phases === "awaiting_approval" && state.plan_revision;
   const effortLabel = value => value === null ? "模型默认" : value === undefined ? "未报告档位" : String(value);
-  const attemptMeta = attempt => {
-    const downgraded = attempt.status === "returned_with_downgrade" ||
-      (attempt.actual_model && attempt.actual_model !== attempt.model);
-    if (downgraded) {
-      return [attempt.agent === "native" ? "Aureole" : attempt.agent,
-        `请求：${attempt.model || "未报告模型"} / ${effortLabel(attempt.effort)}`,
-        `实际：${attempt.actual_model || "未报告模型"} / ${effortLabel(attempt.actual_effort)}`,
-        STATUS[attempt.status] || attempt.status, attempt.error].filter(Boolean).join(" · ");
-    }
-    return [attempt.agent === "native" ? "Aureole" : attempt.agent, attempt.model, attempt.effort, STATUS[attempt.status] || attempt.status, attempt.error].filter(Boolean).join(" · ");
-  };
-  const routeStatus = step => {
-    const model = step.model || ""; const effort = step.effort || "";
-    const attempts = Array.isArray(step.attempts) ? step.attempts : [];
-    return `<small class="hn-step-meta">${escapeHtml([TIERS[step.complexity] || step.complexity, step.agent === "native" ? "Aureole" : step.agent, model, effort, step.requires_write ? "需写入" : null].filter(Boolean).join(" · "))}</small>
-      ${attempts.map(attempt => `<small class="hn-step-meta">${escapeHtml(attemptMeta(attempt))}</small>`).join("")}`;
-  };
-  const notesHtml = notes.length ? `<div style="margin:6px 0;padding:5px 8px;border-left:2px solid var(--line-strong);font-size:12px;color:var(--ink-soft)">
-    <strong>中途补充：</strong>${notes.map(n => `<div>${escapeHtml(n)}</div>`).join("")}
-  </div>` : "";
   const proposedPlanHtml = (inPlanMode && proposedPlan)
     ? `<div style="margin:6px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-paper);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <span style="font-size:12px;color:var(--ink)"><strong>实施计划已就绪</strong> · 可切换回 Default 模式执行</span>
@@ -768,9 +580,8 @@ export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling,
     inPlanMode && onExitPlan ? `<button type="button" class="btn btn-sm" data-hn-action="exit-plan"${disabled}>退出 /plan</button>` : "",
     canApprove ? `<button class="btn btn-sm btn-primary" data-hn-action="approve"${disabled}>审核通过并授权执行</button>` : "",
     state.enabled && phases === "waiting" ? `<button class="btn btn-sm" data-hn-action="wake"${disabled}>检查唤醒</button>` : "",
-    state.enabled && (phases === "approved" || (phases === "failed" && plan.length)) ? `<button class="btn btn-sm btn-primary" data-hn-action="continue"${disabled}>继续执行</button>` : "",
-    plan.some(s => s.status === "done") ? `<button class="btn btn-sm btn-primary" data-hn-action="report"${disabled}>生成 Iris Boost 报告</button>` : "",
-    state.swarm_room_id && onGalaxia ? `<button class="btn btn-sm" data-hn-action="galaxia">打开项目群聊</button>` : "",
+    state.enabled && (phases === "approved" || phases === "failed") ? `<button class="btn btn-sm btn-primary" data-hn-action="continue"${disabled}>继续执行</button>` : "",
+    state.enabled && (phases === "completed" || phases === "failed") && reference ? `<button class="btn btn-sm btn-primary" data-hn-action="report"${disabled}>生成 Iris Boost 报告</button>` : "",
     active ? `<button class="btn btn-sm" data-hn-action="cancel"${cancelling ? " disabled" : ""}>${cancelling ? "取消处理中…" : "取消计划"}</button>` : "",
   ].filter(Boolean).join("");
   host.innerHTML = `<div class="herdr-pinned-plan-head hn-plan-head" role="button" tabindex="0" aria-expanded="${collapseEntry.collapsed ? "false" : "true"}"><span class="herdr-pinned-plan-label">${headLabel}</span><span class="herdr-pinned-plan-count">${escapeHtml(headCount)}</span><span class="herdr-pinned-plan-current">${escapeHtml(headMeta)}</span><button type="button" class="herdr-pinned-plan-toggle" data-hn-toggle>${collapseEntry.collapsed ? "展开" : "收起"}</button></div>
@@ -778,8 +589,10 @@ export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling,
     <div class="hn-plan-scroll">
       ${state.enabled && state.lead_route_downgraded ? `<p class="hn-plan-goal" role="status">${escapeHtml(`主控 ${state.lead_model || ""} · 请求思考：${effortLabel(state.lead_effort)} · 实际思考：${effortLabel(state.lead_actual_effort)}`)}</p>` : ""}
       ${proposedPlanHtml}
-      ${notesHtml}
-      ${plan.length ? `<section class="turn-plan" aria-label="Plan"><ul>${plan.map(step => `<li class="${step.status === "done" ? "done" : step.status === "running" ? "doing" : step.status === "failed" ? "failed" : "pending"}"><span class="tp-status">${escapeHtml(STATUS[step.status] || step.status || "待处理")}</span><span class="tp-title">${escapeHtml(step.task)}${routeStatus(step)}${step.result ? `<small class="hn-step-meta">${escapeHtml(step.result)}</small>` : ""}</span></li>`).join("")}</ul></section>` : ""}
+      ${inPlanMode && proposedPlan ? `<div class="hn-plan-goal" style="white-space:pre-wrap">${escapeHtml(proposedPlan)}</div>` : ""}
+      ${reference && beforeApproval ? `<div style="white-space:pre-wrap">${escapeHtml(approved.map(step=>step.task).join("\n\n"))}</div>` : ""}
+      ${reference && !beforeApproval && !plan.length ? `<details><summary>审核通过的计划</summary><div style="white-space:pre-wrap">${escapeHtml(approved.map(step=>step.task).join("\n\n"))}</div></details>` : ""}
+      ${plan.length ? `<section class="turn-plan" aria-label="Plan"><ul>${plan.map(step => `<li class="${step.status === "done" ? "done" : step.status === "running" ? "doing" : step.status === "failed" ? "failed" : "pending"}"><span class="tp-status">${escapeHtml(STATUS[step.status] || step.status || "待处理")}</span><span class="tp-title">${escapeHtml(step.task)}${step.result ? `<small class="hn-step-meta">${escapeHtml(step.result)}</small>` : ""}</span></li>`).join("")}</ul></section>` : ""}
       ${state.enabled && state.wake_at_ms ? `<p class="hn-plan-goal">唤醒：${escapeHtml(new Date(state.wake_at_ms).toLocaleString())}</p>` : ""}
       ${error || state.last_error ? `<p class="hn-settings-error" role="alert">${escapeHtml(error || state.last_error)}</p>` : ""}
     </div>
@@ -805,7 +618,6 @@ export function renderHypernovaPlan(host, state, { busy, turnActive, cancelling,
     continue: onContinue,
     settings: onSettings,
     report: onReport,
-    galaxia: () => onGalaxia?.(state.swarm_room_id),
     "exit-plan": () => onExitPlan?.(),
     "execute-plan": () => onExecutePlan?.(proposal?.revision),
     "execute-plan-fresh": () => onExecutePlanFresh?.(proposal?.revision),

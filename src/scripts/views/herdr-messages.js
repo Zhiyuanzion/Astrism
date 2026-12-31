@@ -647,15 +647,6 @@ function assistantHtml(raw, streaming = false, sessionId = "") {
   }</ul></details>`;
 }
 
-function canOfferIrisEnhance(text, parts = []) {
-  const iris = getService("iris");
-  if (!iris?.isChatEnabled?.() || iris.getTier?.() !== "boost") return false;
-  if (Array.isArray(parts) && parts.some((p) => p?.kind === "ui_widget" && p.tier === "boost")) return false;
-  const clean = String(text || "");
-  if (/<ui-boost\b|```iris-boost\b/i.test(clean)) return false;
-  return Boolean(clean.trim());
-}
-
 // Never connect a second srcdoc while reconciling the stream with its final
 // message. moveBefore keeps the browsing context, JS heap and focus alive.
 export function retainIrisBoost(previous, incoming) {
@@ -1129,8 +1120,7 @@ export function renderTurnHtml(turn, bodies, editable, options = {}) {
   inner.push(changeCards(completed, { agent: turn.agent || options?.agent, model: turn.model || options?.model }));
   const timestamp = turn.timestamp ? formatTime(Date.parse(turn.timestamp) || Date.now()) : "";
   if (blocks.some((b) => b.block_type === "text" && b.text)) {
-    const joined = blocks.filter((b) => b.block_type === "text" && b.text).map((b) => b.text).join("\n\n");
-    inner.push(msgActionsHtml({ meta: timestamp, enhance: canOfferIrisEnhance(joined) }));
+    inner.push(msgActionsHtml({ meta: timestamp }));
   }
   return `<div class="turn-assistant" data-role="assistant">${inner.join("")}</div>`;
 }
@@ -1276,7 +1266,6 @@ const messageIcons = {
   edit: '<path d="m15 5 4 4M4 20l4.6-1 11.3-11.3a2.8 2.8 0 0 0-4-4L4.8 15Z"/>',
   done: '<path d="m5 12 4 4L19 6"/>',
   failed: '<path d="m6 6 12 12M18 6 6 18"/>',
-  iris: '<path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6Z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z"/>',
 };
 
 export function messageIcon(icon) {
@@ -1287,10 +1276,10 @@ export function messageButton(action, label, icon, extra = "") {
   return `<button type="button" class="msg-action-btn ${extra}" data-${action} title="${label}" aria-label="${label}">${messageIcon(icon)}</button>`;
 }
 
-function msgActionsHtml({ edit = false, meta = "", enhance = false } = {}) {
+function msgActionsHtml({ edit = false, meta = "" } = {}) {
   return `<div class="msg-actions">${messageButton("msg-copy", "复制原文", "copy")}${
     edit ? messageButton("msg-edit", "编辑消息", "edit") : ""
-  }${enhance ? messageButton("iris-enhance", "用 Iris 增强可视化", "iris") : ""}${meta ? `<span class="msg-meta">${escapeHtml(meta)}</span>` : ""}</div>`;
+  }${meta ? `<span class="msg-meta">${escapeHtml(meta)}</span>` : ""}</div>`;
 }
 
 export function renderChatEntryHtml(entry, index, bodies, editable, options = {}) {
@@ -1315,9 +1304,8 @@ export function renderChatEntryHtml(entry, index, bodies, editable, options = {}
     ];
     const sid = options?.sessionId || "";
     const html = parts.map(part => partHtml(part, meta?.tools, bodies, false, sid)).join("");
-    const textForEnhance = parts.filter((p) => p?.kind === "text" && p.text).map((p) => p.text).join("\n\n") || entry.content || "";
     const sourceCtx = { agent: meta?.agent || options?.agent, model: meta?.model || options?.model };
-    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(withTrailFiles(meta?.tools, meta?.trailFiles, meta?.trailCwd), sourceCtx)}${msgActionsHtml({ meta: info, enhance: canOfferIrisEnhance(textForEnhance, parts) })}</div>`;
+    return `<div class="turn-assistant" data-role="assistant" data-src="log" data-idx="${index}">${html}${changeCards(withTrailFiles(meta?.tools, meta?.trailFiles, meta?.trailCwd), sourceCtx)}${msgActionsHtml({ meta: info })}</div>`;
   }
   if (kind === "error" && entry.retryPrompt) {
     const cancelled = entry.content.startsWith("本轮已停止");
@@ -1327,8 +1315,7 @@ export function renderChatEntryHtml(entry, index, bodies, editable, options = {}
       const parts = entry.parts?.length ? entry.parts : (entry.partial ? [{ kind: "text", text: entry.partial }] : []);
       const html = parts.map(part => partHtml(part, entry.finishedTools || [], bodies, false, sid)).join("");
       const cards = changeCards(withTrailFiles(entry.finishedTools?.filter(Boolean), entry.trailFiles, entry.trailCwd), sourceCtx);
-      const textForEnhance = parts.filter(p => p?.kind === "text" && p.text).map(p => p.text).join("\n\n") || entry.partial || "";
-      return `<div class="turn-assistant turn-paused" data-role="assistant" data-src="log" data-idx="${index}">${html}${cards}${msgActionsHtml({ enhance: canOfferIrisEnhance(textForEnhance, parts) })}<div class="turn-paused-hint">已暂停</div></div>`;
+      return `<div class="turn-assistant turn-paused" data-role="assistant" data-src="log" data-idx="${index}">${html}${cards}${msgActionsHtml()}<div class="turn-paused-hint">已暂停</div></div>`;
     }
     const toolCards = changeCards(withTrailFiles(entry.finishedTools?.filter(Boolean), entry.trailFiles, entry.trailCwd), sourceCtx);
     const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies, false, sid)).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";

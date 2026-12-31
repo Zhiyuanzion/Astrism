@@ -275,7 +275,23 @@ impl Codex {
     fn item(&mut self, t: &mut Turn<'_>, item: &Value, done: bool) {
         let id = str_val(&item["id"]);
         let ty = str_val(&item["type"]);
-        let files = files(&item["changes"]);
+        let mut files = files(&item["changes"]);
+        if ty == "fileChange" && done && str_val(&item["status"]) == "completed" {
+            if let Some(app) = t.app {
+                use tauri::Manager;
+                let state = app.state::<crate::models::AppState>();
+                if crate::plugins::trail::provenance::enabled(&state) {
+                for file in &mut files {
+                    let path = file["move_path"].as_str().or_else(||file["path"].as_str()).unwrap_or_default();
+                    let hunks = file["diff"].as_str().map(crate::plugins::trail::provenance::fingerprints).unwrap_or_default();
+                    let observed = crate::plugins::trail::provenance::record(&state.config_path, &t.session.cwd, path,
+                        &t.session.agent, item["model"].as_str().map(str::to_owned), self.model.as_str().map(str::to_owned).or_else(|| t.session.model.clone()),
+                        &t.session.id, Some(self.turn.clone()), id, hunks, "structured_file_change");
+                    if let Some(source) = observed { file["attribution"] = source; }
+                }
+                }
+            }
+        }
         let (name, args) = match ty {
             "commandExecution" => (
                 "shell",

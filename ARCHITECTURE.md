@@ -2,7 +2,7 @@
 
 本文是维护者和参与开发的 Agent 共用的架构参考。它解释组件为什么存在、各自拥有哪部分状态、请求如何流转，以及修改功能时优先复用哪里。面向使用者的操作说明见 [产品指南](src-tauri/builtin_docs/astrism-guide.md)；实现细节以当前源码为准。
 
-本文核对基线：`7eaf3e1`。文中“设计”表示预期行为，“实现差距”表示尚未完成的改进，不应把预期描述成已交付功能。
+本文描述当前维护分支的架构。文中“设计”表示预期行为，“实现差距”表示尚未完成的改进，不应把预期描述成已交付功能。
 
 ## 1. 产品层级和职责
 
@@ -79,7 +79,7 @@ Stella 可以在当前聊天中访问一个或多个明确相关的项目（例�
 
 ## 3. 上下文：固定、可变、可丢弃
 
-以下描述普通 Aureole 会话；外部 Agent 的内部上下文由各自运行时管理，Astrism 只能控制自己的注入和可观察事件。不要将普通会话的编排直接套到独立长任务模式。
+以下描述普通 Aureole 会话；外部 Agent 的内部上下文由各自运行时管理，Astrism 只能控制自己的注入和可观察事件。Hypernova 同样复用 Aureole 的上下文编排，只增加其模式提示和唤醒工具。
 
 | 部分 | 内容与生命周期 |
 |---|---|
@@ -90,6 +90,14 @@ Stella 可以在当前聊天中访问一个或多个明确相关的项目（例�
 正常新轮次沿用已有前缀和可复用的模型历史，追加本轮输入，再按能力执行工具。工具结果接在对应调用后面，而不是把整份工具输出重新塞回系统提示词。实际使用量和上下文窗口来自当前模型及 Trace；无法得到的数值不伪造。进程重启时可以用落盘记录恢复，但恢复后的请求不保证与内存中的原始模型历史完全相同，亦不保证缓存命中。
 
 当前普通原生会话的自动压缩阈值预设为上下文窗口的 60%，可配置。压缩时由正在工作的 Agent 写出下一段上下文，尽量保留用户意图与真实结果；随后移出旧内容，而不是每句话调用一个额外的摘要模型。显式选用的独立合成、手动整理等功能与普通自动维护区别对待。对应实现：[context.rs](src-tauri/src/commands/aureole_agent/context.rs)、[prefix.rs](src-tauri/src/commands/aureole_agent/context/prefix.rs)、[compaction.rs](src-tauri/src/commands/aureole_agent/context/compaction.rs)、[agent_hooks.rs](src-tauri/src/agent_hooks.rs)。
+
+### Aureole Goal / Plan 和 Hypernova
+
+Aureole 的 `/goal`、`/plan`、计划提议和确认是独立 Agent 会话状态，由 [aureole_state.rs](src-tauri/src/commands/aureole_state.rs) 管理；`update_plan` 是实际执行 Agent 的进度清单。这些不是项目需求或轨迹。Lumen 不从聊天消息猜测另一个目标，也不把计划的历史工具结果再复制成任务清单。
+
+Hypernova 是同一 Aureole 执行循环的持续模式。用户输入成为 Goal，使用现有 Plan、grill-me、request_user_input 完成对齐。用户审核后调用同一 Aureole worker，主 Agent 根据真实任务和配置的档位模型自行选择直接执行、Galaxia 分光或普通项目群聊。普通群聊创建、查看和发言复用现有群聊服务；Galaxia 的独立代理任务使用既有派发接口和可选模型参数。Hypernova 只保存本次批准方案的唤醒快照、路由选择与持久化领取状态，不再按固定批次拆步骤或写第二份执行进度。Agent 可在执行中预约下一次唤醒；执行期间不开放 IRIS，结束后可按需生成报告。既有实际取消、用户插话和会话恢复路径仍共用。
+
+源码：[Aureole](src-tauri/src/commands/aureole_agent.rs)、[Hypernova 模式](src-tauri/src/commands/hypernova/runtime.rs)、[唤醒](src-tauri/src/commands/hypernova/wake.rs)、[群聊原生工具](src-tauri/src/commands/stella/group_chat_tools.rs)。
 
 ### Lumen：什么才算完成
 
@@ -126,6 +134,12 @@ Lumen 保存的是可接续的工作状态，不是泛泛的聊天摘要。压�
 - **Trace 与用量**展示实际消息、工具、注入块、缓存命中和费用字段。动画随真实阶段启用情况变化。外部 Agent 的 Astrism 注入与其私有提示词/历史分开显示，未知量明确标为未知。热力图统计 Astrism 经手的原生请求和外部 Agent 轮次；外部一轮可能有多个内部模型请求，不假装知道调用次数。缓存 Token 属于输入的子集，不重复加到总 Token。
 
 源码：[IRIS 功能图](src-tauri/src/commands/project_arch.rs)、[IRIS 前端](src/plugins/iris/index.js)、[Spark](src-tauri/src/plugins/spark.rs)、[网关](src-tauri/src/plugins/gateway.rs)、[外部用量](src-tauri/src/plugins/gateway/external_usage.rs)、[Polarizer](src-tauri/src/plugins/polarizer/)、[Trace](src/scripts/views/trace.js)。
+
+### Trail 与代码审阅
+
+改动归属由 Astrism 从实际完成的工具事件和请求元数据自动记录，不要求 Agent 自己声明，也不从当前会话模型猜历史编辑者。Trail 是这类变更证据的持久来源，Lumen 的轨迹、对话改动卡与 Git Diff 读取对应数据，不另外复制成多份账本。实际模型和请求模型要区分；磁盘监听事件或无法唯一对应的历史改动标记为外部或未知。合并后的差异若含不同来源，应展示能够核实的来源和未确认部分，不向整份文件套用最后一次模型。
+
+Diff 行内评论对应真实的文件、旧/新行、原始选区与实际工作树。项目级入口也应允许选择真实接收会话；对历史改动不静默切到另一份文件或伪造当前行号。未发送批注保存在本机，只有完成发送操作才清除草稿。读取使用完整的每文件差异；分页/折叠不丢失原始证据。
 
 ## 5. 开发时优先复用的入口
 

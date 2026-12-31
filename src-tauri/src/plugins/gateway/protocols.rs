@@ -512,6 +512,7 @@ pub(super) async fn stream_anthropic_chat(
     let mut tool_calls: BTreeMap<usize, ToolCallItem> = BTreeMap::new();
     let mut finish_reason: Option<String> = None;
     let mut prompt_tokens: Option<usize> = None;
+    let mut reported_model: Option<String> = None;
     let mut cached_tokens: Option<usize> = None;
     let mut completion_tokens: Option<usize> = None;
     let mut ttft_ms: Option<u64> = None;
@@ -537,6 +538,7 @@ pub(super) async fn stream_anthropic_chat(
                     let ev_type = ev["type"].as_str().unwrap_or("");
                     match ev_type {
                         "message_start" => {
+                            reported_model = ev["message"]["model"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
                             let u = &ev["message"]["usage"];
                             if let Some(n) = u["input_tokens"].as_u64().and_then(|n| usize::try_from(n).ok()) {
                                 let cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or(0) as usize;
@@ -654,6 +656,7 @@ pub(super) async fn stream_anthropic_chat(
             completion_tokens,
             reported_cost: None,
             model: model.to_string(),
+            reported_model,
         },
         ttft_ms,
     ))
@@ -836,6 +839,7 @@ pub(super) async fn stream_gemini_chat(
     let mut tool_calls: Vec<ToolCallItem> = Vec::new();
     let mut finish_reason: Option<String> = None;
     let mut prompt_tokens: Option<usize> = None;
+    let mut reported_model: Option<String> = None;
     let mut cached_tokens: Option<usize> = None;
     let mut completion_tokens: Option<usize> = None;
     let mut ttft_ms: Option<u64> = None;
@@ -864,6 +868,7 @@ pub(super) async fn stream_gemini_chat(
                             super::super::service_message(msg, &cfg.token)
                         ));
                     }
+                    if let Some(model) = ev["modelVersion"].as_str().filter(|s| !s.is_empty()) { reported_model = Some(model.to_owned()); }
                     let u = &ev["usageMetadata"];
                     if let Some(n) = u["promptTokenCount"].as_u64().and_then(|n| usize::try_from(n).ok()) {
                         prompt_tokens = Some(n);
@@ -924,6 +929,7 @@ pub(super) async fn stream_gemini_chat(
             completion_tokens,
             reported_cost: None,
             model: clean_model.to_string(),
+            reported_model,
         },
         ttft_ms,
     ))

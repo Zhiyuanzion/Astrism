@@ -2046,10 +2046,11 @@ async fn exec_write_file(
 ) -> Result<(String, String), String> {
     let must_exist = matches!(args.get("mode").and_then(Value::as_str), Some("edit" | "append"));
     let (cwd, scoped_args) = resolve_hashline_scope(args, context, must_exist)?;
-    let result = super::super::aureole_agent::hashline_write_shared(
+    let mut result = super::super::aureole_agent::hashline_write_shared(
         app, state, "Stella", "stella", &cwd, &scoped_args,
     )
     .await?;
+    result["trail_cwd"] = json!(cwd);
     let path = result["path"].as_str().unwrap_or("");
     let mode = args.get("mode").and_then(Value::as_str).unwrap_or("write");
     Ok((result.to_string(), format!("Hashline {mode} {}", compact_path_label(path))))

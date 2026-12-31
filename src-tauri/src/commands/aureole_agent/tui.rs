@@ -30,7 +30,7 @@ Usage: aureole [--plain] [--model MODEL] [-C PROJECT] [--thinking LEVEL] [--perm
        aureole --set-env KEY=VALUE | --unset-env KEY\n\n\
 Environment defaults: AUREOLE_CONFIG, AUREOLE_MODEL, AUREOLE_THINKING, AUREOLE_PERMISSION.\n\
 Shortcuts: / slash commands, Shift+Tab cycle mode, ↑/↓ prompt history, Shift+Enter or Ctrl+J newline, PgUp/PgDn scroll, Esc interrupt, Ctrl+L clear, Ctrl+C/Ctrl+D exit.\n\
-Commands: /model, /mode, /thinking, /resume, /new, /env, /clear, /history, /help, /exit.";
+Commands: /goal, /plan, /model, /mode, /thinking, /resume, /new, /env, /clear, /history, /help, /exit.";
 
 #[derive(Default, Debug)]
 struct Options {
@@ -725,6 +725,23 @@ async fn main_loop(opts: Options) -> Result<(),String> {
             match permission(raw.trim()) {Ok(p)=>{mode=p;write_output(&format!("Permissions: {mode}\n"));if matches!(mode.as_str(),"auto"|"yolo"){write_output("YOLO: local commands and mutations now run without confirmation.\n");}},Err(e)=>write_output(&format!("{e}\n"))}
             continue;
         }
+        if prompt == "/goal" || prompt.starts_with("/goal ") {
+            use crate::commands::aureole_state;
+            let arg=prompt.strip_prefix("/goal").unwrap_or("").trim();
+            let interaction=if arg.is_empty(){aureole_state::read(&state.config_path,&session.id)?}
+            else{aureole_state::set_goal(&state.config_path,&session.id,if arg=="clear"{""}else{arg})?};
+            write_output(&format!("Goal: {}\n",if interaction.goal.is_empty(){"(unset)"}else{&interaction.goal}));
+            continue;
+        }
+        if matches!(prompt,"/plan"|"/plan on"|"/plan off") {
+            use crate::commands::aureole_state;
+            let current=aureole_state::read(&state.config_path,&session.id)?;
+            let next=if prompt=="/plan off"||(prompt=="/plan"&&current.collaboration_mode=="plan"){"default"}else{"plan"};
+            aureole_state::set_mode(&state.config_path,&session.id,next)?;
+            write_output(&format!("Collaboration: {next}\n"));
+            continue;
+        }
+        let interaction=crate::commands::aureole_state::read(&state.config_path,&session.id)?;
         if session.model.as_deref().is_none_or(|m|m.trim().is_empty()) {
             write_output("No model selected. Type /model to choose one.\n");
             continue;
@@ -738,7 +755,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
             }
             hooks.eval_event_async("TurnStart",&session.id,"native",&session.cwd,"","").await?;
             write_output("\nAureole > ");
-            run_inner_policy(None,&state,&session,prompt,session.model.as_deref(),session.thinking.as_deref(),Some(&mode),"default","",&trace,Backend::terminal(state.clone(),hooks.clone()),RunPolicy::Normal).await
+            run_inner_policy(None,&state,&session,prompt,session.model.as_deref(),session.thinking.as_deref(),Some(&mode),&interaction.collaboration_mode,&interaction.goal,&trace,Backend::terminal(state.clone(),hooks.clone()),RunPolicy::Normal).await
         };
         let result=tokio::select! {
             result=turn=>result,
@@ -756,7 +773,13 @@ async fn main_loop(opts: Options) -> Result<(),String> {
             }
         };
         match result {
-            Ok(reply)=>{trace.finish_ok(reply["reply"].as_str().unwrap_or_default().chars().count());let _=hooks.eval_event_async("TurnEnd",&session.id,"native",&session.cwd,"","ok").await;write_output("\n");}
+            Ok(reply)=>{
+                if interaction.collaboration_mode=="plan"{
+                    if let Some(plan)=reply["reply"].as_str().and_then(crate::commands::aureole_state::extract_proposed_plan){
+                        crate::commands::aureole_state::propose(&state.config_path,&session.id,&session.cwd,plan)?;
+                    }
+                }
+                trace.finish_ok(reply["reply"].as_str().unwrap_or_default().chars().count());let _=hooks.eval_event_async("TurnEnd",&session.id,"native",&session.cwd,"","ok").await;write_output("\n");}
             Err(e)=>{trace.finish_err(&e);let _=hooks.eval_event_async("TurnEnd",&session.id,"native",&session.cwd,"","failed").await;write_output(&format!("\nError: {e}\n"));}
         }
         session.updated_ms=now_ms();

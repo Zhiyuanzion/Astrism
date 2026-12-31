@@ -654,7 +654,7 @@ async fn execute_agent_turn_checked(
     prompt: &str,
     ctrl: &RunControl,
 ) -> Result<String, TurnExecutionError> {
-    execute_agent_turn_checked_result(state,canonical,cwd,meta,prompt,ctrl,None).await
+    execute_agent_turn_checked_result(state,canonical,cwd,meta,prompt,ctrl).await
         .map(|r|r.reply.trim().to_owned())
 }
 async fn execute_agent_turn_checked_result(
@@ -664,7 +664,6 @@ async fn execute_agent_turn_checked_result(
     meta: &AgentTurnMeta,
     prompt: &str,
     ctrl: &RunControl,
-    hypernova_worker:Option<&crate::commands::hypernova::WorkerScope>,
 ) -> Result<herdr::AgentTurnResult, TurnExecutionError> {
     if ctrl.is_cancelled() {
         return Err(TurnExecutionError::Failed("运行已中止".into()));
@@ -688,7 +687,6 @@ async fn execute_agent_turn_checked_result(
             prompt,
             limit: herdr::TurnLimit::Collaboration,
             subagent_ext_path: None,
-            hypernova_worker,
         },
     );
     let result = tokio::select! {
@@ -906,27 +904,6 @@ fn spawn_auto_loop(
             }
         }
     });
-}
-
-/// Cancel only the exact delegated Hypernova room turn. A later run may
-/// have reused the project room; do not cancel that unrelated generation.
-pub(crate) async fn cancel_hypernova_room(state:&AppState,app:Option<&AppHandle>,sid:&str,cwd:&str,room_id:&str,turn:u32){
-    let want=crate::plugins::lumen::normalize_cwd(cwd);
-    let ctrl=get_control(room_id).await;
-    let mut changed=false;
-    let _=edit_state(state,|m|{
-        let Ok(room)=galaxia_room_mut(m,room_id)else{return Ok(());};
-        if crate::plugins::lumen::normalize_cwd(&room.project_dir)!=want{return Ok(());}
-        let Some(run)=room.hive.as_mut()else{return Ok(());};
-        if run.source_session.as_deref()!=Some(sid)||run.turn!=turn||!matches!(run.status.as_str(),"running"|"paused"|"awaiting_confirm"){return Ok(());}
-        run.status="cancelled".into();run.paused=false;run.pending_dispersion=None;
-        mark_pending_skipped(room,"Hypernova 已取消；未确认结果不自动重放");
-        reset_all_members_waiting(room);room.updated_at_ms=now_ms();changed=true;Ok(())
-    }).await;
-    if changed{
-        if let Some(ctrl)=ctrl{ctrl.cancel();}
-        emit_maybe(app,state).await;
-    }
 }
 
 pub(crate) async fn apply_intervention(

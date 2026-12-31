@@ -1,5 +1,6 @@
 //! Trail watches only during a managed turn. Disk events identify changes, not authors.
 use super::{permit, Plugin};
+pub(crate) mod provenance;
 use crate::{commands::herdr::AgentChatSession, models::AppState};
 use notify::{
     event::{ModifyKind, RenameMode},
@@ -116,8 +117,6 @@ impl Changes {
                 if prev["kind"] == "delete" && op == "add" {
                     op = "update";
                 }
-            } else if self.0.len() >= 256 {
-                continue;
             }
             self.0.push(
                 json!({"path":rel,"kind":op,"source":"external","note":"Trail · 外部"}),
@@ -128,11 +127,11 @@ impl Changes {
     }
 }
 
-fn watch(root: &Path) -> notify::Result<(notify::RecommendedWatcher, mpsc::Receiver<Event>)> {
-    let (tx, rx) = mpsc::channel(2048);
+fn watch(root: &Path) -> notify::Result<(notify::RecommendedWatcher, mpsc::UnboundedReceiver<Event>)> {
+    let (tx, rx) = mpsc::unbounded_channel();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         if let Ok(event) = event {
-            let _ = tx.try_send(event);
+            let _ = tx.send(event);
         }
     })?;
     watcher.watch(root, RecursiveMode::Recursive)?;

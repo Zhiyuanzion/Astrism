@@ -18,6 +18,7 @@ struct Turn {
     mode: Option<String>,
     collaboration_mode: String,
     goal: String,
+    policy: RunPolicy,
 }
 #[derive(Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
@@ -99,7 +100,7 @@ pub(crate) fn run()->Result<(),String>{
     let hooks=std::sync::Arc::new(crate::agent_hooks::Hooks::new(turn.config.parent().ok_or("Missing configuration directory")?.join("agent-hooks.json")));
     let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?;
     let trace_handle=TraceHandle::start("chat","native","native",&turn.session.cwd,&turn.session.id,turn.model.as_deref(),turn.thinking.as_deref(),&turn.prompt);
-    let result=rt.block_on(run_inner_policy_with_remote(None,&state,&turn.session,&turn.prompt,turn.model.as_deref(),turn.thinking.as_deref(),turn.mode.as_deref(),&turn.collaboration_mode,&turn.goal,&trace_handle,Backend::terminal(state.clone(),hooks),RunPolicy::Normal,true));
+    let result=rt.block_on(run_inner_policy_with_remote(None,&state,&turn.session,&turn.prompt,turn.model.as_deref(),turn.thinking.as_deref(),turn.mode.as_deref(),&turn.collaboration_mode,&turn.goal,&trace_handle,Backend::terminal(state.clone(),hooks),turn.policy,true));
     trace(&trace_handle);
     write_message(&Message::Done {result})
 }
@@ -133,6 +134,9 @@ impl Drop for OwnedWorker {
 }
 
 pub(super) async fn run_desktop(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,model:Option<&str>,thinking:Option<&str>,mode:Option<&str>,collaboration_mode:&str,goal:&str,trace_handle:&TraceHandle)->Result<Value,String>{
+    run_desktop_policy(app,state,session,prompt,model,thinking,mode,collaboration_mode,goal,trace_handle,RunPolicy::Normal).await
+}
+pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,model:Option<&str>,thinking:Option<&str>,mode:Option<&str>,collaboration_mode:&str,goal:&str,trace_handle:&TraceHandle,policy:RunPolicy)->Result<Value,String>{
     let root=base_tools::validate_safe_path(&session.cwd,false,true)?;
     let session=AgentChatSession {cwd:root.to_string_lossy().into_owned(),..session.clone()};
     let session_lock = {
@@ -165,7 +169,7 @@ pub(super) async fn run_desktop(app:&AppHandle,state:&AppState,session:&AgentCha
     let child=worker.child.as_mut().unwrap();
     let mut input=child.stdin.take().ok_or("Aureole worker stdin unavailable")?;
     let mut output=BufReader::new(child.stdout.take().ok_or("Aureole worker stdout unavailable")?).lines();
-    let turn=Turn {previous:context::prefix::take(&session.id),config:state.config_path.clone(),session:session.clone(),prompt:prompt.into(),model:model.map(str::to_owned),thinking:thinking.map(str::to_owned),mode:mode.map(str::to_owned),collaboration_mode:collaboration_mode.into(),goal:goal.into()};
+    let turn=Turn {previous:context::prefix::take(&session.id),config:state.config_path.clone(),session:session.clone(),prompt:prompt.into(),model:model.map(str::to_owned),thinking:thinking.map(str::to_owned),mode:mode.map(str::to_owned),collaboration_mode:collaboration_mode.into(),goal:goal.into(),policy:policy.clone()};
     send(&mut input,&turn).await?;
     drop(turn);
     trace_handle.set_transport("aureole-worker",None);
@@ -205,7 +209,7 @@ pub(super) async fn run_desktop(app:&AppHandle,state:&AppState,session:&AgentCha
                             user_input::ask(app,&session.id,id,&args["args"]).await.map(Value::String)
                         }else {
                             let active_lumen=!state.config.read().await.plugins.is_plugin_disabled("lumen");
-                            execute(Some(app),state,&session,&backend,name,args["args"].clone(),readonly,effective_mode,&RunPolicy::Normal,lumen_scope.as_ref().filter(|_|active_lumen)).await.map(Value::String)
+                            execute(Some(app),state,&session,&backend,name,args["args"].clone(),readonly,effective_mode,&policy,lumen_scope.as_ref().filter(|_|active_lumen)).await.map(Value::String)
                         }
                     }
                     _=>Err("Unknown Aureole worker method".into())

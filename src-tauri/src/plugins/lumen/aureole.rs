@@ -3,16 +3,12 @@
 //! arguments/results are copied into Lumen. A checkpoint cannot grant authority.
 use super::*;
 use crate::commands::project_arch::features::{self, Scope};
-use crate::models::HerdrTurn;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Checkpoint {
     pub scope: Option<Scope>,
     pub turn_id: String,
-    pub goal_turn_id: String,
-    pub plan_turn_id: String,
-    pub plan_call_id: String,
     pub phase: String,
     pub in_flight: Option<ObservedTool>,
     pub last_failure: Option<ObservedTool>,
@@ -34,12 +30,10 @@ pub struct ObservedTool {
 
 fn matching(s: &SessionLumenState, sid: &str, scope: &Scope) -> bool {
     s.session_id == sid && normalize_cwd(&s.cwd) == scope.cwd
-        && s.aster_checkpoint.as_ref().is_none_or(|c|
-            c.scope.as_ref().is_some_and(|old| old.view_id == scope.view_id))
 }
 
-/// Do not silently reuse a checkpoint or transcript from another directory,
-/// branch or detached HEAD. A new session gives the user an explicit boundary.
+/// A branch change in the same worktree is ordinary development. Preserve
+/// the session and refresh branch-specific snapshots at the next turn.
 pub(crate) fn checked_state(config: &Path, sid: &str, scope: &Scope) -> Result<SessionLumenState, String> {
     let _lock=io_lock(config)?;
     checked_state_unlocked(config,sid,scope)
@@ -47,7 +41,7 @@ pub(crate) fn checked_state(config: &Path, sid: &str, scope: &Scope) -> Result<S
 
 fn checked_state_unlocked(config:&Path,sid:&str,scope:&Scope)->Result<SessionLumenState,String> {
     let path=session_file_path(config,sid).ok_or("无效的 Lumen 会话编号")?;
-    let s=match fs::read(path) {
+    let mut s=match fs::read(path) {
         Ok(raw) => serde_json::from_slice::<SessionLumenState>(&raw).map_err(|_|"Lumen 会话检查点无法解析；未载入旧上下文")?,
         Err(e) if e.kind()==std::io::ErrorKind::NotFound => SessionLumenState{
             session_id:sid.into(),cwd:scope.cwd.clone(),..Default::default()
@@ -55,7 +49,10 @@ fn checked_state_unlocked(config:&Path,sid:&str,scope:&Scope)->Result<SessionLum
         Err(e)=>return Err(format!("读取 Lumen 会话状态失败：{e}")),
     };
     if !matching(&s,sid,scope) {
-        return Err("Aureole 会话的项目、工作树或分支已变化；请开启新的 Aureole 会话，旧上下文未载入".into());
+        return Err("Lumen 会话工作目录不匹配".into());
+    }
+    if s.aster_checkpoint.as_ref().and_then(|c|c.scope.as_ref()).is_some_and(|old|old.view_id!=scope.view_id) {
+        if let Some(snapshot)=s.aureole_prompt.as_mut(){snapshot.task_state_only=false;}
     }
     Ok(s)
 }
@@ -73,27 +70,14 @@ pub(crate) struct TurnCheckpoint {
 
 impl TurnCheckpoint {
     pub(crate) fn begin(config: &Path, sid: &str, scope: Scope, turn_id: &str,
-        limit: usize, prior: &SessionLumenState, turns: &[HerdrTurn]) -> Result<Self, String> {
+        limit: usize) -> Result<Self, String> {
         let mut this = Self { config: config.to_owned(), sid: sid.to_owned(), scope,
             turn_id: turn_id.to_owned(), limit, finished: true };
         this.update(true, |cp, _| {
-            // A short follow-up after interruption must not erase the original
-            // task. Preserve the preceding task anchor while unfinished.
-            if cp.goal_turn_id.is_empty() || (cp.phase == "reply_recorded"
-                && !plan_pending(cp, turns)) {
-                cp.goal_turn_id = turn_id.to_owned();
-            }
-            // A prior unavailable goal is not invented.
-            if !turns.iter().any(|t| t.id == cp.goal_turn_id) {
-                cp.goal_turn_id = turn_id.to_owned();
-            }
             if let Some(mut inflight) = cp.in_flight.take() {
                 inflight.phase = "unconfirmed".into();
                 cp.last_failure = Some(inflight.clone());
                 cp.recent.push(inflight);
-            }
-            if prior.aster_checkpoint.is_none() {
-                cp.goal_turn_id = turn_id.to_owned();
             }
             cp.turn_id = turn_id.to_owned();
             cp.phase = "running".into();
@@ -152,10 +136,6 @@ impl TurnCheckpoint {
                     if !s.files.contains(p) { s.files.push(p.clone()); }
                 }
             }
-            if name == "update_plan" && success {
-                cp.plan_turn_id = format!("{}-assistant", self.turn_id);
-                cp.plan_call_id = id.to_owned();
-            }
             if !success {
                 cp.last_failure = Some(op.clone());
             }
@@ -207,24 +187,6 @@ impl Drop for TurnCheckpoint {
     }
 }
 
-fn plan(cp: &Checkpoint, turns: &[HerdrTurn]) -> Option<Value> {
-    let t = turns.iter().find(|t| t.id == cp.plan_turn_id && t.role == "assistant")?;
-    if !t.blocks.iter().any(|b| b.block_type == "tool_result" && !b.is_error
-        && b.tool_use_id.as_deref() == Some(&cp.plan_call_id)) { return None; }
-    let b = t.blocks.iter().find(|b| b.block_type == "tool_use" && b.tool_name.as_deref() == Some("update_plan")
-        && b.tool_use_id.as_deref() == Some(&cp.plan_call_id))?;
-    serde_json::from_str(b.input_preview.as_deref()?).ok()
-}
-fn plan_pending(cp: &Checkpoint, turns: &[HerdrTurn]) -> bool {
-    plan(cp, turns).and_then(|p| p["steps"].as_array().cloned())
-        .is_some_and(|steps| steps.iter().any(|s| s["status"] != "completed"))
-}
-
-fn goal(cp: &Checkpoint, turns: &[HerdrTurn]) -> Option<String> {
-    let t = turns.iter().find(|t| t.id == cp.goal_turn_id && t.role == "user")?;
-    Some(t.blocks.iter().filter(|b| b.block_type == "text")
-        .filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n"))
-}
 /// Append a whole bounded section; never slice serialized JSON or allow
 /// one large section to consume the next section's reserved budget.
 fn section(out: &mut String, heading: &str, data: &str, limit: usize) {
@@ -243,6 +205,8 @@ fn section(out: &mut String, heading: &str, data: &str, limit: usize) {
 pub(crate) struct PromptSnapshot {
     pub(crate) grouped: bool,
     pub(crate) full: bool,
+    /// Legacy snapshots may contain an inferred Goal or replayed execution plan.
+    task_state_only: bool,
     status: String,
     tasks: String,
     trail: String,
@@ -251,6 +215,10 @@ pub(crate) struct PromptSnapshot {
 }
 
 impl PromptSnapshot {
+    pub(crate) fn current_layout(&self) -> bool {
+        self.task_state_only
+    }
+
     pub(crate) fn includes_summary(&self) -> bool {
         self.status.contains("会话摘要：")
     }
@@ -317,32 +285,22 @@ fn trail_lines(lines: &mut Vec<String>, entries: &[WorkTrailEvent]) {
 }
 
 /// Build three blocks from the existing Lumen state, only when a new prompt
-/// snapshot is needed. No live status injection or extra model call.
+/// snapshot is needed. Explicit Goal and execution plan are Aureole-owned;
+/// Lumen renders only its project/session state and observed work.
 pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&SessionLumenState>,
-    turns: &[HerdrTurn], prompt: &str, budget: usize) -> PromptSnapshot {
-    let mut out = PromptSnapshot { grouped: true, full: budget == usize::MAX, ..Default::default() };
+    prompt: &str, budget: usize) -> PromptSnapshot {
+    let mut out = PromptSnapshot { grouped: true, full: budget == usize::MAX, task_state_only: true, ..Default::default() };
     let mut status = Vec::new();
     let mut tasks = Vec::new();
     let mut trail = Vec::new();
     if let Some(s) = current {
         field(&mut status, "会话摘要", &s.summary);
-        field(&mut tasks, "会话目标", &s.goal);
+        field(&mut tasks, "Lumen 会话目标", &s.goal);
         active_work(&mut tasks, "会话", &s.active_work);
         for r in s.requirements.iter().filter(|r| r.status != "done") {
             tasks.push(format!("会话需求 {} [{}] {} {}", r.id, r.status, r.title, r.detail));
         }
         if let Some(cp) = &s.aster_checkpoint {
-            if cp.goal_turn_id != cp.turn_id || cp.phase != "running" {
-                if let Some(text) = goal(cp, turns) {
-                    field(&mut tasks, "此前用户目标", &text);
-                }
-            }
-            if let Some(p) = plan(cp, turns) {
-                for v in p["steps"].as_array().into_iter().flatten() {
-                    tasks.push(format!("计划 [{}] {}", v["status"].as_str().unwrap_or("?"),
-                        v["step"].as_str().unwrap_or_default()));
-                }
-            }
             if let Some(op) = cp.in_flight.as_ref().or(cp.last_failure.as_ref()) {
                 trail.push(format!("历史未确认/失败：{} ({})", op.name, op.phase));
             }
@@ -400,7 +358,7 @@ mod tests {
         }), DEFAULT_MAX_TRAIL_ITEMS).unwrap();
         let state = load_session_state(&config, sid, &scope.cwd);
         assert_eq!(state.active_work.next_action, "Run tests");
-        let snapshot = context(&config, &scope, sid, Some(&state), &[], "", 1500);
+        let snapshot = context(&config, &scope, sid, Some(&state), "", 1500);
         let [status, tasks, trail] = snapshot.layers(1500);
         assert!(status.contains("Current verified state"));
         assert!(tasks.contains("Finish build") && tasks.contains("Run tests") && tasks.contains("PR 42"));

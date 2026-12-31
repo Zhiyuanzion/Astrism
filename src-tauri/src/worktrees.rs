@@ -303,6 +303,7 @@ pub async fn hub_worktrees(
 /// caller-provided path or inferred default branch. Resolve it again on every action.
 #[tauri::command]
 pub async fn hub_review(
+    state: tauri::State<'_, crate::models::AppState>,
     cwd: String,
     action: String,
     expected: Option<crate::review_git::Version>,
@@ -323,7 +324,12 @@ pub async fn hub_review(
         .iter()
         .find(|r| r.current && !r.bare && !r.missing)
         .ok_or("未找到当前工作树")?;
-    if here.canonicalize().map_err(|e| e.to_string())?
+    let github = matches!(action.as_str(), "pr_status" | "actions_log" | "pr_comments");
+    let read_only = github || matches!(action.as_str(), "state" | "diff");
+    // Read review data using Git's actual worktree root even if a project
+    // or Agent works in a subdirectory. Mutations still require the caller
+    // to explicitly select that repository root.
+    if !read_only && here.canonicalize().map_err(|e| e.to_string())?
         != Path::new(&source.path)
             .canonicalize()
             .map_err(|e| e.to_string())?
@@ -337,12 +343,12 @@ pub async fn hub_review(
         .iter()
         .find(|r| r.primary && !r.bare && !r.missing)
         .ok_or("主工作树不可用")?;
-    let github = matches!(action.as_str(), "pr_status" | "actions_log" | "pr_comments");
-    if source.locked && !github && !matches!(action.as_str(), "state" | "diff") {
+    if source.locked && !read_only {
         return Err("工作树已锁定".into());
     }
     let c = std::path::PathBuf::from(&source.path);
     let b = std::path::PathBuf::from(&primary.path);
+    let config = state.config_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if action == "state" {
             return serde_json::to_value(review::state(&c, &b)?).map_err(|e| e.to_string());
@@ -367,13 +373,11 @@ pub async fn hub_review(
             if !review::matches(&c, &b, &v)? {
                 return Err("工作树已变化，请刷新".into());
             }
-            return serde_json::to_value(review::diff(
-                &c,
-                &v,
-                scope.as_deref().unwrap_or("working"),
-                name,
-            )?)
-            .map_err(|e| e.to_string());
+            let patch = review::diff(&c, &v, scope.as_deref().unwrap_or("working"), name)?;
+            let attribution = crate::plugins::trail::provenance::review(&config, &c, name, &patch.text);
+            let mut payload = serde_json::to_value(patch).map_err(|e|e.to_string())?;
+            payload["attribution"] = attribution;
+            return Ok(payload);
         }
         review::apply(
             &c,

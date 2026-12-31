@@ -286,7 +286,10 @@ pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: 
             }
         }
     }
-    if native { crate::commands::aureole_agent::delete(&state.config_path, &id)?; }
+    if native {
+        crate::commands::aureole_agent::delete(&state.config_path, &id)?;
+        crate::commands::aureole_state::delete(&state.config_path, &id)?;
+    }
     crate::mcp_bridge::delete_persisted_ui_widgets(&state.config_path, &id);
     let deleted = update_agent_sessions(&state, |sessions| {
         Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))

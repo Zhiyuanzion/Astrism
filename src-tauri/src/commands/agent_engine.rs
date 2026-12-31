@@ -693,7 +693,6 @@ pub(crate) struct HeadlessInvokeRequest<'a> {
     pub prompt: &'a str,
     pub limit: TurnLimit,
     pub subagent_ext_path: Option<&'a PathBuf>,
-    pub hypernova_worker:Option<&'a super::hypernova::WorkerScope>,
 }
 
 /// Single unified headless execution engine.
@@ -729,10 +728,7 @@ pub(crate) async fn invoke_headless(
             "后台协作使用只读工具，不提供交互审批",
             None,
         );
-        let res = if let Some(worker)=req.hypernova_worker{
-            Box::pin(super::aureole_agent::headless_hypernova_worker(state,req.cwd,req.model,req.thinking,req.prompt,
-                matches!(req.limit,TurnLimit::Collaboration),&trace,worker,None)).await
-        }else{match req.limit {
+        let res = match req.limit {
             TurnLimit::Collaboration => {
                 Box::pin(super::aureole_agent::headless_collaboration(
                     state,
@@ -755,7 +751,7 @@ pub(crate) async fn invoke_headless(
                 ))
                 .await
             }
-        }};
+        };
         match &res {
             Ok(out) => trace.finish_ok(out.reply.chars().count()),
             Err(err) => trace.finish_err(err),

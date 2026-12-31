@@ -40,9 +40,11 @@ mod mirage_tools;
 mod iris_tools;
 #[path = "commands/stella/galaxia/native_tools.rs"]
 mod galaxia_tools;
+#[path = "commands/stella/group_chat_tools.rs"]
+mod group_chat_tools;
 
 const TOOL_GROUPS: &[&[RegisteredTool]] = &[
-    galaxia_tools::TOOLS, lumen_tools::TOOLS, mirage_tools::TOOLS, iris_tools::TOOLS,
+    galaxia_tools::TOOLS, group_chat_tools::TOOLS, lumen_tools::TOOLS, mirage_tools::TOOLS, iris_tools::TOOLS,
 ];
 fn registered_tools() -> impl Iterator<Item = &'static RegisteredTool> {
     TOOL_GROUPS.iter().flat_map(|group| group.iter())

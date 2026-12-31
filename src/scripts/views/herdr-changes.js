@@ -212,7 +212,7 @@ const CHANGE_AGENT_LABELS = {
   stella: "Stella",
 };
 
-function formatAgentName(agent) {
+export function formatAgentName(agent) {
   const raw = String(agent || "").trim();
   if (!raw) return "";
   return CHANGE_AGENT_LABELS[raw.toLowerCase()] || raw;
@@ -222,12 +222,15 @@ function resolveChangeSource({ file, tool, note, context }) {
   const explicitSource = String(file?.source || tool?.source || "").trim().toLowerCase();
   const isExternal = explicitSource === "external"
     || (typeof note === "string" && note.startsWith("Trail ·"));
-  if (isExternal) return { label: "外部", isExternal: true };
-  const agent = formatAgentName(file?.agent || tool?.agent || context?.agent);
-  const model = String(file?.model || tool?.model || context?.model || "").trim();
-  const parts = [agent, model].filter(Boolean);
-  if (!parts.length) return { label: "外部", isExternal: true };
-  return { label: parts.join(" · "), isExternal: false };
+  let args = tool?.args ?? tool?.input;
+  if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+  const attribution = file ? file.attribution : args?.attribution || (Array.isArray(tool?.files) && tool.files.length === 1 ? tool.files[0].attribution : null);
+  if (attribution) {
+    const agent = formatAgentName(attribution.agent);
+    const model = attribution.actual_model || (attribution.requested_model ? `${attribution.requested_model}（请求）` : "模型未知");
+    return { label: [agent, model].filter(Boolean).join(" · "), isExternal:false };
+  }
+  return { label: isExternal ? "外部 · 来源未知" : "来源未知", isExternal: true };
 }
 
 function card(kind, path, move, diff, note = "", snippets = [], sourceInfo = null) {
@@ -424,12 +427,13 @@ function* completedEdits(tools) {
     const phase = t.phase || t.status;
     if (phase ? !["end", "completed", "success", "finished"].includes(phase) :
         t.is_error !== false && t.isError !== false) continue;
-    const name = String(t.toolName || t.name || "").trim().toLowerCase().replace(/^mcp__.+__/, "");
+    let name = String(t.toolName || t.name || "").trim().toLowerCase().replace(/^mcp__.+__/, "");
     let args = t.args ?? t.input;
     if (typeof args === "string") {
       try { args = JSON.parse(args); } catch { args = { patch: args }; }
     }
     args = args && typeof args === "object" ? unwrapCompactValue(args) : {};
+    if (Array.isArray(args?.files) && args.files.some(file => file?.attribution)) name = "apply_patch";
     if (!args || (name === "str_replace_editor" && !["create", "str_replace", "insert", "undo_edit"].includes(args.command))) continue;
     if (name === "apply_patch") {
       const files = t.files?.length ? t.files : args.files?.length ? args.files : patchFiles(args.patch ?? args.input);
@@ -453,7 +457,7 @@ export function withTrailFiles(tools, files, cwd) {
     if (!key || seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).map(file => ({ ...file, source: "external" }));
+  }).map(file => ({ ...file, source: file.attribution ? "structured" : "external" }));
   return extra.length ? [...(tools || []), { name: "apply_patch", phase: "end", source: "external", files: extra }] : tools || [];
 }
 

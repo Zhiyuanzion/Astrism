@@ -70,7 +70,9 @@ struct SlashCmd {
 }
 
 const SLASH_COMMANDS: &[SlashCmd] = &[
-    SlashCmd { name: "/model", desc: "Switch Magpie model" },
+    SlashCmd { name: "/goal", desc: "Set or clear session goal" },
+    SlashCmd { name: "/plan", desc: "Toggle plan mode" },
+    SlashCmd { name: "/model", desc: "Switch gateway model" },
     SlashCmd { name: "/mode", desc: "Switch permission mode" },
     SlashCmd { name: "/thinking", desc: "Set reasoning effort" },
     SlashCmd { name: "/resume", desc: "Resume a previous session" },

@@ -589,6 +589,15 @@ function renderRequirementsHtml(allReqs, activeFilter, editingId) {
     .join("")}</div>`;
 }
 
+function renderEditAttribution(items) {
+  if (!Array.isArray(items) || !items.length) return "";
+  return `<details class="lumen-card"><summary>文件修改来源（${items.length}）</summary><div class="lumen-timeline">${items.map(ev => {
+    const model = ev.actual_model || (ev.requested_model ? `${ev.requested_model}（请求）` : "模型未知");
+    const actor = ev.agent === "native" ? "Aureole" : ev.agent === "stella" ? "Stella" : ev.agent || "未知";
+    return `<article class="lumen-timeline-item"><div class="lumen-timeline-card"><div class="lumen-trail-top"><span class="lumen-trail-actor">${esc(actor)} · ${esc(model)}</span><span class="lumen-trail-time">${esc(formatRelative(ev.timestamp_ms))}</span></div><div class="lumen-trail-title">${esc(ev.path)}</div><div class="lumen-trail-detail">${esc(ev.session_id)} · ${esc(ev.tool_id)}</div></div></article>`;
+  }).join("")}</div></details>`;
+}
+
 function renderTrailHtml(items) {
   if (!items.length) {
     return `<div class="lumen-empty">暂无工作轨迹，可在上方记录关键进展或等待 Agent 自动写入</div>`;
@@ -912,6 +921,7 @@ function createProjectLumenController({
           <input class="lumen-input" type="text" data-add-trail-input placeholder="记录项目进展或决定…" autocomplete="off" />
           <button type="submit" class="lumen-add-btn">记录</button>
         </form>
+        ${renderEditAttribution(data.edit_attribution)}
         ${renderTrailHtml(trail)}
       </section>
     `;
@@ -1498,6 +1508,7 @@ export async function openSessionLumenPopover(
           <input class="lumen-input" type="text" data-add-trail-input placeholder="记录当前会话进展或决定…" autocomplete="off" />
           <button type="submit" class="lumen-add-btn">记录</button>
         </form>
+        ${renderEditAttribution(data.edit_attribution)}
         ${renderTrailHtml(trail)}
       </section>
     `;

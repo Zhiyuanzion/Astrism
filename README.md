@@ -90,7 +90,7 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 在面板内完成 Git 工作流程：
 
 1. 创建或选择 Worktree，使不同任务使用独立分支和目录。
-2. 查看真实 Diff，选择代码行，批注并发送给对应 Agent。
+2. 查看真实 Diff，直接在代码行内填写批注，选择并发送给实际 Agent 会话。Trail 自动记录有证据的 Agent 和模型来源，并在 Diff 改动块中展示；无法核实的改动标记为未知。
 3. 逐文件暂存、Commit、Push、创建 Pull Request。
 4. 在「PR / CI」查看同仓库的评审、行内讨论、合并状态、检查及 Actions 失败日志。需要安装 GitHub CLI，运行 `gh auth login` 并拥有对应读取权限。远端提交和本地 HEAD 不同时会明确标注。
 5. 经确认快进合并，单独清理已合并且干净的 Worktree。
@@ -165,6 +165,12 @@ Aureole 在当前项目工作树内直接调用文件、Git、项目/会话、Ga
 
 Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天直接声明当前可用工具的名称与参数结构；`load_tools` 仅按需补充精简过的字段说明，不是启用工具的前置步骤。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aureole 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
 
+### Aureole Goal、Plan 与 Hypernova
+
+普通会话和终端都由 Aureole 保存自己的 `/goal` 与 `/plan` 状态；规划通过实际的只读工具和交互式提问输出实施计划，执行过程中可以用 `update_plan` 更新清单。Lumen 保存上下文与真实工作进展，不推断另一个 Goal 或重建计划。
+
+Hypernova 是 Aureole 的持续工作模式。先将用户输入作为目标，复用 Plan 和 grill-me 对齐，再由用户审核执行。仍使用独立 Aureole Core 的同一个模型与工具循环；Agent 按需使用 Galaxia 分光、指定协作者模型、创建项目群聊或预约唤醒。路由组是供 Agent 使用的配置，不是硬编码的逐步执行器。执行期间暂不提供 IRIS，结束后可按需生成 Boost 报告。
+
 ### Aureole 原生 LSP（可选）
 
 从专业工作台或 Aureole 插件打开 **LSP**。扫描会核对项目语言、PATH 和已有配置。勾选要补充的服务器后点「一键配置」，再用「验证连接」启动服务器，查看实际握手结果和导航能力。扫描不会安装软件。缺少程序时按提示安装，再重新扫描。只启用可信项目的本地启动器。
@@ -184,7 +190,7 @@ Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时
 
 在「设置 → 模型网关」添加 OpenAI 兼容提供方，分别填写名称、API Base URL（如 `https://api.openai.com/v1`）和 API Key；本地服务无需认证时可留空 Key。不提供模型目录的服务可手动补充模型 ID（逗号或换行分隔）。使用「测试连接」检查目录，保存后在 Stella、Aureole 等原有模型选择器中按提供方选择模型。模型目录与本机实际 Token 用量统一显示在此页面。Magpie 是可选插件。启用后接管模型网关，只使用 Magpie 的模型目录和路由；关闭后恢复已保存的原生提供方。
 
-用量面板统计 Astrism 本机完成的模型请求，以及服务端返回的输入、输出和缓存 Token。没有返回用量字段的响应会标记为无数据，不会估算订阅额度、费用或外部 CLI 的使用量。Hypernova 的专用 Magpie 路由保持原样。
+用量面板统计 Astrism 本机完成的模型请求，以及服务端返回的输入、输出和缓存 Token。没有返回用量字段的响应会标记为无数据，不会估算订阅额度、费用或外部 CLI 的使用量。Hypernova 同样使用当前模型网关。
 
 <div align="center">
   <img src="docs/screenshots/model-gateway.webp" alt="模型网关：提供商、模型调用和 Token 用量仪表盘" width="1200">

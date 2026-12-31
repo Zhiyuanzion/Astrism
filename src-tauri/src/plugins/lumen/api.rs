@@ -79,6 +79,7 @@ pub fn state_payload(config_path: &Path, cfg: &PluginConfig, state: &LumenState)
         "user_requirements": state.user_requirements,
         "active_work": state.active_work,
         "work_trail": stitched_trail,
+        "edit_attribution": crate::plugins::trail::provenance::project_events(config_path, Path::new(&state.cwd), None),
         "arch_cache": state.arch_cache,
         "updated_at_ms": state.updated_at_ms,
         "settings": settings(cfg),
@@ -158,7 +159,7 @@ pub struct RecordTrailParams {
     pub files: Option<Vec<String>>,
 }
 
-pub fn session_state_payload(state: &SessionLumenState) -> Value {
+pub fn session_state_payload(config_path: &Path, state: &SessionLumenState) -> Value {
     let active_requirements = state
         .requirements
         .iter()
@@ -186,6 +187,7 @@ pub fn session_state_payload(state: &SessionLumenState) -> Value {
         "requirements": state.requirements,
         "active_work": state.active_work,
         "trail": state.trail,
+        "edit_attribution": crate::plugins::trail::provenance::project_events(config_path, Path::new(&state.cwd), Some(&state.session_id)),
         "files": state.files,
         "aster_checkpoint": state.aster_checkpoint,
         "updated_at_ms": state.updated_at_ms,
@@ -626,7 +628,7 @@ pub fn invoke<'a>(
                 let session_id = require_session_id(&args.session_id)?;
                 let cwd = args.cwd.as_deref().unwrap_or("").trim();
                 let data = load_session_state(&state.config_path, &session_id, cwd);
-                Ok(session_state_payload(&data))
+                Ok(session_state_payload(&state.config_path, &data))
             }
             "setSessionGoal" => {
                 let args: SetSessionGoalParams = decode(params)?;
@@ -661,7 +663,7 @@ pub fn invoke<'a>(
                         cfg.lumen().max_trail_items,
                     );
                 }
-                Ok(session_state_payload(&data))
+                Ok(session_state_payload(&state.config_path, &data))
             }
             "upsertSessionRequirement" => {
                 let args: UpsertSessionRequirementParams = decode(params)?;
@@ -737,7 +739,7 @@ pub fn invoke<'a>(
                 };
                 data.updated_at_ms = data.updated_at_ms.max(write_ts);
                 save_session_state_unlocked(&state.config_path, &data)?;
-                Ok(session_state_payload(&data))
+                Ok(session_state_payload(&state.config_path, &data))
             }
             "deleteSessionRequirement" => {
                 let args: DeleteSessionRequirementParams = decode(params)?;
@@ -769,7 +771,7 @@ pub fn invoke<'a>(
                 data.requirements.retain(|r| r.id != id);
                 data.updated_at_ms = data.updated_at_ms.max(deleted_at);
                 save_session_state_unlocked(&state.config_path, &data)?;
-                Ok(session_state_payload(&data))
+                Ok(session_state_payload(&state.config_path, &data))
             }
             "recordSessionTrail" => {
                 let args: RecordSessionTrailParams = decode(params)?;
@@ -813,7 +815,7 @@ pub fn invoke<'a>(
                 }
                 data.updated_at_ms = now;
                 save_session_state_unlocked(&state.config_path, &data)?;
-                Ok(session_state_payload(&data))
+                Ok(session_state_payload(&state.config_path, &data))
             }
             "clearSessionTrail" => {
                 let args: SessionStateParams = decode(params)?;
@@ -829,7 +831,7 @@ pub fn invoke<'a>(
                 data.trail.clear();
                 data.updated_at_ms = now;
                 save_session_state_unlocked(&state.config_path, &data)?;
-                Ok(session_state_payload(&data))
+                Ok(session_state_payload(&state.config_path, &data))
             }
             "synthesizeSession" => {
                 let args: SynthesizeSessionParams = decode(params)?;
@@ -920,7 +922,7 @@ pub fn invoke<'a>(
                             && new_chars < AUTO_SESSION_SUMMARY_MIN_NEW_CHARS
                             && unsummarized.len() < AUTO_SESSION_SUMMARY_MIN_NEW_TURNS;
                         if manual_locked || unsummarized.is_empty() || below_threshold {
-                            return Ok(session_state_payload(&current));
+                            return Ok(session_state_payload(&state.config_path, &current));
                         }
                     }
                     let (digest, consumed) =
@@ -1100,7 +1102,7 @@ pub fn invoke<'a>(
                         cfg.lumen().max_trail_items,
                     );
                 }
-                Ok(session_state_payload(&data))
+                Ok(session_state_payload(&state.config_path, &data))
             }
             _ => Err("Lumen 没有此命令".to_string()),
         }

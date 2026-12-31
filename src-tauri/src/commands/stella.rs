@@ -1233,7 +1233,7 @@ pub(crate) async fn stella_ask_brain(
                 } else {
                     tools::execute_scoped(&state, Some(&app), &tc.name, &tc.arguments, &tool_context).await
                 };
-                let (tool_content, status, detail) = match result {
+                let (mut tool_content, status, mut detail) = match result {
                     Ok((output, detail)) => (output, "done".to_string(), Some(detail)),
                     Err(err) => (
                         json!({ "error": err }).to_string(),
@@ -1242,6 +1242,25 @@ pub(crate) async fn stella_ask_brain(
                     ),
                 };
 
+                if tc.name == "write_file" && status == "done" {
+                    if let Ok(mut output) = serde_json::from_str::<Value>(&tool_content) {
+                        let hashes = output.as_object_mut().and_then(|obj|obj.remove("trail_hunks"))
+                            .and_then(|value|serde_json::from_value::<Vec<String>>(value).ok()).unwrap_or_default();
+                        let cwd = output.as_object_mut().and_then(|obj| obj.remove("trail_cwd"));
+                        if let (Some(root), Some(path)) = (cwd.as_ref().and_then(Value::as_str), output["path"].as_str().filter(|_|crate::plugins::trail::provenance::enabled(&state))) {
+                            let source = crate::plugins::trail::provenance::record(
+                                &state.config_path,root,path,"stella",turn.reported_model.clone(),Some(turn.model.clone()),
+                                "stella", Some(turn_state.id.clone()), &trace_id, hashes, "atomic_write");
+                            if let Some(source) = source {
+                                let model = source["actual_model"].as_str().map(str::to_owned)
+                                    .or_else(||source["requested_model"].as_str().map(|m|format!("{m}（请求）")))
+                                    .unwrap_or_else(||"模型未知".into());
+                                detail = Some(format!("{} · Stella · {}", detail.unwrap_or_default(),model));
+                            }
+                        }
+                        tool_content = output.to_string();
+                    }
+                }
                 stella_trace.stage(
                     &format!("Stella Tool · {}", tc.name),
                     &label,

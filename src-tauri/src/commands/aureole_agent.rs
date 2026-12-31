@@ -318,7 +318,7 @@ fn filter_defs(mut defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig, r
             f["parameters"]["required"]=json!(["tasks","preview_only"]);
         }
         let n = d["function"]["name"].as_str().unwrap_or_default();
-        let mutation = matches!(n, "write_file" | "run_command" | "galaxia_handoff" | "lumen_update_state" | "iris_edit_intent");
+        let mutation = matches!(n, "write_file" | "run_command" | "galaxia_handoff" | "lumen_update_state" | "iris_edit_intent" | "group_chat_create" | "group_chat_send");
         (!readonly || !mutation) && (allow.is_empty() || allow.iter().any(|a| a == n))
             && !deny.iter().any(|a| a == n)
     });
@@ -561,7 +561,7 @@ pub(crate) async fn hashline_write_shared(
     let prepared = tokio::task::spawn_blocking(move || hashline::prepare(&cwd_owned, &args_owned))
         .await
         .map_err(|e| format!("Hashline 校验任务失败: {e}"))??;
-    let result = hashline::commit(cwd, args, prepared)?;
+    let result = hashline::commit(cwd, args, prepared, crate::plugins::trail::provenance::enabled(state))?;
     if let Some(path) = result["path"].as_str() {
         let detail = format!(
             "会话 {} · Hashline revision {}",
@@ -750,8 +750,8 @@ async fn verify_lumen_scope(cwd:&str,scope:Option<&super::project_arch::features
     let path=PathBuf::from(cwd);
     let actual=tokio::task::spawn_blocking(move||super::project_arch::features::scope(&path))
         .await.map_err(|e|e.to_string())?;
-    if actual.view_id!=scope.view_id {
-        return Err("工作树或分支已变化；为避免沿用旧上下文，请开启新的 Aureole 会话".into());
+    if actual.cwd!=scope.cwd {
+        return Err("当前工作目录已变化".into());
     }
     Ok(())
 }
@@ -799,7 +799,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         }
         // Agent/both Lumen mode already opts into automatic local context
         // maintenance. Do not ask again for each checkpoint update.
-        let lumen_context_write = name == "lumen_update_state" && !readonly && matches!(policy, RunPolicy::Normal);
+        let lumen_context_write = name == "lumen_update_state" && !readonly && policy.reuse_context();
         match backend.native_call(name, args, lumen_context_write).await? {
             NativeCall::Executed(out) => return Ok(compact(out)),
             NativeCall::AwaitingConfirmation(args) => {
@@ -830,25 +830,13 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         return read_command_output(&session.id, &args).map(compact);
     }
     if name=="read_context_history" {
-        let cfg=state.config.read().await;
-        if cfg.plugins.is_plugin_disabled("lumen") { return Err("Lumen 未启用".into()); }
-        drop(cfg);
-        let scope=super::project_arch::features::scope(Path::new(&session.cwd));
-        let current=plugins::lumen::aureole::checked_state(&state.config_path,&session.id,&scope)?;
-        let mut args=args;
-        if let Some(anchor)=args.get("anchor").cloned() {
-            if args.get("turn_id").is_some() { return Err("anchor 和 turn_id 请选择一个定位回合".into()); }
-            let cp=current.aster_checkpoint.ok_or("该会话还没有 Lumen 检查点")?;
-            let id=match anchor.as_str() {
-                Some("goal") => cp.goal_turn_id,
-                Some("plan") => cp.plan_turn_id,
-                _ => return Err("无效的 Lumen anchor".into()),
-            };
-            if id.is_empty() { return Err("该会话没有对应的目标/计划记录".into()); }
-            args.as_object_mut().ok_or("参数无效")?.remove("anchor");
-            args["turn_id"]=json!(id);
-        }
         return context::read_history(&load(&state.config_path,&session.id)?,&args).map(compact);
+    }
+    if name=="hypernova_schedule_wake" {
+        if let RunPolicy::HypernovaWrite{claim,..}=policy {
+            return super::hypernova::schedule_wake(app,state,session,claim,&args).map(compact);
+        }
+        return Err("当前没有持续执行任务".into());
     }
     if name=="update_plan" {
         context::validated_plan(&args)?;
@@ -886,7 +874,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         if let Some(prepared) = approved_file {
             // This commit runs synchronously after the final hook and approval
             // checks: no cancellation point may leave a detached writer.
-            let result=hashline::commit(&session.cwd,&args,prepared)?;
+            let result=hashline::commit(&session.cwd,&args,prepared,crate::plugins::trail::provenance::enabled(state))?;
             // Only a successful atomic write is a completed edit. Failure to
             // record secondary telemetry must not trigger a duplicate write.
             if let Some(path)=result["path"].as_str() {
@@ -900,7 +888,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
                     let _=app.emit("iris-feature-written",json!({"cwd":session.cwd,"path":path,"agent":"Aureole","session_id":session.id}));
                 }
             }
-            return Ok(compact(result));
+            return Ok(result.to_string());
         }
         return command(&session.id, &session.cwd, &args).await.map(compact);
     }
@@ -913,50 +901,54 @@ pub(crate) const HYPERNOVA_MODEL_DEFAULT: &str="__hypernova_model_default";
 fn exact_thinking<'a>(thinking:Option<&'a str>,cfg:&'a plugins::agents::AgentPluginConfig)->Option<&'a str>{
     if thinking==Some(HYPERNOVA_MODEL_DEFAULT){None}else{plugins::agents::resolve_thinking(thinking,cfg)}
 }
-#[derive(Clone)]
-enum RunPolicy{Normal,HypernovaWrite{network:bool,claim:String},HypernovaReport{revision:String}}
-impl RunPolicy{
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+enum RunPolicy {
+    Normal,
+    HypernovaAlign { claim: String },
+    HypernovaWrite { claim: String, instructions: String },
+    HypernovaReport { revision: String },
+}
+impl RunPolicy {
     fn allows(&self,name:&str)->bool{
         match self{
-            Self::Normal=>true,
-            Self::HypernovaWrite{..}=>WORKTREE_READS.contains(&name)||matches!(
-                name,
-                "write_file"|"run_command"|"read_command_output"|"lsp_query"
-                |"update_plan"|"read_context_history"
-                |"lumen_get_state"|"lumen_update_state"
-                |"galaxia_disperse"|"galaxia_list_agents"|"galaxia_handoff"
-                |"iris_project_features"|"iris_edit_intent"|"iris_render"
-            ),
-            Self::HypernovaReport{..}=>name=="iris_render",
+            Self::Normal|Self::HypernovaAlign{..}=>name!="hypernova_schedule_wake",
+            // The user's explicitly selected execution mode allows the normal
+            // tools. Iris is deferred until this long task has ended.
+            Self::HypernovaWrite{..}=>!name.starts_with("iris_"),
+            Self::HypernovaReport{..}=>matches!(name,"iris_render"|"read_context_history"|"lumen_get_state"),
         }
     }
+    fn instructions(&self)->Option<&str>{
+        match self {
+            Self::HypernovaAlign{..}=>Some("当前为 Hypernova 的普通 Plan 对齐阶段。先按需调用 read_skill 加载 grill-me 对齐目标；使用已有 request_user_input 提问，只读地查证必要信息。没有具体任务时自然交流，不要生成计划。目标清楚后依照正常 Plan 模式输出实施计划，不另生成 JSON 编排。"),
+            Self::HypernovaWrite{instructions,..}=>Some(instructions),
+            _=>None,
+        }
+    }
+    fn reuse_context(&self)->bool{!matches!(self,Self::HypernovaReport{..})}
     async fn validate(&self,state:&AppState,session:&AgentChatSession,tool:Option<&str>)->Result<(),String>{
         match self{
             Self::Normal=>Ok(()),
+            Self::HypernovaAlign{claim}=>super::hypernova::validate_alignment_scope(state,session,claim).await,
             Self::HypernovaWrite{claim,..}=>super::hypernova::validate_managed_scope(state,session,claim,tool).await,
             Self::HypernovaReport{revision}=>super::hypernova::validate_report_scope(state,session,revision).await,
         }
     }
 }
-pub(crate) fn append_hypernova_turn(config:&Path,id:&str,prompt:&str,reply:&str)->Result<(),String>{
-    let mut turns=load(config,id)?;
-    let uid=format!("{id}-hypernova-{}",now_ms());
-    turns.push(turn("user",uid.clone(),vec![text_block(prompt)]));
-    turns.push(turn("assistant",format!("{uid}-assistant"),vec![text_block(reply)]));
-    save(config,id,&turns)
+pub(crate) async fn run_hypernova_alignment(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,
+    model:&str,thinking:Option<&str>,goal:&str,claim:&str,trace:&TraceHandle)->Result<Value,String>{
+    worker::run_desktop_policy(app,state,session,prompt,Some(model),thinking,Some("readonly"),"plan",goal,trace,
+        RunPolicy::HypernovaAlign{claim:claim.into()}).await
 }
 pub(crate) async fn run_hypernova_managed(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,
-    model:&str,thinking:Option<&str>,network:bool,claim:&str,trace:&TraceHandle)->Result<Value,String>{
-    run_inner_policy(Some(app),state,session,prompt,Some(model),thinking,Some("yolo"),"default","",trace,Backend::app(app.clone()),
-        RunPolicy::HypernovaWrite{network,claim:claim.into()}).await
+    model:&str,thinking:Option<&str>,goal:&str,instructions:&str,claim:&str,trace:&TraceHandle)->Result<Value,String>{
+    worker::run_desktop_policy(app,state,session,prompt,Some(model),thinking,Some("yolo"),"default",goal,trace,
+        RunPolicy::HypernovaWrite{claim:claim.into(),instructions:instructions.into()}).await
 }
 pub(crate) async fn run_hypernova_report(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,
     model:&str,thinking:Option<&str>,revision:&str,trace:&TraceHandle)->Result<Value,String>{
-    {
-        let cfg=state.config.read().await;
-        if cfg.plugins.is_plugin_disabled("iris"){return Err("Iris 插件未启用".into());}
-    }
-    run_inner_policy(Some(app),state,session,prompt,Some(model),thinking,Some("readonly"),"default","",trace,Backend::app(app.clone()),
+    if state.config.read().await.plugins.is_plugin_disabled("iris"){return Err("Iris 插件未启用".into());}
+    worker::run_desktop_policy(app,state,session,prompt,Some(model),thinking,Some("readonly"),"default","",trace,
         RunPolicy::HypernovaReport{revision:revision.into()}).await
 }
 pub(crate) async fn run(app: &AppHandle, state: &AppState, session: &AgentChatSession,
@@ -999,21 +991,20 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     let thinking = exact_thinking(thinking,&plugin_cfg);
     let hypernova_exec = matches!(policy, RunPolicy::HypernovaWrite { .. });
     let mut defs = local_defs();
-    if cfg!(target_os="windows") && (app.is_some() || remote) && matches!(policy,RunPolicy::Normal) {defs.push(super::webdev::definition());}
+    if cfg!(target_os="windows") && (app.is_some() || remote) {defs.push(super::webdev::definition());}
     defs.extend(native::native_definitions(&cfg));
     if terminal {
         // These tools require a running Astrism desktop/panels; don't offer
         // a capability the terminal cannot actually fulfill.
         defs.retain(|d| !matches!(d["function"]["name"].as_str().unwrap_or_default(),
-            "iris_render" | "iris_edit_intent" | "galaxia_disperse" | "galaxia_handoff"));
+            "iris_render" | "iris_edit_intent" | "galaxia_disperse" | "galaxia_handoff" | "group_chat_send"));
     }
-    if !cfg.is_plugin_disabled("lumen") { defs.push(context::history_definition()); }
+    defs.push(context::history_definition());
+    if hypernova_exec { defs.push(super::hypernova::wake_definition()); }
     let mut defs = filter_defs(defs, &plugin_cfg, readonly)?;
     defs.retain(|d|policy.allows(d["function"]["name"].as_str().unwrap_or_default()));
     if !lsp::available(plugin_cfg.setting_str("lsp_servers"),&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
-    // Hypernova is restricted to its phase-specific catalog, not a deferred
-    // general catalog that might later activate Iris or delegation tools.
-    let mut catalog=if matches!(policy,RunPolicy::Normal){context::Catalog::new(defs,&plugin_cfg)}
+    let mut catalog=if policy.reuse_context(){context::Catalog::new(defs,&plugin_cfg)}
         else{context::Catalog::restricted(defs)};
     let backend = backend.native(NativeScope::new(Some(&session.cwd), &session.id));
     let model = model.filter(|m| !m.trim().is_empty()).ok_or("请先选择模型网关中的模型")?;
@@ -1033,11 +1024,11 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     let binding = context::prefix::fingerprint((
         &session.id, &session.cwd, model, thinking, effective_mode, collaboration_mode, terminal,
         &catalog.active, plugins::gateway::context_route(&cfg, model), lumen_scope.as_ref().map(|scope| &scope.view_id),
-        plugins::mirage::is_enabled_for_target(&cfg, "native"),
+        plugins::mirage::is_enabled_for_target(&cfg, "native"), policy.instructions(),
     ));
     let previous = context::prefix::take(&session.id)
-        .filter(|p| matches!(policy, RunPolicy::Normal) && p.accepts(binding));
-    let context::Prepared {mut messages, mut history, initial, mut updates} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,matches!(policy,RunPolicy::Normal),budget,trace,
+        .filter(|p| policy.reuse_context() && p.accepts(binding));
+    let context::Prepared {mut messages, mut history, initial, mut updates} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,policy.instructions(),true,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref())), previous).await?;
     if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
@@ -1046,8 +1037,8 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     turns.push(turn("assistant", assistant_id, Vec::new()));
     save(&state.config_path,&session.id,&turns)?;
     let mut checkpoint = match (lumen_scope.as_ref(), lumen_prior.as_ref()) {
-        (Some(scope),Some(prior)) => Some(plugins::lumen::aureole::TurnCheckpoint::begin(
-            &state.config_path,&session.id,scope.clone(),&user_id,cfg.lumen().max_trail_items,prior,&turns)?),
+        (Some(scope),Some(_)) => Some(plugins::lumen::aureole::TurnCheckpoint::begin(
+            &state.config_path,&session.id,scope.clone(),&user_id,cfg.lumen().max_trail_items)?),
         _ => None,
     };
     if remote && checkpoint.is_some(){worker::event("checkpoint",json!({"turn_id":user_id}));}
@@ -1061,7 +1052,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     // Some(true): the request was already over its window, so it was trimmed
     // first and the frozen snapshot must be refreshed after the write.
     let mut lumen_hook_pending: Option<bool> = None;
-    let normal = matches!(policy,RunPolicy::Normal);
+    let normal = true;
     let hook_prompt = if normal { crate::agent_hooks::LUMEN_NORMAL_COMPACTION_HOOK } else { crate::agent_hooks::LUMEN_COMPACTION_HOOK };
     let apply_compaction = |compactor: &mut context::compaction::Compactor, messages: &mut Vec<Value>,
         defs: &[Value], history: &mut context::History, turns: &[HerdrTurn],
@@ -1083,20 +1074,11 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     let mut effective_model=None;
     let mut effective_thinking=None;
     let mut effort_downgraded=false;
-    let mut deadline_warned=false;
-    const HYPERNOVA_STEP_BUDGET_SECS: u64 = 1800;
-    const HYPERNOVA_STEP_WARN_SECS: u64 = 1530;
+    let mut latest_plan=Value::Null;
     let mut reply = String::new();
     let mut usage = Value::Null;
     for round in 0usize.. {
         policy.validate(state,session,None).await?;
-        if hypernova_exec && !deadline_warned && started.elapsed().as_secs() >= HYPERNOVA_STEP_WARN_SECS {
-            deadline_warned = true;
-            let remain_mins = HYPERNOVA_STEP_BUDGET_SECS.saturating_sub(started.elapsed().as_secs()).div_ceil(60).max(1);
-            let warn = format!("[Hypernova 时间预算提醒] 距离当前步骤 30 分钟持续执行预算仅剩约 {remain_mins} 分钟，请尽快完成当前验证并收敛输出完整结果与剩余项。");
-            trace.stage("Hypernova", "时间预算收敛提醒", "active", warn.chars().count(), "已提醒模型收敛收尾", None);
-            messages.push(json!({"role":"system","content":warn}));
-        }
         let live_notes = if remote {worker::sync_state(state).await?} else {user_input::drain_live_notes(&session.id)};
         if !live_notes.is_empty() {
             let joined = live_notes.join("\n");
@@ -1140,7 +1122,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                     needs_compaction = compactor.should_compact(&messages,defs,model,thinking);
                 }
                 if needs_compaction {
-                    let write_requested = matches!(policy, RunPolicy::Normal)
+                    let write_requested = normal
                         && crate::agent_hooks::lumen_write_hook(&cfg, catalog.available("lumen_update_state"));
                     if write_requested {
                         messages.push(json!({"role":"system","content":hook_prompt}));
@@ -1216,6 +1198,8 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             }
             break;
         }
+        let response_reported_model = response.reported_model.clone();
+        let response_requested_model = response.model.clone();
         for tc in response.tool_calls {
             let id = format!("{user_id}-{round}-{calls}");
             calls += 1;
@@ -1262,7 +1246,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 Err(e) => Err(e),
             }};
             if remote {worker::refresh_config(state).await?;}
-            let (text,error) = match result {
+            let (mut text,error) = match result {
                 Ok(out) => {
                     let failed = serde_json::from_str::<Value>(&out).ok().is_some_and(|v|
                         v.get("ok").and_then(Value::as_bool)==Some(false));
@@ -1270,6 +1254,29 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 },
                 Err(err) => (compact(json!({"error":err})),true),
             };
+            let mut trail_files = Vec::<Value>::new();
+            if tc.name == "write_file" && !error {
+                if let Ok(mut result) = serde_json::from_str::<Value>(&text) {
+                    let hashes = result.as_object_mut().and_then(|obj| obj.remove("trail_hunks"))
+                        .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok()).unwrap_or_default();
+                    if let Some(path) = result["path"].as_str().filter(|_|crate::plugins::trail::provenance::enabled(state)) {
+                        let attribution = crate::plugins::trail::provenance::record(
+                            &state.config_path, &session.cwd, path, "native",
+                            response_reported_model.clone(), Some(response_requested_model.clone()),
+                            &session.id, turns.last().map(|t| t.id.clone()), &id, hashes, "atomic_write");
+                        if let Some(source) = attribution {
+                            trail_files.push(json!({"path":path,"kind":result["kind"].as_str().unwrap_or("update"),"attribution":source}));
+                            if let Some(block) = turns.last_mut().and_then(|turn| turn.blocks.last_mut()) {
+                                let mut preview: Value = block.input_preview.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| json!({}));
+                                preview["path"] = json!(path);
+                                preview["attribution"] = source;
+                                block.input_preview = Some(preview.to_string());
+                            }
+                        }
+                    }
+                    text = result.to_string();
+                }
+            }
             if tc.name=="write_file"&&!error{successful_writes+=1;}
             if matches!(tc.name.as_str(),"write_file"|"run_command")&&error{mutation_errors+=1;}
             if tc.name=="iris_render"&&!error{successful_iris+=1;}
@@ -1281,14 +1288,15 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                     if let Some(block) = turns.last_mut().and_then(|t| t.blocks.last_mut()) {
                         block.input_preview = Some(validated.to_string());
                     }
-                    emit_turn(app,remote,&session.id,"plan","",json!({"plan":validated["steps"]}));
+                    latest_plan=validated["steps"].clone();
+                    emit_turn(app,remote,&session.id,"plan","",json!({"plan":latest_plan}));
                     if terminal {
                         tui::show_plan(&validated);
                     }
                 }
             }
             trace.stage("Aureole 工具",&tc.name,if error{"error"}else{"active"},text.chars().count(),if error{"调用失败"}else{"调用成功"},None);
-            emit_turn(app,remote,&session.id,"tool",&text,json!({"phase":"end","toolCallId":id,"toolName":tc.name,"isError":error}));
+            emit_turn(app,remote,&session.id,"tool",&text,json!({"phase":"end","toolCallId":id,"toolName":tc.name,"isError":error,"files":trail_files}));
             if terminal {
                 tui::tool_result(&tc.name, &text, error);
             }
@@ -1296,7 +1304,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 "工具未执行或执行失败（详情见本轮回复）".into()
             } else if tc.name == "request_user_input" {
                 user_input::format_answers_preview(ui_args.as_ref(), &text)
-            } else if tc.name == "mirage_search" && matches!(policy, RunPolicy::Normal) {
+            } else if tc.name == "mirage_search" && policy.reuse_context() {
                 // This is an explicit memory retrieval, kept in the transcript
                 // so a subsequent turn can use it without querying again.
                 text.clone()
@@ -1329,7 +1337,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         }
     }
     save(&state.config_path,&session.id,&turns)?;
-    if matches!(policy, RunPolicy::Normal) {
+    if policy.reuse_context() {
         let prefix = context::prefix::Prefix::capture(binding, &turns, messages, updates, terminal);
         if remote { worker::return_prefix(prefix); }
         else { context::prefix::remember(&session.id, prefix); }
@@ -1342,7 +1350,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         "actual_thinking":if matches!(policy,RunPolicy::Normal){thinking.map(str::to_owned)}else{effective_thinking},
         "effort_downgraded":effort_downgraded,
         "agent_session_id":session.id,"duration_ms":started.elapsed().as_millis() as u64,"mode":"native-tools",
-        "successful_writes":successful_writes,"mutation_errors":mutation_errors,"successful_iris":successful_iris}))
+        "successful_writes":successful_writes,"mutation_errors":mutation_errors,"successful_iris":successful_iris,"plan":latest_plan}))
     }.await;
     if checkpoint.is_some() && state.config.read().await.plugins.is_plugin_disabled("lumen") {
         if let Some(mut cp)=checkpoint.take() { cp.suspend(); }
@@ -1368,26 +1376,13 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
 /// tools without a panel approval card. Mutations are unavailable in headless
 /// runs; requesting them must use a managed Native conversation.
 pub(crate) async fn headless(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, trace:&TraceHandle) -> Result<AgentTurnResult,String> {
-    headless_inner(state, cwd, model, thinking, prompt, false, trace, None, None).await
+    headless_inner(state, cwd, model, thinking, prompt, false, trace).await
 }
 
 pub(crate) async fn headless_collaboration(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, trace:&TraceHandle) -> Result<AgentTurnResult,String> {
-    headless_inner(state, cwd, model, thinking, prompt, true, trace, None, None).await
+    headless_inner(state, cwd, model, thinking, prompt, true, trace).await
 }
 
-pub(crate) async fn headless_hypernova_worker(
-    state: &AppState,
-    cwd: Option<&str>,
-    model: Option<&str>,
-    thinking: Option<&str>,
-    prompt: &str,
-    collaboration: bool,
-    trace: &TraceHandle,
-    worker: &super::hypernova::WorkerScope,
-    stream: Option<(&AppHandle, &str)>,
-) -> Result<AgentTurnResult, String> {
-    headless_inner(state, cwd, model, thinking, prompt, collaboration, trace, Some(worker), stream).await
-}
 async fn headless_inner(
     state: &AppState,
     cwd: Option<&str>,
@@ -1396,8 +1391,6 @@ async fn headless_inner(
     prompt: &str,
     collaboration: bool,
     trace: &TraceHandle,
-    worker: Option<&super::hypernova::WorkerScope>,
-    stream: Option<(&AppHandle, &str)>,
 ) -> Result<AgentTurnResult, String> {
     plugins::require_model_gateway(state).await?;
     let cfg = {
@@ -1406,8 +1399,7 @@ async fn headless_inner(
         cfg.plugins.clone()
     };
     let plugin_cfg=cfg.agent_config("native");
-    let hypernova_worker=worker.is_some();
-    let thinking=if hypernova_worker{thinking}else{exact_thinking(thinking,&plugin_cfg)};
+    let thinking=exact_thinking(thinking,&plugin_cfg);
     let cwd = cwd.ok_or("Aureole 需要工作目录")?;
     let root = base_tools::validate_safe_path(cwd,false,true)?;
     let cwd = root.to_string_lossy();
@@ -1418,9 +1410,6 @@ async fn headless_inner(
     if model.trim().is_empty() { return Err("请先选择 Aureole 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
     let mut defs=headless_defs(&plugin_cfg)?;
-    // Configured LSP is a local executable, not a network/OS sandbox. Keep
-    // autonomous read-only Hypernova workers to built-in reads.
-    if hypernova_worker{defs.retain(|d|d["function"]["name"]!="lsp_query");}
     if !lsp::available(plugin_cfg.setting_str("lsp_servers"),&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
     let _ = plugins::gateway::warm_context_window(&state.http, &cfg, &model).await;
     let budget = context::Budget::for_model(&cfg,&model);
@@ -1428,26 +1417,12 @@ async fn headless_inner(
         Some(tokio::task::spawn_blocking(move || super::project_arch::features::scope(&root))
             .await.map_err(|e| e.to_string())?)
     } else { None };
-    let lumen_prior = match (lumen_scope.as_ref(), worker) {
-        (Some(scope), Some(w)) => plugins::lumen::aureole::checked_state(&state.config_path, &w.session_id, scope).ok(),
-        _ => None,
-    };
-    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,false,budget,trace,
-        lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref())), None).await?;
+    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",None,false,budget,trace,
+        lumen_scope.as_ref().map(|s|(s,None)), None).await?;
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
         budget.window,cfg.lumen().aster_compaction_percent,false));
     for round in 0usize.. {
-        if let Some(w)=worker{super::hypernova::validate_worker_scope(state,&session.cwd,w).await?;}
-        let (stream_app, stream_sid) = match stream {
-            Some((a, s)) => (Some(a), s),
-            None => (None, ""),
-        };
-        let round_id = if stream_sid.is_empty() {
-            String::new()
-        } else {
-            format!("hn-{}-{round}", now_ms())
-        };
-        let sink = Sink { trace, round, app: stream_app, sid: stream_sid, round_id, stream_assistant:false, terminal:false, remote:false, actual_model:Default::default(), actual_thinking:Default::default(), estimated_request:AtomicUsize::new(0) };
+        let sink = Sink { trace, round, app: None, sid: "", round_id: String::new(), stream_assistant:false, terminal:false, remote:false, actual_model:Default::default(), actual_thinking:Default::default(), estimated_request:AtomicUsize::new(0) };
         if let Some(c)=&mut compactor {
             if c.should_compact(&messages,&defs,&model,thinking) {c.compact(&mut messages,&defs,&model,thinking,trace,None);}
         }else{context::compact_results(&mut messages,budget.tools);}
@@ -1466,7 +1441,6 @@ async fn headless_inner(
         }
         messages.push(context::assistant_message(&output));
         for tc in output.tool_calls {
-            if let Some(w)=worker{super::hypernova::validate_worker_scope(state,&session.cwd,w).await?;}
             let raw_args = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };
             let result = if !defs.iter().any(|d|d["function"]["name"].as_str()==Some(&tc.name)) { Err("不支持此工具".into()) }
                 else { match serde_json::from_str::<Value>(raw_args) {

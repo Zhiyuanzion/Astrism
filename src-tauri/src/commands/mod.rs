@@ -1,4 +1,5 @@
 pub(crate) mod aureole_agent;
+pub(crate) mod aureole_state;
 pub(crate) mod side_chat;
 pub(crate) mod project_terminal;
 pub(crate) mod webdev;

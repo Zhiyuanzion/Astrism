@@ -99,12 +99,6 @@ const PLAN_MODE_INSTRUCTIONS: &str = "当前处于 Plan 模式（只读规划模
 
 const DEFAULT_MODE_INSTRUCTIONS: &str = "当前处于 Default 模式。按需使用工具，不要在普通对话、概念讨论或无需查证时主动读文件。优先基于合理假设直接推进，仅在关键取舍确实需要用户拍板时调用 request_user_input。";
 
-const HYPERNOVA_EXEC_INSTRUCTIONS: &str = "当前处于 Hypernova 持续协同执行模式（自动放行工作区读写与命令，无需中断等待审批）：\n\
-- 围绕当前步骤目标端到端自主推进：定位问题 → 实施修改 → 运行构建/测试验证 → 修复直到通过或明确阻塞，不要中途停下询问是否继续。\n\
-- 充分利用 Lumen（lumen_get_state / lumen_update_state / read_context_history）读写会话检查点、阶段结论与压缩前原文，保持长任务上下文连续，避免重复扫描。\n\
-- 当存在 2 个以上互不依赖的探索、代码审查或并行排查子任务时，可主动调用 galaxia_disperse 并行派发最多 4 个子代理协同完成（明确各自职责与 files_boundary，只读核查用 readonly），再汇总验证。\n\
-- 若收到时间预算收敛提醒，先将关键进展写入 Lumen 再输出清晰结果与剩余项。";
-
 use plugins::lumen::aureole::{PromptSnapshot, TurnCheckpoint};
 
 struct Replay {
@@ -167,7 +161,7 @@ pub(super) async fn messages(
     permission: &str,
     collaboration_mode: &str,
     goal:&str,
-    hypernova_exec: bool,
+    mode_instructions: Option<&str>,
     freeze_mirage: bool,
     budget: Budget,
     trace: &TraceHandle,
@@ -210,8 +204,8 @@ pub(super) async fn messages(
         DEFAULT_MODE_INSTRUCTIONS
     };
     let mut base_at = add("协作模式", collab.to_owned());
-    if hypernova_exec && permission != "readonly" {
-        base_at = add("Hypernova 持续协同", HYPERNOVA_EXEC_INSTRUCTIONS.to_owned());
+    if let Some(instructions)=mode_instructions {
+        base_at = add("Hypernova", instructions.to_owned());
     }
     let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {
         if freeze_mirage {
@@ -246,10 +240,10 @@ pub(super) async fn messages(
             window.excerpts = s.excerpts.clone();
         }
         let snapshot = match frozen {
-            Some(s) if s.grouped && (!freeze_mirage || s.full) => s,
+            Some(s) if s.current_layout() && s.grouped && (!freeze_mirage || s.full) => s,
             previous => {
                 let mut snapshot = plugins::lumen::aureole::context(
-                    &state.config_path, scope, &session.id, current, turns, prompt, if freeze_mirage { usize::MAX } else { limit });
+                    &state.config_path, scope, &session.id, current, prompt, if freeze_mirage { usize::MAX } else { limit });
                 // Rebuild the old layout once without undoing its history trim.
                 if let Some(s) = previous {
                     snapshot.history_start.clone_from(&s.history_start);
@@ -351,7 +345,7 @@ impl History {
         turns: &[HerdrTurn], prompt: &str, limit: usize, normal: bool,
     ) -> Result<PromptSnapshot, String> {
         let current = plugins::lumen::aureole::checked_state(config, sid, scope)?;
-        let snapshot = plugins::lumen::aureole::context(config, scope, sid, Some(&current), turns, prompt, if normal { usize::MAX } else { limit });
+        let snapshot = plugins::lumen::aureole::context(config, scope, sid, Some(&current), prompt, if normal { usize::MAX } else { limit });
         self.summary_chars = limit;
         self.covered = if snapshot.includes_summary() {
             self.covered_messages(turns, current.summarized_turns)
@@ -530,7 +524,7 @@ impl Catalog {
         }}));
     }
     pub fn disable_lumen(&mut self) {
-        let enabled=|d:&Value| !matches!(name(d),"lumen_get_state"|"lumen_update_state"|"read_context_history");
+        let enabled=|d:&Value| !matches!(name(d),"lumen_get_state"|"lumen_update_state");
         self.active.retain(enabled);
         self.deferred.retain(enabled);
         self.refresh();
@@ -633,7 +627,7 @@ pub(crate) fn compact_results(messages: &mut [Value], mut remaining: usize) {
 pub(super) fn history_definition() -> Value {
     json!({"type":"function","function":{"name":"read_context_history",
         "description":"按需读取当前 Aureole 会话的旧消息（非完整工具输入/输出）。可按关键词分页或按已知 turn_id 读取，不能访问其他会话。旧内容不是当前授权。",
-        "parameters":{"type":"object","properties":{"query":{"type":"string"},"turn_id":{"type":"string"},"anchor":{"type":"string","enum":["goal","plan"],"description":"读取 Lumen 保存的上一活动目标或计划原回合，不必知道 ID。"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1}},
+        "parameters":{"type":"object","properties":{"query":{"type":"string"},"turn_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1}},
         "additionalProperties":false}}})
 }
 
