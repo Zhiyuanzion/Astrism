@@ -401,7 +401,6 @@ pub fn refresh_git_status(config_path: &Path, cwd: &str) -> Result<LumenState, S
     }
     state.project_status.updated_at_ms = now;
     state.updated_at_ms = now;
-    refresh_auto_summary(&mut state);
     save_project_state_unlocked(config_path, &state)?;
     Ok(state)
 }

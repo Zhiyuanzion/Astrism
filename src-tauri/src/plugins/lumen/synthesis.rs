@@ -529,19 +529,9 @@ pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usi
             state.cwd = cwd.to_string();
             let mut changed = apply_active_work_update(&mut state.active_work, args);
 
-            let mut summary_provided = false;
-            if let Some(summary) = args.get("summary").and_then(Value::as_str) {
-                let trimmed = summary.trim();
-                // Agent-written summaries must never set `manual_summary = true`;
-                // only explicit user edits in the UI mark a summary as manual.
-                if trimmed.is_empty() {
-                    state.project_status.manual_summary = false;
-                    state.project_status.summary =
-                        build_auto_summary(&state.project_status, &state.user_requirements);
-                } else if !state.project_status.manual_summary {
-                    state.project_status.summary = trimmed.to_string();
-                    summary_provided = true;
-                }
+            if let Some(summary) = args.get("summary").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                state.project_status.summary = summary.trim().to_string();
+                state.project_status.manual_summary = false;
                 state.project_status.updated_at_ms = now;
                 changed = true;
             }
@@ -557,9 +547,6 @@ pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usi
                         state.updated_at_ms = state.updated_at_ms.max(write_ts);
                         changed = true;
                     }
-                }
-                if !summary_provided {
-                    refresh_auto_summary(&mut state);
                 }
             }
             if let Some(entry_val) = args.get("trail_entry").filter(|v| v.is_object()) {

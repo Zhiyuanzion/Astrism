@@ -16,7 +16,9 @@ pub struct ProjectStatus {
     pub branch: String,
     pub dirty_files: Vec<String>,
     pub recent_commits: Vec<String>,
+    /// Rolling, cross-session project context. Git facts and work trail are separate.
     pub summary: String,
+    /// Origin of the latest write, not a lock on future compaction.
     pub manual_summary: bool,
     pub updated_at_ms: u64,
 }
@@ -292,34 +294,6 @@ pub fn sanitize_files(files: Vec<String>) -> Vec<String> {
         }
     }
     out
-}
-
-pub fn build_auto_summary(status: &ProjectStatus, requirements: &[UserRequirement]) -> String {
-    let mut parts = Vec::new();
-    if !status.branch.trim().is_empty() {
-        parts.push(format!("分支 {}", status.branch.trim()));
-    }
-    if !status.dirty_files.is_empty() {
-        parts.push(format!("{} 个未提交改动", status.dirty_files.len()));
-    } else if !status.branch.trim().is_empty() {
-        parts.push("工作区干净".to_string());
-    }
-    let active_count = requirements.iter().filter(|r| r.status == "active").count();
-    let paused_count = requirements.iter().filter(|r| r.status == "paused").count();
-    if active_count > 0 {
-        parts.push(format!("{active_count} 项进行中需求"));
-    }
-    if paused_count > 0 {
-        parts.push(format!("{paused_count} 项暂停"));
-    }
-    parts.join(" · ")
-}
-
-pub fn refresh_auto_summary(state: &mut LumenState) {
-    if !state.project_status.manual_summary {
-        state.project_status.summary =
-            build_auto_summary(&state.project_status, &state.user_requirements);
-    }
 }
 
 pub fn load_project_state_unlocked(config_path: &Path, cwd: &str) -> LumenState {

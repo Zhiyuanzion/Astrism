@@ -380,7 +380,6 @@ pub fn invoke<'a>(
                     ts
                 };
                 data.updated_at_ms = data.updated_at_ms.max(write_ts);
-                refresh_auto_summary(&mut data);
                 save_project_state_unlocked(&state.config_path, &data)?;
                 Ok(state_payload(&state.config_path, cfg, &data))
             }
@@ -412,7 +411,6 @@ pub fn invoke<'a>(
                 );
                 data.user_requirements.retain(|r| r.id != id);
                 data.updated_at_ms = data.updated_at_ms.max(deleted_at);
-                refresh_auto_summary(&mut data);
                 save_project_state_unlocked(&state.config_path, &data)?;
                 Ok(state_payload(&state.config_path, cfg, &data))
             }
@@ -429,12 +427,7 @@ pub fn invoke<'a>(
                 data.cwd = cwd;
                 let manual = args.manual.unwrap_or(!trimmed.is_empty());
                 data.project_status.manual_summary = manual;
-                if manual {
-                    data.project_status.summary = trimmed;
-                } else {
-                    data.project_status.summary =
-                        build_auto_summary(&data.project_status, &data.user_requirements);
-                }
+                data.project_status.summary = trimmed;
                 data.project_status.updated_at_ms = now;
                 data.updated_at_ms = now;
                 save_project_state_unlocked(&state.config_path, &data)?;
@@ -546,10 +539,10 @@ pub fn invoke<'a>(
                     .collect::<Vec<_>>()
                     .join("\n");
 
-                let system_prompt = r#"你是 Lumen 项目状态合成器。请根据项目的 Git 状态、最近工作轨迹、近期会话和已有需求，生成简洁准确的项目状态摘要和需求列表。
+                let system_prompt = r#"你是 Lumen 项目级上下文压缩器。summary 是跨会话持续积累、可供下一位 Agent 直接接续的项目上下文，不是近况日报。以前一份项目摘要为基础滚动合并：保留项目目的、已实现的主要功能及其实现方式/入口、关键架构和接口、重要决策与约定、已确认的缺口。只更新本次证据确实改变的内容，未改变的模块和长期约定照常保留。Git 状态、近期会话与工作轨迹是增量证据，不要将其原样复述为项目现状。旧摘要若只有 Git 状态或近期流水账，以已经掌握的真实项目内容建立摘要。若没有足够证据更新项目摘要，summary 留空；不要猜测未了解的模块。
 严格输出如下 JSON（不要附加任何多余解释或 Markdown 代码块）：
 {
-  "summary": "1-2句中文项目现状摘要（简洁具体，<=160字）",
+  "summary": "完整而精炼的滚动项目上下文，可分段；没有实质变化时留空",
   "next_action": "最优先的下一步具体动作（<=60字，没有可留空）",
   "waiting_on": "当前阻塞或等待事项（<=40字，没有留空）",
   "requirements": [
@@ -562,7 +555,7 @@ pub fn invoke<'a>(
 3. 严禁虚构不存在的改动或任务。"#;
 
                 let user_prompt = format!(
-                    "项目目录: {cwd}\nGit 分支: {}\n未提交文件 ({}):\n{}\n最近提交:\n{}\n\n已有 Active work:\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n\n已有摘要:\n{}\n\n已有需求:\n{}\n\n近期工作轨迹:\n{}\n\n近期会话:\n{}",
+                    "项目目录: {cwd}\nGit 分支: {}\n未提交文件 ({}):\n{}\n最近提交:\n{}\n\n已有 Active work:\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n\n上一份完整项目压缩上下文（必须滚动合并）:\n{}\n\n已有需求:\n{}\n\n近期工作轨迹:\n{}\n\n近期会话:\n{}",
                     current.project_status.branch,
                     current.project_status.dirty_files.len(),
                     current.project_status.dirty_files.iter().take(25).cloned().collect::<Vec<_>>().join("\n"),
@@ -570,7 +563,7 @@ pub fn invoke<'a>(
                     truncate_chars(&current.active_work.next_action, 120),
                     truncate_chars(&current.active_work.waiting_on, 80),
                     current.active_work.key_identifiers.join(", "),
-                    truncate_chars(&current.project_status.summary, 300),
+                    current.project_status.summary,
                     existing_reqs,
                     truncate_chars(&trail_text, 1600),
                     truncate_chars(&session_lines.join("\n"), 1800),
@@ -596,9 +589,10 @@ pub fn invoke<'a>(
                 let mut data = load_project_state_unlocked(&state.config_path, &cwd);
                 data.cwd = cwd;
                 let summary_hint = parsed.summary.clone();
-                if (!data.project_status.manual_summary || force) && !parsed.summary.is_empty() {
+                // Do not replace a newer project checkpoint that arrived during synthesis.
+                if data.project_status.summary == current.project_status.summary && !parsed.summary.is_empty() {
                     data.project_status.summary = parsed.summary;
-                    data.project_status.manual_summary = true;
+                    data.project_status.manual_summary = false;
                     data.project_status.updated_at_ms = now;
                 }
                 if !parsed.requirements.is_empty() || force {

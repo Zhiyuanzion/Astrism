@@ -1154,9 +1154,9 @@ fn fnv1a_64(text: &str) -> u64 {
 }
 
 /// Advice sent to the working agent at the actual context compaction point.
-pub(crate) const LUMEN_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：正在进行上下文压缩。请使用 lumen_update_state 保留后续工作所需的信息：现状 summary；任务 goal、requirements、active_work；轨迹 trail_entry（重要完成事项和真实验证依据）。只写有价值的变化，不重复自动记录的事实；完成后继续当前任务。";
+pub(crate) const LUMEN_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：正在进行上下文压缩。使用 lumen_update_state 保存有价值的变化。项目级 scope=project 的 summary 是跨会话滚动压缩上下文：项目目的、已实现功能与实现入口、架构/API、重要决策约定及已确认缺口。结合完整已有项目摘要更新，保留无变化内容（必要时用 lumen_get_state 读取）。不是近期操作列表；没有实质项目变化就省略 summary。会话级 scope=session 保存本次任务现状、原始目标、要求、下一步及阻塞；重要修改与验证记录在 trail_entry。完成后继续当前任务。";
 
-pub(crate) const LUMEN_NORMAL_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：压缩后你将无法直接看到早期对话。请使用 lumen_update_state 保存足以接续任务的信息：现状（实际实现、关键决策和用户约定）；任务（原始目标、验收条件、未完成事项和具体下一步）；轨迹（尝试过的方案、失败原因、修改位置、真实验证依据）。逐项对照原需求，实际验收条件全部满足才将同一需求 ID 标为 done；未验证或部分完成仍为 active，暂停则 paused。保持原始需求和新修改，不凭回复结束、文件写入或无关测试推断完成。随后继续当前任务。";
+pub(crate) const LUMEN_NORMAL_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：压缩后早期对话将不可直接见到，请用 lumen_update_state 保留接续所需信息。项目级 scope=project 的 summary 是整个项目跨会话累计的压缩上下文：项目目的、已实现功能与实现方式/入口、架构/API、关键决策和用户约定、已确认缺口。以前一份完整项目摘要为基础滚动合并（若看不到可用 lumen_get_state 读取），只改发生实质变化的部分，保留其他模块与约定；没有变化则省略 summary。不要把近期命令、提交、文件操作或会话进度写成项目总体摘要。旧摘要若只有 Git 状态或近期流水账，以已掌握的真实项目内容建立摘要，不猜测未了解模块。会话级 scope=session 保存本次任务现状、原始目标、验收条件、未完成事项和具体下一步；轨迹记录重要尝试、失败原因、修改位置和实际验证。逐项对照原需求，实际满足才更新同一需求 ID 为 done，未验证或部分完成仍为 active，暂停则 paused。随后继续当前任务。";
 
 pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> bool {
     available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen().fill_mode.as_str(), "agent" | "both")

@@ -821,11 +821,7 @@ function createProjectLumenController({
       <section class="lumen-card">
         <div class="lumen-card-head">
           <span class="lumen-card-title">项目现状</span>
-          ${
-            ps.manual_summary
-              ? `<button type="button" class="lumen-link-btn" data-reset-summary title="恢复根据 Git 与需求自动生成">恢复自动</button>`
-              : `<span class="lumen-card-meta">自动摘要</span>`
-          }
+          <span class="lumen-card-meta">项目压缩上下文</span>
         </div>
         <div class="lumen-meta-strip">
           <span class="lumen-badge is-mono">${ICONS.gitBranch}<span>${branch ? esc(branch) : "无 Git 分支"}</span></span>
@@ -833,9 +829,9 @@ function createProjectLumenController({
           <span class="lumen-badge is-accent">${activeCount} 项进行中</span>
         </div>
         <div class="lumen-field-group">
-          <textarea class="lumen-textarea" data-summary-input placeholder="输入项目当前状态摘要…">${esc(ps.summary || "")}</textarea>
+          <textarea class="lumen-textarea" data-summary-input placeholder="项目目的、功能与实现、关键约定、当前缺口…">${esc(ps.summary || "")}</textarea>
           <div class="lumen-field-foot">
-            <span>${ps.manual_summary ? "手动维护摘要" : "根据 Git 与需求自动生成"}</span>
+            <span>${ps.manual_summary ? "最后由用户编辑" : "随上下文压缩更新"}</span>
             <button type="button" class="lumen-save-btn" data-save-summary>保存摘要</button>
           </div>
         </div>
@@ -947,17 +943,6 @@ function createProjectLumenController({
         paint();
       } catch (err) {
         setStatus?.(`保存失败：${err?.message || err}`, "error");
-      }
-    });
-
-    bodyEl.querySelector("[data-reset-summary]")?.addEventListener("click", async () => {
-      try {
-        setStatus?.("正在恢复自动摘要…");
-        data = await lumen.setSummary({ cwd: path, summary: "", manual: false });
-        setStatus?.("已恢复自动摘要", "ok");
-        paint();
-      } catch (err) {
-        setStatus?.(`操作失败：${err?.message || err}`, "error");
       }
     });
 

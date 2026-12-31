@@ -158,7 +158,7 @@ export default function (pi) {
       scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("session")], { description: "Target layer (default project)" })),
       cwd: Type.Optional(Type.String({ description: "Optional absolute project directory" })),
       session_id: Type.Optional(Type.String({ description: "Optional session id" })),
-      summary: Type.Optional(Type.String({ description: "Project or session summary" })),
+      summary: Type.Optional(Type.String({ description: "Rolling whole-project context across sessions, or current session task summary; preserve unchanged project information" })),
       goal: Type.Optional(Type.String({ description: "Session goal (scope=session only)" })),
       requirements: Type.Optional(
         Type.Array(

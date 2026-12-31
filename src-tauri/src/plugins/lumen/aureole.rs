@@ -293,6 +293,10 @@ pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&
     let mut status = Vec::new();
     let mut tasks = Vec::new();
     let mut trail = Vec::new();
+    let project = load_project_state(config, &scope.cwd);
+    if normalize_cwd(&project.cwd) == scope.cwd {
+        field(&mut status, "项目压缩上下文", &project.project_status.summary);
+    }
     if let Some(s) = current {
         field(&mut status, "会话摘要", &s.summary);
         field(&mut tasks, "Lumen 会话目标", &s.goal);
@@ -314,9 +318,7 @@ pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&
         trail_lines(&mut trail, &s.trail);
     }
     let links = features::session_feature_links(config, scope, sid).unwrap_or_default();
-    let project = load_project_state(config, &scope.cwd);
     if normalize_cwd(&project.cwd) == scope.cwd {
-        field(&mut status, "项目摘要", &project.project_status.summary);
         field(&mut status, "分支", &project.project_status.branch);
         if !project.project_status.dirty_files.is_empty() {
             status.push(format!("未提交文件：{} 个", project.project_status.dirty_files.len()));

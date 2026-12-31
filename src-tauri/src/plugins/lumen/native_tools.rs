@@ -132,7 +132,7 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
         name: "lumen_get_state", plugin: "lumen", native_only: false, project: true,
         schema: || json!({
             "name": "lumen_get_state",
-            "description": "读取指定项目（缺省继承当前会话项目目录）的 Lumen 状态（项目 Git 现状、用户需求、工作轨迹、架构缓存）及压缩提示词摘要。",
+            "description": "读取指定项目（缺省继承当前会话项目目录）的 Lumen 状态（跨会话滚动项目摘要、Git 实时信息、用户需求、工作轨迹、架构缓存）及压缩提示词摘要。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -177,7 +177,7 @@ pub(super) const TOOLS: &[RegisteredTool] = &[
                     },
                     "summary": {
                         "type": "string",
-                        "description": "项目或会话摘要（项目级传空字符串可恢复 Git 自动摘要）"
+                        "description": "项目级为跨会话滚动压缩上下文（项目目的、功能、实现方式、架构、约定、缺口），结合旧摘要更新并保留未改变的信息；会话级为当前任务接续摘要。没有变化就省略此字段。"
                     },
                     "goal": {
                         "type": "string",

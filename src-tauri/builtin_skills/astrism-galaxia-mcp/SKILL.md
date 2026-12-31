@@ -110,7 +110,7 @@ description: 使用 Astrism 内置 MCP 服务器（astrism）进行 Galaxia 多 
   - `scope`：`"project"`（默认）或 `"session"`
   - `cwd`：项目目录绝对路径（缺省继承当前会话项目目录）
   - `session_id`：会话 ID（缺省自动读取 `X-Hub-Session-Id`）
-  - `summary`：项目或会话摘要（项目级传空字符串可恢复 Git 自动摘要）
+  - `summary`：跨会话滚动项目压缩上下文（目的、主要功能及实现、架构、决策约定、缺口；保留不变内容），或本次会话接续摘要；没有实质变化时省略
   - `goal`：仅 `scope: "session"` 有效，会话核心目标
   - `requirements`：数组 `{ id?, title, detail?, status: "active" | "done" | "paused" }`（按 `id` 或标题忽略大小写匹配更新，否则新增）
   - `trail_entry`：`{ title, detail?, files?, kind?: "git"|"edit"|"chat"|"galaxia"|"manual", actor? }`

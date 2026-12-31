@@ -22,7 +22,7 @@ function defaultStore() {
             "cf07210 feat: register the bundled Swarm MCP skill and update agent port",
             "345de4c feat: composer predictions, Swarm Hive plugin, LaTeX math render",
           ],
-          summary: "分支 feat/stella-galaxia · 3 个未提交改动 · 2 项进行中需求",
+          summary: "Astrism 是本地优先的多 Agent 工作台。Herdr 管理会话，Stella 负责协调；Lumen 提供项目级共享上下文、需求和轨迹。项目与会话数据按各自粒度隔离。当前正在完善 Lumen 与 Stella、Spark 的衔接。",
           manual_summary: false,
           updated_at_ms: now - 45_000,
         },
@@ -196,17 +196,6 @@ function buildPayload(project, params = {}) {
   };
 }
 
-function autoSummary(project) {
-  const ps = project.project_status;
-  const parts = [];
-  if (ps.branch) parts.push(`分支 ${ps.branch}`);
-  if (ps.dirty_files.length) parts.push(`${ps.dirty_files.length} 个未提交改动`);
-  else if (ps.branch) parts.push("工作区干净");
-  const active = project.user_requirements.filter((r) => r.status === "active").length;
-  if (active) parts.push(`${active} 项进行中需求`);
-  return parts.join(" · ");
-}
-
 export function preview(command, params = {}) {
   const store = loadStore();
   switch (command) {
@@ -216,9 +205,6 @@ export function preview(command, params = {}) {
       const p = ensureProject(store, params.cwd);
       p.project_status.updated_at_ms = Date.now();
       p.updated_at_ms = Date.now();
-      if (!p.project_status.manual_summary) {
-        p.project_status.summary = autoSummary(p);
-      }
       saveStore(store);
       return buildPayload(p, params);
     }
@@ -238,7 +224,6 @@ export function preview(command, params = {}) {
       };
       if (idx >= 0) p.user_requirements[idx] = item;
       else p.user_requirements.unshift(item);
-      if (!p.project_status.manual_summary) p.project_status.summary = autoSummary(p);
       p.updated_at_ms = now;
       saveStore(store);
       return buildPayload(p, params);
@@ -246,7 +231,6 @@ export function preview(command, params = {}) {
     case "deleteRequirement": {
       const p = ensureProject(store, params.cwd);
       p.user_requirements = p.user_requirements.filter((r) => r.id !== params.id);
-      if (!p.project_status.manual_summary) p.project_status.summary = autoSummary(p);
       p.updated_at_ms = Date.now();
       saveStore(store);
       return buildPayload(p, params);
@@ -256,7 +240,7 @@ export function preview(command, params = {}) {
       const summary = String(params.summary || "").trim();
       const manual = params.manual !== undefined ? Boolean(params.manual) : Boolean(summary);
       p.project_status.manual_summary = manual;
-      p.project_status.summary = manual ? summary : autoSummary(p);
+      p.project_status.summary = summary;
       p.project_status.updated_at_ms = Date.now();
       p.updated_at_ms = Date.now();
       saveStore(store);
@@ -398,8 +382,7 @@ export function preview(command, params = {}) {
     case "synthesizeProject": {
       const p = ensureProject(store, params.cwd);
       const now = Date.now();
-      p.project_status.summary = `${autoSummary(p)}（预览模拟 AI 合成）`;
-      p.project_status.manual_summary = true;
+      // Browser preview cannot perform a real synthesis; preserve existing context.
       p.project_status.updated_at_ms = now;
       p.updated_at_ms = now;
       saveStore(store);

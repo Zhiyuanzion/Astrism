@@ -117,49 +117,15 @@ pub fn format_state_prompt(state: &LumenState, max_chars: usize) -> String {
             "\n\n## 项目现状\n"
         };
         let mut section = String::from(header);
+        if !ps.summary.trim().is_empty() {
+            section.push_str(ps.summary.trim());
+            section.push('\n');
+        }
         if !ps.branch.trim().is_empty() {
             section.push_str(&format!("- 分支：{}\n", ps.branch.trim()));
         }
-        if !ps.summary.trim().is_empty() {
-            section.push_str(&format!(
-                "- 摘要：{}\n",
-                ps.summary.trim().replace('\n', " ")
-            ));
-        }
         if !ps.dirty_files.is_empty() {
-            let preview = ps
-                .dirty_files
-                .iter()
-                .take(8)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            let extra = ps.dirty_files.len().saturating_sub(8);
-            if extra > 0 {
-                section.push_str(&format!(
-                    "- 未提交改动（{}）：{} 等\n",
-                    ps.dirty_files.len(),
-                    preview
-                ));
-            } else {
-                section.push_str(&format!(
-                    "- 未提交改动（{}）：{}\n",
-                    ps.dirty_files.len(),
-                    preview
-                ));
-            }
-        }
-        if !ps.recent_commits.is_empty() {
-            section.push_str("- 最近提交：");
-            let commits = ps
-                .recent_commits
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" | ");
-            section.push_str(&commits);
-            section.push('\n');
+            section.push_str(&format!("- 未提交改动：{} 个\n", ps.dirty_files.len()));
         }
         let budget = if has_reqs || has_trail {
             let share = (remaining * 55) / 100;
