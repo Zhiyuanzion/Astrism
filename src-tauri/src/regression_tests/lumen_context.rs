@@ -1,4 +1,4 @@
-use astrism_lib::plugins::lumen;
+use crate::plugins::lumen;
 use serde_json::json;
 use tempfile::TempDir;
 

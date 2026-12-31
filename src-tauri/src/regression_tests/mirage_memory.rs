@@ -1,6 +1,4 @@
-mod common;
-
-use astrism_lib::{
+use crate::{
     models::now_ms,
     plugins::{
         mirage::{self, MirageMemoryItem, MirageState},
@@ -27,7 +25,7 @@ fn sample_item(id: &str, content: &str, pinned: bool) -> MirageMemoryItem {
 
 #[tokio::test]
 async fn mirror_stella_clear_wipes_memories_and_advances_watermark() {
-    let (_dir, state) = common::test_state();
+    let (_dir, state) = super::test_state();
     {
         let mut guard = state.mirage_state.write().await;
         guard.items.push(sample_item("m1", "记住偏好", true));
@@ -65,12 +63,14 @@ fn mirage_search_and_prompt_injection_respect_state_and_config() {
     assert_eq!(hits[0].item.id, "m1");
 
     let mut cfg = PluginConfig::default();
-    cfg.mirage.apply_agents.insert("codex".to_string(), false);
-    assert!(mirage::prompt_for_target(&cfg, &ms, "codex").is_none());
+    let mut memory_cfg = cfg.mirage();
+    memory_cfg.apply_agents.insert("codex".to_string(), false);
+    cfg.set_mirage(memory_cfg.clone());
+    assert!(mirage::context_index(&cfg, &ms, "codex").is_empty());
 
-    cfg.mirage.apply_agents.insert("codex".to_string(), true);
-    let prompt = mirage::prompt_for_target(&cfg, &ms, "codex")
-        .expect("enabled mirage with summary should produce prompt");
+    memory_cfg.apply_agents.insert("codex".to_string(), true);
+    cfg.set_mirage(memory_cfg);
+    let prompt = mirage::context_index(&cfg, &ms, "codex");
     assert!(prompt.contains("简洁中文汇报"));
 }
 

@@ -1,6 +1,4 @@
-mod common;
-
-use astrism_lib::commands::stella::{self, tools};
+use crate::commands::stella::{self, tools};
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
@@ -31,7 +29,7 @@ fn work_mode_exposes_core_execution_and_session_tools() {
 
 #[tokio::test]
 async fn file_write_read_edit_search_and_command_roundtrip() {
-    let (_cfg_dir, state) = common::test_state();
+    let (_cfg_dir, state) = super::test_state();
     let workspace = TempDir::new().expect("workspace");
     let target = workspace.path().join("notes/demo.txt");
 
@@ -93,7 +91,7 @@ async fn file_write_read_edit_search_and_command_roundtrip() {
 
 #[tokio::test]
 async fn sensitive_files_and_writes_are_blocked() {
-    let (_cfg_dir, state) = common::test_state();
+    let (_cfg_dir, state) = super::test_state();
     let workspace = TempDir::new().expect("workspace");
 
     for name in [".env", ".env.local", "id_rsa", "credentials.json"] {
@@ -118,12 +116,12 @@ async fn sensitive_files_and_writes_are_blocked() {
 
 #[tokio::test]
 async fn manage_memory_add_list_delete_roundtrip() {
-    let (_cfg_dir, state) = common::test_state();
+    let (_cfg_dir, state) = super::test_state();
 
     let add_args = json!({
         "action": "add",
         "content": "项目默认使用 Rust + Tauri",
-        "tags": ["stack"]
+        "tag": "stack"
     });
     let (add_out, _) = tools::execute(&state, "manage_memory", &add_args.to_string())
         .await
@@ -135,17 +133,15 @@ async fn manage_memory_add_list_delete_roundtrip() {
         .expect("recall memory");
     assert!(recalled.contains("Rust + Tauri"));
 
-    let mem_id = {
-        let guard = state.stella_state.read().await;
-        assert_eq!(guard.memories.len(), 1);
-        guard.memories[0].id.clone()
-    };
+    let mem_id = serde_json::from_str::<serde_json::Value>(&add_out).unwrap()["id"]
+        .as_str().unwrap().to_owned();
 
     let del_args = json!({ "action": "delete", "id": mem_id });
     tools::execute(&state, "manage_memory", &del_args.to_string())
         .await
         .expect("delete memory");
-    assert!(state.stella_state.read().await.memories.is_empty());
+    let (recalled, _) = tools::execute(&state, "recall_memory", r#"{"query":"Rust"}"#).await.unwrap();
+    assert!(!recalled.contains("Rust + Tauri"));
 
     // Add again and verify clear
     tools::execute(&state, "manage_memory", &add_args.to_string())
@@ -154,7 +150,8 @@ async fn manage_memory_add_list_delete_roundtrip() {
     tools::execute(&state, "manage_memory", r#"{"action":"clear"}"#)
         .await
         .expect("clear memories");
-    assert!(state.stella_state.read().await.memories.is_empty());
+    let (recalled, _) = tools::execute(&state, "recall_memory", r#"{"query":"Rust"}"#).await.unwrap();
+    assert!(!recalled.contains("Rust + Tauri"));
 }
 
 #[test]
@@ -189,11 +186,11 @@ fn persisted_state_migrates_legacy_name_and_png_avatars() {
 
 #[tokio::test]
 async fn stella_uses_the_same_panel_session_and_lsp_state_as_the_ui() {
-    let (_cfg, state) = common::test_state();
+    let (_cfg, state) = super::test_state();
     let workspace = TempDir::new().unwrap();
     let cwd = workspace.path().to_string_lossy().into_owned();
     let sid = "chat-native-fixture";
-    state.agent_sessions.write().await.push(astrism_lib::commands::herdr::AgentChatSession {
+    state.agent_sessions.write().await.push(crate::commands::herdr::AgentChatSession {
         id: sid.into(), agent: "native".into(), cwd: cwd.clone(), title: "LSP diagnosis".into(),
         ..Default::default()
     });

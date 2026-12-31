@@ -1,4 +1,8 @@
-use astrism_lib::{
+mod lumen_context;
+mod mirage_memory;
+mod stella_tools;
+
+use crate::{
     commands::herdr::HerdClient,
     models::{AppState, HubConfig, StellaState},
     plugins::{mirage::MirageState, PluginEvents},

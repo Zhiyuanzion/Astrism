@@ -1,4 +1,6 @@
 mod agent_hooks;
+#[cfg(test)]
+mod regression_tests;
 pub mod worktrees;
 mod review_git;
 pub mod builtin_skills;
