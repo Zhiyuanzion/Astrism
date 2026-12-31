@@ -186,11 +186,9 @@ fn build(cfg: &Path, cwd: &str, req: &Value) -> Result<Packet, String> {
         if !names.insert(rel.clone()) {
             continue;
         }
-        if cue.stamp.size > MAX_FILE_BYTES {
-            skipped.push(rel.clone());
-            continue;
-        }
-        if let Some(content) = read_local(&root, rel) {
+        if let Some((abs_path, content)) = safe_path(&root, rel)
+            .and_then(|path| fs::read_to_string(&path).ok().map(|content| (path, content)))
+        {
             let ext = Path::new(rel)
                 .extension()
                 .and_then(|e| e.to_str())
@@ -200,13 +198,15 @@ fn build(cfg: &Path, cwd: &str, req: &Value) -> Result<Packet, String> {
                 rel_path: rel.clone(),
                 ext,
                 loc: content.lines().count(),
-                content,
+                abs_path,
                 component_id: String::new(),
             });
+        } else {
+            skipped.push(rel.clone());
         }
     }
     let evidence=cues.iter().enumerate().map(|(i,c)|{
-        let snippet=files.iter().find(|f|f.rel_path==c.e.path).map(|f|f.content.lines().skip(c.line.saturating_sub(1) as usize).take(4).map(|l|l.chars().take(160).collect::<String>()).collect::<Vec<_>>());
+        let snippet=files.iter().find(|f|f.rel_path==c.e.path).and_then(|f|fs::read_to_string(&f.abs_path).ok()).map(|content|content.lines().skip(c.line.saturating_sub(1) as usize).take(4).map(|l|l.chars().take(160).collect::<String>()).collect::<Vec<_>>());
         json!({"id":i,"file":c.e.path,"line":c.line,"symbol":c.symbol,"declaration":c.e.anchor.chars().take(240).collect::<String>(),"excerpt":snippet})
     }).collect::<Vec<_>>();
     let flow = serde_json::to_value(flow::analyze(&files, &names)).map_err(|e| e.to_string())?;

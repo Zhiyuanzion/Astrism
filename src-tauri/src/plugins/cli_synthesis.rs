@@ -14,7 +14,8 @@ static SESSION_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn scope_dir(config: &Path, provider: &str, configured: &str, scope: &str) -> PathBuf {
-    let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&(provider, configured, scope)).unwrap_or_default()));
+    let key: String = Sha256::digest(serde_json::to_vec(&(provider, configured, scope)).unwrap_or_default())
+        .iter().map(|b| format!("{b:02x}")).collect();
     config.parent().unwrap_or_else(|| Path::new(".")).join("synthesis_sessions").join(key)
 }
 
