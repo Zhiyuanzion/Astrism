@@ -55,6 +55,28 @@ Stella 可以在当前聊天中访问一个或多个明确相关的项目（例�
 
 主要入口：[Aureole 执行循环](src-tauri/src/commands/aureole_agent.rs)、[桌面 worker](src-tauri/src/commands/aureole_agent/worker.rs)、[TUI](src-tauri/src/commands/aureole_agent/tui.rs)、[工具公共实现](src-tauri/src/native_plugin_tools.rs)、[MCP Bridge](src-tauri/src/mcp_bridge.rs)、[Agent 适配器](src-tauri/src/plugins/agents/)、[市场包](market/)、[前端插件](src/plugins/)、[插件 SDK](sdk/)。
 
+### 2.1 插件 API 是扩展契约，不是开关
+
+**插件的判定标准：新增或改变某个插件的具体行为，应主要修改插件自己的代码及声明，而不是为这个插件往宿主的通用流程里增加专用分支。** 关闭或卸载后，其贡献的功能消失，宿主和其他插件照常运行，用户配置仍可保留。
+
+现状并非完全没有 API：[hub-plugin.d.ts](sdk/hub-plugin.d.ts) 已有 Manifest、activate/dispose、设置、存储、命令、事件、服务及 native 调用等前端扩展接口。Rust [Plugin host](src-tauri/src/plugins/mod.rs) 已有命令派发与配置、后台任务、启停登记。不过前端 [registry.js](src/plugins/registry.js) 和 [agents/shared.js](src/plugins/agents/shared.js) 仍静态导入各适配器；Rust 的 PLUGINS 也是编译期名单，配置结构含具体插件字段。市场的 [Kimi 包](market/agent-kimi/package-v1.json) 等目前下载的是可参与运行的能力及设置定义，实际协议实现仍随宿主编译和发布。Polarizer 仍由宿主在原生请求函数中直接按插件名分支调用。从这些事实看，目前是**编译期扩展 + 可下载的适配描述**，不是任意第三方功能可独立安装和升级的通用插件平台。
+
+演进现有 SDK 与宿主时，先补足实际缺失的扩展点，而不是建立第二套插件系统：
+
+| 宿主提供通用 API | 插件自行实现并注册 |
+|---|---|
+| Agent 注册、会话创建/恢复/发送/停止、标准事件、能力声明 | Codex/Kimi 等真实协议、模型列表、厂商参数映射、会话恢复策略 |
+| 共享设置、模型选择、强度选择和 UI 插槽 | Kimi 的三个实际档位、Codex 的专有选项、相应视觉样式和设置字段 |
+| 工具贡献和调用、项目/会话上下文、已有事件及服务 | 插件自己的工具定义、执行函数、数据读取与展示 |
+| 模型请求/响应扩展点（可声明顺序及适用路由） | Polarizer 的脱敏和还原算法；可选网关提供方的实际路由实现 |
+| activate/dispose、服务及事件注册注销、版本化设置与存储 | 插件的初始化、后台逻辑、资源清理、专有配置迁移 |
+
+上表是目标接口范围，不是已经实现的 API 清单。接口只需覆盖现有的真实需求；不要一开始设计巨大的通用协议。现有 Rust 仍编译成应用程序，可以保留集中注册表，但宿主经接口分发，实际行为留在插件模块，不需要把原生 Rust 拆成动态库或独立进程。确实需要市场独立下载并执行新的插件代码时，需要明确包入口、兼容 API 版本和真实加载方式；单纯下载一个 JSON 开关无法实现这一点。
+
+例：给 Kimi 增加模型或修改强度档位，应在 Kimi 插件修改能力或 UI contribution，通用选择器只消费这些声明；给 Polarizer 增加一类脱敏方式，应在 Polarizer 实现，宿主只运行已注册的请求处理扩展。若实现必须在多个公共页面、网关和调度器反复加 `if agent == "kimi"` 或 `if plugin == "polarizer"`，先完善对应扩展点。允许宿主为所有插件新增一个真正缺失的共用 API，并迁移现有实现；不允许把每个插件专属功能包装成一个专用 API 继续堆到宿主。
+
+实际验收：以一个插件新增或调整一项能力为例，确认其自身代码/包声明能够实现变更、通用 host 不需要具体插件逻辑，启停时服务和界面正确注册/注销，其他 Agent 不受影响。不要用“市场里出现卡片”“开关能切换”替代功能验收。
+
 ## 3. 上下文：固定、可变、可丢弃
 
 以下描述普通 Aureole 会话；外部 Agent 的内部上下文由各自运行时管理，Astrism 只能控制自己的注入和可观察事件。不要将普通会话的编排直接套到独立长任务模式。
