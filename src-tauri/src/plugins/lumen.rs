@@ -2732,6 +2732,22 @@ fn parse_trail_entry(val: &Value, id_prefix: &str, now: u64) -> Option<WorkTrail
     })
 }
 
+fn apply_active_work_update(work: &mut ActiveWork, args: &Value) -> bool {
+    let Some(update) = args.get("active_work").and_then(Value::as_object) else { return false; };
+    let before = work.clone();
+    if let Some(value) = update.get("next_action").and_then(Value::as_str) {
+        work.next_action = value.trim().to_owned();
+    }
+    if let Some(value) = update.get("waiting_on").and_then(Value::as_str) {
+        work.waiting_on = value.trim().to_owned();
+    }
+    if let Some(values) = update.get("key_identifiers").and_then(Value::as_array) {
+        work.key_identifiers = values.iter().filter_map(Value::as_str)
+            .map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    }
+    *work != before
+}
+
 /// Apply an agent-originated MCP update to either project-level or session-level Lumen state.
 pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, String> {
     let scope = args
@@ -2755,7 +2771,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             let _guard = io_lock(config_path)?;
             let mut state = load_project_state_unlocked(config_path, cwd);
             state.cwd = cwd.to_string();
-            let mut changed = false;
+            let mut changed = apply_active_work_update(&mut state.active_work, args);
 
             let mut summary_provided = false;
             if let Some(summary) = args.get("summary").and_then(Value::as_str) {
@@ -2828,7 +2844,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             if !cwd.is_empty() {
                 data.cwd = cwd.to_string();
             }
-            let mut changed = false;
+            let mut changed = apply_active_work_update(&mut data.active_work, args);
 
             if let Some(goal) = args.get("goal").and_then(Value::as_str) {
                 data.goal = goal.trim().to_string();

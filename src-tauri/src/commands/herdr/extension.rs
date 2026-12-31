@@ -153,7 +153,7 @@ export default function (pi) {
   pi.registerTool({
     name: "lumen_update_state",
     label: "Lumen Update State",
-    description: "Update project-level or session-level Lumen state (summary, goal, requirements, trail_entry, files).",
+    description: "Update project-level or session-level Lumen state (summary, goal, requirements, active_work, trail_entry, files).",
     parameters: Type.Object({
       scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("session")], { description: "Target layer (default project)" })),
       cwd: Type.Optional(Type.String({ description: "Optional absolute project directory" })),
@@ -170,6 +170,11 @@ export default function (pi) {
           })
         )
       ),
+      active_work: Type.Optional(Type.Object({
+        next_action: Type.Optional(Type.String()),
+        waiting_on: Type.Optional(Type.String()),
+        key_identifiers: Type.Optional(Type.Array(Type.String())),
+      })),
       trail_entry: Type.Optional(
         Type.Object({
           title: Type.Optional(Type.String()),

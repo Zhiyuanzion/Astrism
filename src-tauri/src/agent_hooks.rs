@@ -1153,21 +1153,33 @@ fn fnv1a_64(text: &str) -> u64 {
     hash
 }
 
+/// Turn-start guidance shared by native agents and MCP-enabled CLI agents.
+/// Only the agent already doing the work writes context; no extra model run.
+pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> Option<&'static str> {
+    (available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen.fill_mode.as_str(), "agent" | "both"))
+        .then_some("Lumen：当用户明确新目标或需求、任务有实质进展、方案改变、出现阻塞或完成一个阶段时，用 lumen_update_state 主动维护当前会话或项目。现状写 summary；任务写 goal、requirements、active_work（下一步、等待事项、关键标识）；轨迹用 trail_entry 记录有价值的已完成工作、真实验证与依据。仅更新有变化的字段，不重复记录 Git/工具已自动记录的事实，不为闲聊或无变化的回合写入。压缩或结束长任务前保留足够的接续信息。")
+}
+
 /// Build the static, session-invariant system prompt (Iris UI + MCP tools).
 /// Kept free of per-turn dynamic data so provider prompt caches stay warm.
 pub fn build_static_system_prompt(
     cfg: &crate::plugins::PluginConfig,
     has_mcp: bool,
 ) -> Option<String> {
-    if !cfg.is_plugin_disabled("iris") {
-        // `IRIS_UI_PROMPT_WITH_MCP` already lists all 8 MCP tools;
-        // avoid duplicating `ASTRISM_MCP_TOOLS_PROMPT` on top of it.
+    let mut prompt = if !cfg.is_plugin_disabled("iris") {
+        // The Iris prompt already lists the MCP tools.
         Some(crate::mcp_bridge::iris_ui_system_prompt(has_mcp).to_string())
     } else if has_mcp {
         Some(crate::mcp_bridge::astrism_mcp_tools_system_prompt().to_string())
     } else {
         None
+    };
+    if let Some(hook) = lumen_write_hook(cfg, has_mcp) {
+        let prompt = prompt.get_or_insert_with(String::new);
+        if !prompt.is_empty() { prompt.push_str("\n\n"); }
+        prompt.push_str(hook);
     }
+    prompt
 }
 
 /// Deduplicate dynamic turn context (`Lumen + Mirage`) per session.
@@ -1215,7 +1227,7 @@ pub fn commit_session_turn_context(session_id: &str, context: Option<&str>) {
 }
 
 /// Unified `TurnStart` context injection hook for Iris/MCP and Mirage.
-/// Lumen is intentionally NOT passively injected into agent prompts.
+/// Lumen write guidance is static; live project state is available on demand.
 /// Returns `(static_system_prompt, dynamic_memory_context)`.
 pub fn build_turn_context_hooks(
     _config_path: &Path,

@@ -814,7 +814,10 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         if matches!(name,"lumen_get_state"|"lumen_update_state"|"galaxia_disperse"|"galaxia_handoff"|"iris_edit_intent"|"iris_project_features"){
             verify_lumen_scope(&session.cwd,lumen_scope).await?;
         }
-        match backend.native_call(name, args, false).await? {
+        // Agent/both Lumen mode already opts into automatic local context
+        // maintenance. Do not ask again for each checkpoint update.
+        let lumen_context_write = name == "lumen_update_state" && !readonly && matches!(policy, RunPolicy::Normal);
+        match backend.native_call(name, args, lumen_context_write).await? {
             NativeCall::Executed(out) => return Ok(compact(out)),
             NativeCall::AwaitingConfirmation(args) => {
                 if readonly { return Err("当前对话为只读模式，工具未执行".into()); }
@@ -1044,7 +1047,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     } else { None };
     let lumen_prior = lumen_scope.as_ref().map(|s|
         plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
-    let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,matches!(policy,RunPolicy::Normal),budget,trace,
+    let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,matches!(policy,RunPolicy::Normal),matches!(policy,RunPolicy::Normal) && catalog.available("lumen_update_state"),budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
     if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
@@ -1119,7 +1122,10 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                     let limit = budget.lumen.min(cfg.lumen.max_prompt_chars);
                     let candidate = history.candidate(&state.config_path,&session.id,scope,&turns,prompt,limit)?;
                     if compactor.compact(&mut messages,&defs,model,thinking,trace,Some(&mut history)) {
-                        history.commit(candidate,&turns,limit,trace,&mut messages,cp,&user_id)?;
+                        history.commit(candidate,limit,trace,&mut messages,cp,&user_id)?;
+                        if !compacted && matches!(policy, RunPolicy::Normal) && crate::agent_hooks::lumen_write_hook(&cfg, catalog.available("lumen_update_state")).is_some() {
+                            messages.push(json!({"role":"system","content":"Lumen 压缩 Hook：如果任务状态已有实质变化，请通过 lumen_update_state 写入现状、任务和关键轨迹，供后续接续；随后继续当前工作。不需要重复已保存的信息。"}));
+                        }
                         compacted = true;
                     }
                 }
@@ -1377,7 +1383,7 @@ async fn headless_inner(
         (Some(scope), Some(w)) => plugins::lumen::aureole::checked_state(&state.config_path, &w.session_id, scope).ok(),
         _ => None,
     };
-    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,false,budget,trace,
+    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,false,false,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
         budget.window,cfg.lumen.aster_compaction_percent,false));

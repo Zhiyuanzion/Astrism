@@ -368,7 +368,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "lumen_update_state",
-            "description": "更新项目级（scope=\"project\"）或会话级（scope=\"session\"）的 Lumen 状态，支持写入摘要、会话目标、需求条目（按 id 或标题新增/更新）与工作轨迹。若用户将 Lumen 设为 model-only 自动填充模式，将返回提示且不覆盖状态。",
+            "description": "更新项目级（scope=\"project\"）或会话级（scope=\"session\"）的 Lumen 状态，支持写入现状摘要、会话目标、需求条目（按 id 或标题新增/更新）、下一步/等待事项/关键标识与工作轨迹。若用户将 Lumen 设为 model-only 自动填充模式，将返回提示且不覆盖状态。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -407,6 +407,15 @@ pub fn tool_definitions() -> Vec<Value> {
                                     "enum": ["active", "done", "paused"]
                                 }
                             }
+                        }
+                    },
+                    "active_work": {
+                        "type": "object",
+                        "description": "当前任务接续信息，仅更新提供的字段；空字符串或空数组清除对应字段",
+                        "properties": {
+                            "next_action": { "type": "string" },
+                            "waiting_on": { "type": "string" },
+                            "key_identifiers": { "type": "array", "items": { "type": "string" } }
                         }
                     },
                     "trail_entry": {
