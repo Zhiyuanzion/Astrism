@@ -4,7 +4,7 @@ import { store } from "../store.js";
 import {
   timelineFragment, groupToolSteps, updateToolGroupSummary, groupCommand,
   updateCommandSummary, showTimelineBody, updateStreamingThinkingNode, hydrateIris, normalizeTodoRows, extractPlanSteps,
-  partHtml, paintPlainStreamPart, deferToolOutput,
+  partHtml, paintPlainStreamPart, deferToolOutput, retainIrisBoost,
 } from "./herdr-messages.js";
 
 export function createStreamRenderer({
@@ -77,7 +77,7 @@ export function createStreamRenderer({
       const value = part.kind === "tool"
         ? entry.tools[part.index]
         : part.kind === "ui_widget"
-          ? `${part.content}|${part.rev || 0}`
+          ? part
           : part.kind === "plan"
             ? JSON.stringify(normalizeTodoRows(part.steps))
             : part.text ?? part.steps;
@@ -90,11 +90,23 @@ export function createStreamRenderer({
       if (part.kind === "tool" || old?.kind === "tool") toolsChanged = true;
       if (part.kind === "plan" || old?.kind === "plan") planChanged = true;
       if (part.kind === "text") {
+        // Once a closed Boost block is followed by a newline, subsequent
+        // plain deltas only need the Markdown renderer for the trailing text.
+        if (old?.boostTail && part.text.startsWith(old.boostTail.prefix)) {
+          const { prefix, body } = old.boostTail;
+          if (paintPlainStreamPart(body, part.text.slice(prefix.length))) {
+            old.value = value;
+            return;
+          }
+        }
         const node = old?.plain ? old.node : document.createElement("div");
         if (paintPlainStreamPart(node, part.text)) {
           if (!old?.plain) {
             node.className = "md-body";
-            if (old) old.node.replaceWith(node);
+            if (old) {
+              old.node.__irisHandle?.();
+              old.node.replaceWith(node);
+            }
             else view.parts.append(node);
           }
           view.nodes[i] = {kind: part.kind, value, node, plain: true};
@@ -110,7 +122,6 @@ export function createStreamRenderer({
       const fragment = timelineFragment(html || "<div></div>", bodies);
       const node = fragment.firstElementChild;
       if (old) {
-        old.node.__irisHandle?.dispose?.();
         const details = node.querySelector("details");
         const previous = old.node.querySelector("details");
         if (details && previous) {
@@ -122,7 +133,11 @@ export function createStreamRenderer({
             if (prevLog && nextLog) nextLog.open = prevLog.open;
           }
         }
-        old.node.replaceWith(node);
+        const move = retainIrisBoost([old.node], node);
+        old.node.before(node);
+        move?.();
+        old.node.__irisHandle?.();
+        old.node.remove();
       } else view.parts.append(node);
       node.__irisHandle = hydrateIris(node, makeIrisHydrateOptions(sid));
       const command = part.kind === "tool" && node.querySelector(".tl-command");
@@ -130,6 +145,13 @@ export function createStreamRenderer({
       const group = part.kind === "tool" && node.closest(".tl-tool-group");
       if (group) toolGroups.add(group);
       view.nodes[i] = {kind: part.kind, value, node};
+      if (part.kind === "text" && part.text.endsWith("\n") &&
+          node.lastElementChild?.matches(".iris-artifact") &&
+          node.lastElementChild.querySelector(".iris-boost-shell")) {
+        const body = document.createElement("div");
+        node.append(body);
+        view.nodes[i].boostTail = { prefix: part.text, body };
+      }
       if (part.kind === "tool" && value.phase === "end") {
         changesUpdated = true;
         completed.push(value);

@@ -3,6 +3,64 @@ import { escapeHtml as esc } from "../store.js";
 import { icon } from "./library-groups.js";
 import { agentSvg } from "./herdr-agents.js";
 import { resolveAgentDef } from "../../plugins/agents/shared.js";
+import { canonicalAgentKey } from "../../plugins/agents/shared.js";
+
+function kimiMoonPhase(thinking) {
+  const t = String(thinking || "").trim().toLowerCase();
+  if (t === "low" || t === "minimal") return "low";
+  if (t === "max" || t === "xhigh" || t === "ultra" || t === "persistent") return "max";
+  return "high";
+}
+
+let moonUid = 0;
+
+function kimiMoonOrb(thinking, running = false) {
+  const phase = kimiMoonPhase(thinking);
+  const uid = ++moonUid;
+  const label = phase === "low" ? "弦月 · Low" : phase === "max" ? "满月 · Max" : "半月 · High";
+  // Sync animation phase to wall clock and use native SVG user-unit animateTransform
+  // so 0 -> -40 matches translate(40 0) with exact 0px seam at any zoom/disc size.
+  const periodMs = running ? 7000 : 16000;
+  const durSec = (periodMs / 1000).toFixed(1);
+  const delaySec = -((Date.now() % periodMs) / 1000);
+  const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const spinAnim = reduced
+    ? ""
+    : `<animateTransform attributeName="transform" type="translate" from="0 0" to="-40 0" dur="${durSec}s" begin="${delaySec.toFixed(3)}s" repeatCount="indefinite"/>`;
+  // Reliable, zero-filter lunar phase mask (🌘 low / 🌗 high / 🌕 max) so WebView2 never drops it.
+  const shadow = phase === "low"
+    ? `<path class="kimi-moon-shadow" d="M20 2A18 18 0 0 1 20 38A10 18 0 0 1 20 2Z"/>`
+    : phase === "high"
+      ? `<path class="kimi-moon-shadow" d="M20 2A18 18 0 0 1 20 38Z"/>`
+      : "";
+  const maria = `<circle cx="9" cy="12" r="4" opacity=".28"/><circle cx="24" cy="9" r="2.6" opacity=".24"/>
+    <circle cx="15" cy="25" r="4.6" opacity=".26"/><circle cx="31" cy="21" r="3.4" opacity=".26"/>
+    <circle cx="6" cy="28" r="2.4" opacity=".22"/><circle cx="35" cy="12" r="2.2" opacity=".20"/>
+    <circle cx="22" cy="31" r="2.5" opacity=".20"/>`;
+  return `<span class="kimi-moon-orb" data-moon-phase="${phase}" title="Kimi · ${label}" aria-label="Kimi ${label}">
+    <svg class="kimi-moon-svg" width="32" height="32" viewBox="0 0 40 40" aria-hidden="true">
+      <defs>
+        <clipPath id="km-clip-${uid}"><circle cx="20" cy="20" r="18"/></clipPath>
+        <radialGradient id="km-lit-${uid}" cx="34%" cy="28%" r="76%">
+          <stop offset="0%" stop-color="var(--kimi-moon-hi, #ffffff)"/>
+          <stop offset="48%" stop-color="var(--kimi-moon-mid, #e4eeff)"/>
+          <stop offset="84%" stop-color="var(--kimi-moon-lo, #bfd4ff)"/>
+          <stop offset="100%" stop-color="var(--kimi-moon-edge, #96b4f5)"/>
+        </radialGradient>
+      </defs>
+      <circle cx="20" cy="20" r="18" fill="url(#km-lit-${uid})"/>
+      <g clip-path="url(#km-clip-${uid})">
+        <g class="kimi-moon-craters">
+          ${spinAnim}
+          <g>${maria}</g>
+          <g transform="translate(40 0)">${maria}</g>
+        </g>
+        ${shadow}
+      </g>
+      <circle class="kimi-moon-rim" cx="20" cy="20" r="17.5" fill="none"/>
+    </svg>
+  </span>`;
+}
 
 const TAU = Math.PI * 2;
 const labels = {

@@ -163,6 +163,90 @@
 .orbit-sun img, .orbit-disc img, .orbit-disc svg, .orbit-sun svg { width: 58%; height: 58%; object-fit: contain; border-radius: 24%; }
 .orbit-sun img:not([class]), .orbit-disc img.orbit-chief-avatar { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 
+/* Kimi Code · 星图与分光旋转月相球 (🌘 low / 🌗 high / 🌕 max，融入星图瓷蓝/曜石风格) */
+.kimi-moon-orb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 76%;
+  height: 76%;
+  border-radius: 50%;
+  overflow: hidden;
+  position: relative;
+  --kimi-moon-hi: #ffffff;
+  --kimi-moon-mid: #e4eeff;
+  --kimi-moon-lo: #bfd4ff;
+  --kimi-moon-edge: #96b4f5;
+}
+.orbit-disc .kimi-moon-svg,
+.orbit-sun .kimi-moon-svg {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: block;
+  flex: none;
+}
+.kimi-moon-craters {
+  fill: #4f6ec8;
+  will-change: transform;
+}
+.kimi-moon-shadow {
+  fill: rgba(28, 44, 96, 0.80);
+}
+.kimi-moon-rim {
+  stroke: rgba(96, 134, 232, 0.34);
+  stroke-width: 0.9;
+}
+.kimi-moon-orb[data-moon-phase="max"] {
+  filter: drop-shadow(0 0 5px rgba(96, 134, 245, 0.42));
+}
+.kimi-moon-orb[data-moon-phase="high"] {
+  filter: drop-shadow(0 0 3px rgba(96, 134, 245, 0.22));
+}
+:root[data-theme="dark"] .kimi-moon-orb {
+  --kimi-moon-hi: #fff4fa;
+  --kimi-moon-mid: #ffd6ea;
+  --kimi-moon-lo: #f49ac8;
+  --kimi-moon-edge: #d86ca8;
+}
+:root[data-theme="dark"] .kimi-moon-craters {
+  fill: #c95898;
+}
+:root[data-theme="dark"] .kimi-moon-shadow {
+  fill: rgba(34, 14, 38, 0.88);
+}
+:root[data-theme="dark"] .kimi-moon-rim {
+  stroke: rgba(249, 168, 212, 0.50);
+}
+:root[data-theme="dark"] .kimi-moon-orb[data-moon-phase="max"] {
+  filter: drop-shadow(0 0 6px rgba(244, 114, 182, 0.50));
+}
+:root[data-theme="dark"] .kimi-moon-orb[data-moon-phase="high"] {
+  filter: drop-shadow(0 0 3px rgba(244, 114, 182, 0.30));
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .kimi-moon-orb {
+    --kimi-moon-hi: #fff4fa;
+    --kimi-moon-mid: #ffd6ea;
+    --kimi-moon-lo: #f49ac8;
+    --kimi-moon-edge: #d86ca8;
+  }
+  :root[data-theme="auto"] .kimi-moon-craters {
+    fill: #c95898;
+  }
+  :root[data-theme="auto"] .kimi-moon-shadow {
+    fill: rgba(34, 14, 38, 0.88);
+  }
+  :root[data-theme="auto"] .kimi-moon-rim {
+    stroke: rgba(249, 168, 212, 0.46);
+  }
+  :root[data-theme="auto"] .kimi-moon-orb[data-moon-phase="max"] {
+    filter: drop-shadow(0 0 6px rgba(244, 114, 182, 0.50));
+  }
+  :root[data-theme="auto"] .kimi-moon-orb[data-moon-phase="high"] {
+    filter: drop-shadow(0 0 3px rgba(244, 114, 182, 0.30));
+  }
+}
 .orbit-node[data-node-kind=project] svg { fill: var(--blue-soft); stroke-width: 1.6; }
 .orbit-disc i {
   position: absolute;

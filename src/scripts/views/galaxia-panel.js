@@ -5,6 +5,7 @@ import { getPendingDispersion } from "./galaxia-dispersion.js";
 import { escapeHtml as esc } from "../store.js";
 import { hiveStatus, isAutonomousHive, memberDisplayMeta, renderHive } from "./galaxia.js";
 import { icon } from "./library-groups.js";
+import { getActiveSideBrowser } from "./side-browser.js";
 
 const HEAD_STATUS = {
   planning: { text: "规划中", tone: "running" },
@@ -250,6 +251,7 @@ export function installGalaxiaPanel(container, hooks) {
   let viewingRecord = false;
 
   function closeConflictingRightPanels() {
+    if (sidebar.closest("#side-browser-stage")) return;
     try {
       window.dispatchEvent(new CustomEvent("lumen:close-panel"));
     } catch {}
@@ -422,6 +424,7 @@ export function installGalaxiaPanel(container, hooks) {
     if (opening) closeConflictingRightPanels();
     if (opening && sidebar.hidden) previousFocus = document.activeElement;
     sidebar.hidden = false;
+    if (opening) getActiveSideBrowser()?.focusTab("panel:galaxia");
     trigger.setAttribute("aria-expanded", "true");
     const preferred = id || choices.get(owner);
     current = runs.find((r) => r.id === preferred) || runs[0];
@@ -460,6 +463,7 @@ export function installGalaxiaPanel(container, hooks) {
     current = runs.find((r) => r.id === preferred) || runs[0] || current;
     owner = scope.owner;
     sidebar.hidden = false;
+    getActiveSideBrowser()?.focusTab("panel:galaxia");
     trigger.setAttribute("aria-expanded", "true");
     const targetRun = detail.room || current || buildSessionRoom(scope, detail);
     updateHeader(current, detail.sessionTitle || scope.title, runs);

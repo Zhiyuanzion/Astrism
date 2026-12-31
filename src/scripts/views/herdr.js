@@ -5,6 +5,7 @@ import { taskNames } from "./project-tasks.js";
 import { installProjectTerminal } from "./project-terminal.js";
 import { installDevBrowser } from "./dev-browser.js";
 import { installSideChat } from "./side-chat.js";
+import { installSideBrowser } from "./side-browser.js";
 import { createHypernovaController, renderAureoleUserInput, renderHypernovaGoal, renderHypernovaPlan, renderHypernovaQuestions } from "./hypernova.js";
 import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
 import { openArchModal } from "./iris-arch.js";
@@ -55,7 +56,7 @@ import {
   renderSafeMarkdown, timelineFragment, showTimelineBody, assistantContent, hydrateIris,
   turnText, isSkillCommandText, renderTurnHtml, TODO_ICON_DONE, TODO_ICON_ACTIVE,
   TODO_ICON_PENDING, TODO_ICON_FAILED, normalizeTodoRows, extractPlanSteps, finishParts,
-  messageIcon, renderChatEntryHtml,
+  messageIcon, renderChatEntryHtml, retainIrisBoost,
 } from "./herdr-messages.js";
 import {
   AGENT_CATALOG_CACHE, THINKING_LABELS, shortModelName, formatSessionStamp, catalogKey,
@@ -396,29 +397,42 @@ export function initHerdrView(container, hooks = {}) {
           </div>
         </div>
       </div>
-      <div class="galaxia-resizer" id="galaxia-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Galaxia 宽度" tabindex="0"></div>
-      <aside id="galaxia-panel" hidden aria-label="Galaxia 实时协作"></aside>
-      <aside data-pro-only id="dev-browser-panel" hidden aria-label="开发浏览器">
-        <header><strong>开发浏览器</strong><button class="icon-mini-btn" data-browser-close aria-label="关闭浏览器">×</button></header>
-        <form><button type="button" class="icon-mini-btn" data-browser-nav="back" title="后退" aria-label="后退">‹</button>
-        <button type="button" class="icon-mini-btn" data-browser-nav="forward" title="前进" aria-label="前进">›</button>
-        <button type="button" class="icon-mini-btn" data-browser-nav="reload" title="刷新" aria-label="刷新">↻</button>
-        <input data-browser-url aria-label="浏览器地址" placeholder="http://localhost:3000"><button class="btn btn-sm" type="submit">打开</button></form>
-        <div data-browser-status role="status"></div><div data-browser-page></div>
-      </aside>
-      <aside id="herdr-sidechat" hidden aria-label="旁聊">
-        <header class="sidechat-header">
-          <strong>旁聊</strong>
-          <button type="button" class="btn btn-sm" data-sidechat-new title="基于当前主会话重新开始旁聊">新旁聊</button>
-          <button type="button" class="icon-mini-btn" data-sidechat-close aria-label="关闭旁聊">×</button>
+      <div class="side-browser-resizer" id="side-browser-resizer" role="separator" aria-orientation="vertical" aria-label="调整右侧栏宽度" tabindex="0"></div>
+      <aside id="side-browser" class="side-browser" hidden aria-label="右侧栏">
+        <header class="side-browser-bar">
+          <div class="side-browser-tabs" role="tablist" aria-label="侧栏标签页"></div>
+          <button type="button" class="side-browser-add" id="side-browser-add" aria-haspopup="menu" title="打开面板或工具" aria-label="打开面板或工具">+</button>
+          <div class="side-browser-actions">
+            <button type="button" class="side-browser-icon-btn" id="side-browser-collapse" title="收起右侧栏" aria-label="收起右侧栏">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+            </button>
+          </div>
         </header>
-        <div class="sidechat-meta" data-sidechat-meta></div>
-        <div class="sidechat-feed" data-sidechat-feed aria-live="polite"></div>
-        <div class="sidechat-composer">
-          <div role="status" class="sidechat-status" data-sidechat-status></div>
-          <textarea class="harness-textarea" data-sidechat-input aria-label="旁聊消息" placeholder="问个问题…" rows="3"></textarea>
-          <button type="button" class="btn btn-sm" data-sidechat-stop hidden>停止旁聊</button>
-          <button type="button" class="btn btn-sm btn-primary" data-sidechat-send>发送</button>
+        <div class="side-browser-stage" id="side-browser-stage">
+          <aside id="galaxia-panel" hidden aria-label="Galaxia 实时协作"></aside>
+          <aside data-pro-only id="dev-browser-panel" hidden aria-label="开发浏览器">
+            <header><strong>开发浏览器</strong><button class="icon-mini-btn" data-browser-close aria-label="关闭浏览器">×</button></header>
+            <form><button type="button" class="icon-mini-btn" data-browser-nav="back" title="后退" aria-label="后退">‹</button>
+            <button type="button" class="icon-mini-btn" data-browser-nav="forward" title="前进" aria-label="前进">›</button>
+            <button type="button" class="icon-mini-btn" data-browser-nav="reload" title="刷新" aria-label="刷新">↻</button>
+            <input data-browser-url aria-label="浏览器地址" placeholder="http://localhost:3000"><button class="btn btn-sm" type="submit">打开</button></form>
+            <div data-browser-status role="status"></div><div data-browser-page></div>
+          </aside>
+          <aside id="herdr-sidechat" hidden aria-label="旁聊">
+            <header class="sidechat-header">
+              <strong>旁聊</strong>
+              <button type="button" class="btn btn-sm" data-sidechat-new title="基于当前主会话重新开始旁聊">新旁聊</button>
+              <button type="button" class="icon-mini-btn" data-sidechat-close aria-label="关闭旁聊">×</button>
+            </header>
+            <div class="sidechat-meta" data-sidechat-meta></div>
+            <div class="sidechat-feed" data-sidechat-feed aria-live="polite"></div>
+            <div class="sidechat-composer">
+              <div role="status" class="sidechat-status" data-sidechat-status></div>
+              <textarea class="harness-textarea" data-sidechat-input aria-label="旁聊消息" placeholder="问个问题…" rows="3"></textarea>
+              <button type="button" class="btn btn-sm" data-sidechat-stop hidden>停止旁聊</button>
+              <button type="button" class="btn btn-sm btn-primary" data-sidechat-send>发送</button>
+            </div>
+          </aside>
         </div>
       </aside>
       </div>
@@ -1554,6 +1568,11 @@ export function initHerdrView(container, hooks = {}) {
     settings:() => hooks.openSettings?.(),effort:chooseEffort,fork:forkConversation,
     reference:{read:readReference,quote:quoteReference,openNew:openParallel},
   });
+  const sideBrowser = installSideBrowser(container, {
+    ctxMenu,
+    getPlusItems: () => library.overflowItems(),
+  });
+  container.querySelector("#side-browser-toggle")?.addEventListener("click", () => sideBrowser?.toggle());
   composerCardEl.addEventListener("attachment-change",scheduleSidebar);
 
   function observeComposerFit(footEl) {
@@ -2133,15 +2152,15 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   function upsertUiWidgetPart(parts, widgetPart) {
-    const list = Array.isArray(parts) ? [...parts] : [];
+    const list = Array.isArray(parts) ? parts : [];
     const idx = widgetPart.id ? list.findIndex((p) => p.kind === "ui_widget" && p.id === widgetPart.id) : -1;
     if (idx >= 0) {
       const prev = list[idx];
-      list[idx] = { ...widgetPart, rev: (prev.rev || 0) + 1 };
-    } else {
-      list.push(widgetPart);
+      if (prev.content === widgetPart.content && prev.html === widgetPart.html &&
+          prev.title === widgetPart.title && prev.tier === widgetPart.tier) return list;
+      return list.with(idx, widgetPart);
     }
-    return list;
+    return [...list, widgetPart];
   }
 
   function mergeHiveRoomsSnapshot(rooms) {
@@ -2485,6 +2504,7 @@ export function initHerdrView(container, hooks = {}) {
   let feed = null;
 
   function showChatEmpty(text) {
+    irisHydrateAbort?.abort();
     feed = null;
     chatPaneEl.innerHTML = `<div class="empty-state">${escapeHtml(text)}</div>`;
   }
@@ -2565,6 +2585,7 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   const persistedUiWidgetsBySession = new Map();
+  const widgetEntries = new WeakMap();
   const loadingUiWidgets = new Set();
 
   function ensurePersistedUiWidgets(sid) {
@@ -2608,7 +2629,7 @@ export function initHerdrView(container, hooks = {}) {
     const existingWidgetIds = new Set();
     logs.forEach((entry, index) => {
       if (terminalHasTranscript !== null && entry._pending) return;
-      const parts = entry.raw?.agent_meta?.parts;
+      const parts = entry.parts ?? entry.raw?.agent_meta?.parts;
       if (Array.isArray(parts)) {
         for (const p of parts) {
           if (p?.kind === "ui_widget" && p.id) existingWidgetIds.add(p.id);
@@ -2624,27 +2645,17 @@ export function initHerdrView(container, hooks = {}) {
     for (const w of persistedWidgets) {
       const wid = String(w?.widget_id || "");
       if (!wid || existingWidgetIds.has(wid)) continue;
-      const content = buildUiRenderBlock(w);
-      if (!content) continue;
+      existingWidgetIds.add(wid);
       const ts = Number(w.timestamp_ms) || 0;
-      const widgetPart = {
-        kind: "ui_widget",
-        id: wid,
-        title: String(w.title || "").trim(),
-        tier: String(w.tier || (w.html ? "boost" : "light")).toLowerCase(),
-        content,
-        spec: w.spec ?? null,
-        markup: typeof w.markup === "string" ? w.markup : "",
-        html: typeof w.html === "string" ? w.html : "",
-        timestamp_ms: ts,
-        rev: 0,
-      };
-      const entry = {
-        kind: "assistant",
-        content: "",
-        timestamp_ms: ts,
-        raw: { agent_meta: { tools: [], parts: [widgetPart] } },
-      };
+      let entry = widgetEntries.get(w);
+      if (!entry) {
+        const content = buildUiRenderBlock(w);
+        if (!content) continue;
+        const part = uiWidgetPart(w, content);
+        entry = { kind: "assistant", content: "", timestamp_ms: ts,
+          raw: { agent_meta: { tools: [], parts: [part] } } };
+        widgetEntries.set(w, entry);
+      }
       const at = ts
         ? rows.findIndex((r) => (r.entry?.timestamp_ms || Date.parse(r.turn?.timestamp)) > ts)
         : -1;
@@ -2680,18 +2691,25 @@ export function initHerdrView(container, hooks = {}) {
     const { el, rows: old } = feed;
     el.classList.toggle("is-sending", controls.active(sid) || legacyRun(sid));
     // Keep the common prefix, including open details, text selections and edits.
-    let start = 0;
-    while (start < rows.length && start < old.length) {
-      const prev = old[start];
-      const row = rows[start];
+    function reuseRow(row, prev) {
       if (row.call?.id !== prev.call?.id || row.entry !== prev.entry || row.content !== prev.content || row.index !== prev.index ||
-          row.note !== prev.note || row.earlier !== prev.earlier || !sameTurn(row.turn, prev.turn)) break;
+          row.note !== prev.note || row.earlier !== prev.earlier || !sameTurn(row.turn, prev.turn)) return false;
       row.el = prev.el;
-      start++;
+      row.empty = prev.empty;
+      return true;
     }
+    let start = 0;
+    while (start < rows.length && start < old.length && reuseRow(rows[start], old[start])) start++;
     if (start === old.length && start === rows.length) {
       if (activeStreams.has(sid)) streamRender(sid);
       return;
+    }
+    // History and persisted widgets can arrive after streaming has started.
+    // Keep the unchanged tail mounted when inserting rows ahead of it.
+    let end = rows.length, oldEnd = old.length;
+    while (end > start && oldEnd > start && reuseRow(rows[end - 1], old[oldEnd - 1])) {
+      end--;
+      oldEnd--;
     }
     const lastEntry = rows.at(-1).entry;
     const follow = fresh || nearBottom() || (lastEntry?._pending && lastEntry !== old.at(-1)?.entry);
@@ -2700,7 +2718,7 @@ export function initHerdrView(container, hooks = {}) {
     const sess = sessionFor(sid);
     const sessionAgent = sess?.agent || "";
     const sessionModel = sess?.model || "";
-    for (let i = start; i < rows.length; i++) {
+    for (let i = start; i < end; i++) {
       const row = rows[i];
       const prevRow = i > 0 ? rows[i - 1] : null;
       const prevText = prevRow?.turn?.role === "user"
@@ -2748,8 +2766,9 @@ export function initHerdrView(container, hooks = {}) {
     }
     const liveStreamPlan = latestPlanFromEntry(activeStreams.get(sid)?.entry);
     paintPinnedPlan(liveStreamPlan || latestPlanFromRows(rows), sid);
-    if (start === 0) resetIrisHydrateAbort();
-    hydrateIris(fragment, makeIrisHydrateOptions(sid));
+    if (fresh) resetIrisHydrateAbort();
+    const removed = old.slice(start, oldEnd).map(row => row.el);
+    const moveBoost = retainIrisBoost(removed, fragment);
     // When a stream finishes, keep any details the reader is inspecting open.
     const previous = old[start];
     if (previous?.entry?._pending && rows[start]?.entry?.raw?.agent_meta) {
@@ -2764,7 +2783,7 @@ export function initHerdrView(container, hooks = {}) {
       }
     }
     let next = fragment.firstElementChild;
-    for (let i = start; i < rows.length; i++) {
+    for (let i = start; i < end; i++) {
       if (rows[i].empty) continue;
       rows[i].el = next;
       if (rows[i].call && rows[i].call.id === old[i]?.call?.id) {
@@ -2780,8 +2799,18 @@ export function initHerdrView(container, hooks = {}) {
       }
       next = next.nextElementSibling;
     }
-    for (let i = start; i < old.length; i++) old[i].el?.remove();
-    el.append(fragment);
+    const anchor = rows.slice(end).find(row => row.el)?.el;
+    el.insertBefore(fragment, anchor || null);
+    moveBoost?.();
+    for (const node of removed) {
+      node?.__irisHandle?.();
+      for (const part of node?.querySelectorAll("[data-stream-parts] > *") || []) part.__irisHandle?.();
+      node?.remove();
+    }
+    for (let i = start; i < end; i++) {
+      const node = rows[i].el;
+      if (node) node.__irisHandle = hydrateIris(node, makeIrisHydrateOptions(sid));
+    }
     feed.rows = rows;
     if (fresh) chatPaneEl.replaceChildren(el);
     if (activeStreams.has(sid)) streamRender(sid);
@@ -4108,10 +4137,12 @@ export function initHerdrView(container, hooks = {}) {
     else appendLog(sid, prompt);
     appendLog(sid, pending);
     if (store.herdr.selectedSessionId === sid && activeSubView === "chat") renderConversation();
+    let resolvedModel = session.model || "";
     try {
       const state = past ? { id: sid, agent: session.agent, model: detailsBySessionId.get(sid)?.model || session.model } : session;
       if (!isAgentCatalogLoaded(session.agent)) await loadAgentCatalog(session.agent);
       const { model, thinking } = selection || composerSelection(state);
+      resolvedModel = model || resolvedModel;
       const extra = files.length ? [await stageFiles(files, session.agent, false, () => stream.cancelled)] : [];
       approvalMode ??= permissionFor(session.agent);
       if (approvalMode !== "inherit") {
@@ -4190,7 +4221,7 @@ export function initHerdrView(container, hooks = {}) {
       removePendingEntry(sid, pending);
       appendLog(sid, {
         kind: "error", content: String(err?.message || err), retryPrompt: planAcceptance ? undefined : prompt, timestamp_ms: Date.now(),
-        agent: session.agent || "", model: model || "",
+        agent: session.agent || "", model: resolvedModel,
         partial: pending.content || "",
         parts: pending.parts.filter(p => p.kind !== "tool" || pending.tools[p.index].phase === "end"),
         trailFiles: pending.trailFiles, trailCwd: session.cwd,
@@ -5655,6 +5686,20 @@ export function initHerdrView(container, hooks = {}) {
     if (activeSubView.startsWith("galaxia:")) subpanelPaneEl.__orchPaintSwarmFeed?.schedule?.({delegates: true});
   });
 
+  function uiWidgetPart(payload, content) {
+    return {
+      kind: "ui_widget",
+      id: String(payload.widget_id || `ui-${Date.now()}`),
+      title: String(payload.title || "").trim(),
+      tier: String(payload.tier || (payload.html ? "boost" : "light")).toLowerCase(),
+      content,
+      spec: payload.spec ?? null,
+      markup: typeof payload.markup === "string" ? payload.markup : "",
+      html: typeof payload.html === "string" ? payload.html : "",
+      timestamp_ms: Number(payload.timestamp_ms) || Date.now(),
+    };
+  }
+
   api.listen("hub-ui-render", ({ payload }) => {
     if (!payload) return;
     const content = buildUiRenderBlock(payload);
@@ -5670,21 +5715,12 @@ export function initHerdrView(container, hooks = {}) {
         else list.push(payload);
       }
     }
-    const widgetPart = {
-      kind: "ui_widget",
-      id: String(payload.widget_id || `ui-${Date.now()}`),
-      title: String(payload.title || "").trim(),
-      tier: String(payload.tier || (payload.html ? "boost" : "light")).toLowerCase(),
-      content,
-      spec: payload.spec ?? null,
-      markup: typeof payload.markup === "string" ? payload.markup : "",
-      html: typeof payload.html === "string" ? payload.html : "",
-      timestamp_ms: Number(payload.timestamp_ms) || Date.now(),
-      rev: 0,
-    };
+    const widgetPart = uiWidgetPart(payload, content);
     const stream = activeStreams.get(sid);
     if (stream?.entry) {
-      stream.entry.parts = upsertUiWidgetPart(stream.entry.parts, widgetPart);
+      const next = upsertUiWidgetPart(stream.entry.parts, widgetPart);
+      if (next === stream.entry.parts) return;
+      stream.entry.parts = next;
       if (store.herdr.selectedSessionId === sid && activeSubView === "chat") {
         streamRender(sid);
       }
@@ -5714,6 +5750,7 @@ export function initHerdrView(container, hooks = {}) {
             ...(prevEntry.content ? [{ kind: "text", text: prevEntry.content }] : []),
           ];
       const nextParts = upsertUiWidgetPart(baseParts, widgetPart);
+      if (nextParts === baseParts) return;
       // Clone entry reference so renderFeed prefix diff updates this message in place.
       logs[targetIdx] = {
         ...prevEntry,

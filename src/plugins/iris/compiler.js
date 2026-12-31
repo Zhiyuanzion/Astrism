@@ -1156,7 +1156,7 @@ export function parseUiSegments(raw, options = {}) {
       title: boostMeta?.title || "",
       widgetId: boostMeta?.widgetId || "",
       height: boostMeta?.height,
-      pending: streaming || isPartial,
+      pending: isPartial,
     });
     boostBuffer = [];
     boostMeta = null;

@@ -375,6 +375,10 @@ export function renderBoostHtml(html, options = {}) {
     nonce,
     theme: options.theme,
   });
+  const frameUrl = globalThis.__TAURI__?.core?.convertFileSrc?.("frame", "iris-boost");
+  const source = frameUrl
+    ? `src="${escapeAttr(frameUrl)}#${escapeAttr(nonce)}" data-iris-document="${escapeAttr(srcdoc)}"`
+    : `srcdoc="${escapeAttr(srcdoc)}"`;
 
   return `<section class="iris-boost-card iris-boost-shell" data-iris-boost-shell="true" data-iris-boost-nonce="${escapeAttr(nonce)}" data-iris-widget-id="${escapeAttr(widgetId)}" data-iris-session-id="${escapeAttr(sessionId)}" data-iris-boost-title="${escapeAttr(title)}">
     <header class="iris-boost-head">
@@ -384,6 +388,7 @@ export function renderBoostHtml(html, options = {}) {
       </div>
       <div class="iris-boost-head-actions">
         <span class="iris-boost-status" role="status" aria-live="polite" hidden></span>
+        <button type="button" class="iris-boost-auto" hidden>自动尺寸</button>
         <button type="button" class="iris-boost-icon-btn" data-iris-boost-reload title="重载沙箱组件" aria-label="重载沙箱组件">↻</button>
       </div>
     </header>
@@ -394,10 +399,70 @@ export function renderBoostHtml(html, options = {}) {
         sandbox="allow-scripts"
         referrerpolicy="no-referrer"
         style="height:${height}px"
-        srcdoc="${escapeAttr(srcdoc)}"
+        ${source}
       ></iframe>
     </div>
+    <button type="button" class="iris-boost-grip" aria-label="调整组件大小" title="拖动或用方向键调整大小，双击恢复自动尺寸"></button>
   </section>`;
+}
+
+function bindSize(shell, frame, session, widget, signal) {
+  const grip = shell.querySelector(".iris-boost-grip");
+  const reset = shell.querySelector(".iris-boost-auto");
+  if (!frame || !grip || !reset) return;
+  const card = shell.closest(".iris-artifact") || shell;
+  const key = session && widget && "astrism.iris.size.v1:" + JSON.stringify([session, widget]);
+  let drag, size;
+  function apply(width, height) {
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+    size = { width: Math.max(240, Math.round(width)), height: Math.max(BOOST_MIN_HEIGHT, Math.round(height)) };
+    card.style.setProperty("--iris-card-width", size.width + "px");
+    shell.style.setProperty("--iris-frame-height", size.height + "px");
+    reset.hidden = false;
+  }
+  function save() {
+    if (!key) return;
+    try {
+      if (size) localStorage.setItem(key, JSON.stringify(size));
+      else localStorage.removeItem(key);
+    } catch { /* Sizing also works without storage. */ }
+  }
+  function auto() {
+    size = null;
+    card.style.removeProperty("--iris-card-width");
+    shell.style.removeProperty("--iris-frame-height");
+    reset.hidden = true;
+    save();
+  }
+  try {
+    const saved = key && JSON.parse(localStorage.getItem(key));
+    if (saved) apply(saved.width, saved.height);
+  } catch { /* Ignore invalid saved dimensions. */ }
+  const dimensions = () => ({
+    width: card.offsetWidth, height: frame.offsetHeight,
+    max: card.parentElement.clientWidth,
+  });
+  grip.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || drag) return;
+    grip.setPointerCapture(event.pointerId);
+    drag = { ...dimensions(), x: event.clientX, y: event.clientY, id: event.pointerId };
+  }, { signal });
+  grip.addEventListener("pointermove", event => {
+    if (drag?.id !== event.pointerId) return;
+    apply(Math.min(drag.max, drag.width + event.clientX - drag.x), drag.height + event.clientY - drag.y);
+  }, { signal });
+  grip.addEventListener("lostpointercapture", () => { drag = null; save(); }, { signal });
+  grip.addEventListener("keydown", event => {
+    const step = event.shiftKey ? 50 : 10;
+    const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const { width, height, max } = dimensions();
+    apply(Math.min(max, width + delta[0]), height + delta[1]);
+    save();
+  }, { signal });
+  grip.addEventListener("dblclick", auto, { signal });
+  reset.addEventListener("click", auto, { signal });
 }
 
 const hydratedBoosts = new WeakMap();
@@ -416,6 +481,7 @@ export function hydrateBoostShell(shellEl, options = {}) {
   const statusEl = shellEl.querySelector(".iris-boost-status");
   const widgetId = options.widgetId || shellEl.getAttribute("data-iris-widget-id") || "";
   const sessionId = options.sessionId || shellEl.getAttribute("data-iris-session-id") || "";
+  bindSize(shellEl, iframe, sessionId, widgetId, signal);
 
   const loadState = () => {
     if (typeof options.loadState === "function") return options.loadState(sessionId, widgetId);
@@ -460,6 +526,7 @@ export function hydrateBoostShell(shellEl, options = {}) {
     postToFrame("iris:theme", { theme });
   };
 
+  let awaitingDocument = iframe?.hasAttribute("data-iris-document");
   const onMessage = (event) => {
     if (!iframe || event.source !== iframe.contentWindow) return;
     const data = event.data;
@@ -468,6 +535,13 @@ export function hydrateBoostShell(shellEl, options = {}) {
     }
 
     switch (data.type) {
+      case "iris:bootstrap":
+        if (awaitingDocument && event.origin === "null" && event.ports[0]) {
+          awaitingDocument = false;
+          event.ports[0].postMessage(iframe.dataset.irisDocument);
+          event.ports[0].close();
+        }
+        break;
       case "iris:ready":
         pushTheme();
         postToFrame("iris:state:load", { state: loadState() });
@@ -484,7 +558,7 @@ export function hydrateBoostShell(shellEl, options = {}) {
         break;
       case "iris:resize": {
         const nextH = clampBoostHeight(data.height, BOOST_DEFAULT_HEIGHT);
-        iframe.style.height = `${nextH}px`;
+        if (iframe.style.height !== `${nextH}px`) iframe.style.height = `${nextH}px`;
         break;
       }
       case "iris:action": {
@@ -514,8 +588,15 @@ export function hydrateBoostShell(shellEl, options = {}) {
   const onReload = (event) => {
     const btn = event.target?.closest?.("[data-iris-boost-reload]");
     if (!btn || !shellEl.contains(btn) || !iframe) return;
-    const currentSrcdoc = iframe.getAttribute("srcdoc") || "";
-    iframe.setAttribute("srcdoc", currentSrcdoc);
+    if (iframe.hasAttribute("data-iris-document")) {
+      awaitingDocument = true;
+      // A same-URL assignment with a fragment can be a hash navigation only.
+      const url = new URL(iframe.src);
+      url.searchParams.set("reload", createBoostNonce());
+      iframe.src = url.href;
+    } else {
+      iframe.srcdoc = iframe.srcdoc;
+    }
     showStatus("已重载沙箱");
   };
 

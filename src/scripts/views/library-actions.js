@@ -43,7 +43,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     <button type="button" class="library-icon project-action" data-pro-only id="library-git" title="Git · Commit / Push / 开 PR" hidden>Git</button>
     ${iconButton("files","浏览项目文件 (Ctrl+Shift+E)","folder")}
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
-    ${iconButton("more","更多操作","more",'aria-haspopup="menu"')}</div>`);
+    <button type="button" class="library-icon" id="side-browser-toggle" title="展开右侧栏" aria-label="切换右侧栏" aria-controls="side-browser" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg></button></div>`);
   // Keep the original controls as the single source of availability, state
   // and click behavior. Expose them from the existing overflow menu instead
   // of rendering individual toolbar buttons.
@@ -473,19 +473,18 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   $("#library-git").onclick = () => openGit(currentPath());
   $("#library-files").onclick = () => {if (currentPath()) openProjectFiles(currentPath());};
   $("#library-find").onclick = () => controls.openFind();
-  $("#library-more").onclick = e => {
+  const moreBtn = $("#library-more");
+  if (moreBtn) moreBtn.onclick = e => {
     const row = active();
-    const actions = overflowItems();
-    const items = row ? [...chatItems(row,false).filter(item =>
-      item.label !== "浏览项目文件" || !actions.some(a => a.label === "浏览项目文件")),
+    const items = row ? [...chatItems(row,false),
       menuItem("会话信息",controls.openInfo),split] : [];
     popup(e.currentTarget,row?.session.title || "工作区",[
-      ...actions,...(actions.length ? [split] : []),
       ...items,menuItem("查找会话",() => controls.openSearch(),"Ctrl+Shift+F"),
       menuItem("键盘快捷键",navigation.help,"Ctrl+/"),
     ]);
   };
   return {paint,topState,notify,chatItems,folderItems,sectionMenu,popup,reveal,migrate:navigation.migrate,
+    overflowItems,
     filter:() => filter, visit:navigation.visit, quickEntries:navigation.quickEntries,
     beforeOpen:navigation.beforeOpen,help:navigation.help,showArchive,
     pin:() => {const r = active();if (r) pin(r.key);},

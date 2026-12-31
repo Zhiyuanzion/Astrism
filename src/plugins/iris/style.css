@@ -907,6 +907,39 @@
   color: var(--ink);
 }
 
+.iris-boost-shell { position: relative; }
+.iris-boost-auto {
+  color: var(--ink-soft);
+  font-size: 12px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.iris-boost-auto:hover { color: var(--iris-accent); }
+.iris-boost-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: linear-gradient(135deg, transparent 46%, currentColor 47% 51%, transparent 52% 61%, currentColor 62% 66%, transparent 67%);
+  color: var(--ink-muted);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+.iris-boost-grip:hover, .iris-boost-grip:focus-visible { color: var(--iris-accent); }
+.iris-artifact.is-expanded :is(.iris-boost-grip, .iris-boost-auto) { display: none; }
+.iris-artifact:not(.is-expanded), .iris-boost-shell:not(.iris-artifact *) {
+  width: min(100%, var(--iris-card-width, 100%));
+}
+.iris-boost-shell:has(.iris-boost-auto:not([hidden])) .iris-boost-frame {
+  height: var(--iris-frame-height) !important;
+  max-height: none;
+  transition: none;
+}
+
 .iris-boost-frame-wrap {
   width: 100%;
   background: var(--surface-paper);
@@ -1065,7 +1098,7 @@
 }
 .iris-artifact.is-expanded .iris-boost-title { display: none; }
 .iris-artifact.is-expanded .iris-boost-frame-wrap { flex: 1; min-height: 0; }
-.iris-artifact.is-expanded .iris-boost-frame { height: 100% !important; min-height: 0; max-height: none; }
+.iris-artifact.is-expanded .iris-boost-shell .iris-boost-frame { height: 100% !important; min-height: 0; max-height: none; }
 .iris-artifact.is-expanded .iris-root { margin: 0; }
 
 .iris-artifact:not(.is-expanded) .iris-artifact-source { margin-top: 8px; }

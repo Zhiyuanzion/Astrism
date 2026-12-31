@@ -2,6 +2,7 @@ import { getService } from "../plugins/services.js";
 import { chatDisplay } from "../chat-display.js";
 import { extractDisplayMath, renderInlineMath } from "../latex-math.js";
 import { parseUserAttachments } from "./attachments.js";
+import { toolLabelByName } from "./tool-labels.js";
 import { withTrailFiles, changeCards } from "./herdr-changes.js";
 import { escapeHtml, formatTime } from "../store.js";
 
@@ -475,11 +476,6 @@ export function showTimelineBody(node) {
   deferredBodies.delete(node);
 }
 
-function toolLabelByName(name) {
-  const raw = String(name || "tool");
-  return TOOL_NAME_LABELS[raw.toLowerCase()] || raw;
-}
-
 function toolSummaryLine(name, rawInput) {
   if (rawInput == null || rawInput === "") return "";
   const args = typeof rawInput === "string" ? safeParseJson(rawInput) : rawInput;
@@ -658,6 +654,36 @@ function canOfferIrisEnhance(text, parts = []) {
   const clean = String(text || "");
   if (/<ui-boost\b|```iris-boost\b/i.test(clean)) return false;
   return clean.trim().length >= 220;
+}
+
+// Never connect a second srcdoc while reconciling the stream with its final
+// message. moveBefore keeps the browsing context, JS heap and focus alive.
+export function retainIrisBoost(previous, incoming) {
+  if (!Element.prototype.moveBefore || !incoming.querySelector(".iris-boost-shell")) return;
+  const available = new Map();
+  for (const root of previous) {
+    if (!root?.isConnected) continue;
+    for (const el of root.querySelectorAll(".iris-artifact[data-iris-artifact]")) {
+      if (!el.querySelector(".iris-boost-shell")) continue;
+      const key = el.dataset.irisArtifact;
+      if (!available.has(key)) available.set(key, []);
+      available.get(key).push(el);
+    }
+  }
+  const moves = [];
+  for (const next of incoming.querySelectorAll(".iris-artifact[data-iris-artifact]")) {
+    const live = available.get(next.dataset.irisArtifact)?.shift();
+    if (!live) continue;
+    const slot = document.createComment("iris");
+    next.replaceWith(slot);
+    moves.push([live, slot]);
+  }
+  return () => {
+    for (const [live, slot] of moves) {
+      slot.parentNode.moveBefore(live, slot);
+      slot.remove();
+    }
+  };
 }
 
 export function hydrateIris(container, options = {}) {
@@ -1108,19 +1134,6 @@ export function renderTurnHtml(turn, bodies, editable, options = {}) {
   }
   return `<div class="turn-assistant" data-role="assistant">${inner.join("")}</div>`;
 }
-
-const TOOL_NAME_LABELS = {
-  read: "读取",
-  apply_patch: "修改文件",
-  write: "写入",
-  edit: "编辑",
-  bash: "命令",
-  shell: "命令",
-  exec_command: "命令",
-  shell_command: "命令",
-  find: "查找",
-  herdr_delegate: "委派",
-};
 
 function safeParseJson(text) {
   try {

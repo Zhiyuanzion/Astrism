@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { appendFileActions, openFileContextMenu, releaseFilePreview, renderFileContent } from "./file-preview.js";
+import { getActiveSideBrowser } from "./side-browser.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import {
   agentMaxImageBytes,
@@ -244,6 +245,14 @@ function imageSrc(mime, data) {
 }
 
 export async function showAttachmentPreview(item) {
+  const sideBrowser = getActiveSideBrowser();
+  if (sideBrowser) {
+    return sideBrowser.openFilePreview(item, {
+      resolvePreview,
+      sizeLabel,
+      isAttachmentId: id => ID.test(id),
+    });
+  }
   const dialog = node("dialog", "panel-file-view");
   const head = node("header");
   const label = node("strong", "", item.name);

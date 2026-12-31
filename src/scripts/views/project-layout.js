@@ -26,7 +26,10 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
   const main=q(".harness-main"), pin=q("[data-pin-layout]");
   const buttons = {chat:q("[data-show-chat]"),source:q("[data-show-source]"),git:q("[data-show-git]")};
   let current, prefs, previous, restoring=false;
-  const panes=()=>({chat:main,source:q("#code-preview-panel"),git:q("#project-git-review")});
+  const panes=()=>{
+    const src=q("#code-preview-panel");
+    return {chat:main,source:src?.closest("#side-browser-stage")?null:src,git:q("#project-git-review")};
+  };
   const currentFiles=()=>projectFileLayout(current.cwd);
   function remember() {
     if (!current || restoring) return;
@@ -50,8 +53,8 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
     const elements=panes(), available=paneKeys.filter(name=>elements[name] && prefs[flag(name)]);
     if (!available.length) { prefs.chat=true; available.push("chat"); }
     if (!available.includes(prefs.focus)) prefs.focus=available[0];
-    const side = ["#galaxia-panel","#dev-browser-panel","#herdr-sidechat"].map(q)
-      .reduce((width,el)=>width+(!el?.hidden && el?.offsetWidth && getComputedStyle(el).position!=="absolute" ? el.offsetWidth : 0),0);
+    const side = ["#side-browser","#galaxia-panel","#dev-browser-panel","#herdr-sidechat"].map(q)
+      .reduce((width,el)=>width+(!el?.hidden && el?.offsetWidth && !el.closest("#side-browser-stage") && getComputedStyle(el).position!=="absolute" ? el.offsetWidth : 0),0);
     const width=Math.max(0,workspace.clientWidth-8-side);
     const visible=[prefs.focus];
     let remaining=width-minimum[prefs.focus];
@@ -119,7 +122,7 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
   for (const parent of [workspace,grid]) mutations.observe(parent,{childList:true});
   mutations.observe(consolePane,{attributes:true,attributeFilter:["hidden"]});
   const sizeObserver=new ResizeObserver(()=>apply());
-  for (const el of [workspace,q("#galaxia-panel"),q("#dev-browser-panel"),q("#herdr-sidechat")]) {
+  for (const el of [workspace,q("#side-browser"),q("#galaxia-panel"),q("#dev-browser-panel"),q("#herdr-sidechat")]) {
     if (el) sizeObserver.observe(el);
   }
   window.addEventListener("astrism:source-tabs",e=>{

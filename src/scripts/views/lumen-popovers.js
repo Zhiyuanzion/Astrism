@@ -135,6 +135,10 @@ function dispatchStarMap(detail) {
 }
 
 function findWorkspaceHost() {
+  const stage = document.getElementById("side-browser-stage");
+  if (stage instanceof HTMLElement && stage.isConnected) {
+    return stage;
+  }
   const candidates = document.querySelectorAll(".harness-workspace");
   for (const el of candidates) {
     if (el instanceof HTMLElement && el.getClientRects().length > 0) {
@@ -145,6 +149,7 @@ function findWorkspaceHost() {
 }
 
 function closeGalaxiaPanelIfOpen() {
+  if (document.getElementById("side-browser-stage")) return;
   const galaxiaPanel = document.getElementById("galaxia-panel");
   if (!galaxiaPanel || galaxiaPanel.hidden) return;
   const closeBtn = galaxiaPanel.querySelector("[data-galaxia-close], [data-close]");
@@ -287,6 +292,7 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
   const refreshLabel = layer === "project" ? "刷新 Git 状态" : "刷新会话状态";
 
   const workspace = findWorkspaceHost();
+  const inSideBrowser = workspace?.id === "side-browser-stage";
   const isFloating = !workspace;
 
   const resizer = document.createElement("div");
@@ -330,13 +336,13 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
   `;
 
   if (workspace) {
-    workspace.appendChild(resizer);
+    if (!inSideBrowser) workspace.appendChild(resizer);
     workspace.appendChild(panel);
   } else {
     document.body.appendChild(panel);
   }
 
-  const detachResizer = wirePanelResizer(workspace ? resizer : null, panel, workspace);
+  const detachResizer = wirePanelResizer(workspace && !inSideBrowser ? resizer : null, panel, workspace);
   const modelHost = panel.querySelector("[data-lumen-model-host]");
   const modeBadge = panel.querySelector("[data-lumen-mode-badge]");
   const closeBtn = panel.querySelector("[data-lumen-close]");

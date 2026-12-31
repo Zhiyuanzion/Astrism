@@ -26,6 +26,8 @@
   --tone-omp-bg: rgba(168, 163, 247, 0.18);
   --tone-dsh-fg: #5bd1d4;
   --tone-dsh-bg: rgba(91, 209, 212, 0.16);
+  --tone-kimi-fg: #f9a8d4;
+  --tone-kimi-bg: rgba(244, 114, 182, 0.18);
 
   /* Honeycomb canvas tokens — Deep Obsidian-Sapphire */
   --hex-grid-stroke: rgba(180, 194, 217, 0.08);

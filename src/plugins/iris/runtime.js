@@ -719,7 +719,9 @@ export function hydrateContainer(container, options = {}) {
     disposers.push(hydrateArtifact(container, options, renderArtifactPreview, hydratePreview));
   }
   for (const el of container.querySelectorAll(".iris-artifact")) {
-    disposers.push(hydrateArtifact(el, options, renderArtifactPreview, hydratePreview));
+    const release = hydrateArtifact(el, options, renderArtifactPreview, hydratePreview);
+    // A live preview may have moved to the next stream node.
+    disposers.push(() => { if (!el.isConnected || container.contains(el)) release(); });
   }
   return () => { for (const fn of disposers) fn(); };
 }

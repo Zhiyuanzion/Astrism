@@ -7,6 +7,7 @@ import { changeRelativePath, renderDiffElement } from "./herdr-changes.js";
 import { isProMode } from "../ui-prefs.js";
 import { mountIrisArch, openArchModal } from "./iris-arch.js";
 import { localFilePath, absoluteFilePath, openFileContextMenu, appendFileActions, releaseFilePreview, renderFileContent } from "./file-preview.js";
+import { getActiveSideBrowser } from "./side-browser.js";
 
 // Two independent IDE panels:
 // 1. #project-files-dock   — full-height right-hand project file tree + Iris architecture graph tab
@@ -683,6 +684,8 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
   if (activePreview) activePreview.close();
 
   const workspace = document.querySelector(".harness-workspace");
+  const sideStage = document.getElementById("side-browser-stage");
+  const inSideBrowser = Boolean(sideStage && sideStage.isConnected);
   const galaxiaResizer = workspace?.querySelector("#galaxia-resizer");
 
   const resizer = node("div", null, "code-preview-resizer");
@@ -868,6 +871,12 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
       copyBtn.disabled = expandBtn.disabled = true;
       editBtn.hidden = modeBtn.hidden = true;
       copyBtn.textContent = "复制";
+      if (inSideBrowser) {
+        const baseName = clean.split("/").pop() || clean;
+        const sb = getActiveSideBrowser();
+        sb?.updateTab("panel:code-preview", { title: baseName, subtitle: clean, fileName: baseName });
+        if (!restoring) sb?.focusTab("panel:code-preview");
+      }
       releaseFilePreview(previewEl);
       hint(previewEl, "正在读取…");
       if (isProMode()) window.dispatchEvent(new CustomEvent("astrism:source-focus",{detail:{root}}));
@@ -940,7 +949,7 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     }
   }
 
-  if (workspace) bindPaneGrip(resizer,panel,panel,"--cp-width",270,()=>workspace.clientWidth-260);
+  if (workspace && !inSideBrowser) bindPaneGrip(resizer,panel,panel,"--cp-width",270,()=>workspace.clientWidth-260);
 
   $("[data-close]").onclick = close;
   archBtn.onclick = () => openArchModal(root, { onOpenFile: (r,line) => void openCodePreview(root, r,{line}) });
@@ -990,7 +999,9 @@ export async function openCodePreview(cwd, relativePath, opts = {}) {
     }
   });
 
-  if (workspace) {
+  if (inSideBrowser) {
+    sideStage.append(panel);
+  } else if (workspace) {
     if (galaxiaResizer) {
       workspace.insertBefore(resizer, galaxiaResizer);
       workspace.insertBefore(panel, galaxiaResizer);
@@ -1086,17 +1097,26 @@ export async function openProjectFiles(cwd, relativePath = "") {
     return;
   }
 
-  // Toggle closed when clicking the project-files toolbar button again for the same root.
+  // Toggle or focus when clicking the project-files toolbar button again for the same root.
   if (activeDock && activeDock.key === key) {
+    const sb = getActiveSideBrowser();
+    if (sb && activeDock.panel?.closest("#side-browser-stage")) {
+      if (!sb.isOpen() || activeDock.panel.classList.contains("sb-tab-hidden")) {
+        sb.focusTab("panel:files");
+        return;
+      }
+    }
     activeDock.close();
     return;
   }
   if (activeDock) activeDock.close();
 
   const layout = document.querySelector(".herdr-layout");
-  const isDocked = Boolean(layout);
+  const sideStage = document.getElementById("side-browser-stage");
+  const inSideBrowser = Boolean(sideStage && sideStage.isConnected);
+  const isDocked = Boolean(layout) && !inSideBrowser;
 
-  const panel = node("aside", null, isDocked ? "project-files pf-dock" : "project-files pf-dock pf-floating");
+  const panel = node("aside", null, (isDocked || inSideBrowser) ? "project-files pf-dock" : "project-files pf-dock pf-floating");
   panel.id = "project-files-dock";
   panel.setAttribute("aria-label", "项目文件");
   panel.tabIndex = -1;
@@ -1518,7 +1538,9 @@ export async function openProjectFiles(cwd, relativePath = "") {
     }
   });
 
-  if (isDocked) {
+  if (inSideBrowser) {
+    sideStage.append(panel);
+  } else if (isDocked) {
     layout.append(panel);
     layout.classList.add("pf-dock-visible");
   } else {

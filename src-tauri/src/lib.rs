@@ -348,6 +348,15 @@ pub fn run() {
     let http = plugins::http_client();
 
     tauri::Builder::default()
+        // srcdoc inherits the desktop's script-src 'self'. Give only the
+        // sandboxed Boost document its own policy, never the application.
+        .register_uri_scheme_protocol("iris-boost", |_, _| {
+            tauri::http::Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'")
+                .body(include_bytes!("iris_frame.html").to_vec())
+                .unwrap()
+        })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
