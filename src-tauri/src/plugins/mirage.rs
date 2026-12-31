@@ -1919,13 +1919,9 @@ async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current: &M
         }
 
         let legacy = if allow_nexus {
-            let known_ids: HashSet<_> = current.items.iter().filter_map(|item| item.legacy_id.as_deref()).collect();
-            let known_contents: HashSet<_> = current.items.iter().map(|item| normalized_key(&item.content)).collect();
             nexus.memories.iter().filter_map(|mem| {
                 max_ts = max_ts.max(mem.created_at_ms);
-                (force || mem.created_at_ms > after || (!known_ids.contains(mem.id.as_str())
-                    && !known_contents.contains(&normalized_key(&mem.content))))
-                    .then(|| mem.clone())
+                (force || mem.created_at_ms > after).then(|| mem.clone())
             }).collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -3116,7 +3112,6 @@ pub(crate) async fn run_consolidation_cycle(
         && current.last_dream_at_ms > 0
         && digest.watermark_ms <= current.last_source_watermark_ms
         && digest.native_watermark_ms <= current.last_native_watermark_ms
-        && digest.legacy_memories.is_empty()
     {
         return Ok(false);
     }
