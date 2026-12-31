@@ -180,7 +180,7 @@ export interface ProjectRun {
   state:"running"|"success"|"failed"|"cancelled"; output?:string;
 }
 export interface ProjectProfile {
-  id:string; name:string; hide?: ("worktree"|"ide")[];
+  id:string; name:string; modeColor?:{light:string;dark:string}; hide?: ("worktree"|"ide")[];
   terminalKinds?: ("run"|"debug"|"build"|"test"|"shell")[];
   panes:{id:string;label:string;mount(root:HTMLElement,project:ProjectContext):MaybePromise<{refresh?():MaybePromise<void>;dispose?():void}|void>}[];
   onRun?(project:ProjectContext,event:ProjectRun):MaybePromise<void>;

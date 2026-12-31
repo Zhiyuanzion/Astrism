@@ -1,4 +1,4 @@
-import { cachedProjectProfile, loadProjectProfile } from "../plugins/projects.js";
+import { cachedProjectProfile, loadProjectProfile, selectedProjectMode, assignProjectProfile } from "../plugins/projects.js";
 import { installProjectLayout } from "./project-layout.js";
 import { isProMode } from "../ui-prefs.js";
 import { openLspSetup } from "./project-lsp.js";
@@ -3123,6 +3123,8 @@ export function initHerdrView(container, hooks = {}) {
 
     const parentCandidates = inferParentDirs();
     const defaultParent = parentCandidates[0] || "";
+    const creationProfile = selectedProjectMode();
+    let createdPath = "";
 
     const backdrop = document.createElement("div");
     backdrop.className = "hub-modal-backdrop";
@@ -3130,11 +3132,11 @@ export function initHerdrView(container, hooks = {}) {
     backdrop.innerHTML = `
       <form class="hub-modal" id="create-proj-form">
         <div class="hub-modal-head">
-          <h4>添加文件夹</h4>
+          <h4>${creationProfile ? "添加文件夹 · "+escapeHtml(creationProfile.name) : "添加文件夹"}</h4>
           <button type="button" class="icon-mini-btn" id="create-proj-close" title="关闭 (Esc)">✕</button>
         </div>
         <button type="button" class="btn" id="add-existing-folder">选择已有文件夹…</button>
-        <div class="folder-divider">或新建文件夹</div>
+        <div class="folder-divider">${creationProfile ? "或新建 "+escapeHtml(creationProfile.name)+" 项目" : "或新建文件夹"}</div>
         <div class="inline-field">
           <label for="create-proj-name">文件夹名称</label>
           <input class="input input-mono" id="create-proj-name" name="name" placeholder="例如 my-agent-app" required autocomplete="off" />
@@ -3156,7 +3158,7 @@ export function initHerdrView(container, hooks = {}) {
         </div>
         <div class="create-proj-preview" id="create-proj-preview">${escapeHtml(joinProjectPath(defaultParent, "my-agent-app"))}</div>
         <div class="create-proj-checks">
-          <label data-pro-only><input type="checkbox" id="create-proj-git" checked /> 初始化 Git 仓库</label>
+          ${creationProfile ? "" : '<label data-pro-only><input type="checkbox" id="create-proj-git" checked /> 初始化 Git 仓库</label>'}
           <label><input type="checkbox" id="create-proj-readme" checked /> 生成 README.md</label>
           <label><input type="checkbox" id="create-proj-open-chat" checked /> 添加后打开新对话</label>
         </div>
@@ -3235,18 +3237,27 @@ export function initHerdrView(container, hooks = {}) {
       errEl.textContent = "";
       const name = nameInput.value.trim();
       const parentDir = parentInput.value.trim();
-      const initGit = isProMode() && backdrop.querySelector("#create-proj-git").checked;
+      const initGit = !creationProfile && isProMode() && (backdrop.querySelector("#create-proj-git")?.checked ?? false);
       const createReadme = backdrop.querySelector("#create-proj-readme")?.checked ?? true;
 
       submitBtn.disabled = true;
       submitBtn.textContent = "创建中...";
       try {
-        const created = await api.createProject({ parentDir, name, initGit, createReadme });
-        addFolder(created?.path || joinProjectPath(parentDir, name));
+        if (!createdPath) {
+          const created = await api.createProject({ parentDir, name, initGit, createReadme });
+          createdPath = created?.path || joinProjectPath(parentDir, name);
+        }
+        if (creationProfile) await assignProjectProfile(createdPath,creationProfile.id);
+        addFolder(createdPath);
       } catch (err) {
         errEl.textContent = String(err?.message || err);
         submitBtn.disabled = false;
-        submitBtn.textContent = "创建文件夹";
+        submitBtn.textContent = createdPath && creationProfile ? "重试设置项目类型" : "创建文件夹";
+        if (createdPath) {
+          nameInput.disabled = parentInput.disabled = true;
+          backdrop.querySelector("#create-proj-browse").disabled=true;
+          for (const chip of backdrop.querySelectorAll("[data-parent-pick]")) chip.disabled=true;
+        }
       }
     });
 

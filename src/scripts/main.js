@@ -1,3 +1,4 @@
+import { selectedProjectMode, selectProjectMode, nextWorkspaceMode, projectProfileOptions } from "./plugins/projects.js";
 import { installHeadPortraits } from "./views/gijinka-card.js";
 import { initBridge } from "./views/bridge.js";
 import { initTrace } from "./views/trace.js";
@@ -288,14 +289,40 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
 
   const modeToggle = document.getElementById("interface-mode-toggle");
   modeToggle.addEventListener("click", () => {
-    updateUiPrefs({ interfaceMode: isProMode() ? "core" : "pro" });
+    const next = nextWorkspaceMode(readUiPrefs().interfaceMode);
+    if (next.id === "core" || next.id === "pro") {
+      selectProjectMode();
+      updateUiPrefs({interfaceMode:next.id});
+    } else {
+      // Keep the interface preference for ordinary projects. The profile only
+      // sets the new-project default, while its own projects choose their layout.
+      selectProjectMode(next.id);
+    }
   });
 
   function syncUiPrefControls(prefs = readUiPrefs()) {
     const pro = prefs.interfaceMode === "pro";
-    modeToggle.textContent = pro ? "Pro" : "Core";
-    modeToggle.title = pro ? "切换到 Core" : "切换到 Pro";
-    modeToggle.setAttribute("aria-checked", String(pro));
+    const profile=selectedProjectMode();
+    modeToggle.textContent = profile?.name || (pro ? "Pro" : "Core");
+    modeToggle.title = "切换到 "+nextWorkspaceMode(prefs.interfaceMode).name;
+    modeToggle.dataset.profileMode=profile ? "true" : "false";
+    modeToggle.dataset.mode=profile?.id || prefs.interfaceMode;
+    if (profile?.modeColor) {
+      modeToggle.style.setProperty("--profile-mode-light",profile.modeColor.light);
+      modeToggle.style.setProperty("--profile-mode-dark",profile.modeColor.dark);
+    } else {
+      modeToggle.style.removeProperty("--profile-mode-light");
+      modeToggle.style.removeProperty("--profile-mode-dark");
+    }
+    if (projectProfileOptions().length) {
+      modeToggle.removeAttribute("role");
+      modeToggle.removeAttribute("aria-checked");
+      modeToggle.setAttribute("aria-label",modeToggle.textContent+"，"+modeToggle.title);
+    } else {
+      modeToggle.setAttribute("role","switch");
+      modeToggle.setAttribute("aria-checked",String(pro));
+      modeToggle.setAttribute("aria-label","Pro 模式");
+    }
     const isVibOn = prefs.vibrancy !== "off";
     if (isVibOn) lastEnabledVibrancy = prefs.vibrancy;
     const detailRow = container.querySelector("#settings-vibrancy-detail-row");
@@ -377,10 +404,13 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
         next = updateUiPrefs({ iconTheme: val });
         onVibrancyChange?.(next.vibrancy);
       } else {
+        if (group === "interfaceMode") selectProjectMode();
         next = updateUiPrefs({ [group]: val });
       }
     });
   }
+  window.addEventListener("astrism:project-mode",()=>syncUiPrefControls());
+  window.addEventListener("astrism:project-profile",()=>syncUiPrefControls());
   window.addEventListener("astrism:ui-prefs", event => syncUiPrefControls(event.detail));
   syncUiPrefControls();
 

@@ -185,8 +185,13 @@ button {
   color: light-dark(#155bc0, #89bcff);
 }
 
-.brand-mode[aria-checked="true"] {
+.brand-mode[aria-checked="true"],
+.brand-mode[data-mode="pro"] {
   color: light-dark(#7634c5, #c5a1ff);
+}
+
+.brand-mode[data-profile-mode="true"] {
+  color: light-dark(var(--profile-mode-light, #08746b), var(--profile-mode-dark, #70d9cf));
 }
 
 .brand-mode:hover {

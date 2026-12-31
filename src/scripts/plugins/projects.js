@@ -13,6 +13,23 @@ export function registerProjectProfile(owner, spec) {
   return () => { if (profiles.get(owner) === spec) {profiles.delete(owner);change(null);} };
 }
 export function projectProfileOptions() { return [...profiles.values()]; }
+// The workspace selection is a creation preset, not a conversion of any existing project.
+const MODE_KEY = "astrism.project-profile-mode";
+let preferredProfile = localStorage.getItem(MODE_KEY) || "";
+export function selectedProjectMode() { return profiles.get(preferredProfile) || null; }
+export function selectProjectMode(id = "") {
+  if (id && !profiles.has(id)) throw Error("项目插件不可用");
+  preferredProfile = id;
+  if (id) localStorage.setItem(MODE_KEY,id); else localStorage.removeItem(MODE_KEY);
+  window.dispatchEvent(new CustomEvent("astrism:project-mode"));
+}
+export function workspaceModes() {
+  return [{id:"core",name:"Core"},{id:"pro",name:"Pro"},...projectProfileOptions()];
+}
+export function nextWorkspaceMode(interfaceMode) {
+  const modes=workspaceModes(), current=selectedProjectMode()?.id || interfaceMode;
+  return modes[(modes.findIndex(mode=>mode.id===current)+1)%modes.length];
+}
 export function cachedProjectProfile(path) {
   const saved = assignments.get(rootKey(localFilePath(path)));
   return saved ? {...saved, spec:profiles.get(saved.id)} : null;
