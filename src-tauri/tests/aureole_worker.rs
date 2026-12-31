@@ -101,7 +101,7 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
         });
         let mut turn=json!({"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
             "prompt":format!("Read fixture.txt. API_KEY={secret}"),"model":"provider/fixture/fixture","thinking":null,
-            "mode":null,"collaboration_mode":"default","goal":""});
+            "mode":null,"collaboration_mode":"default","goal":"","policy":"Normal"});
         let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut input=child.stdin.take().unwrap();
