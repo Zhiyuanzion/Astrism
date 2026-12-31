@@ -43,14 +43,15 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
     <button type="button" class="library-icon project-action" data-pro-only id="library-git" title="Git · Commit / Push / 开 PR" hidden>Git</button>
     ${iconButton("files","浏览项目文件 (Ctrl+Shift+E)","folder")}
     ${iconButton("find","查找对话内容 (Ctrl+F)","find")}
-    <button type="button" class="library-icon" id="side-browser-toggle" title="展开右侧栏" aria-label="切换右侧栏" aria-controls="side-browser" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg></button></div>`);
+    <button type="button" class="library-icon" id="side-browser-toggle" title="展开右侧栏" aria-label="切换右侧栏" aria-controls="side-browser" aria-expanded="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg></button></div>`);
+  const terminalToggleBtn = $("#project-terminal-open");
+  if (terminalToggleBtn) $("#side-browser-toggle")?.before(terminalToggleBtn);
   // Keep the original controls as the single source of availability, state
   // and click behavior. Expose them from the existing overflow menu instead
   // of rendering individual toolbar buttons.
   const topbarActions = [
     ["#herdr-sidechat-open", "旁聊"],
     ["#dev-browser-open", "开发浏览器"],
-    ["#project-terminal-open", "项目终端"],
     ["#lumen-session-btn", "Lumen"],
     ["#galaxia-open", "Galaxia"],
     ["#chief-starmap-open", "星图"],

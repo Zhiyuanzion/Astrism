@@ -59,14 +59,14 @@
   --line-strong: rgba(15, 23, 42, 0.16);
   --rim-white: rgba(255, 255, 255, 0.72);
 
-  /* Unified 4-Tier WinUI 3 Radii: 16px / 12px / 8px / 999px */
-  --radius-sm: 8px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --control-h: 34px;
-  --control-h-sm: 28px;
-  --control-radius: 8px;
+  /* Unified 4-Tier WinUI 3 Radii: 12px / 10px / 7px / 999px */
+  --radius-sm: 6px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --control-h: 30px;
+  --control-h-sm: 24px;
+  --control-radius: 7px;
   --control-disabled-bg: rgba(15, 23, 42, 0.04);
   --control-disabled-fg: rgba(107, 114, 128, 0.62);
 
@@ -79,8 +79,8 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* Layout Dimensions */
-  --topbar-height: 40px;
-  --rail-width: 48px;
+  --topbar-height: 34px;
+  --rail-width: 42px;
 
   /* Native Windows 11 Fluent Typography */
   --font-sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;

@@ -1,8 +1,8 @@
 /* WinUI 3 / Fluent Design new conversation stage */
 .new-chat-stage {
   container: new-chat / inline-size;
-  padding: 36px clamp(18px, 4vw, 56px) 28px;
-  gap: 20px;
+  padding: 24px clamp(16px, 3vw, 40px) 20px;
+  gap: 14px;
 }
 
 .new-chat-stage > * {
@@ -37,7 +37,7 @@
 }
 
 .new-chat-identity strong {
-  font: 600 26px/1.25 var(--font-sans);
+  font: 600 22px/1.25 var(--font-sans);
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
   color: var(--ink);
@@ -114,9 +114,9 @@
 
 /* Elevated Claude Desktop / Fluent Copilot Composer Card */
 .new-chat-stage .harness-composer-card {
-  padding: 16px 16px 12px;
-  gap: 10px;
-  border-radius: 16px;
+  padding: 11px 13px 9px;
+  gap: 8px;
+  border-radius: 12px;
   background: var(--surface-paper);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-composer);
@@ -129,9 +129,9 @@
 }
 
 .new-chat-stage .harness-textarea {
-  font-size: 14.5px;
-  line-height: 1.6;
-  min-height: 68px;
+  font-size: 13px;
+  line-height: 1.5;
+  min-height: 54px;
 }
 
 .new-chat-stage .harness-composer-foot {
@@ -160,8 +160,8 @@
 }
 
 .new-chat-stage .send-circle-btn {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: 999px;
   background: var(--blue);

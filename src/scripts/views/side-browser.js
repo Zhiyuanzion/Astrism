@@ -120,6 +120,18 @@ function builtinMeta(node) {
           else node.remove();
         },
       };
+    case "project-git-review":
+      return {
+        id: "panel:git",
+        kind: "git",
+        title: "Git",
+        iconHtml: `<span class="sb-tab-glyph is-git" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M13 6h3a2 2 0 0 1 2 2v7.5M6 8.5V18"/></svg></span>`,
+        close: () => {
+          const btn = node.querySelector("[data-close]");
+          if (btn) btn.click();
+          else node.remove();
+        },
+      };
     default:
       return null;
   }
@@ -131,11 +143,12 @@ function panelIdForMenuLabel(label) {
   if (label === "旁聊") return "panel:sidechat";
   if (label === "开发浏览器") return "panel:devbrowser";
   if (label === "浏览项目文件") return "panel:files";
+  if (label === "Git") return "panel:git";
   return null;
 }
 
 function menuItemIconSvg(label) {
-  const svg = (inner) => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+  const svg = (inner) => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
   switch (label) {
     case "Lumen":
       return svg('<circle cx="12" cy="12" r="8"/><path d="m14.8 9.2-1.8 4.4-4.4 1.8 1.8-4.4Z"/>');

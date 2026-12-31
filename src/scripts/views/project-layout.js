@@ -28,7 +28,8 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
   let current, prefs, previous, restoring=false;
   const panes=()=>{
     const src=q("#code-preview-panel");
-    return {chat:main,source:src?.closest("#side-browser-stage")?null:src,git:q("#project-git-review")};
+    const git=q("#project-git-review");
+    return {chat:main,source:src?.closest("#side-browser-stage")?null:src,git:git?.closest("#side-browser-stage")?null:git};
   };
   const currentFiles=()=>projectFileLayout(current.cwd);
   function remember() {
@@ -66,8 +67,10 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
     const first=paneKeys.find(name=>visible.includes(name));
     for (const name of paneKeys) {
       const el=elements[name], shown=visible.includes(name);
-      buttons[name].hidden=name==="source" ? !el : false;
-      buttons[name].setAttribute("aria-pressed",String(shown));
+      if (buttons[name]) {
+        buttons[name].hidden=name==="source" ? !el : false;
+        buttons[name].setAttribute("aria-pressed",String(shown));
+      }
       if (!el) continue;
       el.classList.toggle("project-pane-hidden",!shown);
       el.classList.toggle("project-pane-fill",name===first);
@@ -81,10 +84,12 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
         el.style.setProperty("--pane-span",Math.round(minimum[name]+extra)+"px");
       }
     }
-    q("[data-show-files]").setAttribute("aria-pressed",String(currentFiles().files));
-    pin.hidden=false;
-    pin.setAttribute("aria-pressed",String(prefs.pinned));
-    pin.title=prefs.pinned?"已固定并排布局，点击改为单栏切换":"固定并排布局";
+    q("[data-show-files]")?.setAttribute("aria-pressed",String(currentFiles().files));
+    if (pin) {
+      pin.hidden=false;
+      pin.setAttribute("aria-pressed",String(prefs.pinned));
+      pin.title=prefs.pinned?"已固定并排布局，点击改为单栏切换":"固定并排布局";
+    }
   }
   function toggle(name) {
     if (!current) return;
@@ -107,10 +112,12 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
     apply();
     remember();
   }
-  for (const [name,button] of Object.entries(buttons)) button.onclick=()=>toggle(name);
-  q("[data-show-files]").onclick=()=>{ if(current) void openProjectFiles(current.cwd); };
-  q("[data-lsp-setup]").onclick=()=>{ if(current) void configureLsp(current.cwd); };
-  pin.onclick=()=>{
+  for (const [name,button] of Object.entries(buttons)) if (button) button.onclick=()=>toggle(name);
+  const filesBtn=q("[data-show-files]");
+  if (filesBtn) filesBtn.onclick=()=>{ if(current) void openProjectFiles(current.cwd); };
+  const lspBtn=q("[data-lsp-setup]");
+  if (lspBtn) lspBtn.onclick=()=>{ if(current) void configureLsp(current.cwd); };
+  if (pin) pin.onclick=()=>{
     prefs.pinned=!prefs.pinned;
     if (prefs.pinned) prefs.chat=prefs.showSource=prefs.showGit=true;
     apply();remember();
@@ -143,7 +150,7 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
   bindPaneGrip(q("#project-terminal-grip"),consolePane,bench,"--terminal-height",130,()=>Math.min(bench.clientHeight*.68,bench.clientHeight-346),true);
   function sync(next) {
     const setMainLabel = info => {
-      if (!info) return;
+      if (!info || !buttons.chat) return;
       const text = info.mainLabel || (info.id.startsWith("project:") ? "项目" : "会话");
       (buttons.chat.querySelector("[data-pane-label]") || buttons.chat).textContent = text;
     };
@@ -160,7 +167,7 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
     }
     current=next;
     previous=null;
-    tools.hidden=!next;
+    if (tools) tools.hidden=!next;
     bench.classList.toggle("has-project",!!next);
     main.classList.remove("project-pane-hidden","project-pane-fill");
     grid.style.removeProperty("--pf-dock-width");
@@ -170,9 +177,11 @@ export function installProjectLayout(container,{terminal,openGit,configureLsp}) 
       prefs=preferences(cwd);
       syncProjectFilesRoot(cwd);
       const label=q("[data-worktree]");
-      label.title=cwd;
-      if (label.parentElement) label.parentElement.title=cwd;
-      label.textContent=cwd.split(/[\\/]/).filter(Boolean).pop()||cwd;
+      if (label) {
+        label.title=cwd;
+        if (label.parentElement) label.parentElement.title=cwd;
+        label.textContent=cwd.split(/[\\/]/).filter(Boolean).pop()||cwd;
+      }
       setMainLabel(next);
       if (prefs.sizes["--pf-dock-width"]) grid.style.setProperty("--pf-dock-width",prefs.sizes["--pf-dock-width"]+"px");
       if (prefs.sizes["--terminal-height"]) bench.style.setProperty("--terminal-height",prefs.sizes["--terminal-height"]+"px");

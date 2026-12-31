@@ -21,10 +21,10 @@
 .library-nav { display:flex; align-items:center; gap:1px; flex:none; }
 .library-icon, #library-view, .library-footer button, #library-clear, .folder-bulk-toggle {
   flex:none; display:inline-flex; align-items:center; justify-content:center; cursor:pointer;
-  border:0; color:var(--ink-soft); background:transparent; border-radius:7px; gap:5px;
-  height:28px; padding:0 6px; font:500 12px var(--font-sans);
+  border:0; color:var(--ink-soft); background:transparent; border-radius:6px; gap:4px;
+  height:25px; padding:0 6px; font:500 12px var(--font-sans);
 }
-.library-icon, .folder-bulk-toggle { width:27px; padding:0; }
+.library-icon, .folder-bulk-toggle { width:25px; padding:0; }
 .library-icon:disabled { color:var(--control-disabled-fg); cursor:default; }
 .harness-topbar .topbar-overflow-action { display:none !important; }
 .library-icon[hidden], #library-clear[hidden], .library-toast[hidden], .library-archive-head [hidden] { display:none; }

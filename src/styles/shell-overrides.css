@@ -18,15 +18,15 @@
   -webkit-backdrop-filter: none;
 }
 
-/* 3. Borderless 40px top bar with ultra-light micro status chips */
+/* 3. Borderless 34px top bar with ultra-light micro status chips */
 .topbar {
-  height: 40px;
+  height: 34px;
   background: transparent;
   border-bottom: none;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  padding-left: 14px;
+  padding-left: 10px;
 }
 
 .brand-mark {
@@ -65,26 +65,26 @@
   font-weight: 600;
 }
 
-/* 4. Borderless 48px Left Rail with WinUI 3 3px vertical blue indicator */
+/* 4. Borderless 42px Left Rail with WinUI 3 3px vertical blue indicator */
 .rail {
   width: var(--rail-width);
   background: transparent;
   border-right: none;
-  padding: 6px 5px 10px;
+  padding: 4px 4px 8px;
 }
 
 .rail-btn {
-  height: 38px;
+  height: 32px;
   border: none;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: var(--ink-muted);
   box-shadow: none;
 }
 
 .rail-btn svg {
-  width: 17px;
-  height: 17px;
+  width: 15px;
+  height: 15px;
 }
 
 .rail-btn:hover {
@@ -122,7 +122,7 @@
 }
 
 .herdr-layout {
-  grid-template-columns: var(--library-width, clamp(246px, 22vw, 306px)) minmax(0, 1fr);
+  grid-template-columns: var(--library-width, clamp(216px, 19vw, 268px)) minmax(0, 1fr);
   gap: 0;
   background: transparent;
 }
@@ -152,6 +152,7 @@
 }
 
 .harness-main {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -181,22 +182,22 @@
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
-  padding: 4px 4px 8px;
+  gap: 4px;
+  padding: 2px 4px 6px;
   border-bottom: none;
 }
 
 .harness-sidebar .harness-nav-item:first-child {
   flex: 1 1 auto;
-  height: 34px;
-  min-height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
   background: var(--surface-paper);
   border: 1px solid var(--line-subtle);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   color: var(--ink);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   justify-content: center;
 }
@@ -351,9 +352,9 @@
 
 .harness-sidebar .conv-row {
   position: relative;
-  padding: 8px 10px;
-  margin: 2px 0;
-  border-radius: 8px;
+  padding: 5px 8px;
+  margin: 1px 0;
+  border-radius: 7px;
   transition: background 0.14s var(--ease);
 }
 
@@ -364,26 +365,26 @@
   top: 50%;
   transform: translateY(-50%);
   width: 3px;
-  height: 16px;
+  height: 14px;
   border-radius: 999px;
   background: var(--blue);
 }
 
 .harness-sidebar .conv-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--ink);
 }
 
 .harness-sidebar .conv-age {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-muted);
 }
 
-/* 7. Clean 44px inner topbar inside elevated canvas */
+/* 7. Clean 36px inner topbar inside elevated canvas */
 .harness-topbar {
-  height: 44px;
-  padding: 0 16px;
+  height: 36px;
+  padding: 0 12px;
   background: transparent;
   border-bottom: 1px solid var(--line-subtle);
 }
@@ -393,8 +394,8 @@
 }
 
 .harness-topbar .btn-sm {
-  height: 28px;
-  border-radius: 8px;
+  height: 24px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-soft);
@@ -407,17 +408,17 @@
 
 /* 8. Active chat bottom composer matches elevated canvas style */
 .harness-composer-wrap {
-  padding: 10px 18px 14px;
+  padding: 6px 12px 10px;
   background: transparent;
   border-top: none;
 }
 
 .harness-composer-card {
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--surface-paper);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-composer);
-  padding: 12px 14px 10px;
+  padding: 8px 11px 8px;
 }
 
 .harness-composer-card:focus-within {
@@ -426,8 +427,8 @@
 }
 
 .send-circle-btn {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: 999px;
   background: var(--blue);

@@ -1,6 +1,7 @@
 import { createGitHubChecks } from "./github-checks.js";
 import { bindPaneGrip } from "./project-resize.js";
 import { openCodePreview } from "./project-files.js";
+import { getActiveSideBrowser } from "./side-browser.js";
 import { api } from "../api.js";
 import { showConfirmDialog } from "../ui-utils.js";
 import { parseUnifiedDiff, renderDiffElement, sanitizeVisibleText } from "./herdr-changes.js";
@@ -69,20 +70,26 @@ export function openGitReview({ host, cwd, target, recipients, initialFile="", d
   panel.tabIndex=-1;panel.setAttribute("aria-label","工作树代码审阅");
   panel.innerHTML='<header class="cp-head"><strong class="cp-title">Git · 代码审阅</strong><div class="cp-actions"><button type="button" class="pf-icon-btn" data-refresh aria-label="刷新差异">↻</button><button type="button" class="pf-icon-btn" data-close aria-label="关闭审阅">×</button></div></header><div class="gr-scroll"><p data-info></p><div data-actions></div><p data-status role="status" aria-live="polite"></p><div class="gr-row" data-scopes></div><div data-files class="gr-files"></div><div data-patch></div><div data-compose></div><div data-drafts></div></div>';
   let grip;
+  const sideStage = dock ? document.getElementById("side-browser-stage") : null;
+  const inSideBrowser = Boolean(sideStage && sideStage.isConnected);
+  const mountHost = inSideBrowser ? sideStage : host;
   if (dock) {
     panel.id="project-git-review";
     panel.dataset.worktree=cwd;
-    grip=el("div",null,"code-preview-resizer");
-    grip.id="project-git-grip";
-    grip.tabIndex=0;
-    grip.setAttribute("role","separator");
-    grip.setAttribute("aria-orientation","vertical");
-    grip.setAttribute("aria-label","调整 Git 审阅宽度");
-    bindPaneGrip(grip,panel,panel,"--gr-width",180,()=>host.clientWidth-180);
-    host.append(grip);
+    if (!inSideBrowser) {
+      grip=el("div",null,"code-preview-resizer");
+      grip.id="project-git-grip";
+      grip.tabIndex=0;
+      grip.setAttribute("role","separator");
+      grip.setAttribute("aria-orientation","vertical");
+      grip.setAttribute("aria-label","调整 Git 审阅宽度");
+      bindPaneGrip(grip,panel,panel,"--gr-width",180,()=>host.clientWidth-180);
+      mountHost.append(grip);
+    }
   }
-  host.append(panel);
-  if (dock) host.dispatchEvent(new CustomEvent("astrism:git-focus"));
+  mountHost.append(panel);
+  if (inSideBrowser) getActiveSideBrowser()?.focusTab("panel:git");
+  else if (dock) host.dispatchEvent(new CustomEvent("astrism:git-focus"));
   panel.focus({preventScroll:true});
   const q=s=>panel.querySelector(s);
   const key=JSON.stringify([target?.id||"",cwd]);

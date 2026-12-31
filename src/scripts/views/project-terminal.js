@@ -93,7 +93,7 @@ export function installProjectTerminal(container,{targetFor,notify}) {
   const button = key => panel.querySelector("[data-terminal-"+key+"]");
   const screen = button("screen"), status = button("status"), tabs = button("tabs");
   const runs = new Map(), active = new Map(), names = {shell:"Shell",...taskNames};
-  const tasks = [...container.querySelectorAll(".project-tools [data-task]")];
+  const tasks = [...panel.querySelectorAll("[data-task]")];
   let context, visible = false, lifecycle = Promise.resolve();
   function syncTheme() {
     const theme = terminalTheme();
@@ -147,6 +147,7 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     trigger.hidden = !context;
     panel.hidden = !context || !visible;
     trigger.setAttribute("aria-expanded",String(!panel.hidden));
+    trigger.classList.toggle("is-active",!panel.hidden);
     const ownerRuns = context ? [...runs.values()].filter(item => item.owner===context.id) : [];
     trigger.dataset.state = ownerRuns.some(item => item.state==="running") ? "running" :
       ownerRuns.some(item => item.state==="failed") ? "failed" : "";

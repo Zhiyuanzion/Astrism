@@ -6,6 +6,7 @@ import { installProjectTerminal } from "./project-terminal.js";
 import { installDevBrowser } from "./dev-browser.js";
 import { installSideChat } from "./side-chat.js";
 import { installSideBrowser } from "./side-browser.js";
+import { installChatTurnRail } from "./chat-turn-rail.js";
 import { createHypernovaController, renderAureoleUserInput, renderHypernovaGoal, renderHypernovaPlan, renderHypernovaQuestions } from "./hypernova.js";
 import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
 import { openArchModal } from "./iris-arch.js";
@@ -275,57 +276,6 @@ export function initHerdrView(container, hooks = {}) {
       </aside>
 
       <div class="project-workbench">
-      <div class="project-tools" data-pro-only hidden role="toolbar" aria-label="项目工作台">
-        <div class="project-tools-context">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2.4H19a2 2 0 0 1 2 2v7.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-          <span data-worktree></span>
-        </div>
-        <div class="project-pane-group" role="group" aria-label="工作区视图">
-          <button type="button" data-show-chat hidden>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Z"/></svg>
-            <span data-pane-label>会话</span>
-          </button>
-          <button type="button" data-show-files>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-            <span>文件</span>
-          </button>
-          <button type="button" data-show-source hidden>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            <span>源码</span>
-          </button>
-          <button type="button" data-show-git>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M13 6h3a2 2 0 0 1 2 2v7.5M6 8.5V18"/></svg>
-            <span>Diff</span>
-          </button>
-          <span class="project-tools-sep" aria-hidden="true"></span>
-          <button type="button" class="is-icon-only" data-pin-layout hidden aria-label="固定并排布局" title="固定并排布局">${icon("pin",13)}</button>
-        </div>
-        <div class="project-dev-group">
-          <div class="project-task-group" role="group" aria-label="运行与调试">
-            ${Object.entries(taskNames).map(([kind,label])=>{
-              const glyphs={
-                run:'<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.2v13.6a1 1 0 0 0 1.52.85l10.8-6.8a1 1 0 0 0 0-1.7L8.52 4.35A1 1 0 0 0 7 5.2Z"/></svg>',
-                build:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5 12 12l8-4.5L12 3Z"/><path d="M4 12.5 12 17l8-4.5"/><path d="M4 16.5 12 21l8-4.5"/></svg>',
-                test:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v5.4L5.6 17.6A2 2 0 0 0 7.4 20.5h9.2a2 2 0 0 0 1.8-2.9L14 8.4V3"/></svg>',
-                debug:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="7" width="8" height="11" rx="4"/><path d="M9 7V5a3 3 0 0 1 6 0v2M4 10h4M16 10h4M4 15h4M16 15h4M6 6l2.2 1.8M18 6l-2.2 1.8"/></svg>',
-              };
-              return `<button type="button" data-task="${kind}">${glyphs[kind]||""}<span>${label}</span></button>`;
-            }).join("")}
-            <span class="project-tools-sep" aria-hidden="true"></span>
-            <button type="button" class="is-icon-only" data-task-settings title="配置运行与调试命令" aria-label="配置项目任务">${icon("options",13)}</button>
-          </div>
-          <div class="project-utility-group" role="group" aria-label="终端与语言服务">
-            <button type="button" data-pro-only id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false" title="展开或收起项目终端">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-              <span>终端</span>
-            </button>
-            <button type="button" data-lsp-setup title="配置项目语言服务器 (LSP)">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2"/></svg>
-              <span>LSP</span>
-            </button>
-          </div>
-        </div>
-      </div>
       <div class="harness-workspace">
       <div class="harness-main">
         <div class="harness-topbar">
@@ -350,6 +300,9 @@ export function initHerdrView(container, hooks = {}) {
           <button type="button" class="btn btn-sm" id="chief-drawer-open" hidden aria-expanded="false" title="展开/收起 Stella 面板">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
             <span>面板</span>
+          </button>
+          <button type="button" class="library-icon" data-pro-only id="project-terminal-open" hidden aria-controls="project-terminal-panel" aria-expanded="false" title="展开或收起项目终端" aria-label="展开或收起项目终端">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           </button>
         </div>
         <section class="herdr-pinned-plan" id="herdr-hn-top" hidden aria-label="Hypernova 目标与对齐"></section>
@@ -445,6 +398,23 @@ export function initHerdrView(container, hooks = {}) {
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
               <span>Shell</span>
             </button>
+            <span class="project-tools-sep" aria-hidden="true"></span>
+            <div class="terminal-dev-group" role="group" aria-label="运行、调试与语言服务">
+              ${Object.entries(taskNames).map(([kind,label])=>{
+                const glyphs={
+                  run:'<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.2v13.6a1 1 0 0 0 1.52.85l10.8-6.8a1 1 0 0 0 0-1.7L8.52 4.35A1 1 0 0 0 7 5.2Z"/></svg>',
+                  build:'<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5 12 12l8-4.5L12 3Z"/><path d="M4 12.5 12 17l8-4.5"/><path d="M4 16.5 12 21l8-4.5"/></svg>',
+                  test:'<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v5.4L5.6 17.6A2 2 0 0 0 7.4 20.5h9.2a2 2 0 0 0 1.8-2.9L14 8.4V3"/></svg>',
+                  debug:'<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="7" width="8" height="11" rx="4"/><path d="M9 7V5a3 3 0 0 1 6 0v2M4 10h4M16 10h4M4 15h4M16 15h4M6 6l2.2 1.8M18 6l-2.2 1.8"/></svg>',
+                };
+                return `<button type="button" data-task="${kind}">${glyphs[kind]||""}<span>${label}</span></button>`;
+              }).join("")}
+              <button type="button" class="is-icon-only" data-task-settings title="配置运行与调试命令" aria-label="配置项目任务">${icon("options",12)}</button>
+              <button type="button" data-lsp-setup title="配置项目语言服务器 (LSP)">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2"/></svg>
+                <span>LSP</span>
+              </button>
+            </div>
           </div>
           <span data-terminal-status role="status"></span>
           <div class="terminal-head-actions">
@@ -522,6 +492,7 @@ export function initHerdrView(container, hooks = {}) {
   const switchTerminalBtn = container.querySelector("#herdr-switch-terminal-btn");
   const chatPaneEl = container.querySelector("#herdr-chat-pane");
   installChangeReviewHandlers(chatPaneEl);
+  installChatTurnRail(container);
   window.addEventListener("chat-display-saved", () => {
     for (const group of chatPaneEl.querySelectorAll(".tl-tool-group")) {
       group.open = chatDisplay.commands === "expanded";
@@ -5897,7 +5868,6 @@ export function initHerdrView(container, hooks = {}) {
     const sid = store.herdr.selectedSessionId;
     if (projectForChanges(sid) === cwd && sessionFor(sid)) return reviewConversation(sid);
     closeLumenPopover({restoreFocus:false});
-    galaxia?.close({restore:false});
     openGitReview({host:container.querySelector(".harness-workspace"),cwd,dock:true,recipients:projectRecipients(cwd)});
   }
   function projectAgentTarget(sid,project="") {
@@ -5938,10 +5908,9 @@ export function initHerdrView(container, hooks = {}) {
     if (!isProMode()) return;
     const cwd=projectForChanges(sid),target=projectAgentTarget(sid);
     if (!target) return;
-    closeLumenPopover({restoreFocus:false});galaxia?.close({restore:false});
+    closeLumenPopover({restoreFocus:false});
     openGitReview({host:container.querySelector(".harness-workspace"),cwd,initialFile,dock:true,target});
   }
-  for(const selector of ["#galaxia-open","#lumen-session-btn"])container.querySelector(selector)?.addEventListener("click",closeGitReview);
   function localLinkTarget(path) {
     const cwd = activeSubView.startsWith("galaxia:") ? roomById(activeSubView.slice(8))?.project_dir : selectedLocalProject() || (activeSubView === "chat" ? sessionFor(store.herdr.selectedSessionId)?.cwd : null);
     return { cwd, relative: changeRelativePath(cwd,path), absolute: absoluteFilePath(cwd,path) };

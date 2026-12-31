@@ -62,9 +62,9 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
-  height: 40px;
-  padding: 0 8px;
+  gap: 3px;
+  height: 36px;
+  padding: 0 6px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-topbar);
   min-width: 0;
@@ -73,7 +73,7 @@
 .side-browser-tabs {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -87,10 +87,10 @@
 .sb-tab {
   display: inline-flex;
   align-items: center;
-  max-width: 196px;
+  max-width: 176px;
   min-width: 0;
-  height: 28px;
-  padding: 0 4px 0 8px;
+  height: 24px;
+  padding: 0 3px 0 7px;
   border-radius: 999px;
   color: var(--ink-muted);
   background: transparent;
@@ -114,10 +114,10 @@
   border: 0;
   background: transparent;
   color: inherit;
-  font: 500 12.5px/1 var(--font-sans);
+  font: 500 12px/1 var(--font-sans);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   height: 100%;
   padding: 0 2px 0 0;
@@ -140,12 +140,12 @@
   border: 0;
   background: transparent;
   color: var(--ink-muted);
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
   display: inline-grid;
   place-items: center;
-  font: 400 14px/1 var(--font-sans);
+  font: 400 13px/1 var(--font-sans);
   cursor: pointer;
   opacity: 0.45;
   flex: none;
@@ -176,6 +176,7 @@
 .sb-tab-glyph.is-sidechat { color: var(--success); }
 .sb-tab-glyph.is-devbrowser { color: var(--ink-soft); }
 .sb-tab-glyph.is-files { color: var(--gold, #c99c47); }
+.sb-tab-glyph.is-git { color: var(--blue); }
 
 /* Compact colored file-type badges like JS / MD / PY / PDF */
 .sb-file-badge {
@@ -218,14 +219,14 @@
   border: 0;
   background: transparent;
   color: var(--ink-soft);
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border-radius: 999px;
   display: inline-grid;
   place-items: center;
   cursor: pointer;
   flex: none;
-  font: 400 18px/1 var(--font-sans);
+  font: 400 16px/1 var(--font-sans);
   transition: background 0.14s var(--ease), color 0.14s var(--ease);
 }
 
@@ -265,7 +266,8 @@
 .side-browser-stage > #herdr-sidechat,
 .side-browser-stage > #dev-browser-panel,
 .side-browser-stage > #project-files-dock,
-.side-browser-stage > #code-preview-panel {
+.side-browser-stage > #code-preview-panel,
+.side-browser-stage > #project-git-review {
   position: static !important;
   flex: 1 1 auto !important;
   width: 100% !important;
@@ -276,6 +278,11 @@
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;
+  resize: none !important;
+}
+
+.side-browser-stage > #project-git-review .cp-head [data-close] {
+  display: none;
 }
 
 .side-browser-stage > #project-files-dock > .pf-grip {
@@ -370,8 +377,8 @@
   overflow: auto;
   display: flex;
   flex-direction: column;
-  padding: 20px 20px 24px;
-  gap: 14px;
+  padding: 12px 12px 16px;
+  gap: 8px;
   background: var(--surface-canvas, var(--surface-paper));
 }
 
@@ -382,11 +389,11 @@
 .sb-newtab-search {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 14px;
-  border-radius: 999px;
-  border: 1.5px solid var(--line-strong, var(--line));
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, var(--line));
   background: var(--surface-paper);
   color: var(--ink-muted);
   transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
@@ -394,7 +401,7 @@
 
 .sb-newtab-search:focus-within {
   border-color: var(--blue);
-  box-shadow: 0 0 0 3px var(--blue-soft);
+  box-shadow: 0 0 0 2px var(--blue-soft);
 }
 
 .sb-newtab-search-icon {
@@ -412,7 +419,7 @@
   outline: none;
   background: transparent;
   color: var(--ink);
-  font: 400 13.5px/1.3 var(--font-sans);
+  font: 400 12.5px/1.3 var(--font-sans);
 }
 
 .sb-newtab-input::placeholder {
@@ -422,7 +429,7 @@
 .sb-newtab-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   padding-top: 2px;
 }
 
@@ -433,12 +440,12 @@
   color: var(--ink);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   width: 100%;
-  min-height: 38px;
-  padding: 6px 12px;
-  border-radius: 10px;
-  font: 400 14px/1.3 var(--font-sans);
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font: 400 12.5px/1.3 var(--font-sans);
   text-align: left;
   cursor: pointer;
   transition: background 0.12s var(--ease), color 0.12s var(--ease);
@@ -457,8 +464,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   flex: none;
   color: var(--ink-soft);
 }
@@ -473,12 +480,12 @@
 
 .sb-newtab-item-hint {
   flex: none;
-  font: 400 11.5px/1 var(--font-sans);
+  font: 400 11px/1 var(--font-sans);
   color: var(--ink-muted);
 }
 
 .sb-newtab-item-hint.is-open {
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 999px;
   background: var(--blue-soft);
   color: var(--blue);
@@ -486,15 +493,39 @@
 }
 
 .sb-newtab-none {
-  margin: 12px 12px;
-  font-size: 12.5px;
+  margin: 10px 8px;
+  font-size: 12px;
   color: var(--ink-muted);
 }
 
-/* Active state for top-left browser toggle button */
-#side-browser-toggle.is-active {
+/* Active state for topbar terminal & right-sidebar toggle buttons */
+#side-browser-toggle.is-active,
+#project-terminal-open.is-active {
   background: var(--surface-selected);
   color: var(--blue);
+}
+
+#project-terminal-open {
+  position: relative;
+}
+
+#project-terminal-open[data-state="running"]::after,
+#project-terminal-open[data-state="failed"]::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+}
+
+#project-terminal-open[data-state="running"]::after {
+  background: var(--success);
+}
+
+#project-terminal-open[data-state="failed"]::after {
+  background: var(--danger);
 }
 
 /* Narrow workspace overlay fallback */

@@ -118,94 +118,79 @@
   flex: none;
 }
 
-.project-tools button,
 #project-terminal-panel button {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 27px;
-  padding: 0 9px;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
   border: 1px solid transparent;
-  border-radius: var(--control-radius, 8px);
+  border-radius: 6px;
   background: transparent;
   color: var(--ink-soft);
-  font: 500 12px/1 var(--font-sans);
+  font: 500 11.5px/1 var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease);
 }
 
-.project-tools button.is-icon-only,
 #project-terminal-panel button.is-icon-only {
-  width: 27px;
+  width: 24px;
   padding: 0;
 }
 
-.project-tools button svg,
 #project-terminal-panel button svg {
   flex: none;
 }
 
-.project-tools button:hover,
 #project-terminal-panel button:hover:enabled {
   background: var(--surface-hover);
   color: var(--ink);
 }
 
-.project-tools button:focus-visible,
 #project-terminal-panel button:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 1px;
 }
 
-/* Fluent ToggleButton Checked State (multi-select, non-exclusive) */
-.project-pane-group button[aria-pressed="true"],
-.project-utility-group [aria-expanded="true"],
-.project-tools [data-pin-layout][aria-pressed="true"] {
-  background: var(--blue-soft);
-  border-color: color-mix(in srgb, var(--blue) 22%, transparent);
-  color: var(--blue);
-  font-weight: 600;
+.terminal-dev-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
 }
 
-.project-pane-group button[aria-pressed="true"]:hover,
-.project-utility-group [aria-expanded="true"]:hover,
-.project-tools [data-pin-layout][aria-pressed="true"]:hover {
-  background: color-mix(in srgb, var(--blue) 18%, transparent);
-  color: var(--blue);
-}
-
-/* Subtle Semantic Accents for Run / Debug */
-.project-task-group [data-task="run"] svg {
+/* Subtle Semantic Accents for Run / Debug inside Terminal */
+.terminal-dev-group [data-task="run"] svg {
   color: var(--success);
 }
 
-.project-task-group [data-task="debug"] svg {
+.terminal-dev-group [data-task="debug"] svg {
   color: var(--gold);
 }
 
-:is(.project-tools, #project-terminal-panel) button[data-state="running"]::after {
+#project-terminal-panel button[data-state="running"]::after {
   content: "";
   display: block;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: var(--success);
   box-shadow: 0 0 0 2px var(--success-soft);
   flex: none;
 }
 
-:is(.project-tools, #project-terminal-panel) button[data-state="failed"] {
+#project-terminal-panel button[data-state="failed"] {
   color: var(--danger);
 }
 
-:is(.project-tools, #project-terminal-panel) button[data-state="failed"]::after {
+#project-terminal-panel button[data-state="failed"]::after {
   content: "";
   display: block;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: var(--danger);
   flex: none;
@@ -281,11 +266,11 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 8px;
-  min-height: 38px;
+  gap: 4px 6px;
+  min-height: 32px;
   max-height: 54%;
   overflow: auto;
-  padding: 5px 8px 5px 10px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--line-subtle);
   background: var(--surface-topbar);
   color: var(--ink);
@@ -326,10 +311,10 @@
 }
 
 #project-terminal-panel [data-terminal-tabs] button {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 6px;
-  font-size: 12px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
   color: var(--ink-soft);
 }
 
