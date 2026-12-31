@@ -132,6 +132,13 @@ function settingsHtml(item) {
             ${f.hint && inlineHint ? `<small class="plugin-hint">${esc(f.hint)}</small>` : ""}
           </div>`;
         }
+        if (f.picker === "agent-model") {
+          return `<div class="plugin-field">
+            <label for="plugin-setting-${esc(f.key)}"${hintTitle}>${esc(f.label)}</label>
+            <input id="plugin-setting-${esc(f.key)}" class="input" name="${esc(f.key)}" value="${esc(String(value))}" placeholder="CLI 默认模型" />
+            <div class="plugin-model-picker-host" data-agent-model-picker-for="${esc(f.key)}"></div>
+          </div>`;
+        }
         if (f.picker === "gateway-model") {
           return `<div class="plugin-field">
             <label for="plugin-setting-${esc(f.key)}"${hintTitle}>${esc(f.label)}</label>
@@ -495,6 +502,30 @@ export function initPluginPanel(container, host) {
           },
         });
       }
+    }
+    const agentModelHosts = detail.querySelectorAll("[data-agent-model-picker-for]");
+    const providerInput = detail.querySelector("#plugin-setting-synthesis_provider");
+    if (agentModelHosts.length && providerInput) {
+      const refreshAgentModels = async () => {
+        const agent = providerInput.value.trim();
+        if (!agent || agent === "magpie") return;
+        const catalog = await import("./herdr-models.js");
+        await catalog.loadAgentCatalog(agent).catch(() => {});
+        if (!providerInput.isConnected || providerInput.value.trim() !== agent) return;
+        for (const hostEl of agentModelHosts) {
+          const field = detail.querySelector(`#plugin-setting-${hostEl.dataset.agentModelPickerFor}`);
+          if (!field) continue;
+          const options = catalog.catalogModelOptions(agent);
+          hostEl._popoverCtrl?.close();
+          hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
+            value: field.value, options: [{ value: "", label: "CLI 默认模型" }, ...options],
+            placeholder: "选择已发现模型", searchable: true,
+            onChange: value => { field.value = value; }
+          });
+        }
+      };
+      providerInput.addEventListener("change", () => { void refreshAgentModels(); });
+      void refreshAgentModels();
     }
     const modelHosts = detail.querySelectorAll("[data-model-picker-for]");
     if (modelHosts.length) {

@@ -379,14 +379,25 @@ pub(crate) trait DeltaSink: Sync {
 
 pub(crate) use gateway::ChatCompletionTurn;
 
-// Native requests pass through the compiled gateway plugin host. Magpie routes
-// are handled separately by the gateway and never pass through this hook.
+// The compiled host selects registered native gateway request extensions.
+// Magpie is dispatched separately by gateway; it does not travel this path.
+type NativeGatewayHandler = for<'a> fn(
+    &'a AppState, &'a gateway::Endpoint, &'a str, Option<&'a str>,
+    Vec<Value>, Option<&'a [Value]>, &'a dyn DeltaSink,
+) -> BoxFuture<'a, Result<(ChatCompletionTurn, gateway::TurnMetrics), String>>;
+
+struct NativeGatewayExtension {
+    plugin: &'static Plugin,
+    complete: NativeGatewayHandler,
+}
+const NATIVE_GATEWAY_EXTENSIONS: &[NativeGatewayExtension] = &[polarizer::NATIVE_GATEWAY_EXTENSION];
+
 pub(super) async fn complete_native_request(
     state: &AppState, cfg: &PluginConfig, route: &gateway::Endpoint, model: &str,
     effort: Option<&str>, messages: Vec<Value>, tools: Option<&[Value]>, sink: &dyn DeltaSink,
 ) -> Result<(ChatCompletionTurn, gateway::TurnMetrics), String> {
-    if polarizer::PLUGIN.enabled(cfg) {
-        return polarizer::complete(state, route, model, effort, messages, tools, sink).await;
+    if let Some(extension) = NATIVE_GATEWAY_EXTENSIONS.iter().find(|extension| extension.plugin.enabled(cfg)) {
+        return (extension.complete)(state, route, model, effort, messages, tools, sink).await;
     }
     if let Some(trace) = sink.trace() { trace.model_request_masking(0, None); }
     gateway::stream_chat_with_tools_metered(&state.http, route, model, effort, messages, tools, None, sink).await

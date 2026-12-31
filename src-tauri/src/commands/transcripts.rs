@@ -11,8 +11,18 @@
 //! Other terminals render their own Herdr screen.
 
 mod identity;
+#[path = "../plugins/agents/codex/transcript.rs"]
+pub(crate) mod codex_transcript;
+#[path = "../plugins/agents/claude/transcript.rs"]
+pub(crate) mod claude_transcript;
+#[path = "../plugins/agents/pi/transcript.rs"]
+pub(crate) mod pi_transcript;
+#[path = "../plugins/agents/omp/transcript.rs"]
+pub(crate) mod omp_transcript;
+#[path = "../plugins/agents/agy/transcript.rs"]
+pub(crate) mod agy_transcript;
 #[path = "../plugins/agents/kimi/transcript.rs"]
-mod kimi;
+pub(crate) mod kimi;
 pub(super) mod panes;
 pub mod message_pages;
 pub(super) use identity::{link_managed, recover_pending_codex};
@@ -42,11 +52,29 @@ pub struct PaneTranscript {
 }
 
 #[derive(Default)]
-struct Parsed {
+pub(crate) struct Parsed {
     turns: Vec<HerdrTurn>,
     session_id: Option<String>,
     model: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct TranscriptSpec {
+    pub(crate) root: fn() -> Option<PathBuf>,
+    pub(crate) parse: fn(&str) -> Parsed,
+    pub(crate) peek: fn(&Path, u128) -> Option<HistorySession>,
+    pub(crate) collect: fn(&Path, usize, &mut Vec<PathBuf>),
+    pub(crate) accepts: fn(&Path) -> bool,
+    pub(crate) titles: fn(&Path) -> HashMap<String, String>,
+    pub(crate) find: Option<fn(&str, Option<&str>) -> Option<PathBuf>>,
+}
+
+fn transcript_spec(agent: &str) -> Option<TranscriptSpec> {
+    crate::plugins::agents::spec_for(agent).and_then(|spec| spec.transcript)
+}
+
+fn accepts_all(_: &Path) -> bool { true }
+fn no_titles(_: &Path) -> HashMap<String,String> { HashMap::new() }
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
@@ -69,6 +97,10 @@ fn is_internal_session_cwd(cwd: &str) -> bool {
     l.contains("\\app.codeg\\chat-sessions\\")
         || l.ends_with("\\app.codeg\\chat-sessions")
         || l.contains("\\.codex\\visualizations\\")
+        || l.split('\\').collect::<Vec<_>>().windows(2).any(|parts| {
+            parts[0] == "synthesis_sessions" && parts[1].len() == 64
+                && parts[1].bytes().all(|b| b.is_ascii_hexdigit())
+        })
 }
 
 fn read_tail_from_file(file: &mut File, max_bytes: u64) -> std::io::Result<String> {
@@ -484,308 +516,12 @@ fn model_selector(event: &Value) -> Option<String> {
     }
 }
 
-fn parse_pi(text: &str) -> Parsed {
-    let mut parsed = Parsed {
-        turns: Vec::new(),
-        session_id: None,
-        model: None,
-    };
-    for line in text.lines() {
-        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        match value["type"].as_str() {
-            Some("session") => {
-                parsed.session_id = value["id"].as_str().map(str::to_string);
-            }
-            Some("model_change") => {
-                if let Some(model) = model_selector(&value) {
-                    parsed.model = Some(model);
-                }
-            }
-            Some("compaction") | Some("branch_summary") => {
-                let text = compaction_summary_text(&value);
-                push_turn(
-                    &mut parsed.turns,
-                    "compaction",
-                    value["timestamp"].as_str(),
-                    vec![text_block(&text)],
-                );
-            }
-            Some("message") => {
-                let message = &value["message"];
-                let role = message["role"].as_str().unwrap_or("");
-                let timestamp = value["timestamp"].as_str();
-                match role {
-                    "compactionSummary" => {
-                        let text = compaction_summary_text(&value);
-                        push_turn(&mut parsed.turns, "compaction", timestamp, vec![text_block(&text)]);
-                    }
-                    "user" => {
-                        let text = content_text(&message["content"]);
-                        if !text.trim().is_empty() {
-                            let turn_role = if is_compaction_text(&text) { "compaction" } else { "user" };
-                            push_turn(&mut parsed.turns, turn_role, timestamp, vec![text_block(&text)]);
-                        }
-                    }
-                    "assistant" => {
-                        // OMP can switch models on resume without a model_change event.
-                        if message["provider"].is_string() || parsed.model.is_none() {
-                            if let Some(model) = model_selector(message) {
-                                parsed.model = Some(model);
-                            }
-                        }
-                        let mut blocks = Vec::new();
-                        if let Some(items) = message["content"].as_array() {
-                            for item in items {
-                                match item["type"].as_str() {
-                                    Some("text") => {
-                                        let text = item["text"].as_str().unwrap_or("");
-                                        if !text.trim().is_empty() {
-                                            blocks.push(text_block(text));
-                                        }
-                                    }
-                                    Some("thinking") => {
-                                        let text = item["thinking"]
-                                            .as_str()
-                                            .or_else(|| item["text"].as_str())
-                                            .unwrap_or("");
-                                        if !text.trim().is_empty() {
-                                            blocks.push(thinking_block(text));
-                                        }
-                                    }
-                                    Some("toolCall") => blocks.push(tool_use_block(
-                                        item["id"].as_str(),
-                                        item["name"].as_str().unwrap_or("tool"),
-                                        &item["arguments"],
-                                    )),
-                                    _ => {}
-                                }
-                            }
-                        }
-                        push_turn(&mut parsed.turns, "assistant", timestamp, blocks);
-                    }
-                    "toolResult" => {
-                        let id = message["toolCallId"]
-                            .as_str()
-                            .or_else(|| message["tool_call_id"].as_str());
-                        let name = message["toolName"]
-                            .as_str()
-                            .or_else(|| message["tool_name"].as_str());
-                        let output = content_text(&message["content"]);
-                        let is_error = message["isError"]
-                            .as_bool()
-                            .or_else(|| message["is_error"].as_bool())
-                            .unwrap_or(false);
-                        attach_result(&mut parsed.turns, id, name, &output, is_error);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-    parsed
-}
-
 fn is_noise_user_text(text: &str) -> bool {
     let trimmed = text.trim_start();
     trimmed.starts_with("<environment_context>")
         || trimmed.starts_with("<user_instructions>")
         || trimmed.starts_with("<turn_aborted>")
         || trimmed.starts_with("<permissions instructions>")
-}
-
-fn parse_codex(text: &str) -> Parsed {
-    let mut parsed = Parsed {
-        turns: Vec::new(),
-        session_id: None,
-        model: None,
-    };
-    let mut subagent_start_ordinal: usize = 0;
-    let mut response_item_ordinal: usize = 0;
-    for line in text.lines() {
-        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        let timestamp = value["timestamp"].as_str();
-        match value["type"].as_str() {
-            Some("session_meta") if parsed.session_id.is_none() => {
-                let payload = &value["payload"];
-                parsed.session_id = payload["id"]
-                    .as_str()
-                    .or_else(|| payload["session_id"].as_str())
-                    .map(str::to_string);
-                if let Some(start) = payload["subagent_history_start_ordinal"].as_u64() {
-                    subagent_start_ordinal = start as usize;
-                }
-            }
-            Some("turn_context") => {
-                if let Some(model) = value["payload"]["model"].as_str() {
-                    parsed.model = Some(model.to_string());
-                }
-            }
-            Some("compacted") => {
-                let text = compaction_summary_text(&value);
-                push_turn(&mut parsed.turns, "compaction", timestamp, vec![text_block(&text)]);
-            }
-            Some("event_msg") if value["payload"]["type"].as_str() == Some("context_compacted") => {
-                let text = compaction_summary_text(&value);
-                push_turn(&mut parsed.turns, "compaction", timestamp, vec![text_block(&text)]);
-            }
-            Some("response_item") => {
-                let cur_ordinal = response_item_ordinal;
-                response_item_ordinal += 1;
-                if cur_ordinal < subagent_start_ordinal {
-                    continue;
-                }
-                let payload = &value["payload"];
-                match payload["type"].as_str() {
-                    Some("message") => {
-                        let role = payload["role"].as_str().unwrap_or("");
-                        if role != "user" && role != "assistant" {
-                            continue;
-                        }
-                        let text = content_text(&payload["content"]);
-                        let text = text.trim();
-                        if text.is_empty() {
-                            continue;
-                        }
-                        if role == "user" && is_noise_user_text(text) {
-                            continue;
-                        }
-                        let turn_role = if role == "user" && is_compaction_text(text) {
-                            "compaction"
-                        } else {
-                            role
-                        };
-                        push_turn(
-                            &mut parsed.turns,
-                            turn_role,
-                            timestamp,
-                            vec![text_block(text)],
-                        );
-                    }
-                    Some("custom_tool_call") | Some("function_call") | Some("local_shell_call") => {
-                        append_block(
-                            &mut parsed.turns,
-                            timestamp,
-                            tool_use_block(
-                                payload["call_id"].as_str(),
-                                payload["name"].as_str().unwrap_or("tool"),
-                                &json_value(
-                                    payload
-                                        .get("input")
-                                        .or_else(|| payload.get("arguments"))
-                                        .unwrap_or(&Value::Null),
-                                ),
-                            ),
-                        );
-                    }
-                    Some(kind) if kind.ends_with("_output") => {
-                        let output = content_text(&payload["output"]);
-                        attach_result(
-                            &mut parsed.turns,
-                            payload["call_id"].as_str(),
-                            payload["name"].as_str(),
-                            &output,
-                            false,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-    parsed
-}
-
-fn parse_claude(text: &str) -> Parsed {
-    let mut parsed = Parsed {
-        turns: Vec::new(),
-        session_id: None,
-        model: None,
-    };
-    for line in text.lines() {
-        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        if let Some(session) = value["sessionId"].as_str() {
-            parsed.session_id = Some(session.to_string());
-        }
-        let kind = value["type"].as_str().unwrap_or("");
-        let timestamp = value["timestamp"].as_str();
-        if value["isCompactSummary"] == true
-            || kind == "summary"
-            || value["subtype"].as_str() == Some("compact_boundary")
-        {
-            let text = compaction_summary_text(&value);
-            push_turn(&mut parsed.turns, "compaction", timestamp, vec![text_block(&text)]);
-            continue;
-        }
-        if kind != "user" && kind != "assistant" {
-            continue;
-        }
-        let message = &value["message"];
-        if let Some(model) = message["model"].as_str() {
-            parsed.model = Some(model.to_string());
-        }
-        let mut text_blocks = Vec::new();
-        let mut tool_results = Vec::new();
-        if let Some(items) = message["content"].as_array() {
-            for item in items {
-                match item["type"].as_str() {
-                    Some("text") => {
-                        let text = item["text"].as_str().unwrap_or("");
-                        if !text.trim().is_empty() {
-                            text_blocks.push(text_block(text));
-                        }
-                    }
-                    Some("thinking") => {
-                        let text = item["thinking"]
-                            .as_str()
-                            .or_else(|| item["text"].as_str())
-                            .unwrap_or("");
-                        if !text.trim().is_empty() {
-                            text_blocks.push(thinking_block(text));
-                        }
-                    }
-                    Some("tool_use") => text_blocks.push(tool_use_block(
-                        item["id"].as_str(),
-                        item["name"].as_str().unwrap_or("tool"),
-                        &item["input"],
-                    )),
-                    Some("tool_result") => tool_results.push((
-                        item["tool_use_id"].as_str().map(str::to_string),
-                        content_text(&item["content"]),
-                        item["is_error"].as_bool().unwrap_or(false),
-                    )),
-                    _ => {}
-                }
-            }
-        } else if let Some(text) = message["content"].as_str() {
-            if !text.trim().is_empty() {
-                text_blocks.push(text_block(text));
-            }
-        }
-        if kind == "user" {
-            for (id, output, is_error) in tool_results {
-                attach_result(&mut parsed.turns, id.as_deref(), None, &output, is_error);
-            }
-            if !text_blocks.is_empty() {
-                let is_compact = text_blocks
-                    .iter()
-                    .filter_map(|b| b.text.as_deref())
-                    .any(is_compaction_text);
-                let turn_role = if is_compact { "compaction" } else { "user" };
-                push_turn(&mut parsed.turns, turn_role, timestamp, text_blocks);
-            }
-        } else if !text_blocks.is_empty() {
-            push_turn(&mut parsed.turns, "assistant", timestamp, text_blocks);
-        }
-    }
-    parsed
 }
 
 fn extract_agy_user_text(raw: &str) -> String {
@@ -870,84 +606,6 @@ fn unwrap_agy_compact_value(val: &Value) -> Value {
     }
 }
 
-fn parse_agy(text: &str) -> Parsed {
-    let mut parsed = Parsed::default();
-    let mut pending_tool_ids: std::collections::VecDeque<(String, String)> =
-        std::collections::VecDeque::new();
-    for (line_idx, line) in text.lines().enumerate() {
-        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        let timestamp = value["created_at"].as_str();
-        let step_idx = value["step_index"].as_i64().unwrap_or(line_idx as i64);
-        if parsed.model.is_none() {
-            parsed.model = value["model"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_string);
-        }
-        match value["type"].as_str() {
-            Some("USER_INPUT") => {
-                pending_tool_ids.clear();
-                let raw = value["content"].as_str().unwrap_or("");
-                let clean = extract_agy_user_text(raw);
-                if !clean.is_empty() && !is_noise_user_text(&clean) {
-                    push_turn(&mut parsed.turns, "user", timestamp, vec![text_block(&clean)]);
-                }
-            }
-            Some("PLANNER_RESPONSE") => {
-                let mut blocks = Vec::new();
-                if let Some(thinking) = value["thinking"]
-                    .as_str()
-                    .or_else(|| value["thought"].as_str())
-                    .or_else(|| value["thinking_summary"].as_str())
-                    .or_else(|| value["thought_summary"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    blocks.push(thinking_block(thinking));
-                }
-                if let Some(content) = value["content"].as_str().filter(|s| !s.trim().is_empty()) {
-                    blocks.push(text_block(content.trim()));
-                }
-                if let Some(calls) = value["tool_calls"].as_array() {
-                    for (call_idx, call) in calls.iter().enumerate() {
-                        let name = call["name"].as_str().unwrap_or("tool");
-                        let args = unwrap_agy_compact_value(&call["args"]);
-                        let id = call["id"]
-                            .as_str()
-                            .filter(|s| !s.trim().is_empty())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| format!("agy-tc-{step_idx}-{call_idx}"));
-                        pending_tool_ids.push_back((id.clone(), name.to_string()));
-                        blocks.push(tool_use_block(Some(&id), name, &args));
-                    }
-                }
-                if !blocks.is_empty() {
-                    push_turn(&mut parsed.turns, "assistant", timestamp, blocks);
-                }
-            }
-            Some("GENERIC") => {
-                let is_err = value["exit_code"].as_i64().is_some_and(|c| c != 0);
-                let paired = pending_tool_ids.pop_front();
-                let content = value["content"].as_str().unwrap_or("");
-                let preview: String = content.chars().take(1200).collect();
-                if !preview.trim().is_empty() || paired.is_some() {
-                    attach_result(
-                        &mut parsed.turns,
-                        paired.as_ref().map(|(id, _)| id.as_str()),
-                        paired.as_ref().map(|(_, n)| n.as_str()),
-                        &preview,
-                        is_err,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    parsed
-}
-
 fn strip_injected_context_from_turns(turns: &mut [HerdrTurn]) {
     for turn in turns.iter_mut() {
         if turn.role != "user" {
@@ -975,13 +633,9 @@ fn strip_injected_context_from_turns(turns: &mut [HerdrTurn]) {
 }
 
 fn parse_for(source: &str, text: &str) -> Parsed {
-    let mut parsed = match source {
-        "codex" => parse_codex(text),
-        "claude" => parse_claude(text),
-        "agy" => parse_agy(text),
-        "kimi" => kimi::parse(text),
-        _ => parse_pi(text),
-    };
+    let mut parsed = transcript_spec(source)
+        .map(|spec| (spec.parse)(text))
+        .unwrap_or_else(|| pi_transcript::parse(text));
     strip_injected_context_from_turns(&mut parsed.turns);
     parsed
 }
@@ -1097,18 +751,10 @@ static META_CACHE: LazyLock<Mutex<HashMap<PathBuf, (u128, HistorySession)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn session_roots() -> Vec<(PathBuf, &'static str)> {
-    let Some(home) = home_dir() else {
-        return Vec::new();
-    };
-    let mut roots = vec![
-        (home.join(".codex").join("sessions"), "codex"),
-        (home.join(".pi").join("agent").join("sessions"), "pi"),
-        (home.join(".omp").join("agent").join("sessions"), "omp"),
-        (home.join(".claude").join("projects"), "claude"),
-        (home.join(".gemini").join("antigravity-cli").join("brain"), "agy"),
-    ];
-    if let Some(root) = kimi::root() { roots.push((root, "kimi")); }
-    roots
+    crate::plugins::agents::ALL_SPECS.iter().filter_map(|spec| {
+        let transcript = spec.transcript?;
+        Some(((transcript.root)()?, spec.agent_key))
+    }).collect()
 }
 
 fn collect_jsonl(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
@@ -1128,8 +774,7 @@ fn collect_jsonl(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathB
 }
 
 /// Fast path for agy: jump straight to `brain/<id>/.system_generated/logs/transcript.jsonl`
-/// without recursively walking `chunks/` and sort by mtime descending, keeping the most
-/// recent 200 sessions so cold scans across 800+ conversations stay instant.
+/// without recursively walking `chunks/`; sort by mtime and honor the caller limit.
 fn collect_agy_transcripts(root: &Path, limit: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -1152,8 +797,7 @@ fn collect_agy_transcripts(root: &Path, limit: usize, out: &mut Vec<PathBuf>) {
         }
     }
     ranked.sort_by(|a, b| b.0.cmp(&a.0));
-    let cap = if limit > 0 { limit.min(200) } else { 200 };
-    ranked.truncate(cap);
+    if limit > 0 { ranked.truncate(limit); }
     out.extend(ranked.into_iter().map(|(_, p)| p));
 }
 
@@ -1207,13 +851,14 @@ fn title_from_text(text: &str) -> String {
 }
 
 fn peek_history(path: &Path, agent: &str, mtime: u128) -> Option<HistorySession> {
-    if agent == "kimi" { return kimi::peek(path, mtime); }
+    let spec = transcript_spec(agent)?;
+    (spec.peek)(path, mtime)
+}
+
+fn peek_json_history(path: &Path, agent: &str, mtime: u128, setup_only: bool, record: HistoryRecord) -> Option<HistorySession> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
-    let mut row = read_history_head(&mut reader, path, agent, mtime)?;
-    if agent == "claude" && row.origin.sidechain {
-        identity::read_claude_label(&mut row, path);
-    }
+    let mut row = read_history_head(&mut reader, path, agent, mtime, setup_only, record)?;
     let mut file = reader.into_inner();
     row.last_message = read_tail_from_file(&mut file, MAX_LAST_MESSAGE_BYTES)
         .ok()
@@ -1221,206 +866,102 @@ fn peek_history(path: &Path, agent: &str, mtime: u128) -> Option<HistorySession>
     Some(row)
 }
 
-fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128) -> Option<HistorySession> {
-    let mut session_id = String::new();
-    let mut cwd = String::new();
-    let mut model: Option<String> = None;
-    let mut title = String::new();
-    let mut created_at = None;
-    let mut branch = None;
-    let mut history_base = None;
-    let mut forked_from = None;
+#[derive(Default)]
+struct HistoryHead {
+    session_id: String, cwd: String, model: Option<String>, title: String,
+    created_at: Option<u64>, branch: Option<String>, history_base: Option<HistoryBase>,
+    forked_from: Option<String>, parent_thread: Option<String>, origin: identity::Origin,
+    member_name: Option<String>, setup_only: bool,
+}
+type HistoryRecord = fn(&mut HistoryHead, &Value, &Path) -> Option<()>;
 
-    let mut parent_thread = None;
-    let mut origin = identity::Origin::default();
-    let mut member_name = None;
-    // Pi and OMP can create a transcript before the first message. Only
-    // discard one when we reach EOF having seen exclusively setup records.
-    let mut setup_only = matches!(agent, "pi" | "omp");
+fn shared_history_record(head: &mut HistoryHead, value: &Value, _path: &Path) -> Option<()> {
+    head.setup_only &= matches!(value["type"].as_str(),
+        Some("session" | "title" | "model_change" | "thinking_level_change"));
+    if head.session_id.is_empty() {
+        if let Some(id) = value["id"].as_str() {
+            if value["type"].as_str() == Some("session") {
+                head.session_id = id.to_string();
+            }
+        }
+        if let Some(sid) = value["sessionId"].as_str() {
+            head.session_id = sid.to_string();
+        }
+    }
+    if head.cwd.is_empty() {
+        if let Some(c) = value["cwd"].as_str() {
+            head.cwd = c.to_string();
+        }
+    }
+    if head.model.is_none() {
+        head.model = model_selector(&value).or_else(|| model_selector(&value["message"]));
+    }
+    if let Some(gen_title) = explicit_title_from_record(&value) {
+        head.title = gen_title;
+    }
+    if head.title.is_empty() && value["type"].as_str() == Some("message") && !is_compaction_record(&value) {
+        let role = value["message"]["role"].as_str().unwrap_or("");
+        if role == "user" {
+            let user_text = content_text(&value["message"]["content"]);
+            if is_galaxia_first_user_message(&user_text) {
+                return None;
+            }
+            head.title = user_title(&user_text);
+        }
+    }
+    if head.title.is_empty() && value["type"].as_str() == Some("user") && value["isMeta"] != true && !is_compaction_record(&value) {
+        let user_text = content_text(&value["message"]["content"]);
+        if is_galaxia_first_user_message(&user_text) {
+            return None;
+        }
+        head.title = user_title(&user_text);
+    }
+    Some(())
+}
+
+fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128, setup_only: bool, record: HistoryRecord) -> Option<HistorySession> {
+    let mut head = HistoryHead { setup_only, ..Default::default() };
     // Bound the head scan by bytes: codex lines can be multi-MB system prompts.
     let mut budget: usize = 256 * 1024;
     for (idx, line) in reader.lines().enumerate() {
         if idx > 600 || budget == 0 {
-            setup_only = false;
+            head.setup_only = false;
             break;
         }
         let line = line.ok()?;
         budget = budget.saturating_sub(line.len() + 1);
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            setup_only = false;
+            head.setup_only = false;
             continue;
         };
-        if created_at.is_none() {
-            created_at = event_time_ms(&value["timestamp"]);
+        if head.created_at.is_none() {
+            head.created_at = event_time_ms(&value["timestamp"]);
         }
-        if branch.is_none() {
-            branch = value["gitBranch"].as_str().or_else(|| value["git"]["branch"].as_str())
+        if head.branch.is_none() {
+            head.branch = value["gitBranch"].as_str().or_else(|| value["git"]["branch"].as_str())
                 .filter(|s| !s.trim().is_empty()).map(str::to_owned);
         }
-        match agent {
-            "agy" => {
-                if session_id.is_empty() {
-                    if let Some(id) = agy_session_id_from_path(path) {
-                        session_id = id;
-                    }
-                }
-                if cwd.is_empty() {
-                    if let Some(c) = value["cwd"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        cwd = c.to_string();
-                    } else if value["type"].as_str() == Some("SYSTEM_MESSAGE") {
-                        if let Some(c) = value["content"].as_str().and_then(extract_agy_workspace_cwd) {
-                            cwd = c;
-                        }
-                    }
-                }
-                if created_at.is_none() {
-                    created_at = event_time_ms(&value["created_at"]);
-                }
-                if model.is_none() {
-                    model = value["model"]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(str::to_string);
-                }
-                if title.is_empty() && value["type"].as_str() == Some("USER_INPUT") {
-                    if let Some(content) = value["content"].as_str() {
-                        let user_text = extract_agy_user_text(content);
-                        if is_galaxia_first_user_message(&user_text) {
-                            return None;
-                        }
-                        title = user_title(&user_text);
-                    }
-                }
-            }
-            "codex" => match value["type"].as_str() {
-                // Spawned threads may contain a copy of the parent's session_meta.
-                // Only the outer header describes this transcript.
-                Some("session_meta") if session_id.is_empty() => {
-                    let payload = &value["payload"];
-                    origin.astrism = payload["originator"] == "astrism";
-                    created_at = event_time_ms(&payload["timestamp"]).or(created_at);
-                    branch = payload["git"]["branch"].as_str().filter(|s| !s.trim().is_empty())
-                        .map(str::to_owned).or(branch);
-                    history_base = serde_json::from_value(payload["history_base"].clone()).ok();
-                    forked_from = payload["forked_from_id"].as_str().map(str::to_owned);
-                    let sub = &payload["source"]["subagent"];
-                    if sub["other"] == "guardian" || payload["thread_source"] == "guardian_review" {
-                        return None;
-                    }
-                    let spawn = &sub["thread_spawn"];
-                    if !sub.is_null() || payload["subagent_history_start_ordinal"].is_number()
-                        || payload["source"] == "subagent" || payload["thread_source"] == "subagent" {
-                        parent_thread = spawn["parent_thread_id"].as_str()
-                            .or_else(|| payload["parent_thread_id"].as_str())
-                            .or_else(|| payload["forked_from_id"].as_str()).map(str::to_owned);
-                        member_name = spawn["agent_path"].as_str()
-                            .or_else(|| payload["agent_path"].as_str())
-                            .or_else(|| spawn["agent_nickname"].as_str())
-                            .or_else(|| sub["other"].as_str()).map(str::to_owned);
-                    }
-                    if parent_thread.is_some() && payload["subagent_history_start_ordinal"].is_number() {
-                        // Inherited messages describe the parent's task.
-                        title = member_name.clone().unwrap_or_else(|| "子代理".into());
-                    }
-                    session_id = payload["id"]
-                        .as_str()
-                        .or_else(|| payload["session_id"].as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    cwd = payload["cwd"].as_str().unwrap_or("").to_string();
-                }
-                Some("turn_context") => {
-                    if model.is_none() {
-                        model = value["payload"]["model"].as_str().map(str::to_string);
-                    }
-                }
-                Some("response_item") => {
-                    let payload = &value["payload"];
-                    if title.is_empty()
-                        && payload["type"].as_str() == Some("message")
-                        && payload["role"].as_str() == Some("user")
-                    {
-                        let user_text = content_text(&payload["content"]);
-                        if is_galaxia_first_user_message(&user_text) {
-                            return None;
-                        }
-                        title = user_title(&user_text);
-                    }
-                }
-                _ => {}
-            },
-            _ => {
-                setup_only &= matches!(value["type"].as_str(),
-                    Some("session" | "title" | "model_change" | "thinking_level_change"));
-                if agent == "claude" {
-                    origin.observe_claude(&value);
-                    if parent_thread.is_none() {
-                        parent_thread = value["parentSessionId"].as_str()
-                            .or_else(|| value["parent_session_id"].as_str())
-                            .filter(|s| !s.is_empty()).map(str::to_owned);
-                    }
-                    if origin.sidechain && member_name.is_none() {
-                        member_name = value["agentId"].as_str().map(str::to_owned);
-                    }
-                }
-                if session_id.is_empty() {
-                    if let Some(id) = value["id"].as_str() {
-                        if value["type"].as_str() == Some("session") {
-                            session_id = id.to_string();
-                        }
-                    }
-                    if let Some(sid) = value["sessionId"].as_str() {
-                        session_id = sid.to_string();
-                    }
-                }
-                if cwd.is_empty() {
-                    if let Some(c) = value["cwd"].as_str() {
-                        cwd = c.to_string();
-                    }
-                }
-                if model.is_none() {
-                    model = model_selector(&value).or_else(|| model_selector(&value["message"]));
-                }
-                if let Some(gen_title) = explicit_title_from_record(&value) {
-                    title = gen_title;
-                }
-                if title.is_empty() && value["type"].as_str() == Some("message") && !is_compaction_record(&value) {
-                    let role = value["message"]["role"].as_str().unwrap_or("");
-                    if role == "user" {
-                        let user_text = content_text(&value["message"]["content"]);
-                        if is_galaxia_first_user_message(&user_text) {
-                            return None;
-                        }
-                        title = user_title(&user_text);
-                    }
-                }
-                if title.is_empty() && value["type"].as_str() == Some("user") && value["isMeta"] != true && !is_compaction_record(&value) {
-                    let user_text = content_text(&value["message"]["content"]);
-                    if is_galaxia_first_user_message(&user_text) {
-                        return None;
-                    }
-                    title = user_title(&user_text);
-                }
-            }
-        }
-        if !session_id.is_empty() && !cwd.is_empty() && !title.is_empty() && model.is_some() {
+        record(&mut head, &value, path)?;
+        if !head.session_id.is_empty() && !head.cwd.is_empty() && !head.title.is_empty() && head.model.is_some() {
             break;
         }
     }
 
-    if setup_only {
+    if head.setup_only {
         return None;
     }
-    if session_id.is_empty() {
-        session_id = path
+    if head.session_id.is_empty() {
+        head.session_id = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
     }
-    if title.is_empty() {
-        title = member_name.clone().unwrap_or_else(|| "未命名会话".into());
+    if head.title.is_empty() {
+        head.title = head.member_name.clone().unwrap_or_else(|| "未命名会话".into());
     }
+    let HistoryHead { session_id, cwd, model, title, created_at, branch, history_base,
+        forked_from, parent_thread, origin, member_name, .. } = head;
     Some(HistorySession {
         parent_thread, origin, managed_id: None, member_name, children: Vec::new(), forked_from, previous: Vec::new(),
         id: format!("{agent}:{}", path.to_string_lossy()),
@@ -1534,7 +1075,8 @@ fn latest_explicit_title_in_jsonl(text: &str) -> Option<String> {
 }
 
 fn find_transcript_path_for_session(agent: &str, agent_session_id: &str) -> Option<PathBuf> {
-    if agent == "kimi" { return kimi::find(agent_session_id, None); }
+    let spec = transcript_spec(agent)?;
+    if let Some(find) = spec.find { return find(agent_session_id, None); }
     if let Ok(cache) = META_CACHE.lock() {
         if let Some(path) = cache
             .iter()
@@ -1549,12 +1091,7 @@ fn find_transcript_path_for_session(agent: &str, agent_session_id: &str) -> Opti
             continue;
         }
         let mut files = Vec::new();
-        if agent == "agy" {
-            collect_agy_transcripts(&root, 200, &mut files);
-        } else {
-            let max_depth = if agent == "codex" { 4 } else { 8 };
-            collect_jsonl(&root, 0, max_depth, &mut files);
-        }
+        (spec.collect)(&root, 0, &mut files);
         if let Some(p) = files.into_iter().find(|p| {
             p.file_stem()
                 .and_then(|s| s.to_str())
@@ -1684,30 +1221,12 @@ pub(super) fn list_managed_history(
         if !root.is_dir() {
             continue;
         }
-        let names = if agent == "codex" {
-            read_tail(&root.with_file_name("session_index.jsonl"), MAX_DETAIL_BYTES)
-                .map(|text| codex_thread_names(&text))
-                .unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
+        let Some(spec) = transcript_spec(agent) else { continue };
+        let names = (spec.titles)(&root);
         let mut files = Vec::new();
-        if agent == "agy" {
-            collect_agy_transcripts(&root, limit, &mut files);
-        } else if agent == "kimi" {
-            kimi::collect(&root, &mut files);
-        } else {
-            let max_depth = if agent == "codex" { 4 } else { 8 };
-            collect_jsonl(&root, 0, max_depth, &mut files);
-        }
+        (spec.collect)(&root, limit, &mut files);
         for path in files {
-            let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
-            if (agent == "agy" && name != "transcript.jsonl")
-                || (agent == "omp" && name == "changes.jsonl")
-                || (agent == "claude" && path.components().any(|c| c.as_os_str() == "subagents") && !name.starts_with("agent-"))
-                || (agent == "pi" && path.components().any(|c| c.as_os_str() == "subagent-artifacts")) {
-                continue;
-            }
+            if !(spec.accepts)(&path) { continue; }
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;
             };
@@ -1883,7 +1402,7 @@ pub fn load_session_path(
     let effective_limit = limit.map(|n| n.clamp(MAX_TURNS, MAX_PAGE_TURNS));
     let max_bytes = effective_limit
         .map(|n| MAX_DETAIL_BYTES.min(4 * 1024 * 1024 * n.div_ceil(MAX_TURNS) as u64))
-        .unwrap_or(MAX_DETAIL_BYTES);
+        .unwrap_or(u64::MAX);
     let previous = if agent == "codex" && meta.history_base.is_some() && meta.parent_thread.is_none() {
         list_history_sessions(Some("codex"),0).into_iter()
             .find(|r| r.id == meta.id).map(|r| r.previous).unwrap_or_default()
@@ -2031,7 +1550,7 @@ pub(crate) fn check_fixture_fork(root: &Path, parent: &str, child: &str) {
     for file in files {
         let Some(info) = peek_history(&file, "codex", 0) else { continue; };
         if info.session_id != child { continue; }
-        let parsed = parse_codex(&read_tail(&file, MAX_DETAIL_BYTES).unwrap());
+        let parsed = codex_transcript::parse(&read_tail(&file, MAX_DETAIL_BYTES).unwrap());
         let inline = parsed.turns.iter().any(|t| t.role == "user");
         let inherited = info.history_base.as_ref().is_some_and(|base| base.thread_id == parent && base.end_byte_offset > 0);
         eprintln!("Codex fixture child: inline messages={inline}, linked history={inherited}");
@@ -2039,7 +1558,7 @@ pub(crate) fn check_fixture_fork(root: &Path, parent: &str, child: &str) {
         let item = rows.iter().find(|r| r.session_id == child).unwrap();
         let (merged,_,_) = read_with_history(&file,None,MAX_DETAIL_BYTES,&item.previous,
             |p| p.starts_with(root)).unwrap();
-        assert!(parse_codex(&merged).turns.iter().any(|t| t.role == "user"),
+        assert!(codex_transcript::parse(&merged).turns.iter().any(|t| t.role == "user"),
             "missing fork context, parent={:?} expected={parent}",item.forked_from);
         assert!(info.parent_thread.is_none());
         hit = true;

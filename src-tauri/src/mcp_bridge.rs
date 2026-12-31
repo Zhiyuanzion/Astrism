@@ -9,7 +9,7 @@ use crate::models::{now_ms, AppState};
 use crate::native_plugin_tools::{Backend, ToolError, dispatch_tool};
 pub use crate::native_plugin_tools::{
     delete_persisted_ui_widgets, load_persisted_ui_widgets, tool_definitions,
-    MAX_PERSISTED_UI_WIDGETS, MAX_UI_PAYLOAD_BYTES, TOOL_NAMES,
+    MAX_UI_PAYLOAD_BYTES, TOOL_NAMES,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -303,7 +303,7 @@ fn status(bridge: Option<&McpBridge>) -> Value {
         "url":bridge.map(|b| b.url()), "port":bridge.map(|b| b.port()),
         "started_ms":bridge.map(|b| b.started_ms),
         "protocol_version":PROTOCOL_VERSION, "server_name":SERVER_NAME,
-        "server_version":SERVER_VERSION,"tools":TOOL_NAMES,
+        "server_version":SERVER_VERSION,"tools":TOOL_NAMES.as_slice(),
         "requests":m.requests,"rejected":m.rejected,"calls":m.calls,"active":m.active,
         "failed":m.failed,"recent":m.recent,
     })

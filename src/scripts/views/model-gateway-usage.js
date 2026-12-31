@@ -430,7 +430,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
                 <th>输入 / 输出 / 缓存</th>
                 <th>TTFT</th>
                 <th>总耗时</th>
-                <th>估算费用</th>
+                <th>已报告费用</th>
               </tr>
             </thead>
             <tbody>
@@ -476,7 +476,7 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
                 <th class="is-sortable" data-sort="input">输入${sortArrow("input")}</th>
                 <th class="is-sortable" data-sort="output">输出${sortArrow("output")}</th>
                 <th class="is-sortable" data-sort="cache">缓存${sortArrow("cache")}</th>
-                <th class="is-sortable" data-sort="cost">估算费用${sortArrow("cost")}</th>
+                <th class="is-sortable" data-sort="cost">已报告费用${sortArrow("cost")}</th>
                 <th class="is-sortable" data-sort="ttft">平均 TTFT${sortArrow("ttft")}</th>
               </tr>
             </thead>
@@ -564,9 +564,9 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
             <span class="gw-um-stat-s">缓存读 ${tokenText(totalCache)} · 输入上报 ${data.input_reports || 0}/${data.calls}</span>
           </div>
           <div class="gw-um-stat">
-            <span class="gw-um-stat-k">估算费用 (${escapeHtml(state.range)})</span>
+            <span class="gw-um-stat-k">已报告费用 (${escapeHtml(state.range)})</span>
             <span class="gw-um-stat-v">${costText(totalCost)}</span>
-            <span class="gw-um-stat-s">已报告或可估算 ${data.cost_reports || 0}/${data.calls}</span>
+            <span class="gw-um-stat-s">已报告 ${data.cost_reports || 0}/${data.calls}</span>
           </div>
           <div class="gw-um-stat">
             <span class="gw-um-stat-k">平均首字 TTFT</span>

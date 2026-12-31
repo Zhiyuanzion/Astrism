@@ -53,7 +53,12 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     },
 ];
 
+mod discovery;
+
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    slash_commands: Some(discovery::slash_commands),
+    mentions: Some(discovery::mentions),
+    adapter: Some(|| &crate::commands::agents::claude::Claude),
     plugin_id: "agent-claude",
     agent_key: "claude",
     aliases: &["claude-code", "claude code", "cc"],
@@ -62,7 +67,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "claude",
     display_name: "Claude",
     full_name: "Claude Code",
-    lead_priority: 2,
+    transcript: Some(crate::commands::transcripts::claude_transcript::SPEC),
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,
     thinking_embedded: false,

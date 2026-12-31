@@ -31,6 +31,14 @@ pub(super) const PLUGIN: Plugin = Plugin {
     background: |_, _| Box::pin(async {}),
 };
 
+pub(super) const NATIVE_GATEWAY_EXTENSION: super::NativeGatewayExtension =
+    super::NativeGatewayExtension {
+        plugin: &PLUGIN,
+        complete: |state, route, model, effort, messages, tools, sink| {
+            Box::pin(complete(state, route, model, effort, messages, tools, sink))
+        },
+    };
+
 pub(super) async fn complete(
     state: &AppState, route: &Endpoint, model: &str, effort: Option<&str>,
     messages: Vec<Value>, tools: Option<&[Value]>, sink: &dyn DeltaSink,

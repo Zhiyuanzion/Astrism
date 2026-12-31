@@ -123,7 +123,7 @@ export function preview(command, params = {}) {
   }
   if (typeof params.takeover_codex === "boolean") cfg.takeover_codex = params.takeover_codex;
   if (Number.isFinite(Number(params.timeout_secs))) {
-    cfg.timeout_secs = Math.min(90, Math.max(5, Math.round(Number(params.timeout_secs))));
+    cfg.timeout_secs = Math.max(1, Math.round(Number(params.timeout_secs)));
   }
 
   if (command === "state" || command === "syncCodex") {

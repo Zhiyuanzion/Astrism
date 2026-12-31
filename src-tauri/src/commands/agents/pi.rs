@@ -5,6 +5,9 @@ use crate::commands::herdr::AgentTurnResult;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+#[path = "../../plugins/agents/pi/catalog.rs"]
+mod model_catalog;
+
 pub struct Pi;
 
 pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -181,6 +184,13 @@ pub fn parse_json_output(stdout: &str) -> AgentTurnResult {
 }
 
 impl super::AgentAdapter for Pi {
+    fn configured_model(&self) -> (Option<String>, Option<String>) {
+        model_catalog::configured_model()
+    }
+    fn model_catalog<'a>(&'a self, state: &'a crate::models::AppState) -> Option<futures_util::future::BoxFuture<'a, Result<serde_json::Value, String>>> {
+        Some(Box::pin(model_catalog::load(state)))
+    }
+
     fn key(&self) -> &'static str {
         "pi"
     }

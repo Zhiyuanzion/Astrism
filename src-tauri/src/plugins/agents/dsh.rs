@@ -33,7 +33,12 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     },
 ];
 
+mod discovery;
+
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    slash_commands: Some(discovery::slash_commands),
+    mentions: Some(discovery::mentions),
+    adapter: Some(|| &crate::commands::agents::dsh::Dsh),
     plugin_id: "agent-dsh",
     agent_key: "dsh",
     aliases: &["deepseek"],
@@ -42,7 +47,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "dsh",
     display_name: "DSH",
     full_name: "DSH",
-    lead_priority: 6,
+    transcript: None,
     permissions: PERMISSIONS,
     thinking_levels: &[],
     thinking_embedded: false,

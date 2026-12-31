@@ -14,13 +14,13 @@ mod agy;
 use agy::*;
 mod streaming;
 use streaming::*;
-mod catalog;
+pub(crate) mod catalog;
 pub use catalog::*;
 mod extension;
 pub use extension::*;
-mod slash;
+pub(crate) mod slash;
 pub use slash::*;
-mod mentions;
+pub(crate) mod mentions;
 pub use mentions::*;
 pub(super) mod terminal;
 mod history;
@@ -1065,7 +1065,7 @@ pub fn parse_pi_json_output(stdout: &str) -> AgentTurnResult {
 
 /// Resolve pi's node entry (`%APPDATA%\npm\node_modules\...cli.js`). The npm
 /// `pi` shim is a .cmd file, which machine.exec's raw spawn cannot execute.
-fn pi_cli_entry() -> Option<String> {
+pub(crate) fn pi_cli_entry() -> Option<String> {
     super::agents::pi::cli_entry().map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -1394,7 +1394,7 @@ pub(crate) async fn run_prepared_headless_turn(
     Ok(result)
 }
 
-fn base64_decode(s: &str) -> Vec<u8> {
+pub(crate) fn base64_decode(s: &str) -> Vec<u8> {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD
         .decode(s.trim())

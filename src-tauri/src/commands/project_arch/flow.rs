@@ -122,7 +122,11 @@ impl Index {
     }
     fn parse(&mut self, file: &ScannedFile, files: &HashSet<String>, parser: &mut Parser) {
         let path = &file.rel_path;
-        let src = &file.content;
+        let Ok(content) = fs::read_to_string(&file.abs_path) else {
+            self.flow.partial = true;
+            return;
+        };
+        let src = content.as_str();
         let mut imports = HashSet::new();
         let lang = match file.ext.as_str() {
             "rs" => {

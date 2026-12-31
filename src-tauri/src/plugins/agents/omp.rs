@@ -38,7 +38,12 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     },
 ];
 
+mod discovery;
+
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    slash_commands: Some(discovery::slash_commands),
+    mentions: Some(discovery::mentions),
+    adapter: Some(|| &crate::commands::agents::omp::Omp),
     plugin_id: "agent-omp",
     agent_key: "omp",
     aliases: &["oh-my-pi", "oh my pi"],
@@ -47,7 +52,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "omp",
     display_name: "OMP",
     full_name: "OMP",
-    lead_priority: 4,
+    transcript: Some(crate::commands::transcripts::omp_transcript::SPEC),
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,
     thinking_embedded: false,

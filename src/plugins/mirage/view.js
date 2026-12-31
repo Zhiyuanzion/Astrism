@@ -891,8 +891,8 @@ export function initMirageView(ctx, state) {
     `;
 
     const modelHost = tuningEl.querySelector("[data-mrg-model-picker]");
-    if (modelHost && ["qoder", "codebuddy"].includes(s.synthesis_provider)) {
-      const provider = s.synthesis_provider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI";
+    if (modelHost && s.synthesis_provider && s.synthesis_provider !== "magpie") {
+      const provider = s.synthesis_provider === "qoder" ? "Qoder CN CLI" : s.synthesis_provider === "codebuddy" ? "CodeBuddy CLI" : s.synthesis_provider;
       modelHost.textContent = provider + " · " + (s.synthesis_cli_model || "CLI 默认模型");
       modelHost.title = "在更多设置中修改合成提供方和模型";
     } else if (modelHost) {

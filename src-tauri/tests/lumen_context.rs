@@ -17,6 +17,7 @@ fn agent_update_never_marks_manual_summary_and_surfaces_in_prompt() {
             "summary": "Astrism 桌面端核心架构",
             "requirements": [{"title": "精简 exe 体积", "status": "open"}]
         }),
+        lumen::Config::default().max_trail_items,
     )
     .expect("apply_agent_update");
     assert_eq!(res["ok"], json!(true));

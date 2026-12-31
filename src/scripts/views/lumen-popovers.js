@@ -383,10 +383,10 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
   const mountModelPicker = (selectedValue = currentModelValue) => {
     if (!modelHost || closed) return;
     currentModelValue = String(selectedValue ?? "").trim();
-    if (["qoder", "codebuddy"].includes(currentProvider)) {
+    if (currentProvider !== "magpie") {
       modelPickerMounted = true;
       modelSelectCtrl = null;
-      modelHost.textContent = (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI")
+      modelHost.textContent = (currentProvider === "qoder" ? "Qoder CN CLI" : currentProvider === "codebuddy" ? "CodeBuddy CLI" : currentProvider)
         + " · " + (currentCliModel || "CLI 默认模型");
       modelHost.title = "在插件设置中修改合成提供方和模型";
       return;
@@ -521,7 +521,7 @@ function mountPanelShell({ anchorEl, layer, title, subtitle, sessionId = "", for
     onModelChange: (fn) => {
       if (typeof fn === "function") modelChangeListeners.push(fn);
     },
-    getSelectedModel: () => currentProvider === "magpie" ? currentModelValue : (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI") + " · " + (currentCliModel || "CLI 默认模型"),
+    getSelectedModel: () => currentProvider === "magpie" ? currentModelValue : (currentProvider === "qoder" ? "Qoder CN CLI" : currentProvider === "codebuddy" ? "CodeBuddy CLI" : currentProvider) + " · " + (currentCliModel || "CLI 默认模型"),
   };
 }
 
@@ -1195,10 +1195,10 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
   const mountModelPicker = (selectedValue = currentModelValue) => {
     if (!modelHost || closed) return;
     currentModelValue = String(selectedValue ?? "").trim();
-    if (["qoder", "codebuddy"].includes(currentProvider)) {
+    if (currentProvider !== "magpie") {
       modelPickerMounted = true;
       modelSelectCtrl = null;
-      modelHost.textContent = (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI")
+      modelHost.textContent = (currentProvider === "qoder" ? "Qoder CN CLI" : currentProvider === "codebuddy" ? "CodeBuddy CLI" : currentProvider)
         + " · " + (currentCliModel || "CLI 默认模型");
       modelHost.title = "在插件设置中修改合成提供方和模型";
       return;
@@ -1293,7 +1293,7 @@ export function mountProjectLumenInto(containerEl, projectPath, projectName = ""
         mountModelPicker(normalized);
       }
     },
-    getSelectedModel: () => currentProvider === "magpie" ? currentModelValue : (currentProvider === "qoder" ? "Qoder CLI" : "CodeBuddy CLI") + " · " + (currentCliModel || "CLI 默认模型"),
+    getSelectedModel: () => currentProvider === "magpie" ? currentModelValue : (currentProvider === "qoder" ? "Qoder CN CLI" : currentProvider === "codebuddy" ? "CodeBuddy CLI" : currentProvider) + " · " + (currentCliModel || "CLI 默认模型"),
     onModelChange: (fn) => {
       if (typeof fn === "function") modelChangeListeners.push(fn);
     },

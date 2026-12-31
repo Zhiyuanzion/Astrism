@@ -1,5 +1,6 @@
 //! Codex model discovery and configured defaults. Shared catalog helpers live in Herdr.
-use super::*;
+use serde_json::{json, Value};
+use crate::commands::herdr::catalog::{build_catalog_warning, classify_codex_error, read_json_file};
 
 /// Codex's own configured default: top-level `model` / `model_reasoning_effort`.
 pub(super) fn configured_default(content: &str) -> (Option<String>, Option<String>) {

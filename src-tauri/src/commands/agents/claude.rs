@@ -5,9 +5,27 @@ use super::{CatalogResult, TurnSpec};
 use crate::commands::herdr::AgentTurnResult;
 use std::path::Path;
 
+#[path = "../../plugins/agents/claude/catalog.rs"]
+mod model_catalog;
+
 pub struct Claude;
 
 impl super::AgentAdapter for Claude {
+    fn configured_model(&self) -> (Option<String>, Option<String>) {
+        model_catalog::configured_model()
+    }
+    fn model_catalog<'a>(&'a self, state: &'a crate::models::AppState) -> Option<futures_util::future::BoxFuture<'a, Result<serde_json::Value, String>>> {
+        Some(Box::pin(model_catalog::load(state)))
+    }
+
+    fn boost_strategy(&self) -> Option<(&'static str, &'static str)> {
+        Some(("claude-fork-session", "Boost · 原生 --resume --fork-session 临时分支（完整上下文、MCP 工具与系统提示词前缀）"))
+    }
+    fn boost_sample<'a>(&self, sample: super::PredictionSample<'a>) -> Option<futures_util::future::BoxFuture<'a, Result<String, String>>> {
+        Some(Box::pin(crate::commands::approvals::claude_sample(sample.session, sample.prompt, sample.model,
+            sample.thinking, sample.permission_mode, sample.plugin_cfg, sample.mcp,
+            sample.static_system_prompt, sample.timeout_secs, sample.cancel_rx)))
+    }
     fn key(&self) -> &'static str {
         "claude"
     }
