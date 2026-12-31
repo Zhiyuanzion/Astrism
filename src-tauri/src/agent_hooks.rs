@@ -1156,6 +1156,8 @@ fn fnv1a_64(text: &str) -> u64 {
 /// Advice sent to the working agent at the actual context compaction point.
 pub(crate) const LUMEN_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：正在进行上下文压缩。请使用 lumen_update_state 保留后续工作所需的信息：现状 summary；任务 goal、requirements、active_work；轨迹 trail_entry（重要完成事项和真实验证依据）。只写有价值的变化，不重复自动记录的事实；完成后继续当前任务。";
 
+pub(crate) const LUMEN_NORMAL_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：压缩后你将无法直接看到早期对话。请使用 lumen_update_state 保存足以接续任务的信息：现状（实际实现、关键决策和用户约定）；任务（原始目标、验收条件、未完成事项和具体下一步）；轨迹（尝试过的方案、失败原因、修改位置、真实验证依据）。逐项对照原需求，实际验收条件全部满足才将同一需求 ID 标为 done；未验证或部分完成仍为 active，暂停则 paused。保持原始需求和新修改，不凭回复结束、文件写入或无关测试推断完成。随后继续当前任务。";
+
 pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> bool {
     available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen.fill_mode.as_str(), "agent" | "both")
 }
@@ -1231,10 +1233,15 @@ pub fn build_turn_context_hooks(
     cwd: &str,
     user_prompt: &str,
     has_mcp: bool,
+    initial_index: Option<bool>,
 ) -> (Option<String>, Option<String>) {
     let system_tools_prompt = build_static_system_prompt(cfg, has_mcp);
 
     let memory_ctx = if !cfg.is_plugin_disabled("mirage") {
+        if let Some(initial) = initial_index.filter(|_| has_mcp) {
+            let index = if initial { crate::plugins::mirage::context_index(cfg, mirage_state, agent) } else { String::new() };
+            (!index.is_empty()).then_some(index)
+        } else {
         let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd);
         crate::plugins::mirage::build_query_aware_prompt(
             cfg,
@@ -1245,6 +1252,7 @@ pub fn build_turn_context_hooks(
         )
         .or_else(|| crate::plugins::mirage::render_memory_block(cfg, mirage_state, agent))
         .filter(|s| !s.trim().is_empty())
+        }
     } else {
         None
     };

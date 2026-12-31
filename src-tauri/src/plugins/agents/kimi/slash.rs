@@ -1,5 +1,7 @@
 //! Kimi's ACP slash commands and native skill discovery.
-use super::*;
+use std::path::{Path, PathBuf};
+use serde_json::Value;
+use crate::commands::herdr::slash::{push_slash_cmd, scan_skill_dirs};
 
 pub(super) fn collect(home: &Path, cwd: Option<&Path>, budget: &mut usize, commands: &mut Vec<Value>, seen: &mut std::collections::HashSet<String>) {
     // These are Kimi's ACP commands, not TUI-only actions.

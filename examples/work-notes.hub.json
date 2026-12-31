@@ -1,6 +1,6 @@
 {
   "id": "work-notes",
-  "apiVersion": 1,
+  "apiVersion": 2,
   "name": "工作便签",
   "version": "1.0.0",
   "author": "本地",
@@ -10,7 +10,7 @@
   "actions": [
     {
       "type": "open",
-      "target": "swarm",
+      "target": "galaxia",
       "label": "查看 Galaxia 群聊"
     },
     {

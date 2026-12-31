@@ -2,7 +2,7 @@ export default {
   id: "swarm-rooms",
   name: "多代理群聊",
   version: "1.0.0",
-  apiVersion: 1,
+  apiVersion: 2,
   author: "Astrism",
   category: "多代理协作",
   icon: "galaxia",

@@ -85,6 +85,16 @@ pub fn parse_config_catalog(content: &str) -> CatalogResult {
 }
 
 impl super::AgentAdapter for Codex {
+    fn configured_model(&self) -> (Option<String>, Option<String>) {
+        let Some(path) = config_path() else { return (None, None) };
+        let content = std::fs::read_to_string(path).unwrap_or_default();
+        model_catalog::configured_default(&content)
+    }
+    fn model_catalog<'a>(&'a self, _state: &'a crate::models::AppState) -> Option<futures_util::future::BoxFuture<'a, Result<serde_json::Value, String>>> {
+        Some(Box::pin(model_catalog::load()))
+    }
+
+    fn owns_input_prediction(&self) -> bool { true }
     fn key(&self) -> &'static str {
         "codex"
     }
@@ -218,3 +228,6 @@ impl super::AgentAdapter for Codex {
             .map(|content| parse_config_catalog(&content))
     }
 }
+
+#[path = "catalog.rs"]
+mod model_catalog;

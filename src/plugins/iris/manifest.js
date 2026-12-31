@@ -2,7 +2,7 @@ export default {
   id: "iris",
   name: "Iris 可视化",
   version: "2.0.0",
-  apiVersion: 1,
+  apiVersion: 2,
   author: "Astrism",
   category: "界面渲染",
   icon: "iris",

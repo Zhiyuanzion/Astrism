@@ -1,4 +1,4 @@
-// Hub Plugin API v1 entry for multi-agent Swarm Rooms (group chat).
+// Hub Plugin API v2 entry for multi-agent Swarm Rooms (group chat).
 import { parseBoolSetting as toBool } from "../../scripts/plugins/packages.js";
 
 export function activate(ctx) {

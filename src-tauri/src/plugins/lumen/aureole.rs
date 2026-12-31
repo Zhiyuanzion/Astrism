@@ -242,6 +242,7 @@ fn section(out: &mut String, heading: &str, data: &str, limit: usize) {
 #[serde(default)]
 pub(crate) struct PromptSnapshot {
     pub(crate) grouped: bool,
+    pub(crate) full: bool,
     status: String,
     tasks: String,
     trail: String,
@@ -254,7 +255,37 @@ impl PromptSnapshot {
         self.status.contains("会话摘要：")
     }
 
+    /// Keep the complete snapshot on disk, and fit whole lines in the actual
+    /// model budget. Prioritize current goals and requirements over old trail.
     pub(crate) fn layers(&self, limit: usize) -> [String; 3] {
+        let mut layers = [String::new(), String::new(), String::new()];
+        let mut remaining = limit;
+        let mut omitted = false;
+        for (i, source) in [(1, &self.tasks), (0, &self.status), (2, &self.trail)] {
+            for line in source.split_inclusive('\n') {
+                let n = line.chars().count();
+                if n > remaining {
+                    omitted = true;
+                    continue;
+                }
+                remaining -= n;
+                layers[i].push_str(line);
+            }
+        }
+        if omitted {
+            let note = "\nLumen 部分条目未装入模型窗口，按需调用 lumen_get_state 查看完整记录。";
+            // Reserve space for the readback affordance, not partial entries.
+            while remaining < note.chars().count() && !layers[2].is_empty() {
+                let end = layers[2].trim_end_matches('\n').rfind('\n').map_or(0, |i| i+1);
+                remaining += layers[2][end..].chars().count();
+                layers[2].truncate(end);
+            }
+            if remaining >= note.chars().count() { layers[2].push_str(note); }
+        }
+        layers
+    }
+
+    pub(crate) fn legacy_layers(&self, limit: usize) -> [String; 3] {
         let mut layers = [self.status.clone(), self.tasks.clone(), self.trail.clone()];
         let total: usize = layers.iter().map(|s| s.chars().count()).sum();
         if total > limit {
@@ -289,7 +320,7 @@ fn trail_lines(lines: &mut Vec<String>, entries: &[WorkTrailEvent]) {
 /// snapshot is needed. No live status injection or extra model call.
 pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&SessionLumenState>,
     turns: &[HerdrTurn], prompt: &str, budget: usize) -> PromptSnapshot {
-    let mut out = PromptSnapshot { grouped: true, ..Default::default() };
+    let mut out = PromptSnapshot { grouped: true, full: budget == usize::MAX, ..Default::default() };
     let mut status = Vec::new();
     let mut tasks = Vec::new();
     let mut trail = Vec::new();
@@ -366,7 +397,7 @@ mod tests {
             "summary":"Current verified state", "goal":"Finish build",
             "active_work":{"next_action":"Run tests","waiting_on":"CI","key_identifiers":["PR 42"]},
             "trail_entry":{"title":"Build completed","detail":"Exit code 0"}
-        })).unwrap();
+        }), DEFAULT_MAX_TRAIL_ITEMS).unwrap();
         let state = load_session_state(&config, sid, &scope.cwd);
         assert_eq!(state.active_work.next_action, "Run tests");
         let snapshot = context(&config, &scope, sid, Some(&state), &[], "", 1500);
@@ -377,7 +408,7 @@ mod tests {
         apply_agent_update(&config, &serde_json::json!({
             "scope":"session", "session_id":sid,"cwd":scope.cwd,
             "active_work":{"waiting_on":""}
-        })).unwrap();
+        }), DEFAULT_MAX_TRAIL_ITEMS).unwrap();
         assert!(load_session_state(&config, sid, &scope.cwd).active_work.waiting_on.is_empty());
         assert_eq!(snapshot.layers(1500), [status,tasks,trail]);
     }

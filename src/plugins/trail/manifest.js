@@ -2,7 +2,7 @@ export default {
   id: "trail",
   name: "Trail",
   version: "1.0.0",
-  apiVersion: 1,
+  apiVersion: 2,
   author: "Astrism",
   category: "开发工具",
   icon: "trail",

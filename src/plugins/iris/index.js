@@ -1,4 +1,4 @@
-// Hub Plugin API v1 entry for Iris (3-tier visualization service: Light / Standard / Boost).
+// Hub Plugin API v2 entry for Iris (3-tier visualization service: Light / Standard / Boost).
 import { IRIS_TIERS, hasMarkup, normalizeTier } from "./compiler.js";
 import { renderMarkdownWithUi, renderBoostArtifact } from "./renderer.js";
 import { hydrateContainer, loadWidgetState, saveWidgetState } from "./runtime.js";

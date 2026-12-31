@@ -446,34 +446,24 @@ pub fn is_agent_enabled(cfg: &PluginConfig, agent: &str) -> bool {
         return false;
     }
     let key = canonical_agent_key(agent);
-    if key == "codex" {
+    if crate::commands::agents::adapter_for(&key).owns_input_prediction() {
         return false;
     }
     cfg.spark.agent_policies.get(&key).copied().unwrap_or(false)
 }
 
 fn strategy_for_agent(agent: &str, mode: &str) -> (&'static str, &'static str) {
-    if agent == "codex" {
-        return (
-            "codex-native-disabled",
-            "已禁用 Spark，直接使用 Codex 原生输入预测（不改写 ~/.codex/config.toml）",
-        );
+    let adapter = crate::commands::agents::adapter_for(agent);
+    if adapter.owns_input_prediction() {
+        return ("codex-native-disabled", "使用 Agent 原生输入预测");
     }
-    match normalize_mode(mode) {
-        MODE_BOOST => match agent {
-            "claude" => (
-                "claude-fork-session",
-                "Boost · 原生 --resume --fork-session 临时分支（完整上下文、MCP 工具与系统提示词前缀）",
-            ),
-            "native" => ("native-context", "Boost · Aureole 原模型请求 + 最终回复"),
-            "agy" => ("agy-side-query", "Boost · 原生旁聊（可用时）"),
-            _ => ("efficient-lumen", "当前 Agent 无完整上下文接口 · Efficient"),
-        },
-        _ => (
-            "efficient-lumen",
-            "Efficient · Lumen + 精简结果（指定模型）",
-        ),
+    if normalize_mode(mode) == MODE_BOOST {
+        if crate::commands::aureole_agent::is_native(agent) {
+            return ("native-context", "Boost · Aureole 原模型请求 + 最终回复");
+        }
+        return adapter.boost_strategy().unwrap_or(("efficient-lumen", "当前 Agent 无完整上下文接口 · Efficient"));
     }
+    ("efficient-lumen", "Efficient · Lumen + 精简结果（指定模型）")
 }
 
 /// Update or remove `composer-predictions-enabled` under `[desktop]` in a Codex
@@ -746,9 +736,7 @@ fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
                     .as_u64()
                     .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
                     .ok_or_else(|| "timeout_secs 必须为整数".to_string())?;
-                if !(5..=90).contains(&secs) {
-                    return Err(format!("timeout_secs 必须在 5 到 90 秒之间（收到 {secs}）"));
-                }
+                if secs == 0 { return Err("预测超时须为正整数".into()); }
                 next.timeout_secs = secs;
             }
             "agent_policies" => {
@@ -815,7 +803,7 @@ async fn run_predict(
             json!({ "prediction": Value::Null, "skipped": true, "reason": "missing_session" }),
         );
     }
-    if agent == "codex" {
+    if crate::commands::agents::adapter_for(&agent).owns_input_prediction() {
         return Ok(json!({
             "prediction": Value::Null,
             "skipped": true,
@@ -838,7 +826,7 @@ async fn run_predict(
         id: params.session_id.trim(),
         owner: cancel_rx.clone(),
     };
-    let timeout_secs = cfg.spark.timeout_secs.clamp(5, 90);
+    let timeout_secs = cfg.spark.timeout_secs;
     let prompt = build_prediction_prompt();
 
     let (plugin_cfg, static_sys_prompt, session_from_store) = {
@@ -893,15 +881,23 @@ async fn run_predict(
 
     let acp_bound = session.transport.as_deref() == Some(crate::commands::herdr::ACP_TRANSPORT);
     let prior = take_native_context(&params.session_id);
-    let native_context = prior.filter(|_| agent == "native" && mode == MODE_BOOST);
+    let native_context = prior.filter(|_| crate::commands::aureole_agent::is_native(&agent) && mode == MODE_BOOST);
     let forkable = !acp_bound && session.agent_session_id.as_deref()
         .is_some_and(|s| !s.trim().is_empty() && !s.starts_with("hub-"));
+    let adapter = crate::commands::agents::adapter_for(&agent);
+    let sample = if mode == MODE_BOOST && forkable && native_context.is_none() {
+        adapter.boost_sample(crate::commands::agents::PredictionSample {
+            session: &session, prompt: &prompt, model: main_model,
+            thinking: params.thinking.as_deref().or(session.thinking.as_deref()),
+            permission_mode: params.approval_mode.as_deref(), plugin_cfg: &plugin_cfg,
+            mcp: state.mcp.as_deref(), static_system_prompt: static_sys_prompt.as_deref(),
+            timeout_secs, cancel_rx: cancel_rx.clone(),
+        })
+    } else { None };
     let (actual_mode, strategy_id) = if native_context.is_some() {
         (MODE_BOOST, "native-context")
-    } else if mode == MODE_BOOST && forkable && agent == "agy" {
-        (MODE_BOOST, "agy-side-query")
-    } else if mode == MODE_BOOST && forkable && agent == "claude" {
-        (MODE_BOOST, "claude-fork-session")
+    } else if sample.is_some() {
+        (MODE_BOOST, adapter.boost_strategy().map(|(id, _)| id).unwrap_or("adapter-boost"))
     } else {
         (MODE_EFFICIENT, "efficient-lumen")
     };
@@ -917,15 +913,8 @@ async fn run_predict(
             sample_usage = Some((turn.prompt_tokens, turn.cached_tokens));
             turn.content
         })
-    } else if strategy_id == "agy-side-query" {
-        run_agy_btw_sample(&session, &prompt, main_model, timeout_secs, cancel_rx).await
-    } else if strategy_id == "claude-fork-session" {
-        crate::commands::approvals::claude_sample(
-            &session, &prompt, main_model,
-            params.thinking.as_deref().or(session.thinking.as_deref()),
-            params.approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(),
-            static_sys_prompt.as_deref(), timeout_secs, cancel_rx,
-        ).await
+    } else if let Some(sample) = sample {
+        sample.await
     } else {
         let explicit_lumen = params
             .lumen_context
@@ -1020,71 +1009,6 @@ async fn run_predict(
 
 /// Antigravity native `/btw` side-question prediction: runs directly against the
 /// active Antigravity conversation and model without polluting the main thread.
-async fn run_agy_btw_sample(
-    session: &crate::commands::herdr::AgentChatSession,
-    prompt: &str,
-    main_model: Option<&str>,
-    timeout_secs: u64,
-    mut cancel_rx: watch::Receiver<bool>,
-) -> Result<String, String> {
-    use crate::commands::agents::{agy::Agy, AgentAdapter};
-    let bin = crate::commands::agents::agy::resolve_agy_binary();
-    let mut cmd = tokio::process::Command::new(&bin);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    cmd.arg("--output-format").arg("stream-json");
-    if let Some(sid) = session
-        .agent_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with("hub-"))
-    {
-        cmd.arg("--conversation").arg(sid);
-    }
-    if let Some(m) = main_model.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("--model").arg(m);
-    }
-    cmd.arg(format!("--print=/btw {prompt}"));
-    if !session.cwd.trim().is_empty() {
-        cmd.current_dir(session.cwd.trim());
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("启动 agy /btw 预测失败: {e}"))?;
-
-    let output = tokio::select! {
-        _ = cancel_rx.changed() => {
-            return Err("cancelled".into());
-        }
-        res = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs.clamp(5, 90)),
-            child.wait_with_output(),
-        ) => {
-            match res {
-                Ok(Ok(out)) => out,
-                Ok(Err(e)) => return Err(format!("agy /btw 执行失败: {e}")),
-                Err(_) => return Err("agy /btw 预测超时".into()),
-            }
-        }
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let fallback = crate::commands::herdr::AgentTurnResult::default();
-    let parsed = Agy.parse_turn_output(&stdout, session.agent_session_id.as_deref(), &fallback);
-    if !parsed.reply.trim().is_empty() {
-        Ok(parsed.reply)
-    } else if !stdout.trim().is_empty() {
-        Ok(stdout)
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!("agy /btw 返回为空: {}", stderr.trim()))
-    }
-}
-
 fn selected_prediction_model<'a>(
     config: &'a Config, actual_mode: &str, context: Option<&'a BoostContext>, main_model: Option<&'a str>,
 ) -> Option<&'a str> {
@@ -1115,13 +1039,15 @@ fn efficient_uses_only_its_configured_model() {
 #[test]
 fn spark_configure_rejects_invalid_values_loudly() {
     let mut cfg = PluginConfig::default();
-    assert!(configure_patch(&mut cfg, json!({"timeout_secs": 2})).is_err());
-    assert!(configure_patch(&mut cfg, json!({"timeout_secs": 999})).is_err());
+    assert!(configure_patch(&mut cfg, json!({"timeout_secs": 0})).is_err());
+    assert!(configure_patch(&mut cfg, json!({"timeout_secs": "abc"})).is_err());
+    configure_patch(&mut cfg, json!({"timeout_secs": 2})).unwrap();
+    assert_eq!(cfg.spark.timeout_secs, 2);
     assert!(configure_patch(&mut cfg, json!({"agent_codex": "maybe"})).is_err());
     assert!(configure_patch(&mut cfg, json!({"agent_policies": {"codex": "nope"}})).is_err());
     assert!(configure_patch(&mut cfg, json!({"agent_policies": true})).is_err());
     assert!(configure_patch(&mut cfg, json!({"unknown_key": 1})).is_err());
-    assert_eq!(cfg.spark.timeout_secs, default_timeout_secs());
+    assert_eq!(cfg.spark.timeout_secs, 2);
     configure_patch(&mut cfg, json!({"timeout_secs": 45, "agent_codex": true})).unwrap();
     assert_eq!(cfg.spark.timeout_secs, 45);
 }
@@ -1151,8 +1077,8 @@ async fn run_efficient_sample(
             Err("预测已取消".to_string())
         }
         res = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs.clamp(5, 90)),
-            crate::plugins::chat_with_tools(state, model, Some("low"), messages, None, &sink),
+            std::time::Duration::from_secs(timeout_secs),
+            crate::plugins::chat_with_tools(state, model, None, messages, None, &sink),
         ) => {
             res.map_err(|_| format!("{agent} Spark Efficient 预测超时，已取消"))?
         }

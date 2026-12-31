@@ -2,7 +2,7 @@ export default {
   id: "magpie",
   name: "Magpie",
   version: "1.0.0",
-  apiVersion: 1,
+  apiVersion: 2,
   defaultDisabled: true,
   author: "Astrism",
   category: "模型服务",

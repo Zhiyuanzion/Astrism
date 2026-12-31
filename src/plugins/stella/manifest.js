@@ -2,7 +2,7 @@ export default {
   id: "stella",
   name: "Stella 助手",
   version: "1.0.0",
-  apiVersion: 1,
+  apiVersion: 2,
   author: "Astrism",
   category: "个人助手与编排",
   icon: "stella",

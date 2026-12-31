@@ -29,6 +29,7 @@ impl ExternalTurn {
                 ttft_ms: None,
                 duration_ms: None,
                 cost: None,
+                cost_reported: false,
                 input: None,
                 output: None,
                 cached: None,
@@ -64,6 +65,7 @@ impl ExternalTurn {
                     entry.output = tokens("output");
                     entry.cached = tokens("cached");
                     entry.cost = usage["cost"].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+                    entry.cost_reported = entry.cost.is_some();
                 }
                 Err(err) => {
                     entry.status = if err == crate::commands::run_control::CANCELLED { "canceled" } else { "error" }.into();

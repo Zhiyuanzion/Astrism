@@ -830,12 +830,12 @@ pub(crate) async fn claude_sample(
             if changed.is_err() || *cancel_rx.borrow() {
                 return Err("预测已取消".to_string());
             }
-            tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(5, 90)), &mut wait_future)
+            tokio::time::timeout(Duration::from_secs(timeout_secs), &mut wait_future)
                 .await
                 .map_err(|_| "Claude 预测超时，已取消".to_string())?
                 .map_err(|e| format!("等待 Claude 预测失败：{e}"))?
         }
-        res = tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(5, 90)), &mut wait_future) => {
+        res = tokio::time::timeout(Duration::from_secs(timeout_secs), &mut wait_future) => {
             res.map_err(|_| "Claude 预测超时，已取消".to_string())?
                 .map_err(|e| format!("等待 Claude 预测失败：{e}"))?
         }

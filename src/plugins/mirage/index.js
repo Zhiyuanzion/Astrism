@@ -1,4 +1,4 @@
-// Hub Plugin API v1 entry for Mirage (long-term memory & hybrid search).
+// Hub Plugin API v2 entry for Mirage (long-term memory & hybrid search).
 import { subscribeStore } from "../../scripts/store.js";
 import { createState, initMirageView } from "./view.js";
 

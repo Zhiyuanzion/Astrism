@@ -6,11 +6,9 @@ pub const EVENT_UPDATED: &str = "mirage-updated";
 
 pub const MAX_RUNS: usize = 20;
 
-pub const STALE_PLANNED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 8;
 
-pub const MAX_SEARCH_LIMIT: usize = 30;
 
 pub const EXTRACTION_ERROR_MAX_CHARS: usize = 200;
 

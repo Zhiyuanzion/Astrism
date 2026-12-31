@@ -4,6 +4,9 @@ use super::{CatalogModel, CatalogResult, TurnSpec};
 use crate::commands::herdr::AgentTurnResult;
 use std::path::Path;
 
+#[path = "../../plugins/agents/omp/catalog.rs"]
+mod model_catalog;
+
 pub struct Omp;
 
 pub fn executable() -> std::path::PathBuf {
@@ -123,6 +126,13 @@ fn parse_models(stdout: &str) -> CatalogResult {
 }
 
 impl super::AgentAdapter for Omp {
+    fn configured_model(&self) -> (Option<String>, Option<String>) {
+        model_catalog::configured_model()
+    }
+    fn model_catalog<'a>(&'a self, state: &'a crate::models::AppState) -> Option<futures_util::future::BoxFuture<'a, Result<serde_json::Value, String>>> {
+        Some(Box::pin(model_catalog::load(state)))
+    }
+
     fn key(&self) -> &'static str {
         "omp"
     }

@@ -248,7 +248,7 @@ pub fn load(requests: Vec<Request>, query: Option<String>) -> Result<Vec<Page>, 
             }
             read_page(
                 &mut File::open(&s.path).ok()?,
-                session_format_for_path(&s.path)?,
+                &session_format_for_path(&s.path)?,
                 &request,
                 query.as_deref(),
                 WINDOW,

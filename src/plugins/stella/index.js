@@ -1,4 +1,4 @@
-// Hub Plugin API v1 entry for Stella personal assistant workspace.
+// Hub Plugin API v2 entry for Stella personal assistant workspace.
 import { api } from "../../scripts/api.js";
 import { parseBoolSetting as toBool } from "../../scripts/plugins/packages.js";
 import { applyStellaStateSnapshot } from "../../scripts/views/stella-shared.js";

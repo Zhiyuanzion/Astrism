@@ -78,7 +78,7 @@ pub fn search_memories<'a>(
     let limit = if limit == 0 {
         DEFAULT_SEARCH_LIMIT
     } else {
-        limit.min(MAX_SEARCH_LIMIT)
+        limit
     };
     let now = now_ms();
     let mut ranked = Vec::new();

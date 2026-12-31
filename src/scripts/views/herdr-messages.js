@@ -653,7 +653,7 @@ function canOfferIrisEnhance(text, parts = []) {
   if (Array.isArray(parts) && parts.some((p) => p?.kind === "ui_widget" && p.tier === "boost")) return false;
   const clean = String(text || "");
   if (/<ui-boost\b|```iris-boost\b/i.test(clean)) return false;
-  return clean.trim().length >= 220;
+  return Boolean(clean.trim());
 }
 
 // Never connect a second srcdoc while reconciling the stream with its final

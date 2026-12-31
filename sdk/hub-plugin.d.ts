@@ -1,4 +1,4 @@
-/** Hub Plugin API v1. Build-time JavaScript extensions are trusted application code. */
+/** Hub Plugin API v2. Build-time JavaScript extensions are trusted application code. */
 export type MaybePromise<T> = T | Promise<T>;
 export type Dispose = () => void;
 export type Permission =
@@ -22,7 +22,7 @@ export type Field = { key: string; label: string; placeholder?: string; reloadOn
 );
 export interface Manifest {
   id: string;
-  apiVersion: 1;
+  apiVersion: 2;
   version: string;
   name: string;
   description: string;
@@ -45,7 +45,7 @@ export interface SearchEntry {
   run?: () => MaybePromise<void>;
 }
 export interface Context {
-  readonly apiVersion: 1;
+  readonly apiVersion: 2;
   readonly manifest: Readonly<Manifest>;
   readonly root: HTMLElement;
   readonly signal: AbortSignal;
@@ -107,7 +107,7 @@ export interface Extension {
 }
 export interface LocalPackage {
   id: string;
-  apiVersion: 1;
+  apiVersion: 2;
   version: string;
   name: string;
   author?: string;

@@ -6,7 +6,7 @@
 关键词：Astrism|Astra|Prism|介绍|是什么|定位|本地优先|Windows|架构|项目|harness|产品
 
 Astrism（Astra + Prism，星与棱镜）是面向 Windows 的本地优先多 Agent 桌面工作区（harness），以项目为协作边界，将已经安装的外部 Agent、内置 Aureole Agent 与 Stella 总控统一组织到一个界面。它不是新训练的大模型，也不是购买后自动附赠各家 Agent 额度的服务。旨在减少反复切终端、复制上下文和手工派发的成本，通过局部状态、按需记忆及独立会话节约上下文，实际费用取决于用户配置的外部 Agent 和模型供应商。主要数据和项目操作在本地；配置外部模型或网关时仍会向相关服务发送必要的请求，并不意味着完全离线。
-技术架构为 Tauri 2 / Rust 后端 / 原生 ES Modules 前端。项目工作台 Project Hub、Stella 与 Galaxia 负责组织协作，Herdr 承载外部 Agent，Aureole 原生调用 Magpie；插件公共服务提供状态、记忆、可视化与输入辅助。详见其他主题。
+技术架构为 Tauri 2 / Rust 后端 / 原生 ES Modules 前端。项目工作台 Project Hub、Stella 与 Galaxia 负责组织协作，Herdr 承载外部 Agent，Aureole 原生通过共享模型网关调用已配置模型（Magpie 为可选路由）；插件公共服务提供状态、记忆、可视化与输入辅助。详见其他主题。
 
 ## project-chat | 项目绑定与统筹群聊入口
 关键词：群聊|蜂巢|项目绑定|项目文件夹|文件夹|最近|侧栏|Project Hub|新建|统筹群聊|看不到|入口|worktree
@@ -38,7 +38,7 @@ Stella 是个人搭档/项目总控：读项目信息、文件、Git 与会话�
 关键词：Aureole|Aster|Native|Hashline|hash line|行哈希|读文件|改文件|revision|LSP|语言服务器|定义|引用|Hover|符号
 
 Aureole 的 read_file 返回当前工作树 UTF-8 文本的行号、内容哈希和整文件 revision；分页时使用 next_line 并传入同一 revision。write_file 需逐次审批，现有文件必须使用 mode=edit、revision 及行锚点执行替换/插入/删除，新文件使用 mode=create，不覆盖现有文件。保留 LF/CRLF；文件发生变化或锚点失配时先重新读取，不模糊匹配、不绕过审批。Stella 的读文件工具仍保持原有格式。
-Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天默认常驻文件、Git 和命令工具，通过 `load_tools` 加载计划更新、项目会话和插件工具。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aureole 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
+Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天直接声明当前可用工具的名称与参数结构；`load_tools` 仅按需补充精简过的字段说明，不是启用工具的前置步骤。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aureole 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
 
 在专业模式工作台或 Aureole 插件设置中打开「LSP」。勾选当前项目需要的服务器并点「一键配置」，会保留已有设置并补充选中项。「验证连接」实际启动服务器，显示握手结果和能力。未安装时按提示安装后重新扫描，已发现可执行文件也需要验证连接。只在信任的项目中启用项目内启动器。编辑器和 Aureole 共用这套配置。
 

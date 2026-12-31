@@ -13,7 +13,7 @@ use tokio::time::{timeout, Instant as AsyncInstant};
 
 #[path = "../../plugins/agents/kimi/acp.rs"]
 mod kimi;
-pub(in crate::commands) use kimi::catalog as kimi_catalog;
+pub(crate) use kimi::catalog as kimi_catalog;
 pub(crate) use kimi::PROFILE as KIMI_PROFILE;
 
 pub(crate) const TRANSPORT: &str = "herdr-acp";

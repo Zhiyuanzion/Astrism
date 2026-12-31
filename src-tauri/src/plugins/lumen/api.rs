@@ -533,8 +533,7 @@ pub fn invoke<'a>(
                 let existing_reqs = current
                     .user_requirements
                     .iter()
-                    .take(20)
-                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, truncate_chars(&r.detail, 80)))
+                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, r.detail))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let trail_text = current
@@ -557,7 +556,7 @@ pub fn invoke<'a>(
 }
 规则：
 1. status 只能是 active、done 或 paused。
-2. 最多输出 8 条最具价值的需求，保留已有仍有效的需求。
+2. 只返回新增或明确变化的需求，沿用原有标题；只有实际验证满足原需求时才标为 done。未验证或部分完成仍为 active；未提到的旧需求保留。
 3. 严禁虚构不存在的改动或任务。"#;
 
                 let user_prompt = format!(
@@ -570,7 +569,7 @@ pub fn invoke<'a>(
                     truncate_chars(&current.active_work.waiting_on, 80),
                     current.active_work.key_identifiers.join(", "),
                     truncate_chars(&current.project_status.summary, 300),
-                    truncate_chars(&existing_reqs, 1600),
+                    existing_reqs,
                     truncate_chars(&trail_text, 1600),
                     truncate_chars(&session_lines.join("\n"), 1800),
                 );
@@ -584,7 +583,7 @@ pub fn invoke<'a>(
                     if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
                     crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
                 } else {
-                    synthesize_cli(state, cfg, llm_messages).await?
+                    synthesize_cli(state, cfg, &cwd, llm_messages).await?
                 };
                 let parsed = parse_project_synthesis(&reply).map_err(|e| {
                     if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
@@ -944,8 +943,7 @@ pub fn invoke<'a>(
                 let existing_reqs = current
                     .requirements
                     .iter()
-                    .take(20)
-                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, truncate_chars(&r.detail, 80)))
+                    .map(|r| format!("- [{}] {}: {}", r.status, r.title, r.detail))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let trail_text = current
@@ -984,7 +982,7 @@ pub fn invoke<'a>(
 2. 上一份摘要中的关键决策、已完成工作、文件改动与未处理要求必须继承并更新，除非新对话明确推翻；不要从零重写导致遗忘。
 3. 严格区分"已验证完成"与"计划做/未验证"；严禁虚构结论、测试通过或文件改动。
 4. 每个字段控制在 400 字以内，精炼 bullet，不写流水账；无内容字段留空字符串或空数组。
-5. status 只能是 active、done 或 paused，requirements 最多 8 条并保留未过时的已有条目。"#;
+5. status 只能是 active、done 或 paused；只返回新增或明确变化的需求，沿用原有标题。实际验证满足验收条件才标为 done，未验证或部分完成仍为 active；未提到的旧需求保留。"#;
 
                 let prev_summary = if current.summary.trim().is_empty() {
                     String::from("（尚无摘要，请根据对话与轨迹建立第一份完整结构化摘要）")
@@ -1007,7 +1005,7 @@ pub fn invoke<'a>(
                     truncate_chars(&current.active_work.next_action, 120),
                     truncate_chars(&current.active_work.waiting_on, 80),
                     current.active_work.key_identifiers.join(", "),
-                    truncate_chars(&existing_reqs, 1200),
+                    existing_reqs,
                     truncate_chars(&trail_text, 1000),
                     new_turns_block,
                 );
@@ -1028,7 +1026,7 @@ pub fn invoke<'a>(
                     if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
                     crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
                 } else {
-                    synthesize_cli(state, cfg, llm_messages).await?
+                    synthesize_cli(state, cfg, &cwd, llm_messages).await?
                 };
                 let parsed = parse_session_synthesis(&reply).map_err(|e| {
                     if cfg.lumen.synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }

@@ -95,7 +95,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       if (
         !native ||
         native.apiVersion !== API_VERSION ||
-        !manifest.commands?.every((c) => native.commands.includes(c))
+        !(manifest.commands || []).every((c) => (native.commands || []).includes(c))
       ) {
         item.phase = "failed";
         item.error = "本机插件缺失或 API 版本不匹配";

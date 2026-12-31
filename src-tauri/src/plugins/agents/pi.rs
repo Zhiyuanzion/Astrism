@@ -36,7 +36,12 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     },
 ];
 
+mod discovery;
+
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    slash_commands: Some(discovery::slash_commands),
+    mentions: Some(discovery::mentions),
+    adapter: Some(|| &crate::commands::agents::pi::Pi),
     plugin_id: "agent-pi",
     agent_key: "pi",
     aliases: &["pi-agent", "pi coding agent"],
@@ -45,7 +50,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "pi",
     display_name: "Pi",
     full_name: "Pi",
-    lead_priority: 3,
+    transcript: Some(crate::commands::transcripts::pi_transcript::SPEC),
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,
     thinking_embedded: false,

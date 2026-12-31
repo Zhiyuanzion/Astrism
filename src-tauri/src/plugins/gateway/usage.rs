@@ -28,66 +28,11 @@ pub struct UsageRecord {
     pub duration_ms: Option<u64>,
     #[serde(default)]
     pub cost: Option<f64>,
+    #[serde(default)]
+    pub cost_reported: bool,
     pub input: Option<usize>,
     pub output: Option<usize>,
     pub cached: Option<usize>,
-}
-
-/// Rough per-1M-token USD pricing table (input, output, cached_input) for local cost estimation.
-pub fn estimate_cost(
-    model: &str,
-    input: Option<usize>,
-    output: Option<usize>,
-    cached: Option<usize>,
-) -> f64 {
-    let inp = input.unwrap_or(0) as f64;
-    let out = output.unwrap_or(0) as f64;
-    let cache = cached.unwrap_or(0).min(input.unwrap_or(0)) as f64;
-    let fresh_inp = (inp - cache).max(0.0);
-    if inp == 0.0 && out == 0.0 {
-        return 0.0;
-    }
-
-    let m = model.to_ascii_lowercase();
-    let (in_rate, out_rate, cache_rate) = if m.contains("claude-opus") || m.contains("opus-4") || m.contains("opus-5") {
-        (15.0, 75.0, 1.5)
-    } else if m.contains("claude-sonnet") || m.contains("sonnet-4") || m.contains("sonnet-3") {
-        (3.0, 15.0, 0.3)
-    } else if m.contains("claude-haiku") || m.contains("haiku") {
-        (0.8, 4.0, 0.08)
-    } else if m.contains("gpt-5") || m.contains("gpt-6") {
-        (2.5, 10.0, 0.25)
-    } else if m.contains("gpt-4.1-mini") || m.contains("gpt-4o-mini") || m.contains("o4-mini") || m.contains("o3-mini") {
-        (0.4, 1.6, 0.1)
-    } else if m.contains("gpt-4.1") || m.contains("gpt-4o") {
-        (2.5, 10.0, 1.25)
-    } else if m.contains("o3") || m.contains("o1") {
-        (10.0, 40.0, 2.5)
-    } else if m.contains("gemini-2.5-pro") || m.contains("gemini-3-pro") || m.contains("gemini-4") {
-        (1.25, 10.0, 0.31)
-    } else if m.contains("gemini-2.5-flash") || m.contains("gemini-2.0-flash") || m.contains("gemini-flash") {
-        (0.15, 0.6, 0.04)
-    } else if m.contains("deepseek-reasoner") || m.contains("deepseek-r1") {
-        (0.55, 2.19, 0.14)
-    } else if m.contains("deepseek") {
-        (0.27, 1.10, 0.07)
-    } else if m.contains("qwen-max") || m.contains("qwen4-max") || m.contains("qwen3-coder") {
-        (1.2, 6.0, 0.3)
-    } else if m.contains("qwen") {
-        (0.3, 1.2, 0.08)
-    } else if m.contains("glm") {
-        (0.5, 2.0, 0.1)
-    } else if m.contains("kimi") || m.contains("moonshot") {
-        (0.6, 2.5, 0.15)
-    } else if m.contains("grok-3-mini") {
-        (0.3, 0.5, 0.08)
-    } else if m.contains("grok") {
-        (3.0, 15.0, 0.75)
-    } else {
-        (0.0, 0.0, 0.0)
-    };
-
-    (fresh_inp * in_rate + cache * cache_rate + out * out_rate) / 1_000_000.0
 }
 
 pub fn append_record(path: &Path, entry: &UsageRecord) -> Result<(), String> {
@@ -306,16 +251,14 @@ pub fn legacy_usage_totals(path: &Path) -> Result<Value, String> {
         .collect::<Vec<_>>()))
 }
 
-// Earlier gateway writers used zero as a sentinel for unknown cost. No
-// provider-reported price is stored by this gateway, so keep that unknown.
+// Native records written before explicit provider cost provenance contain
+// local estimates; do not present those as actual charges.
 fn record_cost(rec: &UsageRecord) -> Option<f64> {
-    if rec.provider_id.starts_with("external:") {
-        return rec.cost;
+    if rec.cost_reported || rec.provider_id.starts_with("external:") {
+        rec.cost.filter(|cost| cost.is_finite() && *cost >= 0.0)
+    } else {
+        None
     }
-    rec.cost.filter(|cost| *cost > 0.0).or_else(|| {
-        let estimate = estimate_cost(&rec.model, rec.input, rec.output, rec.cached);
-        (estimate > 0.0).then_some(estimate)
-    })
 }
 
 pub fn usage_summary(path: &Path, period: &str) -> Result<Value, String> {
@@ -496,13 +439,16 @@ mod usage_tests {
             time_ms: 0, route: "provider".into(), provider_id: "provider".into(),
             model: "model".into(), agent: "native".into(), session: "a".into(),
             status: "ok".into(), error: None, retried: 0, ttft_ms: None,
-            duration_ms: None, cost: None, input: Some(200), output: Some(50),
+            duration_ms: None, cost: None, cost_reported: false, input: Some(200), output: Some(50),
             cached: Some(100),
         };
         record.cost = Some(0.0);
         assert_eq!(record_cost(&record), None);
         record.model = "gpt-5".into();
-        assert!(record_cost(&record).is_some_and(|cost| cost > 0.0));
+        assert_eq!(record_cost(&record), None);
+        record.cost_reported = true;
+        assert_eq!(record_cost(&record), Some(0.0));
+        record.cost_reported = false;
         record.cost = None;
         totals.ingest(&record, None);
         record.agent = "codex".into();

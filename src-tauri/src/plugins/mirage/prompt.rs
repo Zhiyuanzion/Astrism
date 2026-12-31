@@ -68,7 +68,7 @@ pub fn recall_for_target(
 }
 
 pub fn stella_recall(state: &MirageState, query: &str, limit: usize) -> Vec<MirageSearchHit> {
-    recall_for_target(state, STELLA_TARGET, query, None, None, limit.clamp(1, 3))
+    recall_for_target(state, STELLA_TARGET, query, None, None, limit.max(1))
 }
 
 /// Render relevant and pinned memories for a target directly from in-memory Mirage state.

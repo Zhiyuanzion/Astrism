@@ -39,7 +39,12 @@ pub const PERMISSIONS: &[PermissionOption] = &[
     },
 ];
 
+mod discovery;
+
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    slash_commands: Some(discovery::slash_commands),
+    mentions: Some(discovery::mentions),
+    adapter: Some(|| &crate::commands::agents::agy::Agy),
     plugin_id: "agent-agy",
     agent_key: "agy",
     aliases: &["antigravity", "google antigravity", "agy-cli"],
@@ -48,7 +53,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "antigravity",
     display_name: "Antigravity",
     full_name: "Antigravity",
-    lead_priority: 5,
+    transcript: Some(crate::commands::transcripts::agy_transcript::SPEC),
     permissions: PERMISSIONS,
     thinking_levels: &[],
     thinking_embedded: true,

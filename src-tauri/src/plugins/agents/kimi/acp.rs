@@ -77,7 +77,7 @@ async fn kimi_model_catalog(
 }
 
 
-pub(in crate::commands) async fn catalog(state: &AppState) -> AcpResult<Value> {
+pub(crate) async fn catalog(state: &AppState) -> AcpResult<Value> {
     let cfg = state.config.read().await.plugins.agent_config("kimi");
     match kimi_model_catalog(state, &cfg).await {
         Ok(catalog) => Ok(catalog),

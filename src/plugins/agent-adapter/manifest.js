@@ -22,7 +22,7 @@ export function adapterManifest(agent) {
     throw Error("无效的 Agent 适配清单");
   const logo = adapterLogo(agent);
   return {
-    id: "agent-" + agent.id, apiVersion: 1, version: "1.0.0",
+    id: "agent-" + agent.id, apiVersion: 2, version: "1.0.0",
     name: agent.name, description: agent.adapter.description,
     author: agent.adapter.registry ? "ACP Registry" : "本地 Agent 插件", category: "Agent · " + agent.adapter.transport.toUpperCase(),
     icon: "blocks", logo, accent: "blue",

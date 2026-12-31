@@ -1,4 +1,4 @@
-// Hub Plugin API v1 headless entry for Spark (Efficient / Boost input prediction).
+// Hub Plugin API v2 headless entry for Spark (Efficient / Boost input prediction).
 
 const AGENT_KEYS = ["native", "codex", "claude", "pi", "omp", "agy", "dsh", "kimi"];
 

@@ -184,6 +184,8 @@ pub fn mcp_env_vars(url: &str, token: &str, session_id: &str) -> [(&'static str,
 
 #[derive(Debug, Clone, Copy)]
 pub struct AgentPluginSpec {
+    pub slash_commands: Option<DiscoveryFn>,
+    pub mentions: Option<DiscoveryFn>,
     pub plugin_id: &'static str,
     pub agent_key: &'static str,
     pub aliases: &'static [&'static str],
@@ -197,8 +199,9 @@ pub struct AgentPluginSpec {
     pub display_name: &'static str,
     /// Full descriptive name (e.g. `Claude Code`, `Antigravity`).
     pub full_name: &'static str,
-    /// Priority rank when selecting a Hive lead agent (smaller = higher priority).
-    pub lead_priority: u8,
+    /// Runtime bridge registered by the owning plugin (native uses its own loop).
+    pub adapter: Option<fn() -> &'static dyn crate::commands::agents::AgentAdapter>,
+    pub transcript: Option<crate::commands::transcripts::TranscriptSpec>,
     pub permissions: &'static [PermissionOption],
     pub thinking_levels: &'static [&'static str],
     pub thinking_embedded: bool,
@@ -213,6 +216,8 @@ pub struct AgentPluginSpec {
     pub supports_catalog: bool,
     pub mcp_transport: &'static str,
 }
+
+pub type DiscoveryFn = fn(&std::path::Path, Option<&std::path::Path>, &mut usize, &mut Vec<Value>, &mut std::collections::HashSet<String>);
 
 pub const ALL_SPECS: &[AgentPluginSpec] = &[
     claude::SPEC,
@@ -266,12 +271,6 @@ pub fn spec_for_magpie_id(id: &str) -> Option<&'static AgentPluginSpec> {
         return None;
     }
     ALL_SPECS.iter().find(|s| s.magpie_id == norm)
-}
-
-pub fn lead_priority_specs() -> Vec<&'static AgentPluginSpec> {
-    let mut list: Vec<&'static AgentPluginSpec> = ALL_SPECS.iter().collect();
-    list.sort_by_key(|s| s.lead_priority);
-    list
 }
 
 pub fn plugin_id_for(agent: &str) -> Option<&'static str> {

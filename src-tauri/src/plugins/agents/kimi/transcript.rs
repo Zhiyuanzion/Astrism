@@ -211,3 +211,8 @@ mod tests {
         assert_eq!(last_assistant(text).as_deref(), Some("Done"));
     }
 }
+
+fn collect_provider(root: &Path, _: usize, files: &mut Vec<PathBuf>) { collect(root, files); }
+pub const SPEC: TranscriptSpec = TranscriptSpec {
+    root, parse, peek, collect: collect_provider, accepts: is_main_wire, titles: no_titles, find: Some(find),
+};

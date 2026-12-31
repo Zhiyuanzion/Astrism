@@ -4,6 +4,7 @@ use crate::plugins::Plugin;
 
 pub(crate) mod adapter;
 mod kap;
+mod slash;
 
 pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption { value: "inherit", label: "跟随 CLI", hint: "沿用 Kimi 当前权限模式", danger: false },
@@ -14,6 +15,9 @@ pub const PERMISSIONS: &[PermissionOption] = &[
 ];
 
 pub const SPEC: AgentPluginSpec = AgentPluginSpec {
+    slash_commands: Some(slash::collect),
+    mentions: None,
+    adapter: Some(|| &crate::commands::agents::kimi::Kimi),
     plugin_id: "agent-kimi",
     agent_key: "kimi",
     aliases: &["kimi-code"],
@@ -22,7 +26,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     magpie_id: "kimi",
     display_name: "Kimi Code",
     full_name: "Kimi Code",
-    lead_priority: 7,
+    transcript: Some(crate::commands::transcripts::kimi::SPEC),
     permissions: PERMISSIONS,
     thinking_levels: &[],
     thinking_embedded: false,

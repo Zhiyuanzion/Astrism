@@ -42,7 +42,7 @@ export function buildAgentListing(def) {
     id: agentPluginId(def.key),
     name: def.name,
     version: "1.0.0",
-    apiVersion: 1,
+    apiVersion: 2,
     author: "Astrism",
     category: "本地代理",
     icon: def.icon || "blocks",

@@ -12,6 +12,7 @@ pub struct SourceDigest {
     pub watermark_ms: u64,
     pub native_watermark_ms: u64,
     pub time_zone: String,
+    pub incomplete_rollout: bool,
 }
 
 pub fn user_snippets(
@@ -22,7 +23,7 @@ pub fn user_snippets(
     snippets: &mut Vec<(String, String, u64)>,
 ) -> Option<String> {
     let mut latest = None;
-    for turn in turns.iter().rev().filter(|t| t.role == "user").take(6).collect::<Vec<_>>().into_iter().rev() {
+    for turn in turns.iter().filter(|t| t.role == "user") {
         let timestamp = turn.timestamp.as_deref()
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
@@ -30,10 +31,10 @@ pub fn user_snippets(
         let text = turn.blocks.iter().filter(|b| b.block_type == "text")
             .filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n");
         let clean = strip_injected_memory_blocks(&text);
-        if clean.len() < 8 { continue; }
+        if clean.trim().is_empty() { continue; }
         latest = Some(truncate_chars(&clean, 140));
         if timestamp > after {
-            snippets.push((format!("{agent}:user"), truncate_chars(&clean, 240), timestamp));
+            snippets.push((format!("{agent}:user"), clean, timestamp));
         }
     }
     latest
@@ -69,11 +70,12 @@ pub fn collect_native_sources(config: &Path, mut sessions: Vec<AgentChatSession>
     recent.sort_by_key(|(_, ts)| std::cmp::Reverse(*ts));
     let mut scanned = 0;
     let mut watermark = after;
+    let mut incomplete = false;
     for (session, timestamp) in recent {
         let mut excerpt = prior.filter(|p| p.latest_at_ms == timestamp)
             .map(|p| p.excerpt.clone()).unwrap_or_default();
         if timestamp > after {
-            let turns = aureole_agent::load_turns(config, &session.id);
+            let Ok(turns) = aureole_agent::load(config, &session.id) else { incomplete = true; continue; };
             if turns.is_empty() { continue; }
             scanned += 1;
             watermark = watermark.max(timestamp);
@@ -83,7 +85,7 @@ pub fn collect_native_sources(config: &Path, mut sessions: Vec<AgentChatSession>
         }
         record_signal(signals, "native", &session.title, &session.cwd, timestamp, &excerpt);
     }
-    (scanned, watermark)
+    (scanned, if incomplete { after } else { watermark })
 }
 
 pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current: &MirageState, force: bool) -> SourceDigest {
@@ -107,11 +109,6 @@ pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current
             nexus
                 .messages
                 .iter()
-                .rev()
-                .take(30)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
                 .filter(|m| m.role == "user")
                 .filter_map(|m| {
                     max_ts = max_ts.max(m.timestamp_ms);
@@ -120,7 +117,7 @@ pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current
                     if clean.is_empty() {
                         return None;
                     }
-                    Some((m.role.clone(), truncate_chars(&clean, 280), m.timestamp_ms))
+                    Some((m.role.clone(), clean, m.timestamp_ms))
                 })
                 .collect()
         } else {
@@ -130,7 +127,7 @@ pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current
         let mut swarm_all: Vec<(String, String, u64)> = Vec::new();
         if allow_swarm {
             for room in &nexus.swarm_rooms {
-                for msg in room.messages.iter().rev().take(8) {
+                for msg in room.messages.iter() {
                     if msg.sender_type != "user" {
                         continue;
                     }
@@ -142,14 +139,10 @@ pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current
                     if clean.is_empty() {
                         continue;
                     }
-                    swarm_all.push(("user".to_string(), truncate_chars(&clean, 240), msg.timestamp_ms));
+                    swarm_all.push(("user".to_string(), clean, msg.timestamp_ms));
                 }
             }
             swarm_all.sort_by_key(|(_, _, ts)| *ts);
-            if swarm_all.len() > 24 {
-                let drain = swarm_all.len() - 24;
-                swarm_all.drain(..drain);
-            }
         }
 
         let legacy = if allow_nexus {
@@ -170,23 +163,25 @@ pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current
         )
     };
 
-    let (rollout_snippets, agent_signals, scanned_rollout_sessions, rollout_ts, native_watermark_ms) =
+    let (rollout_snippets, agent_signals, scanned_rollout_sessions, rollout_ts, native_watermark_ms, incomplete_rollout) =
         if scan_agent_logs {
             tokio::task::spawn_blocking(move || {
-                let sessions = transcripts::list_history_sessions(None, 24);
+                let sessions = transcripts::list_history_sessions(None, 0);
                 let mut snippets = Vec::new();
                 let mut signals_map = BTreeMap::new();
                 let mut max_ts = after;
                 let mut scanned = 0usize;
-                for sess in sessions.into_iter().take(16) {
+                let mut incomplete = false;
+                for sess in sessions.into_iter() {
                     let agent_key = canonical_target_key(&sess.agent);
                     if source_map.get(&agent_key) == Some(&false) { continue; }
                     let mut excerpt = sess.last_message.clone().unwrap_or_default();
                     if sess.updated_at > after {
                         let path = PathBuf::from(&sess.path);
-                        let Some((transcript, _page)) =
-                            transcripts::load_session_path(&path, Some(10), None)
-                        else { continue; };
+                        let Some((transcript, page)) =
+                            transcripts::load_session_path(&path, None, None)
+                        else { incomplete = true; continue; };
+                        incomplete |= page.byte_clipped;
                         scanned += 1;
                         max_ts = max_ts.max(sess.updated_at);
                         if let Some(text) = user_snippets(&transcript.detail.turns,
@@ -203,18 +198,16 @@ pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current
                     scanned += n;
                     ts
                 } else { native_after };
-                // Agent sessions are enumerated newest first, but the actual
-                // evidence is chronological. Retain the newest snippets.
+                // Process all unread evidence rather than acknowledging discarded turns.
                 snippets.sort_by_key(|(_, _, ts)| *ts);
-                if snippets.len() > 36 { let drop_count = snippets.len() - 36; snippets.drain(..drop_count); }
                 let mut signals: Vec<_> = signals_map.into_values().collect();
                 signals.sort_by_key(|s| std::cmp::Reverse(s.latest_at_ms));
-                (snippets, signals, scanned, max_ts, native_ts)
+                (snippets, signals, scanned, max_ts, native_ts, incomplete)
             })
             .await
-            .unwrap_or_else(|_| (Vec::new(), Vec::new(), 0, after, native_after))
+            .unwrap_or_else(|_| (Vec::new(), Vec::new(), 0, after, native_after, true))
         } else {
-            (Vec::new(), Vec::new(), 0, after, native_after)
+            (Vec::new(), Vec::new(), 0, after, native_after, false)
         };
 
     watermark_ms = watermark_ms.max(rollout_ts);
@@ -230,6 +223,7 @@ pub async fn collect_source_digest(state: &AppState, cfg: &PluginConfig, current
         watermark_ms,
         native_watermark_ms,
         time_zone: local_time_zone_offset(),
+        incomplete_rollout,
     }
 }
 
@@ -517,7 +511,7 @@ pub async fn try_llm_synthesis(
     let mut raw_logs = String::new();
     if !digest.legacy_memories.is_empty() {
         raw_logs.push_str("### Stella 历史静态记忆\n");
-        for m in digest.legacy_memories.iter().take(20) {
+        for m in &digest.legacy_memories {
             let anchor = format_ts_with_tz(m.created_at_ms, Some(&tz_fallback))
                 .map(|t| format!("[事件:{t} {tz_fallback}] "))
                 .unwrap_or_default();
@@ -525,7 +519,7 @@ pub async fn try_llm_synthesis(
                 "- [{}]{} {anchor}{}\n",
                 m.tag,
                 if m.pinned { "(置顶)" } else { "" },
-                truncate_chars(&m.content, 200)
+                m.content
             ));
         }
     }
@@ -606,7 +600,7 @@ pub async fn try_llm_synthesis(
         tz_fallback,
         truncate_chars(&current.summary_md, 1600),
         truncate_chars(&existing_items_json, 4000),
-        truncate_chars(&raw_logs, 7000),
+        raw_logs,
     );
 
     let messages = vec![
@@ -628,7 +622,7 @@ pub async fn try_llm_synthesis(
             result = crate::plugins::cli_synthesis::synthesize(
             state,
                 &config.synthesis_provider, &config.synthesis_cli_path,
-                &config.synthesis_cli_model, messages,
+                &config.synthesis_cli_model, "mirage:global", messages,
             ) => result,
         }?
     };
@@ -647,20 +641,8 @@ pub fn apply_local_heuristic_consolidation(
 ) -> (usize, usize, usize, usize, String) {
     let added = import_legacy_into_state(next, &digest.legacy_memories);
     let mut updated = 0usize;
-    let mut expired = 0usize;
+    let expired = 0usize;
     let conflicts_resolved = 0usize;
-
-    // Age out stale unpinned planned items (> 30 days).
-    for item in &mut next.items {
-        if !item.pinned
-            && item.temporal_state == "planned"
-            && now.saturating_sub(item.updated_at_ms) > STALE_PLANNED_MS
-        {
-            item.temporal_state = "expired".to_string();
-            item.updated_at_ms = now;
-            expired += 1;
-        }
-    }
 
     sort_items(&mut next.items);
     let generated_summary = build_local_summary(&next.items);
@@ -670,7 +652,7 @@ pub fn apply_local_heuristic_consolidation(
     }
 
     let note = format!(
-        "本地巩固完成（已关闭关键词自动抓取，仅同步手动记忆与过期清理）：扫描用户发言 {} 条、群聊 {} 条、本地会话 {} 段",
+        "本地巩固完成（已关闭关键词自动抓取，仅同步手动记忆）：扫描用户发言 {} 条、群聊 {} 条、本地会话 {} 段",
         digest.nexus_msgs.len(),
         digest.swarm_msgs.len(),
         digest.scanned_rollout_sessions

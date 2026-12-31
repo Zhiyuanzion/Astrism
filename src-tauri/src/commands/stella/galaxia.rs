@@ -23,8 +23,8 @@ use futures_util::future::join_all;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, Semaphore};
 
-const DEFAULT_MAX_TURNS: u32 = 12;
-const DEFAULT_MAX_HANDOFFS: u32 = 4;
+const DEFAULT_MAX_TURNS: u32 = 0;
+const DEFAULT_MAX_HANDOFFS: u32 = 0;
 
 pub(super) fn default_max_concurrency() -> u32 {
     let cpus = std::thread::available_parallelism()
@@ -323,8 +323,8 @@ fn check_agent_enabled(cfg: &HubConfig, raw: &str) -> Result<String, String> {
 }
 
 fn enabled_agents(cfg: &HubConfig) -> Vec<String> {
-    let mut out: Vec<String> = agent_plugins::lead_priority_specs()
-        .into_iter()
+    let mut out: Vec<String> = agent_plugins::ALL_SPECS
+        .iter()
         .map(|s| s.agent_key)
         .filter(|key| check_agent_enabled(cfg, key).is_ok())
         .map(str::to_string)
@@ -334,6 +334,9 @@ fn enabled_agents(cfg: &HubConfig) -> Vec<String> {
             out.push(custom.id.clone());
         }
     }
+    // A stable identifier order, not a vendor capability or preference ranking.
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
@@ -858,7 +861,7 @@ fn mark_pending_skipped(room: &mut GalaxiaRoom, reason: &str) {
 }
 
 fn synthesize_max_turns_summary(max_turns: u32, observations: &[ObservationEntry]) -> String {
-    let mut lines = vec![format!("已达到最大轮次上限（{max_turns} 轮），系统已自动收束。")];
+    let mut lines = vec![format!("已达到指定轮次上限（{max_turns} 轮），目标尚未确认完成，协作已中断。")];
     let done_count = observations.iter().filter(|o| o.status == "done").count();
     let err_count = observations.iter().filter(|o| o.status == "error").count();
     lines.push(format!("累计记录 {} 项观察（成功 {done_count}，失败 {err_count}）。", observations.len()));

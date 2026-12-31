@@ -71,9 +71,25 @@ fn resolve_agy_effort_arg(raw: &str) -> Option<&'static str> {
     None
 }
 
+#[path = "../../plugins/agents/agy/catalog.rs"]
+mod model_catalog;
+
 pub struct Agy;
 
 impl super::AgentAdapter for Agy {
+    fn configured_model(&self) -> (Option<String>, Option<String>) {
+        model_catalog::configured_model()
+    }
+    fn model_catalog<'a>(&'a self, state: &'a crate::models::AppState) -> Option<futures_util::future::BoxFuture<'a, Result<serde_json::Value, String>>> {
+        Some(Box::pin(model_catalog::load(state)))
+    }
+
+    fn boost_strategy(&self) -> Option<(&'static str, &'static str)> {
+        Some(("agy-side-query", "Boost · 原生旁聊（可用时）"))
+    }
+    fn boost_sample<'a>(&self, sample: super::PredictionSample<'a>) -> Option<futures_util::future::BoxFuture<'a, Result<String, String>>> {
+        Some(Box::pin(run_agy_btw_sample(sample.session, sample.prompt, sample.model, sample.timeout_secs, sample.cancel_rx)))
+    }
     fn key(&self) -> &'static str {
         "agy"
     }
@@ -268,5 +284,70 @@ impl super::AgentAdapter for Agy {
             thinking_embedded: true,
             source: "agy models".to_string(),
         }
+    }
+}
+
+async fn run_agy_btw_sample(
+    session: &crate::commands::herdr::AgentChatSession,
+    prompt: &str,
+    main_model: Option<&str>,
+    timeout_secs: u64,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<String, String> {
+    use crate::commands::agents::{agy::Agy, AgentAdapter};
+    let bin = crate::commands::agents::agy::resolve_agy_binary();
+    let mut cmd = tokio::process::Command::new(&bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.arg("--output-format").arg("stream-json");
+    if let Some(sid) = session
+        .agent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("hub-"))
+    {
+        cmd.arg("--conversation").arg(sid);
+    }
+    if let Some(m) = main_model.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("--model").arg(m);
+    }
+    cmd.arg(format!("--print=/btw {prompt}"));
+    if !session.cwd.trim().is_empty() {
+        cmd.current_dir(session.cwd.trim());
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 agy /btw 预测失败: {e}"))?;
+
+    let output = tokio::select! {
+        _ = cancel_rx.changed() => {
+            return Err("cancelled".into());
+        }
+        res = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            child.wait_with_output(),
+        ) => {
+            match res {
+                Ok(Ok(out)) => out,
+                Ok(Err(e)) => return Err(format!("agy /btw 执行失败: {e}")),
+                Err(_) => return Err("agy /btw 预测超时".into()),
+            }
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let fallback = crate::commands::herdr::AgentTurnResult::default();
+    let parsed = Agy.parse_turn_output(&stdout, session.agent_session_id.as_deref(), &fallback);
+    if !parsed.reply.trim().is_empty() {
+        Ok(parsed.reply)
+    } else if !stdout.trim().is_empty() {
+        Ok(stdout)
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("agy /btw 返回为空: {}", stderr.trim()))
     }
 }

@@ -225,7 +225,7 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
         <div class="gw-section-head">
           <div>
             <div class="gw-section-title">请求与用量仪表盘</div>
-            <div class="gw-section-sub">统计 Astrism 本机发起的所有模型网关请求、Token 吞吐、缓存命中、TTFT 首字延迟与估算费用</div>
+            <div class="gw-section-sub">统计 Astrism 本机发起的所有模型网关请求、Token 吞吐、缓存命中、TTFT 首字延迟与已报告费用</div>
           </div>
         </div>
         <div id="gw-usage-host"></div>
@@ -300,7 +300,7 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
         <span class="gw-kpi-sub">缓存命中 ${cache}</span>
       </div>
       <div class="gw-kpi-card">
-        <span class="gw-kpi-label">估算费用 &amp; 首字 TTFT</span>
+        <span class="gw-kpi-label">已报告费用 &amp; 首字 TTFT</span>
         <span class="gw-kpi-value">${cost} · ${ttft}</span>
         <span class="gw-kpi-sub">本机统计 (${esc(u?.period || "30d")})</span>
       </div>

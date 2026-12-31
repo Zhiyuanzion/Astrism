@@ -1,4 +1,4 @@
-// Hub Plugin API v1 headless entry for dual-layer Lumen state system.
+// Hub Plugin API v2 headless entry for dual-layer Lumen state system.
 
 function normalizeTrailArg(arg) {
   return typeof arg === "string" ? { cwd: arg } : arg || {};

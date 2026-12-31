@@ -140,7 +140,7 @@ pub(crate) fn transcript_modified_ms(config: &Path, id: &str) -> Option<u64> {
     let modified = std::fs::metadata(path_for(config, id).ok()?).ok()?.modified().ok()?;
     modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
 }
-fn load(config: &Path, id: &str) -> Result<Vec<HerdrTurn>, String> {
+pub(crate) fn load(config: &Path, id: &str) -> Result<Vec<HerdrTurn>, String> {
     let path = path_for(config, id)?;
     match std::fs::read(path) {
         Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("读取原生会话失败: {e}")),
@@ -1061,16 +1061,17 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     // Some(true): the request was already over its window, so it was trimmed
     // first and the frozen snapshot must be refreshed after the write.
     let mut lumen_hook_pending: Option<bool> = None;
-    let hook_prompt = crate::agent_hooks::LUMEN_COMPACTION_HOOK;
+    let normal = matches!(policy,RunPolicy::Normal);
+    let hook_prompt = if normal { crate::agent_hooks::LUMEN_NORMAL_COMPACTION_HOOK } else { crate::agent_hooks::LUMEN_COMPACTION_HOOK };
     let apply_compaction = |compactor: &mut context::compaction::Compactor, messages: &mut Vec<Value>,
         defs: &[Value], history: &mut context::History, turns: &[HerdrTurn],
         scope: &super::project_arch::features::Scope, cp: &plugins::lumen::aureole::TurnCheckpoint,
         refresh: bool| -> Result<bool, String> {
-        let limit = budget.lumen.min(cfg.lumen.max_prompt_chars);
-        let candidate = history.candidate(&state.config_path,&session.id,scope,turns,prompt,limit)?;
+        let limit = if normal { budget.lumen } else { budget.lumen.min(cfg.lumen.max_prompt_chars) };
+        let candidate = history.candidate(&state.config_path,&session.id,scope,turns,prompt,limit,normal)?;
         let trimmed = compactor.compact(messages,defs,model,thinking,trace,Some(&mut *history));
         if trimmed || refresh {
-            history.commit(candidate,limit,trace,messages,cp,&user_id)?;
+            history.commit(candidate,limit,trace,messages,cp,&user_id,normal)?;
         }
         Ok(trimmed || refresh)
     };

@@ -312,11 +312,6 @@ export function initHerdrView(container, hooks = {}) {
         <div class="harness-composer-wrap" id="herdr-composer-wrap">
                     <section class="herdr-pinned-plan" id="herdr-pinned-plan" hidden aria-label="Hypernova 计划"><div data-hypernova-plan hidden></div></section>
           <section class="herdr-pinned-plan" id="herdr-user-input" hidden aria-label="提问"></section>
-          <div class="legacy-run-note" hidden>
-            <span>这段 OMP 对话以 <code>run</code> 开头，续聊可能继续执行旧任务。</span>
-            <button type="button" class="btn btn-sm" data-run-continue>保留上下文</button>
-            <button type="button" class="btn btn-sm btn-primary" data-run-fresh>同目录新对话</button>
-          </div>
           <div class="legacy-run-note" id="herdr-acp-install-note" hidden>
             <span data-acp-note-text></span>
             <button type="button" class="btn btn-sm" data-acp-dismiss>暂不提示</button>
@@ -2660,7 +2655,7 @@ export function initHerdrView(container, hooks = {}) {
       feed = { sid, el, rows: [] };
     }
     const { el, rows: old } = feed;
-    el.classList.toggle("is-sending", controls.active(sid) || legacyRun(sid));
+    el.classList.toggle("is-sending", controls.active(sid));
     // Keep the common prefix, including open details, text selections and edits.
     function reuseRow(row, prev) {
       if (row.call?.id !== prev.call?.id || row.entry !== prev.entry || row.content !== prev.content || row.index !== prev.index ||
@@ -2788,47 +2783,6 @@ export function initHerdrView(container, hooks = {}) {
     if (follow) chatPaneEl.scrollTop = chatPaneEl.scrollHeight;
   }
 
-  const oldRunNote = container.querySelector(".legacy-run-note");
-  const acknowledgedRuns = new Set();
-  function legacyRun(sid) {
-    if (acknowledgedRuns.has(sid) || !sid?.startsWith("past:")) return false;
-    const entry = historySessions.find((h) => `past:${h.id}` === sid);
-    return catalogKey(entry?.agent) === "omp" && entry.title?.trim().toLowerCase() === "run";
-  }
-
-  oldRunNote.querySelector("[data-run-continue]").addEventListener("click", () => {
-    acknowledgedRuns.add(store.herdr.selectedSessionId);
-    renderConversation();
-    promptInput.focus();
-  });
-  oldRunNote.querySelector("[data-run-fresh]").addEventListener("click", async (event) => {
-    const sid = store.herdr.selectedSessionId;
-    const entry = historySessions.find((h) => `past:${h.id}` === sid);
-    if (!entry) return;
-    const btn = event.currentTarget;
-    btn.disabled = true;
-    try {
-      const state = { id: sid, agent: entry.agent, model: detailsBySessionId.get(sid)?.model || entry.model };
-      const { model, thinking } = composerSelection(state);
-      const session = await api.herdrAgentCreate(entry.agent, entry.cwd, null, model, thinking);
-      if (!session?.id) throw new Error("创建会话失败");
-      registerChat(session);
-      if (store.herdr.selectedSessionId === sid && activeSubView === "chat") {
-        // The explicit “同目录新对话” action moves the unsent prompt, never sends it.
-        attachments.move(sid, session.id);
-        setDraft(session.id, drafts.get(sid) || "");
-        setDraft(sid, "");
-        await selectSession(session.id);
-        promptInput.focus();
-      }
-    } catch (err) {
-      appendLog(sid, { kind: "error", content: String(err?.message || err), timestamp_ms: Date.now() });
-      renderConversation();
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
   const acpInstallNote = container.querySelector("#herdr-acp-install-note");
   const acpNoteText = acpInstallNote.querySelector("[data-acp-note-text]");
   const acpDismissBtn = acpInstallNote.querySelector("[data-acp-dismiss]");
@@ -2859,10 +2813,6 @@ export function initHerdrView(container, hooks = {}) {
     return { key, pluginId, registryId, label: agentDisplayName(agent, agentsCatalog) };
   }
   function syncAcpInstallNote(sid, chatSession, pastEntry) {
-    if (!oldRunNote.hidden) {
-      acpInstallNote.hidden = true;
-      return;
-    }
     if (acpInstallBusy) {
       acpInstallNote.hidden = false;
       return;
@@ -2941,25 +2891,6 @@ export function initHerdrView(container, hooks = {}) {
     notifyStore("herdr");
   }
 
-  function confirmBareRun() {
-    const dialog = document.createElement("dialog");
-    dialog.className = "run-confirm";
-    dialog.innerHTML = `<form method="dialog">
-      <strong>要让 OMP 执行任务吗？</strong>
-      <p>单独发送 <code>run</code> 可能会让 OMP 自行决定运行什么。可以返回补充具体任务。</p>
-      <div><button class="btn btn-sm btn-primary" value="cancel" autofocus>返回编辑</button>
-      <button class="btn btn-sm" value="send">仍然发送 run</button></div>
-    </form>`;
-    container.appendChild(dialog);
-    return new Promise((resolve) => {
-      dialog.addEventListener("close", () => {
-        dialog.remove();
-        resolve(dialog.returnValue === "send");
-      }, { once: true });
-      dialog.showModal();
-    });
-  }
-
   function renderConversation() {
     if (activeSubView !== "chat") return;
     if (document.hidden || !store.windowVisible || store.activeView !== "herdr") return;
@@ -2976,7 +2907,6 @@ export function initHerdrView(container, hooks = {}) {
     bindComposer(chatSession || termSession || pastEntry ? sid : null);
     attachments.bind(promptInput, composerSid, (chatSession || pastEntry || termSession)?.agent,
       termSession ? (termSession.is_live ? "terminal" : "readonly") : "chat");
-    oldRunNote.hidden = !legacyRun(sid);
     syncAcpInstallNote(sid, chatSession, pastEntry);
     const activeAgentKey = catalogKey((chatSession || pastEntry || termSession)?.agent) || "";
     composerWrapEl.dataset.activeAgent = activeAgentKey;
@@ -3686,12 +3616,6 @@ export function initHerdrView(container, hooks = {}) {
         try {
           const agent = selectedNewChatAgent;
           const approvalMode = permissionFor(agent);
-          const checkRun = catalogKey(agent) === "omp" && /^run$/i.test(text);
-          if (checkRun && !(await confirmBareRun())) {
-            msgEl.textContent = "";
-            promptEl.focus();
-            return;
-          }
           const folderIdAtSubmit = selectedNewChatFolderId;
           const isTemp = selectedNewChatFolderId === TEMP_CHAT_FOLDER_ID;
           const folder = isTemp ? null : projectFolders.find((f) => f.id === selectedNewChatFolderId);
@@ -3731,7 +3655,7 @@ export function initHerdrView(container, hooks = {}) {
           }
           renderSidebar();
           // Start streaming immediately before awaiting secondary UI refreshes.
-          const sendPromise = sendChatMessage(session.id, text, null, { checked: checkRun, files, approvalMode });
+          const sendPromise = sendChatMessage(session.id, text, null, { files, approvalMode });
           // A slow create must not steal focus back from another conversation.
           if (unchanged && activeSubView === "new_chat" && form.isConnected &&
               selectedNewChatFolderId === folderIdAtSubmit && selectedNewChatAgent === agent) {
@@ -4082,16 +4006,13 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   // One in-flight turn per conversation, including non-streaming adapters.
-  async function sendChatMessage(sid, text, editedEntry = null, { checked = false, onAccepted, selection, approvalMode, planAcceptance, files = editedEntry?.files || [] } = {}) {
+  async function sendChatMessage(sid, text, editedEntry = null, { onAccepted, selection, approvalMode, planAcceptance, files = editedEntry?.files || [] } = {}) {
     if (controls.active(sid) || activeStreams.has(sid) || (!text.trim() && !files.length)) return false;
     if (!text.trim()) text = "请查看附件。";
     const past = sid.startsWith("past:");
     const session = past ? historySessions.find((h) => `past:${h.id}` === sid)
       : store.herdr.agentSessions.find((s) => s.id === sid);
-    if (!session || legacyRun(sid) || (past && !detailsBySessionId.has(sid))) return;
-    if (!checked && catalogKey(session.agent) === "omp" && /^run$/i.test(text.trim())) {
-      if (!(await confirmBareRun()) || store.herdr.selectedSessionId !== sid || controls.active(sid)) return;
-    }
+    if (!session || (past && !detailsBySessionId.has(sid))) return;
     onAccepted?.();
     const logs = store.herdr.logsBySession.get(sid) || [];
     // Retry a failed prompt in place, without stacking identical errors.
@@ -4260,7 +4181,7 @@ export function initHerdrView(container, hooks = {}) {
     }
     sendBtn.disabled = !sid || steering.has(sid) || (stop ? stopping || sendingTerminals.has(sid) :
       (!live && !chat && !past) || sendingTerminals.has(sid) || (busy && !text && !files) ||
-      legacyRun(sid) || (!!past && !detailsBySessionId.has(sid)));
+      (!!past && !detailsBySessionId.has(sid)));
     const ready = canSteer(sid);
     steerBtn.hidden = true;
     if (sid === composerSid && queues.has(sid) && queueBox.dataset.steer !== String(ready)) paintQueue();
@@ -4319,7 +4240,7 @@ export function initHerdrView(container, hooks = {}) {
     const item = queues.get(sid)?.[0];
     if (!item || paused.has(sid) || controls.active(sid) || steering.has(sid)) return;
     if (!sessionFor(sid)) { paused.add(sid); return; }
-    void sendChatMessage(sid, item.text, null, {checked:true, files:item.files, selection:item.selection, approvalMode:item.approvalMode,
+    void sendChatMessage(sid, item.text, null, {files:item.files, selection:item.selection, approvalMode:item.approvalMode,
       onAccepted: () => removeQueued(sid, item)});
   }
 
@@ -4408,7 +4329,6 @@ export function initHerdrView(container, hooks = {}) {
         }
         return;
       }
-      if (catalogKey(termSession.agent) === "omp" && /^run$/i.test(text) && !(await confirmBareRun())) return;
       if (sid !== store.herdr.selectedSessionId || composerSid !== sid || sendingTerminals.has(sid) ||
           original !== promptInput.value || !store.herdr.sessions.some(s=>s.id===sid && s.is_live && s.instance_id===termSession.instance_id)) return;
       sendingTerminals.set(sid, ticket);
@@ -4444,10 +4364,8 @@ export function initHerdrView(container, hooks = {}) {
 
     if (controls.active(sid) || queues.has(sid)) {
       const session = sessionFor(sid);
-      if (!session || legacyRun(sid)) return;
+      if (!session) return;
       if (!literal && !text.startsWith("/") && chatDisplay.busy === "steer" && !files.length && canSteer(sid)) return steer();
-      if (catalogKey(session.agent) === "omp" && /^run$/i.test(text) &&
-          (!(await confirmBareRun()) || sid !== composerSid || promptInput.value !== original)) return;
       const list = queues.get(sid) || [];
       list.push({text, files, selection:composerSelection(session), approvalMode:permissionFor(session.agent)});
       queues.set(sid, list);
@@ -5876,7 +5794,7 @@ export function initHerdrView(container, hooks = {}) {
     const same=()=>sessionFor(sid)?.cwd===cwd && (project
       ? selectedLocalProject()===cwd && libraryRows().some(r=>r.sid===sid && !r.archived)
       : projectForChanges(sid)===cwd);
-    const valid=()=>same() && !controls.active(sid) && !legacyRun(sid) &&
+    const valid=()=>same() && !controls.active(sid) &&
       (!sid.startsWith("past:") || detailsBySessionId.has(sid));
     return {
       id:sid,label:`${conversationTitle(session,sid)} · ${session.agent} · ${sid}`,same,valid,
@@ -5996,8 +5914,7 @@ export function initHerdrView(container, hooks = {}) {
       const raw = row.turn ? turnText(row.turn) : row.entry?.content;
       const clean = String(assistantContent(raw).text || "").trim();
       if (!clean) return;
-      const excerpt = clean.length > 2400 ? clean.slice(0, 2400) + "\n…" : clean;
-      const enhancePrompt = `请使用 \`iris_render(tier="boost", title="...", html="...")\`（若无 MCP 工具则输出 \`\`\`iris-boost 代码块），将下面这条回复转化为简洁、可交互、自适应深浅色主题的 Iris Boost HTML 可视化卡片：\n\n${excerpt}`;
+      const enhancePrompt = `请使用 \`iris_render(tier="boost", title="...", html="...")\`（若无 MCP 工具则输出 \`\`\`iris-boost 代码块），将下面这条回复转化为简洁、可交互、自适应深浅色主题的 Iris Boost HTML 可视化卡片：\n\n${clean}`;
       dispatchIrisPrompt(feed?.sid, enhancePrompt);
     } else if (e.target.closest("[data-msg-retry]")) {
       const prompt = row.entry.retryPrompt;

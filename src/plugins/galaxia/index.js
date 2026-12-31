@@ -1,4 +1,4 @@
-// Hub Plugin API v1 entry for Galaxia multi-agent cluster & Dispersion collaboration.
+// Hub Plugin API v2 entry for Galaxia multi-agent cluster & Dispersion collaboration.
 import { parseBoolSetting as toBool } from "../../scripts/plugins/packages.js";
 
 function toDispersionMode(value) {

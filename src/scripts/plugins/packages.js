@@ -1,6 +1,6 @@
 // Local packages are data, rendered with textContent. They never supply code,
 // CSS, URLs, IPC method names, or references to another plugin's storage.
-export const API_VERSION = 1;
+export const API_VERSION = 2;
 export function parseBoolSetting(value, fallback = true) {
   if (typeof value === "boolean") return value;
   const s = String(value ?? "").trim().toLowerCase();
@@ -104,7 +104,7 @@ export function validateManifest(m) {
   if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(string(m.version, 40))) throw Error("插件版本需要使用 1.0.0 格式");
   if (!Array.isArray(m.permissions) || m.permissions.some((p) => !Object.hasOwn(permissions, p)))
     throw Error("存在未知权限");
-  return m;
+  return { ...m, commands: Array.isArray(m.commands) ? m.commands : [] };
 }
 
 export function parsePackage(text) {

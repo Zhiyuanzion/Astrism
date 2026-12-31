@@ -610,7 +610,8 @@ pub async fn run_consolidation_cycle(
     let mut next = current;
     next.cross_agent_brief.clear();
     apply_extraction_health(&mut next.extraction_health, &llm_outcome, finished_at_ms);
-    let advance_watermark = llm_outcome.should_advance_watermark();
+    let has_unprocessed_messages = !digest.nexus_msgs.is_empty() || !digest.swarm_msgs.is_empty() || !digest.rollout_snippets.is_empty();
+    let advance_watermark = llm_outcome.should_advance_watermark() && (!has_unprocessed_messages || llm_outcome.output.is_some());
     let (mode, model_used, added, updated, expired, conflicts_resolved, note) =
         if let Some(llm) = llm_outcome.output {
             let (a, u, e, c, n) = apply_llm_output(&mut next, llm, finished_at_ms);
@@ -650,7 +651,9 @@ pub async fn run_consolidation_cycle(
 
     next.last_dream_at_ms = finished_at_ms;
     if advance_watermark {
-        next.last_source_watermark_ms = next.last_source_watermark_ms.max(digest.watermark_ms);
+        if !digest.incomplete_rollout {
+            next.last_source_watermark_ms = next.last_source_watermark_ms.max(digest.watermark_ms);
+        }
         next.last_native_watermark_ms = next.last_native_watermark_ms.max(digest.native_watermark_ms);
     }
     next.runs.insert(

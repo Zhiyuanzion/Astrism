@@ -86,10 +86,9 @@ pub fn parse_project_synthesis(raw: &str) -> Result<ProjectSynthesisOutput, Stri
                 return None;
             }
             r.detail = r.detail.trim().to_string();
-            r.status = normalize_requirement_status(&r.status);
+            if !r.status.trim().is_empty() { r.status = normalize_requirement_status(&r.status); }
             Some(r)
         })
-        .take(20)
         .collect();
     Ok(parsed)
 }
@@ -125,10 +124,9 @@ pub fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, Stri
                 return None;
             }
             r.detail = r.detail.trim().to_string();
-            r.status = normalize_requirement_status(&r.status);
+            if !r.status.trim().is_empty() { r.status = normalize_requirement_status(&r.status); }
             Some(r)
         })
-        .take(20)
         .collect();
     Ok(parsed)
 }
@@ -323,85 +321,6 @@ pub fn merge_requirements(
     snapshot_started_at_ms: u64,
     now: u64,
 ) {
-    if force {
-        let old = std::mem::take(existing);
-        let mut seen_keys = std::collections::HashSet::new();
-        let mut matched_indices = std::collections::HashSet::new();
-        let mut next = Vec::with_capacity(incoming.len());
-
-        for item in incoming {
-            let trimmed_title = item.title.trim();
-            if trimmed_title.is_empty() {
-                continue;
-            }
-            let key = normalize_title_key(trimmed_title);
-            if !seen_keys.insert(key.clone()) {
-                continue;
-            }
-            let matched = old
-                .iter()
-                .enumerate()
-                .find(|(_, r)| normalize_title_key(&r.title) == key);
-
-            if let Some((idx, existing_req)) = matched {
-                matched_indices.insert(idx);
-                if is_requirement_tombstoned(
-                    tombstones,
-                    &existing_req.id,
-                    &existing_req.title,
-                    Some(existing_req.updated_at_ms),
-                ) {
-                    continue;
-                }
-                if existing_req.updated_at_ms > snapshot_started_at_ms {
-                    next.push(existing_req.clone());
-                } else {
-                    next.push(UserRequirement {
-                        id: existing_req.id.clone(),
-                        title: trimmed_title.to_string(),
-                        detail: item.detail.trim().to_string(),
-                        status: normalize_requirement_status(&item.status),
-                        updated_at_ms: now,
-                    });
-                }
-            } else {
-                if is_requirement_tombstoned(tombstones, "", trimmed_title, None) {
-                    continue;
-                }
-                next.push(UserRequirement {
-                    id: next_id(id_prefix),
-                    title: trimmed_title.to_string(),
-                    detail: item.detail.trim().to_string(),
-                    status: normalize_requirement_status(&item.status),
-                    updated_at_ms: now,
-                });
-            }
-        }
-
-        // Preserve any concurrent live writes added after snapshot_started_at_ms
-        // that were omitted from the stale synthesis snapshot.
-        let mut preserved_live = Vec::new();
-        for (idx, existing_req) in old.into_iter().enumerate() {
-            if matched_indices.contains(&idx) {
-                continue;
-            }
-            if is_requirement_tombstoned(
-                tombstones,
-                &existing_req.id,
-                &existing_req.title,
-                Some(existing_req.updated_at_ms),
-            ) {
-                continue;
-            }
-            if existing_req.updated_at_ms > snapshot_started_at_ms {
-                preserved_live.push(existing_req);
-            }
-        }
-        preserved_live.append(&mut next);
-        *existing = preserved_live;
-        return;
-    }
-
     existing.retain(|r| {
         !is_requirement_tombstoned(tombstones, &r.id, &r.title, Some(r.updated_at_ms))
     });
@@ -421,8 +340,13 @@ pub fn merge_requirements(
             if found.updated_at_ms > snapshot_started_at_ms {
                 continue;
             }
-            if found.detail.trim().is_empty() && !item.detail.trim().is_empty() {
+            if (force || found.detail.trim().is_empty()) && !item.detail.trim().is_empty() {
                 found.detail = item.detail.trim().to_string();
+                found.updated_at_ms = now;
+            }
+            let new_status = normalize_requirement_status(&item.status);
+            if !item.status.trim().is_empty() && found.status != new_status {
+                found.status = new_status;
                 found.updated_at_ms = now;
             }
         } else {
@@ -581,7 +505,7 @@ pub fn apply_active_work_update(work: &mut ActiveWork, args: &Value) -> bool {
 }
 
 /// Apply an agent-originated MCP update to either project-level or session-level Lumen state.
-pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, String> {
+pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usize) -> Result<Value, String> {
     let scope = args
         .get("scope")
         .and_then(Value::as_str)
@@ -641,7 +565,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
             if let Some(entry_val) = args.get("trail_entry").filter(|v| v.is_object()) {
                 if let Some(ev) = parse_trail_entry(entry_val, "trail", now) {
                     state.work_trail.insert(0, ev);
-                    state.work_trail.truncate(DEFAULT_MAX_TRAIL_ITEMS);
+                    state.work_trail.truncate(max_trail_items);
                     changed = true;
                 }
             }
@@ -711,7 +635,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value) -> Result<Value, Str
                         }
                     }
                     data.trail.insert(0, ev);
-                    data.trail.truncate(DEFAULT_MAX_TRAIL_ITEMS);
+                    data.trail.truncate(max_trail_items);
                     changed = true;
                 }
             }
@@ -804,7 +728,8 @@ pub async fn resolve_synthesis_model(
 
 // Background lifecycle synthesis also uses this path; a revoked or changed
 // provider must not receive a later request captured under stale settings.
-pub async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, messages: Vec<Value>) -> Result<String, String> {
+pub async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, cwd: &str, messages: Vec<Value>) -> Result<String, String> {
+    let scope = format!("lumen:{}", normalize_cwd(cwd));
     let (live, mut changed) = crate::plugins::permit(state, &PLUGIN, None).await?;
     if live.lumen != cfg.lumen {
         return Err("Lumen 设置已更新".into());
@@ -817,6 +742,7 @@ pub async fn synthesize_cli(state: &AppState, cfg: &PluginConfig, messages: Vec<
             &cfg.lumen.synthesis_provider,
             &cfg.lumen.synthesis_cli_path,
             &cfg.lumen.synthesis_cli_model,
+            &scope,
             messages,
         ) => result,
     }

@@ -130,6 +130,8 @@ Stella 按需读取项目和记忆，不默认遍历所有项目。数据主要�
 
 ## 开发与构建
 
+[架构与设计约定](ARCHITECTURE.md) 说明组件职责、上下文生命周期、原生与外部 Agent 边界，以及开发时应复用的模块。
+
 Astrism 基于 **Tauri 2 · Rust · 原生 ES Modules**，前端无需独立的打包流程。
 
 需要 Windows 10 / 11、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 与 Microsoft Edge WebView2。
@@ -161,7 +163,7 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 
 Aureole 在当前项目工作树内直接调用文件、Git、项目/会话、Galaxia、Lumen、Mirage 和 Iris 工具，不依赖 MCP。文件读取 `read_file` 会返回 `行号:内容哈希|原文`、文件 revision 与分页信息；`write_file` 支持绑定 revision 的局部替换、插入、删除及显式新建。审批期间文件若被其他进程修改，需要重新读取、重新确认；不自动重定位旧锚点或覆盖已存在文件。支持 UTF-8、LF/CRLF，保留现有换行习惯。只读协作不会执行写入或命令。
 
-Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天默认常驻文件、Git 和命令工具，通过 `load_tools` 加载计划更新、项目会话和插件工具。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aureole 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
+Aureole 每轮优先读取当前工作目录的 `AGENTS.md`，缺失或为空时使用 `agent.md`，最多加载 6,000 字。项目技能列出 `.agents/skills/<名称>/SKILL.md` 的名称，按需读取正文。主聊天直接声明当前可用工具的名称与参数结构；`load_tools` 仅按需补充精简过的字段说明，不是启用工具的前置步骤。明确设置工具白名单时直接提供允许的工具。只读协作保持独立上下文，沿用项目规则和 Aureole 的记忆开关，不自动读取主聊天历史。Trace 按请求展示实际工具清单及消息和工具定义的 JSON 字符数。
 
 ### Aureole 原生 LSP（可选）
 

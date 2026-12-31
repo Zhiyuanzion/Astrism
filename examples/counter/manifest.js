@@ -1,7 +1,7 @@
 /** @type {import("../../sdk/hub-plugin").Manifest} */
 const manifest = {
   id: "counter",
-  apiVersion: 1,
+  apiVersion: 2,
   name: "进度计数",
   author: "Astrism",
   description: "记录已完成项目数，演示插件设置、命令和独立存储。",

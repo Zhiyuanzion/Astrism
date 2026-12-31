@@ -1,187 +1,14 @@
 use super::*;
 
-#[path = "../../plugins/agents/codex/catalog.rs"]
-mod codex_catalog;
-
-pub(super) fn home_dir_path() -> PathBuf {
+pub(crate) fn home_dir_path() -> PathBuf {
     std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)
         .unwrap_or_default()
 }
 
-fn read_json_file(path: &Path) -> Option<Value> {
+pub(crate) fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
-}
-
-/// pi's own configured default: `~/.pi/agent/settings.json`.
-fn pi_configured_default() -> (Option<String>, Option<String>) {
-    let path = home_dir_path().join(".pi").join("agent").join("settings.json");
-    let Some(settings) = read_json_file(&path) else {
-        return (None, None);
-    };
-    let provider = settings["defaultProvider"].as_str().unwrap_or("").trim();
-    let model = settings["defaultModel"].as_str().unwrap_or("").trim();
-    if model.is_empty() {
-        return (None, None);
-    }
-    let full = if provider.is_empty() {
-        model.to_string()
-    } else {
-        format!("{provider}/{model}")
-    };
-    let thinking = settings["modelThinkingLevels"][&full]
-        .as_str()
-        .or_else(|| settings["defaultThinkingLevel"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    (Some(full), thinking)
-}
-
-/// omp's own configured default: `~/.omp/agent/config.yml` `modelRoles.default`.
-fn omp_configured_default() -> (Option<String>, Option<String>) {
-    let path = home_dir_path()
-        .join(".omp")
-        .join("agent")
-        .join("config.yml");
-    let content = std::fs::read_to_string(path).unwrap_or_default();
-    let mut in_roles = false;
-    for line in content.lines() {
-        if !line.starts_with(char::is_whitespace) {
-            in_roles = line.trim_end().ends_with("modelRoles:");
-            continue;
-        }
-        if !in_roles {
-            continue;
-        }
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("default:") else {
-            continue;
-        };
-        let value = rest.trim().trim_matches('"').trim_matches('\'');
-        if value.is_empty() {
-            continue;
-        }
-        if let Some((model, level)) = value.rsplit_once(':') {
-            if ["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(&level) {
-                return (Some(model.to_string()), Some(level.to_string()));
-            }
-        }
-        return (Some(value.to_string()), None);
-    }
-    (None, None)
-}
-
-fn claude_settings_with_issue() -> (Value, Option<(&'static str, String)>) {
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from).unwrap_or_else(|| home_dir_path().join(".claude"));
-    let path = dir.join("settings.json");
-    if !path.exists() {
-        return (Value::Null, None);
-    }
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-            Ok(val) => (val, None),
-            Err(err) => (Value::Null, Some(("failed", format!("settings.json 解析失败：{err}")))),
-        },
-        Err(err) => (Value::Null, Some(("failed", format!("settings.json 读取失败：{err}")))),
-    }
-}
-
-fn claude_settings() -> Value {
-    claude_settings_with_issue().0
-}
-
-fn claude_default(settings: &Value) -> Option<&str> {
-    [&settings["model"], &settings["env"]["ANTHROPIC_MODEL"]].into_iter()
-        .filter_map(Value::as_str).map(str::trim).find(|s| !s.is_empty())
-}
-
-fn claude_configured_thinking(settings: &Value) -> Option<String> {
-    settings["effortLevel"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| crate::plugins::agents::claude::THINKING_LEVELS.contains(s))
-        .map(str::to_string)
-}
-
-fn claude_catalog_with_issue(settings: &Value, issue: Option<(&str, &str)>) -> Value {
-    let mut models = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let options = settings["modelPicker"]["options"].as_array().filter(|a| !a.is_empty())
-        .or_else(|| settings["availableModels"].as_array());
-    let env = &settings["env"];
-    let fallback = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"]
-        .map(|key| &env[key]);
-    let rows: Vec<_> = options.map(|a| a.iter().collect()).unwrap_or_else(|| fallback.to_vec());
-    let thinking_levels = crate::plugins::agents::claude::THINKING_LEVELS;
-    let configured_thinking = claude_configured_thinking(settings);
-    for row in rows {
-        let Some(id) = row.as_str().or_else(|| row["model"].as_str()).map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('-') && !s.contains(char::is_control)) else { continue };
-        if !seen.insert(id) { continue; }
-        let label = row["label"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(id);
-        let mut model = json!({
-            "id": id,
-            "label": label,
-            "sub": row["description"].as_str().unwrap_or(""),
-            "thinking": thinking_levels,
-        });
-        if let Some(level) = configured_thinking.as_deref() {
-            model["default_thinking"] = json!(level);
-        }
-        models.push(model);
-    }
-    let mut source = "Claude Code settings.json";
-    let mut used_defaults = false;
-    if models.is_empty() {
-        source = "Claude Code built-in defaults";
-        used_defaults = true;
-        for (id, label, sub) in [
-            ("claude-opus-4-6", "Claude Opus 4.6", "旗舰深度推理与复杂工程"),
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6", "均衡速度与编码能力"),
-            ("claude-haiku-4-5", "Claude Haiku 4.5", "轻量快速响应"),
-        ] {
-            let mut model = json!({
-                "id": id,
-                "label": label,
-                "sub": sub,
-                "thinking": thinking_levels,
-            });
-            if let Some(level) = configured_thinking.as_deref() {
-                model["default_thinking"] = json!(level);
-            }
-            models.push(model);
-        }
-    }
-    let (problem, warning) = if let Some((prob, detail)) = issue {
-        let base = build_catalog_warning("Claude Code", prob, detail);
-        let msg = if used_defaults {
-            format!("{base}（已回退到内置默认模型）")
-        } else {
-            base
-        };
-        (json!(prob), json!(msg))
-    } else if used_defaults {
-        (
-            json!("empty"),
-            json!("未在 Claude Code 配置中找到模型列表，已回退到内置默认模型"),
-        )
-    } else {
-        (Value::Null, Value::Null)
-    };
-    json!({
-        "source": source,
-        "configured_model": claude_default(settings).or(Some("claude-opus-4-6")),
-        "configured_thinking": configured_thinking,
-        "thinking_embedded": false,
-        "thinking_levels": thinking_levels,
-        "problem": problem,
-        "warning": warning,
-        "models": models,
-    })
 }
 
 fn strip_ansi_escapes(input: &str) -> String {
@@ -429,7 +256,7 @@ fn is_auth_failure_text(text: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn classify_catalog_problem(io_not_found: bool, timed_out: bool, exit_ok: bool, text: &str) -> &'static str {
+pub(crate) fn classify_catalog_problem(io_not_found: bool, timed_out: bool, exit_ok: bool, text: &str) -> &'static str {
     if timed_out {
         return "timeout";
     }
@@ -445,7 +272,7 @@ fn classify_catalog_problem(io_not_found: bool, timed_out: bool, exit_ok: bool, 
     "empty"
 }
 
-fn classify_codex_error(err: &str) -> &'static str {
+pub(crate) fn classify_codex_error(err: &str) -> &'static str {
     let lower = err.to_ascii_lowercase();
     if lower.contains("timeout") || lower.contains("timed out") || err.contains("超时") {
         return "timeout";
@@ -464,7 +291,7 @@ fn classify_codex_error(err: &str) -> &'static str {
     "failed"
 }
 
-fn build_catalog_warning(agent_label: &str, problem: &str, detail: &str) -> String {
+pub(crate) fn build_catalog_warning(agent_label: &str, problem: &str, detail: &str) -> String {
     let sanitized = sanitize_catalog_warning(detail);
     match problem {
         "missing" => format!("{agent_label} CLI 未安装或不在 PATH 中"),
@@ -493,7 +320,7 @@ fn build_catalog_warning(agent_label: &str, problem: &str, detail: &str) -> Stri
     }
 }
 
-fn resolve_command_program(program: &str) -> String {
+pub(crate) fn resolve_command_program(program: &str) -> String {
     if Path::new(program).components().count() == 1 {
         command_on_path(program).unwrap_or_else(|| program.to_string())
     } else {
@@ -501,7 +328,7 @@ fn resolve_command_program(program: &str) -> String {
     }
 }
 
-fn combine_probe_text(stderr: &str, stdout: &str) -> String {
+pub(crate) fn combine_probe_text(stderr: &str, stdout: &str) -> String {
     let se = stderr.trim();
     let so = stdout.trim();
     match (se.is_empty(), so.is_empty()) {
@@ -512,7 +339,7 @@ fn combine_probe_text(stderr: &str, stdout: &str) -> String {
     }
 }
 
-fn pick_probe_detail(stderr: &str, stdout: &str) -> String {
+pub(crate) fn pick_probe_detail(stderr: &str, stdout: &str) -> String {
     let first_err = sanitize_catalog_warning(stderr);
     if !first_err.is_empty() {
         return first_err;
@@ -520,7 +347,7 @@ fn pick_probe_detail(stderr: &str, stdout: &str) -> String {
     sanitize_catalog_warning(stdout)
 }
 
-fn is_missing_spawn_error(err: &std::io::Error) -> bool {
+pub(crate) fn is_missing_spawn_error(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::NotFound
 }
 
@@ -540,7 +367,7 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
             crate::plugins::require_model_gateway(&state).await?;
             let cfg = state.config.read().await.plugins.clone();
             let models = crate::plugins::gateway::models(&state).await?;
-            let configured = models.first().map(|m|m.id.clone());
+            let configured: Option<String> = None;
             Ok(json!({"source":"Astrism · Aureole","configured_model":configured,
                 "configured_thinking":cfg.agent_config("native").default_thinking,
                 "thinking_embedded":false,
@@ -548,266 +375,11 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
                     "sub":m.owned_by,"context_length":m.context_length,"thinking":m.reasoning_levels})).collect::<Vec<_>>()
             }))
         }
-        "kimi" => crate::commands::approvals::acp::kimi_catalog(&state).await,
-        "pi" => {
-            let adapter = crate::commands::agents::adapter_for("pi");
-            let Some(argv) = adapter.catalog_argv() else {
-                return Ok(json!({
-                    "models": [], "thinking_embedded": false,
-                    "configured_model": null, "configured_thinking": null,
-                    "source": "none", "problem": "missing",
-                    "warning": build_catalog_warning("Pi", "missing", ""),
-                }));
-            };
-            let program = resolve_command_program(&argv[0]);
-            let mut cmd = Command::new(&program);
-            cmd.args(&argv[1..]).stdin(std::process::Stdio::null()).kill_on_drop(true);
-            hide_console(&mut cmd);
-            inject_widened_path(&mut cmd);
-            let root = home_dir_path().join(".pi/agent");
-            let config = read_json_file(&root.join("models.json")).unwrap_or_default();
-            let settings = read_json_file(&root.join("settings.json")).unwrap_or_default();
-            let output = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await;
-            let mut issue: Option<(&'static str, String)> = None;
-            let listing = match output {
-                Ok(Ok(out)) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let parsed = if out.status.success() {
-                        adapter.parse_catalog(&stdout)
-                    } else {
-                        Default::default()
-                    };
-                    if parsed.models.is_empty() {
-                        let combined = combine_probe_text(&stderr, &stdout);
-                        let prob = classify_catalog_problem(false, false, out.status.success(), &combined);
-                        let detail = pick_probe_detail(&stderr, &stdout);
-                        issue = Some((prob, detail));
-                    }
-                    parsed
-                }
-                Ok(Err(err)) => {
-                    let prob = classify_catalog_problem(is_missing_spawn_error(&err), false, false, &err.to_string());
-                    issue = Some((prob, err.to_string()));
-                    Default::default()
-                }
-                Err(_) => {
-                    issue = Some((classify_catalog_problem(false, true, false, ""), String::new()));
-                    Default::default()
-                }
-            };
-            let source = if listing.models.is_empty() { "pi models.json" } else { "pi --list-models" };
-            let models = crate::commands::agents::pi::picker_models(listing, &config, &settings);
-            let (configured_model, configured_thinking) = pi_configured_default();
-            if models.is_empty() {
-                let (prob, detail) = issue.unwrap_or(("empty", String::new()));
-                return Ok(json!({
-                    "models": [], "thinking_embedded": false,
-                    "configured_model": configured_model, "configured_thinking": configured_thinking,
-                    "source": "none", "problem": prob,
-                    "warning": build_catalog_warning("Pi", prob, &detail),
-                }));
-            }
-            let (problem, warning) = match issue {
-                Some((prob, detail)) => {
-                    let base = build_catalog_warning("Pi", prob, &detail);
-                    (json!(prob), json!(format!("{base}（已回退到 pi models.json）")))
-                }
-                None => (Value::Null, Value::Null),
-            };
-            Ok(json!({
-                "models": models, "thinking_embedded": false,
-                "configured_model": configured_model, "configured_thinking": configured_thinking,
-                "source": source, "problem": problem, "warning": warning,
-            }))
-        }
-        "omp" => {
-            // Use the same local executable and profile as the chat itself.
-            let adapter = crate::commands::agents::adapter_for("omp");
-            let Some(argv) = adapter.catalog_argv() else {
-                return Ok(json!({
-                    "models": [], "thinking_embedded": false,
-                    "configured_model": null, "configured_thinking": null,
-                    "source": "none", "problem": "missing",
-                    "warning": build_catalog_warning("OMP", "missing", ""),
-                }));
-            };
-            let exe = crate::commands::agents::omp::executable();
-            let program = resolve_command_program(&exe.to_string_lossy());
-            let mut cmd = Command::new(&program);
-            cmd.args(&argv[1..]).stdin(std::process::Stdio::null()).kill_on_drop(true);
-            hide_console(&mut cmd);
-            inject_widened_path(&mut cmd);
-            let (model, thinking) = omp_configured_default();
-            let output = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
-                Ok(Ok(out)) => out,
-                Ok(Err(err)) => {
-                    let prob = classify_catalog_problem(is_missing_spawn_error(&err), false, false, &err.to_string());
-                    return Ok(json!({
-                        "models": [], "thinking_embedded": false,
-                        "configured_model": model, "configured_thinking": thinking,
-                        "source": "none", "problem": prob,
-                        "warning": build_catalog_warning("OMP", prob, &err.to_string()),
-                    }));
-                }
-                Err(_) => {
-                    return Ok(json!({
-                        "models": [], "thinking_embedded": false,
-                        "configured_model": model, "configured_thinking": thinking,
-                        "source": "none", "problem": "timeout",
-                        "warning": build_catalog_warning("OMP", "timeout", ""),
-                    }));
-                }
-            };
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = combine_probe_text(&stderr, &stdout);
-            if !output.status.success() {
-                let prob = classify_catalog_problem(false, false, false, &combined);
-                let detail = pick_probe_detail(&stderr, &stdout);
-                return Ok(json!({
-                    "models": [], "thinking_embedded": false,
-                    "configured_model": model, "configured_thinking": thinking,
-                    "source": "none", "problem": prob,
-                    "warning": build_catalog_warning("OMP", prob, &detail),
-                }));
-            }
-            let catalog = adapter.parse_catalog(&stdout);
-            if catalog.models.is_empty() {
-                let prob = classify_catalog_problem(false, false, true, &combined);
-                let detail = pick_probe_detail(&stderr, &stdout);
-                return Ok(json!({
-                    "models": [], "thinking_embedded": false,
-                    "configured_model": model, "configured_thinking": thinking,
-                    "source": "none", "problem": prob,
-                    "warning": build_catalog_warning("OMP", prob, &detail),
-                }));
-            }
-            let mut data = catalog.to_json();
-            data["configured_model"] = json!(model);
-            data["configured_thinking"] = json!(thinking);
-            data["problem"] = Value::Null;
-            data["warning"] = Value::Null;
-            Ok(data)
-        }
-        "claude" => {
-            let (settings, issue) = claude_settings_with_issue();
-            Ok(claude_catalog_with_issue(
-                &settings,
-                issue.as_ref().map(|(p, d)| (*p, d.as_str())),
-            ))
-        }
-        "agy" => {
-            let adapter = crate::commands::agents::adapter_for("agy");
-            let agy_bin = {
-                let native = crate::commands::agents::agy::resolve_agy_binary();
-                if native.is_file() {
-                    native.to_string_lossy().into_owned()
-                } else {
-                    find_agent_executable("antigravity").unwrap_or_else(|| "agy".into())
-                }
-            };
-            let cache_path = std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(home_dir_path)
-                .join("herdr")
-                .join("agy_models_cache.txt");
-            let mut cmd = Command::new(&agy_bin);
-            cmd.arg("models").stdin(std::process::Stdio::null()).kill_on_drop(true);
-            hide_console(&mut cmd);
-            inject_widened_path(&mut cmd);
-            let mut issue: Option<(&'static str, String)> = None;
-            let mut catalog = adapter.parse_catalog("");
-            match tokio::time::timeout(Duration::from_secs(25), cmd.output()).await {
-                Ok(Ok(out)) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    if out.status.success() {
-                        catalog = adapter.parse_catalog(&stdout);
-                        if catalog.models.is_empty() {
-                            catalog = adapter.parse_catalog(&stderr);
-                        } else if let Some(parent) = cache_path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                            let _ = std::fs::write(&cache_path, stdout.as_bytes());
-                        }
-                    }
-                    if catalog.models.is_empty() {
-                        let combined = combine_probe_text(&stderr, &stdout);
-                        let prob = classify_catalog_problem(false, false, out.status.success(), &combined);
-                        let detail = pick_probe_detail(&stderr, &stdout);
-                        issue = Some((prob, detail));
-                    }
-                }
-                Ok(Err(err)) => {
-                    let prob = classify_catalog_problem(is_missing_spawn_error(&err), false, false, &err.to_string());
-                    issue = Some((prob, err.to_string()));
-                }
-                Err(_) => {
-                    issue = Some(("timeout", String::new()));
-                }
-            }
-            if catalog.models.is_empty() {
-                match herdr_request(&state, "machine.exec", json!({"argv":["agy","models"],"timeout":25}), Duration::from_secs(27)).await {
-                    Ok(res) => {
-                        let stdout = String::from_utf8_lossy(&base64_decode(res["stdout"].as_str().unwrap_or_default())).into_owned();
-                        let stderr = String::from_utf8_lossy(&base64_decode(res["stderr"].as_str().unwrap_or_default())).into_owned();
-                        catalog = adapter.parse_catalog(&stdout);
-                        if !catalog.models.is_empty() {
-                            issue = None;
-                            if let Some(parent) = cache_path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                                let _ = std::fs::write(&cache_path, stdout.as_bytes());
-                            }
-                        } else {
-                            let combined = combine_probe_text(&stderr, &stdout);
-                            let remote_prob = classify_catalog_problem(false, false, res["exit_code"].as_i64().unwrap_or(1) == 0, &combined);
-                            let remote_detail = pick_probe_detail(&stderr, &stdout);
-                            if remote_prob == "auth" || issue.is_none() || (issue.as_ref().is_some_and(|(p, _)| *p == "missing") && remote_prob != "missing") {
-                                issue = Some((remote_prob, remote_detail));
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        if issue.is_none() {
-                            issue = Some((classify_codex_error(&err), err));
-                        }
-                    }
-                }
-            }
-            let mut from_cache = false;
-            if catalog.models.is_empty() {
-                if let Ok(cached_raw) = std::fs::read_to_string(&cache_path) {
-                    let cached_cat = adapter.parse_catalog(&cached_raw);
-                    if !cached_cat.models.is_empty() {
-                        catalog = cached_cat;
-                        catalog.source = "agy models (cached)".to_string();
-                        from_cache = true;
-                    }
-                }
-            }
-            let (configured, _) = agent_configured_model("antigravity");
-            let selected = configured.as_ref().and_then(|v| catalog.models.iter()
-                .find(|m| m.id == *v || m.label.eq_ignore_ascii_case(v.trim())));
-            let mut data = catalog.to_json();
-            data["configured_model"] = json!(selected.map(|m| &m.id));
-            data["configured_label"] = json!(configured);
-            if catalog.models.is_empty() {
-                let (prob, detail) = issue.unwrap_or(("empty", String::new()));
-                data["problem"] = json!(prob);
-                data["warning"] = json!(build_catalog_warning("agy", prob, &detail));
-            } else if from_cache {
-                let (prob, detail) = issue.unwrap_or(("failed", String::new()));
-                let base = build_catalog_warning("agy", prob, &detail);
-                data["problem"] = json!(prob);
-                data["warning"] = json!(format!("{base}（已回退到缓存）"));
-            } else {
-                data["problem"] = Value::Null;
-                data["warning"] = Value::Null;
-            }
-            Ok(data)
-        }
-        "codex" => codex_catalog::load().await,
         _ => {
+            let adapter = crate::commands::agents::adapter_for(&key);
+            if let Some(catalog) = adapter.model_catalog(&state) {
+                return catalog.await;
+            }
             if let Some(custom) = super::onboarding::installed(&state, &key).await? {
                 if let Some(profile) = custom.adapter.as_ref() {
                     match super::onboarding::manifest_catalog(profile) {
@@ -1068,32 +640,7 @@ pub(crate) fn find_agent_executable_with_plugin(
 }
 
 fn agent_configured_model(agent: &str) -> (Option<String>, Option<String>) {
-    match crate::plugins::agents::canonical_key(agent) {
-        Some("claude") => {
-            let settings = claude_settings();
-            (
-                claude_default(&settings).map(str::to_owned),
-                claude_configured_thinking(&settings),
-            )
-        }
-        Some("pi") => pi_configured_default(),
-        Some("omp") => omp_configured_default(),
-        Some("codex") => {
-            let Some(path) = crate::commands::agents::codex::config_path() else { return (None, None) };
-            let content = std::fs::read_to_string(path).unwrap_or_default();
-            codex_catalog::configured_default(&content)
-        }
-        Some("agy") => {
-            let path = home_dir_path()
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("settings.json");
-            let label = read_json_file(&path)
-                .and_then(|v| v["model"].as_str().map(str::trim).map(str::to_string));
-            (label, None)
-        }
-        _ => (None, None),
-    }
+    crate::commands::agents::adapter_for(agent).configured_model()
 }
 
 pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models::HubConfig) -> Value {

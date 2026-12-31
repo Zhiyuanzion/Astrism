@@ -445,6 +445,7 @@ pub(crate) async fn send(
             &session.cwd,
             prompt,
             transport == "acp" && state.mcp.is_some(),
+            (!ephemeral).then_some(session.agent_session_id.as_deref().is_none_or(|id| id.trim().is_empty() || id.starts_with("hub-"))),
         );
         for (component, content) in [("Iris / MCP Bridge", system.as_deref()), ("Mirage", memory.as_deref())] {
             if let Some(content) = content.filter(|s| !s.trim().is_empty()) {
