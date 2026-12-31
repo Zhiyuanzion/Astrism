@@ -1013,10 +1013,11 @@ fn prompt_items<'a>(
     })
 }
 
-/// A small stable memory brief and one-line index for Stella. Use in-memory
-/// state, without BM25, cross-agent transcript loading, or full item content.
-pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> String {
-    if !is_enabled_for_target(cfg, STELLA_TARGET) { return String::new(); }
+/// A small memory brief and one-line index. Use in-memory state, without
+/// BM25, cross-agent transcript loading, or full item content.
+pub(crate) fn context_index(cfg:&PluginConfig,state:&MirageState,target:&str) -> String {
+    if !is_enabled_for_target(cfg, target) { return String::new(); }
+    let target = canonical_target_key(target);
     let mut budget = cfg.mirage.max_prompt_chars.min(1600);
     let mut lines = Vec::new();
     let summary = strip_injected_memory_blocks(&state.summary_md).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1025,7 +1026,7 @@ pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> Stri
         budget = budget.saturating_sub(line.chars().count()+1);
         lines.push(line);
     }
-    let mut items: Vec<_> = prompt_items(state, STELLA_TARGET).collect();
+    let mut items: Vec<_> = prompt_items(state, &target).collect();
     items.sort_by(|a,b|b.pinned.cmp(&a.pinned).then_with(||b.updated_at_ms.cmp(&a.updated_at_ms)));
     for item in items.into_iter().take(10) {
         let content = strip_injected_memory_blocks(&item.content).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1038,6 +1039,10 @@ pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> Stri
         lines.push(line);
     }
     lines.join("\n")
+}
+
+pub(crate) fn stella_context_index(cfg:&PluginConfig,state:&MirageState) -> String {
+    context_index(cfg, state, STELLA_TARGET)
 }
 
 /// Apply the trusted recipient's visibility before ranking, so private items

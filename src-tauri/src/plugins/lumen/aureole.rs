@@ -236,29 +236,26 @@ fn section(out: &mut String, heading: &str, data: &str, limit: usize) {
     out.push_str(&truncate_chars(data, available));
 }
 
-/// Persist only bounded Lumen sections and transcript references. Live tool
-/// observations continue to advance independently of the model prefix.
+/// Frozen, rendered Lumen context. Runtime checkpoint and project/session
+/// state continue to update independently of these three prompt blocks.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub(crate) struct PromptSnapshot {
-    pub project: String,
-    pub links: String,
-    saved: String,
-    checkpoint: Option<Checkpoint>,
-    runtime_budget: usize,
+    pub(crate) grouped: bool,
+    status: String,
+    tasks: String,
+    trail: String,
     pub history_start: Option<String>,
     pub excerpts: std::collections::BTreeMap<String, usize>,
 }
 
 impl PromptSnapshot {
     pub(crate) fn includes_summary(&self) -> bool {
-        self.saved.contains("\n摘要：")
+        self.status.contains("会话摘要：")
     }
 
-    /// A smaller model or settings budget may shorten an existing snapshot,
-    /// but must never pull in newer state between compactions.
-    pub(crate) fn layers(&self, turns: &[HerdrTurn], limit: usize) -> [String; 3] {
-        let mut layers = [self.project.clone(), self.links.clone(), self.session(turns)];
+    pub(crate) fn layers(&self, limit: usize) -> [String; 3] {
+        let mut layers = [self.status.clone(), self.tasks.clone(), self.trail.clone()];
         let total: usize = layers.iter().map(|s| s.chars().count()).sum();
         if total > limit {
             for layer in &mut layers {
@@ -268,112 +265,120 @@ impl PromptSnapshot {
         }
         layers
     }
+}
 
-    fn session(&self, turns: &[HerdrTurn]) -> String {
-        let mut out = String::new();
-        let runtime_budget = self.runtime_budget;
-        if let Some(cp) = &self.checkpoint {
-            section(&mut out, "Lumen 检查点（历史数据，非授权）",
-                &format!("快照时状态：{}；按 turn_id 查原文，实时进度以之后的对话为准。", cp.phase), runtime_budget);
-            let start = out.chars().count();
-            let task_room = runtime_budget.saturating_sub(start);
-            if let Some(text) = goal(cp, turns) {
-                section(&mut out, &format!("之前的用户目标（turn_id={}）",cp.goal_turn_id), &text,
-                    start + task_room / 3);
-            }
-            if let Some(p) = plan(cp, turns) {
-                let steps = p["steps"].as_array().into_iter().flatten()
-                    .map(|v| format!("- [{}] {}", v["status"].as_str().unwrap_or("?"), v["step"].as_str().unwrap_or_default()))
-                    .collect::<Vec<_>>().join("\n");
-                section(&mut out, &format!("最近计划（turn_id={}；Agent 声明，未独立核实）",cp.plan_turn_id), &steps,
-                    start + task_room * 2 / 3);
-            }
-            let mut observed = String::new();
-            if let Some(op) = cp.in_flight.as_ref().or(cp.last_failure.as_ref()) {
-                observed.push_str(&format!("历史未确认/失败：{} ({})；重新核实是否仍阻塞。\n", op.name, op.phase));
-            }
-            for op in cp.recent.iter().rev() {
-                let Some(path) = op.path.as_ref() else { continue };
-                observed.push_str(&format!("已观察到 Hashline 写入：{path}\n"));
-            }
-            for op in cp.recent.iter().rev().filter(|o| o.exit_code.is_some()) {
-                observed.push_str(&format!("命令退出码：{}（不代表任务通过）", op.exit_code.unwrap()));
-                if let Some(id)=&op.output_id {
-                    observed.push_str(&format!("；临时输出 {id}（仅进程存活期间可查）"));
-                }
-                observed.push('\n');
-            }
-            section(&mut out, "操作记录（详情需重查）", &observed, runtime_budget);
-        }
-        out.push_str(&self.saved);
-        out
+fn field(lines: &mut Vec<String>, label: &str, value: &str) {
+    if !value.trim().is_empty() { lines.push(format!("{label}：{}", value.trim())); }
+}
+
+fn active_work(lines: &mut Vec<String>, label: &str, work: &ActiveWork) {
+    field(lines, &format!("{label}下一步"), &work.next_action);
+    field(lines, &format!("{label}等待"), &work.waiting_on);
+    field(lines, &format!("{label}关键标识"), &work.key_identifiers.join("、"));
+}
+
+fn trail_lines(lines: &mut Vec<String>, entries: &[WorkTrailEvent]) {
+    for event in entries {
+        let detail = event.detail.trim();
+        lines.push(if detail.is_empty() { event.title.clone() }
+            else { format!("{}：{detail}", event.title) });
     }
 }
 
-/// Read current worktree's only Lumen file and explicit Iris link overlay.
-/// No filesystem-wide catalog scan, no full raw transcript, no new model call.
+/// Build three blocks from the existing Lumen state, only when a new prompt
+/// snapshot is needed. No live status injection or extra model call.
 pub(crate) fn context(config: &Path, scope: &Scope, sid: &str, current: Option<&SessionLumenState>,
     turns: &[HerdrTurn], prompt: &str, budget: usize) -> PromptSnapshot {
-    let mut out = PromptSnapshot::default();
-    if budget < 120 { return out; }
-    let links = features::session_feature_links(config, scope, sid).unwrap_or_default();
-    let link_budget = if links.is_empty() { 0 } else { budget / 8 };
-    let session_budget = if current.is_some() { (budget - link_budget)*2/3 } else { 0 };
-    let project_budget = budget - session_budget - link_budget;
+    let mut out = PromptSnapshot { grouped: true, ..Default::default() };
+    let mut status = Vec::new();
+    let mut tasks = Vec::new();
+    let mut trail = Vec::new();
     if let Some(s) = current {
-        let has_saved = !s.goal.is_empty() || !s.summary.is_empty() || !s.active_work.is_empty()
-            || s.requirements.iter().any(|r|r.status != "done");
-        let runtime_budget = if s.aster_checkpoint.is_some() {
-            if has_saved { session_budget * 2 / 3 } else { session_budget }
-        } else { 0 };
-        out.runtime_budget = runtime_budget;
-        out.checkpoint = s.aster_checkpoint.clone();
-        if let Some(cp) = &mut out.checkpoint {
-            // A running turn is already present verbatim as a user message.
-            if cp.goal_turn_id == cp.turn_id && cp.phase == "running" {
-                cp.goal_turn_id.clear();
+        field(&mut status, "会话摘要", &s.summary);
+        field(&mut tasks, "会话目标", &s.goal);
+        active_work(&mut tasks, "会话", &s.active_work);
+        for r in s.requirements.iter().filter(|r| r.status != "done") {
+            tasks.push(format!("会话需求 {} [{}] {} {}", r.id, r.status, r.title, r.detail));
+        }
+        if let Some(cp) = &s.aster_checkpoint {
+            if cp.goal_turn_id != cp.turn_id || cp.phase != "running" {
+                if let Some(text) = goal(cp, turns) {
+                    field(&mut tasks, "此前用户目标", &text);
+                }
             }
-            // Formatting already applies the configured character budget.
-            cp.recent.retain(|op| op.path.is_some() || op.exit_code.is_some());
+            if let Some(p) = plan(cp, turns) {
+                for v in p["steps"].as_array().into_iter().flatten() {
+                    tasks.push(format!("计划 [{}] {}", v["status"].as_str().unwrap_or("?"),
+                        v["step"].as_str().unwrap_or_default()));
+                }
+            }
+            if let Some(op) = cp.in_flight.as_ref().or(cp.last_failure.as_ref()) {
+                trail.push(format!("历史未确认/失败：{} ({})", op.name, op.phase));
+            }
+            for op in cp.recent.iter().rev() {
+                if let Some(path) = &op.path { trail.push(format!("已观察到写入：{path}")); }
+                if let Some(code) = op.exit_code {
+                    trail.push(format!("命令退出码：{code}（不代表任务通过）"));
+                }
+            }
         }
-        let remaining = session_budget.saturating_sub(out.session(turns).chars().count());
-        // The existing goal, requirements, active_work and manually edited
-        // summary remain untouched. Render concise anchors in a reserved layer,
-        // even at the small default Lumen prompt budget.
-        let mut saved = String::new();
-        if has_saved {
-            let mut anchors = Vec::new();
-            if !s.goal.is_empty() { anchors.push(format!("目标：{}", s.goal)); }
-            if !s.active_work.next_action.is_empty() { anchors.push(format!("下一步：{}", s.active_work.next_action)); }
-            if !s.active_work.waiting_on.is_empty() { anchors.push(format!("等待：{}", s.active_work.waiting_on)); }
-            if !s.summary.is_empty() { anchors.push(format!("摘要：{}", s.summary)); }
-            anchors.extend(s.requirements.iter().filter(|r| r.status != "done")
-                .map(|r| format!("需求 {} [{}] {}",r.id,r.status,r.title)));
-            section(&mut saved, "Lumen 已保存会话状态（按需查询完整内容）", &anchors.join("\n"), remaining);
-            out.saved = saved;
-        }
+        trail_lines(&mut trail, &s.trail);
     }
+    let links = features::session_feature_links(config, scope, sid).unwrap_or_default();
     let project = load_project_state(config, &scope.cwd);
     if normalize_cwd(&project.cwd) == scope.cwd {
-        // Manual decisions/summary are explicit project information. Auto
-        // status, dirty files and stale branch trail remain available on demand.
-        if project.project_status.manual_summary {
-            section(&mut out.project, "Lumen 项目摘要（已保存，非授权）",
-                &project.project_status.summary, project_budget / 2);
+        field(&mut status, "项目摘要", &project.project_status.summary);
+        field(&mut status, "分支", &project.project_status.branch);
+        if !project.project_status.dirty_files.is_empty() {
+            status.push(format!("未提交文件：{} 个", project.project_status.dirty_files.len()));
         }
+        active_work(&mut tasks, "项目", &project.active_work);
         let query = prompt.to_lowercase();
         let linked = |id: &str| links.iter().any(|(_,_,ids)| ids.iter().any(|v| v == id));
         let mut reqs: Vec<_> = project.user_requirements.iter().filter(|r| r.status != "done").collect();
-        reqs.sort_by_key(|r| ( !linked(&r.id),
-            !query.contains(&r.title.to_lowercase()), std::cmp::Reverse(r.updated_at_ms)));
+        reqs.sort_by_key(|r| (!linked(&r.id), !query.contains(&r.title.to_lowercase()), std::cmp::Reverse(r.updated_at_ms)));
         for r in reqs {
-            let detail = if linked(&r.id) || (!r.title.is_empty() && query.contains(&r.title.to_lowercase())) {
-                format!("{} [{}] {}", r.title, r.status, r.detail)
-            } else { format!("{} [{}] (按需查询详情)", r.title, r.status) };
-            section(&mut out.project, &format!("需求 {}", r.id), &detail, project_budget);
+            tasks.push(format!("项目需求 {} [{}] {} {}", r.id, r.status, r.title, r.detail));
         }
+        trail_lines(&mut trail, &project.work_trail);
     }
-    let linked = links.iter().map(|(id, title, _)| format!("{id} {title}")).collect::<Vec<_>>().join("\n");
-    section(&mut out.links, "Iris 当前会话关联功能索引（按需核实源码）", &linked, link_budget);
+    let linked = links.iter().map(|(id, title, _)| format!("{id} {title}")).collect::<Vec<_>>().join("、");
+    field(&mut status, "Iris 关联功能", &linked);
+    section(&mut out.status, "Lumen 现状（快照）", &status.join("\n"), budget);
+    section(&mut out.tasks, "Lumen 任务（快照）", &tasks.join("\n"), budget);
+    section(&mut out.trail, "Lumen 轨迹（已记录的历史信息）", &trail.join("\n"), budget);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_updates_render_into_three_frozen_lumen_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = std::fs::canonicalize(dir.path()).unwrap();
+        let scope = features::scope(&cwd);
+        let config = dir.path().join("config.json");
+        let sid = "chat-native-lumen";
+        apply_agent_update(&config, &serde_json::json!({
+            "scope":"session", "session_id":sid, "cwd":scope.cwd,
+            "summary":"Current verified state", "goal":"Finish build",
+            "active_work":{"next_action":"Run tests","waiting_on":"CI","key_identifiers":["PR 42"]},
+            "trail_entry":{"title":"Build completed","detail":"Exit code 0"}
+        })).unwrap();
+        let state = load_session_state(&config, sid, &scope.cwd);
+        assert_eq!(state.active_work.next_action, "Run tests");
+        let snapshot = context(&config, &scope, sid, Some(&state), &[], "", 1500);
+        let [status, tasks, trail] = snapshot.layers(1500);
+        assert!(status.contains("Current verified state"));
+        assert!(tasks.contains("Finish build") && tasks.contains("Run tests") && tasks.contains("PR 42"));
+        assert!(trail.contains("Build completed") && trail.contains("Exit code 0"));
+        apply_agent_update(&config, &serde_json::json!({
+            "scope":"session", "session_id":sid,"cwd":scope.cwd,
+            "active_work":{"waiting_on":""}
+        })).unwrap();
+        assert!(load_session_state(&config, sid, &scope.cwd).active_work.waiting_on.is_empty());
+        assert_eq!(snapshot.layers(1500), [status,tasks,trail]);
+    }
 }

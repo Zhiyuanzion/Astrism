@@ -70,6 +70,9 @@ impl Compactor {
     fn reached(&self,tokens:usize)->bool {
         (tokens as u128)*100 >= (self.capacity as u128)*(self.percent as u128)
     }
+    pub(crate) fn fits_window(&self,messages:&[Value],tools:&[Value],model:&str,thinking:Option<&str>)->bool {
+        self.estimate(messages,tools,model,thinking) < self.capacity
+    }
     pub(crate) fn should_compact(&self,messages:&[Value],tools:&[Value],model:&str,thinking:Option<&str>)->bool {
         let estimate=self.estimate(messages,tools,model,thinking);
         self.reached(estimate) && self.last_no_gain!=Some((estimate,messages.len(),tools.len()))
