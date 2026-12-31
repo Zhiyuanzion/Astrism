@@ -1,3 +1,4 @@
+import { dispatchProjectRun } from "../plugins/projects.js";
 import { openCodePreview } from "./project-files.js";
 import { saveBeforeTask } from "./project-editor.js";
 import { sendProjectContext } from "./project-context.js";
@@ -148,6 +149,9 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     panel.hidden = !context || !visible;
     trigger.setAttribute("aria-expanded",String(!panel.hidden));
     trigger.classList.toggle("is-active",!panel.hidden);
+    const allowed = context?.terminalKinds;
+    button("shell").hidden = !!allowed && !allowed.includes("shell");
+    for (const task of tasks) task.hidden = !!allowed && !allowed.includes(task.dataset.task);
     const ownerRuns = context ? [...runs.values()].filter(item => item.owner===context.id) : [];
     trigger.dataset.state = ownerRuns.some(item => item.state==="running") ? "running" :
       ownerRuns.some(item => item.state==="failed") ? "failed" : "";
@@ -159,7 +163,7 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     tabs.replaceChildren();
     for (const item of runs.values()) {
       item.screen.hidden = item!==run;
-      if (item.owner!==context?.id) continue;
+      if (item.owner!==context?.id || (allowed && !allowed.includes(item.kind))) continue;
       const tab = document.createElement("button");
       tab.type = "button";
       tab.setAttribute("role","tab");
@@ -172,7 +176,7 @@ export function installProjectTerminal(container,{targetFor,notify}) {
       tab.onclick = () => focus(item);
       tabs.append(tab);
     }
-    status.textContent = run?.message || "选择任务，或打开 Shell";
+    status.textContent = run?.message || (allowed ? "选择任务" : "选择任务，或打开 Shell");
     status.dataset.state = run?.state || "";
     const meta = [run?.cwd || context?.cwd,run?.command].filter(Boolean).join("  ·  ");
     button("cwd").title = button("cwd").textContent = meta;
@@ -202,6 +206,10 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     const id=run.id;run.id=null;
     await api.projectTerminalAction(run.owner,id,"close");
   }
+  function reportRun(run, data) {
+    if (run.kind === "shell" || !run.eventId) return;
+    void dispatchProjectRun(run.projectPath,{id:run.eventId,kind:run.kind,command:run.command,cwd:run.cwd,startedAt:run.startedAt,...data}).catch(e=>notify("实验记录失败 · "+String(e?.message||e)));
+  }
   async function end(run,out) {
     if (!live(run)) return;
     run.exited = true;
@@ -210,6 +218,7 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     run.message = out.cancelled ? "已取消" : out.error || (out.exit_code==null ? "已结束，退出码未知" :
       (out.exit_code===0 ? "成功" : "失败")+" · 退出码 "+out.exit_code);
     if (run.state==="failed" && run.output?.issues.length) run.showIssues = true;
+    reportRun(run,{endedAt:new Date().toISOString(),exitCode:out.exit_code??null,state:run.state,output:run.output?.log||""});
     render();
     await release(run).catch(e=>notify(String(e)));
   }
@@ -231,6 +240,7 @@ export function installProjectTerminal(container,{targetFor,notify}) {
   }
   async function close(run) {
     if (!run || !live(run)) return;
+    if (!run.exited) reportRun(run,{endedAt:new Date().toISOString(),exitCode:null,state:"cancelled",output:run.output?.log||""});
     runs.delete(run.key);
     clearTimeout(run.timer);
     run.observer?.disconnect();
@@ -261,10 +271,11 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     if (!current(ctx)) return;
     const holder=document.createElement("div");
     holder.className="project-terminal-instance";screen.append(holder);
-    const run={key:runKey,id:null,owner:ctx.id,cwd:ctx.cwd,kind,command,screen:holder,
+    const run={key:runKey,id:null,owner:ctx.id,cwd:ctx.cwd,projectPath:ctx.cwd,kind,command,screen:holder,eventId:globalThis.crypto.randomUUID(),startedAt:new Date().toISOString(),
       writes:Promise.resolve(),message:"正在启动…",state:"running",target:kind!=="shell" && targetFor(ctx.id),
       output:kind==="shell"?null:taskOutput(ctx.cwd,kind==="debug")};
     runs.set(runKey,run);
+    reportRun(run,{state:"running"});
     focus(run);
     try {
       await loadEmulator();
@@ -305,7 +316,7 @@ export function installProjectTerminal(container,{targetFor,notify}) {
     queue(()=>editTasks(ctx,null,()=>current(ctx)));
   };
   trigger.onclick=()=>{
-    if (!visible && !selected()) return launch("shell");
+    if (!visible && !selected() && !context?.terminalKinds) return launch("shell");
     visible=!visible;render();
     if (visible) selected()?.term?.focus();
   };
@@ -326,8 +337,9 @@ export function installProjectTerminal(container,{targetFor,notify}) {
       details:[run.command,run.message,run.output.log].join("\n"),locations}).catch(e=>notify(String(e?.message||e)));
   };
   return {sync(next,restore=false) {
-    if (current(next) || (!next && !context)) return;
+    if ((current(next) && String(next.terminalKinds)===String(context.terminalKinds)) || (!next && !context)) return;
     context=next;
+    if (next?.terminalKinds && selected() && !next.terminalKinds.includes(selected().kind)) active.delete(next.id);
     visible=!!context && restore;
     render();
   }};

@@ -19,3 +19,13 @@
 ) {
   display: none !important;
 }
+
+/* Project profiles may hide IDE chrome without changing the global interface setting. */
+.project-profile-ide-hidden :is([data-pro-only],[data-workspace="trees"],[data-workspace="hooks"], #new-chat-trees,#dev-browser-open,#dev-browser-panel,#library-logic,#library-git,.project-tools,[data-lsp-setup],[data-arch],[data-tab="arch"],.git-review) {
+  display:none !important;
+}
+.project-profile-content { flex:1; min-height:0; overflow:auto; padding:16px; }
+.project-profile-content[hidden] {display:none}
+.project-profile-content > div {min-height:100%;width:100%}
+.project-profile-ide-hidden .project-hub-main:has(.project-profile-content:not([hidden])) {display:flex;flex-direction:column; min-width:0}
+.project-hub-starmap-host[hidden] {display:none!important}

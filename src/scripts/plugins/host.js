@@ -1,6 +1,7 @@
 import { api, isTauriEnv } from "../api.js";
 import { store, notifyStore } from "../store.js";
 import { bundled, generatedAgentPlugin, hydrateManagedAgent } from "../../plugins/registry.js";
+import { registerProjectProfile } from "./projects.js";
 import { getService, provideService } from "./services.js";
 import { API_VERSION, glyph, parsePackage, validateManifest, targets } from "./packages.js";
 
@@ -440,6 +441,12 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
         chip.firstChild.textContent = label;
         chip.lastChild.textContent = value;
         chip.title = "打开 " + m.name;
+      },
+      projects: {
+        registerProfile(spec) {
+          check("projects");
+          return cleanup(registerProjectProfile(id, spec));
+        },
       },
       workspace: {
         open(target, arg) {

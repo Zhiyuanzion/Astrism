@@ -15,7 +15,7 @@ static PACKAGE_IO: Mutex<()> = Mutex::new(());
 
 const ALLOWED_PERMISSIONS: &[&str] = &[
     "view", "settings", "metrics", "search", "commands", "storage", "events", "services",
-    "workspace", "poll", "copy",
+    "workspace", "poll", "copy", "projects",
 ];
 const RESERVED_IDS: &[&str] = &[
     "herdr", "settings", "plugins", "constructor", "prototype", "workspace", "gateway", "hypernova",

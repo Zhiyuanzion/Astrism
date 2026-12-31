@@ -1264,6 +1264,8 @@ export const api = {
   projectLspQuery: (token, args) => invokeCmd("project_lsp_query", {token, args}),
   projectFilesSave: args => invokeCmd("project_files_save", args),
   projectEditorDirty: dirty => invokeCmd("project_editor_dirty", {dirty}),
+  projectExtensionProfile: (token, profile = null) => invokeCmd("project_extension_profile", {token, profile}),
+  projectExtensionData: (token, extension, key, value = null) => invokeCmd("project_extension_data", {token, extension, key, value}),
   projectFilesPick: (project) => invokeCmd("project_files_pick", { project }),
   projectFilesList: (token, relative) => invokeCmd("project_files_list", { token, relative }),
   projectFilesPreview: (token, relative) => invokeCmd("project_files_preview", { token, relative }),

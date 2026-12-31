@@ -1,6 +1,8 @@
 // Project Hub View: clicking a project folder opens this 2-pane workspace:
 //   Main area  — full-canvas Galaxia Project StarMap (project at center, conversations orbiting)
 //   Right pane — docked sidebar for Lumen / Worktree / 群聊 (tabs live in the main topbar)
+import { assignProjectProfile, projectProfileOptions, projectContext } from "../plugins/projects.js";
+import { showConfirmDialog, showAlertDialog } from "../ui-utils.js";
 import { isProMode } from "../ui-prefs.js";
 import { api } from "../api.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
@@ -178,6 +180,7 @@ export function renderProjectHub(
     markdown = null,
     onExit = null,
     topbarTabsHost = null,
+    profile = null,
   } = {},
 ) {
   if (!hostEl) return { destroy() {}, refresh() {} };
@@ -282,6 +285,41 @@ export function renderProjectHub(
   const galaxiaCancelBtn = hostEl.querySelector("[data-hub-galaxia-cancel]");
   const galaxiaSubmitBtn = hostEl.querySelector("[data-hub-galaxia-submit]");
   const galaxiaListEl = hostEl.querySelector("[data-hub-galaxia-list]");
+  const profilePanes = new Map();
+  const customRoot = document.createElement("div");
+  customRoot.className = "project-profile-content";
+  customRoot.hidden = true;
+  if (profile) {
+    starmapHost.parentElement.append(customRoot);
+    const tabBar = topbarScope.querySelector(".project-hub-tabs");
+    const worktree = tabBar?.querySelector('[data-hub-tab="worktree"]');
+    if (profile.hide?.includes("worktree")) worktree?.remove();
+    const contributions = profile.spec?.panes || [{id:"missing",label:profile.name||profile.id,mount(root){const notice=document.createElement("p");notice.textContent="请启用 "+(profile.name||profile.id)+" 项目插件";root.append(notice);}}];
+    if (contributions.length) {
+      tabBar?.querySelector('[data-hub-tab="lumen"]')?.remove();
+      for (const pane of contributions) {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "project-hub-tab";
+        button.setAttribute("role","tab"); button.dataset.hubTab = "profile:" + pane.id;
+        button.textContent = pane.label;
+        tabBar?.insertBefore(button,tabBar.firstChild);
+        profilePanes.set(button.dataset.hubTab,{pane,button,controller:null});
+      }
+      // Preserve the plugin's order, then keep the existing project/group views.
+      for (const {button} of [...profilePanes.values()].reverse()) tabBar?.insertBefore(button,tabBar.firstChild);
+    }
+  } else {
+    for (const spec of projectProfileOptions()) {
+      const button = document.createElement("button");
+      button.type="button"; button.className="btn btn-sm";
+      button.textContent="转换为 "+spec.name;
+      button.onclick=async()=>{
+        if (!await showConfirmDialog({title:"转换为 "+spec.name,message:"保留项目文件和会话。项目类型转换后不可撤回。",confirmLabel:"转换"})) return;
+        try {await assignProjectProfile(path,spec.id);} catch(error){await showAlertDialog({title:"转换失败",message:String(error?.message||error)});}
+      };
+      topbarScope.querySelector(".project-hub-tabs")?.append(button);
+    }
+  }
   const tabBtns = [...topbarScope.querySelectorAll("[data-hub-tab]")];
 
   let galaxiaCreating = false;
@@ -517,7 +555,7 @@ export function renderProjectHub(
     onOpenRoom: openRoom,
   });
 
-  const lumenCtrl = mountProjectLumenInto(lumenPane, path, label);
+  const lumenCtrl = profilePanes.size ? null : mountProjectLumenInto(lumenPane, path, label);
   let wtCtrl = null;
   let wtMounted = false;
 
@@ -531,7 +569,27 @@ export function renderProjectHub(
 
   const setTab = (nextTab) => {
     if (destroyed) return;
-    activeTab = nextTab === "worktree" && isProMode() ? "worktree" : nextTab === "galaxia" ? "galaxia" : "lumen";
+    const next = profilePanes.get(nextTab);
+    activeTab = next ? nextTab : nextTab === "worktree" && isProMode() && !profile?.hide?.includes("worktree") ? "worktree" : nextTab === "galaxia" ? "galaxia" : profilePanes.keys().next().value || "lumen";
+    const custom = profilePanes.get(activeTab);
+    for (const [key, entry] of profilePanes) {
+      if (key !== activeTab && entry.controller) {entry.controller.dispose?.(); entry.controller=null;}
+    }
+    if (profilePanes.size) {
+      customRoot.hidden=!custom; starmapHost.hidden=!!custom; sideEl.hidden=!!custom; resizerEl.hidden=!!custom;
+      if (custom && !custom.controller) {
+        customRoot.replaceChildren();
+        const mount=document.createElement("div");customRoot.append(mount);
+        const entry=custom;
+        try {
+          const result=entry.pane.mount(mount,projectContext(path,label,profile.id));
+          if (result?.then) {
+            const waiting={dispose(){mount.remove();}};entry.controller=waiting;
+            result.then(controller=>{if(destroyed||entry.controller!==waiting)controller?.dispose?.();else entry.controller=controller||waiting;}).catch(error=>{mount.textContent=String(error?.message||error);});
+          } else entry.controller=result||{dispose(){}};
+        } catch(error) {mount.textContent=String(error?.message||error);}
+      }
+    }
     for (const btn of tabBtns) {
       const selected = btn.dataset.hubTab === activeTab;
       btn.classList.toggle("is-active", selected);
@@ -549,7 +607,7 @@ export function renderProjectHub(
   };
 
   function syncMode() {
-    if (activeTab === "worktree" && !isProMode()) setTab("lumen");
+    if (activeTab === "worktree" && (!isProMode() || profile?.hide?.includes("worktree"))) setTab("lumen");
   }
   window.addEventListener("astrism:ui-prefs", syncMode);
   for (const btn of tabBtns) {
@@ -558,6 +616,7 @@ export function renderProjectHub(
   exitBtn?.addEventListener("click", () => onExit?.());
 
   renderGalaxiaPane();
+  if (profilePanes.size) setTab(profilePanes.keys().next().value);
 
   const destroy = () => {
     if (destroyed) return;
@@ -568,6 +627,7 @@ export function renderProjectHub(
     detachResizer();
     starmapCtrl?.destroy?.();
     lumenCtrl?.destroy?.();
+    for (const entry of profilePanes.values()) entry.controller?.dispose?.();
     wtCtrl?.hide?.();
     if (topbarTabsHost) {
       topbarTabsHost.replaceChildren();
@@ -582,6 +642,7 @@ export function renderProjectHub(
     if (destroyed) return;
     starmapCtrl?.refresh?.();
     lumenCtrl?.refresh?.();
+    profilePanes.get(activeTab)?.controller?.refresh?.();
     renderGalaxiaPane();
     if (activeTab === "worktree") {
       ensureWorktree();

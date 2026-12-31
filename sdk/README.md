@@ -13,3 +13,11 @@
 ## 原生能力
 
 现有 Rust 插件与内置 Agent 协议实现仍以编译期模块提供，由通用宿主接口分发。官方适配器的市场包包含可下载的配置，CLI 安装和登录仍按原厂要求进行。自定义外部 Agent 可通过 ACP 官方目录或自定义 Agent 接入添加。V2 JS 包不支持动态 Rust ABI，也不声称可以替换宿主未提供的原生能力。
+
+## 项目级扩展
+
+代码插件可声明 `projects` 权限并使用 `ctx.projects.registerProfile(profile)`。项目页面展示可用的项目类型转换；转换结果保存在项目自身的 `.astrism/project-profile.json`，重启、禁用或升级插件不会将项目自动转回普通项目。主程序只提供通用项目页面插槽、可见入口、终端任务事件及项目文件服务。
+
+`profile.panes` 提供任意项目面板，通过 `mount(root,project)` 取得项目上下文。插件数据通过 `project.read(key)` / `project.write(key,value)` 保存在项目下 `.astrism/extensions/<plugin-id>/<key>.json`；普通项目文件可通过 `list`、`preview`、`openFile` 使用现有文件预览。键为字母、数字、下划线或连字符。 `onRun(project,event)` 在项目任务开始、退出、失败或取消时接收真实状态，运行事件并不表示任意 Agent Shell 命令都属于实验；记录的输出为终端现有日志尾部。插件可以使用项目文件记录完整的参数、指标和产物。
+
+参见 [Quaere](../market/quaere/) 的独立安装包。

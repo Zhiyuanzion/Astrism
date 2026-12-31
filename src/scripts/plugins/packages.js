@@ -31,6 +31,7 @@ export const permissions = {
   events: "事件订阅",
   services: "共享服务",
   workspace: "工作区导航",
+  projects: "项目扩展",
   poll: "后台刷新",
   copy: "复制文本",
 };

@@ -1,0 +1,21 @@
+.quaere-pane{display:flex;flex-direction:column;min-width:0;gap:12px;padding:14px;box-sizing:border-box;color:inherit;}
+.quaere-head,.quaere-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.quaere-head h3{font-size:15px;margin:0;margin-right:auto}
+.quaere-status{color:var(--muted,#8995a8);overflow-wrap:anywhere}
+.quaere-content,.quaere-form{display:grid;gap:10px;min-width:0}
+.quaere-field{display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:0}
+.quaere-field>.input{width:100%;box-sizing:border-box;min-width:0}
+.quaere-actions>.quaere-field{flex:1}
+.quaere-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.quaere-list button{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.quaere-list button.active{border-color:#5597da;background:#5597da20}
+.quaere-meta{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;margin:0;font-size:12px}
+.quaere-meta dd{margin:0;overflow-wrap:anywhere}
+.quaere-pane pre{max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:11px}
+.quaere-table-wrap{overflow:auto;max-height:360px}
+.quaere-table{width:100%;border-collapse:collapse;font-size:12px}
+.quaere-table td,.quaere-table th{padding:6px;white-space:nowrap;text-align:left;border-bottom:1px solid #8495a640}
+.quaere-table thead{position:sticky;top:0;background:var(--surface,#8995a820)}
+.quaere-chart,.quaere-graph{width:100%;display:block;min-height:180px;border:1px solid #8495a640;border-radius:8px}
+.quaere-edge{display:grid;gap:5px;padding:8px;border-bottom:1px solid #8495a640;font-size:12px;overflow-wrap:anywhere}
+.quaere-edge button{justify-self:start}

@@ -12,6 +12,7 @@ pub mod herdr;
 pub mod stella;
 pub mod project_arch;
 pub mod project_files;
+pub mod project_extensions;
 pub(crate) mod project_editor;
 pub mod file_preview;
 pub mod run_control;

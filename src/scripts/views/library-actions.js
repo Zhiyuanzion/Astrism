@@ -65,7 +65,7 @@ export function installLibrary({lib,container,ctxMenu,rows,folders,selected,open
   function overflowItems() {
     return topbarActions.flatMap(([selector, label, shortcut]) => {
       const button = $(selector);
-      if (!button || button.hidden || (button.hasAttribute("data-pro-only") && !isProMode())) return [];
+      if (!button || button.hidden || (button.hasAttribute("data-pro-only") && (!isProMode() || container.classList.contains("project-profile-ide-hidden")))) return [];
       const state = button.getAttribute("aria-expanded") === "true" ? "✓" :
         button.dataset.busy === "1" ? "进行中" : shortcut;
       return [menuItem(label, () => button.click(), state, button.disabled)];

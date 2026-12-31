@@ -12,6 +12,7 @@ export type Permission =
   | "events"
   | "services"
   | "workspace"
+  | "projects"
   | "poll"
   | "copy";
 export type Destination = "workspace" | "newChat" | "swarm" | "settings" | "plugins";
@@ -87,6 +88,9 @@ export interface Context {
     on<T = unknown>(name: string, handler: (payload: T) => MaybePromise<void>): Dispose;
     emit(name: string, data: unknown): void;
   };
+  readonly projects: {
+    registerProfile(profile: ProjectProfile): Dispose;
+  };
   readonly workspace: {
     open(target: Destination, agentType?: string): void;
     focus(): MaybePromise<void>;
@@ -157,4 +161,27 @@ export interface ModelGateway {
   refresh(): Promise<void>;
   loadModels(): Promise<ModelGateway["models"]>;
   summary(): string;
+}
+
+/** A project-local runtime extension. The profile assignment persists in the project, even when the package is disabled. */
+export interface ProjectContext {
+  readonly path: string;
+  readonly name: string;
+  read<T = unknown>(key: string): Promise<T | null>;
+  write(key: string, value: unknown): Promise<void>;
+  list(relative?: string): Promise<{entries: {name:string;dir:boolean;size:number}[]}>;
+  preview(relative: string): Promise<{kind:string;text?:string;path?:string;truncated?:boolean}>;
+  readText(relative: string): Promise<string>;
+  openFile(relative: string): Promise<void>;
+}
+export interface ProjectRun {
+  id:string; kind:"run"|"build"|"test"|"debug"; command:string; cwd:string;
+  startedAt:string; endedAt?:string; exitCode?:number|null;
+  state:"running"|"success"|"failed"|"cancelled"; output?:string;
+}
+export interface ProjectProfile {
+  id:string; name:string; hide?: ("worktree"|"ide")[];
+  terminalKinds?: ("run"|"debug"|"build"|"test"|"shell")[];
+  panes:{id:string;label:string;mount(root:HTMLElement,project:ProjectContext):MaybePromise<{refresh?():MaybePromise<void>;dispose?():void}|void>}[];
+  onRun?(project:ProjectContext,event:ProjectRun):MaybePromise<void>;
 }

@@ -1,3 +1,4 @@
+import { cachedProjectProfile, loadProjectProfile } from "../plugins/projects.js";
 import { installProjectLayout } from "./project-layout.js";
 import { isProMode } from "../ui-prefs.js";
 import { openLspSetup } from "./project-lsp.js";
@@ -1460,12 +1461,34 @@ export function initHerdrView(container, hooks = {}) {
   window.addEventListener("astrism:project-lsp",e=>configureLsp(e.detail.root));
   const projectLayout = installProjectLayout(container,{terminal:projectTerminal,openGit,configureLsp});
   function syncProjectTools() {
-    const cwd = isProMode() && selectedLocalProject();
+    const cwd = selectedLocalProject();
+    const profile = cachedProjectProfile(cwd);
     const sid = store.herdr.selectedSessionId;
     const id = activeSubView==="chat" && sid?.startsWith("chat-") ? sid : "project:"+cwd;
     const mainLabel = activeSubView.startsWith("project:") ? "项目" : "会话";
-    projectLayout.sync(cwd ? {id,cwd,mainLabel} : null);
+    const researchLayout = !!profile?.hide?.includes("ide");
+    const previous = container.classList.contains("project-profile-ide-hidden");
+    container.classList.toggle("project-profile-ide-hidden", researchLayout);
+    const context = cwd ? {id,cwd,mainLabel,terminalKinds:profile?.terminalKinds} : null;
+    for (const selector of ["#project-terminal-open","#project-terminal-panel","#project-terminal-grip"]) {
+      container.querySelector(selector)?.toggleAttribute("data-pro-only", !profile?.terminalKinds?.length);
+    }
+    if (researchLayout) {
+      if (!previous) projectLayout.sync(null);
+      projectTerminal.sync(context);
+      devBrowser.sync(null);
+    } else {
+      if (previous) projectTerminal.sync(null);
+      projectLayout.sync(isProMode() ? context : null);
+    }
+    if (cwd) void loadProjectProfile(cwd).then(loaded=>{
+      if (selectedLocalProject()===cwd && loaded?.id !== profile?.id) syncProjectTools();
+    }).catch(console.warn);
   }
+  window.addEventListener("astrism:project-profile", () => {
+    syncProjectTools();
+    if (activeSubView.startsWith("project:")) void renderSubpanel(activeSubView);
+  });
   const devBrowser = installDevBrowser(container);
   window.addEventListener("dev-browser-error",e=>library.notify(e.detail));
   const sideChat = installSideChat(container, {
@@ -1828,7 +1851,7 @@ export function initHerdrView(container, hooks = {}) {
     }
   });
   function switchSubView(viewName, explicitProject = "") {
-    if (!isProMode() && isDeveloperView(viewName)) return;
+    if ((!isProMode() || cachedProjectProfile(explicitProject || selectedLocalProject())?.hide?.includes("ide")) && isDeveloperView(viewName)) return;
     const returning = activeSubView === "chief" && viewName !== "chief"
       ? activeTitleEl.querySelector(".chief-title-avatar")?.getBoundingClientRect() : null;
     if (isDeveloperView(viewName)) {
@@ -2890,7 +2913,7 @@ export function initHerdrView(container, hooks = {}) {
     const isPastSid = String(sid || "").startsWith("past:");
     const chatSession = isChatSid ? store.herdr.agentSessions.find((s) => s.id === sid) : null;
     sideChat.sync(chatSession && catalogKey(chatSession.agent) === "native" ? chatSession : null);
-    devBrowser.sync(chatSession?.id || null);
+    devBrowser.sync(cachedProjectProfile(selectedLocalProject())?.hide?.includes("ide") ? null : chatSession?.id || null);
     syncProjectTools();
     const termSession = !isChatSid && !isPastSid ? store.herdr.sessions.find((s) => s.id === sid) : null;
     const pastEntry = isPastSid ? historySessions.find((h) => `past:${h.id}` === sid) : null;
@@ -3242,7 +3265,11 @@ export function initHerdrView(container, hooks = {}) {
       }
       activeTitleEl.textContent = folder.name;
       subpanelPaneEl.scrollTop = 0;
+      const profile = await loadProjectProfile(folder.path).catch(error=>{console.warn(error);return null;});
+      if (activeSubView !== viewName) return;
+      disposeProjectHub();
       projectHubCtrl = renderProjectHub(subpanelPaneEl, {
+        profile,
         projectPath: folder.path,
         projectName: folder.name,
         topbarTabsHost: container.querySelector("#project-hub-topbar-slot"),
@@ -4640,7 +4667,7 @@ export function initHerdrView(container, hooks = {}) {
             label: "在此文件夹新建对话",
             onSelect: () => openFolderChat(folder.id),
           },
-          ...(isProMode() ? [
+          ...(isProMode() && !cachedProjectProfile(folder.path)?.hide?.includes("ide") ? [
             { label: "Iris 功能地图", onSelect: () => openLogic(folder.path) },
             { label: "Git · Commit / Push / 开 PR", onSelect: () => openGit(folder.path) },
           ] : []),
@@ -5767,12 +5794,12 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   function openLogic(cwd) {
-    if (!isProMode() || !cwd) return;
+    if (!isProMode() || !cwd || cachedProjectProfile(cwd)?.hide?.includes("ide")) return;
     closeGitReview();
     openArchModal(cwd, { onOpenFile: (file,line) => void openCodePreview(cwd,file,{line}) });
   }
   function openGit(cwd) {
-    if (!isProMode() || !cwd) return;
+    if (!isProMode() || !cwd || cachedProjectProfile(cwd)?.hide?.includes("ide")) return;
     const sid = store.herdr.selectedSessionId;
     if (projectForChanges(sid) === cwd && sessionFor(sid)) return reviewConversation(sid);
     closeLumenPopover({restoreFocus:false});
@@ -5818,6 +5845,7 @@ export function initHerdrView(container, hooks = {}) {
   function reviewConversation(sid, initialFile="", initialDiff="") {
     if (!isProMode()) return;
     const cwd=projectForChanges(sid),target=projectAgentTarget(sid);
+    if (cachedProjectProfile(cwd)?.hide?.includes("ide")) return;
     if (!target) return;
     closeLumenPopover({restoreFocus:false});
     openGitReview({host:container.querySelector(".harness-workspace"),cwd,initialFile,initialDiff,dock:true,target,recipients:projectRecipients(cwd,target.same)});
@@ -6005,7 +6033,7 @@ export function initHerdrView(container, hooks = {}) {
   function openProject(path,{workspace=false}={}) {
     rememberDir(path);
     renderSidebar();
-    if (workspace && isProMode()) switchSubView("project:"+folderId(path));
+    if (workspace && (isProMode() || cachedProjectProfile(path))) switchSubView("project:"+folderId(path));
     else openFolderChat(folderId(path));
   }
   return { refresh, openGalaxiaPanel:()=>{ if (isGalaxiaPluginActive()) galaxia.open(); }, openNewGalaxiaRoom:()=>{ if (isSwarmRoomsPluginActive()) openCreateGalaxiaDialog(); }, selectSession:openById, switchToNewChat, openChief, openGalaxiaRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };

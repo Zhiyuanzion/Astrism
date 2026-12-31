@@ -25,7 +25,7 @@ export async function editTasks(context, kind, same) {
   dialog.setAttribute("aria-label","项目任务");
   dialog.innerHTML = `<form><strong>项目任务</strong><p data-path></p>
     <p>自定义命令仅保存在本机，按工作目录区分。留空沿用项目清单。任务会在本地终端执行，请确认项目和命令可信。</p>
-    ${Object.entries(taskNames).map(([name,title])=>`<label>${title}<input class="input" spellcheck="false" name="${name}"></label>`).join("")}
+    ${Object.entries(taskNames).filter(([name])=>!context.terminalKinds || context.terminalKinds.includes(name)).map(([name,title])=>`<label>${title}<input class="input" spellcheck="false" name="${name}"></label>`).join("")}
     <p data-debug></p><p role="status"></p>
     <div><button type="button" class="btn btn-sm" data-auto>恢复自动检测</button>
       <button type="button" class="btn btn-sm" data-close>取消</button>
@@ -35,6 +35,7 @@ export async function editTasks(context, kind, same) {
   form.querySelector("[data-path]").textContent = cwd;
   form.querySelector("[data-debug]").textContent = defaults.debug_hint || "调试需要可用的交互式调试器，例如 python -m pdb main.py 或 node inspect index.js。";
   for (const name of Object.keys(taskNames)) {
+    if (!form.elements[name]) continue;
     form.elements[name].value = custom[name] || "";
     form.elements[name].placeholder = defaults[name] || "未检测到，输入命令";
   }
@@ -48,7 +49,7 @@ export async function editTasks(context, kind, same) {
     dialog.onclose = () => {dialog.remove(); resolve(command);};
     form.onsubmit = e => {
       e.preventDefault();
-      const values = Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
+      const values = {...(context.terminalKinds ? Object.fromEntries(Object.entries(custom).filter(([name]) => !context.terminalKinds.includes(name))) : {}),...Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,v.trim()]).filter(([,v])=>v))};
       if (!same()) {status.textContent="项目已切换，请重新打开。"; return;}
       if (kind && !values[kind] && !defaults[kind]) {status.textContent="请填写"+taskNames[kind]+"命令。";return;}
       try {

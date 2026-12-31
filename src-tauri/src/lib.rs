@@ -587,6 +587,8 @@ pub fn run() {
             commands::updater::hub_download_and_install_update,
             commands::updater::hub_open_release_url,
             commands::project_files::project_files_pick,
+            commands::project_extensions::project_extension_profile,
+            commands::project_extensions::project_extension_data,
             commands::project_files::project_files_list,
             commands::project_files::project_files_preview,
             commands::project_editor::project_files_save,
