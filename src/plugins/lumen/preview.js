@@ -366,7 +366,7 @@ export function preview(command, params = {}) {
       });
       s.trail = s.trail.slice(0, 120);
       for (const f of files) {
-        if (!s.files.includes(f) && s.files.length < 24) s.files.push(f);
+        if (!s.files.includes(f)) s.files.push(f);
       }
       s.updated_at_ms = now;
       saveStore(store);
@@ -392,7 +392,7 @@ export function preview(command, params = {}) {
       const s = ensureSession(store, params.session_id, params.cwd);
       const now = Date.now();
       if (!s.goal || params.force) s.goal = "完善 Lumen 自动填充流程（预览模拟）";
-      if ((!s.summary || params.force) && (!s.manual_summary || params.force)) {
+      if ((!s.summary || params.force)) {
         s.summary = "已基于当前会话记录完成模拟 AI 合成。";
         s.manual_summary = false;
       }

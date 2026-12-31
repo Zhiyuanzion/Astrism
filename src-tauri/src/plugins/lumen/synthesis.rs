@@ -100,18 +100,17 @@ pub fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, Stri
         .map_err(|e| format!("解析会话 Lumen 合成 JSON 失败: {e}"))?;
     parsed.goal = parsed.goal.trim().to_string();
     parsed.summary = parsed.summary.trim().to_string();
-    parsed.decisions = clean_summary_section(&parsed.decisions, SESSION_SUMMARY_SECTION_MAX_CHARS);
-    parsed.completed = clean_summary_section(&parsed.completed, SESSION_SUMMARY_SECTION_MAX_CHARS);
+    parsed.decisions = clean_summary_section(&parsed.decisions);
+    parsed.completed = clean_summary_section(&parsed.completed);
     parsed.current_progress =
-        clean_summary_section(&parsed.current_progress, SESSION_SUMMARY_SECTION_MAX_CHARS);
+        clean_summary_section(&parsed.current_progress);
     parsed.pending_requests =
-        clean_summary_section(&parsed.pending_requests, SESSION_SUMMARY_SECTION_MAX_CHARS);
+        clean_summary_section(&parsed.pending_requests);
     parsed.files_changed = parsed
         .files_changed
         .into_iter()
         .map(|f| f.trim().replace('\\', "/"))
         .filter(|f| !f.is_empty())
-        .take(40)
         .collect();
     parsed.next_action = normalize_anchor_text(&parsed.next_action);
     parsed.waiting_on = normalize_anchor_text(&parsed.waiting_on);
@@ -131,18 +130,18 @@ pub fn parse_session_synthesis(raw: &str) -> Result<SessionSynthesisOutput, Stri
     Ok(parsed)
 }
 
-pub fn clean_summary_section(raw: &str, max_chars: usize) -> String {
+pub fn clean_summary_section(raw: &str) -> String {
     let trimmed = raw.trim();
     if is_blank_anchor(trimmed) {
         return String::new();
     }
-    truncate_chars(trimmed, max_chars)
+    trimmed.to_string()
 }
 
 pub fn compose_session_summary(parsed: &SessionSynthesisOutput, files: &[String]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut push_section = |heading: &str, body: &str| {
-        let clean = clean_summary_section(body, SESSION_SUMMARY_SECTION_MAX_CHARS);
+        let clean = clean_summary_section(body);
         if !clean.is_empty() {
             parts.push(format!("## {heading}\n{clean}"));
         }
@@ -154,9 +153,6 @@ pub fn compose_session_summary(parsed: &SessionSynthesisOutput, files: &[String]
         let f = f.trim().replace('\\', "/");
         if !f.is_empty() && !merged_files.contains(&f) {
             merged_files.push(f);
-        }
-        if merged_files.len() >= MAX_TRAIL_FILES {
-            break;
         }
     }
     if !merged_files.is_empty() {
@@ -171,64 +167,53 @@ pub fn compose_session_summary(parsed: &SessionSynthesisOutput, files: &[String]
     push_section("未处理要求", &parsed.pending_requests);
 
     if parts.is_empty() {
-        return clean_summary_section(&parsed.summary, SESSION_SUMMARY_MAX_STORE_CHARS);
+        return clean_summary_section(&parsed.summary);
     }
-    let composed = parts.join("\n\n");
-    if parsed.summary.trim().is_empty()
-        || parsed.summary.contains('\n')
-        || parsed.summary.chars().count() > 160
-    {
-        return truncate_chars(&composed, SESSION_SUMMARY_MAX_STORE_CHARS);
+    let note = clean_summary_section(&parsed.summary);
+    if !note.is_empty() {
+        parts.push(format!("## 备注\n{note}"));
     }
-    let with_legacy = format!("{composed}\n\n## 备注\n{}", parsed.summary.trim());
-    truncate_chars(&with_legacy, SESSION_SUMMARY_MAX_STORE_CHARS)
+    parts.join("\n\n")
 }
 
-pub fn format_turn_for_session_summary(turn: &crate::models::HerdrTurn, max_chars: usize) -> String {
+pub fn format_turn_for_session_summary(turn: &crate::models::HerdrTurn) -> String {
     let role = match turn.role.trim() {
         "user" => "user",
         "assistant" => "assistant",
         other if other.is_empty() => "turn",
         other => other,
     };
-    let mut pieces: Vec<String> = Vec::new();
+    let mut pieces = Vec::new();
     for block in &turn.blocks {
         if let Some(text) = block.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             pieces.push(text.to_string());
+        } else {
+            if let Some(name) = block.tool_name.as_deref() { pieces.push(format!("工具: {name}")); }
+            if let Some(value) = block.input_preview.as_deref() { pieces.push(format!("输入（记录）: {value}")); }
+            if let Some(value) = block.output_preview.as_deref() { pieces.push(format!("输出（记录）: {value}")); }
         }
     }
-    if pieces.is_empty() {
-        return String::new();
-    }
-    let raw = format!("[{role}] {}", pieces.join("\n"));
-    truncate_chars(&raw, max_chars.max(64))
+    if pieces.is_empty() { return format!("[{role}] (空/非文本块)"); }
+    format!("[{role}] {}", pieces.join("\n"))
 }
 
+/// Pack complete transcript turns using the selected model's estimated
+/// request budget (UTF-8 bytes). Unknown model windows have no invented cap.
+/// A single oversized turn is sent intact; provider failure does not advance
+/// the transcript cursor. Never mark a truncated turn summarized.
 pub fn format_rolling_turns_digest(
     turns: &[crate::models::HerdrTurn],
-    budget_chars: usize,
+    budget_bytes: Option<usize>,
 ) -> (String, usize) {
-    if turns.is_empty() || budget_chars == 0 {
-        return (String::new(), 0);
-    }
-    let mut out: Vec<String> = Vec::new();
+    let mut out = Vec::new();
     let mut used = 0usize;
     for turn in turns {
-        let remaining = budget_chars.saturating_sub(used);
-        let formatted = format_turn_for_session_summary(
-            turn,
-            remaining.min(SESSION_SUMMARY_TURN_MAX_CHARS).max(64),
-        );
-        let entry = if formatted.is_empty() {
-            format!("[{}] (空/非文本块)", turn.role)
-        } else {
-            formatted
-        };
-        let cost = entry.chars().count();
-        if !out.is_empty() && (remaining < 80 || used + cost > budget_chars) {
+        let entry = format_turn_for_session_summary(turn);
+        let cost = serde_json::to_vec(&entry).map_or(entry.len(), |data| data.len());
+        if !out.is_empty() && budget_bytes.is_some_and(|budget| used.saturating_add(cost) > budget) {
             break;
         }
-        used += cost;
+        used = used.saturating_add(cost);
         out.push(entry);
     }
     let consumed = out.len();
@@ -593,12 +578,10 @@ pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usi
                 data.goal = goal.trim().to_string();
                 changed = true;
             }
-            if let Some(summary) = args.get("summary").and_then(Value::as_str) {
-                // Agent-written summaries must never set `manual_summary = true`.
-                if !data.manual_summary {
-                    data.summary = summary.trim().to_string();
-                    changed = true;
-                }
+            if let Some(summary) = args.get("summary").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                data.summary = summary.trim().to_string();
+                data.manual_summary = false;
+                changed = true;
             }
             if let Some(reqs) = args.get("requirements").and_then(Value::as_array) {
                 for item in reqs {
@@ -617,7 +600,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usi
             if let Some(entry_val) = args.get("trail_entry").filter(|v| v.is_object()) {
                 if let Some(ev) = parse_trail_entry(entry_val, "strail", now) {
                     for f in &ev.files {
-                        if !data.files.contains(f) && data.files.len() < MAX_TRAIL_FILES {
+                        if !data.files.contains(f) {
                             data.files.push(f.clone());
                         }
                     }
@@ -633,7 +616,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usi
                     .map(str::to_string)
                     .collect::<Vec<_>>();
                 for f in sanitize_files(raw) {
-                    if !data.files.contains(&f) && data.files.len() < MAX_TRAIL_FILES {
+                    if !data.files.contains(&f) {
                         data.files.push(f);
                         changed = true;
                     }
@@ -657,7 +640,7 @@ pub fn apply_agent_update(config_path: &Path, args: &Value, max_trail_items: usi
 
 pub fn format_messages_digest(messages: &[Value]) -> String {
     let mut lines = Vec::new();
-    for msg in messages.iter().rev().take(24).rev() {
+    for msg in messages {
         let line = if let Some(s) = msg.as_str() {
             s.trim().to_string()
         } else {
@@ -674,7 +657,7 @@ pub fn format_messages_digest(messages: &[Value]) -> String {
             if text.is_empty() {
                 String::new()
             } else {
-                format!("[{role}] {}", truncate_chars(&text.replace('\n', " "), 260))
+                format!("[{role}] {text}")
             }
         };
         if !line.is_empty() {

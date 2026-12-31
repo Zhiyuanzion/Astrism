@@ -30,18 +30,6 @@ pub const GIT_TIMEOUT_MS: u64 = 4_000;
 
 pub const BACKGROUND_POLL_SECS: u64 = 30;
 
-pub const SESSION_SUMMARY_MAX_STORE_CHARS: usize = 3_200;
-
-pub const SESSION_SUMMARY_SECTION_MAX_CHARS: usize = 640;
-
-pub const SESSION_SUMMARY_PREV_MAX_CHARS: usize = 3_600;
-
-pub const SESSION_SUMMARY_NEW_BUDGET_CHARS: usize = 24_000;
-
-pub const SESSION_SUMMARY_TURN_MAX_CHARS: usize = 1_200;
-
-pub const SESSION_SUMMARY_TAIL_TURNS: usize = 8;
-
 pub const AUTO_SESSION_SUMMARY_MIN_NEW_CHARS: usize = 12_000;
 
 pub const AUTO_SESSION_SUMMARY_MIN_NEW_TURNS: usize = 12;

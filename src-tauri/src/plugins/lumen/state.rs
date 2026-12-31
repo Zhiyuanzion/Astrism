@@ -289,9 +289,6 @@ pub fn sanitize_files(files: Vec<String>) -> Vec<String> {
             continue;
         }
         out.push(cleaned);
-        if out.len() >= MAX_TRAIL_FILES {
-            break;
-        }
     }
     out
 }

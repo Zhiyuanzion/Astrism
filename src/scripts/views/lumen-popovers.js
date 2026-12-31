@@ -1425,7 +1425,7 @@ export async function openSessionLumenPopover(
         <div class="lumen-meta-strip">
           <span class="lumen-badge is-accent">${activeCount} 项进行中</span>
           <span class="lumen-badge">${trail.length} 条轨迹</span>
-          ${data.manual_summary ? `<span class="lumen-badge is-neutral" title="手动保存的摘要不会被后台自动摘要覆盖；点击 AI 填充可重新生成">手动摘要已锁定</span>` : ""}
+          ${data.manual_summary ? `<span class="lumen-badge is-neutral" title="最后由用户编辑，后续压缩将滚动更新">最后由用户编辑</span>` : ""}
           ${files.length ? `<span class="lumen-badge is-mono">${files.length} 个关联文件</span>` : ""}
         </div>
         <div class="lumen-field-group">

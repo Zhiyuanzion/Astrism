@@ -543,10 +543,10 @@ pub fn invoke<'a>(
 严格输出如下 JSON（不要附加任何多余解释或 Markdown 代码块）：
 {
   "summary": "完整而精炼的滚动项目上下文，可分段；没有实质变化时留空",
-  "next_action": "最优先的下一步具体动作（<=60字，没有可留空）",
-  "waiting_on": "当前阻塞或等待事项（<=40字，没有留空）",
+  "next_action": "最优先的下一步具体动作（没有可留空）",
+  "waiting_on": "当前阻塞或等待事项（没有留空）",
   "requirements": [
-    { "title": "需求标题（<=30字）", "detail": "简要说明（<=80字）", "status": "active|done|paused" }
+    { "title": "需求标题", "detail": "简要说明", "status": "active|done|paused" }
   ]
 }
 规则：
@@ -803,7 +803,7 @@ pub fn invoke<'a>(
                 data.trail.insert(0, event);
                 data.trail.truncate(cap);
                 for f in files {
-                    if !data.files.contains(&f) && data.files.len() < MAX_TRAIL_FILES {
+                    if !data.files.contains(&f) {
                         data.files.push(f);
                     }
                 }
@@ -886,55 +886,21 @@ pub fn invoke<'a>(
                     (Vec::new(), 0, 0)
                 };
 
-                let (msg_digest, consumed) = if let Some(msgs) = explicit_msgs {
-                    (format_messages_digest(msgs), 0)
-                } else {
+                // External adapters may only expose TurnEnd, so retain their
+                // existing batching trigger to avoid synthesizing every short
+                // reply. Aureole has an actual compaction event; never skip
+                // that checkpoint just because the newest turn was short.
+                if use_transcript && auto && !force {
                     let unsummarized = &turns[start_idx..];
-                    let new_chars: usize = unsummarized
-                        .iter()
-                        .take(64)
-                        .map(|t| {
-                            24 + t
-                                .blocks
-                                .iter()
-                                .map(|b| {
-                                    b.text
-                                        .as_deref()
-                                        .or(b.input_preview.as_deref())
-                                        .or(b.output_preview.as_deref())
-                                        .unwrap_or("")
-                                        .chars()
-                                        .count()
-                                        .min(1200)
-                                })
-                                .sum::<usize>()
-                        })
-                        .sum();
-                    if auto && !force {
-                        let manual_locked = current.manual_summary && !current.summary.trim().is_empty();
-                        let below_threshold = !current.summary.trim().is_empty()
-                            && new_chars < AUTO_SESSION_SUMMARY_MIN_NEW_CHARS
-                            && unsummarized.len() < AUTO_SESSION_SUMMARY_MIN_NEW_TURNS;
-                        if manual_locked || unsummarized.is_empty() || below_threshold {
-                            return Ok(session_state_payload(&state.config_path, &current));
-                        }
+                    let native = session_meta.as_ref().is_some_and(|s| crate::commands::aureole_agent::is_native(&s.agent));
+                    let new_chars: usize = unsummarized.iter().map(|t| format_turn_for_session_summary(t).chars().count()).sum();
+                    let below_threshold = !native && !current.summary.trim().is_empty()
+                        && new_chars < AUTO_SESSION_SUMMARY_MIN_NEW_CHARS
+                        && unsummarized.len() < AUTO_SESSION_SUMMARY_MIN_NEW_TURNS;
+                    if unsummarized.is_empty() || below_threshold {
+                        return Ok(session_state_payload(&state.config_path, &current));
                     }
-                    let (digest, consumed) =
-                        format_rolling_turns_digest(unsummarized, SESSION_SUMMARY_NEW_BUDGET_CHARS);
-                    (digest, consumed)
-                };
-
-                let tail_text = if use_transcript && total_turns > 0 && start_idx + consumed == total_turns {
-                    let tail_start = total_turns.saturating_sub(SESSION_SUMMARY_TAIL_TURNS);
-                    turns[tail_start..]
-                        .iter()
-                        .map(|t| format_turn_for_session_summary(t, 800))
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    String::new()
-                };
+                }
 
                 let existing_reqs = current
                     .requirements
@@ -942,87 +908,86 @@ pub fn invoke<'a>(
                     .map(|r| format!("- [{}] {}: {}", r.status, r.title, r.detail))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let trail_text = current
-                    .trail
-                    .iter()
-                    .take(12)
-                    .map(|t| format!("- [{}|{}] {}", t.kind, t.actor, truncate_chars(&t.title.replace('\n', " "), 60)))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let trail_text = current.trail.iter()
+                    .map(|t| format!("- [{}|{}] {} {}", t.kind, t.actor, t.title, t.detail))
+                    .collect::<Vec<_>>().join("\n");
                 let title_hint = session_meta
                     .as_ref()
                     .map(|s| s.title.trim())
                     .unwrap_or("");
 
                 let system_prompt = r#"你是 Lumen 的长任务会话上下文压缩摘要器，作用类似编程助手的 context compaction / 任务交接摘要：当对话变长时，用结构化摘要保留继续工作所需的全部关键信息。
-输入包含：上一份摘要（若有）、自上次压缩以来尚未压缩的新增对话、以及近期消息参考。
+输入包含：上一份摘要（若有）、尚未压缩的新增对话及已记录的工作轨迹。
 请把新增信息合并进上一份摘要，淘汰已被推翻的临时状态，但绝不能遗忘或篡改仍然有效的关键事实。
 
 严格输出如下 JSON（不要附加解释或 Markdown 代码块）：
 {
-  "goal": "核心目标与验收标准（<=80字）",
+  "goal": "核心目标与验收标准",
   "decisions": "关键决策、架构选择、用户明确约束与禁忌（多条用换行分隔，可用 '- ' 列表）",
   "completed": "已完成的具体工作、验证结论与结果（含测试/编译是否通过，多条用换行分隔）",
   "files_changed": ["本次涉及或改动的相对文件路径（只列真实提到的，没有则 []）"],
   "current_progress": "当前进行到哪一步、正在修改或排查什么",
   "pending_requests": "用户尚未被满足的要求、待回答问题或明确的后续事项（没有则空字符串）",
-  "summary": "一句话补充备注（可选，<=60字，没有留空）",
-  "next_action": "最优先的下一步具体动作（<=80字）",
-  "waiting_on": "当前阻塞或等待事项（<=60字，没有留空）",
+  "summary": "一句话补充备注（可选，没有留空）",
+  "next_action": "最优先的下一步具体动作",
+  "waiting_on": "当前阻塞或等待事项（没有留空）",
   "requirements": [
-    { "title": "需求标题（<=30字）", "detail": "简要说明（<=80字）", "status": "active|done|paused" }
+    { "title": "需求标题", "detail": "简要说明", "status": "active|done|paused" }
   ]
 }
 规则：
 1. 保留具体标识符：文件路径、函数/模块名、命令行、分支/commit/PR/issue 编号、精确报错文本、模型名；不要泛泛概括成"修复了问题"。
 2. 上一份摘要中的关键决策、已完成工作、文件改动与未处理要求必须继承并更新，除非新对话明确推翻；不要从零重写导致遗忘。
 3. 严格区分"已验证完成"与"计划做/未验证"；严禁虚构结论、测试通过或文件改动。
-4. 每个字段控制在 400 字以内，精炼 bullet，不写流水账；无内容字段留空字符串或空数组。
+4. 保留接续必需的信息，精炼表达，不写流水账；不要为控制字数省略仍有效的目标、约束、证据或待办，无内容字段留空。
 5. status 只能是 active、done 或 paused；只返回新增或明确变化的需求，沿用原有标题。实际验证满足验收条件才标为 done，未验证或部分完成仍为 active；未提到的旧需求保留。"#;
 
                 let prev_summary = if current.summary.trim().is_empty() {
                     String::from("（尚无摘要，请根据对话与轨迹建立第一份完整结构化摘要）")
                 } else {
-                    truncate_chars(current.summary.trim(), SESSION_SUMMARY_PREV_MAX_CHARS)
+                    current.summary.trim().to_string()
                 };
-                let new_turns_block = if msg_digest.trim().is_empty() {
-                    String::from("（本次无新增对话文本，可参考已有摘要与下方近期参考进行整理）")
-                } else {
-                    msg_digest.clone()
-                };
-                let tail_block = if tail_text.is_empty() {
-                    String::from("（无额外参考）")
-                } else {
-                    tail_text
-                };
-                let user_prompt = format!(
-                    "会话 ID: {session_id}\n会话标题: {title_hint}\n项目目录: {cwd}\n\n【上一份压缩摘要（必须在其基础上滚动合并）】\n{prev_summary}\n\n【已有目标】\n{}\n【已有 Active work】\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n【已有需求】\n{}\n【相关工作轨迹（节选）】\n{}\n\n【尚未压缩的新增对话】\n{}\n\n【近期消息参考（校准当前进度与下一步，勿重复堆砌）】\n{tail_block}",
-                    truncate_chars(&current.goal, 200),
-                    truncate_chars(&current.active_work.next_action, 120),
-                    truncate_chars(&current.active_work.waiting_on, 80),
+                let user_prompt = |digest: &str| format!(
+                    "会话 ID: {session_id}\n会话标题: {title_hint}\n项目目录: {cwd}\n\n【上一份压缩摘要（必须在其基础上滚动合并）】\n{prev_summary}\n\n【已有目标】\n{}\n【已有 Active work】\n- 下一步: {}\n- 等待中: {}\n- 关键标识: {}\n【已有需求】\n{}\n【相关工作轨迹】\n{}\n\n【尚未压缩的新增对话】\n{digest}",
+                    current.goal,
+                    current.active_work.next_action,
+                    current.active_work.waiting_on,
                     current.active_work.key_identifiers.join(", "),
                     existing_reqs,
-                    truncate_chars(&trail_text, 1000),
-                    new_turns_block,
+                    trail_text
                 );
-
-                let llm_messages = vec![
+                let llm_messages = |digest: &str| vec![
                     json!({ "role": "system", "content": system_prompt }),
-                    json!({ "role": "user", "content": user_prompt }),
+                    json!({ "role": "user", "content": user_prompt(digest) }),
                 ];
-                let reply = if cfg.lumen().synthesis_provider == "magpie" {
+                let model = if cfg.lumen().synthesis_provider == "magpie" {
                     let session_model_opt = session_meta.as_ref().and_then(|s| s.model.as_deref());
                     let model = resolve_synthesis_model(
-                        state,
-                        cfg,
-                        session_model_opt,
-                        (!cwd.is_empty()).then_some(cwd.as_str()),
-                    )
-                    .await;
+                        state, cfg, session_model_opt, (!cwd.is_empty()).then_some(cwd.as_str())
+                    ).await;
                     if model.trim().is_empty() { return Err("请先配置 Lumen 合成模型或选择 Stella 模型".into()); }
-                    crate::plugins::chat(state, &model, None, llm_messages, &NoopSink).await?
+                    Some(model)
+                } else { None };
+                let byte_budget = if let Some(model) = model.as_deref() {
+                    crate::plugins::gateway::warm_context_window(&state.http, cfg, model).await.map(|window| {
+                        // Same approximate byte/token estimator as Aureole; retain output room
+                        // using the existing user-selected compaction percentage.
+                        let capacity = window.saturating_mul(3).saturating_mul(cfg.lumen().aster_compaction_percent) / 100;
+                        let overhead = serde_json::to_vec(&json!({"model":model,"messages":llm_messages("")})).map_or(0, |b| b.len());
+                        capacity.saturating_sub(overhead)
+                    })
+                } else { None };
+                let (digest, consumed) = if let Some(msgs) = explicit_msgs {
+                    (format_messages_digest(msgs), 0)
                 } else {
-                    synthesize_cli(state, cfg, &cwd, llm_messages).await?
+                    format_rolling_turns_digest(&turns[start_idx..], byte_budget)
+                };
+                let digest: &str = if digest.trim().is_empty() { "（本次无新增对话，参考此前摘要与轨迹）" } else { &digest };
+                let messages = llm_messages(digest);
+                let reply = if let Some(model) = model.as_deref() {
+                    crate::plugins::chat(state, model, None, messages, &NoopSink).await?
+                } else {
+                    synthesize_cli(state, cfg, &cwd, messages).await?
                 };
                 let parsed = parse_session_synthesis(&reply).map_err(|e| {
                     if cfg.lumen().synthesis_provider == "magpie" { e } else { "CLI 合成结果格式无效".into() }
@@ -1037,13 +1002,13 @@ pub fn invoke<'a>(
                 }
                 for f in &parsed.files_changed {
                     let f = f.trim().replace('\\', "/");
-                    if !f.is_empty() && !data.files.contains(&f) && data.files.len() < MAX_TRAIL_FILES {
+                    if !f.is_empty() && !data.files.contains(&f) {
                         data.files.push(f);
                     }
                 }
                 let composed = compose_session_summary(&parsed, &data.files);
                 let mut summary_updated = false;
-                if !composed.trim().is_empty() && (!data.manual_summary || force) {
+                if !composed.trim().is_empty() && data.summary == current.summary {
                     data.summary = composed;
                     data.manual_summary = false;
                     summary_updated = true;
