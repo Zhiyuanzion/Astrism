@@ -1213,7 +1213,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if let (Some(refresh), Some(compactor), Some(scope), Some(cp)) =
                 (lumen_hook_pending.take(), &mut compactor, &lumen_scope, &checkpoint) {
                 messages.retain(|m| !(m["role"] == "system" && m["content"] == hook_prompt));
-                compacted |= apply_compaction(compactor,&mut messages,&defs,&mut history,&turns,scope,cp,refresh)?;
+                compacted |= apply_compaction(compactor,&mut messages,&catalog.active,&mut history,&turns,scope,cp,refresh)?;
             }
             break;
         }
