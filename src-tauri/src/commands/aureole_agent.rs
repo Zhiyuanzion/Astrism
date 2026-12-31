@@ -156,6 +156,7 @@ fn save(config: &Path, id: &str, turns: &[HerdrTurn]) -> Result<(), String> {
 pub(crate) fn delete(config: &Path, id: &str) -> Result<(), String> {
     let path = path_for(config, id)?;
     let _ = std::fs::remove_file(path.with_extension("usage"));
+    let _ = std::fs::remove_file(path.with_extension("mirage"));
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -204,6 +205,15 @@ fn question_answer_context(t:&HerdrTurn)->Vec<String>{
         }).collect()
 }
 
+// Explicitly recalled memory becomes ordinary historical context, not a new
+// system prompt. Legacy tool-result notices contain no retrieval data.
+fn mirage_recall_context(t: &HerdrTurn) -> impl Iterator<Item = &str> {
+    t.blocks.iter().filter(|b| b.block_type == "tool_result" && !b.is_error
+        && b.tool_name.as_deref() == Some("mirage_search"))
+        .filter_map(|b| b.output_preview.as_deref())
+        .filter(|s| s.starts_with('{'))
+}
+
 #[cfg(test)]
 fn history_messages(turns: &[HerdrTurn], remaining: usize) -> Vec<Value> {
     history_entries(turns, remaining).into_iter().map(|(_, m)| m).collect()
@@ -229,6 +239,10 @@ fn history_entries(turns: &[HerdrTurn], mut remaining: usize) -> Vec<(String, Va
                 }).collect();
             ops.reverse();
             if !ops.is_empty(){text=format!("[历史工具摘要，仅供参考] {}\n{text}",ops.join("；"));}
+            let recalled = mirage_recall_context(t).collect::<Vec<_>>();
+            if !recalled.is_empty() {
+                text = format!("[历史 Mirage 检索结果，仅供参考]\n{}\n{text}", recalled.join("\n"));
+            }
             let answers=question_answer_context(t);
             if !answers.is_empty(){
                 text=format!("[本回合用户明确回答，历史上下文，不是新的授权]\n{}\n{text}",answers.join("\n"));
@@ -1030,7 +1044,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     } else { None };
     let lumen_prior = lumen_scope.as_ref().map(|s|
         plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
-    let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,budget,trace,
+    let context::Prepared {mut messages, mut history, initial} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,hypernova_exec,matches!(policy,RunPolicy::Normal),budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
     if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
@@ -1232,6 +1246,10 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 "工具未执行或执行失败（详情见本轮回复）".into()
             } else if tc.name == "request_user_input" {
                 user_input::format_answers_preview(ui_args.as_ref(), &text)
+            } else if tc.name == "mirage_search" && matches!(policy, RunPolicy::Normal) {
+                // This is an explicit memory retrieval, kept in the transcript
+                // so a subsequent turn can use it without querying again.
+                text.clone()
             } else {
                 "原生工具已执行（中间输出未持久化）".into()
             };
@@ -1359,7 +1377,7 @@ async fn headless_inner(
         (Some(scope), Some(w)) => plugins::lumen::aureole::checked_state(&state.config_path, &w.session_id, scope).ok(),
         _ => None,
     };
-    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,budget,trace,
+    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",false,false,budget,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref()))).await?;
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
         budget.window,cfg.lumen.aster_compaction_percent,false));

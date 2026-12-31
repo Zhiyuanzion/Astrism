@@ -120,6 +120,36 @@ pub(super) struct Prepared {
     pub initial: Option<PromptSnapshot>,
 }
 
+// The worker is restarted for each desktop turn. Persist the session's
+// rendered Mirage index beside its transcript, not a copy of the memory store.
+// An empty index is also a snapshot; new memories are retrieved by the tool.
+async fn frozen_mirage(state: &AppState, cfg: &plugins::PluginConfig, session: &AgentChatSession, trace: &TraceHandle) -> String {
+    let Ok(path) = path_for(&state.config_path, &session.id).map(|p| p.with_extension("mirage")) else {
+        return String::new();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(snapshot) => return snapshot,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => {
+            trace.stage("Mirage", "读取会话快照", "error", 0, e.to_string(), None);
+            return String::new();
+        }
+    }
+    let index = {
+        let mem = state.mirage_state.read().await;
+        plugins::mirage::context_index(cfg, &mem, "native")
+    };
+    let snapshot = if index.is_empty() { index } else {
+        format!("Mirage 会话初始记忆索引（仅作参考；需要最新或完整记忆时按需调用 mirage_search）\n{index}")
+    };
+    let result = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
+        .and_then(|()| crate::commands::write_atomic(&path, snapshot.as_bytes()));
+    if let Err(e) = result {
+        trace.stage("Mirage", "保存会话快照", "error", 0, e.to_string(), None);
+    }
+    snapshot
+}
+
 pub(super) async fn messages(
     state: &AppState,
     cfg: &plugins::PluginConfig,
@@ -130,6 +160,7 @@ pub(super) async fn messages(
     collaboration_mode: &str,
     goal:&str,
     hypernova_exec: bool,
+    freeze_mirage: bool,
     budget: Budget,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
@@ -174,18 +205,18 @@ pub(super) async fn messages(
     }
     add("项目约定与技能", project);
     let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {
-        let mem = state.mirage_state.read().await;
-        plugins::mirage::build_query_aware_prompt(
-            cfg,
-            &mem,
-            "native",
-            Some(prompt),
-            Some(&session.cwd),
-        )
+        if freeze_mirage {
+            frozen_mirage(state, cfg, session, trace).await
+        } else {
+            let mem = state.mirage_state.read().await;
+            plugins::mirage::build_query_aware_prompt(
+                cfg, &mem, "native", Some(prompt), Some(&session.cwd),
+            ).unwrap_or_default()
+        }
     } else {
-        None
+        String::new()
     };
-    add("Mirage", memory.unwrap_or_default());
+    add("Mirage", memory);
     let mut initial = None;
     let mut retained = turns;
     let mut window = History::default();
@@ -405,7 +436,7 @@ impl Catalog {
         let (active, deferred) = defs.into_iter().partition(|d| {
             let key = name(d);
             WORKTREE_READS.contains(&key)
-                || matches!(key, "write_file" | "run_command" | "read_command_output" | "lsp_query" | "request_user_input" | "read_skill")
+                || matches!(key, "write_file" | "run_command" | "read_command_output" | "lsp_query" | "request_user_input" | "read_skill" | "mirage_search")
         });
         let mut this = Self { active, deferred };
         this.refresh();
@@ -550,6 +581,7 @@ pub(super) fn read_history(turns:&[HerdrTurn],args:&Value) -> Result<Value,Strin
         let mut blocks: Vec<String> = t.blocks.iter().filter(|b| b.block_type=="text")
             .filter_map(|b|b.text.clone()).collect();
         blocks.extend(super::question_answer_context(t).into_iter().map(|a|format!("[用户回答] {a}")));
+        blocks.extend(super::mirage_recall_context(t).map(|r|format!("[历史 Mirage 检索结果] {r}")));
         for b in t.blocks.iter().filter(|b| b.block_type=="tool_use" && b.tool_name.as_deref()==Some("update_plan")) {
             if t.blocks.iter().any(|e|e.block_type=="tool_result" && !e.is_error && e.tool_use_id==b.tool_use_id) {
                 if let Some(p)=b.input_preview.as_deref().and_then(|p|serde_json::from_str(p).ok())
