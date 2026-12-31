@@ -1182,6 +1182,10 @@ export const api = {
   pluginConfigure: (id, {enabled = null, settings = null}) =>
     invokeCmd("plugin_configure", {id,enabled,settings}),
   pluginInvoke: (id, command, params = {}) => invokeCmd("plugin_invoke", {id,command,params}),
+  pluginPackageList: () => invokeCmd("plugin_package_list"),
+  pluginPackageInstall: (source) => invokeCmd("plugin_package_install", { source }),
+  pluginPackageRemove: (id) => invokeCmd("plugin_package_remove", { id }),
+  pluginPackageSetEnabled: (id, enabled) => invokeCmd("plugin_package_set_enabled", { id, enabled }),
   herdrAgentList: () => invokeCmd("herdr_agent_list"),
   herdrAgentFork: (sessionId, title) => invokeCmd("herdr_agent_fork", { sessionId, title }),
   listAgents: () => invokeCmd("herdr_list_agents"),

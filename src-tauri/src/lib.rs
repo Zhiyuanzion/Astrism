@@ -357,6 +357,9 @@ pub fn run() {
                 .body(include_bytes!("iris_frame.html").to_vec())
                 .unwrap()
         })
+        .register_uri_scheme_protocol("astrism-plugin", |app, request| {
+            plugins::packages::serve_asset(app, request.uri().path())
+        })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
@@ -603,6 +606,10 @@ pub fn run() {
             plugin_agent_uninstall,
             plugin_configure,
             plugin_invoke,
+            plugins::packages::plugin_package_list,
+            plugins::packages::plugin_package_install,
+            plugins::packages::plugin_package_remove,
+            plugins::packages::plugin_package_set_enabled,
             herdr_agent_list,
             herdr_list_agents,
             herdr_set_agent_enabled,

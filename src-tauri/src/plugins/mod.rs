@@ -12,6 +12,7 @@ mod polarizer;
 pub mod mirage;
 pub mod spark;
 pub mod trail;
+pub mod packages;
 
 use crate::models::AppState;
 use futures_util::future::BoxFuture;

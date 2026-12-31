@@ -11,6 +11,7 @@ export function parseBoolSetting(value, fallback = true) {
 export const ID = /^[a-z][a-z0-9-]{1,47}$/;
 export const reserved = new Set(["herdr", "settings", "plugins", "constructor", "prototype"]);
 export const PACKAGE_LIMIT = 128 * 1024;
+export const CODE_PACKAGE_LIMIT = 8 * 1024 * 1024;
 export const targets = {
   workspace: "工作区",
   stella: "Stella 助手",
@@ -107,15 +108,125 @@ export function validateManifest(m) {
   return { ...m, commands: Array.isArray(m.commands) ? m.commands : [] };
 }
 
-export function parsePackage(text) {
-  if (new TextEncoder().encode(text).length > PACKAGE_LIMIT) throw Error("本地插件清单不能超过 128 KB");
+export function isSafeRelPath(p) {
+  if (
+    typeof p !== "string" ||
+    !p ||
+    p.length > 200 ||
+    p.includes("\\") ||
+    p.includes("%") ||
+    p.startsWith("/")
+  )
+    return false;
+  if (!p.split("/").every((seg) => seg && seg !== "." && seg !== ".." && /^[a-zA-Z0-9._-]+$/.test(seg)))
+    return false;
+  return /\.(?:js|mjs|css|json|svg|txt)$/i.test(p);
+}
+
+function parseFields(raw) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 32) throw Error("fields 最多 32 项");
+  const seen = new Set();
+  return raw.map((f) => {
+    const key = typeof f?.key === "string" && /^[a-zA-Z][\w]{0,39}$/.test(f.key) ? f.key : null;
+    const types = ["text", "url", "number", "password", "checkbox"];
+    if (!key || seen.has(key) || !types.includes(f.type) || typeof f.label !== "string" || !f.label)
+      throw Error("fields 包含无效字段定义");
+    seen.add(key);
+    const def = f.type === "checkbox" ? Boolean(f.default) : f.type === "number" ? Number(f.default) || 0 : String(f.default ?? "");
+    const out = { key, label: f.label.slice(0, 60), type: f.type, default: def };
+    if (f.type === "number" && typeof f.min === "number") out.min = f.min;
+    if (f.type === "number" && typeof f.max === "number") out.max = f.max;
+    if (f.reloadOnChange) out.reloadOnChange = true;
+    return out;
+  });
+}
+
+function buildCodePackage(data, sourceText, opts) {
+  const entry = data.entry ?? (typeof data.code === "string" ? "index.js" : "");
+  if (!isSafeRelPath(entry) || !/\.(?:js|mjs)$/i.test(entry)) throw Error("代码插件 entry 必须是包内 .js 或 .mjs 路径");
+  const files = {};
+  if (data.files !== undefined) {
+    if (!data.files || typeof data.files !== "object" || Array.isArray(data.files)) throw Error("files 必须是路径到文本的对象");
+    for (const [k, v] of Object.entries(data.files)) {
+      if (!isSafeRelPath(k) || typeof v !== "string") throw Error("插件文件包含非法路径或非文本内容：" + k);
+      files[k] = v;
+    }
+  }
+  if (typeof data.code === "string") {
+    if (data.code.length > 2 * 1024 * 1024) throw Error("入口代码不能超过 2 MB");
+    files[entry] = data.code;
+  }
+  const keys = Object.keys(files);
+  if (!keys.length || keys.length > 64 || !Object.hasOwn(files, entry)) throw Error("代码插件需要包含入口文件 entry");
+  let total = 0;
+  for (const k of keys) {
+    const size = new TextEncoder().encode(files[k]).length;
+    if (size > 2 * 1024 * 1024) throw Error("单个插件文件不能超过 2 MB：" + k);
+    total += size;
+  }
+  if (total > CODE_PACKAGE_LIMIT) throw Error("代码插件总体积不能超过 8 MB");
+  if (data.style !== undefined && (!isSafeRelPath(data.style) || !data.style.endsWith(".css"))) {
+    throw Error("style 必须是包内 .css 相对路径");
+  }
+  const granted = Array.isArray(data.permissions) && data.permissions.length ? [...new Set(data.permissions)] : ["view"];
+  for (const p of granted) {
+    if (p === "native" || !Object.hasOwn(permissions, p)) throw Error("本地代码插件不能声明权限 " + p);
+  }
+  const services = data.services === undefined ? [] : data.services;
+  if (!Array.isArray(services) || services.length > 32 || services.some((s) => typeof s !== "string" || !/^[a-zA-Z][\w]{1,60}$/.test(s)))
+    throw Error("services 声明无效");
+  const fields = parseFields(data.fields);
+  const manifest = validateManifest({
+    id: data.id,
+    apiVersion: data.apiVersion,
+    name: string(data.name, 60),
+    description: string(data.description, 400),
+    author: data.author ? string(data.author) : "本地插件",
+    version: string(data.version, 40),
+    icon: Object.hasOwn(icons, data.icon) ? data.icon : "blocks",
+    accent: "violet",
+    category: data.category ? string(data.category, 30) : "本地",
+    permissions: granted,
+    fields,
+    services,
+  });
+  const baseUrl = typeof opts.baseUrl === "string" ? opts.baseUrl : "";
+  const entryUrl = baseUrl ? baseUrl + entry : "";
+  const styleUrl = baseUrl && data.style ? baseUrl + data.style : undefined;
+  return {
+    manifest,
+    actions: [],
+    entry,
+    files,
+    runtime: true,
+    source: JSON.stringify(data),
+    local: true,
+    style: styleUrl,
+    load: async () => {
+      if (!entryUrl) throw Error("插件代码尚未安装到本机存储，请重新导入安装");
+      const mod = await import(entryUrl);
+      if (typeof mod?.activate !== "function") throw Error("插件入口必须导出 activate(ctx)");
+      return {
+        activate: (ctx) => mod.activate(ctx),
+      };
+    },
+  };
+}
   let data;
   try {
     data = JSON.parse(text);
   } catch {
     throw Error("无法读取 JSON 插件清单");
   }
-  plain(data, ["id", "name", "version", "apiVersion", "description", "author", "icon", "actions", "notes"]);
+  plain(data, [
+    "id", "name", "version", "apiVersion", "description", "author", "icon", "actions", "notes",
+    "entry", "code", "files", "permissions", "fields", "services", "style", "category",
+  ]);
+  const hasCode =
+    typeof data.code === "string" || data.files !== undefined || typeof data.entry === "string";
+  if (hasCode) return buildCodePackage(data, text, opts);
+  if (byteLen > PACKAGE_LIMIT) throw Error("本地工具清单不能超过 128 KB，大代码请放入代码插件包");
   if (!Array.isArray(data.actions) || data.actions.length > 32 || (!data.actions.length && !data.notes))
     throw Error("需要操作或便签，操作最多 32 个");
   if (data.notes !== undefined && typeof data.notes !== "boolean") throw Error("notes 应为布尔值");
