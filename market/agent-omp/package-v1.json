@@ -13,7 +13,7 @@
     ],
     "thinkingLevels": ["off", "minimal", "low", "medium", "high", "xhigh"],
     "thinkingEmbedded": false,
-    "supportsApprovals": false,
+    "supportsApprovals": true,
     "supportsStreaming": true,
     "supportsContinue": true,
     "continueRequiresCwd": true,

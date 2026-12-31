@@ -160,9 +160,49 @@ fn enrich_agy_tool_args(
     partial_args
 }
 
-pub(super) fn read_agy_transcript_thinking_from_path(
+// Both transcript files may contain the same step, and each flush revisits
+// earlier lines. Index by step so a repeated read never adds tokens twice.
+#[derive(Default)]
+struct AgyUsage(std::collections::BTreeMap<i64, (u64, Option<u64>)>);
+
+impl AgyUsage {
+    fn observe(&mut self, step: i64, row: &Value) {
+        if let Some(input) = row["input_tokens"].as_u64() {
+            let read = row["cache_read_tokens"].as_u64();
+            self.0.insert(step, (input.saturating_add(read.unwrap_or(0)), read));
+        }
+    }
+
+    fn finish(&self, turn: &mut Value, model: Option<&str>) -> Value {
+        let Some((_, (input, cached))) = self.0.last_key_value() else {
+            return Value::Null;
+        };
+        let total = self.0.values().fold(0u64, |n, (input, _)| n.saturating_add(*input));
+        let hits = self.0.values().try_fold(0u64, |n, (_, read)| read.map(|v| n.saturating_add(v)));
+        turn["input"] = json!(total);
+        turn["cached"] = json!(hits);
+        json!({"input":input,"cached":cached,"source":"input","model":model})
+    }
+}
+
+#[test]
+fn agy_input_counts_each_step_once_and_keeps_the_latest_snapshot() {
+    let mut usage = AgyUsage::default();
+    let mut turn = json!({"output":845});
+    usage.observe(4, &json!({"input_tokens":3280,"cache_read_tokens":34482}));
+    usage.observe(2, &json!({"input_tokens":34481,"cache_read_tokens":0}));
+    usage.observe(4, &json!({"input_tokens":3280,"cache_read_tokens":34482}));
+    let snapshot = usage.finish(&mut turn, Some("fixture"));
+    assert_eq!(snapshot["input"], 37762);
+    assert_eq!(turn["input"], 72243);
+    assert_eq!(turn["cached"], 34482);
+    assert_eq!(turn["output"], 845);
+}
+
+fn read_agy_transcript_thinking_from_path(
     path: &Path,
     min_step_index_exclusive: i64,
+    usage: &mut AgyUsage,
 ) -> Vec<(i64, String)> {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -179,6 +219,7 @@ pub(super) fn read_agy_transcript_thinking_from_path(
         if step_idx <= min_step_index_exclusive {
             continue;
         }
+        usage.observe(step_idx, &v);
         let Some(thinking) = v["thinking"]
             .as_str()
             .or_else(|| v["thought"].as_str())
@@ -198,12 +239,13 @@ pub(super) fn read_agy_transcript_thinking_from_path(
 fn read_agy_transcript_thinking(
     conversation_id: &str,
     min_step_index_exclusive: i64,
+    usage: &mut AgyUsage,
 ) -> Vec<(i64, String)> {
     for path in agy_transcript_paths(conversation_id) {
         if !path.is_file() {
             continue;
         }
-        let rows = read_agy_transcript_thinking_from_path(&path, min_step_index_exclusive);
+        let rows = read_agy_transcript_thinking_from_path(&path, min_step_index_exclusive, usage);
         if !rows.is_empty() {
             return rows;
         }
@@ -239,12 +281,13 @@ fn flush_agy_transcript_thinking(
     min_step_index_exclusive: i64,
     step_saw_thinking: &mut std::collections::HashSet<i64>,
     thinking_text: &mut String,
+    usage: &mut AgyUsage,
 ) -> usize {
     let Some(cid) = conversation_id.map(str::trim).filter(|s| is_safe_agy_cid(s)) else {
         return 0;
     };
     let mut added = 0usize;
-    for (step_idx, summary) in read_agy_transcript_thinking(cid, min_step_index_exclusive) {
+    for (step_idx, summary) in read_agy_transcript_thinking(cid, min_step_index_exclusive, usage) {
         if !step_saw_thinking.insert(step_idx) {
             continue;
         }
@@ -350,6 +393,7 @@ pub(super) async fn streaming_agy_turn(
         let mut deltas = String::new();
         let mut active_tools: HashMap<i64, (String, Value)> = HashMap::new();
         let mut step_saw_thinking: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut usage = AgyUsage::default();
         let mut turn_min_step_idx: i64 = agent_session_id
             .as_deref()
             .filter(|id| !id.is_empty() && !id.starts_with("hub-"))
@@ -452,7 +496,7 @@ pub(super) async fn streaming_agy_turn(
                             agent_session_id.as_deref(),
                             turn_min_step_idx,
                             &mut step_saw_thinking,
-                            &mut thinking_text,
+                            &mut thinking_text, &mut usage,
                         );
                         let tool_info = &su["tool_info"];
                         let tool_name = su["tool_name"]
@@ -639,7 +683,7 @@ pub(super) async fn streaming_agy_turn(
                                 agent_session_id.as_deref(),
                                 turn_min_step_idx,
                                 &mut step_saw_thinking,
-                                &mut thinking_text,
+                                &mut thinking_text, &mut usage,
                             );
                         }
                     } else if step_type.eq_ignore_ascii_case("agent_response")
@@ -652,7 +696,7 @@ pub(super) async fn streaming_agy_turn(
                             agent_session_id.as_deref(),
                             turn_min_step_idx,
                             &mut step_saw_thinking,
-                            &mut thinking_text,
+                            &mut thinking_text, &mut usage,
                         );
                     }
                     let out_tok = su["usage"]["output_tokens"].as_u64().unwrap_or(0);
@@ -719,7 +763,7 @@ pub(super) async fn streaming_agy_turn(
                         agent_session_id.as_deref(),
                         turn_min_step_idx,
                         &mut step_saw_thinking,
-                        &mut thinking_text,
+                        &mut thinking_text, &mut usage,
                     );
                     if let Some(status) = res["status"].as_str() {
                         if !status.eq_ignore_ascii_case("SUCCESS") {
@@ -759,7 +803,7 @@ pub(super) async fn streaming_agy_turn(
             agent_session_id.as_deref(),
             turn_min_step_idx,
             &mut step_saw_thinking,
-            &mut thinking_text,
+            &mut thinking_text, &mut usage,
         ) == 0
             && thinking_text.trim().is_empty()
             && total_thinking_tokens > 0
@@ -772,7 +816,7 @@ pub(super) async fn streaming_agy_turn(
                     agent_session_id.as_deref(),
                     turn_min_step_idx,
                     &mut step_saw_thinking,
-                    &mut thinking_text,
+                    &mut thinking_text, &mut usage,
                 ) > 0
                 {
                     break;
@@ -828,12 +872,14 @@ pub(super) async fn streaming_agy_turn(
         } else {
             0.0
         };
+        let context_usage = usage.finish(&mut turn_usage, model);
         return Ok(json!({
             "reply": reply.trim(),
             "actual_model": model,
             "actual_thinking": Value::Null,
             "cost_usd": Value::Null,
             "turn_usage": turn_usage,
+            "context_usage": context_usage,
             "tools": tools,
             "thinking_text": thinking_text,
             "agent_session_id": agent_session_id,

@@ -84,6 +84,7 @@ pub(super) async fn streaming_agent_turn(
     plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
     system_tools_prompt: Option<&str>,
     memory_prompt: Option<&str>,
+    trace: &crate::commands::agent_engine::TraceHandle,
 ) -> Result<Value, String> {
     let agent = crate::commands::agents::adapter_for(&session.agent).key();
     if agent == "agy" {
@@ -217,6 +218,8 @@ pub(super) async fn streaming_agent_turn(
     let mut actual_thinking: Option<String> = None;
     let mut cost_usd: Option<f64> = None;
     let mut turn_usage = Value::Null;
+    let mut context_window = None;
+    let mut context_usage = Value::Null;
     let mut tools: Vec<Value> = Vec::new();
     let mut tokens_out: u64 = 0;
     let mut duration_ms: u64 = 0;
@@ -287,7 +290,11 @@ pub(super) async fn streaming_agent_turn(
             match ev["type"].as_str() {
                 Some("response") => {
                     let resp_id = ev["id"].as_str().unwrap_or("");
-                    if resp_id == "state-1" && ev["success"] == true && awaiting_session {
+                    if resp_id == "state-1" && ev["success"] == true {
+                        // This is pre-prompt state. Only its capacity belongs to this turn.
+                        context_window = ev["data"]["contextUsage"]["contextWindow"].as_u64()
+                            .or_else(|| ev["data"]["model"]["contextWindow"].as_u64());
+                        if !awaiting_session { continue; }
                         if let Some(id) = ev["data"]["sessionId"].as_str().filter(|id| !id.trim().is_empty()) {
                             awaiting_session = false;
                             if agent_session_id.as_deref() != Some(id) && sid.starts_with("chat-") {
@@ -527,6 +534,16 @@ pub(super) async fn streaming_agent_turn(
                     actual_thinking = msg["thinkingLevel"].as_str().map(str::to_string);
                     cost_usd = msg["usage"]["cost"]["total"].as_f64();
                     crate::plugins::gateway::external_usage::accumulate_pi_usage(&mut turn_usage, &msg["usage"]);
+                    if turn_usage["last_input"].is_u64() {
+                        context_usage = json!({
+                            "input": turn_usage["last_input"], "window": context_window,
+                            "model": actual_model, "source": "input",
+                            "snapshot": msg["contextSnapshot"]
+                        });
+                    }
+                    trace.observe_external(&json!({
+                        "context_usage": context_usage, "turn_usage": turn_usage, "actual_model": actual_model
+                    }));
                     tokens_out = msg["usage"]["output"].as_u64().unwrap_or(tokens_out);
                     duration_ms = msg["durationMs"].as_u64().unwrap_or(0);
                 }
@@ -581,6 +598,7 @@ pub(super) async fn streaming_agent_turn(
         "actual_thinking": actual_thinking,
         "cost_usd": cost_usd,
         "turn_usage": turn_usage,
+        "context_usage": context_usage,
         "tools": tools,
         "thinking_text": thinking_text,
         "agent_session_id": agent_session_id,

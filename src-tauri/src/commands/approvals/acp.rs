@@ -51,12 +51,113 @@ pub struct NativeAcp {
     pub(crate) required_message: &'static str,
 }
 
+fn resolve_native_exe(agent: &str, program: PathBuf, override_path: Option<&str>) -> Option<PathBuf> {
+    let program = if program.is_absolute() {
+        program
+    } else if override_path.is_some() {
+        return None;
+    } else {
+        PathBuf::from(find_agent_executable(agent)?)
+    };
+    if !program.is_file() || !program.is_absolute() {
+        return None;
+    }
+    #[cfg(windows)]
+    if !program
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return None;
+    }
+    Some(program)
+}
+
+fn omp_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
+    let (program, mut args) = crate::commands::agents::omp::resolve_launch(override_path);
+    let program = resolve_native_exe("omp", program, override_path)?;
+    let target = match mode {
+        "inherit" => None,
+        "standard" | "default" | "yolo" => Some("default"),
+        "readonly" | "plan" => Some("plan"),
+        _ => return None,
+    };
+    let mut argv = vec![program.to_str()?.to_string()];
+    argv.append(&mut args);
+    argv.push("acp".into());
+    // OMP exposes default/plan over ACP. Approval policy belongs to the process.
+    if mode == "yolo" {
+        argv.push(crate::plugins::agents::omp::AUTO_APPROVE.into());
+    }
+    Some(Launch { registry: None, argv, mode: target })
+}
+
+#[test]
+fn omp_approval_policy_follows_the_effective_mode() {
+    let cfg = AgentPluginConfig {
+        cli_path: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+        permission_mode: "yolo".into(),
+        ..Default::default()
+    };
+    let launch = select_launch("omp", &cfg, None).unwrap();
+    assert_eq!(launch.mode, Some("default"));
+    assert_eq!(&launch.argv[1..], ["acp", "--auto-approve"]);
+    assert_eq!(crate::plugins::agents::omp::extra_turn_args(&cfg), ["--auto-approve"]);
+    for (mode, target) in [("standard", "default"), ("readonly", "plan")] {
+        let restricted = select_launch("omp", &cfg, Some(mode)).unwrap();
+        assert_eq!(restricted.mode, Some(target));
+        assert_eq!(&restricted.argv[1..], ["acp"]);
+    }
+}
+
+fn agy_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
+    let program = override_path
+        .map(PathBuf::from)
+        .unwrap_or_else(crate::commands::agents::agy::resolve_agy_binary);
+    let program = resolve_native_exe("agy", program, override_path)?;
+    let (extra, target): (&[&str], Option<&'static str>) = match mode {
+        "inherit" | "standard" | "auto" => (&[], Some("auto")),
+        "default" => (&[], Some("default")),
+        "accept-edits" => (&[], Some("accept-edits")),
+        "plan" | "readonly" => (&[], Some("plan")),
+        "sandbox" => (&["--sandbox"], None),
+        "turbo" | "yolo" => (&["--dangerously-skip-permissions"], None),
+        _ => return None,
+    };
+    let mut argv = vec![program.to_str()?.to_string(), "acp".into()];
+    argv.extend(extra.iter().map(|s| (*s).to_string()));
+    Some(Launch { registry: None, argv, mode: target })
+}
+
+pub(crate) static OMP_PROFILE: NativeAcp = NativeAcp {
+    launch: omp_launch,
+    invalid_launch: |_| "OMP 原生 ACP 需要有效的 omp 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 OMP 原生配置".into(),
+    prefer_resume: true,
+    reuse_mode_changes: true,
+    thinking_optional: true,
+    auth_message: "请先检查 OMP 本机模型与认证配置（~/.omp），再继续对话。",
+    busy_code: "",
+    busy_message: "OMP 正在执行任务，当前消息未提交；可在任务结束后继续。",
+    required_message: "OMP 的 Astrism 对话需要原生 ACP，请检查已安装的 omp CLI 和连接设置",
+};
+
+pub(crate) static AGY_PROFILE: NativeAcp = NativeAcp {
+    launch: agy_launch,
+    invalid_launch: |_| "Antigravity 原生 ACP 需要有效的 agy 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 Antigravity 原生配置".into(),
+    prefer_resume: true,
+    reuse_mode_changes: true,
+    thinking_optional: true,
+    auth_message: "请先在终端执行 agy login，再继续 Antigravity 对话。",
+    busy_code: "",
+    busy_message: "Antigravity 正在执行任务，当前消息未提交；可在任务结束后继续。",
+    required_message: "Antigravity 的 Astrism 对话需要原生 ACP，请检查已安装的 agy CLI 和连接设置",
+};
+
 fn native_profile(agent: &str) -> Option<&'static NativeAcp> {
     crate::commands::agents::adapter_for(agent).native_acp()
 }
 
 fn built_in_acp(agent: &str) -> bool {
-    matches!(agent, "omp" | "agy" | "dsh") || native_profile(agent).is_some()
+    matches!(agent, "dsh") || native_profile(agent).is_some()
 }
 
 fn select_launch(
@@ -79,24 +180,6 @@ fn select_launch(
     }
     let native = built_in_acp(agent);
     let (program, mut args, mode) = match agent {
-        "omp" if matches!(mode, "inherit" | "standard") => {
-            let (program, args) = crate::commands::agents::omp::resolve_launch(override_path);
-            (program, args, None)
-        }
-        "agy" => {
-            // Legacy default uses --mode auto. Confirm a matching named mode
-            // through ACP before allowing a request, not from a UI label.
-            let target = match mode {
-                "inherit" | "standard" | "auto" => "auto",
-                "accept-edits" => "accept-edits",
-                "plan" | "readonly" => "plan",
-                _ => return None,
-            };
-            let program = override_path
-                .map(PathBuf::from)
-                .unwrap_or_else(crate::commands::agents::agy::resolve_agy_binary);
-            (program, Vec::new(), Some(target))
-        }
         "dsh" if matches!(mode, "inherit" | "standard") => {
             let cli = override_path
                 .map(str::to_string)
@@ -1351,7 +1434,7 @@ async fn run_acp_turn(
         if let Some(app) = app {
             transport_status(app, session, "Herdr 保活 · ACP");
         }
-        let finished = drive_turn(app, session, &mut conn, turn_id, cancellation).await;
+        let finished = drive_turn(app, session, &mut conn, turn_id, cancellation, trace).await;
         match finished {
             Ok(Outcome::Complete(result)) => {
                 conn.system_sent = system_prompt.map(str::to_string);
@@ -1603,7 +1686,10 @@ async fn drive_turn(
     conn: &mut Connection,
     turn_id: u64,
     mut cancellation: oneshot::Receiver<()>,
+    trace: &crate::commands::agent_engine::TraceHandle,
 ) -> AcpResult<Outcome> {
+    use crate::plugins::gateway::external_usage::{acp_context, acp_counters};
+    let mut context_usage = Value::Null;
     let (tx, mut decisions) = mpsc::unbounded_channel();
     let mut turn = Turn {
         app,
@@ -1687,7 +1773,13 @@ async fn drive_turn(
                     if let Some((_, msg)) = pending_steer.take() {
                         let _ = msg.receipt.send(Err("当前轮次已结束，未收到插话确认。".into()));
                     }
-                    if stopping || packet["result"]["stopReason"] == "cancelled" { return Ok(Outcome::Cancelled); }
+                    let (turn_usage, reported_usage) = acp_counters(&conn.agent, &packet["result"]["usage"]);
+                    if stopping || packet["result"]["stopReason"] == "cancelled" {
+                        trace.observe_external(&json!({
+                            "context_usage":context_usage, "turn_usage":turn_usage, "reported_usage":reported_usage
+                        }));
+                        return Ok(Outcome::Cancelled);
+                    }
                     if native_profile(&conn.agent).is_some_and(|p| packet["error"]["data"]["code"] == p.busy_code) {
                         return Ok(Outcome::Busy);
                     }
@@ -1701,7 +1793,8 @@ async fn drive_turn(
                     let tools = tools_json(&mut turn, tools);
                     if reply.trim().is_empty() && turn.declined {
                         return Ok(Outcome::Complete(json!({
-                            "mode":"approval-denied","reply":"操作未获批准，本轮已结束。","agent_session_id":conn.session,"tools":tools
+                            "mode":"approval-denied","reply":"操作未获批准，本轮已结束。","agent_session_id":conn.session,"tools":tools,
+                            "context_usage":context_usage, "turn_usage":turn_usage, "reported_usage":reported_usage
                         })));
                     }
                     if reply.trim().is_empty() {
@@ -1711,6 +1804,7 @@ async fn drive_turn(
                         "mode":"acp","reply":reply,"thinking_text":thoughts,"tools":tools,
                         "agent_session_id":conn.session,
                         "actual_model":conn.config_value("model"),
+                        "context_usage":context_usage, "turn_usage":turn_usage, "reported_usage":reported_usage,
                         "actual_thinking":conn.config_value("thought_level"),
                         "duration_ms":turn.started.elapsed().as_millis() as u64,
                         "stop_reason":reason,
@@ -1738,6 +1832,12 @@ async fn drive_turn(
                             handle_permission(&mut turn, &packet)?;
                         } else {
                             conn.send(&option_result(&packet["id"], None)).await.map_err(|_| UNCERTAIN.to_string())?;
+                        }
+                    }
+                    Some("session/update") if p["sessionId"] == conn.session && p["update"]["sessionUpdate"] == "usage_update" => {
+                        if let Some(snapshot) = acp_context(&p["update"], &conn.config_value("model")) {
+                            context_usage = snapshot;
+                            trace.observe_external(&json!({"context_usage":context_usage}));
                         }
                     }
                     Some("session/update") if p["sessionId"] == conn.session && !stopping => {

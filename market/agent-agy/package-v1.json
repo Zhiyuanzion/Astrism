@@ -14,7 +14,7 @@
     ],
     "thinkingLevels": [],
     "thinkingEmbedded": true,
-    "supportsApprovals": false,
+    "supportsApprovals": true,
     "supportsStreaming": true,
     "supportsContinue": true,
     "continueRequiresCwd": false,

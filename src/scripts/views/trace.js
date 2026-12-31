@@ -1,4 +1,6 @@
-import { renderMail, playMail } from "./trace-mail.js";
+import { renderMail, playMail, traceAgentName } from "./trace-mail.js";
+import { canonicalAgentKey } from "../../plugins/agents/shared.js";
+import { toolLabelByName } from "./tool-labels.js";
 import { api } from "../api.js";
 import { escapeHtml as esc } from "../store.js";
 
@@ -43,35 +45,74 @@ function statusLabel(s) {
   return STATUS_LABELS[s] || s || "未知";
 }
 
+function transportLabel(transport) {
+  return ({
+    "native-agent": "Aureole 内置",
+    "aureole-worker": "Aureole 独立进程",
+    "herdr-acp": "Herdr · ACP",
+    "streaming-cli": "流式 CLI",
+    "codex-cli": "Codex CLI",
+    "claude-cli": "Claude CLI",
+    "stella-llm": "Stella 模型网关",
+    resolving: "正在连接",
+  })[transport] || transport || "未知";
+}
+
 const tokenFormat = n => n == null ? "—" : Number(n).toLocaleString("zh-CN");
 const jsonText = value => JSON.stringify(value, null, 2);
 const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
-const BLOCK_LABELS = { system: "系统提示词", tools: "工具定义", result: "工具结果", conversation: "会话内容", injection: "Astrism 注入", input: "用户输入" };
+const BLOCK_LABELS = {
+  system: "系统提示词", tools: "工具定义", conversation: "会话内容", input: "用户输入",
+  reasoning: "思考过程", call: "工具调用", result: "工具结果", injection: "Astrism 注入",
+};
 
+// Group the view only. Keep request order and objects intact for inspection.
 function contextBlocks(payload) {
   if (!payload) return [];
-  const blocks = [];
-  const add = (kind, label, content) => blocks.push({ kind, label, content, bytes: bytes(content) });
-  for (const key of ["system", "systemInstruction"]) if (payload[key] != null) add("system", key, payload[key]);
+  const groups = new Map();
+  function add(kind, value) {
+    if (value == null) return;
+    if (!groups.has(kind)) groups.set(kind, { kind, label: BLOCK_LABELS[kind], content: [], weight: 0 });
+    const group = groups.get(kind);
+    group.content.push(value);
+    group.weight += bytes(value);
+  }
+  for (const key of ["system", "systemInstruction", "instructions"]) add("system", payload[key]);
   for (const def of payload.tools || []) {
-    if (Array.isArray(def.functionDeclarations)) {
-      for (const tool of def.functionDeclarations) add("tools", tool.name || "工具", tool);
-    } else add("tools", def.function?.name || def.name || "工具", def);
+    for (const tool of def.functionDeclarations || [def]) add("tools", tool);
   }
-  for (const [i, msg] of (payload.messages || payload.contents || []).entries()) {
-    const parts = Array.isArray(msg.content) ? msg.content : msg.parts || [];
-    const result = msg.role === "tool" || parts.some(p => p.type === "tool_result" || p.functionResponse);
-    const kind = ["developer", "system"].includes(msg.role) ? "system" : result ? "result" : "conversation";
-    const label = msg.name || msg.tool_call_id || parts.find(p => p.functionResponse)?.functionResponse?.name
-      || (msg.role || "内容") + " · " + (i + 1);
-    add(kind, label, msg);
+  const messages = payload.messages || payload.contents || payload.input || [];
+  if (typeof messages === "string") add("input", messages);
+  else for (const msg of messages) {
+    if (["developer", "system"].includes(msg.role)) { add("system", msg); continue; }
+    if (msg.role === "tool" || msg.type === "function_call_output") { add("result", msg); continue; }
+    if (msg.type === "function_call") { add("call", msg); continue; }
+    if (msg.type === "reasoning") { add("reasoning", msg); continue; }
+    const kind = msg.role === "user" ? "input" : "conversation";
+    const parts = Array.isArray(msg.content) ? msg.content : msg.parts;
+    if (!parts && !msg.tool_calls?.length && !msg.reasoning_content) { add(kind, msg); continue; }
+    if (msg.reasoning_content) add("reasoning", msg.reasoning_content);
+    for (const call of msg.tool_calls || []) add("call", call);
+    if (!parts && msg.content) add(kind, msg.content);
+    for (const part of parts || []) {
+      if (part.type === "tool_result" || part.functionResponse) add("result", part);
+      else if (part.type === "tool_use" || part.functionCall) add("call", part);
+      else if (part.type === "thinking" || part.thought) add("reasoning", part);
+      else add(kind, part);
+    }
   }
-  return blocks;
+  return Object.keys(BLOCK_LABELS).filter(kind => groups.has(kind)).map(kind => groups.get(kind));
 }
 
-// External clients do not expose their complete model request. Only the
-// observed input and application injection have a measurable composition.
+// An agent snapshot already includes our input. Never add visible characters
+// to its token counts. Fall back to the application-side view when absent.
 function externalBlocks(trace) {
+  const parts = trace.external_usage?.parts;
+  if (parts) return [
+    { kind: "system", label: "系统与其他", weight: parts.other },
+    { kind: "tools", label: "工具定义", weight: parts.tools },
+    { kind: "conversation", label: "会话消息", weight: parts.messages },
+  ];
   const stages = (trace.stages || []).filter(st => st.status === "injected" && st.chars > 0);
   const blocks = [];
   if (trace.injected_chars > 0) blocks.push({
@@ -89,32 +130,75 @@ function externalBlocks(trace) {
 }
 
 function isExternal(trace) {
-  return !["native-agent", "aureole-worker", "stella-llm"].includes(trace.transport)
-    && trace.canonical_agent !== "native" && trace.agent !== "native" && trace.caller !== "stella";
+  return !["native-agent", "aureole-worker"].includes(trace.transport)
+    && !String(trace.transport).startsWith("stella-llm") && trace.caller !== "stella"
+    && canonicalAgentKey(trace.canonical_agent || trace.agent) !== "native";
 }
 
-function renderContextMap(blocks, { external = false, pct = null, remain = null } = {}) {
-  if (!blocks.length) return "";
-  const weight = block => external ? block.weight : block.bytes;
-  const total = blocks.reduce((sum, block) => sum + weight(block), 0);
-  const amount = block => external
-    ? tokenFormat(weight(block)) + " 字" : "~" + tokenFormat(Math.ceil(weight(block) / 3));
-  return `<div class="tr-context-map"><header>上下文组成 <small>${external ? "仅已记录内容 · 按字数" : "色块按 JSON 字节比例（为可读性放大） · 分项 token 估算"}</small></header>
-    <div class="tr-window-map"><div class="tr-context-tiles" style="flex:${pct==null?1:Math.max(.001,pct)}">${blocks.map((block,i)=>`<button type="button" class="tr-context-tile kind-${block.kind}" data-context-block="${i}" title="${esc(block.label)} · ${esc(amount(block))}${external?"":" token"}" style="flex-grow:${Math.max(1,weight(block))}"><b>${esc(block.label)}</b><small>${esc(amount(block))}</small></button>`).join("")}</div>${remain>0&&pct!=null?`<div class="tr-window-remain" style="flex:${100-pct}">剩余空间<br/>${tokenFormat(remain)}</div>`:""}</div>
-    <div class="tr-legend">${Object.entries(BLOCK_LABELS).filter(([kind])=>blocks.some(b=>b.kind===kind)).map(([kind,label])=>{const count=blocks.filter(b=>b.kind===kind).reduce((a,b)=>a+weight(b),0);return `<span class="kind-${kind}"><i></i>${label} · ${total?(count/total*100).toFixed(1):0}%</span>`;}).join("")}</div>
-    <small>${external ? "Agent 自身上下文未公开，不计入比例。 · " : ""}点击色块查看具体内容</small></div>`;
+function renderContextMap(blocks, unit = "bytes") {
+  const total = blocks.reduce((sum, block) => sum + block.weight, 0);
+  if (!total) return "";
+  const heading = unit === "chars" ? "本轮可见内容" : unit === "tokens" ? "最近请求组成" : "上下文组成";
+  const caption = unit === "chars" ? "按记录字数占比，仅含应用侧输入"
+    : unit === "tokens" ? "Agent 快照 · 共 " + tokenFormat(total) + " token"
+    : "按 JSON 字节占比，分项 token 为估算";
+  const interactive = blocks.some(block => block.content != null && block.content !== "原文未保留");
+  const attrs = i => interactive ? `data-context-block="${i}"` : "disabled";
+  const rows = blocks.map(block => {
+    const pct = block.weight / total * 100;
+    const share = pct > 0 && pct < .1 ? "<0.1%" : pct.toFixed(1) + "%";
+    const amount = unit === "chars" ? tokenFormat(block.weight) + " 字" : unit === "tokens"
+      ? tokenFormat(block.weight) + " token" : "≈" + tokenFormat(Math.ceil(block.weight / 3)) + " token";
+    const count = Array.isArray(block.content) ? block.content.length : 0;
+    const label = block.label + (count > 1 ? " · " + count + " 项" : "");
+    return { ...block, share, amount, label, title: label + " · " + amount + " · " + share };
+  });
+  return `<div class="tr-context-map">
+    <header>${heading} <small>${caption}${interactive ? " · 点击查看详情" : ""}</small></header>
+    <div class="tr-context-tiles" aria-hidden="true">${rows.map((row, i) => `<button type="button" class="tr-context-tile kind-${row.kind}" ${attrs(i)} tabindex="-1" title="${esc(row.title)}" style="flex-grow:${row.weight}"></button>`).join("")}</div>
+    <div class="tr-legend">${rows.map((row, i) => `<button type="button" class="kind-${row.kind}" ${attrs(i)} title="${esc(row.title)}">
+      <i></i><b>${esc(row.label)}</b><span>${esc(row.amount)}</span><strong>${esc(row.share)}</strong>
+    </button>`).join("")}</div>
+  </div>`;
+}
+
+function renderOverview({ used, capacity, source, input, cached, scope = "", fallback }) {
+  const validCache = input != null && cached != null && input >= cached;
+  const hit = validCache && input > 0 ? cached / input * 100 : null;
+  const pct = used != null && capacity > 0 ? used / capacity * 100 : null;
+  const remaining = pct == null ? "" : " · 剩余 " + tokenFormat(Math.max(0, capacity - used));
+  const windowInfo = pct != null ? pct.toFixed(1) + "% 已使用" + remaining
+    : used == null ? "未记录窗口占用" : "未上报窗口容量";
+  const cacheInfo = validCache ? tokenFormat(cached) + " 命中 · " + tokenFormat(input - cached) + " 新输入"
+    : cached == null ? "未记录缓存命中数" : tokenFormat(cached) + " 命中 · 缺少可比的输入总数";
+  return `<div class="tr-context-overview">
+    ${used == null && !capacity && fallback ? fallback : `<div class="tr-window"><span>上下文窗口${source ? " · " + source : ""}</span>
+      <strong>${tokenFormat(used)} <small>${capacity ? "/ " + tokenFormat(capacity) + " " : ""}token</small></strong>
+      <div class="tr-meter"><i style="width:${Math.min(100, pct ?? 0)}%"></i></div><small>${windowInfo}</small></div>`}
+    <div class="tr-cache"><span>Prompt 缓存命中率${scope ? " · " + scope : ""}</span><strong>${hit == null ? "—" : hit.toFixed(2) + "%"}</strong>
+      <div class="tr-meter"><i style="width:${hit ?? 0}%"></i></div><small>${cacheInfo}</small></div>
+  </div>`;
 }
 
 function renderExternal(trace) {
   const blocks = externalBlocks(trace);
+  const usage = trace.external_usage || {};
+  const scope = ({ turn: trace.status === "ok" ? "本轮累计" : "本轮已记录", reported: "Agent 上报", last_request: "最近请求" })[usage.scope] || "";
+  const counts = [["输入", usage.input_tokens], ["输出", usage.output_tokens], ["缓存读取", usage.cached_tokens]]
+    .filter(([, value]) => value != null);
+  const visible = (trace.prompt_chars || 0) + (trace.injected_chars || 0);
+  const fallback = `<div class="tr-window"><span>本轮可见输入</span><strong>${tokenFormat(visible)} <small>字</small></strong>
+    <small>${trace.archived ? "此历史摘要没有窗口数据" : trace.status === "running" ? "等待 Agent 上报窗口占用" : "本轮未记录窗口占用"}</small></div>`;
   return `<section class="tr-request-card">
-    <div class="tr-request-head"><h3>模型请求</h3></div>
-    <div class="tr-request-provider">${esc(trace.agent)}${trace.model?" · "+esc(trace.model):""} · ${esc(statusLabel(trace.status))}</div>
-    <div class="tr-context-overview">
-      <div class="tr-window"><span>上下文窗口</span><strong>—</strong><div class="tr-meter"></div><small>外部 Agent 未公开</small></div>
-      <div class="tr-cache"><span>Prompt 缓存命中率</span><strong>—</strong><div class="tr-meter"></div><small>外部 Agent 未公开</small></div>
-    </div>
-    ${renderContextMap(blocks, { external: true })}
+    <div class="tr-request-head"><h3>Agent 上下文</h3></div>
+    <div class="tr-request-provider">${esc(traceAgentName(trace))}${trace.model ? " · " + esc(trace.model) : ""} · ${esc(statusLabel(trace.status))}${usage.recovered ? " · 取自本机用量记录" : ""}</div>
+    ${counts.length ? `<div class="tr-summary-grid">${counts.map(([label, value]) => `<div class="tr-kv"><span>${scope} · ${label}</span><strong>${tokenFormat(value)} token</strong></div>`).join("")}</div>` : ""}
+    ${renderOverview({
+      used: usage.context_tokens, capacity: usage.context_window,
+      source: usage.occupancy ? "当前占用" : "最近请求输入", input: usage.input_tokens,
+      cached: usage.cached_tokens, scope: counts.length ? scope : "", fallback,
+    })}
+    ${renderContextMap(blocks, usage.parts ? "tokens" : "chars")}
   </section>`;
 }
 
@@ -125,12 +209,10 @@ function renderRequest(trace, requestIndex) {
   const blocks = contextBlocks(req.request);
   const reported = req.input_tokens != null;
   const used = req.input_tokens ?? (req.request ? Math.ceil(bytes(req.request) / 3) : null);
-  const windowTokens = req.context_window || null;
-  const cache = req.cached_tokens;
-  const validCache = reported && cache != null && req.input_tokens >= cache;
-  const hit = validCache && req.input_tokens > 0 ? (100 * cache / req.input_tokens) : null;
-  const pct = used != null && windowTokens ? Math.min(100, used / windowTokens * 100) : null;
-  const remain = used != null && windowTokens ? Math.max(0, windowTokens - used) : null;
+  const overview = renderOverview({
+    used, capacity: req.context_window, input: req.input_tokens, cached: req.cached_tokens,
+    source: reported ? "服务端输入" : used != null ? "估算" : "",
+  });
   const elapsed = req.duration_ms;
   const ttft = req.ttft_ms;
   const stream = elapsed != null && ttft != null && elapsed >= ttft ? elapsed - ttft : null;
@@ -145,17 +227,31 @@ function renderRequest(trace, requestIndex) {
       ${stat("重试",tokenFormat(req.retried))}${stat("输出 token",tokenFormat(req.output_tokens))}${stat("输出速率（约）",stream>0&&req.output_tokens!=null?(req.output_tokens/stream*1000).toFixed(1)+" t/s":"—")}
       ${req.masking_ms==null?"":stat("脱敏",(req.masking_ms===0?"<1 ms":fmtDur(req.masking_ms))+" · "+tokenFormat(req.masked_values)+" 处")}
     </div>${timeline}
-    <div class="tr-context-overview">
-      <div class="tr-window"><span>上下文窗口 ${reported ? "(服务端输入 token)" : used==null?"":"(估算)"}</span><strong>${tokenFormat(used)} <small>/ ${tokenFormat(windowTokens)} token</small></strong>
-        <div class="tr-meter"><i style="width:${pct??0}%"></i></div><small>${pct==null?"容量未提供":pct.toFixed(1)+"% 已使用"} · 剩余 ${tokenFormat(remain)}</small></div>
-      <div class="tr-cache"><span>Prompt 缓存命中率</span><strong>${hit==null?"—":hit.toFixed(2)+"%"}</strong>
-        <div class="tr-meter"><i style="width:${hit==null?0:Math.min(100,hit)}%"></i></div><small>${validCache?tokenFormat(cache)+" 命中 · "+tokenFormat(req.input_tokens-cache)+" 新输入":"服务端未提供完整缓存统计"}</small></div>
-    </div>
-    ${renderContextMap(blocks, { pct, remain })}
+    ${overview}
+    ${renderContextMap(blocks)}
     ${req.request?`<details class="tr-preview"><summary>完整请求 JSON（不含认证头）</summary><pre>${esc(jsonText(req.request))}</pre></details>`:""}
     ${req.response?`<details class="tr-preview"><summary>模型回复与工具调用</summary><pre>${esc(jsonText(req.response))}</pre></details>`:""}
     ${trace.archived?'<div class="tr-request-note">历史摘要 · 原始请求与回复仅保留在当前应用运行期间</div>':""}
   </section>`;
+}
+
+function stageDisplay(stage) {
+  let { component, action, detail, preview } = stage;
+  const stellaTool = component?.startsWith("Stella Tool · ");
+  if (stellaTool || component === "Aureole 工具") {
+    const name = stellaTool ? component.slice("Stella Tool · ".length) : action;
+    component = stellaTool ? "Stella 工具" : component;
+    action = toolLabelByName(name, "调用工具");
+    preview = [name, stellaTool ? detail : "", preview].filter(Boolean).join("\n\n");
+    if (stellaTool) detail = "";
+  } else if (component === "模型网关") {
+    const match = detail?.match(/^(.*?\d+ 个工具 \d+ 字) · (.+)$/);
+    if (match) {
+      detail = match[1];
+      preview = [match[2], preview].filter(Boolean).join("\n\n");
+    }
+  }
+  return { component, action, detail, preview };
 }
 
 export function initTrace(root) {
@@ -230,7 +326,7 @@ export function initTrace(root) {
           <div class="tr-node-head">
             <div class="tr-node-name">
               <span>1. 调用入口 · ${esc(callerLabel(trace.caller))}</span>
-              <span class="tr-badge st-active">${esc(trace.agent)}</span>
+              <span class="tr-badge st-active">${esc(traceAgentName(trace))}</span>
             </div>
             <span class="tr-item-meta">${esc(fmtTime(trace.started_at_ms))} · Prompt ${trace.prompt_chars} 字</span>
           </div>
@@ -247,8 +343,9 @@ export function initTrace(root) {
       .map((st, idx) => {
         const cls = `st-${esc(st.status || "active")}`;
         const charsTag = st.chars > 0 ? `<span class="tr-item-meta">${st.chars} 字</span>` : "";
-        const previewHtml = st.preview
-          ? `<details class="tr-preview"><summary>展开记录内容</summary><pre>${esc(st.preview)}</pre></details>`
+        const { component, action, detail, preview } = stageDisplay(st);
+        const previewHtml = preview
+          ? `<details class="tr-preview"><summary>展开记录内容</summary><pre>${esc(preview)}</pre></details>`
           : "";
         return `
           <div class="tr-node-wrap">
@@ -256,13 +353,13 @@ export function initTrace(root) {
             <div class="tr-node ${cls}">
               <div class="tr-node-head">
                 <div class="tr-node-name">
-                  <span>${idx + 2}. ${esc(st.component)}</span>
+                  <span>${idx + 2}. ${esc(component)}</span>
                   <span class="tr-badge ${cls}">${esc(statusLabel(st.status))}</span>
-                  <span style="font-weight:400;font-size:12px;color:var(--ink-muted)">${esc(st.action)}</span>
+                  <span style="font-weight:400;font-size:12px;color:var(--ink-muted)">${esc(action)}</span>
                 </div>
                 ${charsTag}
               </div>
-              <div class="tr-node-detail">${esc(st.detail || "")}</div>
+              ${detail ? `<div class="tr-node-detail">${esc(detail)}</div>` : ""}
               ${previewHtml}
             </div>
           </div>
@@ -277,7 +374,7 @@ export function initTrace(root) {
         <div class="tr-node ${finalCls}">
           <div class="tr-node-head">
             <div class="tr-node-name">
-              <span>${stages.length + 2}. 执行通道与结果 · ${esc(trace.transport)}</span>
+              <span>${stages.length + 2}. 执行通道与结果 · ${esc(transportLabel(trace.transport))}</span>
               <span class="tr-badge ${finalCls}">${esc(statusLabel(trace.status))}</span>
             </div>
             <span class="tr-item-meta">耗时 ${esc(fmtDur(trace.duration_ms))} · 回复 ${trace.reply_chars} 字</span>
@@ -294,10 +391,10 @@ export function initTrace(root) {
       ${renderMail(trace, isExternal(trace), (trace.requests || [])[requestIndex] || trace.requests?.at(-1))}
       <div class="tr-summary-card">
         <div class="tr-summary-grid">
-          <div class="tr-kv"><span>来源 / Agent</span><strong>${esc(callerLabel(trace.caller))} · ${esc(trace.agent)}</strong></div>
-          <div class="tr-kv"><span>实际传输通道</span><strong>${esc(trace.transport)}</strong></div>
+          <div class="tr-kv"><span>来源 / Agent</span><strong>${esc(callerLabel(trace.caller))} · ${esc(traceAgentName(trace))}</strong></div>
+          <div class="tr-kv"><span>实际传输通道</span><strong>${esc(transportLabel(trace.transport))}</strong></div>
           <div class="tr-kv"><span>权限模式</span><strong>${esc(trace.permission_mode || "inherit")}</strong></div>
-          <div class="tr-kv"><span>${["native-agent", "aureole-worker"].includes(trace.transport) ? "系统与历史（工具另计）" : "已记录上下文"}</span><strong>${trace.injected_chars} 字</strong></div>
+          <div class="tr-kv"><span>${["native-agent", "aureole-worker"].includes(trace.transport) ? "系统与历史（工具另计）" : "Astrism 注入"}</span><strong>${trace.injected_chars} 字</strong></div>
           <div class="tr-kv"><span>耗时 / 状态</span><strong>${esc(fmtDur(trace.duration_ms))} · ${esc(statusLabel(trace.status))}</strong></div>
         </div>
         <div class="tr-prompt-box">${esc(trace.archived ? "历史摘要 · 重启后不保留原文和工作目录" : trace.prompt_preview || "（空输入）")}</div>
@@ -329,21 +426,22 @@ export function initTrace(root) {
       ? items
           .map((t) => {
             const selected = active && t.id === active.id;
+            const used = t.requests?.at(-1)?.input_tokens ?? t.external_usage?.context_tokens;
             const stCls = `st-${esc(t.status || "ok")}`;
             return `
               <button type="button" class="tr-item ${selected ? "is-selected" : ""}" data-trace-id="${esc(t.id)}">
                 <div class="tr-item-top">
                   <div class="tr-item-title">
                     <span class="tr-caller-tag">${esc(callerLabel(t.caller))}</span>
-                    <span>${esc(t.agent)}</span>
+                    <span>${esc(traceAgentName(t))}</span>
                   </div>
                   <span class="tr-badge ${stCls}">${esc(statusLabel(t.status))}</span>
                 </div>
                 <div class="tr-item-prompt">${esc(t.archived ? "历史摘要 · " + new Date(t.started_at_ms).toLocaleDateString() : t.prompt_preview || "（无预览）")}</div>
                 <div class="tr-item-meta">
-                  <span>${esc(t.transport)}</span>
+                  <span>${esc(transportLabel(t.transport))}</span>
                   <span>·</span>
-                  <span>注入 ${t.injected_chars} 字</span>
+                  <span>${used == null ? "注入 " + t.injected_chars + " 字" : "上下文 " + tokenFormat(used) + " token"}</span>
                   <span>·</span>
                   <span>${esc(fmtDur(t.duration_ms))}</span>
                   <span>·</span>

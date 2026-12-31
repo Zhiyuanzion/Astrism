@@ -52,7 +52,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     permissions: PERMISSIONS,
     thinking_levels: &[],
     thinking_embedded: true,
-    supports_approvals: false,
+    supports_approvals: true,
     supports_streaming: true,
     supports_continue: true,
     continue_requires_cwd: false,

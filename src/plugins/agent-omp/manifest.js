@@ -20,6 +20,6 @@ export const AGENT_DEF = {
   },
   "accent": "teal",
   "icon": "compass",
-  "description": "本地 OMP CLI 代理插件，提供独立权限模式、思考等级与参数配置。"
+  "description": "OMP · 原生 ACP 代理插件，提供独立权限模式与思考等级配置。"
 };
 export default buildAgentListing(AGENT_DEF);

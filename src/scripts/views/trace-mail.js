@@ -1,6 +1,11 @@
-import { agentAvatarUrl } from "../../plugins/agents/shared.js";
+import { agentAvatarUrl, resolveAgentDef } from "../../plugins/agents/shared.js";
 import { glyph } from "../plugins/packages.js";
 import { escapeHtml as esc } from "../store.js";
+
+export function traceAgentName(trace) {
+  const def = resolveAgentDef(trace.agent) || resolveAgentDef(trace.canonical_agent);
+  return def?.shortName || def?.name || (trace.agent === "stella" ? "Stella" : trace.agent || "Agent");
+}
 
 // Stages belong to the whole call, including when it spans several model requests.
 function postage(trace) {
@@ -8,7 +13,7 @@ function postage(trace) {
   const avatar = agentAvatarUrl(agent) || agentAvatarUrl(trace.agent)
     || (/qoder/i.test(agent) ? "assets/agents/qoder.svg" : "");
   const stamps = [{
-    name: trace.agent || "Agent", color: "#2066c6",
+    name: traceAgentName(trace), color: "#2066c6",
     logo: avatar ? `<image href="${esc(avatar)}" width="32" height="32"/>` : glyph(trace.caller === "stella" ? "stella" : "note", 32),
   }];
   const colors = { mirage: "#7951cc", iris: "#ba4e98", lumen: "#008792", stella: "#c57b16" };
@@ -140,11 +145,11 @@ export function playMail(scene) {
   // Hand off the sealed letter at the cycle boundary. While the central copy
   // is stamped and sent, the next sheet starts the same preparation on the left.
   const scan = scene.dataset.masked === "true";
-  const pack = scan ? 2400 : 700;
-  const rise = scan ? 610 : 960;
-  const tuck = scan ? 1180 : 2000;
-  const flap = scan ? 1420 : 2410;
-  const cycle = scan ? 6000 : 5000;
+  const pack = scan ? 1850 : 420;
+  const rise = pack + 740;
+  const tuck = rise + 620;
+  const seal = tuck + 330;
+  const cycle = seal + 1280;
   const loop = (target, keys, delay = 0) => {
     const node = typeof target === "string" ? scene.querySelector(target) : target;
     const frames = keys.map(([ms, props]) => ({ offset: ms / cycle, easing: "ease-in-out", ...props }));
@@ -154,46 +159,50 @@ export function playMail(scene) {
   };
   const x = n => ({ transform: `translateX(${n}px)` });
   const y = n => ({ transform: `translateY(${n}px)` });
-  // At the hand-off boundary the next sheet is visible immediately.
-  loop(".tr-letter", [[0, { opacity: 1 }]]);
-  loop(".tr-letter", [[pack + flap + 80, x(-293)], [cycle, x(0)]]);
+  // The incoming sheet fades in while the previous envelope is stamped.
+  loop(".tr-letter", [[0, { ...x(-293), opacity: 0 }], [320, { opacity: 1 }],
+    [seal - 120, x(-293)], [cycle, { ...x(0), opacity: 1 }]]);
   if (scan) {
-    const sweep = [[300, x(332)], [2210, x(540)]];
+    const sweep = [[260, x(332)], [pack, x(540)]];
     loop("#tr-reveal rect", sweep);
     loop(".tr-polarizer", sweep);
-    loop(".tr-polarizer", [[170, { opacity: 0 }], [320, { opacity: 1 }],
-      [2140, { opacity: 1 }], [2350, { opacity: 0 }]]);
+    loop(".tr-polarizer", [[170, { opacity: 0 }], [360, { opacity: 1 }],
+      [pack - 120, { opacity: 1 }], [pack + 60, { opacity: 0 }]]);
   }
   for (const part of [".tr-back", ".tr-pocket"]) {
-    loop(".tr-letter " + part, [[pack, y(310)], [pack + rise, y(0)]]);
+    loop(".tr-letter " + part, [[pack, y(310)], [rise, y(0)]]);
   }
-  loop(".tr-sheet", [[pack, y(75)], [pack + rise*.85, y(0)], [pack + tuck, y(92)]]);
-  loop(".tr-letter .tr-flap", [[pack + tuck-50, { transform: "scaleY(0)" }], [pack + flap, { transform: "scaleY(1)" }]]);
+  loop(".tr-sheet", [[0, y(103)], [340, y(75)], [pack, y(75)], [rise - 100, y(0)], [tuck, y(92)]]);
+  loop(".tr-letter .tr-flap", [[tuck - 80, { transform: "scaleY(0)" }], [seal, { transform: "scaleY(1)" }]]);
 
   // Keep the centre hidden on the initial pass, then cut directly to the
   // identical closed envelope as the moving copy resets off to the left.
   const assembly = scene.querySelector(".tr-assembly");
-  const dissolve = 820;
-  loop(assembly, [[dissolve, { opacity: 1 }], [dissolve + 470, { opacity: 0 }]], cycle);
-  loop(".tr-postage", [[55, { opacity: 0 }], [140, { opacity: 1 }]], cycle);
+  const dissolve = 690;
+  loop(assembly, [[dissolve, { opacity: 1 }], [dissolve + 510, { opacity: 0 }]], cycle);
   const scale = Number(scene.style.getPropertyValue("--stamp-scale")) || 1;
   const stamps = scene.querySelectorAll(".tr-stamp-drop");
   stamps.forEach((stamp, i) => {
-    const drop = 175 + 105 * i / Math.max(1, stamps.length - 1);
-    loop(stamp, [[drop, y(-134 / scale)], [drop + 210, y(0)]], cycle);
+    const drop = 40 + 160 * i / Math.max(1, stamps.length - 1);
+    loop(stamp, [[drop, { ...y(-96 / scale), opacity: 0, easing: "cubic-bezier(.2,0,0,1)" }],
+      [drop + 260, { ...y(0), opacity: 1 }]], cycle);
   });
 
+  const flight = 1220;
   scene.querySelectorAll(".tr-dust circle").forEach((dot, i) => {
     const dx = 770 - dot.cx.baseVal.value, dy = 104 - dot.cy.baseVal.value;
-    const start = dissolve + 40 + i % 11 * 14;
-    const flight = 1250 + i % 7 * 65;
+    const start = dissolve + i % 11 * 16;
+    const duration = flight + i % 7 * 55;
+    // Only the vertical drift reverses mid-flight. X runs uninterrupted.
     loop(dot, [
-      [start, { opacity: 0, transform: "translate(0,0)" }],
-      [start + flight * .13, { opacity: 1, transform: `translate(${dx*.05}px,${dy*.05}px)` }],
-      [start + flight * .55, { opacity: 1, transform: `translate(${dx*.56}px,${dy*.6+Math.sin(i)*38}px)` }],
-      [start + flight, { opacity: 0, transform: `translate(${dx}px,${dy}px)` }],
+      [start, { ...x(0), translate: "0 0", opacity: 0 }],
+      [start + duration * .16, { opacity: 1 }],
+      [start + duration * .5, { translate: `0 ${dy * .5 + Math.sin(i) * 38}px` }],
+      [start + duration * .8, { opacity: 1 }],
+      [start + duration, { ...x(dx), translate: `0 ${dy}px`, opacity: 0 }],
     ], cycle);
   });
-  loop(".tr-cloud", [[2050, { transform: "scale(1)" }], [2400, { transform: "scale(1.14)" }],
-    [2920, { transform: "scale(1)" }]], cycle);
+  const arrival = dissolve + flight;
+  loop(".tr-cloud", [[arrival - 240, { transform: "scale(1)" }], [arrival + 170, { transform: "scale(1.1)" }],
+    [arrival + 660, { transform: "scale(1)" }]], cycle);
 }

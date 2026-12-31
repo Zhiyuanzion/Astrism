@@ -44,8 +44,13 @@ function computeContextStats({ agent, model, logs = [], detail = null }) {
   const entry = cached?.models?.find((m) => m.id === model || m.label === model);
   const latest = logs.findLast(item => item?.raw?.agent_meta?.contextUsage);
   const snapshot = latest?.raw.agent_meta.contextUsage || detail?.context_usage;
-  const usage = snapshot?.input > 0 && (!model || snapshot.model === (entry?.id || model)) ? snapshot : null;
-  const knownWindow = entry?.context_length || usage?.window;
+  const selected = entry?.id || model;
+  const reported = snapshot?.model || latest?.raw.agent_meta.model;
+  // An external CLI can report "model" while its catalog uses "provider/model".
+  const matches = !selected || reported === selected || (!native && (!reported
+    || String(selected).endsWith("/" + reported) || String(reported).endsWith("/" + selected)));
+  const usage = Number.isFinite(snapshot?.input) && snapshot.input >= 0 && matches ? snapshot : null;
+  const knownWindow = usage?.window || entry?.context_length;
   const windowTokens = knownWindow || parseWindowTokens(entry?.sub, model);
 
   let messageTokens = 0;
@@ -101,14 +106,14 @@ function computeContextStats({ agent, model, logs = [], detail = null }) {
 
   const hasActivity = turnCount > 0 || messageTokens > 0 || toolTokens > 0;
   const systemTokens = hasActivity ? SYSTEM_OVERHEAD_TOKENS : 0;
-  const usedTokens = usage?.input || systemTokens + messageTokens + toolTokens;
+  const usedTokens = usage?.input ?? (systemTokens + messageTokens + toolTokens);
   const freeTokens = Math.max(0, windowTokens - usedTokens);
   const pct = windowTokens > 0 ? Math.min(100, (usedTokens / windowTokens) * 100) : 0;
 
   return {
     modelLabel: entry?.label || model || cached?.configuredLabel || "默认模型",
     usage,
-    windowEstimated: native && !knownWindow,
+    windowEstimated: !knownWindow,
     windowTokens,
     systemTokens,
     messageTokens,
@@ -166,7 +171,7 @@ export function renderContextRing(host, { agent = "", model = "", logs = [], det
       <div class="ctx-pop-rows">
         ${stats.usage ? `
         <div class="ctx-pop-row">
-          <span class="ctx-pop-key"><i class="ctx-dot-msg"></i>最近请求输入${stats.usage.estimated ? "（估算）" : ""}</span>
+          <span class="ctx-pop-key"><i class="ctx-dot-msg"></i>${stats.usage.source === "window" ? "当前占用" : "最近请求输入"}${stats.usage.estimated ? "（估算）" : ""}</span>
           <span class="ctx-pop-val">${estimate}${formatTokens(stats.usedTokens)}</span>
         </div>` : `
         <div class="ctx-pop-row">

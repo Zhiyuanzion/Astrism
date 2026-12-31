@@ -1926,7 +1926,7 @@ async fn dispatch_chat_inner(
             &trace,
         ))
         .await;
-        usage.finish(res.as_ref().map_err(String::as_str));
+        usage.finish_traced(res.as_ref().map_err(String::as_str), &trace);
         match &res {
             Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
             Err(err) => trace.finish_err(err),
@@ -1966,7 +1966,7 @@ async fn dispatch_chat_inner(
             approval_mode.as_deref(), &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(), &trace,
         )).await {
             Ok(Some(result)) => {
-                usage.finish(Ok(&result));
+                usage.finish_traced(Ok(&result), &trace);
                 trace.set_transport("herdr-acp", None);
                 trace.stage("Herdr + ACP", "ACP 保活通道执行完成", "active", 0, "通过 Herdr Relay 保活连接完成本轮调用", None);
                 crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
@@ -1984,7 +1984,7 @@ async fn dispatch_chat_inner(
                 trace.stage("Herdr + ACP", "回退至原生 CLI 通道", "fallback", 0, "未命中 ACP 适配器或已有旧 CLI 会话绑定，降级到本地 CLI 执行", None);
             }
             Err(err) => {
-                usage.finish(Err(&err));
+                usage.finish_traced(Err(&err), &trace);
                 trace.set_transport("herdr-acp", None);
                 trace.finish_err(&err);
                 return Err(err);
@@ -2003,7 +2003,7 @@ async fn dispatch_chat_inner(
         }
         _ if !custom && adapter.streams() => {
             trace.set_transport("streaming-cli", Some("回退流式 CLI".into()));
-            let turn = Box::pin(streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref()));
+            let turn = Box::pin(streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(), &trace));
             super::run_control::controlled(app, &session.id, turn).await
         },
         _ => {
@@ -2043,7 +2043,7 @@ async fn dispatch_chat_inner(
             }))
         }
     };
-    usage.finish(result.as_ref().map_err(String::as_str));
+    usage.finish_traced(result.as_ref().map_err(String::as_str), &trace);
     if result.is_ok() && !custom && (matches!(key, "codex" | "claude") || adapter.streams()) {
         crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
     }

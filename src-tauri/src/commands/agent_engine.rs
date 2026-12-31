@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
+mod history;
+
 const MAX_TRACES: usize = 80;
 const TRACE_EVENT: &str = "hub-agent-trace-updated";
 
@@ -43,6 +45,7 @@ fn summary(t: &TurnTrace) -> TurnTrace {
         started_at_ms: t.started_at_ms,
         finished_at_ms: t.finished_at_ms,
         duration_ms: t.duration_ms,
+        external_usage: t.external_usage.clone(),
         stages: t
             .stages
             .iter()
@@ -161,8 +164,94 @@ pub struct ModelRequestTrace {
     pub response: Option<Value>,
 }
 
+/// A window snapshot and the counters for a multi-request turn describe
+/// different things. Never use the latter to fill in missing window usage.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalUsageScope {
+    Turn,
+    LastRequest,
+    Reported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextParts {
+    pub messages: u64,
+    pub tools: u64,
+    pub other: u64,
+}
+
+impl ContextParts {
+    fn from_snapshot(snapshot: &Value) -> Option<Self> {
+        let prompt = snapshot["promptTokens"].as_u64()?;
+        let prefix = snapshot["nonMessageTokens"].as_u64()?;
+        let tools = snapshot["toolSchemaTokens"].as_u64()?;
+        Some(Self {
+            messages: prompt.checked_sub(prefix)?,
+            tools,
+            other: prefix.checked_sub(tools)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalUsageTrace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<ContextParts>,
+    #[serde(default)]
+    pub recovered: bool,
+    pub context_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub occupancy: bool,
+    pub scope: ExternalUsageScope,
+    pub input_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+impl ExternalUsageTrace {
+    fn from_result(result: &Value) -> Option<Self> {
+        let ctx = &result["context_usage"];
+        let turn = &result["turn_usage"];
+        let reported = &result["reported_usage"];
+        let has_counts = |v: &Value| ["input", "cached", "output"].iter().any(|k| v[*k].is_u64());
+        let (scope, counters) = if has_counts(turn) {
+            (ExternalUsageScope::Turn, turn)
+        } else if has_counts(reported) {
+            (ExternalUsageScope::Reported, reported)
+        } else {
+            (ExternalUsageScope::LastRequest, ctx)
+        };
+        let occupancy = ctx["source"] == "window";
+        let context_tokens = ctx["input"].as_u64().or_else(|| turn["last_input"].as_u64());
+        let context_window = ctx["window"].as_u64().filter(|n| *n > 0);
+        if context_tokens.is_none() && context_window.is_none() && !has_counts(counters) {
+            return None;
+        }
+        Some(Self {
+            parts: ContextParts::from_snapshot(&ctx["snapshot"]),
+            recovered: false,
+            context_tokens,
+            context_window,
+            occupancy,
+            scope,
+            input_tokens: if occupancy && scope == ExternalUsageScope::LastRequest {
+                None
+            } else {
+                counters["input"].as_u64()
+            },
+            cached_tokens: counters["cached"].as_u64(),
+            output_tokens: counters["output"].as_u64(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TurnTrace {
+    #[serde(skip)]
+    pub(crate) usage_checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_usage: Option<ExternalUsageTrace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<ModelRequestTrace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +310,8 @@ impl TraceHandle {
         let seq = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
         let id = format!("trace-{now}-{seq}");
         let trace = TurnTrace {
+            usage_checked: false,
+            external_usage: None,
             requests: Vec::new(),
             prompt: Some(prompt.to_owned()),
             archived: false,
@@ -400,6 +491,17 @@ impl TraceHandle {
                 stage.preview = None;
             }
         });
+    }
+
+    pub(crate) fn observe_external(&self, result: &Value) {
+        if let Some(usage) = ExternalUsageTrace::from_result(result) {
+            self.mutate(|t| {
+                if let Some(model) = result["actual_model"].as_str().filter(|m| !m.is_empty()) {
+                    t.model = Some(model.to_owned());
+                }
+                t.external_usage = Some(usage);
+            });
+        }
     }
 
     pub(crate) fn finish_ok(&self, reply_chars: usize) {
@@ -753,7 +855,7 @@ pub(crate) async fn invoke_headless(
         let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(
             state, canonical, req.agent_session_id.unwrap_or_default(), req.model);
         let res = turn.await;
-        usage.finish(res.as_ref().map_err(String::as_str));
+        usage.finish_traced(res.as_ref().map_err(String::as_str), &trace);
         return match res {
             Ok(value) => {
                 let reply = value["reply"].as_str().unwrap_or_default().to_string();
@@ -840,7 +942,7 @@ pub(crate) async fn invoke_headless(
     .await;
 
     let metadata = res.as_ref().map(|out| json!({"actual_model": out.actual_model, "turn_usage": out.turn_usage}));
-    usage.finish(metadata.as_ref().map_err(|err| err.as_str()));
+    usage.finish_traced(metadata.as_ref().map_err(|err| err.as_str()), &trace);
     match &res {
         Ok(out) => trace.finish_ok(out.reply.chars().count()),
         Err(err) => trace.finish_err(err),
@@ -849,7 +951,8 @@ pub(crate) async fn invoke_headless(
 }
 
 #[tauri::command]
-pub async fn agent_engine_list_traces() -> Result<Vec<TurnTrace>, String> {
+pub async fn agent_engine_list_traces(state: tauri::State<'_, AppState>) -> Result<Vec<TurnTrace>, String> {
+    history::recover(&state).await;
     let guard = TURN_TRACES
         .lock()
         .map_err(|_| "读取调用链路记录失败".to_string())?;
@@ -870,9 +973,76 @@ mod trace_tests {
     use super::*;
 
     #[test]
+    fn external_trace_keeps_window_and_turn_separate() {
+        use crate::plugins::gateway::external_usage::{acp_context, acp_counters};
+        let snapshot = acp_context(&json!({"used":3150, "size":32768}), &json!("qwen")).unwrap();
+        let (turn, reported) = acp_counters("omp", &json!({
+            "inputTokens":1200, "cachedReadTokens":4500, "cachedWriteTokens":300, "outputTokens":330
+        }));
+        assert!(reported.is_null());
+        let usage = ExternalUsageTrace::from_result(&json!({
+            "context_usage":snapshot, "turn_usage":turn
+        })).unwrap();
+        assert!(usage.occupancy);
+        assert_eq!(usage.context_tokens, Some(3150));
+        assert_eq!(usage.context_window, Some(32768));
+        assert_eq!(usage.scope, ExternalUsageScope::Turn);
+        assert_eq!(usage.input_tokens, Some(6000));
+        assert_eq!(usage.cached_tokens, Some(4500));
+        assert_eq!(usage.output_tokens, Some(330));
+        let only_counts = ExternalUsageTrace::from_result(&json!({"turn_usage":turn})).unwrap();
+        assert_eq!(only_counts.context_tokens, None);
+        let (turn, reported) = acp_counters("custom", &json!({"inputTokens":7000,"cachedReadTokens":5000,"outputTokens":110,"totalTokens":7110}));
+        assert!(turn.is_null());
+        let agent = ExternalUsageTrace::from_result(&json!({"reported_usage":reported})).unwrap();
+        assert_eq!(agent.scope, ExternalUsageScope::Reported);
+        assert_eq!(agent.input_tokens, Some(7000));
+        assert_eq!(agent.context_tokens, None);
+    }
+
+    #[test]
+    fn zero_usage_is_not_missing_or_a_cache_denominator() {
+        use crate::plugins::gateway::external_usage::{acp_context, acp_counters};
+        let ctx = acp_context(&json!({"used":0,"size":8192}), &Value::Null).unwrap();
+        assert!(acp_context(&json!({"used":-1,"size":8192}), &Value::Null).is_none());
+        let usage = ExternalUsageTrace::from_result(&json!({"context_usage":ctx})).unwrap();
+        assert_eq!(usage.context_tokens, Some(0));
+        assert_eq!(usage.input_tokens, None);
+        assert_eq!(usage.cached_tokens, None);
+        assert!(ExternalUsageTrace::from_result(&json!({"turn_usage":{"input":null}})).is_none());
+        let (turn, _) = acp_counters("omp", &json!({"inputTokens":900,"outputTokens":99}));
+        assert_eq!(turn["cached"], 0);
+    }
+
+    #[test]
+    fn latest_input_survives_multiple_pi_requests_and_codex_snapshots() {
+        use crate::plugins::gateway::external_usage::accumulate_pi_usage;
+        let mut total = Value::Null;
+        for input in [40, 80] {
+            accumulate_pi_usage(&mut total, &json!({"input":input,"cacheRead":20,"cacheWrite":5,"output":7}));
+        }
+        let usage = ExternalUsageTrace::from_result(&json!({"turn_usage":total})).unwrap();
+        assert_eq!(usage.context_tokens, Some(105));
+        assert_eq!(usage.input_tokens, Some(170));
+        assert_eq!(usage.cached_tokens, Some(40));
+        assert_eq!(usage.output_tokens, Some(14));
+        assert!(!usage.occupancy);
+        let last = ExternalUsageTrace::from_result(&json!({"context_usage":{
+            "input":7200,"cached":7100,"output":400,"window":64000,"source":"input"
+        }})).unwrap();
+        assert_eq!(last.scope, ExternalUsageScope::LastRequest);
+        assert_eq!(last.context_tokens, Some(7200));
+        assert_eq!(last.cached_tokens, Some(7100));
+    }
+
+    #[test]
     fn summary_retains_request_metrics_but_not_content() {
         let trace = TurnTrace {
             prompt: Some("private prompt".into()),
+            external_usage: ExternalUsageTrace::from_result(&json!({
+                "context_usage":{"input":888,"window":4096,"extra":"private metadata"},
+                "turn_usage":{"input":1240,"cached":0,"output":22,"tool":"private tool"}
+            })),
             requests: vec![ModelRequestTrace {
                 input_tokens: Some(100),
                 cached_tokens: Some(80),
@@ -889,6 +1059,11 @@ mod trace_tests {
         assert!(archived.requests[0].response.is_none());
         assert_eq!(archived.requests[0].input_tokens, Some(100));
         assert_eq!(archived.requests[0].cached_tokens, Some(80));
+        assert_eq!(archived.external_usage.as_ref().unwrap().context_tokens, Some(888));
+        assert_eq!(archived.external_usage.as_ref().unwrap().cached_tokens, Some(0));
+        let mut old = serde_json::to_value(&archived).unwrap();
+        old.as_object_mut().unwrap().remove("external_usage");
+        assert!(serde_json::from_value::<TurnTrace>(old).unwrap().external_usage.is_none());
         assert!(!serde_json::to_string(&archived).unwrap().contains("private"));
     }
 }

@@ -87,7 +87,7 @@ fn read_tail_from_file(file: &mut File, max_bytes: u64) -> std::io::Result<Strin
     }
 }
 
-fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+pub(super) fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     read_tail_from_file(&mut file, max_bytes)
 }
@@ -1991,10 +1991,18 @@ pub fn load_chat_session_history(
         }
         return None;
     }
+    pi_session_paths(agent, cwd, sid).into_iter().find_map(|path| load_matching(&path))
+}
+
+/// Match a Pi-format session by project directory and exact filename suffix.
+/// Callers also verify the session header before using any records.
+pub(super) fn pi_session_paths(agent: &str, cwd: &str, sid: &str) -> Vec<PathBuf> {
+    let Some(home) = home_dir() else { return Vec::new() };
+    let mut paths = Vec::new();
     let roots = match agent {
         "omp" => [".omp", ".pi"],
         "pi" => [".pi", ".omp"],
-        _ => return None,
+        _ => return paths,
     };
     let suffix = format!("_{sid}.jsonl");
     for root in roots {
@@ -2005,14 +2013,12 @@ pub fn load_chat_session_history(
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)) {
-                    if let Some(result) = load_matching(&path) {
-                        return Some(result);
-                    }
+                    paths.push(path);
                 }
             }
         }
     }
-    None
+    paths
 }
 
 #[cfg(test)]

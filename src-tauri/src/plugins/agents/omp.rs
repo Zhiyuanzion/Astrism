@@ -8,6 +8,7 @@ use crate::plugins::Plugin;
 
 pub const THINKING_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 pub const READONLY_TOOLS: &str = "read,grep,glob,find";
+pub(crate) const AUTO_APPROVE: &str = "--auto-approve";
 
 pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption {
@@ -49,7 +50,7 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     permissions: PERMISSIONS,
     thinking_levels: &THINKING_LEVELS,
     thinking_embedded: false,
-    supports_approvals: false,
+    supports_approvals: true,
     supports_streaming: true,
     supports_continue: true,
     continue_requires_cwd: true,
@@ -63,9 +64,10 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
 
 pub fn extra_turn_args(plugin_cfg: &AgentPluginConfig) -> Vec<String> {
     let mut args = Vec::new();
-    if resolve_permission_mode(None, plugin_cfg) == "readonly" {
-        args.push("--tools".into());
-        args.push(READONLY_TOOLS.into());
+    match resolve_permission_mode(None, plugin_cfg) {
+        "readonly" => args.extend(["--tools".into(), READONLY_TOOLS.into()]),
+        "yolo" => args.push(AUTO_APPROVE.into()),
+        _ => {}
     }
     if let Ok(extra) = split_extra_args(&plugin_cfg.extra_args) {
         args.extend(extra);

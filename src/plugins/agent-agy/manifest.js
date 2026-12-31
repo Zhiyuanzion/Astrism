@@ -39,6 +39,6 @@ export const AGENT_DEF = {
   },
   "accent": "violet",
   "icon": "compass",
-  "description": "本地 Antigravity (agy) CLI 代理插件，思考等级随模型 ID 内嵌，提供独立权限与参数配置。"
+  "description": "Antigravity (agy) · 原生 ACP 代理插件，提供独立权限与模型思考配置。"
 };
 export default buildAgentListing(AGENT_DEF);

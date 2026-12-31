@@ -44,6 +44,7 @@ pub(super) struct Codex {
     items: HashMap<String, Value>,
     last_text: String,
     tokens: Value,
+    context_usage: Value,
 }
 
 fn str_val(v: &Value) -> &str {
@@ -70,6 +71,7 @@ impl Codex {
             items: HashMap::new(),
             last_text: String::new(),
             tokens: Value::Null,
+            context_usage: Value::Null,
         }
     }
 
@@ -398,6 +400,7 @@ impl Protocol for Codex {
                         "agent_session_id": self.thread, "mode": "approval-denied",
                         "reply": "已拒绝这次请求，Codex 已结束本轮。此前执行的操作不会撤销。",
                         "actual_model": self.model, "actual_thinking": self.effort,
+                        "context_usage": self.context_usage,
                     })));
                 }
                 if v["status"] != "completed" {
@@ -415,7 +418,10 @@ impl Protocol for Codex {
                         &self.tokens,
                         &Value::Null,
                     )
-                    .map(Some);
+                    .map(|mut result| {
+                        result["context_usage"] = self.context_usage.clone();
+                        Some(result)
+                    });
             }
             _ if self.turn.is_empty() || str_val(&p["turnId"]) != self.turn => (),
             "item/started" => self.item(t, &p["item"], false),
@@ -427,7 +433,16 @@ impl Protocol for Codex {
                 json!({"delta":true,"itemId":p["itemId"]}),
             ),
             "thread/tokenUsage/updated" => {
-                self.tokens = p["tokenUsage"]["last"]["outputTokens"].clone()
+                let usage = &p["tokenUsage"];
+                let last = &usage["last"];
+                self.tokens = last["outputTokens"].clone();
+                if last["inputTokens"].is_u64() {
+                    self.context_usage = json!({
+                        "input":last["inputTokens"], "cached":last["cachedInputTokens"],
+                        "output":last["outputTokens"], "window":usage["modelContextWindow"],
+                        "source":"input", "model":self.model
+                    });
+                }
             }
             _ => (),
         }

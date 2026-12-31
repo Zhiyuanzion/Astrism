@@ -78,6 +78,39 @@ impl super::AgentAdapter for Agy {
         "agy"
     }
 
+    fn native_acp(&self) -> Option<&'static crate::commands::approvals::acp::NativeAcp> {
+        Some(&crate::commands::approvals::acp::AGY_PROFILE)
+    }
+
+    fn terminal_launch_with_config(
+        &self,
+        model: Option<&str>,
+        plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
+    ) -> Result<Vec<String>, String> {
+        let override_path = Some(plugin_cfg.cli_path.trim()).filter(|s| !s.is_empty());
+        let program = override_path
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(resolve_agy_binary);
+        let program = if program.is_absolute() {
+            program
+        } else if override_path.is_some() {
+            return Err("Antigravity CLI 路径必须是绝对路径".into());
+        } else {
+            crate::commands::herdr::find_agent_executable("agy")
+                .map(std::path::PathBuf::from)
+                .ok_or_else(|| "未找到 agy 可执行文件".to_string())?
+        };
+        if !program.is_file() {
+            return Err("未找到 agy 可执行文件".into());
+        }
+        let mut argv = vec![program.to_string_lossy().into_owned()];
+        if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            argv.push("--model".to_string());
+            argv.push(m.to_string());
+        }
+        Ok(argv)
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["antigravity"]
     }

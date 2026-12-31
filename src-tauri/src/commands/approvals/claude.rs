@@ -115,6 +115,7 @@ pub(super) async fn input(prompt: &str, images: &[PathBuf]) -> Result<Value, Str
 pub(super) struct Claude {
     session_id: String,
     model: Value,
+    context_usage: Value,
     last_text: String,
     tools: HashMap<String, String>,
     streaming_tools: HashMap<u64, (String, String, String)>,
@@ -361,6 +362,13 @@ impl Protocol for Claude {
                 if typ == "assistant" && event["message"]["model"].is_string() {
                     self.model = event["message"]["model"].clone();
                 }
+                if typ == "assistant" && event["message"]["usage"]["input_tokens"].is_u64() {
+                    self.context_usage = crate::plugins::gateway::external_usage::claude_usage(
+                        &event["message"]["usage"], &Value::Null,
+                    );
+                    self.context_usage["model"] = self.model.clone();
+                    self.context_usage["source"] = json!("input");
+                }
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
                         Some("text") if typ == "assistant" => {
@@ -430,6 +438,11 @@ impl Protocol for Claude {
                     )
                     .map(|mut result| {
                         result["thinking_text"] = json!(self.thinking);
+                        if let Some(model) = self.context_usage["model"].as_str() {
+                            let window = event["modelUsage"][model]["contextWindow"].clone();
+                            self.context_usage["window"] = window;
+                        }
+                        result["context_usage"] = self.context_usage.clone();
                         result["turn_usage"] = crate::plugins::gateway::external_usage::claude_usage(&event["usage"], &event["total_cost_usd"]);
                         Some(result)
                     });
