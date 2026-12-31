@@ -559,10 +559,14 @@ export function initMirageView(ctx, state) {
     const totalTargets = stats.total_agent_count || state.data.agents_catalog.length;
     const applied = stats.applied_agent_count ?? state.data.agents_catalog.filter((a) => a.enabled).length;
     ctx.metric("记忆", `${stats.active_items} 条 · ${applied}/${totalTargets}`);
-    ctx.status(
-      state.data.takeover_nexus ? "active" : "online",
-      `${state.data.takeover_nexus ? "已接管 Stella" : "未接管 Stella"} · 共享记忆 · ${applied}/${totalTargets} 目标`,
-    );
+    if (state.data.load_error) {
+      ctx.status("error", String(state.data.load_error).slice(0, 200));
+    } else {
+      ctx.status(
+        state.data.takeover_nexus ? "active" : "online",
+        `${state.data.takeover_nexus ? "已接管 Stella" : "未接管 Stella"} · 共享记忆 · ${applied}/${totalTargets} 目标`,
+      );
+    }
     ctx.changed();
     render();
     if (hasActiveSearch(state.search)) {
@@ -594,6 +598,8 @@ export function initMirageView(ctx, state) {
         String(health.last_error || "").trim()
       ) {
         setStatus(`LLM 合成失败（已回退本地启发归纳，未推进水位线）：${health.last_error}`, true);
+      } else if (String(latest?.note || "").includes("已回退")) {
+        setStatus(`主模型失败已回退备用模型：${latest.note}`, true);
       } else {
         setStatus(`记忆巩固完成（${modeText}）：${latest?.note || "活体记忆已更新"}`);
       }
@@ -666,11 +672,15 @@ export function initMirageView(ctx, state) {
     try {
       const next = await ctx.call("setTuning", patch);
       applySnapshot(next);
+      let previewError = "";
       if (state.previewTarget) {
-        state.previewData = await ctx.call("previewPrompt", { target: state.previewTarget }).catch(() => null);
+        state.previewData = await ctx.call("previewPrompt", { target: state.previewTarget }).catch((err) => {
+          previewError = errMsg(err);
+          return null;
+        });
         renderBody();
       }
-      setStatus("");
+      setStatus(previewError ? `设置已保存，但预览失败：${previewError}` : "", Boolean(previewError));
     } catch (err) {
       setStatus(`保存失败：${errMsg(err)}`, true);
     } finally {
@@ -684,11 +694,15 @@ export function initMirageView(ctx, state) {
     try {
       const next = await ctx.call("setAgentPolicies", patch);
       applySnapshot(next);
+      let previewError = "";
       if (state.previewTarget) {
-        state.previewData = await ctx.call("previewPrompt", { target: state.previewTarget }).catch(() => null);
+        state.previewData = await ctx.call("previewPrompt", { target: state.previewTarget }).catch((err) => {
+          previewError = errMsg(err);
+          return null;
+        });
         renderBody();
       }
-      setStatus("");
+      setStatus(previewError ? `设置已保存，但预览失败：${previewError}` : "", Boolean(previewError));
     } catch (err) {
       setStatus(`策略更新失败：${errMsg(err)}`, true);
     } finally {

@@ -20,9 +20,18 @@ export async function activate(ctx) {
     stats: {},
   };
 
+  let synthesisError = "";
+
   const applySnapshot = (payload) => {
     if (!payload || typeof payload !== "object") return;
     cachedState = { ...cachedState, ...payload };
+    if (payload.synthesis_error) synthesisError = String(payload.synthesis_error);
+    const loadError = payload.load_error ?? cachedState.load_error ?? "";
+    if (synthesisError || loadError) {
+      ctx.status("error", String(loadError || synthesisError).slice(0, 200));
+      ctx.changed();
+      return;
+    }
     const branch = cachedState.project_status?.branch || "";
     const activeReqs = (cachedState.user_requirements || []).filter((r) => r.status === "active").length;
     const dirty = (cachedState.project_status?.dirty_files || []).length;
@@ -39,8 +48,9 @@ export async function activate(ctx) {
       const next = await ctx.call("getState", cwd ? { cwd } : {});
       applySnapshot(next);
       return next;
-    } catch {
-      ctx.status("active", "双层状态就绪");
+    } catch (err) {
+      ctx.status("error", `读取 Lumen 状态失败：${String(err?.message || err)}`);
+      ctx.changed();
       return cachedState;
     }
   };
@@ -84,6 +94,7 @@ export async function activate(ctx) {
   const synthesizeProject = async (cwd, force = false) => {
     const params = typeof cwd === "object" && cwd !== null ? cwd : { ...(cwd ? { cwd } : {}), force: Boolean(force) };
     const next = await ctx.call("synthesizeProject", params);
+    synthesisError = "";
     applySnapshot(next);
     return next;
   };
@@ -98,7 +109,9 @@ export async function activate(ctx) {
             ...(Array.isArray(messages) ? { messages } : {}),
             force: Boolean(force),
           };
-    return ctx.call("synthesizeSession", params);
+    const next = await ctx.call("synthesizeSession", params);
+    synthesisError = "";
+    return next;
   };
 
   ctx.commands.register("refresh", "刷新当前项目 Lumen 状态", () => refreshProject());
@@ -161,6 +174,10 @@ export async function activate(ctx) {
   });
 
   await ctx.onNative("lumen-updated", (payload) => {
+    if (payload && typeof payload === "object" && payload.synthesis_error) {
+      applySnapshot(payload);
+      return;
+    }
     if (payload && typeof payload === "object" && payload.session_id && !payload.project_status) {
       return;
     }

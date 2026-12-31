@@ -12,6 +12,33 @@ impl super::AgentAdapter for Claude {
         "claude"
     }
 
+    fn supports_acp_extension(&self) -> bool {
+        true
+    }
+
+    fn acp_extension_launch(
+        &self,
+        cfg: &crate::plugins::agents::AgentPluginConfig,
+        mode: &str,
+    ) -> Option<crate::commands::approvals::acp::Launch> {
+        let extension = cfg.acp_adapter_path.trim();
+        if extension.is_empty() || !cfg.cli_path.trim().is_empty() {
+            return None;
+        }
+        let target = match mode {
+            "default" | "plan" | "acceptEdits" => mode,
+            _ => return None,
+        };
+        crate::commands::approvals::acp::extension_launch(extension, Some(target.to_string()))
+    }
+
+    fn acp_registry_mode(&self, mode: &str) -> Option<Option<String>> {
+        match mode {
+            "default" | "acceptEdits" | "plan" => Some(Some(mode.to_string())),
+            _ => None,
+        }
+    }
+
     fn terminal_launch(&self, model: Option<&str>) -> Vec<String> {
         let mut argv = vec!["claude".to_string()];
         if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {

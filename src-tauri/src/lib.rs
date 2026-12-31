@@ -377,6 +377,7 @@ pub fn run() {
             let initial_nexus = commands::stella::load_persisted_stella_state(&stella_state_path);
             let initial_sessions = commands::herdr::load_agent_sessions(&agent_sessions_path);
             let initial_cfg = load_persisted_config(&config_path, &initial_sessions, &initial_nexus);
+            commands::transcripts::update_custom_transcript_roots(&initial_cfg);
             let initial_mirage = plugins::mirage::load_persisted_state(
                 &mirage_state_path,
                 &initial_nexus.memories,

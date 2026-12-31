@@ -262,7 +262,21 @@ pub async fn herdr_continue_agent_session(
     let path_buf = PathBuf::from(&path);
     let target = crate::commands::transcripts::session_target(&path_buf)
         .ok_or_else(|| "找不到该会话的 agent 信息".to_string())?;
-    validate_continue_target(&target.agent, &target.session_id, &target.cwd)?;
+    let custom_acp = {
+        let cfg = state.config.read().await;
+        cfg.custom_agents
+            .iter()
+            .find(|c| c.id == normalize_agent_key(&target.agent))
+            .and_then(|c| c.adapter.as_ref())
+            .is_some_and(|a| a.transport == "acp")
+    };
+    if custom_acp {
+        if target.session_id.trim().is_empty() || target.cwd.trim().is_empty() {
+            return Err("该会话缺少 session id 或工作目录，无法续聊".to_string());
+        }
+    } else {
+        validate_continue_target(&target.agent, &target.session_id, &target.cwd)?;
+    }
     if state.agent_sessions.read().await.iter().any(|row| {
         row.transport.as_deref() == Some(ACP_TRANSPORT)
             && row.agent_session_id.as_deref() == Some(target.session_id.as_str())

@@ -407,6 +407,9 @@ pub async fn acp_registry_install(
                 directory,
                 env,
             }),
+            models: None,
+            permissions: None,
+            transcripts: None,
         }),
     };
     fs::write(dest.join(".astrism-install"), &id).map_err(err)?;

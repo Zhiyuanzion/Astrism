@@ -212,7 +212,7 @@ export default function (pi) {
     description:
       "Render an Iris visualization widget (tier: light | standard | boost) directly into the current Astrism chat stream. Pass spec, markup, or html. Max 256 MiB.",
     parameters: Type.Object({
-      tier: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("standard"), Type.Literal("boost")], { description: "Render tier (default light)" })),
+      tier: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("standard"), Type.Literal("boost")], { description: "Render tier (defaults to configured Iris tier)" })),
       widget_id: Type.Optional(Type.String({ description: "Optional stable widget id for persistence/updates" })),
       title: Type.Optional(Type.String({ description: "Optional title shown above the rendered component" })),
       spec: Type.Optional(Type.Any({ description: "ui-spec JSON AST/component tree matching iris plugin" })),

@@ -37,7 +37,7 @@ const PROBLEM_LABELS = {
 const EMPTY_CATALOG_RETRY_MS = 30_000;
 
 function resolvePicker(agent, options = []) {
-  const own = resolveAgentDef(agent, { fuzzy: true })?.picker;
+  const own = getAgentCapabilities(agent)?.picker || resolveAgentDef(agent, { fuzzy: true })?.picker;
   if (own) return own;
   // Cross-provider options may use an active plugin's custom picker. An
   // uninstalled or disabled plugin publishes no picker and cannot take over.

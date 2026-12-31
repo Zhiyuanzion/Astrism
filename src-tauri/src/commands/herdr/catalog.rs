@@ -809,19 +809,12 @@ pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> R
         "codex" => codex_catalog::load().await,
         _ => {
             if let Some(custom) = super::onboarding::installed(&state, &key).await? {
-                if custom.adapter.as_ref().is_some_and(|p| p.transport == "acp") {
-                    return match crate::commands::approvals::acp::custom_model_catalog(&state, &custom).await {
-                        Ok(catalog) => Ok(catalog),
-                        Err(err) => Ok(json!({
-                            "models": [],
-                            "thinking_embedded": false,
-                            "configured_model": null,
-                            "configured_thinking": null,
-                            "source": "ACP session/new",
-                            "problem": "failed",
-                            "warning": format!("ACP 模型目录读取失败：{err}"),
-                        })),
-                    };
+                if let Some(profile) = custom.adapter.as_ref() {
+                    match super::onboarding::manifest_catalog(profile) {
+                        Ok(Some(catalog)) => return Ok(catalog),
+                        Ok(None) => {}
+                        Err(err) => return Err(format!("插件 {} 的模型目录配置错误：{err}", custom.id)),
+                    }
                 }
             }
             Ok(json!({

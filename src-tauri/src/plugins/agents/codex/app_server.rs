@@ -538,7 +538,7 @@ pub(in crate::commands) async fn codex_turn(
         {
             apply_system_prompt(&mut cmd, Some(sys_prompt));
         }
-        apply_fast_mode(&mut cmd, plugin_cfg.fast_mode);
+        apply_fast_mode(&mut cmd, plugin_cfg.setting_bool("fast_mode"));
         let effective_prompt =
             crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
         cmd.args(["app-server", "--stdio"]);

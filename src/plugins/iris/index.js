@@ -17,7 +17,23 @@ function toBool(value, fallback = true) {
   return fallback;
 }
 
-export function activate(ctx) {
+export async function activate(ctx) {
+  const migratedKey = "hub.plugin.iris.nativeSettingsMigrated";
+  let migrated = false;
+  try { migrated = localStorage.getItem(migratedKey) === "1"; } catch {}
+  if (!migrated) {
+    let legacy = null;
+    try { legacy = JSON.parse(localStorage.getItem("hub.plugin.iris.settings") || "null"); } catch {}
+    if (legacy?.settings && typeof legacy.settings === "object") {
+      const patch = {};
+      if (["light", "standard", "boost"].includes(legacy.settings.tier)) patch.tier = legacy.settings.tier;
+      if (typeof legacy.settings.enableInChat === "boolean") patch.enableInChat = legacy.settings.enableInChat;
+      if (typeof legacy.settings.allowJsonFence === "boolean") patch.allowJsonFence = legacy.settings.allowJsonFence;
+      if (Object.keys(patch).length) await ctx.settings.update(patch);
+    }
+    try { localStorage.setItem(migratedKey, "1"); } catch {}
+  }
+
   const isChatEnabled = () => toBool(ctx.settings.get().enableInChat, true);
   const allowJsonFence = () => toBool(ctx.settings.get().allowJsonFence, true);
   const getTier = () => normalizeTier(ctx.settings.get().tier, "standard");

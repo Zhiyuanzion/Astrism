@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
 const MAX_DETAIL_BYTES: u64 = 64 * 1024 * 1024;
@@ -1111,6 +1111,60 @@ fn session_roots() -> Vec<(PathBuf, &'static str)> {
     roots
 }
 
+#[derive(Clone, Debug)]
+pub struct CustomTranscriptRoot {
+    pub agent: String,
+    pub format: &'static str,
+    pub root: PathBuf,
+}
+
+static CUSTOM_ROOTS: LazyLock<RwLock<Vec<CustomTranscriptRoot>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn resolve_custom_root(spec: &crate::models::TranscriptStoreSpec) -> Result<PathBuf, String> {
+    if spec.format != "claude" {
+        return Err(format!("暂不支持的转录格式: {}", spec.format));
+    }
+    let raw = spec.root.trim();
+    if raw.is_empty() {
+        return Err("会话目录 root 不能为空".into());
+    }
+    let path = if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        home_dir().ok_or("无法解析用户目录")?.join(rest)
+    } else {
+        PathBuf::from(raw)
+    };
+    if !path.is_absolute() {
+        return Err(format!("会话目录须为绝对路径或以 ~/ 开头: {raw}"));
+    }
+    Ok(path)
+}
+
+pub(crate) fn update_custom_transcript_roots(cfg: &crate::models::HubConfig) {
+    let mut roots: Vec<CustomTranscriptRoot> = Vec::new();
+    for custom in &cfg.custom_agents {
+        match crate::commands::herdr::onboarding::custom_transcript_spec(custom) {
+            Ok(Some(spec)) => match resolve_custom_root(&spec) {
+                Ok(root) => {
+                    if !roots.iter().any(|r| r.agent == custom.id) {
+                        roots.push(CustomTranscriptRoot { agent: custom.id.clone(), format: "claude", root });
+                    }
+                }
+                Err(err) => eprintln!("[transcripts] 自定义插件 {} 的会话目录无效: {err}", custom.id),
+            },
+            Ok(None) => {}
+            Err(err) => eprintln!("[transcripts] 自定义插件 {} 的 transcripts 声明无效: {err}", custom.id),
+        }
+    }
+    if let Ok(mut guard) = CUSTOM_ROOTS.write() {
+        *guard = roots;
+    }
+}
+
+fn custom_roots() -> Vec<CustomTranscriptRoot> {
+    CUSTOM_ROOTS.read().map(|r| r.clone()).unwrap_or_default()
+}
+
 fn collect_jsonl(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1206,22 +1260,22 @@ fn title_from_text(text: &str) -> String {
     }
 }
 
-fn peek_history(path: &Path, agent: &str, mtime: u128) -> Option<HistorySession> {
-    if agent == "kimi" { return kimi::peek(path, mtime); }
+fn peek_history(path: &Path, owner: &str, format: &str, mtime: u128) -> Option<HistorySession> {
+    if format == "kimi" { return kimi::peek(path, mtime); }
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
-    let mut row = read_history_head(&mut reader, path, agent, mtime)?;
-    if agent == "claude" && row.origin.sidechain {
+    let mut row = read_history_head(&mut reader, path, owner, format, mtime)?;
+    if format == "claude" && row.origin.sidechain {
         identity::read_claude_label(&mut row, path);
     }
     let mut file = reader.into_inner();
     row.last_message = read_tail_from_file(&mut file, MAX_LAST_MESSAGE_BYTES)
         .ok()
-        .and_then(|tail| extract_last_assistant_message(agent, &tail));
+        .and_then(|tail| extract_last_assistant_message(format, &tail));
     Some(row)
 }
 
-fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128) -> Option<HistorySession> {
+fn read_history_head(reader: impl BufRead, path: &Path, owner: &str, format: &str, mtime: u128) -> Option<HistorySession> {
     let mut session_id = String::new();
     let mut cwd = String::new();
     let mut model: Option<String> = None;
@@ -1236,7 +1290,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
     let mut member_name = None;
     // Pi and OMP can create a transcript before the first message. Only
     // discard one when we reach EOF having seen exclusively setup records.
-    let mut setup_only = matches!(agent, "pi" | "omp");
+    let mut setup_only = matches!(format, "pi" | "omp");
     // Bound the head scan by bytes: codex lines can be multi-MB system prompts.
     let mut budget: usize = 256 * 1024;
     for (idx, line) in reader.lines().enumerate() {
@@ -1257,7 +1311,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
             branch = value["gitBranch"].as_str().or_else(|| value["git"]["branch"].as_str())
                 .filter(|s| !s.trim().is_empty()).map(str::to_owned);
         }
-        match agent {
+        match format {
             "agy" => {
                 if session_id.is_empty() {
                     if let Some(id) = agy_session_id_from_path(path) {
@@ -1352,7 +1406,7 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
             _ => {
                 setup_only &= matches!(value["type"].as_str(),
                     Some("session" | "title" | "model_change" | "thinking_level_change"));
-                if agent == "claude" {
+                if format == "claude" {
                     origin.observe_claude(&value);
                     if parent_thread.is_none() {
                         parent_thread = value["parentSessionId"].as_str()
@@ -1423,8 +1477,8 @@ fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: u128
     }
     Some(HistorySession {
         parent_thread, origin, managed_id: None, member_name, children: Vec::new(), forked_from, previous: Vec::new(),
-        id: format!("{agent}:{}", path.to_string_lossy()),
-        agent: agent.to_string(),
+        id: format!("{owner}:{}", path.to_string_lossy()),
+        agent: owner.to_string(),
         session_id,
         title,
         cwd,
@@ -1675,9 +1729,16 @@ pub(super) fn list_managed_history(
             .unwrap_or_else(|| trimmed.to_lowercase())
     });
     let mut found: Vec<HistorySession> = Vec::new();
-    for (root, agent) in session_roots() {
+    let mut sources: Vec<(PathBuf, String, &'static str)> = session_roots()
+        .into_iter()
+        .map(|(root, tag)| (root, tag.to_string(), tag))
+        .collect();
+    for store in custom_roots() {
+        sources.push((store.root, store.agent, store.format));
+    }
+    for (root, agent, format) in sources {
         if let Some(f) = filter.as_deref() {
-            if !f.is_empty() && f != agent {
+            if !f.is_empty() && !f.eq_ignore_ascii_case(&agent) {
                 continue;
             }
         }
@@ -1718,7 +1779,7 @@ pub(super) fn list_managed_history(
                 .and_then(|c| c.get(&path).cloned());
             let mut entry = match cached {
                 Some((cached_mtime, entry)) if cached_mtime == mtime => entry,
-                _ => match peek_history(&path, agent, mtime) {
+                _ => match peek_history(&path, &agent, format, mtime) {
                     Some(entry) => {
                         if let Ok(mut guard) = META_CACHE.lock() {
                             guard.insert(path.clone(), (mtime, entry.clone()));
@@ -1760,8 +1821,7 @@ fn normalize_fs_path(path: &Path) -> String {
         .to_lowercase()
 }
 
-/// Agent that owns a session file, refusing paths outside the session roots.
-pub fn session_agent_for_path(path: &Path) -> Option<&'static str> {
+fn session_owner_for_path(path: &Path, custom: &[CustomTranscriptRoot]) -> Option<(String, &'static str)> {
     let candidate = normalize_fs_path(path);
     for (root, agent) in session_roots() {
         let root_norm = normalize_fs_path(&root);
@@ -1769,15 +1829,30 @@ pub fn session_agent_for_path(path: &Path) -> Option<&'static str> {
             if agent == "kimi" && !kimi::owns_session_path(path, &root) {
                 return None;
             }
-            return Some(agent);
+            return Some((agent.to_string(), agent));
+        }
+    }
+    for store in custom {
+        let root_norm = normalize_fs_path(&store.root);
+        if candidate.starts_with(&format!("{root_norm}/")) {
+            return Some((store.agent.clone(), store.format));
         }
     }
     None
 }
 
+/// Agent that owns a session file, refusing paths outside the session roots.
+pub fn session_agent_for_path(path: &Path) -> Option<String> {
+    session_owner_for_path(path, &custom_roots()).map(|(owner, _)| owner)
+}
+
+pub(super) fn session_format_for_path(path: &Path) -> Option<&'static str> {
+    session_owner_for_path(path, &custom_roots()).map(|(_, format)| format)
+}
+
 /// Delete a stored history transcript file, refusing paths outside the session roots.
 pub fn delete_history_session(path: &Path) -> Result<(), String> {
-    match session_agent_for_path(path) {
+    match session_agent_for_path(path).as_deref() {
         None => return Err("只能删除 agent 会话目录下的转录文件".to_string()),
         // Kimi's authoritative session includes state, tasks and a derived
         // session index. Removing only its wire log would corrupt the store.
@@ -1802,8 +1877,8 @@ pub struct SessionTarget {
 }
 
 pub fn session_target(path: &Path) -> Option<SessionTarget> {
-    let agent = session_agent_for_path(path)?;
-    let meta = peek_history(path, agent, mtime_ms(&std::fs::metadata(path).ok()?))?;
+    let (owner, format) = session_owner_for_path(path, &custom_roots())?;
+    let meta = peek_history(path, &owner, format, mtime_ms(&std::fs::metadata(path).ok()?))?;
     Some(SessionTarget {
         agent: meta.agent,
         session_id: meta.session_id,
@@ -1875,9 +1950,10 @@ pub fn load_session_path(
     limit: Option<usize>,
     snapshot_end: Option<u64>,
 ) -> Option<(PaneTranscript, HistoryPage)> {
-    let agent = session_agent_for_path(path)?;
+    let (owner, format) = session_owner_for_path(path, &custom_roots())?;
+    let agent = format;
     if path.extension()?.to_str()? != "jsonl" { return None; }
-    let meta = peek_history(path, agent, mtime_ms(&std::fs::metadata(path).ok()?))?;
+    let meta = peek_history(path, &owner, format, mtime_ms(&std::fs::metadata(path).ok()?))?;
     // When `limit` is None (default initial open), load the full conversation without
     // truncating to 400 turns; explicit `limit: Some(n)` keeps bounded paging.
     let effective_limit = limit.map(|n| n.clamp(MAX_TURNS, MAX_PAGE_TURNS));
@@ -1894,7 +1970,7 @@ pub fn load_session_path(
         path.to_path_buf()
     };
     let (text, end, byte_clipped) = read_with_history(&read_path, snapshot_end, max_bytes, &previous,
-        |p| session_agent_for_path(p) == Some("codex"))?;
+        |p| session_agent_for_path(p).as_deref() == Some("codex"))?;
     let mut parsed = parse_for(agent, &text);
     let total = parsed.turns.len();
     if total == 0 { return None; }
@@ -1913,7 +1989,7 @@ pub fn load_session_path(
         detail: HerdrConversationDetail {
             id: String::new(),
             title: meta.title,
-            agent_type: agent.to_string(),
+            agent_type: owner,
             model: parsed.model.or(meta.model),
             total_turns: total,
             turns: parsed.turns,
@@ -1991,7 +2067,101 @@ pub fn load_chat_session_history(
         }
         return None;
     }
+    if let Some(candidates) = custom_session_candidates(&custom_roots(), agent, sid) {
+        return candidates.into_iter().find_map(|path| load_matching(&path));
+    }
     pi_session_paths(agent, cwd, sid).into_iter().find_map(|path| load_matching(&path))
+}
+
+fn custom_session_candidates(
+    custom: &[CustomTranscriptRoot],
+    agent: &str,
+    sid: &str,
+) -> Option<Vec<PathBuf>> {
+    let store = custom.iter().find(|s| s.agent.eq_ignore_ascii_case(agent))?;
+    let mut files = Vec::new();
+    collect_jsonl(&store.root, 0, 8, &mut files);
+    Some(files.into_iter().filter(|p| claude_file_matches(p, sid)).collect())
+}
+
+#[cfg(test)]
+mod custom_transcript_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture_session(sid: &str) -> Vec<String> {
+        vec![
+            json!({"type": "workspace-directories", "sessionId": sid}).to_string(),
+            json!({"type": "runtime-config", "sessionId": sid, "model": "auto", "timestamp": 1798365637960_u64}).to_string(),
+            json!({"type": "attachment", "sessionId": sid}).to_string(),
+            json!({"type": "user", "uuid": "u1", "sessionId": sid, "cwd": "D:/proj", "gitBranch": "main",
+                "timestamp": "2026-12-27T08:00:00.000Z", "message": {"role": "user", "content": [{"type": "text", "text": "检查 Qoder 历史加载"}]}}).to_string(),
+            json!({"type": "assistant", "uuid": "a1", "sessionId": sid, "cwd": "D:/proj", "timestamp": "2026-12-27T08:00:05.000Z",
+                "message": {"role": "assistant", "model": "qmodel_latest", "content": [{"type": "text", "text": "历史内容已恢复"}]}}).to_string(),
+        ]
+    }
+
+    #[test]
+    fn custom_claude_store_matches_owner_parses_and_links_managed_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_root = dir.path().join("projects");
+        let slug_dir = store_root.join("D--proj");
+        std::fs::create_dir_all(&slug_dir).unwrap();
+        let sid = "11111111-2222-3333-4444-555555555555";
+        let path = slug_dir.join(format!("{sid}.jsonl"));
+        std::fs::write(&path, fixture_session(sid).join("\n")).unwrap();
+
+        let custom = vec![CustomTranscriptRoot {
+            agent: "ext-test-qoder".into(),
+            format: "claude",
+            root: store_root.clone(),
+        }];
+
+        assert_eq!(session_owner_for_path(&path, &custom), Some(("ext-test-qoder".to_string(), "claude")));
+        assert_eq!(session_owner_for_path(&path, &[]), None);
+
+        let candidates = custom_session_candidates(&custom, "EXT-TEST-QODER", sid).unwrap();
+        assert_eq!(candidates, vec![path.clone()]);
+        assert!(custom_session_candidates(&custom, "other-agent", sid).is_none());
+
+        let mut row = peek_history(&path, "ext-test-qoder", "claude", 100).unwrap();
+        assert_eq!(row.agent, "ext-test-qoder");
+        assert_eq!(row.session_id, sid);
+        assert_eq!(row.cwd, "D:/proj");
+        assert_eq!(row.title, "检查 Qoder 历史加载");
+        assert_eq!(row.model.as_deref(), Some("auto"));
+        assert!(row.last_message.as_deref().is_some_and(|m| m.contains("历史内容已恢复")));
+
+        let mut chats = vec![AgentChatSession {
+            id: "chat-qoder-1".into(),
+            agent: "ext-test-qoder".into(),
+            cwd: "D:/proj".into(),
+            agent_session_id: Some(sid.into()),
+            ..Default::default()
+        }];
+        link_managed(std::slice::from_mut(&mut row), &mut chats);
+        assert_eq!(row.managed_id.as_deref(), Some("chat-qoder-1"));
+
+        let parsed = parse_for("claude", &fixture_session(sid).join("\n"));
+        assert_eq!(parsed.session_id.as_deref(), Some(sid));
+        assert!(parsed.turns.iter().any(|t| t.role == "assistant"));
+        assert!(parsed.turns.iter().any(|t| t.role == "user"));
+        assert_eq!(parsed.model.as_deref(), Some("qmodel_latest"));
+    }
+
+    #[test]
+    fn custom_store_root_rejects_non_claude_or_relative_paths() {
+        let abs = if cfg!(windows) { "C:/qoder/projects" } else { "/tmp/qoder/projects" };
+        assert!(resolve_custom_root(&crate::models::TranscriptStoreSpec {
+            format: "pi".into(), root: abs.into(),
+        }).is_err());
+        assert!(resolve_custom_root(&crate::models::TranscriptStoreSpec {
+            format: "claude".into(), root: "relative/projects".into(),
+        }).is_err());
+        assert!(resolve_custom_root(&crate::models::TranscriptStoreSpec {
+            format: "claude".into(), root: "~/custom-projects".into(),
+        }).unwrap().is_absolute());
+    }
 }
 
 /// Match a Pi-format session by project directory and exact filename suffix.
@@ -2025,11 +2195,11 @@ pub(super) fn pi_session_paths(agent: &str, cwd: &str, sid: &str) -> Vec<PathBuf
 pub(crate) fn check_fixture_fork(root: &Path, parent: &str, child: &str) {
     let mut files = Vec::new();
     collect_jsonl(root, 0, 6, &mut files);
-    let mut rows: Vec<_> = files.iter().filter_map(|p| peek_history(p,"codex",0)).collect();
+    let mut rows: Vec<_> = files.iter().filter_map(|p| peek_history(p,"codex","codex",0)).collect();
     link_segments(&mut rows);
     let mut hit = false;
     for file in files {
-        let Some(info) = peek_history(&file, "codex", 0) else { continue; };
+        let Some(info) = peek_history(&file, "codex", "codex", 0) else { continue; };
         if info.session_id != child { continue; }
         let parsed = parse_codex(&read_tail(&file, MAX_DETAIL_BYTES).unwrap());
         let inline = parsed.turns.iter().any(|t| t.role == "user");

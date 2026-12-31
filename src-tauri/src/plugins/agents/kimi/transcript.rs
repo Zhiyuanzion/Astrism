@@ -48,7 +48,7 @@ pub(super) fn collect(root: &Path, files: &mut Vec<PathBuf>) {
         for session in sessions.flatten() {
             if !session.file_type().is_ok_and(|t| t.is_dir()) { continue }
             let path = wire_path(&session.path());
-            if path.is_file() && session_agent_for_path(&path) == Some("kimi") { files.push(path); }
+            if path.is_file() && session_agent_for_path(&path).as_deref() == Some("kimi") { files.push(path); }
         }
     }
 }
@@ -63,7 +63,7 @@ pub(super) fn find(sid: &str, cwd: Option<&str>) -> Option<PathBuf> {
     for workspace in std::fs::read_dir(root()?).ok()?.flatten() {
         if !workspace.file_type().is_ok_and(|t| t.is_dir()) { continue }
         let path = wire_path(&workspace.path().join(sid));
-        if !path.is_file() || session_agent_for_path(&path) != Some("kimi") { continue; }
+        if !path.is_file() || session_agent_for_path(&path).as_deref() != Some("kimi") { continue; }
         let Some(meta) = state(&path) else { continue };
         if cwd.is_some_and(|expected| {
             meta["cwd"].as_str().is_none_or(|actual| normalize_fs_path(Path::new(expected)) != normalize_fs_path(Path::new(actual)))

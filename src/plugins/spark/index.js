@@ -56,8 +56,10 @@ export async function activate(ctx) {
       if (next && typeof next === "object") {
         state.data = { ...state.data, ...next };
       }
-    } catch {
-      // Keep prior state snapshot on transient failures.
+    } catch (err) {
+      ctx.status("error", `读取 Spark 状态失败：${String(err?.message || err)}`);
+      ctx.changed();
+      return;
     }
     updateStatus();
     ctx.changed();

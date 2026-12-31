@@ -567,10 +567,17 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
         const fields = item.manifest.fields || [];
         for (const [key, value] of Object.entries(settings)) {
           const field = fields.find((f) => f.key === key);
-          if (!field || (field.type === "password" && !item.native)) throw Error("未声明的设置 " + key);
+          if (!field) {
+            if (!item.native) throw Error("未声明的设置 " + key);
+            continue;
+          }
+          if (field.type === "password" && !item.native) throw Error("未声明的设置 " + key);
           if (
             field.type === "number"
-              ? !Number.isInteger(value) || value < field.min || value > field.max
+              ? typeof value !== "number" ||
+                !Number.isFinite(value) ||
+                (field.min !== undefined && value < field.min) ||
+                (field.max !== undefined && value > field.max)
               : field.type === "checkbox"
                 ? typeof value !== "boolean"
                 : typeof value !== "string"

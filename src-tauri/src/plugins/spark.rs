@@ -727,48 +727,52 @@ fn parse_bool_field(v: &Value) -> Option<bool> {
 }
 
 fn configure_patch(cfg: &mut PluginConfig, patch: Value) -> Result<(), String> {
-    let Some(obj) = patch.as_object() else {
-        return Err("插件设置格式不正确".to_string());
-    };
+    let obj = patch.as_object().ok_or_else(|| "插件设置格式不正确".to_string())?;
     let mut next = cfg.spark.clone();
-    if let Some(v) = obj.get("mode") {
-        let raw = v
-            .as_str()
-            .ok_or_else(|| "mode 必须为 efficient 或 boost".to_string())?;
-        next.mode = parse_mode(raw)?;
-    }
-    if let Some(v) = obj.get("efficient_model") {
-        next.efficient_model = v.as_str().ok_or("Efficient 模型必须为文本")?.trim().to_owned();
-    }
-    if let Some(v) = obj.get("takeover_codex") {
-        next.takeover_codex =
-            parse_bool_field(v).ok_or_else(|| "takeover_codex 必须为 true 或 false".to_string())?;
-    }
-    if let Some(v) = obj.get("timeout_secs") {
-        let secs = v
-            .as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-            .ok_or_else(|| "timeout_secs 必须为整数".to_string())?;
-        next.timeout_secs = secs.clamp(5, 90);
-    }
     for (k, v) in obj {
-        if let Some(raw_agent) = k.strip_prefix("agent_") {
-            if let Some(enabled) = parse_bool_field(v) {
+        match k.as_str() {
+            "mode" => {
+                let raw = v.as_str().ok_or_else(|| "mode 必须为 efficient 或 boost".to_string())?;
+                next.mode = parse_mode(raw)?;
+            }
+            "efficient_model" => {
+                next.efficient_model = v.as_str().ok_or("Efficient 模型必须为文本")?.trim().to_owned();
+            }
+            "takeover_codex" => {
+                next.takeover_codex = parse_bool_field(v).ok_or_else(|| "takeover_codex 必须为 true 或 false".to_string())?;
+            }
+            "timeout_secs" => {
+                let secs = v
+                    .as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                    .ok_or_else(|| "timeout_secs 必须为整数".to_string())?;
+                if !(5..=90).contains(&secs) {
+                    return Err(format!("timeout_secs 必须在 5 到 90 秒之间（收到 {secs}）"));
+                }
+                next.timeout_secs = secs;
+            }
+            "agent_policies" => {
+                let map = v.as_object().ok_or_else(|| "agent_policies 必须是对象".to_string())?;
+                for (agent, value) in map {
+                    let enabled = parse_bool_field(value)
+                        .ok_or_else(|| format!("agent_policies.{agent} 必须为 true 或 false"))?;
+                    let canon = canonical_agent_key(agent);
+                    if canon.trim().is_empty() {
+                        return Err("agent_policies 中存在空的 Agent 名称".to_string());
+                    }
+                    next.agent_policies.insert(canon, enabled);
+                }
+            }
+            _ if k.starts_with("agent_") => {
+                let raw_agent = k.trim_start_matches("agent_");
+                if raw_agent.trim().is_empty() {
+                    return Err(format!("Spark 不支持设置项 {k}"));
+                }
+                let enabled = parse_bool_field(v).ok_or_else(|| format!("{k} 必须为 true 或 false"))?;
                 let canon = canonical_agent_key(raw_agent);
-                if !canon.is_empty() {
-                    next.agent_policies.insert(canon, enabled);
-                }
+                next.agent_policies.insert(canon, enabled);
             }
-        }
-    }
-    if let Some(map) = obj.get("agent_policies").and_then(|v| v.as_object()) {
-        for (k, v) in map {
-            if let Some(enabled) = parse_bool_field(v) {
-                let canon = canonical_agent_key(k);
-                if !canon.is_empty() {
-                    next.agent_policies.insert(canon, enabled);
-                }
-            }
+            _ => return Err(format!("Spark 不支持设置项 {k}")),
         }
     }
     cfg.spark = next;
@@ -1106,6 +1110,20 @@ fn efficient_uses_only_its_configured_model() {
     assert_eq!(selected_prediction_model(&cfg.spark, MODE_BOOST, Some(&context), main), Some("provider/actual/boost"));
     configure_patch(&mut cfg, json!({"efficient_model":""})).unwrap();
     assert_eq!(selected_prediction_model(&cfg.spark, MODE_EFFICIENT, None, main), None);
+}
+
+#[test]
+fn spark_configure_rejects_invalid_values_loudly() {
+    let mut cfg = PluginConfig::default();
+    assert!(configure_patch(&mut cfg, json!({"timeout_secs": 2})).is_err());
+    assert!(configure_patch(&mut cfg, json!({"timeout_secs": 999})).is_err());
+    assert!(configure_patch(&mut cfg, json!({"agent_codex": "maybe"})).is_err());
+    assert!(configure_patch(&mut cfg, json!({"agent_policies": {"codex": "nope"}})).is_err());
+    assert!(configure_patch(&mut cfg, json!({"agent_policies": true})).is_err());
+    assert!(configure_patch(&mut cfg, json!({"unknown_key": 1})).is_err());
+    assert_eq!(cfg.spark.timeout_secs, default_timeout_secs());
+    configure_patch(&mut cfg, json!({"timeout_secs": 45, "agent_codex": true})).unwrap();
+    assert_eq!(cfg.spark.timeout_secs, 45);
 }
 
 /// Efficient mode uses the independently configured lightweight model and

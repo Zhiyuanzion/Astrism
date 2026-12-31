@@ -15,19 +15,18 @@ pub mod aureole;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AgentPluginConfig {
     pub permission_mode: String,
     pub default_thinking: String,
     pub cli_path: String,
     pub acp_adapter_path: String,
     pub force_legacy_connection: bool,
-    pub fast_mode: bool,
     pub allowed_tools: String,
     pub disallowed_tools: String,
     pub extra_args: String,
-    pub lsp_servers: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub settings: std::collections::BTreeMap<String, Value>,
 }
 
 impl Default for AgentPluginConfig {
@@ -38,12 +37,74 @@ impl Default for AgentPluginConfig {
             cli_path: String::new(),
             acp_adapter_path: String::new(),
             force_legacy_connection: false,
-            fast_mode: false,
             allowed_tools: String::new(),
             disallowed_tools: String::new(),
             extra_args: String::new(),
-            lsp_servers: String::new(),
+            settings: std::collections::BTreeMap::new(),
         }
+    }
+}
+
+impl AgentPluginConfig {
+    pub fn setting_bool(&self, key: &str) -> bool {
+        self.settings.get(key).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub fn setting_str(&self, key: &str) -> &str {
+        self.settings.get(key).and_then(Value::as_str).unwrap_or("")
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentPluginConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct Raw {
+            permission_mode: String,
+            default_thinking: String,
+            cli_path: String,
+            acp_adapter_path: String,
+            force_legacy_connection: bool,
+            allowed_tools: String,
+            disallowed_tools: String,
+            extra_args: String,
+            settings: std::collections::BTreeMap<String, Value>,
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, Value>,
+        }
+        impl Default for Raw {
+            fn default() -> Self {
+                let d = AgentPluginConfig::default();
+                Self {
+                    permission_mode: d.permission_mode,
+                    default_thinking: d.default_thinking,
+                    cli_path: d.cli_path,
+                    acp_adapter_path: d.acp_adapter_path,
+                    force_legacy_connection: d.force_legacy_connection,
+                    allowed_tools: d.allowed_tools,
+                    disallowed_tools: d.disallowed_tools,
+                    extra_args: d.extra_args,
+                    settings: d.settings,
+                    extra: std::collections::BTreeMap::new(),
+                }
+            }
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let mut settings = raw.settings;
+        for (key, value) in raw.extra {
+            settings.entry(key).or_insert(value);
+        }
+        Ok(Self {
+            permission_mode: raw.permission_mode,
+            default_thinking: raw.default_thinking,
+            cli_path: raw.cli_path,
+            acp_adapter_path: raw.acp_adapter_path,
+            force_legacy_connection: raw.force_legacy_connection,
+            allowed_tools: raw.allowed_tools,
+            disallowed_tools: raw.disallowed_tools,
+            extra_args: raw.extra_args,
+            settings,
+        })
     }
 }
 
@@ -91,18 +152,18 @@ impl AgentsConfig {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct AgentPluginPatch {
     pub permission_mode: Option<String>,
     pub default_thinking: Option<String>,
     pub cli_path: Option<String>,
     pub acp_adapter_path: Option<String>,
     pub force_legacy_connection: Option<bool>,
-    pub fast_mode: Option<bool>,
     pub allowed_tools: Option<String>,
     pub disallowed_tools: Option<String>,
     pub extra_args: Option<String>,
-    pub lsp_servers: Option<String>,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -275,11 +336,11 @@ impl AgentPackage {
                 }
             }
             for f in fields {
-                if !matches!(f["key"].as_str(), Some("permission_mode" | "default_thinking" |
-                    "cli_path" | "acp_adapter_path" | "force_legacy_connection" | "fast_mode" |
-                    "allowed_tools" | "disallowed_tools" | "extra_args"))
+                let valid_key = f["key"].as_str().is_some_and(|k| !k.is_empty() && k.len() <= 64
+                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+                if !valid_key
                     || f["label"].as_str().is_none()
-                    || !matches!(f["type"].as_str(), Some("text" | "checkbox" | "select")) {
+                    || !matches!(f["type"].as_str(), Some("text" | "checkbox" | "select" | "number")) {
                     return Err("适配器设置字段格式错误".into());
                 }
             }
@@ -341,7 +402,7 @@ pub fn capabilities_value(spec: &AgentPluginSpec, cfg: &AgentPluginConfig) -> Va
         "mcp_transport": spec.mcp_transport,
         "default_permission": default_permission,
         "default_thinking": cfg.default_thinking.trim(),
-        "fast_mode": cfg.fast_mode,
+        "settings": cfg.settings,
     })
 }
 
@@ -352,18 +413,22 @@ pub fn capabilities_for(agent: &str, all: &super::PluginConfig) -> Option<Value>
 }
 
 pub fn settings_value(cfg: &AgentPluginConfig) -> Value {
-    json!({
+    let mut out = json!({
         "permission_mode": cfg.permission_mode,
         "default_thinking": cfg.default_thinking,
         "cli_path": cfg.cli_path,
         "acp_adapter_path": cfg.acp_adapter_path,
         "force_legacy_connection": cfg.force_legacy_connection,
-        "fast_mode": cfg.fast_mode,
         "allowed_tools": cfg.allowed_tools,
         "disallowed_tools": cfg.disallowed_tools,
         "extra_args": cfg.extra_args,
-        "lsp_servers": cfg.lsp_servers,
-    })
+    });
+    if let Some(obj) = out.as_object_mut() {
+        for (k, v) in &cfg.settings {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    out
 }
 
 /// Flags that must never be smuggled in via `extra_args` because they override
@@ -501,13 +566,6 @@ pub fn apply_patch(
     if let Some(force_legacy) = patch.force_legacy_connection {
         cfg.force_legacy_connection = force_legacy;
     }
-    if let Some(fast_mode) = patch.fast_mode {
-        if spec.agent_key == "codex" {
-            cfg.fast_mode = fast_mode;
-        } else if fast_mode {
-            return Err("只有 Codex 支持快速模式".into());
-        }
-    }
     if let Some(allowed) = patch.allowed_tools {
         let allowed = allowed.trim();
         let _ = csv_tools(allowed)?;
@@ -518,10 +576,14 @@ pub fn apply_patch(
         let _ = csv_tools(disallowed)?;
         cfg.disallowed_tools = disallowed.to_string();
     }
-    if let Some(raw) = patch.lsp_servers {
-        if spec.agent_key == "native" {
-            cfg.lsp_servers = crate::commands::aureole_agent::lsp::normalize_config(&raw)?;
-        } else if !raw.trim().is_empty() { return Err("只有 Aureole 支持此 LSP 配置".into()); }
+    for (key, value) in &patch.extra {
+        if key.is_empty() || key.len() > 64 {
+            return Err("插件自定义配置项名称无效".into());
+        }
+        match crate::commands::agents::adapter_for(spec.agent_key).normalize_setting(key, value)? {
+            Some(v) => { cfg.settings.insert(key.clone(), v); }
+            None => { cfg.settings.remove(key); }
+        }
     }
     if let Some(extra_args) = patch.extra_args {
         let extra_args = extra_args.trim();
@@ -561,4 +623,35 @@ pub fn resolve_thinking<'a>(
     }
     let fallback = plugin_cfg.default_thinking.trim();
     (!fallback.is_empty()).then_some(fallback)
+}
+
+#[cfg(test)]
+mod generic_setting_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_settings_migrate_and_patch_through_generic_api() {
+        let legacy: AgentPluginConfig = serde_json::from_value(json!({
+            "fast_mode": true,
+            "lsp_servers": "{\"rust\":{}}"
+        }))
+        .unwrap();
+        assert!(legacy.setting_bool("fast_mode"));
+        assert_eq!(settings_value(&legacy)["fast_mode"], json!(true));
+
+        let mut codex_cfg = AgentPluginConfig::default();
+        let patch: AgentPluginPatch = serde_json::from_value(json!({ "fast_mode": true })).unwrap();
+        apply_patch(&codex::SPEC, &mut codex_cfg, patch).unwrap();
+        assert!(codex_cfg.setting_bool("fast_mode"));
+
+        let mut native_cfg = AgentPluginConfig::default();
+        let bad_lsp: AgentPluginPatch = serde_json::from_value(json!({ "lsp_servers": 42 })).unwrap();
+        assert!(apply_patch(&aureole::SPEC, &mut native_cfg, bad_lsp).is_err());
+
+        let good_lsp: AgentPluginPatch = serde_json::from_value(json!({
+            "lsp_servers": "[{\"language\":\"rust\",\"extensions\":[\"rs\"],\"program\":\"rust-analyzer\"}]"
+        })).unwrap();
+        apply_patch(&aureole::SPEC, &mut native_cfg, good_lsp).unwrap();
+        assert!(settings_value(&native_cfg)["lsp_servers"].is_string());
+    }
 }

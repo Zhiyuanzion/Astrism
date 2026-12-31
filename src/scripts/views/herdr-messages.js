@@ -1322,10 +1322,18 @@ export function renderChatEntryHtml(entry, index, bodies, editable, options = {}
   if (kind === "error" && entry.retryPrompt) {
     const cancelled = entry.content.startsWith("本轮已停止");
     const sourceCtx = { agent: entry.agent || options?.agent, model: entry.model || options?.model };
+    const sid = options?.sessionId || "";
+    if (cancelled) {
+      const parts = entry.parts?.length ? entry.parts : (entry.partial ? [{ kind: "text", text: entry.partial }] : []);
+      const html = parts.map(part => partHtml(part, entry.finishedTools || [], bodies, false, sid)).join("");
+      const cards = changeCards(withTrailFiles(entry.finishedTools?.filter(Boolean), entry.trailFiles, entry.trailCwd), sourceCtx);
+      const textForEnhance = parts.filter(p => p?.kind === "text" && p.text).map(p => p.text).join("\n\n") || entry.partial || "";
+      return `<div class="turn-assistant turn-paused" data-role="assistant" data-src="log" data-idx="${index}">${html}${cards}${msgActionsHtml({ enhance: canOfferIrisEnhance(textForEnhance, parts) })}<div class="turn-paused-hint">已暂停</div></div>`;
+    }
     const toolCards = changeCards(withTrailFiles(entry.finishedTools?.filter(Boolean), entry.trailFiles, entry.trailCwd), sourceCtx);
-    const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies, false, options?.sessionId || "")).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";
-    return `<div class="msg-error${partial || toolCards ? " herdr-has-partial" : ""}${cancelled ? " herdr-cancelled" : ""}" role="${cancelled ? "status" : "alert"}">
-      <span>${escapeHtml(entry.content)}</span><button type="button" data-msg-retry>${cancelled ? "重新发送" : "重试"}</button>
+    const partial = entry.parts?.length ? '<div class="herdr-partial">' + entry.parts.map(part => partHtml(part, entry.finishedTools, bodies, false, sid)).join("") + '</div>' : entry.partial ? `<details class="herdr-partial"><summary>查看未完成的回复</summary><pre>${escapeHtml(entry.partial)}</pre></details>` : "";
+    return `<div class="msg-error${partial || toolCards ? " herdr-has-partial" : ""}" role="alert">
+      <span>${escapeHtml(entry.content)}</span><button type="button" data-msg-retry>重试</button>
       ${partial}${toolCards}
     </div>`;
   }

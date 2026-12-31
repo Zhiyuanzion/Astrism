@@ -290,7 +290,7 @@ pub(in crate::commands) fn recover_pending_codex(chats: &mut [AgentChatSession])
             {
                 continue;
             }
-            if let Some(row) = peek_history(&path, "codex", 0) {
+            if let Some(row) = peek_history(&path, "codex", "codex", 0) {
                 rows.push(row);
             }
         }

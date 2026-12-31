@@ -523,13 +523,13 @@ pub(crate) async fn lsp_query_shared(
 ) -> Result<String, String> {
     let servers = {
         let cfg = state.config.read().await;
-        cfg.plugins.agent_config("native").lsp_servers
+        cfg.plugins.agent_config("native").setting_str("lsp_servers").to_string()
     };
     lsp::query(cwd, &servers, args).await.map(compact)
 }
 
 pub(crate) fn lsp_available_shared(cfg: &plugins::PluginConfig, cwd: &str) -> bool {
-    lsp::available(&cfg.agent_config("native").lsp_servers, cwd)
+    lsp::available(cfg.agent_config("native").setting_str("lsp_servers"), cwd)
 }
 
 pub(crate) const HASHLINE_INSTRUCTION: &str = hashline::INSTRUCTION;
@@ -659,7 +659,7 @@ async fn base_call(state: &AppState, session: &AgentChatSession, name: &str, mut
         let config = {
             let cfg = state.config.read().await;
             super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
-            cfg.plugins.agent_config("native").lsp_servers
+            cfg.plugins.agent_config("native").setting_str("lsp_servers").to_string()
         };
         return lsp::query(&session.cwd, &config, args).await.map(compact);
     }
@@ -1010,7 +1010,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     if !cfg.is_plugin_disabled("lumen") { defs.push(context::history_definition()); }
     let mut defs = filter_defs(defs, &plugin_cfg, readonly)?;
     defs.retain(|d|policy.allows(d["function"]["name"].as_str().unwrap_or_default()));
-    if !lsp::available(&plugin_cfg.lsp_servers,&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
+    if !lsp::available(plugin_cfg.setting_str("lsp_servers"),&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
     // Hypernova is restricted to its phase-specific catalog, not a deferred
     // general catalog that might later activate Iris or delegation tools.
     let mut catalog=if matches!(policy,RunPolicy::Normal){context::Catalog::new(defs,&plugin_cfg)}
@@ -1420,7 +1420,7 @@ async fn headless_inner(
     // Configured LSP is a local executable, not a network/OS sandbox. Keep
     // autonomous read-only Hypernova workers to built-in reads.
     if hypernova_worker{defs.retain(|d|d["function"]["name"]!="lsp_query");}
-    if !lsp::available(&plugin_cfg.lsp_servers,&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
+    if !lsp::available(plugin_cfg.setting_str("lsp_servers"),&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
     let _ = plugins::gateway::warm_context_window(&state.http, &cfg, &model).await;
     let budget = context::Budget::for_model(&cfg,&model);
     let lumen_scope = if !cfg.is_plugin_disabled("lumen") {

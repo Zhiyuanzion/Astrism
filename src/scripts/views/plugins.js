@@ -112,7 +112,7 @@ function settingsHtml(item) {
         const secret = f.type === "password",
           configured = secret && item.settings[f.presence];
         const value = secret ? "" : (item.settings[f.key] ?? f.default ?? "");
-        const inlineHint = item.def.local || ["synthesis_provider", "fast_mode", "takeover_codex"].includes(f.key);
+        const inlineHint = item.def.local || f.inlineHint === true;
         const hintTitle = f.hint && !inlineHint ? ` title="${esc(f.hint)}"` : "";
         if (f.type === "checkbox") {
           const checked = value === true || String(value).trim().toLowerCase() === "true";

@@ -42,7 +42,9 @@ pub(crate) fn persist_config(state: &AppState, cfg: &HubConfig) -> Result<(), St
         std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("序列化配置失败: {e}"))?;
-    write_atomic(&state.config_path, json.as_bytes()).map_err(|e| format!("写入配置文件失败: {e}"))
+    write_atomic(&state.config_path, json.as_bytes()).map_err(|e| format!("写入配置文件失败: {e}"))?;
+    crate::commands::transcripts::update_custom_transcript_roots(cfg);
+    Ok(())
 }
 
 // Only the shell's fields cross the general config IPC. Native plugin secrets

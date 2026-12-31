@@ -214,7 +214,7 @@
 .msg-error.herdr-has-partial { flex-wrap:wrap; }
 .herdr-partial { flex-basis:100%; min-width:0; max-width:100%; color:var(--ink-soft); }
 .herdr-partial pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; }
-.msg-error.herdr-cancelled { color:var(--ink-soft); background:var(--surface-subtle); }
+.turn-paused-hint { font-size:12px; line-height:1.5; color:var(--ink-muted); }
 .harness-main { container:herdr-panel / inline-size; }
 @container herdr-panel (max-width:590px) {
   .harness-topbar { padding:0 8px; gap:6px; }

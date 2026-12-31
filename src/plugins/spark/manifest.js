@@ -52,6 +52,7 @@ export default {
     },
     {
       key: "takeover_codex",
+      inlineHint: true,
       label: "接管 Codex 原生输入预测设置",
       hint: "同步管理 ~/.codex/config.toml 中的 [desktop] composer-predictions-enabled，停用插件时自动恢复原值",
       type: "checkbox",

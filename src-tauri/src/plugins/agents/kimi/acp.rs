@@ -7,7 +7,6 @@ pub(crate) static PROFILE: NativeAcp = NativeAcp {
         .err().unwrap_or_else(|| "Kimi Code ACP 不支持当前插件参数，请使用 Kimi 原生配置".into()),
     prefer_resume: true,
     reuse_mode_changes: true,
-    thinking_optional: true,
     auth_message: "请先在终端执行 kimi login，再继续 Kimi Code 对话。",
     busy_code: "turn.agent_busy",
     busy_message: "Kimi Code 正在执行后台任务，当前消息未提交；可在任务结束后继续。",
@@ -25,7 +24,7 @@ pub(super) fn launch(override_path: Option<&str>, mode: &str) -> Option<Launch> 
         _ => return None,
     };
     argv.push("acp".into());
-    Some(Launch { registry: None, argv, mode })
+    Some(Launch { registry: None, argv, mode: mode.map(str::to_string) })
 }
 
 /// Kimi models advertise different thinking choices, so only attach the

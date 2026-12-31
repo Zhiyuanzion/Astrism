@@ -2,6 +2,50 @@
 use super::{apply_patch, capabilities_value, settings_value, AgentPluginSpec, PermissionOption};
 use crate::plugins::Plugin;
 
+pub static AUREOLE_ADAPTER: AureoleAdapter = AureoleAdapter;
+pub struct AureoleAdapter;
+
+impl crate::commands::agents::AgentAdapter for AureoleAdapter {
+    fn key(&self) -> &'static str {
+        "native"
+    }
+
+    fn terminal_launch(&self, _model: Option<&str>) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn turn_argv(
+        &self,
+        _spec: &crate::commands::agents::TurnSpec,
+        _pi_entry: Option<&str>,
+        _pi_ext: Option<&std::path::Path>,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn parse_turn_output(
+        &self,
+        _stdout: &str,
+        _fallback_session: Option<&str>,
+        fallback: &crate::commands::herdr::AgentTurnResult,
+    ) -> crate::commands::herdr::AgentTurnResult {
+        fallback.clone()
+    }
+
+    fn normalize_setting(
+        &self,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, String> {
+        if key == "lsp_servers" {
+            let raw = value.as_str().ok_or("LSP 配置必须是字符串")?;
+            let normalized = crate::commands::aureole_agent::lsp::normalize_config(raw)?;
+            return Ok(Some(serde_json::json!(normalized)));
+        }
+        crate::commands::agents::default_normalize_setting(value)
+    }
+}
+
 pub const PERMISSIONS: &[PermissionOption] = &[
     PermissionOption { value: "confirm", label: "变更审批", hint: "查询自动执行；文件写入、命令或插件变更仅本次确认", danger: false },
     PermissionOption { value: "acceptEdits", label: "自动编辑", hint: "文件写入自动执行，命令、插件变更和派发仍需确认", danger: false },

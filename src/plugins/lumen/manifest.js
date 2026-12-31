@@ -56,6 +56,7 @@ export default {
     },
     {
       key: "synthesis_provider",
+      inlineHint: true,
       label: "合成提供方",
       hint: "选择 CLI 表示允许将现有合成上下文交给所选官方客户端及其账号处理；不启用工具或保存会话。Magpie 仍为默认。",
       type: "select",

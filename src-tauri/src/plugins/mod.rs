@@ -5,6 +5,7 @@ mod cli_synthesis;
 mod aria2;
 pub(crate) mod local_llm;
 pub mod lumen;
+pub mod iris;
 pub(crate) mod magpie;
 pub(crate) mod gateway;
 mod polarizer;
@@ -33,6 +34,7 @@ const PLUGINS: &[Plugin] = &[
     aria2::PLUGIN,
     lumen::PLUGIN,
     mirage::PLUGIN,
+    iris::PLUGIN,
     spark::PLUGIN,
     trail::PLUGIN,
     agents::claude::PLUGIN,
@@ -65,6 +67,8 @@ pub struct PluginConfig {
     pub agents: agents::AgentsConfig,
     #[serde(default)]
     pub lumen: lumen::Config,
+    #[serde(default)]
+    pub iris: iris::Config,
     #[serde(default, alias = "rolllog_dreaming")]
     pub mirage: mirage::Config,
     #[serde(default, alias = "composer_predictions")]

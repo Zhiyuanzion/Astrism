@@ -426,7 +426,7 @@ pub(crate) async fn inspect_status(
     root: PathBuf,
     probe_extension: Option<String>,
 ) -> Result<Value, String> {
-    let config = state.config.read().await.plugins.agent_config("native").lsp_servers;
+    let config = state.config.read().await.plugins.agent_config("native").setting_str("lsp_servers").to_string();
     let scan_root = root.clone();
     let scan_config = config.clone();
     let report = tokio::task::spawn_blocking(move || discovery::report(&scan_root, &scan_config))
@@ -454,7 +454,7 @@ pub(crate) async fn inspect_status(
 
 #[tauri::command]
 pub async fn project_lsp_discover(state: tauri::State<'_,crate::models::AppState>,token:String)->Result<Value,String>{
-    let config=state.config.read().await.plugins.agent_config("native").lsp_servers;
+    let config=state.config.read().await.plugins.agent_config("native").setting_str("lsp_servers").to_string();
     tokio::task::spawn_blocking(move||{
         let root=crate::commands::project_files::project_path(&token,"")?;
         discovery::report(&root,&config)
@@ -463,7 +463,7 @@ pub async fn project_lsp_discover(state: tauri::State<'_,crate::models::AppState
 
 #[tauri::command]
 pub async fn project_lsp_query(state: tauri::State<'_,crate::models::AppState>,token:String,mut args:Value)->Result<Value,String>{
-    let config=state.config.read().await.plugins.agent_config("native").lsp_servers;
+    let config=state.config.read().await.plugins.agent_config("native").setting_str("lsp_servers").to_string();
     let root=crate::commands::project_files::project_path(&token,"")?;
     let cwd=root.to_str().ok_or("无效的工作目录")?;
     if args["operation"]=="initialize" {

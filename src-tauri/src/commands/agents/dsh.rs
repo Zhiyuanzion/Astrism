@@ -53,6 +53,65 @@ impl super::AgentAdapter for Dsh {
         "dsh"
     }
 
+    fn builtin_acp(&self) -> bool {
+        true
+    }
+
+    fn acp_extension_launch(
+        &self,
+        cfg: &crate::plugins::agents::AgentPluginConfig,
+        mode: &str,
+    ) -> Option<crate::commands::approvals::acp::Launch> {
+        if !matches!(mode, "inherit" | "standard") {
+            return None;
+        }
+        let override_path = Some(cfg.cli_path.trim()).filter(|s| !s.is_empty());
+        let cli = override_path
+            .map(str::to_string)
+            .or_else(|| crate::commands::herdr::find_agent_executable("dsh"))?;
+        let cli = std::path::PathBuf::from(cli);
+        #[cfg(windows)]
+        if cli
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+        {
+            let entry = cli
+                .parent()?
+                .join("node_modules/@deepseek-ai/dsh/lib/bin.js");
+            let node = std::path::PathBuf::from(crate::commands::herdr::find_agent_executable("node")?);
+            return (entry.is_file()
+                && node.is_absolute()
+                && node.is_file()
+                && node.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+            .then(|| crate::commands::approvals::acp::Launch {
+                registry: None,
+                argv: vec![
+                    node.to_string_lossy().into_owned(),
+                    entry.to_string_lossy().into_owned(),
+                    "--profile".into(),
+                    "acp".into(),
+                ],
+                mode: None,
+            });
+        }
+        if !cli.is_absolute() || !cli.is_file() {
+            return None;
+        }
+        #[cfg(windows)]
+        if !cli.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            return None;
+        }
+        Some(crate::commands::approvals::acp::Launch {
+            registry: None,
+            argv: vec![
+                cli.to_string_lossy().into_owned(),
+                "--profile".into(),
+                "acp".into(),
+            ],
+            mode: None,
+        })
+    }
+
     fn terminal_launch(&self, _model: Option<&str>) -> Vec<String> {
         vec!["dsh".to_string(), "tui".to_string()]
     }

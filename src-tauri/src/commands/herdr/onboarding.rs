@@ -2,7 +2,7 @@
 //! through the unified Herdr keep-alive + ACP transport engine.
 use super::*;
 use crate::commands::approvals::acp;
-use crate::models::{AgentAdapterProfile, CustomAgent};
+use crate::models::{AgentAdapterProfile, CustomAgent, TranscriptStoreSpec};
 use std::process::Stdio;
 mod registry;
 pub(crate) use registry::root as registry_root;
@@ -60,7 +60,6 @@ async fn run_cli(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AdapterManifest {
     #[serde(rename = "apiVersion")]
     version: u8,
@@ -70,6 +69,74 @@ struct AdapterManifest {
     command: String,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default)]
+    models: Option<Value>,
+    #[serde(default)]
+    permissions: Option<Value>,
+    #[serde(default)]
+    transcripts: Option<TranscriptStoreSpec>,
+}
+
+pub(crate) fn manifest_catalog(
+    profile: &crate::models::AgentAdapterProfile,
+) -> Result<Option<Value>, String> {
+    let Some(raw) = profile.models.as_ref() else {
+        return Ok(None);
+    };
+    let entries = raw.as_array().ok_or("adapter.models 必须是数组")?;
+    if entries.is_empty() {
+        return Err("adapter.models 不能为空数组；不提供静态模型目录时请移除 models 字段".into());
+    }
+    let mut models = Vec::with_capacity(entries.len());
+    let mut seen = std::collections::HashSet::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if !entry.is_string() && !entry.is_object() {
+            return Err(format!("adapter.models[{i}] 必须是字符串或对象"));
+        }
+        let id = if let Some(s) = entry.as_str() {
+            s.trim().to_string()
+        } else {
+            entry["id"].as_str().unwrap_or("").trim().to_string()
+        };
+        if id.is_empty() {
+            return Err(format!("adapter.models[{i}] 缺少非空字符串 id"));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(format!("adapter.models 存在重复模型 id：{id}"));
+        }
+        if entry.get("label").is_some_and(|v| !v.is_string()) {
+            return Err(format!("模型 {id} 的 label 必须是字符串"));
+        }
+        if entry.get("sub").is_some_and(|v| !v.is_string()) {
+            return Err(format!("模型 {id} 的 sub 必须是字符串"));
+        }
+        if let Some(thinking) = entry.get("thinking") {
+            let levels = thinking
+                .as_array()
+                .ok_or_else(|| format!("模型 {id} 的 thinking 必须是字符串数组"))?;
+            for lv in levels {
+                if !lv.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                    return Err(format!("模型 {id} 的 thinking 含有无效思考等级"));
+                }
+            }
+        }
+        let label = entry["label"].as_str().unwrap_or(&id);
+        let sub = entry["sub"].as_str().unwrap_or("");
+        let mut model = json!({"id": id, "label": label, "sub": sub});
+        if let Some(thinking) = entry.get("thinking") {
+            model["thinking"] = thinking.clone();
+        }
+        models.push(model);
+    }
+    Ok(Some(json!({
+        "models": models,
+        "thinking_embedded": false,
+        "configured_model": Value::Null,
+        "configured_thinking": Value::Null,
+        "source": "manifest",
+        "problem": Value::Null,
+        "warning": Value::Null,
+    })))
 }
 
 #[tauri::command]
@@ -96,7 +163,8 @@ fn discover() -> Value {
             });
             match parsed {
                 Ok(m) => plugins.push(json!({"apiVersion":m.version,"name":m.name,
-                    "description":m.description,"transport":m.transport,"command":m.command,"args":m.args})),
+                    "description":m.description,"transport":m.transport,"command":m.command,"args":m.args,
+                    "models":m.models,"permissions":m.permissions,"transcripts":m.transcripts})),
                 Err(e) => errors.push(format!("{} · {e}",file.display())),
             }
         }
@@ -110,7 +178,46 @@ fn next_id() -> String {
 }
 
 async fn generate(state: &AppState, manifest: AdapterManifest) -> Result<CustomAgent, String> {
-    let AdapterManifest { version, name, description, command, args, transport } = manifest;
+    let AdapterManifest { version, name, description, command, args, transport, models, permissions, transcripts } = manifest;
+    if let Some(spec) = transcripts.as_ref() {
+        if spec.format != "claude" || spec.root.trim().is_empty() || spec.root.chars().any(char::is_control) {
+            return Err("transcripts 声明无效：format 仅支持 claude，root 不能为空且不含控制字符".into());
+        }
+    }
+    if let Some(m) = models.as_ref() {
+        let arr = m.as_array().ok_or("插件 adapter.models 必须是数组")?;
+        if arr.is_empty() {
+            return Err("插件 adapter.models 不能为空数组；不提供静态模型目录时请移除 models 字段".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, entry) in arr.iter().enumerate() {
+            let id = if let Some(s) = entry.as_str() {
+                s.trim()
+            } else if entry.is_object() {
+                entry["id"].as_str().unwrap_or("").trim()
+            } else {
+                return Err(format!("插件 adapter.models[{i}] 必须是字符串或对象"));
+            };
+            if id.is_empty() || !seen.insert(id) {
+                return Err(format!("插件 adapter.models[{i}] 的 id 为空或重复：{id}"));
+            }
+            if let Some(t) = entry.get("thinking") {
+                if !t.as_array().is_some_and(|levels| levels.iter().all(|lv| lv.as_str().is_some_and(|s| !s.trim().is_empty()))) {
+                    return Err(format!("插件模型 {id} 的 thinking 必须是非空字符串数组"));
+                }
+            }
+        }
+    }
+    if let Some(p) = permissions.as_ref() {
+        let arr = p.as_array().ok_or("插件 adapter.permissions 必须是数组")?;
+        for (i, item) in arr.iter().enumerate() {
+            if !item["value"].as_str().is_some_and(|s| !s.trim().is_empty())
+                || !item["label"].as_str().is_some_and(|s| !s.trim().is_empty())
+            {
+                return Err(format!("插件 adapter.permissions[{i}] 必须包含非空字符串 value 和 label"));
+            }
+        }
+    }
     if version != 1 || name.trim().is_empty() || name.encode_utf16().count() > 60
         || description.trim().is_empty() || description.encode_utf16().count() > 400
         || name.chars().chain(description.chars()).any(char::is_control)
@@ -160,6 +267,9 @@ async fn generate(state: &AppState, manifest: AdapterManifest) -> Result<CustomA
             description: description.trim().to_owned(),
             load_session: false,
             registry: None,
+            models,
+            permissions,
+            transcripts,
         }),
     };
     if agent.adapter.as_ref().unwrap().transport == "acp" {
@@ -201,6 +311,42 @@ pub async fn agent_adapter_generate(
     crate::commands::persist_config(&state, &updated)?;
     *cfg = updated;
     Ok(agent)
+}
+
+pub(crate) fn custom_transcript_spec(custom: &CustomAgent) -> Result<Option<TranscriptStoreSpec>, String> {
+    if let Some(spec) = custom.adapter.as_ref().and_then(|a| a.transcripts.clone()) {
+        return Ok(Some(spec));
+    }
+    let dir = catalog::home_dir_path().join(".astrism").join("agents");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(None);
+    };
+    let norm = |s: &str| s.replace('\\', "/").to_lowercase();
+    let target_cmd = norm(&custom.command);
+    for entry in entries.flatten() {
+        let file = entry.path().join("agent.json");
+        let Ok(bytes) = std::fs::read(&file) else { continue };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        let Some(cmd) = value["command"].as_str() else { continue };
+        if norm(cmd) != target_cmd {
+            continue;
+        }
+        if let Some(profile) = custom.adapter.as_ref() {
+            let args: Vec<&str> = value["args"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
+            if args.len() != profile.args.len()
+                || !args.iter().zip(&profile.args).all(|(a, b)| *a == b.as_str())
+            {
+                continue;
+            }
+        }
+        if value.get("transcripts").map_or(true, Value::is_null) {
+            return Ok(None);
+        }
+        let spec: TranscriptStoreSpec = serde_json::from_value(value["transcripts"].clone())
+            .map_err(|e| format!("{} 的 transcripts 声明无效: {e}", file.display()))?;
+        return Ok(Some(spec));
+    }
+    Ok(None)
 }
 
 pub(super) fn is_generated_id(key: &str) -> bool {

@@ -89,6 +89,26 @@ impl super::AgentAdapter for Codex {
         "codex"
     }
 
+    fn supports_acp_extension(&self) -> bool {
+        true
+    }
+
+    fn acp_extension_launch(
+        &self,
+        cfg: &crate::plugins::agents::AgentPluginConfig,
+        mode: &str,
+    ) -> Option<crate::commands::approvals::acp::Launch> {
+        let extension = cfg.acp_adapter_path.trim();
+        if extension.is_empty() || !cfg.cli_path.trim().is_empty() || mode != "readonly" {
+            return None;
+        }
+        crate::commands::approvals::acp::extension_launch(extension, Some("read-only".to_string()))
+    }
+
+    fn acp_registry_mode(&self, mode: &str) -> Option<Option<String>> {
+        if mode == "readonly" { Some(Some("read-only".to_string())) } else { None }
+    }
+
     fn terminal_launch(&self, model: Option<&str>) -> Vec<String> {
         let mut argv = vec!["codex".to_string()];
         model_flag(&mut argv, model);

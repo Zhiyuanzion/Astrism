@@ -30,11 +30,27 @@ static STOPPING: LazyLock<Mutex<HashMap<String, Relay>>> = LazyLock::new(Mutex::
 type AcpResult<T> = Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Launch {
-    registry: Option<crate::models::RegistryInstall>,
-    argv: Vec<String>,
+pub(crate) struct Launch {
+    pub(crate) registry: Option<crate::models::RegistryInstall>,
+    pub(crate) argv: Vec<String>,
     /// Only set modes which map to a known restriction in this ACP adapter.
-    mode: Option<&'static str>,
+    pub(crate) mode: Option<String>,
+}
+
+pub(crate) fn extension_launch(program: &str, mode: Option<String>) -> Option<Launch> {
+    let program = PathBuf::from(program);
+    if !program.is_absolute() || !program.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    if !program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        return None;
+    }
+    Some(Launch {
+        registry: None,
+        argv: vec![program.to_string_lossy().into_owned()],
+        mode,
+    })
 }
 
 /// Native transport extension: connection lifecycle stays here; provider-specific
@@ -44,7 +60,6 @@ pub struct NativeAcp {
     invalid_launch: fn(&AgentPluginConfig) -> String,
     prefer_resume: bool,
     reuse_mode_changes: bool,
-    thinking_optional: bool,
     auth_message: &'static str,
     busy_code: &'static str,
     busy_message: &'static str,
@@ -90,7 +105,7 @@ fn omp_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
         "yolo" => argv.push(crate::plugins::agents::omp::AUTO_APPROVE.into()),
         _ => {}
     }
-    Some(Launch { registry: None, argv, mode: target })
+    Some(Launch { registry: None, argv, mode: target.map(str::to_string) })
 }
 
 #[test]
@@ -101,7 +116,7 @@ fn omp_approval_policy_follows_the_effective_mode() {
         ..Default::default()
     };
     let launch = select_launch("omp", &cfg, None).unwrap();
-    assert_eq!(launch.mode, Some("default"));
+    assert_eq!(launch.mode.as_deref(), Some("default"));
     assert_eq!(&launch.argv[1..], ["acp", "--auto-approve"]);
     assert_eq!(crate::plugins::agents::omp::extra_turn_args(&cfg), ["--auto-approve"]);
 
@@ -114,11 +129,11 @@ fn omp_approval_policy_follows_the_effective_mode() {
     assert_eq!(&inherit.argv[1..], ["acp"]);
 
     let standard = select_launch("omp", &cfg, Some("standard")).unwrap();
-    assert_eq!(standard.mode, Some("default"));
+    assert_eq!(standard.mode.as_deref(), Some("default"));
     assert_eq!(&standard.argv[1..], ["acp", "--approval-mode=write"]);
 
     let readonly = select_launch("omp", &cfg, Some("readonly")).unwrap();
-    assert_eq!(readonly.mode, Some("plan"));
+    assert_eq!(readonly.mode.as_deref(), Some("plan"));
     assert_eq!(&readonly.argv[1..], ["acp"]);
 }
 
@@ -138,7 +153,7 @@ fn agy_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
     };
     let mut argv = vec![program.to_str()?.to_string(), "acp".into()];
     argv.extend(extra.iter().map(|s| (*s).to_string()));
-    Some(Launch { registry: None, argv, mode: target })
+    Some(Launch { registry: None, argv, mode: target.map(str::to_string) })
 }
 
 pub(crate) static OMP_PROFILE: NativeAcp = NativeAcp {
@@ -146,7 +161,6 @@ pub(crate) static OMP_PROFILE: NativeAcp = NativeAcp {
     invalid_launch: |_| "OMP 原生 ACP 需要有效的 omp 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 OMP 原生配置".into(),
     prefer_resume: true,
     reuse_mode_changes: true,
-    thinking_optional: true,
     auth_message: "请先检查 OMP 本机模型与认证配置（~/.omp），再继续对话。",
     busy_code: "",
     busy_message: "OMP 正在执行任务，当前消息未提交；可在任务结束后继续。",
@@ -158,7 +172,6 @@ pub(crate) static AGY_PROFILE: NativeAcp = NativeAcp {
     invalid_launch: |_| "Antigravity 原生 ACP 需要有效的 agy 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 Antigravity 原生配置".into(),
     prefer_resume: true,
     reuse_mode_changes: true,
-    thinking_optional: true,
     auth_message: "请先在终端执行 agy login，再继续 Antigravity 对话。",
     busy_code: "",
     busy_message: "Antigravity 正在执行任务，当前消息未提交；可在任务结束后继续。",
@@ -170,7 +183,7 @@ fn native_profile(agent: &str) -> Option<&'static NativeAcp> {
 }
 
 fn built_in_acp(agent: &str) -> bool {
-    matches!(agent, "dsh") || native_profile(agent).is_some()
+    crate::commands::agents::adapter_for(agent).builtin_acp()
 }
 
 fn select_launch(
@@ -187,90 +200,10 @@ fn select_launch(
     }
     let mode = crate::plugins::agents::resolve_permission_mode(approved_mode, cfg);
     let override_path = Some(cfg.cli_path.trim()).filter(|s| !s.is_empty());
-    let extension = cfg.acp_adapter_path.trim();
     if let Some(profile) = native_profile(agent) {
         return (profile.launch)(override_path, mode);
     }
-    let native = built_in_acp(agent);
-    let (program, mut args, mode) = match agent {
-        "dsh" if matches!(mode, "inherit" | "standard") => {
-            let cli = override_path
-                .map(str::to_string)
-                .or_else(|| find_agent_executable(agent))?;
-            let cli = PathBuf::from(cli);
-            #[cfg(windows)]
-            if cli
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
-            {
-                let entry = cli
-                    .parent()?
-                    .join("node_modules/@deepseek-ai/dsh/lib/bin.js");
-                let node = PathBuf::from(find_agent_executable("node")?);
-                return (entry.is_file()
-                    && node.is_absolute()
-                    && node.is_file()
-                    && node
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("exe")))
-                .then(|| Launch {
-                    registry: None,
-                    argv: vec![
-                        node.to_string_lossy().into_owned(),
-                        entry.to_string_lossy().into_owned(),
-                        "--profile".into(),
-                        "acp".into(),
-                    ],
-                    mode: None,
-                });
-            }
-            (cli, vec!["--profile".into()], None)
-        }
-        // Registry adapters are separate installs. Only run one explicitly
-        // configured by the owner, never replace a configured CLI executable.
-        "codex" if !extension.is_empty() && override_path.is_none() && mode == "readonly" => {
-            (PathBuf::from(extension), Vec::new(), Some("read-only"))
-        }
-        "claude" if !extension.is_empty() && override_path.is_none() => {
-            let target = match mode {
-                "default" => "default",
-                "plan" => "plan",
-                "acceptEdits" => "acceptEdits",
-                _ => return None,
-            };
-            (PathBuf::from(extension), Vec::new(), Some(target))
-        }
-        "pi" if !extension.is_empty()
-            && override_path.is_none()
-            && matches!(mode, "inherit" | "standard") =>
-        {
-            (PathBuf::from(extension), Vec::new(), None)
-        }
-        _ => return None,
-    };
-    let program = if program.is_absolute() {
-        program
-    } else if override_path.is_some() || !native {
-        return None; // do not resolve an owner-supplied override in another cwd
-    } else {
-        PathBuf::from(find_agent_executable(agent)?)
-    };
-    if !program.is_file() || !program.is_absolute() {
-        return None;
-    }
-    #[cfg(windows)]
-    if !program
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    {
-        return None; // no shell wrappers, including .cmd/.bat
-    }
-    let mut argv = vec![program.to_str()?.to_string()];
-    argv.append(&mut args);
-    if native {
-        argv.push("acp".into());
-    }
-    Some(Launch { argv, mode, registry: None })
+    crate::commands::agents::adapter_for(agent).acp_extension_launch(cfg, mode)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +232,7 @@ fn route(session: &AgentChatSession, key: &str, cfg: &AgentPluginConfig) -> Rout
         return Route::Legacy;
     }
     if built_in_acp(key)
-        || (!cfg.acp_adapter_path.is_empty() && matches!(key, "codex" | "claude" | "pi"))
+        || (!cfg.acp_adapter_path.is_empty() && crate::commands::agents::adapter_for(key).supports_acp_extension())
     {
         Route::Start
     } else {
@@ -637,9 +570,10 @@ impl Connection {
     }
 
     async fn apply_mode(&mut self) -> AcpResult<()> {
-        let Some(mode) = self.launch.mode else {
+        let Some(mode) = self.launch.mode.clone() else {
             return Ok(());
         };
+        let mode = mode.as_str();
         if config_option(&self.config, "mode").is_some() {
             return self.select_config("mode", mode).await;
         }
@@ -916,15 +850,10 @@ pub(in crate::commands) async fn maybe_turn(
     }
     let selected = if let (Some(agent), Some(reg)) = (connection.as_ref(), registry) {
         let mode = crate::plugins::agents::resolve_permission_mode(approval_mode, plugin_cfg);
-        let mapped = match (key, mode) {
-            (_, "inherit") | ("pi", "standard") => Some(None),
-            ("codex", "readonly") => Some(Some("read-only")),
-            ("claude", "default") => Some(Some("default")),
-            ("claude", "acceptEdits") => Some(Some("acceptEdits")),
-            ("claude", "plan") | ("agy", "plan" | "readonly") => Some(Some("plan")),
-            ("agy", "auto" | "standard") => Some(Some("auto")),
-            ("agy", "accept-edits") => Some(Some("accept-edits")),
-            _ => None,
+        let mapped = if mode == "inherit" {
+            Some(None)
+        } else {
+            crate::commands::agents::adapter_for(key).acp_registry_mode(mode)
         };
         let compatible = [&plugin_cfg.allowed_tools, &plugin_cfg.disallowed_tools,
             &plugin_cfg.extra_args].iter().all(|s| s.trim().is_empty());
@@ -958,7 +887,9 @@ pub(in crate::commands) async fn maybe_turn(
         launch,
         route == Route::Resume,
         allow_legacy_fallback,
-        false,
+        AcpTurnPolicy {
+            require_http_mcp: true,
+        },
         prompt,
         model,
         thinking_resolved.as_deref(),
@@ -991,12 +922,10 @@ pub(in crate::commands) async fn custom_turn(
     let profile = custom.adapter.as_ref().ok_or("未配置 ACP 适配器")?;
     let mut argv = vec![custom.command.clone()];
     argv.extend(profile.args.iter().cloned());
-    let mode = match permission_mode.map(str::trim) {
-        Some("full" | "yolo" | "bypass" | "bypass_permissions") => Some("yolo"),
-        Some("acceptEdits" | "accept_edits" | "edit") => Some("acceptEdits"),
-        Some("readonly" | "read-only" | "dontAsk") => Some("dontAsk"),
-        _ => None,
-    };
+    let mode = permission_mode
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !matches!(*m, "inherit" | "standard"))
+        .map(str::to_string);
     let launch = Launch {
         argv,
         mode,
@@ -1011,7 +940,9 @@ pub(in crate::commands) async fn custom_turn(
         launch,
         is_resume,
         false,
-        true,
+        AcpTurnPolicy {
+            require_http_mcp: false,
+        },
         prompt,
         model,
         thinking,
@@ -1137,128 +1068,9 @@ fn model_catalog_from_session(res: &Value) -> (Vec<Value>, Value, Value) {
     (models, configured_model, configured_thinking)
 }
 
-/// Ephemeral ACP `session/new` probe feeding the model picker for custom ACP plugins.
-pub(in crate::commands) async fn custom_model_catalog(
-    state: &AppState,
-    custom: &crate::models::CustomAgent,
-) -> AcpResult<Value> {
-    let profile = custom.adapter.as_ref().ok_or("未配置适配器")?;
-    if profile.transport != "acp" {
-        return Err("该插件不是 ACP 传输".into());
-    }
-    let mut argv = vec![custom.command.clone()];
-    argv.extend(profile.args.iter().cloned());
-    let launch = Launch {
-        argv,
-        mode: None,
-        registry: profile.registry.clone(),
-    };
-    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-    let (mut conn, _init) = Connection::open(state, launch, &custom.id, &cwd, None, false).await?;
-    let session = conn
-        .rpc("session/new", json!({"cwd": cwd, "mcpServers": []}))
-        .await;
-    let sid = session
-        .as_ref()
-        .ok()
-        .and_then(|res| res["sessionId"].as_str().map(str::to_string));
-    let out = match session {
-        Ok(res) => {
-            if let Some(id) = res["sessionId"].as_str() {
-                conn.session = id.to_string();
-            }
-            let (mut models, configured_model, mut configured_thinking) =
-                model_catalog_from_session(&res);
-            let missing_thinking = models.iter().any(|m| m.get("thinking").is_none());
-            if missing_thinking && !models.is_empty() {
-                let mut candidates: Vec<String> = Vec::new();
-                if let Some(opt) = config_option(&res["configOptions"], "model") {
-                    for c in option_choices(&opt["options"]) {
-                        if c != "auto" && !candidates.contains(&c) {
-                            candidates.push(c);
-                        }
-                    }
-                }
-                for m in models.iter().filter_map(|m| m["id"].as_str()) {
-                    if m != "auto" && !candidates.iter().any(|c| c == m) {
-                        candidates.push(m.to_string());
-                    }
-                }
-                let mut switched_any = false;
-                for probe_id in candidates.into_iter().take(6) {
-                    let sid_str = conn.session.clone();
-                    let Ok(switch) = conn
-                        .rpc_with_timeout(
-                            "session/set_config_option",
-                            json!({"sessionId": sid_str, "configId": "model", "value": probe_id}),
-                            Duration::from_secs(20),
-                        )
-                        .await
-                    else {
-                        continue;
-                    };
-                    switched_any = true;
-                    let mut levels_cfg = if switch["configOptions"].is_array() {
-                        switch["configOptions"].clone()
-                    } else {
-                        conn.config.clone()
-                    };
-                    let (mut levels, mut default_th) = thought_levels(&levels_cfg);
-                    if levels.is_empty() {
-                        levels_cfg = conn.config.clone();
-                        let fallback = thought_levels(&levels_cfg);
-                        levels = fallback.0;
-                        default_th = fallback.1;
-                    }
-                    if !levels.is_empty() {
-                        let lv = json!(levels);
-                        for m in models.iter_mut() {
-                            m["thinking"] = lv.clone();
-                        }
-                        if let Some(d) = default_th {
-                            configured_thinking = json!(d);
-                        }
-                        break;
-                    }
-                }
-                let orig = configured_model.as_str().map(str::to_string);
-                if switched_any {
-                    if let Some(orig) = orig {
-                        let sid_str = conn.session.clone();
-                        let _ = conn
-                            .rpc_with_timeout(
-                                "session/set_config_option",
-                                json!({"sessionId": sid_str, "configId": "model", "value": orig}),
-                                Duration::from_secs(15),
-                            )
-                            .await;
-                    }
-                }
-            }
-            let empty = models.is_empty();
-            Ok(json!({
-                "models": models,
-                "thinking_embedded": false,
-                "configured_model": configured_model,
-                "configured_thinking": configured_thinking,
-                "source": "ACP session/new",
-                "problem": if empty { json!("empty") } else { Value::Null },
-                "warning": if empty { json!("该 ACP Agent 未在 session/new 中公开模型列表") } else { Value::Null },
-            }))
-        }
-        Err(err) => Err(err),
-    };
-    if let Some(sid) = sid {
-        let _ = conn
-            .rpc_with_timeout(
-                "session/delete",
-                json!({"sessionId": sid}),
-                Duration::from_secs(5),
-            )
-            .await;
-    }
-    let _ = conn.relay.close(state).await;
-    out
+#[derive(Clone, Copy)]
+struct AcpTurnPolicy {
+    require_http_mcp: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1270,7 +1082,7 @@ async fn run_acp_turn(
     launch: Launch,
     is_resume: bool,
     allow_legacy_fallback: bool,
-    is_custom: bool,
+    policy: AcpTurnPolicy,
     prompt: &str,
     model: Option<&str>,
     thinking: Option<&str>,
@@ -1309,7 +1121,7 @@ async fn run_acp_turn(
                         && conn.cwd == session.cwd
                         && Some(conn.session.as_str()) == native =>
                 {
-                    conn.launch.mode = launch.mode;
+                    conn.launch.mode = launch.mode.clone();
                     Some(conn)
                 }
                 Some(conn) => {
@@ -1356,7 +1168,7 @@ async fn run_acp_turn(
                 Err(err) => return Err(err),
             };
             let registry_id = launch.registry.as_ref().map(|r| r.id.as_str());
-            let capability_missing = if is_custom {
+            let capability_missing = if !policy.require_http_mcp {
                 (!images.is_empty() && conn.caps["promptCapabilities"]["image"] != true)
                     || (native.is_some() && conn.resume_method().is_none())
             } else {
@@ -1397,15 +1209,10 @@ async fn run_acp_turn(
             }
             conn.apply_mode().await?;
             if let Some(model) = model {
-                if !is_custom || config_option(&conn.config, "model").is_some() {
-                    conn.select_config("model", model).await?;
-                }
+                conn.select_config("model", model).await?;
             }
             if let Some(thinking) = thinking {
-                // Some adapters expose thinking only for compatible models.
-                if (!is_custom && !native_profile(agent_key).is_some_and(|p| p.thinking_optional)) || config_option(&conn.config, "thought_level").is_some() {
-                    conn.select_config("thought_level", thinking).await?;
-                }
+                conn.select_config("thought_level", thinking).await?;
             }
             Ok::<(), String>(())
         };
@@ -1840,7 +1647,7 @@ async fn drive_turn(
                 match method {
                     Some("session/request_permission") if packet.get("id").is_some() => {
                         if !stopping && p["sessionId"] == conn.session
-                            && conn.launch.mode != Some("read-only")
+                            && conn.launch.mode.as_deref() != Some("read-only")
                         {
                             handle_permission(&mut turn, &packet)?;
                         } else {

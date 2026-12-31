@@ -185,6 +185,29 @@ impl super::AgentAdapter for Pi {
         "pi"
     }
 
+    fn supports_acp_extension(&self) -> bool {
+        true
+    }
+
+    fn acp_extension_launch(
+        &self,
+        cfg: &crate::plugins::agents::AgentPluginConfig,
+        mode: &str,
+    ) -> Option<crate::commands::approvals::acp::Launch> {
+        if !matches!(mode, "inherit" | "standard") {
+            return None;
+        }
+        let extension = cfg.acp_adapter_path.trim();
+        if extension.is_empty() || !cfg.cli_path.trim().is_empty() {
+            return None;
+        }
+        crate::commands::approvals::acp::extension_launch(extension, None)
+    }
+
+    fn acp_registry_mode(&self, mode: &str) -> Option<Option<String>> {
+        if mode == "standard" { Some(None) } else { None }
+    }
+
     fn terminal_launch(&self, model: Option<&str>) -> Vec<String> {
         let mut argv = vec!["pi".to_string()];
         if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {

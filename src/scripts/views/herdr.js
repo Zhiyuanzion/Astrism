@@ -5976,8 +5976,11 @@ export function initHerdrView(container, hooks = {}) {
     if (!row) return;
     const copyBtn = e.target.closest("[data-msg-copy]");
     if (copyBtn) {
-      const raw = row.turn ? turnText(row.turn) : row.entry?.content;
-      const assistant = row.turn?.role === "assistant" || ["assistant","message"].includes(row.entry?.kind);
+      const paused = root.classList.contains("turn-paused");
+      const raw = row.turn ? turnText(row.turn) : paused
+        ? (row.entry?.parts?.filter(p => p?.kind === "text").map(p => p.text).join("\n\n") || row.entry?.partial || "")
+        : row.entry?.content;
+      const assistant = paused || row.turn?.role === "assistant" || ["assistant","message"].includes(row.entry?.kind);
       const text = row.turn?.role === "user" ? parseUserAttachments(raw).text : assistant ? assistantContent(raw).text : raw;
       await copyMessage(copyBtn, text);
     } else if (e.target.closest("[data-msg-edit]")) {

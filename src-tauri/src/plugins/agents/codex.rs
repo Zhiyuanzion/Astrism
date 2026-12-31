@@ -101,7 +101,7 @@ pub fn exec_args(plugin_cfg: &AgentPluginConfig) -> Vec<String> {
         "yolo" => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
         _ => {}
     }
-    args.extend(fast_mode_args(plugin_cfg.fast_mode));
+    args.extend(fast_mode_args(plugin_cfg.setting_bool("fast_mode")));
     if let Ok(extra) = split_extra_args(&plugin_cfg.extra_args) {
         args.extend(extra);
     }

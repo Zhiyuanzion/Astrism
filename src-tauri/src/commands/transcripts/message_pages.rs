@@ -1,6 +1,6 @@
 //! On-demand, bounded reads of user and assistant prose. The renderer passes
 //! IDs from the public sidebar index, never filesystem paths or shell input.
-use super::{is_noise_user_text, session_agent_for_path, HistorySession};
+use super::{is_noise_user_text, session_agent_for_path, session_format_for_path, HistorySession};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -248,7 +248,7 @@ pub fn load(requests: Vec<Request>, query: Option<String>) -> Result<Vec<Page>, 
             }
             read_page(
                 &mut File::open(&s.path).ok()?,
-                &s.agent,
+                session_format_for_path(&s.path)?,
                 &request,
                 query.as_deref(),
                 WINDOW,

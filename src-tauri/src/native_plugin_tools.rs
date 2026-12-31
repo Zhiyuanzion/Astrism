@@ -482,7 +482,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "tier": {
                         "type": "string",
                         "enum": ["light", "standard", "boost"],
-                        "description": "可选渲染档位：light（默认）、standard 或 boost"
+                        "description": "可选渲染档位：light、standard 或 boost；省略时使用插件设置里的默认可视化档位"
                     },
                     "widget_id": {
                         "type": "string",
@@ -878,7 +878,7 @@ async fn handle_iris_render(
 
     let tier = opt_str(&args, "tier")
         .map(|t| t.to_ascii_lowercase())
-        .unwrap_or_else(|| "light".to_string());
+        .unwrap_or_else(|| cfg.plugins.iris.tier.clone());
     if !matches!(tier.as_str(), "light" | "standard" | "boost") {
         return Err(ToolError::Execution(format!(
             "iris_render 参数 tier 仅支持 light、standard 或 boost（收到：{tier}）"

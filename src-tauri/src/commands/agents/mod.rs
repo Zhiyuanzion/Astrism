@@ -77,6 +77,25 @@ pub trait AgentAdapter: Send + Sync {
     }
     /// Native ACP policy owned by a managed adapter, rather than a registry CLI.
     fn native_acp(&self) -> Option<&'static crate::commands::approvals::acp::NativeAcp> { None }
+    /// Whether this plugin speaks ACP natively without external extension adapters.
+    fn builtin_acp(&self) -> bool { self.native_acp().is_some() }
+    /// Whether an explicitly configured `acp_adapter_path` extension may be launched.
+    fn supports_acp_extension(&self) -> bool { false }
+    /// Plugin-owned launch construction for an ACP extension or native profile.
+    fn acp_extension_launch(
+        &self,
+        _cfg: &crate::plugins::agents::AgentPluginConfig,
+        _mode: &str,
+    ) -> Option<crate::commands::approvals::acp::Launch> {
+        None
+    }
+    /// Map a logical permission mode to this adapter's ACP registry mode.
+    /// `Some(None)` means use the adapter default, `None` means unsupported.
+    fn acp_registry_mode(&self, _mode: &str) -> Option<Option<String>> { None }
+    /// Validate/normalize a plugin-specific setting key. `None` removes the key.
+    fn normalize_setting(&self, _key: &str, value: &Value) -> Result<Option<Value>, String> {
+        default_normalize_setting(value)
+    }
     /// Non-interactive turn argv; `pi_ext` is the panel's subagent extension
     /// for agents that support pi extensions.
     fn turn_argv(&self, spec: &TurnSpec, pi_entry: Option<&str>, pi_ext: Option<&Path>) -> Vec<String>;
@@ -165,7 +184,17 @@ pub fn adapter_for(agent: &str) -> &'static dyn AgentAdapter {
         Some("claude") => &claude::Claude,
         Some("dsh") => &dsh::Dsh,
         Some("kimi") => &kimi::Kimi,
+        Some("native") => &crate::plugins::agents::aureole::AUREOLE_ADAPTER,
         _ => &generic::Generic,
+    }
+}
+
+pub(crate) fn default_normalize_setting(value: &Value) -> Result<Option<Value>, String> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Bool(_) | Value::Number(_) => Ok(Some(value.clone())),
+        Value::String(s) if s.len() <= 65536 => Ok(Some(value.clone())),
+        _ => Err("插件自定义配置值无效或过长".into()),
     }
 }
 

@@ -18,7 +18,7 @@ export const gijinka = {
 
 export const AGENT_DEF = {
   localAcp: true,
-  extraFields: [{ key: "fast_mode", label: "快速模式 (Fast Mode)", type: "checkbox", default: false }],
+  extraFields: [{ key: "fast_mode", label: "快速模式 (Fast Mode)", type: "checkbox", default: false, inlineHint: true }],
   settingSummary: settings => settings?.fast_mode ? "快速模式" : "",
   gijinka,
   "key": "codex",

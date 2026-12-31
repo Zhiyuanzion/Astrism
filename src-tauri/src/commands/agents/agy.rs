@@ -82,6 +82,15 @@ impl super::AgentAdapter for Agy {
         Some(&crate::commands::approvals::acp::AGY_PROFILE)
     }
 
+    fn acp_registry_mode(&self, mode: &str) -> Option<Option<String>> {
+        match mode {
+            "plan" | "readonly" => Some(Some("plan".to_string())),
+            "auto" | "standard" => Some(Some("auto".to_string())),
+            "accept-edits" => Some(Some("accept-edits".to_string())),
+            _ => None,
+        }
+    }
+
     fn terminal_launch_with_config(
         &self,
         model: Option<&str>,
