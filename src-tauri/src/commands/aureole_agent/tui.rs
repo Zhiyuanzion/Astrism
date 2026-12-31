@@ -307,7 +307,7 @@ fn validate_project(session:&AgentChatSession)->Result<(),String>{
     Ok(())
 }
 
-fn sessions(dir:&Path)->Result<Vec<AgentChatSession>,String>{
+pub(crate) fn sessions(dir:&Path)->Result<Vec<AgentChatSession>,String>{
     let mut entries=Vec::new();
     if dir.is_dir(){
         for file in std::fs::read_dir(dir).map_err(|e|e.to_string())?.flatten(){
