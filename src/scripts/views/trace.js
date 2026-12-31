@@ -59,12 +59,51 @@ function transportLabel(transport) {
 }
 
 const tokenFormat = n => n == null ? "—" : Number(n).toLocaleString("zh-CN");
+function compactToken(n) {
+  if (n == null || !Number.isFinite(n)) return "—";
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(/\.0$/, "") + "M";
+  if (n >= 1_000) return (n / 1_000).toFixed(n >= 10_000 ? 0 : 1).replace(/\.0$/, "") + "K";
+  return String(Math.round(n));
+}
 const jsonText = value => JSON.stringify(value, null, 2);
 const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
 const BLOCK_LABELS = {
-  system: "系统提示词", tools: "工具定义", conversation: "会话内容", input: "用户输入",
-  reasoning: "思考过程", call: "工具调用", result: "工具结果", injection: "Astrism 注入",
+  system: "系统提示词", injection: "Astrism 注入", tools: "工具", conversation: "会话内容", input: "用户输入",
+  reasoning: "思考过程", call: "工具调用", result: "工具结果",
 };
+
+function itemLabel(kind, value, index) {
+  if (kind === "tools") {
+    return value?.function?.name || value?.name || `工具 #${index + 1}`;
+  }
+  if (kind === "call") {
+    return value?.function?.name || value?.name || value?.functionCall?.name || `调用 #${index + 1}`;
+  }
+  if (kind === "system") {
+    if (index === 0) return "Agent 提示词";
+    const raw = typeof value === "string" ? value : typeof value?.content === "string" ? value.content : "";
+    const first = raw.trim().split(/\r?\n/)[0]?.replace(/^[#*\-\s【\[]+/, "").slice(0, 18);
+    return first || `系统段 #${index + 1}`;
+  }
+  if (kind === "injection") {
+    const raw = typeof value === "string" ? value : typeof value?.content === "string" ? value.content : "";
+    if (/Mirage|长期记忆/i.test(raw)) return "Mirage 记忆";
+    if (/Lumen|项目活态|工作轨迹/i.test(raw)) return "Lumen 状态";
+    if (/项目约定|AGENTS\.md|agent\.md|技能/i.test(raw)) return "项目约定与技能";
+    if (/协作模式|Plan|规划/i.test(raw)) return "协作模式";
+    if (/Hypernova/i.test(raw)) return "Hypernova";
+    if (/终端对话/.test(raw)) return "终端上下文";
+    const first = raw.trim().split(/\r?\n/)[0]?.replace(/^[#*\-\s【\[<]+/, "").slice(0, 18);
+    return first || `Astrism 注入 #${index + 1}`;
+  }
+  if (kind === "result") {
+    return value?.name || value?.tool_call_id?.slice(0, 12) || `工具返回 #${index + 1}`;
+  }
+  if (kind === "input") return `用户 #${index + 1}`;
+  if (kind === "conversation") return `回复 #${index + 1}`;
+  if (kind === "reasoning") return `思考 #${index + 1}`;
+  return `${BLOCK_LABELS[kind] || kind} #${index + 1}`;
+}
 
 // Group the view only. Keep request order and objects intact for inspection.
 function contextBlocks(payload) {
@@ -72,10 +111,12 @@ function contextBlocks(payload) {
   const groups = new Map();
   function add(kind, value) {
     if (value == null) return;
-    if (!groups.has(kind)) groups.set(kind, { kind, label: BLOCK_LABELS[kind], content: [], weight: 0 });
+    if (!groups.has(kind)) groups.set(kind, { kind, label: BLOCK_LABELS[kind], content: [], items: [], weight: 0 });
     const group = groups.get(kind);
+    const w = bytes(value);
+    group.items.push({ label: itemLabel(kind, value, group.content.length), weight: w, content: value });
     group.content.push(value);
-    group.weight += bytes(value);
+    group.weight += w;
   }
   for (const key of ["system", "systemInstruction", "instructions"]) add("system", payload[key]);
   for (const def of payload.tools || []) {
@@ -108,18 +149,22 @@ function contextBlocks(payload) {
 // to its token counts. Fall back to the application-side view when absent.
 function externalBlocks(trace) {
   const parts = trace.external_usage?.parts;
-  if (parts) return [
-    { kind: "system", label: "系统与其他", weight: parts.other },
-    { kind: "tools", label: "工具定义", weight: parts.tools },
-    { kind: "conversation", label: "会话消息", weight: parts.messages },
-  ];
   const stages = (trace.stages || []).filter(st => st.status === "injected" && st.chars > 0);
+  const injectionContent = stages.some(st => typeof st.preview === "string")
+    ? stages.map(st => "【" + st.component + "】\n" + (st.preview ?? "（原文未保留）")).join("\n\n")
+    : "原文未保留";
+  if (parts) {
+    const injTokens = trace.injected_chars > 0 ? Math.min(parts.other || 0, Math.ceil(trace.injected_chars / 2)) : 0;
+    const out = [{ kind: "system", label: "系统提示词", weight: Math.max(0, (parts.other || 0) - injTokens) }];
+    if (injTokens > 0) out.push({ kind: "injection", label: "Astrism 注入", weight: injTokens, content: injectionContent });
+    out.push({ kind: "tools", label: "工具", weight: parts.tools || 0 });
+    out.push({ kind: "conversation", label: "会话内容", weight: parts.messages || 0 });
+    return out;
+  }
   const blocks = [];
   if (trace.injected_chars > 0) blocks.push({
     kind: "injection", label: "Astrism 注入", weight: trace.injected_chars,
-    content: stages.some(st => typeof st.preview === "string")
-      ? stages.map(st => "【" + st.component + "】\n" + (st.preview ?? "（原文未保留）")).join("\n\n")
-      : "原文未保留"
+    content: injectionContent,
   });
   if (trace.prompt_chars > 0 || typeof trace.prompt === "string") blocks.push({
     kind: "input", label: trace.caller === "chat" ? "用户输入" : "调用输入",
@@ -135,30 +180,206 @@ function isExternal(trace) {
     && canonicalAgentKey(trace.canonical_agent || trace.agent) !== "native";
 }
 
-function renderContextMap(blocks, unit = "bytes") {
-  const total = blocks.reduce((sum, block) => sum + block.weight, 0);
+// Squarified treemap layout in normalized [0..100] coordinates.
+function squarify(items, x, y, w, h) {
+  const positive = items.filter(it => it.weight > 0);
+  const total = positive.reduce((s, it) => s + it.weight, 0);
+  if (!positive.length || total <= 0 || w <= 0 || h <= 0) return [];
+  const area = w * h;
+  const scaled = positive.map(it => ({ ...it, area: (it.weight / total) * area }));
+  const rects = [];
+
+  function worst(row, side) {
+    if (!row.length || side <= 0) return Infinity;
+    let sum = 0, max = 0, min = Infinity;
+    for (const r of row) {
+      sum += r.area;
+      if (r.area > max) max = r.area;
+      if (r.area < min) min = r.area;
+    }
+    if (min <= 0) return Infinity;
+    const s2 = side * side, sum2 = sum * sum;
+    return Math.max((s2 * max) / sum2, sum2 / (s2 * min));
+  }
+
+  let rx = x, ry = y, rw = w, rh = h;
+  let i = 0;
+  while (i < scaled.length) {
+    const vertical = rw >= rh;
+    const side = vertical ? rh : rw;
+    const row = [scaled[i++]];
+    while (i < scaled.length) {
+      const next = scaled[i];
+      if (worst([...row, next], side) <= worst(row, side)) {
+        row.push(next);
+        i++;
+      } else break;
+    }
+    const rowArea = row.reduce((s, r) => s + r.area, 0);
+    const thickness = side > 0 ? rowArea / side : 0;
+    let offset = 0;
+    for (const item of row) {
+      const len = thickness > 0 ? item.area / thickness : 0;
+      if (vertical) {
+        rects.push({ ...item, x: rx, y: ry + offset, w: thickness, h: len });
+      } else {
+        rects.push({ ...item, x: rx + offset, y: ry, w: len, h: thickness });
+      }
+      offset += len;
+    }
+    if (vertical) { rx += thickness; rw = Math.max(0, rw - thickness); }
+    else { ry += thickness; rh = Math.max(0, rh - thickness); }
+  }
+  return rects;
+}
+
+function collapseTreemapItems(items, maxVisible = 8) {
+  if (!items || items.length <= 1) return items || [];
+  const sorted = [...items].sort((a, b) => b.weight - a.weight);
+  const total = sorted.reduce((s, it) => s + it.weight, 0);
+  if (sorted.length <= maxVisible) return sorted;
+  const kept = [];
+  const rest = [];
+  for (const it of sorted) {
+    if (kept.length < maxVisible - 1 && it.weight / total >= 0.045) kept.push(it);
+    else rest.push(it);
+  }
+  if (!rest.length) return kept;
+  if (rest.length === 1) return [...kept, rest[0]];
+  return [
+    ...kept,
+    {
+      label: `另外 ${rest.length} 项`,
+      weight: rest.reduce((s, it) => s + it.weight, 0),
+      content: rest.map(it => it.content),
+      grouped: true,
+    },
+  ];
+}
+
+function renderContextMap(blocks, unit = "bytes", meta = {}) {
+  const positive = blocks.filter(b => b.weight > 0);
+  const total = positive.reduce((sum, block) => sum + block.weight, 0);
   if (!total) return "";
-  const heading = unit === "chars" ? "本轮可见内容" : unit === "tokens" ? "最近请求组成" : "上下文组成";
-  const caption = unit === "chars" ? "按记录字数占比，仅含应用侧输入"
-    : unit === "tokens" ? "Agent 快照 · 共 " + tokenFormat(total) + " token"
-    : "按 JSON 字节占比，分项 token 为估算";
-  const interactive = blocks.some(block => block.content != null && block.content !== "原文未保留");
-  const attrs = i => interactive ? `data-context-block="${i}"` : "disabled";
-  const rows = blocks.map(block => {
-    const pct = block.weight / total * 100;
-    const share = pct > 0 && pct < .1 ? "<0.1%" : pct.toFixed(1) + "%";
-    const amount = unit === "chars" ? tokenFormat(block.weight) + " 字" : unit === "tokens"
-      ? tokenFormat(block.weight) + " token" : "≈" + tokenFormat(Math.ceil(block.weight / 3)) + " token";
-    const count = Array.isArray(block.content) ? block.content.length : 0;
-    const label = block.label + (count > 1 ? " · " + count + " 项" : "");
-    return { ...block, share, amount, label, title: label + " · " + amount + " · " + share };
+  const interactive = positive.some(block => block.content != null && block.content !== "原文未保留");
+  const { used, capacity, input, cached } = meta;
+  const toTokens = w => unit === "tokens" ? w : unit === "chars" ? w : Math.ceil(w / 3);
+  const tokenTotal = used != null && unit !== "chars" ? used : toTokens(total);
+  const scale = unit === "chars" ? 1 : (tokenTotal / total);
+  const amountOf = w => unit === "chars" ? compactToken(w) + " 字" : compactToken(Math.round(w * scale));
+
+  const pct = used != null && capacity > 0 ? Math.min(100, used / capacity * 100) : null;
+  const remaining = capacity > 0 && used != null ? Math.max(0, capacity - used) : null;
+  const validCache = input != null && cached != null && input >= cached;
+  const leftSummary = pct != null
+    ? `已用 ${pct < 1 && pct > 0 ? "<1" : Math.round(pct)}% · 剩余 ${compactToken(remaining)}`
+    : `${unit === "chars" ? "本轮可见内容" : "上下文组成"} · ${amountOf(total)}`;
+  const rightSummary = validCache
+    ? `${compactToken(cached)} 来自缓存 · ${compactToken(input - cached)} 新增`
+    : (unit === "chars" ? "按记录字数占比" : unit === "tokens" ? "Agent 快照" : "按请求字节估算");
+
+  // Consolidate conversation sub-kinds (input/conversation/call/result/reasoning)
+  // into one visual "会话内容" group while preserving individual sub-items and click inspection.
+  const CONV_KINDS = new Set(["conversation", "input", "call", "result", "reasoning"]);
+  const groupOrder = ["system", "injection", "tools", "conversation"];
+  const groupedMap = new Map();
+  positive.forEach((block, blockIndex) => {
+    const gKey = CONV_KINDS.has(block.kind) ? "conversation" : block.kind;
+    if (!groupedMap.has(gKey)) {
+      groupedMap.set(gKey, {
+        kind: gKey,
+        label: BLOCK_LABELS[gKey] || block.label,
+        weight: 0,
+        blockIndex,
+        items: [],
+      });
+    }
+    const g = groupedMap.get(gKey);
+    g.weight += block.weight;
+    const rawItems = Array.isArray(block.items) && block.items.length
+      ? block.items
+      : [{ label: block.label, weight: block.weight, content: block.content }];
+    for (const it of rawItems) {
+      g.items.push({ ...it, blockIndex, subLabel: block.label });
+    }
   });
-  return `<div class="tr-context-map">
-    <header>${heading} <small>${caption}${interactive ? " · 点击查看详情" : ""}</small></header>
-    <div class="tr-context-tiles" aria-hidden="true">${rows.map((row, i) => `<button type="button" class="tr-context-tile kind-${row.kind}" ${attrs(i)} tabindex="-1" title="${esc(row.title)}" style="flex-grow:${row.weight}"></button>`).join("")}</div>
-    <div class="tr-legend">${rows.map((row, i) => `<button type="button" class="kind-${row.kind}" ${attrs(i)} title="${esc(row.title)}">
-      <i></i><b>${esc(row.label)}</b><span>${esc(row.amount)}</span><strong>${esc(row.share)}</strong>
-    </button>`).join("")}</div>
+  const groups = groupOrder.filter(k => groupedMap.has(k)).map(k => groupedMap.get(k));
+
+  // Layout in true pixel-like aspect space (960 x 228) so squarified cells
+  // stay balanced rectangles instead of stretched vertical progress-bar slices.
+  const CANVAS_W = 960;
+  const CANVAS_H = 228;
+  const hasRemaining = remaining != null && remaining > 0;
+  const realPct = pct ?? (unit === "chars" ? Math.min(65, (total / 96000) * 100) : Math.min(65, (tokenTotal / 128000) * 100));
+  const usedWidthPct = hasRemaining
+    ? (pct >= 98 ? 100 : Math.max(Math.min(pct, 92), Math.min(42, 24 + pct * 2.2)))
+    : (capacity > 0 ? 100 : Math.max(26, Math.min(68, realPct)));
+  const showEmptySpace = usedWidthPct < 99.5;
+  const usedW = (usedWidthPct / 100) * CANVAS_W;
+
+  // Step 1: 2D squarified layout across top-level categories.
+  const catRects = squarify(groups, 0, 0, usedW, CANVAS_H);
+  const tiles = [];
+  for (const cat of catRects) {
+    const maxSub = cat.kind === "tools" ? 9 : cat.kind === "injection" ? 4 : 5;
+    const collapsed = collapseTreemapItems(cat.items, maxSub);
+    // Step 2: 2D squarified layout for items inside each category's rectangle.
+    const subRects = squarify(collapsed, cat.x, cat.y, cat.w, cat.h);
+    for (const r of subRects) {
+      const amt = amountOf(r.weight);
+      const sub = `${amt} · ${cat.label}`;
+      const tooltip = `${r.label} · ${amt} (${cat.label})`;
+      const showTitle = r.w >= 58 && r.h >= 30;
+      const showSub = r.w >= 68 && r.h >= 48;
+      tiles.push({
+        blockIndex: r.blockIndex ?? cat.blockIndex,
+        kind: cat.kind,
+        label: r.label,
+        sub,
+        tooltip,
+        xPct: (r.x / CANVAS_W) * 100,
+        yPct: (r.y / CANVAS_H) * 100,
+        wPct: (r.w / CANVAS_W) * 100,
+        hPct: (r.h / CANVAS_H) * 100,
+        showTitle,
+        showSub,
+        interactive: interactive && r.content != null && r.content !== "原文未保留",
+      });
+    }
+  }
+
+  const remPct = pct != null ? Math.max(0, 100 - Math.round(pct)) : null;
+  const remTitle = hasRemaining ? "剩余空间" : "未占用空间";
+  const remSub = hasRemaining ? `${compactToken(remaining)} · ${remPct}%` : "未上报窗口容量";
+  const remTip = hasRemaining ? `剩余空间 · ${tokenFormat(remaining)} token (${remPct}%)` : "未上报模型窗口容量";
+  const remTile = showEmptySpace ? `<div class="tr-tm-cell is-remaining" style="left:calc(${usedWidthPct.toFixed(3)}% + 3px);top:2px;width:calc(${(100 - usedWidthPct).toFixed(3)}% - 5px);height:calc(100% - 4px)" title="${esc(remTip)}">
+    <span class="tr-tm-title">${remTitle}</span>
+    <span class="tr-tm-sub">${esc(remSub)}</span>
+  </div>` : "";
+
+  const tileHtml = tiles.map((t, idx) => {
+    const attrs = t.interactive
+      ? `data-context-block="${t.blockIndex}" data-context-tile="${idx}"`
+      : "disabled";
+    return `<button type="button" class="tr-tm-cell kind-${t.kind}" ${attrs} title="${esc(t.tooltip)}" style="left:calc(${t.xPct.toFixed(3)}% + 2px);top:calc(${t.yPct.toFixed(3)}% + 2px);width:calc(${t.wPct.toFixed(3)}% - 4px);height:calc(${t.hPct.toFixed(3)}% - 4px)">
+      ${t.showTitle ? `<span class="tr-tm-title">${esc(t.label)}</span>` : ""}
+      ${t.showSub ? `<span class="tr-tm-sub">${esc(t.sub)}</span>` : ""}
+    </button>`;
+  }).join("") + remTile;
+
+  const legendHtml = groups.map(g => {
+    const sharePct = (g.weight / total) * 100;
+    const amt = amountOf(g.weight);
+    const title = `${g.label} · ${amt} · ${sharePct.toFixed(1)}%`;
+    return `<button type="button" class="tr-tm-leg kind-${g.kind}" ${interactive ? `data-context-block="${g.blockIndex}"` : "disabled"} title="${esc(title)}">
+      <i></i><span>${esc(g.label)}</span><b>${esc(amt)}</b>
+    </button>`;
+  }).join("") + (hasRemaining ? `<span class="tr-tm-leg is-remaining"><i></i><span>剩余空间</span><b>${compactToken(remaining)}</b></span>` : "");
+
+  return `<div class="tr-context-map" data-treemap-tiles>
+    <div class="tr-tm-bar"><span>${esc(leftSummary)}</span><span>${esc(rightSummary)}</span></div>
+    <div class="tr-treemap" role="group" aria-label="上下文占用矩形树图">${tileHtml}</div>
+    <div class="tr-tm-legend">${legendHtml}</div>
   </div>`;
 }
 
@@ -189,35 +410,70 @@ function renderExternal(trace) {
   const visible = (trace.prompt_chars || 0) + (trace.injected_chars || 0);
   const fallback = `<div class="tr-window"><span>本轮可见输入</span><strong>${tokenFormat(visible)} <small>字</small></strong>
     <small>${trace.archived ? "此历史摘要没有窗口数据" : trace.status === "running" ? "等待 Agent 上报窗口占用" : "本轮未记录窗口占用"}</small></div>`;
+  const contextMapHtml = renderContextMap(blocks, usage.parts ? "tokens" : "chars", {
+    used: usage.context_tokens, capacity: usage.context_window,
+    input: usage.input_tokens, cached: usage.cached_tokens,
+  });
   return `<section class="tr-request-card">
     <div class="tr-request-head"><h3>Agent 上下文</h3></div>
     <div class="tr-request-provider">${esc(traceAgentName(trace))}${trace.model ? " · " + esc(trace.model) : ""} · ${esc(statusLabel(trace.status))}${usage.recovered ? " · 取自本机用量记录" : ""}</div>
     ${counts.length ? `<div class="tr-summary-grid">${counts.map(([label, value]) => `<div class="tr-kv"><span>${scope} · ${label}</span><strong>${tokenFormat(value)} token</strong></div>`).join("")}</div>` : ""}
-    ${renderOverview({
+    ${contextMapHtml ? "" : renderOverview({
       used: usage.context_tokens, capacity: usage.context_window,
       source: usage.occupancy ? "当前占用" : "最近请求输入", input: usage.input_tokens,
       cached: usage.cached_tokens, scope: counts.length ? scope : "", fallback,
     })}
-    ${renderContextMap(blocks, usage.parts ? "tokens" : "chars")}
+    ${contextMapHtml}
   </section>`;
+}
+
+function archivedRequestBlocks(trace, used) {
+  const blocks = [];
+  const stages = (trace.stages || []).filter(st => (st.status === "injected" || st.status === "active") && st.chars > 0);
+  const sysItems = [];
+  let sysWeight = 0;
+  let toolWeight = 0;
+  let convWeight = 0;
+  for (const st of stages) {
+    const name = st.component || "系统段";
+    if (/工具/.test(name)) toolWeight += st.chars;
+    else if (/会话历史|对话/.test(name)) convWeight += st.chars;
+    else {
+      sysWeight += st.chars;
+      sysItems.push({ label: name, weight: st.chars, content: st.preview ?? "原文未保留" });
+    }
+  }
+  if (trace.prompt_chars > 0) convWeight += trace.prompt_chars;
+  if (sysWeight > 0) blocks.push({ kind: "system", label: "系统提示词", weight: sysWeight, items: sysItems, content: "原文未保留" });
+  if (toolWeight > 0) blocks.push({ kind: "tools", label: "工具", weight: toolWeight, content: "原文未保留" });
+  if (convWeight > 0) blocks.push({ kind: "conversation", label: "会话内容", weight: convWeight, content: "原文未保留" });
+  if (!blocks.length && used > 0) {
+    blocks.push({ kind: "conversation", label: "请求上下文", weight: used, content: "原文未保留" });
+  }
+  return blocks;
 }
 
 function renderRequest(trace, requestIndex) {
   const requests = trace.requests || [];
   if (!requests.length) return isExternal(trace) ? renderExternal(trace) : '<div class="tr-request-note">此通道未公开模型请求及 Token 遥测。</div>';
   const req = requests[requestIndex] || requests[requests.length - 1];
-  const blocks = contextBlocks(req.request);
   const reported = req.input_tokens != null;
   const used = req.input_tokens ?? (req.request ? Math.ceil(bytes(req.request) / 3) : null);
-  const overview = renderOverview({
-    used, capacity: req.context_window, input: req.input_tokens, cached: req.cached_tokens,
-    source: reported ? "服务端输入" : used != null ? "估算" : "",
-  });
+  const blocks = req.request ? contextBlocks(req.request) : archivedRequestBlocks(trace, used);
+  const mapUnit = req.request ? "bytes" : "tokens";
   const elapsed = req.duration_ms;
   const ttft = req.ttft_ms;
   const stream = elapsed != null && ttft != null && elapsed >= ttft ? elapsed - ttft : null;
   const timeline = elapsed > 0 && stream != null ? `<div class="tr-timing-bar"><i style="width:${Math.max(0,ttft/elapsed*100)}%"></i><i class="tr-stream-bar" style="width:${stream/elapsed*100}%"></i></div>` : "";
   const stat = (title, value) => `<div class="tr-kv"><span>${title}</span><strong>${esc(value)}</strong></div>`;
+  const contextMapHtml = renderContextMap(blocks, mapUnit, {
+    used, capacity: req.context_window,
+    input: req.input_tokens, cached: req.cached_tokens,
+  });
+  const overview = contextMapHtml ? "" : renderOverview({
+    used, capacity: req.context_window, input: req.input_tokens, cached: req.cached_tokens,
+    source: reported ? "服务端输入" : used != null ? "估算" : "",
+  });
 
   return `<section class="tr-request-card">
     <div class="tr-request-head"><h3>模型请求 <small>${requests.length} 次</small></h3><div class="tr-request-tabs">${requests.map((row,i)=>`<button type="button" class="btn btn-sm ${i === requestIndex ? "is-active":""}" data-request-index="${i}">${i+1} · ${esc(fmtDur(row.duration_ms))}</button>`).join("")}</div></div>
@@ -228,7 +484,7 @@ function renderRequest(trace, requestIndex) {
       ${req.masking_ms==null?"":stat("脱敏",(req.masking_ms===0?"<1 ms":fmtDur(req.masking_ms))+" · "+tokenFormat(req.masked_values)+" 处")}
     </div>${timeline}
     ${overview}
-    ${renderContextMap(blocks)}
+    ${contextMapHtml}
     ${req.request?`<details class="tr-preview"><summary>完整请求 JSON（不含认证头）</summary><pre>${esc(jsonText(req.request))}</pre></details>`:""}
     ${req.response?`<details class="tr-preview"><summary>模型回复与工具调用</summary><pre>${esc(jsonText(req.response))}</pre></details>`:""}
     ${trace.archived?'<div class="tr-request-note">历史摘要 · 原始请求与回复仅保留在当前应用运行期间</div>':""}
@@ -510,7 +766,8 @@ export function initTrace(root) {
       const requests = trace?.requests || [];
       const request = requests[Math.min(requestIndex ?? requests.length - 1, requests.length - 1)];
       const blocks = !requests.length && trace && isExternal(trace) ? externalBlocks(trace) : contextBlocks(request?.request);
-      const block = blocks[Number(blockBtn.dataset.contextBlock)];
+      const positive = blocks.filter(b => b.weight > 0);
+      const block = positive[Number(blockBtn.dataset.contextBlock)];
       if (block) openBlockDialog(block);
       return;
     }

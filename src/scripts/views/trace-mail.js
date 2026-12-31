@@ -56,28 +56,32 @@ const sheet = `<g>
   </g>
 </g>`;
 
-const polarizer = `<g class="tr-polarizer" opacity="0">
-  <rect x="-31" y="-59" width="62" height="148" rx="7" fill="url(#tr-glass)" stroke="#d7fdff" stroke-width="1.8"/>
-  <rect x="-29" y="-57" width="58" height="144" rx="6" fill="url(#tr-grating)" stroke="#3869a4" stroke-width=".8"/>
+let mailSeq = 0;
+
+function polarizerSvg(uid) {
+  return `<g class="tr-polarizer" opacity="0">
+  <rect x="-31" y="-59" width="62" height="148" rx="7" fill="url(#${uid}-glass)" stroke="#d7fdff" stroke-width="1.8"/>
+  <rect x="-29" y="-57" width="58" height="144" rx="6" fill="url(#${uid}-grating)" stroke="#3869a4" stroke-width=".8"/>
   <path d="M0-58V88" stroke="#00ebff" stroke-width="4" opacity=".5"/>
   <path d="M0-58V88" stroke="white" stroke-width="1.4"/>
   <path d="M-7-58H7L0-50ZM-7 88H7L0 80Z" fill="#f2ffff"/>
   <path transform="translate(0 -58) scale(.7)" fill="white" d="${star}"/>
 </g>`;
+}
 
-function envelope(sealed = false) {
+function envelope(uid, sealed = false) {
   return `<g class="tr-paper">
-    <rect class="tr-back" x="320" y="33" width="232" height="146" rx="13" fill="url(#tr-fold)" stroke="var(--mail-edge)" stroke-width="2"/>
+    <rect class="tr-back" x="320" y="33" width="232" height="146" rx="13" fill="url(#${uid}-fold)" stroke="var(--mail-edge)" stroke-width="2"/>
     ${sealed ? "" : `<g class="tr-sheet" transform="translate(0 92)">
       ${sheet}
-      <path clip-path="url(#tr-reveal)" d="${marks}" stroke="#00b8c8" stroke-width="8.4" stroke-linecap="round"/>
+      <path clip-path="url(#${uid}-reveal)" d="${marks}" stroke="#00b8c8" stroke-width="8.4" stroke-linecap="round"/>
     </g>`}
     <g class="tr-pocket">
-    <path d="M321 45L436 125L551 45V166Q551 178 539 178H333Q321 178 321 166Z" fill="url(#tr-fold)" stroke="var(--mail-edge)"/>
-    <path d="M321 167L419 87Q436 75 453 87L551 167Q551 178 539 178H333Q321 178 321 167" fill="url(#tr-paper)" stroke="var(--mail-edge-soft)"/>
+    <path d="M321 45L436 125L551 45V166Q551 178 539 178H333Q321 178 321 166Z" fill="url(#${uid}-fold)" stroke="var(--mail-edge)"/>
+    <path d="M321 167L419 87Q436 75 453 87L551 167Q551 178 539 178H333Q321 178 321 167" fill="url(#${uid}-paper)" stroke="var(--mail-edge-soft)"/>
     <g class="tr-flap">
     <path d="M321 47L422 126Q436 136 450 126L551 47Q551 34 538 34H334Q321 34 321 47" fill="var(--mail-fold-shadow)" opacity=".36"/>
-    <path d="M321 45L422 120Q436 130 450 120L551 45Q551 34 538 34H334Q321 34 321 45" fill="url(#tr-paper)" stroke="white" stroke-width="2"/>
+    <path d="M321 45L422 120Q436 130 450 120L551 45Q551 34 538 34H334Q321 34 321 45" fill="url(#${uid}-paper)" stroke="white" stroke-width="2"/>
     </g>
     <path d="M335 168H537" stroke="var(--mail-postmark)" stroke-width="5" stroke-dasharray="10 11" opacity=".5"/>
     <path d="M345 143h35m-35 7h22" stroke="var(--mail-postmark)" stroke-width="2" opacity=".55"/>
@@ -86,30 +90,31 @@ function envelope(sealed = false) {
 }
 
 export function renderMail(trace, external, request) {
+  const uid = "trm-" + String(trace.id || ++mailSeq).replace(/[^a-zA-Z0-9_-]/g, "");
   const scanned = Number(request?.masked_values) > 0;
   const items = postage(trace);
   const names = items.map(item => item.name).join(" + ");
   const scale = Math.min(1, 220 / (items.length * 55));
   const row = items.map((item, i) => `<g transform="translate(${(i - (items.length - 1) / 2) * 55} 0)"><g class="tr-stamp-drop">${stamp(item)}</g></g>`).join("");
   const description = external ? "Agent 自带提示词未公开" : "系统提示词与调用上下文";
-  return `<section class="tr-mail" data-masked="${scanned}" style="--stamp-scale:${scale}" aria-label="${esc(names)} · ${description}${scanned ? ` · 已脱敏 ${request.masked_values} 处` : ""}">
+  return `<section class="tr-mail" data-masked="${scanned}" data-mail-uid="${uid}" style="--stamp-scale:${scale}" aria-label="${esc(names)} · ${description}${scanned ? ` · 已脱敏 ${request.masked_values} 处` : ""}">
     <svg class="tr-sky" viewBox="0 0 900 228" aria-hidden="true">
       <defs>
-        <clipPath id="tr-reveal"><rect x="-220" y="-46" width="220" height="90"/></clipPath>
-        <pattern id="tr-grating" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(27)">
+        <clipPath id="${uid}-reveal"><rect class="tr-reveal-rect" x="332" y="-46" width="0" height="90"/></clipPath>
+        <pattern id="${uid}-grating" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(27)">
           <path d="M0 0V5" stroke="#175b94" stroke-width="1.7" opacity=".58"/>
           <path d="M2 0V5" stroke="white" opacity=".45"/>
         </pattern>
-        <linearGradient id="tr-glass" x2=".85" y2=".45"><stop stop-color="#8a75f9" stop-opacity=".7"/><stop offset=".46" stop-color="#69e6ff" stop-opacity=".27"/><stop offset=".54" stop-color="#fff" stop-opacity=".56"/><stop offset="1" stop-color="#00bcd4" stop-opacity=".52"/></linearGradient>
-        <linearGradient id="tr-paper" x2=".85" y2="1"><stop stop-color="#fcfffe"/><stop offset=".52" stop-color="#bfdcff"/><stop offset="1" stop-color="#beaafa"/></linearGradient>
-        <linearGradient id="tr-fold" x2=".1" y2="1"><stop stop-color="#648ed8"/><stop offset="1" stop-color="#d1eaff"/></linearGradient>
-        <linearGradient id="tr-cloud" x2=".35" y2="1"><stop stop-color="#fff"/><stop offset=".55" stop-color="#a1eaff"/><stop offset="1" stop-color="#628deb"/></linearGradient>
-        <linearGradient id="tr-beam"><stop stop-color="#be90ff"/><stop offset="1" stop-color="#68f6ff"/></linearGradient>
+        <linearGradient id="${uid}-glass" class="tr-grad-glass" x2=".85" y2=".45"><stop stop-color="#8a75f9" stop-opacity=".7"/><stop offset=".46" stop-color="#69e6ff" stop-opacity=".27"/><stop offset=".54" stop-color="#fff" stop-opacity=".56"/><stop offset="1" stop-color="#00bcd4" stop-opacity=".52"/></linearGradient>
+        <linearGradient id="${uid}-paper" class="tr-grad-paper" x2=".85" y2="1"><stop stop-color="#fcfffe"/><stop offset=".52" stop-color="#bfdcff"/><stop offset="1" stop-color="#beaafa"/></linearGradient>
+        <linearGradient id="${uid}-fold" class="tr-grad-fold" x2=".1" y2="1"><stop stop-color="#648ed8"/><stop offset="1" stop-color="#d1eaff"/></linearGradient>
+        <linearGradient id="${uid}-cloud" class="tr-grad-cloud" x2=".35" y2="1"><stop stop-color="#fff"/><stop offset=".55" stop-color="#a1eaff"/><stop offset="1" stop-color="#628deb"/></linearGradient>
+        <linearGradient id="${uid}-beam" class="tr-grad-beam"><stop stop-color="#be90ff"/><stop offset="1" stop-color="#68f6ff"/></linearGradient>
       </defs>
       ${series(80, i => `<circle fill="white" opacity="${.16+i%6*.1}" cx="${i*347%900}" cy="${i*i*7%226}" r="${.45+i%4*.28}"/>`)}
-      <g fill="url(#tr-beam)">${[[45,48,0.65],[249,161,0.6],[558,33,.74],[672,142,.6],[848,40,.92]].map(([x,y,s]) => `<path transform="translate(${x} ${y}) scale(${s})" d="${star}"/>`).join("")}</g>
+      <g fill="url(#${uid}-beam)">${[[45,48,0.65],[249,161,0.6],[558,33,.74],[672,142,.6],[848,40,.92]].map(([x,y,s]) => `<path transform="translate(${x} ${y}) scale(${s})" d="${star}"/>`).join("")}</g>
       <g transform="translate(0 40)">
-      <g fill="none" stroke="url(#tr-beam)">
+      <g fill="none" stroke="url(#${uid}-beam)">
         ${series(9, i => `<path opacity=".21" d="M135 105 Q260 ${25+i*19} 420 106 T770 104"/>`)}
         <path d="M145 105H770" stroke-dasharray="3 6"/>
         <path d="M286 99l7 6-7 6m363-12 7 6-7 6" stroke-width="2"/>
@@ -118,17 +123,17 @@ export function renderMail(trace, external, request) {
       </g>
       <g class="tr-letter" opacity="0">
         <g transform="translate(436 105) scale(.56) translate(-436 -105)">
-          ${envelope()}
-          <g transform="translate(0 75)">${polarizer}</g>
+          ${envelope(uid)}
+          <g transform="translate(0 75)">${polarizerSvg(uid)}</g>
         </g>
       </g>
       <g class="tr-assembly" opacity="0" transform="translate(436 105) scale(.56) translate(-436 -105)">
-        ${envelope(true)}
+        ${envelope(uid, true)}
         <g class="tr-postage" transform="translate(436 94) scale(${scale})">${row}</g>
       </g>
       <g class="tr-dust" fill="#fff">${series(72,i => `<circle opacity="0" cx="${378+i*83%116}" cy="${71+i*43%68}" r="${1+i%5*.53}" fill="${["#d9beff","#92eeff","#fff"][i%3]}"/>`)}</g>
       <g class="tr-cloud">
-        <path d="M733 138a28 28 0 0 1-1-56 39 39 0 0 1 75 5 26 26 0 0 1 0 51Z" fill="url(#tr-cloud)" stroke="#eeffff" stroke-width="2.5"/>
+        <path d="M733 138a28 28 0 0 1-1-56 39 39 0 0 1 75 5 26 26 0 0 1 0 51Z" fill="url(#${uid}-cloud)" stroke="#eeffff" stroke-width="2.5"/>
         <path d="M734 137q-17-1-22-15 20 8 32-6 21 15 40 1 24 10 48-9 3 24-25 29Z" fill="var(--mail-cloud-shadow)" opacity=".23"/>
         <path class="tr-mail-cloud-star" transform="translate(770 102) scale(1.95)" fill="white" d="${star}"/>
       </g>
@@ -163,11 +168,13 @@ export function playMail(scene) {
   loop(".tr-letter", [[0, { ...x(-293), opacity: 0 }], [320, { opacity: 1 }],
     [seal - 120, x(-293)], [cycle, { ...x(0), opacity: 1 }]]);
   if (scan) {
-    const sweep = [[260, x(332)], [pack, x(540)]];
-    loop("#tr-reveal rect", sweep);
-    loop(".tr-polarizer", sweep);
-    loop(".tr-polarizer", [[170, { opacity: 0 }], [360, { opacity: 1 }],
-      [pack - 120, { opacity: 1 }], [pack + 60, { opacity: 0 }]]);
+    loop(".tr-reveal-rect", [[260, { width: "0px" }], [pack, { width: "208px" }]]);
+    loop(".tr-polarizer", [
+      [170, { ...x(332), opacity: 0 }],
+      [260, { ...x(332), opacity: 1 }],
+      [pack - 120, { ...x(516), opacity: 1 }],
+      [pack, { ...x(540), opacity: 0 }],
+    ]);
   }
   for (const part of [".tr-back", ".tr-pocket"]) {
     loop(".tr-letter " + part, [[pack, y(310)], [rise, y(0)]]);
