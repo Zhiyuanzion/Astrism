@@ -1,82 +1,195 @@
 @import url("./identity.css");
 @import url("./discovery.css");
 /* settings-controls.css */
-/* Kimi Code · 原生五线谱乐谱选择器（脱离胶囊轨道，月之亮面 / 月之暗面） */
+/* Kimi Code · 五线谱乐谱思考强度（G 谱号领奏，月相映射，月之亮面蓝 / 月之暗面粉） */
 .aureole-effort.is-kimi-staff {
+  --ks-accent: #4f6ef7;
+  --ks-accent-strong: #2f49c8;
+  --ks-accent-soft: rgba(79, 110, 247, 0.12);
+  --ks-accent-border: rgba(79, 110, 247, 0.34);
+  --ks-staff-line: rgba(46, 74, 168, 0.22);
+  --ks-staff-bar: rgba(46, 74, 168, 0.34);
+  --ks-progress-line: rgba(79, 110, 247, 0.6);
+  --ks-dot: rgba(56, 86, 186, 0.5);
+  --ks-dot-halo: rgba(255, 255, 255, 0.92);
+  --ks-note-bg: rgba(255, 255, 255, 0.97);
+  --ks-note-fg: #2b49d6;
+  --ks-note-shadow: 0 3px 10px rgba(34, 62, 168, 0.18), 0 0 0 1.5px var(--ks-accent-border);
+  --ks-max-shadow: 0 3px 12px rgba(99, 102, 241, 0.28), 0 0 0 1.5px rgba(99, 102, 241, 0.5);
+  --ks-clef: rgba(46, 74, 168, 0.64);
   gap: 6px;
 }
+:root[data-theme="dark"] .aureole-effort.is-kimi-staff {
+  --ks-accent: #d47aa6;
+  --ks-accent-strong: #e7a2c4;
+  --ks-accent-soft: rgba(212, 122, 166, 0.18);
+  --ks-accent-border: rgba(212, 122, 166, 0.42);
+  --ks-staff-line: rgba(212, 122, 166, 0.22);
+  --ks-staff-bar: rgba(212, 122, 166, 0.36);
+  --ks-progress-line: rgba(231, 162, 196, 0.66);
+  --ks-dot: rgba(212, 122, 166, 0.56);
+  --ks-dot-halo: rgba(23, 28, 40, 0.94);
+  --ks-note-bg: radial-gradient(circle at 32% 28%, #4d2542 0%, #2a182c 100%);
+  --ks-note-fg: #f7d6e9;
+  --ks-note-shadow: 0 2px 10px rgba(12, 6, 16, 0.5), 0 0 0 1.5px var(--ks-accent-border);
+  --ks-max-shadow: 0 0 14px rgba(240, 171, 252, 0.34), 0 0 0 1.5px rgba(240, 171, 252, 0.62);
+  --ks-clef: rgba(212, 122, 166, 0.68);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .aureole-effort.is-kimi-staff {
+    --ks-accent: #d47aa6;
+    --ks-accent-strong: #e7a2c4;
+    --ks-accent-soft: rgba(212, 122, 166, 0.18);
+    --ks-accent-border: rgba(212, 122, 166, 0.42);
+    --ks-staff-line: rgba(212, 122, 166, 0.22);
+    --ks-staff-bar: rgba(212, 122, 166, 0.36);
+    --ks-progress-line: rgba(231, 162, 196, 0.66);
+    --ks-dot: rgba(212, 122, 166, 0.56);
+    --ks-dot-halo: rgba(23, 28, 40, 0.94);
+    --ks-note-bg: radial-gradient(circle at 32% 28%, #4d2542 0%, #2a182c 100%);
+    --ks-note-fg: #f7d6e9;
+    --ks-note-shadow: 0 2px 10px rgba(12, 6, 16, 0.5), 0 0 0 1.5px var(--ks-accent-border);
+    --ks-max-shadow: 0 0 14px rgba(240, 171, 252, 0.34), 0 0 0 1.5px rgba(240, 171, 252, 0.62);
+    --ks-clef: rgba(212, 122, 166, 0.68);
+  }
+}
+.mtp-menu [data-mtp-think-section].aureole-effort.is-kimi-staff:not([hidden]) {
+  padding: 10px 16px 12px;
+  gap: 6px;
+}
+.aureole-effort.is-kimi-staff .aureole-effort-head {
+  height: 22px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+.aureole-effort.is-kimi-staff.is-kimi-staff .aureole-effort-head [data-orbit-label] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ks-accent-strong);
+  background: var(--ks-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--ks-accent) 16%, transparent);
+  box-shadow: none;
+}
+.aureole-effort.is-kimi-staff .aureole-effort-head [data-orbit-label]::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  flex: none;
+  background: currentColor;
+  -webkit-mask-image: var(--ks-moon-mask, url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M7.5%203A9%209%200%200%201%207.5%2021Z'%20fill='white'/%3E%3C/svg%3E"));
+  mask-image: var(--ks-moon-mask, url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M7.5%203A9%209%200%200%201%207.5%2021Z'%20fill='white'/%3E%3C/svg%3E"));
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+.aureole-effort.is-kimi-staff [data-orbit-label][data-phase="crescent"] { --ks-moon-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M6.4%203A9%209%200%200%201%206.4%2021A2.3%209%200%200%200%206.4%203Z'%20fill='white'/%3E%3C/svg%3E"); }
+.aureole-effort.is-kimi-staff [data-orbit-label][data-phase="half"] { --ks-moon-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M7.5%203A9%209%200%200%201%207.5%2021Z'%20fill='white'/%3E%3C/svg%3E"); }
+.aureole-effort.is-kimi-staff [data-orbit-label][data-phase="gibbous"] { --ks-moon-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Cpath%20d='M9.6%203A9%209%200%200%201%209.6%2021A4.2%209%200%200%201%209.6%203Z'%20fill='white'/%3E%3C/svg%3E"); }
+.aureole-effort.is-kimi-staff [data-orbit-label][data-phase="full"] { --ks-moon-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Ccircle%20cx='12'%20cy='12'%20r='9'%20fill='white'/%3E%3C/svg%3E"); }
+.aureole-effort.is-kimi-staff [data-orbit-label][data-phase="default"] { --ks-moon-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Ccircle%20cx='12'%20cy='12'%20r='7.6'%20fill='none'%20stroke='white'%20stroke-width='2.3'/%3E%3C/svg%3E"); }
+.aureole-effort.is-kimi-staff.is-max.is-max .aureole-effort-head [data-orbit-label] {
+  color: var(--ks-accent-strong);
+  background: color-mix(in srgb, var(--ks-accent) 20%, transparent);
+  border-color: var(--ks-accent-border);
+}
+
 .kimi-staff {
   position: relative;
-  touch-action: pan-y;
-  user-select: none;
-  cursor: pointer;
-  height: 44px;
+  height: 62px;
   padding: 0;
   border-radius: 10px;
   background: transparent;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: pointer;
 }
 .kimi-staff[hidden] {
   display: none !important;
 }
 .kimi-staff-lines {
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
+  top: 0;
   width: 100%;
   height: 44px;
   pointer-events: none;
-  stroke: rgba(46, 74, 168, 0.24);
+  stroke: var(--ks-staff-line);
   stroke-width: 1;
 }
+.kimi-staff-lines line {
+  vector-effect: non-scaling-stroke;
+}
 .kimi-staff-lines .kimi-staff-bar {
-  stroke: rgba(46, 74, 168, 0.34);
+  stroke: var(--ks-staff-bar);
   stroke-width: 1.2;
 }
 .kimi-staff-lines .kimi-staff-bar.is-end {
-  stroke-width: 2;
+  stroke-width: 2.2;
 }
 .kimi-staff-progress {
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 0;
+  right: 0;
   top: 0;
   height: 44px;
-  pointer-events: none;
   overflow: hidden;
+  pointer-events: none;
 }
 .kimi-staff-progress > i {
   display: block;
   width: 100%;
-  height: 100%;
-  color: rgba(45, 92, 232, 0.56);
-  clip-path: inset(0 calc(100% - var(--staff-progress, 0%)) 0 0);
-  will-change: clip-path;
-  transition: clip-path 320ms cubic-bezier(0.22, 1.2, 0.36, 1);
-}
-.kimi-staff.is-scrubbing .kimi-melody-g {
-  animation-play-state: paused;
-}
-.kimi-staff-melody {
-  display: block;
-  width: 100%;
   height: 44px;
-}
-@media (prefers-reduced-motion: no-preference) {
-.kimi-melody-g {
-    animation: kimiNoteFloat 3.8s ease-in-out infinite;
-  }.kimi-melody-g.b { animation-duration: 4.2s; animation-delay: -0.9s; }.kimi-melody-g.c { animation-duration: 3.6s; animation-delay: -1.8s; }.kimi-melody-g.d { animation-duration: 4.4s; animation-delay: -2.7s; }
-}
-@keyframes kimiNoteFloat {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-1.35px); }
+  background-image:
+    linear-gradient(var(--ks-progress-line), var(--ks-progress-line)),
+    linear-gradient(var(--ks-progress-line), var(--ks-progress-line)),
+    linear-gradient(var(--ks-progress-line), var(--ks-progress-line)),
+    linear-gradient(var(--ks-progress-line), var(--ks-progress-line)),
+    linear-gradient(var(--ks-progress-line), var(--ks-progress-line));
+  background-size: 100% 1px, 100% 1px, 100% 1px, 100% 1px, 100% 1px;
+  background-position: 0 6px, 0 14px, 0 22px, 0 30px, 0 38px;
+  background-repeat: no-repeat;
+  clip-path: inset(0 calc(100% - var(--staff-progress, 0%)) 0 0);
+  transition: clip-path 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .kimi-staff.is-scrubbing .kimi-staff-progress > i {
   clip-path: inset(0 calc(100% - var(--staff-preview, var(--staff-progress, 0%))) 0 0);
   transition: none;
 }
+.kimi-staff-clef {
+  position: absolute;
+  left: 5px;
+  top: 3px;
+  width: 24px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  color: var(--ks-clef);
+  pointer-events: none;
+}
+.kimi-staff-clef svg {
+  width: 24px;
+  height: 38px;
+  display: block;
+}
 .kimi-staff-stops {
-  position: relative;
+  position: absolute;
+  left: 36px;
+  right: 18px;
+  top: 0;
+  height: 44px;
   z-index: 1;
-  height: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -94,26 +207,24 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  color: #1f44d4;
+  color: var(--ks-note-fg);
   position: relative;
-  transform: translateX(0);
-  transition: transform 280ms cubic-bezier(0.22, 1.24, 0.36, 1);
 }
 .aureole-effort.is-kimi-staff .kimi-staff-note:hover,
 .aureole-effort.is-kimi-staff .kimi-staff-note:active,
 .aureole-effort.is-kimi-staff .kimi-staff-note:focus,
-.aureole-effort.is-kimi-staff .kimi-staff-note:focus-visible,
 .mtp-levels .kimi-staff-note:hover,
 .mtp-levels .kimi-staff-note:active,
-.mtp-levels .kimi-staff-note:focus,
-.mtp-levels .kimi-staff-note:focus-visible {
+.mtp-levels .kimi-staff-note:focus {
   background: transparent;
   outline: none;
   box-shadow: none;
 }
-.kimi-staff.is-scrubbing .kimi-staff-note.is-selected {
-  transform: translateX(var(--thumb-shift, 0px));
-  transition: none;
+.aureole-effort.is-kimi-staff .kimi-staff-note:focus-visible,
+.mtp-levels .kimi-staff-note:focus-visible {
+  outline: 2px solid var(--ks-accent);
+  outline-offset: 2px;
+  border-radius: 50%;
 }
 .kimi-staff-note[hidden] {
   display: none !important;
@@ -123,16 +234,20 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: rgba(56, 86, 186, 0.44);
-  transition: transform 180ms var(--ease), background 180ms var(--ease), opacity 160ms var(--ease);
+  background: var(--ks-dot);
+  box-shadow: 0 0 0 3px var(--ks-dot-halo);
+  transition: transform 180ms var(--ease, ease), background 180ms var(--ease, ease), opacity 160ms var(--ease, ease), box-shadow 180ms var(--ease, ease);
 }
 .kimi-staff-note:hover .kimi-staff-dot {
   transform: scale(1.4);
-  background: #2949c8;
+  background: var(--ks-accent-strong);
 }
 .kimi-staff-note.is-passed .kimi-staff-dot {
-  opacity: 0;
-  pointer-events: none;
+  background: var(--ks-accent);
+  opacity: 0.72;
+}
+.kimi-staff.is-follow-default .kimi-staff-dot {
+  box-shadow: 0 0 0 3px var(--ks-dot-halo), 0 0 0 4.5px var(--ks-accent-border);
 }
 .kimi-note-glyph {
   display: none;
@@ -140,19 +255,16 @@
   height: 30px;
   border-radius: 50%;
   place-items: center;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow:
-    0 2px 8px rgba(34, 62, 168, 0.24),
-    0 0 0 1.5px rgba(79, 110, 247, 0.44);
-  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 220ms var(--ease);
+  color: var(--ks-note-fg);
+  background: var(--ks-note-bg);
+  box-shadow: var(--ks-note-shadow);
+  transform: translateX(var(--thumb-shift, 0px));
+  transition: transform 220ms var(--ease, ease), box-shadow 220ms var(--ease, ease);
 }
 .kimi-note-glyph svg {
-  width: 20px;
-  height: 20px;
-}
-.kimi-staff-note[data-staff-tier="max"] .kimi-note-glyph svg {
   width: 21px;
   height: 21px;
+  overflow: visible;
 }
 .kimi-staff-note.is-selected .kimi-staff-dot {
   display: none;
@@ -161,91 +273,57 @@
   display: grid;
 }
 .kimi-staff-note.is-selected:hover .kimi-note-glyph {
-  transform: scale(1.08);
+  transform: translateX(var(--thumb-shift, 0px)) scale(1.08);
 }
-.kimi-staff-note[data-staff-tier="max"].is-selected {
-  color: #5b4bff;
+.kimi-staff.is-scrubbing .kimi-note-glyph,
+.kimi-staff.is-scrubbing .kimi-staff-note.is-selected:hover .kimi-note-glyph {
+  transition: none;
 }
 .kimi-staff-note[data-staff-tier="max"].is-selected .kimi-note-glyph {
-  box-shadow:
-    0 3px 12px rgba(109, 74, 246, 0.34),
-    0 0 0 1.5px rgba(116, 82, 247, 0.60);
+  box-shadow: var(--ks-max-shadow);
 }
-.aureole-effort.is-kimi-staff.is-max .kimi-staff-progress > i {
-  color: rgba(106, 76, 245, 0.62);
+.kimi-staff-labels {
+  position: absolute;
+  left: 36px;
+  right: 18px;
+  top: 45px;
+  height: 15px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
 }
-.aureole-effort.is-kimi-staff.is-max .aureole-effort-head [data-orbit-label] {
-  color: #5b4bff;
-  background: linear-gradient(120deg, rgba(59, 130, 246, 0.16), rgba(124, 58, 237, 0.20));
+.kimi-staff-labels > span {
+  width: 30px;
+  text-align: center;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--ink-muted);
+  opacity: 0.78;
+  transition: color 160ms var(--ease, ease), opacity 160ms var(--ease, ease);
 }
-:root[data-theme="dark"] .kimi-staff-lines {
-  stroke: rgba(249, 168, 212, 0.28);
+.kimi-staff-labels > span[hidden] {
+  display: none !important;
 }
-:root[data-theme="dark"] .kimi-staff-lines .kimi-staff-bar {
-  stroke: rgba(249, 168, 212, 0.42);
+.kimi-staff-labels > span.is-active {
+  color: var(--ks-accent-strong);
+  font-weight: 600;
+  opacity: 1;
 }
-:root[data-theme="dark"] .kimi-staff-progress > i {
-  color: rgba(244, 114, 182, 0.72);
+.aureole-effort.is-kimi-staff .aureole-effort-detail {
+  min-height: 18px;
+  flex-wrap: nowrap;
+  font-size: 11px;
+  color: var(--ink-muted);
 }
-:root[data-theme="dark"] .kimi-staff-dot {
-  background: rgba(249, 168, 212, 0.48);
-}
-:root[data-theme="dark"] .kimi-staff-note:hover .kimi-staff-dot,
-:root[data-theme="dark"] .kimi-staff-note.is-passed .kimi-staff-dot {
-  background: #fbcfe8;
-}
-:root[data-theme="dark"] .kimi-staff-note {
-  color: #ffe4f2;
-}
-:root[data-theme="dark"] .kimi-note-glyph {
-  background: radial-gradient(circle at 32% 28%, #6e2256 0%, #2a0f26 100%);
-  box-shadow:
-    0 2px 10px rgba(24, 4, 22, 0.62),
-    0 0 0 1.5px rgba(249, 168, 212, 0.56);
-}
-:root[data-theme="dark"] .aureole-effort.is-kimi-staff .aureole-effort-head [data-orbit-label] {
-  color: #fbcfe8;
-  background: rgba(244, 114, 182, 0.20);
-}
-:root[data-theme="dark"] .kimi-staff-note[data-staff-tier="max"].is-selected {
-  color: #f5d0fe;
-}
-:root[data-theme="dark"] .kimi-staff-note[data-staff-tier="max"].is-selected .kimi-note-glyph {
-  background: radial-gradient(circle at 32% 28%, #6b21a8 0%, #2c0f47 100%);
-  box-shadow:
-    0 0 14px rgba(232, 121, 249, 0.50),
-    0 0 0 1.5px rgba(240, 171, 252, 0.70);
-}
-:root[data-theme="dark"] .aureole-effort.is-kimi-staff.is-max .kimi-staff-progress > i {
-  color: rgba(232, 121, 249, 0.74);
-}
-:root[data-theme="dark"] .aureole-effort.is-kimi-staff.is-max .aureole-effort-head [data-orbit-label] {
-  color: #f0abfc;
-  background: linear-gradient(120deg, rgba(244, 114, 182, 0.22), rgba(192, 132, 252, 0.26));
-}
-@media (prefers-color-scheme: dark) {
-:root[data-theme="auto"] .kimi-staff-lines { stroke: rgba(249, 168, 212, 0.28); }:root[data-theme="auto"] .kimi-staff-lines .kimi-staff-bar { stroke: rgba(249, 168, 212, 0.42); }:root[data-theme="auto"] .kimi-staff-progress > i { color: rgba(244, 114, 182, 0.72); }:root[data-theme="auto"] .kimi-staff-dot { background: rgba(249, 168, 212, 0.48); }:root[data-theme="auto"] .kimi-staff-note:hover .kimi-staff-dot,
-  :root[data-theme="auto"] .kimi-staff-note.is-passed .kimi-staff-dot { background: #fbcfe8; }:root[data-theme="auto"] .kimi-staff-note { color: #ffe4f2; }:root[data-theme="auto"] .kimi-note-glyph {
-    background: radial-gradient(circle at 32% 28%, #6e2256 0%, #2a0f26 100%);
-    box-shadow:
-      0 2px 10px rgba(24, 4, 22, 0.62),
-      0 0 0 1.5px rgba(249, 168, 212, 0.56);
-  }:root[data-theme="auto"] .aureole-effort.is-kimi-staff .aureole-effort-head [data-orbit-label] {
-    color: #fbcfe8;
-    background: rgba(244, 114, 182, 0.20);
-  }:root[data-theme="auto"] .kimi-staff-note[data-staff-tier="max"].is-selected {
-    color: #f5d0fe;
-  }:root[data-theme="auto"] .kimi-staff-note[data-staff-tier="max"].is-selected .kimi-note-glyph {
-    background: radial-gradient(circle at 32% 28%, #6b21a8 0%, #2c0f47 100%);
-    box-shadow:
-      0 0 14px rgba(232, 121, 249, 0.50),
-      0 0 0 1.5px rgba(240, 171, 252, 0.70);
-  }:root[data-theme="auto"] .aureole-effort.is-kimi-staff.is-max .kimi-staff-progress > i {
-    color: rgba(232, 121, 249, 0.74);
-  }:root[data-theme="auto"] .aureole-effort.is-kimi-staff.is-max .aureole-effort-head [data-orbit-label] {
-    color: #f0abfc;
-    background: linear-gradient(120deg, rgba(244, 114, 182, 0.22), rgba(192, 132, 252, 0.26));
-  }
+.aureole-effort.is-kimi-staff .aureole-effort-detail [data-orbit-hint] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.9;
 }
 
 /* herdr-chat.css */
@@ -550,48 +628,97 @@
 }
 [data-agent-tone="kimi"] { --agent-fg: var(--tone-kimi-fg); --agent-bg: var(--tone-kimi-bg); }
 
-/* Model selection: miniature record sleeves, using the shared catalog and picker. */
-.mtp-menu .kimi-record-list {
+/* Model selection: lunar record sleeves, using the shared catalog and picker. */
+.mtp-menu:has(.kimi-record-list) {
   --record-accent: #4f6ef7;
-  --record-ink: #24335f;
+  --record-accent-strong: #2f49c8;
   --record-label: #a9beff;
   --record-surface: #eef3ff;
-  --record-edge: color-mix(in srgb, var(--record-accent) 23%, transparent);
-  gap: 7px;
+  --record-edge: color-mix(in srgb, var(--record-accent) 24%, transparent);
+  --record-hover: color-mix(in srgb, var(--record-accent) 6.5%, transparent);
+  --record-active: color-mix(in srgb, var(--record-accent) 11%, transparent);
+  --record-soft: color-mix(in srgb, var(--record-accent) 11%, transparent);
 }
-:root[data-theme="dark"] .mtp-menu .kimi-record-list {
-  --record-accent: #f09acf;
-  --record-ink: #edbede;
-  --record-label: #c889c4;
-  --record-surface: #38283c;
+:root[data-theme="dark"] .mtp-menu:has(.kimi-record-list) {
+  --record-accent: #d47aa6;
+  --record-accent-strong: #e7a2c4;
+  --record-label: #d98ab8;
+  --record-surface: #2c2236;
+  --record-edge: color-mix(in srgb, var(--record-accent) 34%, transparent);
+  --record-hover: rgba(212, 122, 166, 0.09);
+  --record-active: rgba(212, 122, 166, 0.15);
+  --record-soft: rgba(212, 122, 166, 0.16);
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="auto"] .mtp-menu .kimi-record-list {
-    --record-accent: #f09acf;
-    --record-ink: #edbede;
-    --record-label: #c889c4;
-    --record-surface: #38283c;
+  :root[data-theme="auto"] .mtp-menu:has(.kimi-record-list) {
+    --record-accent: #d47aa6;
+    --record-accent-strong: #e7a2c4;
+    --record-label: #d98ab8;
+    --record-surface: #2c2236;
+    --record-edge: color-mix(in srgb, var(--record-accent) 34%, transparent);
+    --record-hover: rgba(212, 122, 166, 0.09);
+    --record-active: rgba(212, 122, 166, 0.15);
+    --record-soft: rgba(212, 122, 166, 0.16);
   }
 }
-.mtp-menu .kimi-record-card {
-  min-height: 64px;
-  padding: 8px 11px;
-  gap: 12px;
+.mtp-menu:has(.kimi-record-list) .mtp-search {
+  margin: 10px var(--space-2, 8px) 4px;
+  padding: 7px calc(var(--space-2, 8px) - 1px);
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--record-accent) 7%, transparent);
+  color: var(--ink-muted);
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.mtp-menu:has(.kimi-record-list) .mtp-search:focus-within {
+  background: var(--surface-paper);
+  border-color: var(--record-edge);
+}
+.mtp-menu:has(.kimi-record-list) .mtp-search:focus-within svg {
+  color: var(--record-accent);
+}
+.mtp-menu:has(.kimi-record-list) .mtp-search .kimi-model-count {
+  flex: none;
+  margin-left: 8px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  background: var(--surface-paper);
   border: 1px solid var(--line);
+}
+.mtp-menu:has(.kimi-record-list) .mtp-search .kimi-model-count.is-filtering {
+  color: var(--record-accent-strong);
+  background: var(--record-soft);
+  border-color: var(--record-edge);
+}
+.mtp-menu .kimi-record-list {
+  gap: 3px;
+  padding: 4px var(--space-2, 8px) var(--space-2, 8px);
+}
+.mtp-menu .kimi-record-card {
+  min-height: 58px;
+  padding: var(--space-2, 8px) calc(var(--space-2, 8px) - 1px);
+  gap: 13px;
+  border: 1px solid transparent;
   border-radius: 11px;
-  background: color-mix(in srgb, var(--record-surface) 55%, transparent);
+  background: transparent;
   color: var(--ink);
   transition: background 160ms ease, border-color 160ms ease;
 }
 .mtp-menu .kimi-record-card:hover {
-  background: color-mix(in srgb, var(--record-surface) 90%, transparent);
-  border-color: var(--record-edge);
+  background: var(--record-hover);
+  border-color: transparent;
 }
 .mtp-menu .kimi-record-card.is-active {
-  border-color: var(--record-accent);
-  background: color-mix(in srgb, var(--record-accent) 10%, var(--record-surface));
+  border-color: var(--record-edge);
+  background: linear-gradient(90deg, var(--record-active), color-mix(in srgb, var(--record-accent) 5%, transparent));
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--record-accent) 12%, transparent);
+  box-shadow: none;
 }
 .mtp-menu .kimi-record-card:focus-visible {
   outline: 2px solid var(--record-accent);
@@ -599,65 +726,165 @@
 }
 .kimi-record-sleeve {
   position: relative;
-  flex: 0 0 62px;
-  height: 46px;
-  display: grid;
-  place-items: center;
+  flex: 0 0 56px;
+  height: 44px;
+  display: block;
 }
-.kimi-record-sleeve::before {
-  content: "";
+.kimi-record-jacket {
   position: absolute;
   left: 0;
-  top: 1px;
-  width: 43px;
-  height: 43px;
-  border: 1px solid var(--record-edge);
-  border-radius: 5px;
-  background: linear-gradient(145deg, var(--record-surface), color-mix(in srgb, var(--record-label) 52%, var(--record-surface)));
-  box-shadow: 0 2px 5px #101d4020;
+  top: 3px;
+  width: 38px;
+  height: 38px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  overflow: hidden;
+  color: #f6f8ff;
+  background: var(--jacket-bg, linear-gradient(145deg, #1a296b, #4f6ef7));
+  box-shadow: 0 3px 8px rgba(20, 32, 86, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
 }
+.kimi-record-jacket::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.2) 47%, transparent 62%);
+  pointer-events: none;
+}
+.kimi-record-jacket svg {
+  width: 17px;
+  height: 17px;
+  margin-top: -1px;
+}
+.kimi-record-jacket b {
+  margin-top: 2px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 6.8px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  opacity: 0.92;
+}
+.kimi-record-sleeve[data-cover="0"] { --jacket-bg: linear-gradient(145deg, #172766 0%, #3556d8 62%, #7596ff 100%); --record-label: #b9ccff; }
+.kimi-record-sleeve[data-cover="1"] { --jacket-bg: linear-gradient(145deg, #4b1834 0%, #9c3b6b 62%, #dd7ca4 100%); --record-label: #ffd0e3; }
+.kimi-record-sleeve[data-cover="2"] { --jacket-bg: linear-gradient(145deg, #432712 0%, #9a5b24 62%, #d99c52 100%); --record-label: #ffe0ad; }
+.kimi-record-sleeve[data-cover="3"] { --jacket-bg: linear-gradient(145deg, #331b63 0%, #703ec2 62%, #ab7ef2 100%); --record-label: #e3ccff; }
+.kimi-record-sleeve[data-cover="4"] { --jacket-bg: linear-gradient(145deg, #0d3b47 0%, #1d7a89 62%, #64c4cd 100%); --record-label: #bdf2f2; }
+.kimi-record-sleeve[data-cover="5"] { --jacket-bg: linear-gradient(145deg, #1d2c45 0%, #46638c 62%, #8aa8d0 100%); --record-label: #d6e4ff; }
+
+:root[data-theme="dark"] .kimi-record-sleeve[data-cover="0"] { --jacket-bg: linear-gradient(145deg, #2b1a47 0%, #623880 100%); --record-label: #e7a2c4; }
+:root[data-theme="dark"] .kimi-record-sleeve[data-cover="1"] { --jacket-bg: linear-gradient(145deg, #3c1731 0%, #823c6b 100%); --record-label: #f0b3d8; }
+:root[data-theme="dark"] .kimi-record-sleeve[data-cover="2"] { --jacket-bg: linear-gradient(145deg, #3b1a2c 0%, #7a3658 100%); --record-label: #f5c2de; }
+:root[data-theme="dark"] .kimi-record-sleeve[data-cover="3"] { --jacket-bg: linear-gradient(145deg, #331c4b 0%, #6c3d86 100%); --record-label: #e7a2c4; }
+:root[data-theme="dark"] .kimi-record-sleeve[data-cover="4"] { --jacket-bg: linear-gradient(145deg, #152f3d 0%, #355f74 100%); --record-label: #d98ab8; }
+:root[data-theme="dark"] .kimi-record-sleeve[data-cover="5"] { --jacket-bg: linear-gradient(145deg, #1e2444 0%, #464f85 100%); --record-label: #f0b3d8; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .kimi-record-sleeve[data-cover="0"] { --jacket-bg: linear-gradient(145deg, #2b1a47 0%, #623880 100%); --record-label: #e7a2c4; }
+  :root[data-theme="auto"] .kimi-record-sleeve[data-cover="1"] { --jacket-bg: linear-gradient(145deg, #3c1731 0%, #823c6b 100%); --record-label: #f0b3d8; }
+  :root[data-theme="auto"] .kimi-record-sleeve[data-cover="2"] { --jacket-bg: linear-gradient(145deg, #3b1a2c 0%, #7a3658 100%); --record-label: #f5c2de; }
+  :root[data-theme="auto"] .kimi-record-sleeve[data-cover="3"] { --jacket-bg: linear-gradient(145deg, #331c4b 0%, #6c3d86 100%); --record-label: #e7a2c4; }
+  :root[data-theme="auto"] .kimi-record-sleeve[data-cover="4"] { --jacket-bg: linear-gradient(145deg, #152f3d 0%, #355f74 100%); --record-label: #d98ab8; }
+  :root[data-theme="auto"] .kimi-record-sleeve[data-cover="5"] { --jacket-bg: linear-gradient(145deg, #1e2444 0%, #464f85 100%); --record-label: #f0b3d8; }
+}
+
 .kimi-record-disc {
   position: absolute;
-  right: 0;
-  width: 43px;
-  height: 43px;
+  left: 4px;
+  top: 3px;
+  width: 38px;
+  height: 38px;
+  z-index: 1;
   display: grid;
   place-items: center;
   border-radius: 50%;
   background:
-    repeating-radial-gradient(circle, transparent 0 2px, #ffffff22 2px 2.7px, transparent 2.7px 3.6px),
-    conic-gradient(from 24deg, #283149, #58647c, #171e31, #343e57, #171e31, #5c667d, #283149);
-  box-shadow: 0 2px 5px #101d4038;
-  transform: translateX(-3px);
-  transition: transform 180ms cubic-bezier(.22,1,.36,1);
+    repeating-radial-gradient(circle, transparent 0 1.6px, rgba(255, 255, 255, 0.15) 1.6px 2.1px, transparent 2.1px 2.9px),
+    conic-gradient(from 24deg, #20273c, #55627e, #161c2e, #343f5c, #161c2e, #5c6884, #20273c);
+  box-shadow: 0 2px 6px rgba(16, 29, 64, 0.3);
+  transform: translateX(0);
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.kimi-record-card.is-active .kimi-record-disc,
-.kimi-record-card:hover .kimi-record-disc { transform: translateX(3px); }
+.kimi-record-card:hover .kimi-record-disc {
+  transform: translateX(8px);
+}
+.kimi-record-card.is-active .kimi-record-disc {
+  transform: translateX(24px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kimi-record-card.is-active .kimi-record-disc {
+    animation: kimiDiscSpin 14s linear infinite;
+  }
+  .kimi-record-card.is-active:hover .kimi-record-disc {
+    animation-play-state: paused;
+  }
+}
+@keyframes kimiDiscSpin {
+  from { transform: translateX(24px) rotate(0deg); }
+  to { transform: translateX(24px) rotate(360deg); }
+}
 .kimi-record-label {
-  width: 15px;
-  height: 15px;
+  position: relative;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
   background: var(--record-label);
-  box-shadow: 0 0 0 1px #ffffff42;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24);
+}
+.kimi-record-label::before {
+  content: "";
+  position: absolute;
+  left: calc(50% - 0.65px);
+  top: 1.2px;
+  width: 1.3px;
+  height: 2.6px;
+  border-radius: 1px;
+  background: rgba(20, 28, 60, 0.6);
 }
 .kimi-record-label::after {
   content: "";
-  width: 3px;
-  height: 3px;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 2.5px;
+  height: 2.5px;
   border-radius: 50%;
-  background: #242d43;
+  background: #1d2538;
 }
 .kimi-record-title {
   min-width: 0;
   font-size: 13.5px;
-  font-weight: 550;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+}
+.mtp-menu .kimi-record-card.is-active .kimi-record-title {
+  color: var(--record-accent-strong);
 }
 .kimi-record-title small {
   overflow: hidden;
   text-overflow: ellipsis;
+  margin-top: 3px;
   font-size: 11px;
+  line-height: 1.25;
+  color: var(--ink-muted);
+}
+.mtp-menu .kimi-record-card .mtp-default {
+  flex: none;
+  margin: 0;
+  padding: 3.5px 5.5px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--record-accent-strong);
+  background: var(--record-soft);
+}
+.mtp-menu .kimi-record-card .mtp-default + .kimi-record-mark {
+  margin-left: -3px;
 }
 .kimi-record-mark {
   width: 18px;
@@ -665,16 +892,51 @@
   flex: 0 0 18px;
   display: grid;
   place-items: center;
-  color: white;
+  color: var(--record-accent-strong);
   border: 1px solid var(--record-edge);
   border-radius: 50%;
+  background: var(--record-soft);
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 160ms ease, transform 160ms ease;
 }
 .kimi-record-mark svg { width: 13px; height: 13px; visibility: hidden; }
-.kimi-record-card.is-active .kimi-record-mark {
+.mtp-menu .kimi-record-card.is-active .kimi-record-mark {
+  opacity: 1;
+  transform: scale(1);
   border-color: var(--record-accent);
-  background: var(--record-accent);
 }
-.kimi-record-card.is-active .kimi-record-mark svg { visibility: visible; }
+.mtp-menu .kimi-record-card.is-active .kimi-record-mark svg { visibility: visible; }
+.mtp-menu .kimi-record-list .kimi-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 2px 4px;
+  padding: 22px 12px 24px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--record-accent) 4%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--ink-muted);
+}
+.mtp-menu .kimi-record-list .kimi-empty-state::before {
+  content: "";
+  width: 38px;
+  height: 38px;
+  margin-bottom: 2px;
+  background: var(--record-accent);
+  opacity: 0.5;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20x='7'%20y='7'%20width='34'%20height='34'%20rx='8'%20fill='none'%20stroke='white'%20stroke-width='2.4'/%3E%3Cpath%20d='M26%2015a9%209%200%201%200%206%2015.6A7.4%207.4%200%200%201%2026%2015Z'%20fill='white'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20x='7'%20y='7'%20width='34'%20height='34'%20rx='8'%20fill='none'%20stroke='white'%20stroke-width='2.4'/%3E%3Cpath%20d='M26%2015a9%209%200%201%200%206%2015.6A7.4%207.4%200%200%201%2026%2015Z'%20fill='white'/%3E%3C/svg%3E");
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
 @media (prefers-reduced-motion: reduce) {
-  .kimi-record-card, .kimi-record-disc { transition: none !important; }
+  .kimi-record-card, .kimi-record-disc, .kimi-record-mark { transition: none !important; }
+  .kimi-note-glyph, .kimi-staff-dot, .kimi-staff-progress > i { transition: none !important; }
 }

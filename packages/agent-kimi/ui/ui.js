@@ -1,4 +1,32 @@
 import { mountKimiStaffEffort } from "./effort.js";
+
+const MOON_RIM = '<circle cx="12" cy="12" r="7.5" fill="currentColor" opacity=".14"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-opacity=".36" stroke-width="1.1"/>';
+const COVER_MOONS = {
+  full: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="9.5" cy="9.5" r="1.5" opacity=".16"/><circle cx="14.5" cy="14" r="2" opacity=".14"/></svg>',
+  half: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${MOON_RIM}<path d="M12 4.5A7.5 7.5 0 0 1 12 19.5Z"/></svg>`,
+  gibbous: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${MOON_RIM}<path d="M12 4.5A7.5 7.5 0 0 1 12 19.5A3.6 7.5 0 0 1 12 4.5Z"/></svg>`,
+  crescent: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${MOON_RIM}<path d="M12 4.5A7.5 7.5 0 0 1 12 19.5A1.8 7.5 0 0 0 12 4.5Z"/></svg>`,
+};
+
+function kimiCoverTheme(option, usedVariants) {
+  const label = String(option.label || option.value || "");
+  const key = String(option.value || label);
+  let hash = 7;
+  for (let i = 0; i < key.length; i++) hash = (Math.imul(hash, 31) + key.charCodeAt(i)) >>> 0;
+  let variant = hash % 6;
+  while (usedVariants.size < 6 && usedVariants.has(variant)) variant = (variant + 1) % 6;
+  usedVariants.add(variant);
+  const phases = ["full", "gibbous", "half", "crescent"];
+  const phase = phases[(hash >>> 4) % 4];
+  const km = label.match(/k\s*(\d+(?:\.\d+)?)/i);
+  let code = km ? `K${km[1]}` : "";
+  if (!code && /new/i.test(label)) code = "NEW";
+  if (!code) {
+    const token = label.split(/[-/\s]+/).find(t => /\d/.test(t)) || label.replace(/[^a-z0-9]/gi, "");
+    code = token.replace(/[^a-z0-9.]/gi, "").slice(0, 4).toUpperCase() || "KIMI";
+  }
+  return { variant, moon: COVER_MOONS[phase], code: code.slice(0, 5) };
+}
 function kimiMoonPhase(thinking) {
   const t = String(thinking || "").trim().toLowerCase();
   if (t === "low" || t === "minimal") return "low";
@@ -66,17 +94,22 @@ function kimiMoonOrb(thinking, running = false) {
 
 
 export const kimiPicker = {
-  paintModels({ list, matches, currentModel, configuredModel, message, countEl }) {
+  paintModels({ list, options, matches, currentModel, configuredModel, message, countEl, query }) {
+    const filtering = Array.isArray(query) ? query.length > 0 : typeof query === "string" && query.trim().length > 0;
     list.classList.add("kimi-record-list");
+    countEl.classList.add("kimi-model-count");
+    countEl.classList.toggle("is-filtering", filtering);
     countEl.textContent = String(matches.length);
     list.replaceChildren();
     if (!matches.length) {
       const empty = document.createElement("div");
-      empty.className = "account-note";
+      empty.className = "account-note kimi-empty-state";
       empty.textContent = message;
       list.append(empty);
       return true;
     }
+    const usedVariants = new Set();
+    const covers = new Map((options || matches).map(option => [option.value, kimiCoverTheme(option, usedVariants)]));
     for (const option of matches) {
       const active = option.value === currentModel;
       const button = document.createElement("button");
@@ -86,10 +119,23 @@ export const kimiPicker = {
       button.title = option.value;
       button.setAttribute("aria-pressed", String(active));
 
+      const cover = covers.get(option.value);
       const sleeve = document.createElement("span");
       sleeve.className = "kimi-record-sleeve";
+      sleeve.dataset.cover = String(cover.variant);
       sleeve.setAttribute("aria-hidden", "true");
-      sleeve.innerHTML = '<span class="kimi-record-disc"><span class="kimi-record-label"></span></span>';
+      const disc = document.createElement("span");
+      disc.className = "kimi-record-disc";
+      const discLabel = document.createElement("span");
+      discLabel.className = "kimi-record-label";
+      disc.append(discLabel);
+      const jacket = document.createElement("span");
+      jacket.className = "kimi-record-jacket";
+      jacket.innerHTML = cover.moon;
+      const jacketCode = document.createElement("b");
+      jacketCode.textContent = cover.code;
+      jacket.append(jacketCode);
+      sleeve.append(disc, jacket);
       const title = document.createElement("span");
       title.className = "mtp-name kimi-record-title";
       title.textContent = option.label || option.value;
@@ -120,7 +166,8 @@ export const kimiPicker = {
       paint(next) {
         const useStaff = next.levels.length && next.levels.every(level => ["low","medium","high","max"].includes(level));
         if (!slider || specialized !== useStaff || !host.firstElementChild) {
-          host.classList.remove("is-kimi-staff");
+          host._kimiStaffRO?.disconnect();
+          host.classList.remove("is-kimi-staff", "is-max");
           specialized = useStaff;
           slider = useStaff ? mountKimiStaffEffort(host, options) : options.mountOrbit(host, options);
         }
