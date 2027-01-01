@@ -146,6 +146,32 @@ impl Relay {
     }
 }
 
+fn is_removed_err(err: &str) -> bool {
+    err.contains("was removed") || err.contains("not_found")
+}
+
+async fn kill_herdr_terminal(state: &AppState, address: &str, label: &str) -> bool {
+    let params = json!({"terminal": address});
+    let _ = herdr_request(
+        state,
+        "terminal.keep",
+        json!({"terminal": address, "keep": false}),
+        AUTH,
+    )
+    .await;
+    let killed = herdr_request(state, "terminal.kill", params.clone(), AUTH).await;
+    if killed.is_ok() || killed.as_ref().is_err_and(|err| is_removed_err(err)) {
+        return true;
+    }
+    if herdr_request(state, "terminal.rm", params, AUTH).await.is_ok() {
+        return true;
+    }
+    herdr_request(state, "terminal.get", json!({"terminal": address}), AUTH)
+        .await
+        .map(|info| info["labels"]["relay"] != label || info["state"] == "finished")
+        .unwrap_or(true)
+}
+
 async fn remove_herdr_terminal(state: &AppState, address: Option<&str>, label: &str) -> bool {
     let Some(address) = address else {
         return false;
@@ -153,7 +179,10 @@ async fn remove_herdr_terminal(state: &AppState, address: Option<&str>, label: &
     let params = json!({"terminal": address});
     let info = match herdr_request(state, "terminal.get", params.clone(), AUTH).await {
         Ok(info) => info,
-        Err(_) => {
+        Err(err) => {
+            if is_removed_err(&err) {
+                return true;
+            }
             return herdr_request(state, "terminal.list", json!({"all": true}), AUTH)
                 .await
                 .ok()
@@ -168,10 +197,31 @@ async fn remove_herdr_terminal(state: &AppState, address: Option<&str>, label: &
     if info["labels"]["panel"] != RELAY_PANEL || info["labels"]["relay"] != label {
         return false; // address can be reused after a Herdr restart
     }
-    info["state"] == "finished"
-        || herdr_request(state, "terminal.rm", params, AUTH)
+    if info["state"] == "finished" {
+        return herdr_request(state, "terminal.rm", params, AUTH)
             .await
-            .is_ok()
+            .map(|_| true)
+            .or_else(|err| if is_removed_err(&err) { Ok(true) } else { Err(err) })
+            .unwrap_or(false);
+    }
+    kill_herdr_terminal(state, address, label).await
+}
+
+pub(crate) async fn close_session_relays(state: &AppState, sid: &str) {
+    let Ok(list) = herdr_request(state, "terminal.list", json!({"all": true}), AUTH).await else {
+        return;
+    };
+    let Some(entries) = list["terminals"].as_array() else {
+        return;
+    };
+    for entry in entries {
+        if entry["labels"]["panel"] != RELAY_PANEL || entry["labels"]["session"] != sid {
+            continue;
+        }
+        if let (Some(address), Some(label)) = (entry["address"].as_str(), entry["labels"]["relay"].as_str()) {
+            let _ = kill_herdr_terminal(state, address, label).await;
+        }
+    }
 }
 
 pub(crate) async fn shutdown_record(state: &AppState, record: &RelayRecord) -> bool {
@@ -575,7 +625,7 @@ pub(crate) async fn launch(
         "cwd": launch_cwd,
         "env": { (TOKEN_ENV): STANDARD.encode(secret) },
         "labels": labels,
-        "keep": true,
+        "keep": false,
         "rm": true,
         "no_parent": true,
         "no_notify": true,

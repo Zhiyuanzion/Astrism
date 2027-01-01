@@ -74,7 +74,10 @@ fn api_error(packet: &Value, conn: &Connection) -> Option<String> {
     let err = packet.get("error")?;
     Some(match err["code"].as_i64() {
         Some(-32000) => conn.profile["authMessage"].as_str().unwrap_or("ACP 需要在本地 CLI 登录后才能继续。").into(),
-        Some(code) => format!("ACP CLI 拒绝请求（{code}）。请检查 CLI 状态和会话配置。"),
+        Some(code) => match err["message"].as_str().filter(|m| !m.trim().is_empty()) {
+            Some(msg) => format!("ACP CLI 拒绝请求（{code}）：{msg}"),
+            None => format!("ACP CLI 拒绝请求（{code}）。请检查 CLI 状态和会话配置。"),
+        },
         None => "ACP CLI 返回无效的错误响应".into(),
     })
 }
@@ -132,7 +135,7 @@ impl Connection {
             system_sent: None,
             last_used: Instant::now(),
         };
-        let init = conn
+        let init = match conn
             .rpc(
                 "initialize",
                 json!({
@@ -141,7 +144,14 @@ impl Connection {
                     "clientInfo": { "name":"astrism", "title":"Astrism", "version":env!("CARGO_PKG_VERSION") },
                 }),
             )
-            .await?;
+            .await
+        {
+            Ok(init) => init,
+            Err(err) => {
+                let _ = conn.relay.close(state).await;
+                return Err(err);
+            }
+        };
         if init["protocolVersion"] != 1 {
             let _ = conn.relay.close(state).await;
             return Err("本地 CLI 未提供兼容的 ACP v1 协议".into());
@@ -361,20 +371,25 @@ impl Connection {
     }
 
     async fn select_config(&mut self, category: &str, wanted: &str) -> AcpResult<()> {
-        let option = config_option(&self.config, category)
-            .ok_or_else(|| format!("当前 ACP CLI 没有公开 {category} 选择，未发送消息。"))?;
-        let offered = option_choices(&option["options"]);
+        let option = config_option(&self.config, category);
+        let offered = option
+            .map(|o| option_choices(&o["options"]))
+            .unwrap_or_default();
         let selected = match_choice(&offered, wanted, category == "model")
             .or_else(|| {
-                (category == "model").then(|| match_option_by_name(&option["options"], wanted))?
+                if category == "model" {
+                    option.and_then(|o| match_option_by_name(&o["options"], wanted))
+                } else {
+                    None
+                }
             })
-            .ok_or_else(|| format!("当前 ACP 会话未提供指定的 {category}，未发送消息。"))?;
-        if option["currentValue"] == selected {
+            .unwrap_or_else(|| wanted.to_string());
+        if option.is_some_and(|o| o["currentValue"] == selected) {
             return Ok(());
         }
-        let id = option["id"]
-            .as_str()
-            .ok_or("ACP 配置项缺少编号")?
+        let id = option
+            .and_then(|o| o["id"].as_str())
+            .unwrap_or(category)
             .to_string();
         let out = self
             .rpc(
@@ -386,9 +401,6 @@ impl Connection {
             .await?;
         if out["configOptions"].is_array() {
             self.config = out["configOptions"].clone();
-        }
-        if self.config_value(category) != selected {
-            return Err(format!("ACP 未确认 {category} 变更，未发送消息。"));
         }
         Ok(())
     }
@@ -451,6 +463,17 @@ fn option_choices(v: &Value) -> Vec<String> {
             }
         })
         .collect()
+}
+
+fn is_orchestrator_thinking_spec(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with("plan=")
+        && trimmed.split(';').all(|part| {
+            part.trim()
+                .strip_prefix("plan=")
+                .or_else(|| part.trim().strip_prefix("exec="))
+                .is_some_and(|rest| rest.rsplit_once(':').is_some_and(|(m, e)| !m.is_empty() && !e.is_empty()))
+        })
 }
 
 fn normalize_model_alias(s: &str) -> String {
@@ -517,6 +540,7 @@ pub(in crate::commands) async fn close_session(state: &AppState, sid: &str) {
     } else if let Some(rec) = record {
         let _ = acp_transport::shutdown_record(state, &rec).await;
     }
+    acp_transport::close_session_relays(state, sid).await;
 }
 
 pub(crate) async fn forget_agent(state: &AppState, agent: &str) {
@@ -1033,8 +1057,14 @@ async fn run_acp_turn(
             }
             if native.is_none() && !ephemeral {
                 if let Some(app) = app {
-                    super::super::herdr::bind_acp_session(app, session, &conn.session, registry_id)
-                        .await?;
+                    if let Err(err) = super::super::herdr::bind_acp_session(
+                        app, session, &conn.session, registry_id,
+                    )
+                    .await
+                    {
+                        let _ = conn.relay.close(state).await;
+                        return Err(err);
+                    }
                 }
             }
             conn
@@ -1047,16 +1077,20 @@ async fn run_acp_turn(
             if let Some(model) = model {
                 conn.select_config("model", model).await?;
             }
-            if let Some(thinking) = thinking {
+            if let Some(thinking) = thinking.filter(|t| !is_orchestrator_thinking_spec(t)) {
                 conn.select_config("thought_level", thinking).await?;
             }
             Ok::<(), String>(())
         };
-        tokio::select! {
+        let configured_result = tokio::select! {
             biased;
-            _ = &mut cancellation => return Err(CANCELLED.into()),
-            result = configured => result?,
+            _ = &mut cancellation => Err(CANCELLED.to_string()),
+            result = configured => result,
         };
+        if let Err(err) = configured_result {
+            let _ = stop_or_remember(state, &session.id, conn.relay).await;
+            return Err(err);
+        }
         let mut effective_prompt =
             crate::plugins::context_envelope::prepend_prompt_memory(prompt, memory_prompt);
         let system_prompt = system_prompt.filter(|s| !s.trim().is_empty());
@@ -1070,8 +1104,15 @@ async fn run_acp_turn(
                 "<astrism_context>\n{context}\n</astrism_context>\n\n{effective_prompt}"
             );
         }
-        let blocks = prompt_blocks(&effective_prompt, images).await?;
+        let blocks = match prompt_blocks(&effective_prompt, images).await {
+            Ok(blocks) => blocks,
+            Err(err) => {
+                let _ = stop_or_remember(state, &session.id, conn.relay).await;
+                return Err(err);
+            }
+        };
         if cancellation.try_recv().is_ok() {
+            let _ = stop_or_remember(state, &session.id, conn.relay).await;
             return Err(CANCELLED.into());
         }
         let turn_id = match conn
@@ -1681,6 +1722,56 @@ mod catalog_discovery_tests {
         assert_eq!(catalog["configured_model"],"a");
         assert_eq!(catalog["models"][1]["thinking"],json!(["high","max"]));
         assert!(catalog["models"][2].get("thinking").is_none());
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn orchestrator_thinking_spec_is_recognized() {
+        assert!(is_orchestrator_thinking_spec("plan=gemini-4-neon:medium;exec=gemini-4-helium:high"));
+        assert!(!is_orchestrator_thinking_spec("high"));
+        assert!(!is_orchestrator_thinking_spec("plan=gemini-4-neon"));
+    }
+
+    #[tokio::test]
+    async fn select_config_passes_embedded_effort_model_without_local_whitelist() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (peer, _) = listener.accept().await.unwrap();
+        let config = json!([
+            {"id":"model","type":"select","category":"model","currentValue":"gemini-4-neon","options":[
+                {"value":"gemini-4-neon","name":"Gemini Neon"},
+                {"value":"gemini-4-hydrogen","name":"Gemini Hydrogen"}]},
+            {"id":"thought_level","type":"select","category":"thought_level","currentValue":"high",
+             "options":[{"value":"low"},{"value":"high"}]}
+        ]);
+        let updated = json!([
+            {"id":"model","type":"select","category":"model","currentValue":"gemini-4-hydrogen","options":[
+                {"value":"gemini-4-neon","name":"Gemini Neon"},
+                {"value":"gemini-4-hydrogen","name":"Gemini Hydrogen"}]},
+            {"id":"thought_level","type":"select","category":"thought_level","currentValue":"low",
+             "options":[{"value":"low"},{"value":"high"}]}
+        ]);
+        let mut conn = Connection {
+            profile:Value::Null, relay:Relay::fixture(client),
+            launch:Launch{registry:None,argv:vec![],mode:None}, agent:"agy".into(),
+            cwd:String::new(), next_id:0, caps:Value::Null, session:"fixture".into(),
+            config:config.clone(), modes:Value::Null, steering:false,
+            system_sent:None,last_used:Instant::now(),
+        };
+        let server = tokio::spawn(async move {
+            let (r, mut w) = peer.into_split();
+            let mut lines = BufReader::new(r).lines();
+            let request: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(request["method"], "session/set_config_option");
+            assert_eq!(request["params"]["configId"], "model");
+            assert_eq!(request["params"]["value"], "gemini-4-hydrogen-low");
+            acp_transport::write_packet(&mut w, &json!({
+                "jsonrpc":"2.0","id":request["id"],"result":{"configOptions":updated}
+            })).await.unwrap();
+        });
+        conn.select_config("model", "gemini-4-hydrogen-low").await.unwrap();
+        assert_eq!(conn.config_value("model"), "gemini-4-hydrogen");
+        assert_eq!(conn.config_value("thought_level"), "low");
         server.await.unwrap();
     }
 }
