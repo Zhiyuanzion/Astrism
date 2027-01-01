@@ -540,7 +540,7 @@ button {
 }
 
 .toggle-check input {
-  accent-color: var(--blue);
+  accent-color: #181818;
   cursor: pointer;
 }
 

@@ -938,16 +938,20 @@
 }
 
 .dsh-switch.is-on {
-  background: var(--ink);
+  background: #181818;
 }
 
-:root[data-theme="dark"] .dsh-switch.is-on {
-  background: var(--blue);
+:root[data-theme="dark"] .dsh-switch.is-on,
+:root[data-theme="dark"] .plugin-bool-field input[type="checkbox"]:checked,
+:root[data-theme="dark"] .plugin-toggle[aria-checked="true"] i {
+  background: #181818;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] .dsh-switch.is-on {
-    background: var(--blue);
+    background: #181818;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24);
   }
 }
 

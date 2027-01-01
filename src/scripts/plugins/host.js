@@ -429,7 +429,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
         },
         open() {
           check("settings");
-          switchView("plugins", id);
+          window.dispatchEvent(new CustomEvent("astrism:open-settings-plugin", { detail: { id } }));
         },
       },
       storage: Object.fromEntries(

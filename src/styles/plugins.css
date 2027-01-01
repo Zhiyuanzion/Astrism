@@ -329,7 +329,7 @@ dialog.plugin-dialog:not([open]) {
   transition: transform 0.14s ease;
 }
 .plugin-toggle[aria-checked="true"] i {
-  background: var(--blue);
+  background: #181818;
 }
 .plugin-toggle[aria-checked="true"] i::before {
   transform: translateX(15px);
@@ -441,11 +441,39 @@ dialog.plugin-dialog:not([open]) {
   line-height: 1.45;
 }
 .plugin-bool-field input[type="checkbox"] {
-  width: 17px;
-  height: 17px;
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
   flex-shrink: 0;
-  accent-color: var(--blue);
+  border: none;
+  border-radius: 999px;
+  background: var(--line-strong);
   cursor: pointer;
+  transition: background 0.16s ease;
+}
+.plugin-bool-field input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 0.16s ease;
+}
+.plugin-bool-field input[type="checkbox"]:checked {
+  background: #181818;
+}
+.plugin-bool-field input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+}
+:root[data-theme="dark"] .plugin-bool-field input[type="checkbox"]:checked {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24);
 }
 .plugin-hint {
   margin: 8px 0 16px;
@@ -965,4 +993,24 @@ dialog.plugin-dialog:has(.acp-market) {
   .plugin-market-grid {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
   }
+}
+
+.rail .rail-btn,
+.rail .rail-btn.is-active {
+  color: var(--ink-muted);
+}
+.rail .rail-btn:hover,
+.rail .rail-btn.is-active:hover {
+  color: var(--ink);
+}
+.rail .rail-btn.is-active::before {
+  background: var(--ink-muted);
+}
+#plugin-nav .rail-plugin-logo {
+  filter: grayscale(1);
+  opacity: 0.78;
+}
+#plugin-nav .rail-btn:hover .rail-plugin-logo,
+#plugin-nav .rail-btn.is-active .rail-plugin-logo {
+  opacity: 1;
 }

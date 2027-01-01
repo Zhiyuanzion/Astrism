@@ -1,7 +1,7 @@
 import { openLspSetup } from "./project-lsp.js";
 import { openAcpMarket, loginAgent } from "./acp-market.js";
 import { api, isTauriEnv } from "../api.js";
-import { escapeHtml as esc, store, notifyStore } from "../store.js";
+import { escapeHtml as esc, store, notifyStore, subscribeStore } from "../store.js";
 import { getService } from "../plugins/services.js";
 import { mountPopoverSelect } from "../popover-select.js";
 import {
@@ -113,14 +113,12 @@ function settingsHtml(item) {
         const secret = f.type === "password",
           configured = secret && item.settings[f.presence];
         const value = secret ? "" : (item.settings[f.key] ?? f.default ?? "");
-        const inlineHint = (item.def.local && !item.downloadable) || f.inlineHint === true;
-        const hintTitle = f.hint && !inlineHint ? ` title="${esc(f.hint)}"` : "";
+        const hintTitle = f.hint ? ` title="${esc(f.hint)}"` : "";
         if (f.type === "checkbox") {
           const checked = value === true || String(value).trim().toLowerCase() === "true";
           return `<label class="plugin-bool-field" for="plugin-setting-${esc(f.key)}"${hintTitle}>
             <span class="plugin-bool-text">
               <strong>${esc(f.label)}</strong>
-              ${f.hint && inlineHint ? `<small>${esc(f.hint)}</small>` : ""}
             </span>
             <input id="plugin-setting-${esc(f.key)}" type="checkbox" name="${esc(f.key)}" ${checked ? "checked" : ""} />
           </label>`;
@@ -130,7 +128,6 @@ function settingsHtml(item) {
             <label for="plugin-setting-${esc(f.key)}"${hintTitle}>${esc(f.label)}</label>
             <input id="plugin-setting-${esc(f.key)}" type="hidden" name="${esc(f.key)}" value="${esc(String(value))}" />
             <div class="plugin-select-picker-host" data-select-picker-for="${esc(f.key)}"></div>
-            ${f.hint && inlineHint ? `<small class="plugin-hint">${esc(f.hint)}</small>` : ""}
           </div>`;
         }
         if (f.picker === "agent-model") {
@@ -162,6 +159,267 @@ function settingsHtml(item) {
     ${item.manifest.commands?.includes("test") ? `<button type="button" class="btn btn-sm" data-action="test" ${item.phase === "active" ? "" : "disabled"}>测试连接</button>` : ""}
     <button type="button" class="btn btn-sm" data-action="defaults">填入默认值</button></div>
   </form>`;
+}
+
+function mountPluginSettingsControls(rootEl, item, host, feedback = () => {}) {
+  const cleanups = [];
+    const customSettings = rootEl.querySelector("[data-custom-settings]");
+    if (customSettings) {
+    const ret = item.instance?.control?.mountSettings?.(customSettings);
+    if (typeof ret === "function") cleanups.push(ret);
+  }
+    const lsp = rootEl.querySelector("#plugin-setting-lsp_servers");
+    if (item.id === "agent-native" && lsp && !lsp.dataset.lspSetupBound) {
+    lsp.dataset.lspSetupBound = "1";
+      const setup = document.createElement("button");
+      setup.type = "button";
+      setup.className = "btn btn-sm";
+      setup.textContent = "一键配置 LSP…";
+      setup.onclick = async () => {
+        if (lsp.value !== (item.settings.lsp_servers || "")) return feedback("请先保存已编辑的 LSP 配置。", true);
+        try {
+          const cwd = await api.pickFolder(null);
+          if (cwd) await openLspSetup(cwd, host, value => { lsp.value = value; });
+        } catch (error) { feedback(msg(error), true); }
+      };
+      lsp.after(setup);
+    }
+    const selectHosts = rootEl.querySelectorAll("[data-select-picker-for]");
+    if (selectHosts.length) {
+      const fieldsByKey = new Map((item.manifest.fields || []).map((f) => [f.key, f]));
+      for (const hostEl of selectHosts) {
+        const fieldKey = hostEl.dataset.selectPickerFor;
+        const fieldDef = fieldsByKey.get(fieldKey);
+        const hiddenInput = rootEl.querySelector(`#plugin-setting-${fieldKey}`);
+        if (!hiddenInput || !Array.isArray(fieldDef?.options)) continue;
+        const opts = fieldDef.options.map((opt) =>
+          typeof opt === "object"
+            ? { value: String(opt.value), label: String(opt.label ?? opt.value), sub: opt.sub ? String(opt.sub) : "" }
+            : { value: String(opt), label: String(opt) },
+        );
+        if (fieldKey === "acp_adapter_path") {
+          if (item.connection) opts[0].label = "官方 ACP 连接（Herdr 保活）";
+          const mountServers = () => {
+            if (!hostEl.isConnected) return;
+            const paths = hiddenInput.value ? [hiddenInput.value] : [];
+            hostEl._popoverCtrl?.close();
+            hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
+              value: hiddenInput.value,
+              options: [...opts, ...paths.map(path => ({ value: path, label: path.split(/[\\/]/).pop(), sub: path }))],
+              searchable: paths.length > 5,
+              onChange: value => { hiddenInput.value = value; },
+            });
+          };
+          if (canBrowseAcp) {
+            const browse = document.createElement("button");
+            browse.type = "button";
+            browse.className = "btn btn-sm";
+            browse.textContent = "浏览本机 ACP 服务";
+            browse.onclick = async () => {
+              try {
+                const path = await api.pickAgentAdapter();
+                if (path && hostEl.isConnected) {
+                  hiddenInput.value = path;
+                  mountServers();
+                }
+              } catch (e) { feedback(msg(e)); }
+            };
+            hostEl.after(browse);
+          }
+          mountServers();
+          continue;
+        }
+        hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
+          value: hiddenInput.value,
+          options: opts,
+          placeholder: fieldDef.placeholder || "请选择",
+          searchable: opts.length > 6,
+          dropDirection: "down",
+          onChange: (val) => {
+            hiddenInput.value = val;
+          },
+        });
+      }
+    }
+    const agentModelHosts = rootEl.querySelectorAll("[data-agent-model-picker-for]");
+    const providerInput = rootEl.querySelector("#plugin-setting-synthesis_provider");
+    if (agentModelHosts.length && providerInput) {
+      const refreshAgentModels = async () => {
+        const agent = providerInput.value.trim();
+        if (!agent || agent === "magpie") return;
+        const catalog = await import("./herdr-models.js");
+        await catalog.loadAgentCatalog(agent).catch(() => {});
+        if (!providerInput.isConnected || providerInput.value.trim() !== agent) return;
+        for (const hostEl of agentModelHosts) {
+          const field = rootEl.querySelector(`#plugin-setting-${hostEl.dataset.agentModelPickerFor}`);
+          if (!field) continue;
+          const options = catalog.catalogModelOptions(agent);
+          hostEl._popoverCtrl?.close();
+          hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
+            value: field.value, options: [{ value: "", label: "CLI 默认模型" }, ...options],
+            placeholder: "选择已发现模型", searchable: true,
+            onChange: value => { field.value = value; }
+          });
+        }
+      };
+      providerInput.addEventListener("change", () => { void refreshAgentModels(); });
+      void refreshAgentModels();
+    }
+    const modelHosts = rootEl.querySelectorAll("[data-model-picker-for]");
+    if (modelHosts.length) {
+      const mountAll = () => {
+        for (const hostEl of rootEl.querySelectorAll("[data-model-picker-for]")) {
+          const fieldKey = hostEl.dataset.modelPickerFor;
+          const hiddenInput = rootEl.querySelector(`#plugin-setting-${fieldKey}`);
+          if (!hiddenInput) continue;
+          const field = (item.manifest.fields || []).find(f => f.key === fieldKey) || {};
+          mountPopoverSelect(hostEl, {
+            value: hiddenInput.value,
+            options: gatewayModelOptions(hiddenInput.value, field),
+            placeholder: field.pickerEmptyLabel || "跟随 Stella 模型",
+            searchable: true,
+            dropDirection: "down",
+            onChange: (val) => {
+              hiddenInput.value = val;
+            },
+          });
+        }
+      };
+      mountAll();
+      const gw = getService("modelGateway");
+      const onModelsChanged = () => {
+        if (rootEl.isConnected) mountAll();
+      };
+      const unsubGw = gw?.subscribe?.(onModelsChanged);
+      if (unsubGw) cleanups.push(unsubGw);
+      cleanups.push(subscribeStore((topic) => {
+        if (topic === "plugin:modelGateway") onModelsChanged();
+      }));
+      if (gw && (!gw.models || !gw.models.length) && typeof gw.loadModels === "function") {
+        void gw.loadModels().catch(() => {});
+      }
+    }
+
+  return () => {
+    for (const fn of cleanups.splice(0)) {
+      try { fn?.(); } catch {}
+    }
+  };
+}
+
+function emitFormFeedback(rootEl, text, error = false) {
+  let note = rootEl.querySelector("[data-feedback]");
+  if (!note) {
+    note = document.createElement("div");
+    note.dataset.feedback = "";
+    note.setAttribute("role", "status");
+    rootEl.appendChild(note);
+  }
+  note.textContent = text || "";
+  note.dataset.error = String(Boolean(error));
+}
+
+export function pluginSettingsItems(host) {
+  if (!host) return [];
+  return host.list().filter((item) => item.installed && !item.def?.offer && hasSettings(item));
+}
+
+function readPluginFields(form, item) {
+  if (!form.reportValidity()) return null;
+  const patch = {};
+  for (const f of item.manifest.fields || []) {
+    const input = form.elements.namedItem(f.key);
+    if (!input) continue;
+    if (f.type === "password") {
+      if (form.querySelector(`[data-clear="${f.key}"]`)?.checked) patch[f.key] = "";
+      else if (input.value) patch[f.key] = input.value;
+    } else if (f.type === "checkbox") {
+      patch[f.key] = Boolean(input.checked);
+    } else patch[f.key] = f.type === "number" ? Number(input.value) : String(input.value).trim();
+  }
+  return patch;
+}
+
+function applyPluginDefaults(form, item) {
+  for (const f of item.manifest.fields || []) {
+    const input = form.elements.namedItem(f.key);
+    if (!input) continue;
+    if (f.type === "checkbox") {
+      input.checked = f.default === true || String(f.default ?? "").toLowerCase() === "true";
+    } else {
+      input.value = f.default ?? "";
+    }
+    input.disabled = false;
+  }
+  for (const check of form.querySelectorAll("[data-clear]")) check.checked = false;
+}
+
+export function mountPluginSettings(rootEl, item, host, { onSaved } = {}) {
+  rootEl.innerHTML = `<div class="plugin-settings-embedded" data-plugin-id="${esc(item.id)}">
+    ${settingsHtml(item)}
+    <div data-feedback role="status"></div>
+  </div>`;
+  const wrapper = rootEl.firstElementChild;
+  const feedback = (text, error = false) => emitFormFeedback(rootEl, text, error);
+  let disposeControls = mountPluginSettingsControls(rootEl, item, host, feedback);
+
+  const doSave = async (form, test = false) => {
+    const values = readPluginFields(form, item);
+    if (!values || item.busy || form.dataset.pending) return;
+    form.dataset.pending = "1";
+    for (const b of form.elements) b.disabled = true;
+    feedback(test ? "正在测试连接…" : "正在保存…");
+    try {
+      if (test) await host.test(item.id, values);
+      else await host.configure(item.id, { settings: values });
+      feedback(test ? "连接成功，未修改已保存的设置" : "设置已保存");
+      if (!test) onSaved?.();
+    } catch (e) {
+      if (form.isConnected) feedback(msg(e), true);
+    } finally {
+      delete form.dataset.pending;
+      for (const b of form.elements) b.disabled = false;
+      for (const check of form.querySelectorAll("[data-clear]")) {
+        if (check.checked) form.elements.namedItem(check.dataset.clear).disabled = true;
+      }
+      const testBtn = form.querySelector("[data-action=test]");
+      if (testBtn) testBtn.disabled = item.phase !== "active";
+    }
+  };
+
+  wrapper.onsubmit = (e) => {
+    if (!e.target.matches("[data-plugin-settings]")) return;
+    e.preventDefault();
+    void doSave(e.target, false);
+  };
+  wrapper.onchange = (e) => {
+    const key = e.target.dataset?.clear;
+    if (!key) return;
+    const field = wrapper.querySelector("#plugin-setting-" + key);
+    if (field) {
+      field.value = "";
+      field.disabled = e.target.checked;
+    }
+  };
+  wrapper.onclick = async (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled || !wrapper.contains(b)) return;
+    if (b.dataset.action === "test" && b.form) await doSave(b.form, true);
+    else if (b.dataset.action === "defaults" && b.form) {
+      applyPluginDefaults(b.form, item);
+      disposeControls();
+      disposeControls = mountPluginSettingsControls(rootEl, item, host, feedback);
+      feedback("已填入默认值，点击保存后生效。");
+    }
+  };
+
+  return () => {
+    disposeControls();
+    wrapper.onsubmit = null;
+    wrapper.onchange = null;
+    wrapper.onclick = null;
+    rootEl.innerHTML = "";
+  };
 }
 
 function overview(item) {
@@ -445,133 +703,8 @@ export function initPluginPanel(container, host) {
       ${!active.builtIn && (active.def.local || active.def.agent || active.downloadable) ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
-    const customSettings = detail.querySelector("[data-custom-settings]");
-    if (customSettings) active.instance?.control?.mountSettings?.(customSettings);
-    const lsp = detail.querySelector("#plugin-setting-lsp_servers");
-    if (active.id === "agent-native" && lsp) {
-      const setup = document.createElement("button");
-      setup.type = "button";
-      setup.className = "btn btn-sm";
-      setup.textContent = "一键配置 LSP…";
-      setup.onclick = async () => {
-        if (lsp.value !== (active.settings.lsp_servers || "")) return feedback("请先保存已编辑的 LSP 配置。", true);
-        try {
-          const cwd = await api.pickFolder(null);
-          if (cwd) await openLspSetup(cwd, host, value => { lsp.value = value; });
-        } catch (error) { feedback(msg(error), true); }
-      };
-      lsp.after(setup);
-    }
-    const selectHosts = detail.querySelectorAll("[data-select-picker-for]");
-    if (selectHosts.length) {
-      const fieldsByKey = new Map((active.manifest.fields || []).map((f) => [f.key, f]));
-      for (const hostEl of selectHosts) {
-        const fieldKey = hostEl.dataset.selectPickerFor;
-        const fieldDef = fieldsByKey.get(fieldKey);
-        const hiddenInput = detail.querySelector(`#plugin-setting-${fieldKey}`);
-        if (!hiddenInput || !Array.isArray(fieldDef?.options)) continue;
-        const opts = fieldDef.options.map((opt) =>
-          typeof opt === "object"
-            ? { value: String(opt.value), label: String(opt.label ?? opt.value), sub: opt.sub ? String(opt.sub) : "" }
-            : { value: String(opt), label: String(opt) },
-        );
-        if (fieldKey === "acp_adapter_path") {
-          if (active.connection) opts[0].label = "官方 ACP 连接（Herdr 保活）";
-          const mountServers = () => {
-            if (!hostEl.isConnected) return;
-            const paths = hiddenInput.value ? [hiddenInput.value] : [];
-            hostEl._popoverCtrl?.close();
-            hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
-              value: hiddenInput.value,
-              options: [...opts, ...paths.map(path => ({ value: path, label: path.split(/[\\/]/).pop(), sub: path }))],
-              searchable: paths.length > 5,
-              onChange: value => { hiddenInput.value = value; },
-            });
-          };
-          if (canBrowseAcp) {
-            const browse = document.createElement("button");
-            browse.type = "button";
-            browse.className = "btn btn-sm";
-            browse.textContent = "浏览本机 ACP 服务";
-            browse.onclick = async () => {
-              try {
-                const path = await api.pickAgentAdapter();
-                if (path && hostEl.isConnected) {
-                  hiddenInput.value = path;
-                  mountServers();
-                }
-              } catch (e) { feedback(msg(e)); }
-            };
-            hostEl.after(browse);
-          }
-          mountServers();
-          continue;
-        }
-        hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
-          value: hiddenInput.value,
-          options: opts,
-          placeholder: fieldDef.placeholder || "请选择",
-          searchable: opts.length > 6,
-          dropDirection: "down",
-          onChange: (val) => {
-            hiddenInput.value = val;
-          },
-        });
-      }
-    }
-    const agentModelHosts = detail.querySelectorAll("[data-agent-model-picker-for]");
-    const providerInput = detail.querySelector("#plugin-setting-synthesis_provider");
-    if (agentModelHosts.length && providerInput) {
-      const refreshAgentModels = async () => {
-        const agent = providerInput.value.trim();
-        if (!agent || agent === "magpie") return;
-        const catalog = await import("./herdr-models.js");
-        await catalog.loadAgentCatalog(agent).catch(() => {});
-        if (!providerInput.isConnected || providerInput.value.trim() !== agent) return;
-        for (const hostEl of agentModelHosts) {
-          const field = detail.querySelector(`#plugin-setting-${hostEl.dataset.agentModelPickerFor}`);
-          if (!field) continue;
-          const options = catalog.catalogModelOptions(agent);
-          hostEl._popoverCtrl?.close();
-          hostEl._popoverCtrl = mountPopoverSelect(hostEl, {
-            value: field.value, options: [{ value: "", label: "CLI 默认模型" }, ...options],
-            placeholder: "选择已发现模型", searchable: true,
-            onChange: value => { field.value = value; }
-          });
-        }
-      };
-      providerInput.addEventListener("change", () => { void refreshAgentModels(); });
-      void refreshAgentModels();
-    }
-    const modelHosts = detail.querySelectorAll("[data-model-picker-for]");
-    if (modelHosts.length) {
-      const mountAll = () => {
-        for (const hostEl of detail.querySelectorAll("[data-model-picker-for]")) {
-          const fieldKey = hostEl.dataset.modelPickerFor;
-          const hiddenInput = detail.querySelector(`#plugin-setting-${fieldKey}`);
-          if (!hiddenInput) continue;
-          const field = (active.manifest.fields || []).find(f => f.key === fieldKey) || {};
-          const ctrl = mountPopoverSelect(hostEl, {
-            value: hiddenInput.value,
-            options: gatewayModelOptions(hiddenInput.value, field),
-            placeholder: field.pickerEmptyLabel || "跟随 Stella 模型",
-            searchable: true,
-            dropDirection: "down",
-            onChange: (val) => {
-              hiddenInput.value = val;
-            },
-          });
-          hostEl._popoverCtrl = ctrl;
-        }
-      };
-      mountAll();
-      const gw = getService("modelGateway");
-      if (gw && (!gw.models || !gw.models.length) && typeof gw.loadModels === "function") {
-        void gw.loadModels().then(() => {
-          if (detail.querySelector("[data-model-picker-for]")) mountAll();
-        }).catch(() => {});
-      }
-    }
+    detail._settingsCleanup?.();
+    detail._settingsCleanup = mountPluginSettingsControls(detail, active, host, feedback);
     paintHealth();
   }
 
@@ -747,23 +880,9 @@ export function initPluginPanel(container, host) {
       },
     );
   }
-  function readFields(form, active) {
-    if (!form.reportValidity()) return;
-    const patch = {};
-    for (const f of active.manifest.fields) {
-      const input = form.elements.namedItem(f.key);
-      if (f.type === "password") {
-        if (form.querySelector(`[data-clear="${f.key}"]`)?.checked) patch[f.key] = "";
-        else if (input.value) patch[f.key] = input.value;
-      } else if (f.type === "checkbox") {
-        patch[f.key] = Boolean(input.checked);
-      } else patch[f.key] = f.type === "number" ? Number(input.value) : input.value.trim();
-    }
-    return patch;
-  }
   async function save(form, test = false) {
     const active = item(),
-      values = readFields(form, active);
+      values = readPluginFields(form, active);
     if (!values || active.busy || form.dataset.pending) return;
     form.dataset.pending = "1";
     for (const b of form.elements) b.disabled = true;

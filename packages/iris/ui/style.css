@@ -430,7 +430,7 @@
 
 .iris-root .iris-check-input {
   margin: 3px 0 0;
-  accent-color: var(--blue);
+  accent-color: #181818;
   flex-shrink: 0;
 }
 

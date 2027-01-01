@@ -265,7 +265,7 @@ export function initMirageView(ctx, state) {
           class="input mrg-search-input"
           type="search"
           data-mrg-search-input
-          placeholder="记忆检索栏：输入中文或英文关键词，按 BM25 + 时间衰减 + 置顶权重实时召回…"
+          placeholder="搜索记忆…"
           aria-label="Mirage 记忆检索"
         />
         <button class="btn btn-sm" type="button" data-mrg-search-clear hidden>清空</button>

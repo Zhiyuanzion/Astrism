@@ -40,7 +40,6 @@
     {
       "key": "mode",
       "label": "默认预测档位",
-      "hint": "切换后立即影响输入框下一句预测的上下文策略",
       "type": "select",
       "default": "efficient",
       "options": [
@@ -66,63 +65,54 @@
       "key": "takeover_codex",
       "inlineHint": true,
       "label": "接管 Codex 原生输入预测设置",
-      "hint": "同步管理 ~/.codex/config.toml 中的 [desktop] composer-predictions-enabled，停用插件时自动恢复原值",
       "type": "checkbox",
       "default": false
     },
     {
       "key": "agent_codex",
       "label": "Codex（接管原生设置）",
-      "hint": "仅控制 ~/.codex/config.toml 中的 composer-predictions-enabled，使用 Codex 自带输入预测，不在插件侧重复采样",
       "type": "checkbox",
       "default": true
     },
     {
       "key": "agent_native",
       "label": "Aureole",
-      "hint": "Boost · 原模型请求 + 最终回复 + 预测指令",
       "type": "checkbox",
       "default": false
     },
     {
       "key": "agent_claude",
       "label": "Claude Code",
-      "hint": "Efficient 使用指定模型；Boost 档使用 --resume --fork-session 完整前缀分支",
       "type": "checkbox",
       "default": false
     },
     {
       "key": "agent_pi",
       "label": "Pi",
-      "hint": "Efficient · Lumen + 精简结果",
       "type": "checkbox",
       "default": false
     },
     {
       "key": "agent_omp",
       "label": "OMP",
-      "hint": "Efficient · Lumen + 精简结果",
       "type": "checkbox",
       "default": false
     },
     {
       "key": "agent_agy",
       "label": "Antigravity",
-      "hint": "Boost · 原生旁聊（可用时）",
       "type": "checkbox",
       "default": false
     },
     {
       "key": "agent_dsh",
       "label": "DSH",
-      "hint": "Efficient · Lumen + 精简结果",
       "type": "checkbox",
       "default": false
     },
     {
       "key": "agent_kimi",
       "label": "Kimi Code",
-      "hint": "Efficient · Lumen + 精简结果",
       "type": "checkbox",
       "default": false
     },

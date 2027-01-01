@@ -217,6 +217,10 @@
   color: var(--ink-muted);
 }
 
+.new-chat-stage .new-chat-meta-row.is-temp :is(.new-chat-folder-select, #new-chat-branch, #btn-new-chat-create-project) {
+  display: none !important;
+}
+
 .new-chat-stage #new-chat-msg {
   width: 100%;
   overflow-wrap: anywhere;

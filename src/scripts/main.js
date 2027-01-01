@@ -20,7 +20,7 @@ import { initAppUpdater } from "./views/updater.js";
 import { createPluginHost } from "./plugins/host.js";
 import { initHerdrView, isShellSession } from "./views/herdr.js";
 import { messageIcon } from "./views/herdr-messages.js";
-import { initPluginPanel } from "./views/plugins.js";
+import { initPluginPanel, pluginSettingsItems, mountPluginSettings } from "./views/plugins.js";
 import { hasCompletedOnboarding, openOnboardingWizard } from "./views/onboarding.js";
 
 const THEME_ORDER = ["auto", "light", "dark"];
@@ -95,6 +95,10 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
         <button type="button" class="dsh-nav-btn" data-stab="core" role="tab" aria-selected="false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           <span>桌面与核心</span>
+        </button>
+        <button type="button" class="dsh-nav-btn" data-stab="plugins" role="tab" aria-selected="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/></svg>
+          <span>插件设置</span>
         </button>
         <div class="dsh-nav-sep"></div>
         <button type="button" class="dsh-nav-btn" data-manage-plugins>
@@ -259,6 +263,16 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
             <button type="button" class="btn btn-sm" id="settings-copy-about">复制环境信息</button>
           </div>
         </div>
+
+        <div class="dsh-settings-pane is-hidden" data-spane="plugins">
+          <div class="dsh-row">
+            <div class="dsh-row-meta">
+              <div class="dsh-row-title">选择插件</div>
+            </div>
+            <select class="input" id="settings-plugin-select" aria-label="选择插件" style="min-width:220px;max-width:100%;"></select>
+          </div>
+          <div id="settings-plugin-form-host" style="margin-top:12px;"></div>
+        </div>
       </div>
     </div>
     </div>
@@ -275,20 +289,82 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
   const navEl = container.querySelector("#settings-nav");
   let lastEnabledVibrancy = readUiPrefs().vibrancy !== "off" ? readUiPrefs().vibrancy : "acrylic";
 
-  navEl?.addEventListener("click", (e) => {
-    const tabBtn = e.target.closest("[data-stab]");
-    if (!tabBtn) return;
-    const target = tabBtn.dataset.stab;
+  const pluginSelectEl = container.querySelector("#settings-plugin-select");
+  const pluginFormHostEl = container.querySelector("#settings-plugin-form-host");
+  let selectedPluginId = null;
+  let mountedPluginId = null;
+  let mountedPluginPhase = "";
+  let disposeEmbedded = null;
+  try { selectedPluginId = localStorage.getItem("settings:last-plugin-id") || null; } catch {}
+
+  const disposePluginPane = () => {
+    disposeEmbedded?.();
+    disposeEmbedded = null;
+    mountedPluginId = null;
+    mountedPluginPhase = "";
+  };
+
+  function renderPluginSettingsPane(force = false) {
+    if (!pluginSelectEl || !pluginFormHostEl || !pluginHost) return;
+    const items = pluginSettingsItems(pluginHost);
+    if (!items.length) {
+      pluginSelectEl.innerHTML = '<option value="">暂无带设置的插件</option>';
+      disposePluginPane();
+      pluginFormHostEl.innerHTML = '<p class="plugin-message">已安装的插件暂未声明设置项。</p>';
+      return;
+    }
+    if (!items.some((it) => it.id === selectedPluginId)) selectedPluginId = items[0].id;
+    const optsHtml = items.map((it) =>
+      `<option value="${escapeHtml(it.id)}">${escapeHtml(it.manifest.name)}</option>`
+    ).join("");
+    if (pluginSelectEl.innerHTML !== optsHtml) pluginSelectEl.innerHTML = optsHtml;
+    if (pluginSelectEl.value !== selectedPluginId) pluginSelectEl.value = selectedPluginId;
+
+    const current = items.find((it) => it.id === selectedPluginId);
+    if (!force && disposeEmbedded && mountedPluginId === current.id && mountedPluginPhase === current.phase) return;
+    disposePluginPane();
+    mountedPluginId = current.id;
+    mountedPluginPhase = current.phase;
+    disposeEmbedded = mountPluginSettings(pluginFormHostEl, current, pluginHost);
+  }
+
+  pluginSelectEl?.addEventListener("change", () => {
+    selectedPluginId = pluginSelectEl.value;
+    try { localStorage.setItem("settings:last-plugin-id", selectedPluginId); } catch {}
+    renderPluginSettingsPane(true);
+  });
+
+  pluginHost?.subscribe?.(() => {
+    const pane = container.querySelector('[data-spane="plugins"]');
+    if (pane && !pane.classList.contains("is-hidden")) renderPluginSettingsPane(false);
+  });
+
+  new MutationObserver(() => {
+    if (container.classList.contains("is-hidden")) disposePluginPane();
+  }).observe(container, { attributes: true, attributeFilter: ["class"] });
+
+  function selectSettingsTab(target) {
     for (const btn of navEl.querySelectorAll("[data-stab]")) {
-      const active = btn === tabBtn;
+      const active = btn.dataset.stab === target;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-selected", String(active));
     }
     for (const pane of container.querySelectorAll("[data-spane]")) {
       pane.classList.toggle("is-hidden", pane.dataset.spane !== target);
     }
+    saveBtn.style.display = target === "core" ? "" : "none";
+    resetBtn.style.display = target === "core" ? "" : "none";
+    tipEl.textContent = "";
+    if (target === "plugins") renderPluginSettingsPane(false);
+    else disposePluginPane();
     if (target === "agents") loadAgents();
     if (target === "core") refreshRemote();
+  }
+
+  navEl?.addEventListener("click", (e) => {
+    const tabBtn = e.target.closest("[data-stab]");
+    if (!tabBtn) return;
+    selectSettingsTab(tabBtn.dataset.stab);
   });
 
   const modeToggle = document.getElementById("interface-mode-toggle");
@@ -557,6 +633,8 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     }
   }
 
+  saveBtn.style.display = "none";
+  resetBtn.style.display = "none";
   saveBtn.addEventListener("click", save);
   resetBtn.addEventListener("click", () => {
     syncForm(DEFAULT_CONFIG);
@@ -564,7 +642,21 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     tipEl.textContent = "已填入默认值，请点击保存";
   });
 
-  return { syncForm, syncThemeSeg, loadAgents };
+  return {
+    syncForm,
+    syncThemeSeg,
+    loadAgents,
+    openPluginSettings(id) {
+      if (id) {
+        const items = pluginSettingsItems(pluginHost);
+        if (items.some((it) => it.id === id)) {
+          selectedPluginId = id;
+          try { localStorage.setItem("settings:last-plugin-id", id); } catch {}
+        }
+      }
+      selectSettingsTab("plugins");
+    },
+  };
 }
 
 function initQuickSearch({ switchView, openHerdrSession, openChief, openGalaxiaRoom, quickEntries, pluginEntries, isGatewayHidden, openUpdater }) {
@@ -934,6 +1026,10 @@ async function bootstrap() {
   const appUpdater = initAppUpdater({
     topbarBtn: document.getElementById("btn-app-update"),
     settingsHost: views.settings.querySelector("#settings-updater-host"),
+  });
+  window.addEventListener("astrism:open-settings-plugin", (e) => {
+    if (views.settings.classList.contains("is-hidden")) switchView("settings");
+    settingsCtrl.openPluginSettings?.(e.detail?.id);
   });
   settingsCtrl.syncForm(store.config);
   applyTheme(currentTheme());

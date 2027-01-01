@@ -2381,7 +2381,6 @@ export function initHerdrView(container, hooks = {}) {
     const liveTerms = sessions.filter(s => s.is_live && (filter === "all" ?
       lib.prefs.view !== "activity" || ["needs_input","working"].includes(s.activity) :
       filter === "busy" ? s.activity === "working" : filter === "attention" ? s.activity === "needs_input" : false));
-    const doneTerms = sessions.filter((s) => !s.is_live);
 
     const renderTermRow = (s, mode) => {
       const selected = activeSubView === "chat" && s.id === selectedSessionId ? "is-selected" : "";
@@ -2451,14 +2450,6 @@ export function initHerdrView(container, hooks = {}) {
         rows: more(group.id, group.rows, (s) => renderTermRow(s, "live")),
       }));
     }
-
-    if (filter === "all" && lib.prefs.view !== "activity" && (lib.prefs.view === "folders" || doneTerms.length)) folderBlocks.push(folderBlock({
-      id: "hist-terminals",
-      label: "历史终端",
-      icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
-      rows: more("hist-terminals", doneTerms, (s) => renderTermRow(s, "history")) ||
-        `<div class="account-note" style="padding:4px 8px;">暂无历史终端</div>`,
-    }));
 
     const focused = sessionListEl.contains(document.activeElement) ? document.activeElement : null;
     const attr = ["data-sid","data-term","data-past","data-open-project","data-toggle-folder","data-expand-group","data-new-in-folder"].find(a => focused?.hasAttribute(a));
@@ -3471,18 +3462,10 @@ export function initHerdrView(container, hooks = {}) {
         if (stageEl) stageEl.dataset.activeAgent = activeKey;
         const agent = enabledAgents.find((a) => a.agent_type === selectedNewChatAgent);
         if (!agent) return;
-        const identitySub = agent.builtin ? (agent.available ? "Aureole · 模型网关" : "请先配置模型网关") : agent.liveGroup
-          ? "终端已就绪"
-          : agent.available
-            ? "发送时启动终端"
-            : agent.magpieConnected
-              ? "Magpie 已接入 · 请确认本地 CLI 或路径"
-              : "未检测到本地 CLI · 可在设置中关闭或指定路径";
         const identityEl = subpanelPaneEl.querySelector(".new-chat-identity");
         const ui = resolveAgentDef(activeKey)?.ui;
-        identityEl.innerHTML = ui?.newChatIdentity?.({ name: escapeHtml(agent.name), subtitle: identitySub, live: agent.liveGroup }) || `
-            <strong>${escapeHtml(agent.name)}</strong>
-            <span class="${agent.liveGroup ? "is-live" : ""}">${identitySub}</span>`;
+        identityEl.innerHTML = ui?.newChatIdentity?.({ name: escapeHtml(agent.name), subtitle: "", live: agent.liveGroup }) || `
+            <strong>${escapeHtml(agent.name)}</strong>`;
       }
 
       function wireAgentPillClicks() {
@@ -3524,11 +3507,6 @@ export function initHerdrView(container, hooks = {}) {
       function selectNewChatAgent(nextAgentType) {
         if (!nextAgentType || nextAgentType === selectedNewChatAgent) return;
         selectedNewChatAgent = nextAgentType;
-        const agentFolderId = resolveFolderForAgent(nextAgentType);
-        if (agentFolderId && agentFolderId !== selectedNewChatFolderId) {
-          if (folderPickerCtrl) folderPickerCtrl.setValue(agentFolderId);
-          applyFolderSelectionUi(agentFolderId, { persist: false });
-        }
         renderSelectedAgent();
         pillsHost.innerHTML = renderPillButtonsHtml(nextAgentType);
         wireAgentPillClicks();
@@ -3557,8 +3535,9 @@ export function initHerdrView(container, hooks = {}) {
         }
         const folder = projectFolders.find((f) => f.id === id);
         const isTemp = id === TEMP_CHAT_FOLDER_ID;
-        branchEl.textContent = isTemp ? "临时会话 · 独立目录" : folder?.path || "请选择文件夹";
+        branchEl.textContent = isTemp ? "" : folder?.path || "请选择文件夹";
         branchEl.title = branchEl.textContent;
+        subpanelPaneEl.querySelector(".new-chat-meta-row")?.classList.toggle("is-temp", isTemp);
         tempToggleBtn.classList.toggle("is-active", isTemp);
         tempToggleBtn.setAttribute("aria-pressed", String(isTemp));
         syncNewChatHeaderAndNav();
