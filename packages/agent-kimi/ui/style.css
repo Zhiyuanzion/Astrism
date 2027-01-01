@@ -549,3 +549,132 @@
 
 }
 [data-agent-tone="kimi"] { --agent-fg: var(--tone-kimi-fg); --agent-bg: var(--tone-kimi-bg); }
+
+/* Model selection: miniature record sleeves, using the shared catalog and picker. */
+.mtp-menu .kimi-record-list {
+  --record-accent: #4f6ef7;
+  --record-ink: #24335f;
+  --record-label: #a9beff;
+  --record-surface: #eef3ff;
+  --record-edge: color-mix(in srgb, var(--record-accent) 23%, transparent);
+  gap: 7px;
+}
+:root[data-theme="dark"] .mtp-menu .kimi-record-list {
+  --record-accent: #f09acf;
+  --record-ink: #edbede;
+  --record-label: #c889c4;
+  --record-surface: #38283c;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .mtp-menu .kimi-record-list {
+    --record-accent: #f09acf;
+    --record-ink: #edbede;
+    --record-label: #c889c4;
+    --record-surface: #38283c;
+  }
+}
+.mtp-menu .kimi-record-card {
+  min-height: 64px;
+  padding: 8px 11px;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--record-surface) 55%, transparent);
+  color: var(--ink);
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.mtp-menu .kimi-record-card:hover {
+  background: color-mix(in srgb, var(--record-surface) 90%, transparent);
+  border-color: var(--record-edge);
+}
+.mtp-menu .kimi-record-card.is-active {
+  border-color: var(--record-accent);
+  background: color-mix(in srgb, var(--record-accent) 10%, var(--record-surface));
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--record-accent) 12%, transparent);
+}
+.mtp-menu .kimi-record-card:focus-visible {
+  outline: 2px solid var(--record-accent);
+  outline-offset: -2px;
+}
+.kimi-record-sleeve {
+  position: relative;
+  flex: 0 0 62px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+}
+.kimi-record-sleeve::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 43px;
+  height: 43px;
+  border: 1px solid var(--record-edge);
+  border-radius: 5px;
+  background: linear-gradient(145deg, var(--record-surface), color-mix(in srgb, var(--record-label) 52%, var(--record-surface)));
+  box-shadow: 0 2px 5px #101d4020;
+}
+.kimi-record-disc {
+  position: absolute;
+  right: 0;
+  width: 43px;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(circle, transparent 0 2px, #ffffff22 2px 2.7px, transparent 2.7px 3.6px),
+    conic-gradient(from 24deg, #283149, #58647c, #171e31, #343e57, #171e31, #5c667d, #283149);
+  box-shadow: 0 2px 5px #101d4038;
+  transform: translateX(-3px);
+  transition: transform 180ms cubic-bezier(.22,1,.36,1);
+}
+.kimi-record-card.is-active .kimi-record-disc,
+.kimi-record-card:hover .kimi-record-disc { transform: translateX(3px); }
+.kimi-record-label {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--record-label);
+  box-shadow: 0 0 0 1px #ffffff42;
+}
+.kimi-record-label::after {
+  content: "";
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #242d43;
+}
+.kimi-record-title {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 550;
+}
+.kimi-record-title small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.kimi-record-mark {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+  color: white;
+  border: 1px solid var(--record-edge);
+  border-radius: 50%;
+}
+.kimi-record-mark svg { width: 13px; height: 13px; visibility: hidden; }
+.kimi-record-card.is-active .kimi-record-mark {
+  border-color: var(--record-accent);
+  background: var(--record-accent);
+}
+.kimi-record-card.is-active .kimi-record-mark svg { visibility: visible; }
+@media (prefers-reduced-motion: reduce) {
+  .kimi-record-card, .kimi-record-disc { transition: none !important; }
+}

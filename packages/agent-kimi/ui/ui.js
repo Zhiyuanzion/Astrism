@@ -66,6 +66,54 @@ function kimiMoonOrb(thinking, running = false) {
 
 
 export const kimiPicker = {
+  paintModels({ list, matches, currentModel, configuredModel, message, countEl }) {
+    list.classList.add("kimi-record-list");
+    countEl.textContent = String(matches.length);
+    list.replaceChildren();
+    if (!matches.length) {
+      const empty = document.createElement("div");
+      empty.className = "account-note";
+      empty.textContent = message;
+      list.append(empty);
+      return true;
+    }
+    for (const option of matches) {
+      const active = option.value === currentModel;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "model-option-btn kimi-record-card" + (active ? " is-active" : "");
+      button.dataset.mtpModelVal = option.value;
+      button.title = option.value;
+      button.setAttribute("aria-pressed", String(active));
+
+      const sleeve = document.createElement("span");
+      sleeve.className = "kimi-record-sleeve";
+      sleeve.setAttribute("aria-hidden", "true");
+      sleeve.innerHTML = '<span class="kimi-record-disc"><span class="kimi-record-label"></span></span>';
+      const title = document.createElement("span");
+      title.className = "mtp-name kimi-record-title";
+      title.textContent = option.label || option.value;
+      if (option.sub) {
+        const subtitle = document.createElement("small");
+        subtitle.textContent = option.sub;
+        title.append(subtitle);
+      }
+      button.append(sleeve, title);
+      if (option.value === configuredModel) {
+        const badge = document.createElement("span");
+        badge.className = "mtp-default";
+        badge.textContent = "\u9ed8\u8ba4";
+        button.append(badge);
+      }
+      const mark = document.createElement("span");
+      mark.className = "kimi-record-mark";
+      mark.setAttribute("aria-hidden", "true");
+      mark.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 8 2.5 2.5L12 5"/></svg>';
+      button.append(mark);
+      list.append(button);
+    }
+    return true;
+  },
   mountEffort(host, options) {
     let slider, specialized;
     return {
