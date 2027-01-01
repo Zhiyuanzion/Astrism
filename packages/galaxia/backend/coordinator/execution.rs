@@ -239,10 +239,6 @@ pub(super) async fn run_auto_loop(
                         })
                         .collect();
                     let pending_count = pending_tasks.len();
-                    let pending_files: Vec<String> = pending_tasks
-                        .iter()
-                        .flat_map(|t| t.files_boundary.iter().cloned())
-                        .collect();
                     edit_state(state, |m| {
                         let room = galaxia_room_mut(m, &room_id)?;
                         let run = room.hive.as_mut().ok_or("Galaxia 协作不存在")?;
@@ -275,15 +271,6 @@ pub(super) async fn run_auto_loop(
                         Ok(())
                     })
                     .await?;
-                    record_galaxia_trail(
-                        state,
-                        &cwd,
-                        "galaxia",
-                        &active_agent,
-                        "Dispersion 等待确认",
-                        &format!("{plan}（{pending_count} 个子任务）"),
-                        pending_files,
-                    ).await;
                     let _ = state.emit_update();
 
                     let decision = loop {
@@ -376,35 +363,12 @@ pub(super) async fn run_auto_loop(
                                 status: "rejected".into(),
                                 detail: format!("用户驳回了本次色散方案，原因：{clean_reason}。请调整任务拆解、Agent 分配或文件边界后重新规划。"),
                             });
-                            record_galaxia_trail(
-                                state,
-                                &cwd,
-                                "galaxia",
-                                "user",
-                                "Dispersion 方案已驳回",
-                                &clean_reason,
-                                vec![],
-                            ).await;
                             let _ = state.emit_update();
                             continue;
                         }
                     }
                 }
 
-                let disperse_files: Vec<String> = tasks
-                    .iter()
-                    .flat_map(|t| t.files_boundary.iter().cloned())
-                    .collect();
-                let disperse_count = tasks.len();
-                record_galaxia_trail(
-                    state,
-                    &cwd,
-                    "galaxia",
-                    &active_agent,
-                    "Dispersion 开始派发",
-                    &format!("{plan}（{disperse_count} 个子任务）"),
-                    disperse_files,
-                ).await;
 
                 let mut prepared = Vec::with_capacity(tasks.len());
                 edit_state(state, |m| {
@@ -665,15 +629,6 @@ pub(super) async fn run_auto_loop(
                                     Ok(())
                                 })
                                 .await;
-                                record_galaxia_trail(
-                                    state,
-                                    worker_cwd,
-                                    "galaxia",
-                                    &canonical,
-                                    &format!("子任务完成 · {}", task.role),
-                                    &output.chars().take(240).collect::<String>(),
-                                    task.files_boundary.clone(),
-                                ).await;
                                 ObservationEntry {
                                     turn,
                                     kind: "delegate".into(),
@@ -717,15 +672,6 @@ pub(super) async fn run_auto_loop(
                                     Ok(())
                                 })
                                 .await;
-                                record_galaxia_trail(
-                                    state,
-                                    worker_cwd,
-                                    "galaxia",
-                                    &canonical,
-                                    &format!("子任务失败 · {}", task.role),
-                                    &err,
-                                    task.files_boundary.clone(),
-                                ).await;
                                 ObservationEntry {
                                     turn,
                                     kind: "delegate".into(),
@@ -911,15 +857,6 @@ pub(super) async fn run_auto_loop(
                     Ok(())
                 })
                 .await?;
-                record_galaxia_trail(
-                    state,
-                    &cwd,
-                    "galaxia",
-                    &active_agent,
-                    "Galaxia 协作完成",
-                    &summary.chars().take(280).collect::<String>(),
-                    vec![],
-                ).await;
                 let _ = state.emit_update();
                 return Ok(());
             }
@@ -960,15 +897,6 @@ pub(super) async fn run_auto_loop(
         Ok(())
     })
     .await?;
-    record_galaxia_trail(
-        state,
-        &cwd,
-        "galaxia",
-        &active_agent,
-        "Galaxia 达到指定轮次上限",
-        &summary.chars().take(280).collect::<String>(),
-        vec![],
-    ).await;
     let _ = state.emit_update();
     Ok(())
 }

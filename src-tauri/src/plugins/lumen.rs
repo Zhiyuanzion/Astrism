@@ -3,7 +3,6 @@ use crate::models::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-use tauri::{AppHandle, Manager};
 pub(crate) mod aureole;
 mod hooks;
 pub(crate) use hooks::*;
@@ -11,12 +10,10 @@ include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../packages/runtime/src/workspace_path.rs"
 ));
-fn truncate_chars(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
-}
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct SessionLumenState {
+    pub summary: String,
     pub summarized_turns: usize,
     pub aureole_prompt: Option<aureole::PromptSnapshot>,
 }
@@ -24,7 +21,6 @@ pub(crate) struct SessionLumenState {
 #[serde(default)]
 pub(crate) struct ContextConfig {
     pub max_prompt_chars: usize,
-    pub max_trail_items: usize,
     pub aster_compaction_percent: usize,
     pub write_hook: String,
 }

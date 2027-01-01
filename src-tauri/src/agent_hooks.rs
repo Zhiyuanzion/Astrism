@@ -853,7 +853,6 @@ pub fn session_event(app: &AppHandle, s: &AgentChatSession, created: bool) {
     };
     app.state::<Hooks>()
         .fire(ev, &s.id, &s.agent, &s.cwd, "", "");
-    crate::plugins::lumen::on_lifecycle_hook(app, ev, &s.id, &s.agent, &s.cwd, "", "");
 }
 
 fn is_file_edit_tool(name: &str) -> bool {
@@ -1046,25 +1045,13 @@ fn run_builtin_tool_hooks(app: &AppHandle, session: &AgentChatSession, name: &st
             );
         }
     }
-    let edited_path = intents.first()
-        .map(|(p, ..)| p.as_str())
-        .unwrap_or("");
-    crate::plugins::lumen::on_lifecycle_hook(
-        app,
-        "ToolCall",
-        &session.id,
-        &session.agent,
-        &session.cwd,
-        name,
-        edited_path,
-    );
+
 }
 
 /// Async blocking-capable `ToolCall` hook:
 /// 1. Evaluates opt-in external hooks synchronously (never leaking prompt or tool args).
 ///    Returns `Err(reason)` if a hook returns `{"block": true, "reason": "..."}`.
 /// 2. Runs the Trail live-edit hook (emits `"iris-edit-intent"`).
-/// 3. Triggers the built-in Lumen lifecycle hook (marks arch cache dirty + records trail).
 pub async fn tool_with_args_checked(
     app: &AppHandle,
     session: &AgentChatSession,
@@ -1168,7 +1155,7 @@ pub fn build_static_system_prompt(
     }
 }
 
-/// Deduplicate dynamic turn context (`Lumen + Mirage`) per session.
+/// Deduplicate initial turn context per session.
 /// On resumed turns, if the rendered context is byte-identical to what was
 /// already injected in an earlier turn of the same session, return `None`
 /// so conversation history does not accumulate duplicate memory blocks.
@@ -1219,6 +1206,20 @@ pub(crate) async fn package_context(state:&crate::models::AppState, owner:&str, 
     let Some(reg)=state.package_registry.get(owner).filter(|r|r.provides("services",service)) else{return Ok(None)};
     let result=reg.call("service",serde_json::json!({"service":service,"params":params})).await?;
     Ok(result.as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned))
+}
+
+/// Send this instruction with the first turn, not in the cached static prefix.
+/// No memo is read. On teardown the external process is already gone; do not
+/// wake it just to write a memo.
+pub(crate) fn append_closeout_hint(
+    first_turn_context: &mut Option<String>, trace: &crate::commands::agent_engine::TraceHandle, enabled: bool,
+) {
+    if !enabled { return; }
+    const HINT: &str = "本次会话收尾时，如有值得交接的新进展，用 lumen_update_state 更新会话备忘录；没有变化不用写。";
+    let block = first_turn_context.get_or_insert_with(String::new);
+    if !block.is_empty() { block.push_str("\n\n"); }
+    block.push_str(HINT);
+    trace.stage("Lumen", "会话收尾提示", "injected", HINT.chars().count(), "仅使用说明，不读取备忘录", Some(HINT));
 }
 
 /// Fetch a stable, initial-only index. Never search memory on the user's behalf.
@@ -1306,14 +1307,5 @@ impl Drop for Run<'_> {
         self.app
             .state::<Hooks>()
             .fire("TurnEnd", &s.id, &s.agent, &s.cwd, "", self.outcome);
-        crate::plugins::lumen::on_lifecycle_hook(
-            self.app,
-            "TurnEnd",
-            &s.id,
-            &s.agent,
-            &s.cwd,
-            "",
-            self.outcome,
-        );
     }
 }

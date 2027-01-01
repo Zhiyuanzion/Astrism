@@ -366,23 +366,6 @@ fn normalize_dispersion_mode(raw: Option<&str>, strict: bool) -> Result<String, 
     }
 }
 
-async fn record_galaxia_trail(
-    _state: &Store,
-    cwd: &str,
-    kind: &str,
-    actor: &str,
-    title: &str,
-    detail: &str,
-    files: Vec<String>,
-) {
-    let dir = cwd.trim();
-    if dir.is_empty() {
-        return;
-    }
-    let _ = service("lumen","recordTrail",json!({"cwd":dir,"kind":kind,"source":actor,
-        "title":title,"detail":detail,"files":files})).await;
-}
-
 #[allow(clippy::too_many_arguments)]
 fn make_auto_room(
     id: String,
@@ -972,15 +955,6 @@ pub async fn hive_start(
         ACTIVE_RUNS.lock().await.remove(&id);
         return Err(err);
     }
-    record_galaxia_trail(
-        &state,
-        &raw_dir,
-        "galaxia",
-        &lead,
-        "Galaxia 协作启动",
-        &format!("mode={disp_mode} | {}", goal.trim().chars().take(160).collect::<String>()),
-        vec![],
-    ).await;
     state.emit_update()?;
     spawn_auto_loop(state.clone(), id, ctrl, member_hints);
     Ok(room)

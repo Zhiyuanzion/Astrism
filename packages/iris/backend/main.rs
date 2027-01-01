@@ -113,16 +113,11 @@ async fn handle(method: String, r: Value) -> Reply {
                 .unwrap_or("agent");
             let p = json!({"path":path,"line_start":a["line_start"].as_u64(),"line_end":a["line_end"].as_u64(),"cwd":cwd,"reason":a["reason"].as_str().unwrap_or(""),"agent":agent,"session_id":sid,"at_ms":now_ms()});
             host("emit", json!({"event":"iris-edit-intent","payload":p})).await?;
-            if !cwd.is_empty() {
-                let _=service("lumen","recordTrail",json!({"cwd":cwd,"kind":"edit","actor":agent,"title":format!("准备修改 {path}"),"detail":p["reason"],"files":[path]})).await;
-            }
             Ok(json!({"ok":true,"event":p}))
         }
         ("tool", "iris_project_features") => {
             let state = if a["reference"].is_object() {
-                service("lumen", "project.state", json!({"cwd":cwd}))
-                    .await
-                    .unwrap_or_default()
+                arch::features::project_memo_with_edits(&cwd).await
             } else {
                 Value::Null
             };

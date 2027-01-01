@@ -118,10 +118,10 @@ export function createFeatures({cwd,open,trace}){
       parts.push(block);
     }
     linked("room",d.rooms||[],"项目群聊",true);linked("session",d.sessions||[],"Aureole / Agent 会话",true);linked("task",d.tasks||[],"项目任务",false);linked("requirement",d.requirements||[],"项目需求",false);
-    parts.push(node("h3","与依据文件匹配的活动"),node("small","项目账本按目录记录，不证明活动发生在当前分支。准备修改是意图，不是写入。"));
-    for(const ev of d.trail||[])parts.push(node("p",(ev.kind||"记录")+" · "+(ev.actor||"")+" · "+(ev.title||ev.detail||"")+" · "+(ev.files||[]).join("、")));
-    for(const file of d.dirty_files||[])parts.push(node("p","Git 已记录的变更 · "+file+(d.status_at?" · "+new Date(d.status_at).toLocaleString():"")));
-    if(!(d.trail?.length||d.dirty_files?.length))parts.push(node("small","暂无匹配的 Lumen 记录，不代表功能尚未实现。"));
+    parts.push(node("h3","与依据文件匹配的活动"),node("small","实际写入归属来自 Trail；Git 状态来自当前工作树。"));
+    for(const ev of d.trail||[])parts.push(node("p",[ev.agent,ev.actual_model||"模型未知",ev.path].filter(Boolean).join(" · ")));
+    for(const file of d.dirty_files||[])parts.push(node("p","Git 当前变更 · "+file+(d.status_at?" · "+new Date(d.status_at).toLocaleString():"")));
+    if(!(d.trail?.length||d.dirty_files?.length))parts.push(node("small","暂无匹配的改动记录。"));
     const edit=node("details");edit.append(node("summary","修订功能说明（仅当前工作树 / 分支）"));
     const title=node("input"),purpose=node("textarea");title.value=d.title;title.setAttribute("aria-label","功能名称");purpose.value=d.purpose;purpose.setAttribute("aria-label","功能用途");
     edit.append(title,purpose,stack(btn("保存修订",()=>inspect(rf,"correct",{title:title.value,purpose:purpose.value})),btn("恢复项目说明",()=>inspect(rf,"correct",{title:"",purpose:""}))));parts.push(edit);

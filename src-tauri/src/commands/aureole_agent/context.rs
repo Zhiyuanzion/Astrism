@@ -251,10 +251,9 @@ pub(super) async fn messages(
                 initial.insert(snapshot)
             }
         };
-        let [status, tasks, trail] = if freeze_mirage { snapshot.layers(limit) } else { snapshot.legacy_layers(limit) };
-        add("Lumen · 现状", status);
-        add("Lumen · 任务", tasks);
-        add("Lumen · 轨迹", trail);
+        let [status, tasks] = snapshot.layers(limit);
+        add("Lumen · 摘要", status);
+        add("Lumen · 需求", tasks);
         if snapshot.history_start.is_some() {
             add("Lumen · 压缩边界", compaction::NOTE.to_owned());
         }
@@ -344,6 +343,24 @@ impl History {
         complete
     }
 
+    // A successful handoff can certify only a contiguous prefix the model saw,
+    // ending at a previous assistant reply. The caller excludes the active turn.
+    pub(super) fn handoff_coverage(
+        &self, past: &[HerdrTurn], prior: &plugins::lumen::SessionLumenState, messages: &[Value],
+    ) -> usize {
+        let prior_summary = format!("\nLumen 会话摘要：{}", prior.summary);
+        let has_prior = !prior.summary.is_empty() && prior.summarized_turns <= past.len()
+            && messages.iter().any(|m| m["role"]=="system"
+                && m["content"].as_str().is_some_and(|s| s.ends_with(&prior_summary)));
+        let mut complete = if has_prior { prior.summarized_turns } else { 0 };
+        let visible: std::collections::HashSet<_> = self.ids.iter().collect();
+        for (i, turn) in past.iter().enumerate().skip(complete) {
+            if !visible.contains(&turn.id) || self.excerpts.contains_key(&turn.id) { break; }
+            if turn.role == "assistant" { complete = i + 1; }
+        }
+        complete
+    }
+
     pub(super) fn candidate(
         &mut self, config: &AppState, sid: &str, scope: &crate::commands::project_arch::features::Scope,
         turns: &[HerdrTurn], prompt: &str, limit: usize, normal: bool,
@@ -351,7 +368,9 @@ impl History {
         let current = plugins::lumen::aureole::checked_state(config, sid, scope)?;
         let snapshot = plugins::lumen::aureole::context(config, scope, sid, prompt, if normal { usize::MAX } else { limit })?;
         self.summary_chars = limit;
-        self.covered = if snapshot.includes_summary() {
+        let layers = snapshot.layers(limit);
+        let memo = format!("\nLumen 会话摘要：{}", current.summary);
+        self.covered = if !current.summary.is_empty() && layers[0].ends_with(&memo) {
             self.covered_messages(turns, current.summarized_turns)
         } else { 0 };
         Ok(snapshot)
@@ -359,15 +378,15 @@ impl History {
 
     pub(super) fn commit(
         &self, mut snapshot: PromptSnapshot, limit: usize,
-        trace: &TraceHandle, messages: &mut Vec<Value>, cp: &TurnCheckpoint, user_id: &str, normal: bool,
+        trace: &TraceHandle, messages: &mut Vec<Value>, cp: &TurnCheckpoint, user_id: &str,
     ) -> Result<(), String> {
         snapshot.history_start = Some(self.ids.first().map_or(user_id, String::as_str).to_owned());
         snapshot.excerpts.clone_from(&self.excerpts);
-        let layers = if normal { snapshot.layers(limit) } else { snapshot.legacy_layers(limit) };
+        let layers = snapshot.layers(limit);
         cp.save_prompt(snapshot)?;
         messages.retain(|m| !is_lumen_layer(m));
         let index = messages.iter().position(|m|m["role"]!="system").unwrap_or(messages.len());
-        for (name, content) in ["Lumen · 现状", "Lumen · 任务", "Lumen · 轨迹"].into_iter().zip(&layers) {
+        for (name, content) in ["Lumen · 摘要", "Lumen · 需求"].into_iter().zip(&layers) {
             trace.stage(name, "压缩后刷新", if content.is_empty() { "skipped" } else { "injected" },
                 content.chars().count(), "后续回合复用", None);
         }
@@ -375,6 +394,26 @@ impl History {
             .chain(std::iter::once(compaction::NOTE.to_owned()))
             .map(|content|json!({"role":"system","content":content})));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn coverage_requires_a_complete_visible_prefix_or_its_actual_prior_memo() {
+        let past = [("user","1"),("assistant","2"),("user","3"),("assistant","4"),("user","5")]
+            .map(|(role,id)| turn(role,id.to_owned(),vec![text_block(id)]));
+        let mut h=History::default();
+        let prior=plugins::lumen::SessionLumenState{summary:"completed earlier".into(),summarized_turns:2,..Default::default()};
+        let memo=[json!({"role":"system","content":"\nLumen 会话摘要：completed earlier"})];
+        h.read_transcript(&past[2..],usize::MAX);
+        assert_eq!(h.handoff_coverage(&past,&prior,&[]),0);
+        assert_eq!(h.handoff_coverage(&past,&prior,&[json!({"role":"system","content":"\nLumen 会话摘要：completed earlier but replaced"})]),0);
+        assert_eq!(h.handoff_coverage(&past,&prior,&memo),4);
+        h.excerpts.insert("4".into(),1);
+        assert_eq!(h.handoff_coverage(&past,&prior,&memo),2);
     }
 }
 
