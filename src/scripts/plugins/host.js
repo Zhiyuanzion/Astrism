@@ -73,7 +73,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       const incoming = new Map();
       for (const row of rows) {
         try {
-          if (new URL(row.packageUrl).protocol !== "https:" || !(row.format === "directory" || row.format === "zip")) continue;
+          if (new URL(row.packageUrl).protocol !== "https:" || row.format !== "directory") continue;
           const offer = { ...row, firstInstall: false };
           validateManifest({ apiVersion: API_VERSION, permissions: [], commands: [], ...offer });
           incoming.set(offer.id, offer);

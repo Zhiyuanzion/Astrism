@@ -258,7 +258,7 @@ pub async fn plugin_package_catalog(
     if online.unwrap_or(false) {
         let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         let url = format!(
-            "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/HEAD/catalog/{platform}.json"
+            "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/main/catalog/{platform}.json"
         );
         let bytes = astrism_plugin_host::download_client().get(url).header("Cache-Control", "no-cache").send().await
             .and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e|e.to_string())?;
