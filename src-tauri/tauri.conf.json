@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline' http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; script-src 'self' 'sha256-LPntyVxE5wj3Ef4Rj93FD83wxRmbXnmTRUL8IILXlkM=' http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; img-src 'self' data: blob: http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; font-src 'self' data: http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; frame-src 'self' astrism-frame: http://astrism-frame.localhost https://astrism-frame.localhost iris-boost: http://iris-boost.localhost https://iris-boost.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline' http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; script-src 'self' 'sha256-LPntyVxE5wj3Ef4Rj93FD83wxRmbXnmTRUL8IILXlkM=' http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; img-src 'self' data: blob: https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/ http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; font-src 'self' data: http://astrism-plugin.localhost https://astrism-plugin.localhost astrism-plugin:; frame-src 'self' astrism-frame: http://astrism-frame.localhost https://astrism-frame.localhost iris-boost: http://iris-boost.localhost https://iris-boost.localhost"
     }
   },
   "bundle": {

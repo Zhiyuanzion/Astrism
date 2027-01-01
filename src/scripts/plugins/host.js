@@ -73,7 +73,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       const incoming = new Map();
       for (const row of rows) {
         try {
-          if (new URL(row.packageUrl).protocol !== "https:") continue;
+          if (new URL(row.packageUrl).protocol !== "https:" || row.format !== "zip") continue;
           const offer = { ...row, firstInstall: false };
           validateManifest({ apiVersion: API_VERSION, permissions: [], commands: [], ...offer });
           incoming.set(offer.id, offer);
@@ -146,7 +146,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
   function installedDefinition(record) {
     return { ...parsePackage(record.source, { baseUrl: record.baseUrl }), installedPackage: record };
   }
-  async function install(def) {
+  async function install(def, record = null) {
     if (loading) throw Error("正在读取插件列表，请稍候");
     const safe = parsePackage(def.source);
     const id = safe.manifest.id;
@@ -154,7 +154,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     if (previous && !previous.def.offer && (!previous.def.local || previous.busy)) throw Error("插件 ID 已被占用：" + id);
     if (!previous && Object.hasOwn(views, id)) throw Error("插件 ID 已被占用：" + id);
     if (safe.runtime && !isTauriEnv()) throw Error("代码插件需要 Astrism 桌面应用");
-    const installed = isTauriEnv() ? installedDefinition(await api.pluginPackageInstall(safe.source)) : safe;
+    const installed = isTauriEnv() ? installedDefinition(record ?? await api.pluginPackageInstall(safe.source)) : safe;
     if (installed.installedPackage) markFirstInstall(id);
     const native = installed.hasBackend ? await nativeSettings(id).catch(e => {
       console.warn("无法读取插件设置", id, e);
@@ -235,13 +235,28 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     try { localStorage.setItem(FIRST_INSTALL + id, "1"); }
     catch (e) { console.warn("无法保存插件初次安装状态", id, e); }
   }
+  async function installBundle(input, def = null) {
+    if (loading) throw Error("Plugins are still loading");
+    const checked = def ?? parsePackage(await api.pluginPackageBundleManifest(input));
+    const id = checked.manifest.id;
+    const prior = entries.get(id);
+    if (prior && !prior.def.offer && (!prior.def.local || prior.busy)) throw Error("Plugin ID already in use");
+    if (!prior && Object.hasOwn(views, id)) throw Error("Plugin ID already in use");
+    const record = await api.pluginPackageInstallBundle({ ...input, expectedId: id });
+    return install(checked, record);
+  }
   async function installManaged(id) {
     const item = lookup(id);
     if (item.installed || item.busy) return item;
     item.busy = true;
     changed(item);
     try {
-      const def = parsePackage(await api.pluginPackageFetch(catalog.get(id).packageUrl));
+      const offer = catalog.get(id);
+      if (offer.format === "zip") {
+        const record = await api.pluginPackageInstallBundle({ url: offer.packageUrl, expectedId: id, sha256: offer.sha256 });
+        return await install(installedDefinition(record), record);
+      }
+      const def = parsePackage(await api.pluginPackageFetch(offer.packageUrl));
       if (def.manifest.id !== id) throw Error("下载的包与插件目录不匹配");
       return await install(def);
     } finally {
@@ -823,6 +838,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     open,
     install,
     installManaged,
+    installBundle,
     uninstallManaged,
     generateAdapter,
     installRegistryAgent,

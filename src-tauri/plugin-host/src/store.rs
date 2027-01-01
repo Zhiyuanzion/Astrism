@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write,
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -105,6 +105,34 @@ pub fn web_asset(path: &str) -> bool {
             )
         )
 }
+/// A single downloadable package. Only the manifest and its declared native
+/// artifact are read from the archive; no archive paths are extracted to disk.
+pub struct PackageBundle {
+    pub source: String,
+    artifact: Option<Vec<u8>>,
+}
+
+impl PackageBundle {
+    pub fn read(bytes: Vec<u8>) -> Result<Self, String> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        let mut source = String::new();
+        archive.by_name("package.hub.json").map_err(|e| e.to_string())?
+            .read_to_string(&mut source).map_err(|e| e.to_string())?;
+        let manifest = validate(&source)?;
+        let artifact = if let Some(artifacts) = manifest["backend"].get("artifacts") {
+            let path = artifacts[platform()]["url"].as_str()
+                .and_then(|value| value.strip_prefix("bundle:"))
+                .filter(|path| relative(path))
+                .ok_or("Bundle is missing its platform backend")?;
+            let mut bytes = Vec::new();
+            archive.by_name(path).map_err(|e| e.to_string())?
+                .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            Some(bytes)
+        } else { None };
+        Ok(Self { source, artifact })
+    }
+}
+
 pub fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -373,24 +401,38 @@ impl Store {
         make: impl FnOnce(&Installed) -> Result<Registration, String>,
     ) -> Result<Installed, String> {
         let m = validate(source)?;
-        let prior = self
-            .list()?
-            .into_iter()
-            .find(|i| Some(i.id.as_str()) == m["id"].as_str());
+        let prior = self.list()?.into_iter().find(|i| Some(i.id.as_str()) == m["id"].as_str());
         let artifact = if let Some(artifacts) = m["backend"].get("artifacts") {
             let target = &artifacts[platform()];
-            let bytes = fetch(http, &self.dist, target["url"].as_str().unwrap()).await?;
-            let actual = Sha256::digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            if !actual.eq_ignore_ascii_case(target["sha256"].as_str().unwrap()) {
-                return Err("插件后端 SHA-256 校验失败".into());
+            Some(fetch(http, &self.dist, target["url"].as_str().unwrap()).await?)
+        } else { None };
+        self.install_materialized(m, source, artifact, prior, enabled, registry, make).await
+    }
+
+    pub async fn install_bundle_checked(
+        &self,
+        bundle: PackageBundle,
+        enabled: Option<bool>,
+        registry: &Registry,
+        make: impl FnOnce(&Installed) -> Result<Registration, String>,
+    ) -> Result<Installed, String> {
+        let m = validate(&bundle.source)?;
+        let prior = self.list()?.into_iter().find(|i| Some(i.id.as_str()) == m["id"].as_str());
+        self.install_materialized(m, &bundle.source, bundle.artifact, prior, enabled, registry, make).await
+    }
+
+    async fn install_materialized(
+        &self, m: Value, source: &str, artifact: Option<Vec<u8>>,
+        prior: Option<Installed>, enabled: Option<bool>, registry: &Registry,
+        make: impl FnOnce(&Installed) -> Result<Registration, String>,
+    ) -> Result<Installed, String> {
+        if let Some(artifacts) = m["backend"].get("artifacts") {
+            let bytes = artifact.as_ref().ok_or("Missing package backend")?;
+            let actual = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+            if !actual.eq_ignore_ascii_case(artifacts[platform()]["sha256"].as_str().unwrap()) {
+                return Err("Plugin backend SHA-256 mismatch".into());
             }
-            Some(bytes)
-        } else {
-            None
-        };
+        }
         let store = self.clone();
         let source = source.to_owned();
         let previous = prior.clone();

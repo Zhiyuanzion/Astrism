@@ -1185,6 +1185,8 @@ export const api = {
   pluginPackageCatalog: (online = false) => invokeCmd("plugin_package_catalog", { online }),
   pluginPackageList: () => invokeCmd("plugin_package_list"),
   pluginPackageInstall: (source) => invokeCmd("plugin_package_install", { source }),
+  pluginPackageBundleManifest: (input) => invokeCmd("plugin_package_bundle_manifest", input),
+  pluginPackageInstallBundle: (input) => invokeCmd("plugin_package_install_bundle", input),
   pluginPackageFetch: (url) => invokeCmd("plugin_package_fetch", { url }),
   pluginPackageRemove: (id) => invokeCmd("plugin_package_remove", { id }),
   pluginPackageSetEnabled: (id, enabled) => invokeCmd("plugin_package_set_enabled", { id, enabled }),

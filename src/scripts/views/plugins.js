@@ -15,9 +15,10 @@ import {
 const canBrowseAcp = isTauriEnv() && /^Win/i.test(navigator.platform);
 const msg = (e) => String(e?.message || e);
 const time = (stamp) => (stamp ? new Date(stamp).toLocaleTimeString("zh-CN", { hour12: false }) : "尚未刷新");
+const marketplaceLogo = /^https:\/\/raw\.githubusercontent\.com\/Zhiyuanzion\/Astrism-Plugins\/main\/packages\/[\w-]+\/logo\.(?:svg|webp|png|jpe?g|gif)$/i;
 const badge = (m) => {
-  if (m.logo && (/^(?:astrism-plugin:\/\/localhost|https?:\/\/astrism-plugin\.localhost)\//.test(m.logo) || /^(?:assets\/[\w./-]+|plugins\/agent-[\w-]+\/[\w.-]+\.(?:svg|webp|png))$/.test(m.logo))) {
-    return `<span class="plugin-logo is-image" data-accent="${esc(m.accent || "blue")}"><img src="${esc(m.logo)}" alt="${esc(m.name || "")}" /></span>`;
+  if (m.logo && (/^(?:astrism-plugin:\/\/localhost|https?:\/\/astrism-plugin\.localhost)\//.test(m.logo) || /^(?:assets\/[\w./-]+|plugins\/agent-[\w-]+\/[\w.-]+\.(?:svg|webp|png))$/.test(m.logo) || marketplaceLogo.test(m.logo))) {
+    return `<span class="plugin-logo is-image" data-icon="${esc(m.icon || "blocks")}" data-accent="${esc(m.accent || "blue")}"><img src="${esc(m.logo)}" alt="${esc(m.name || "")}" /></span>`;
   }
   return `<span class="plugin-logo" data-accent="${esc(m.accent || "blue")}">${glyph(m.icon, 24)}</span>`;
 };
@@ -225,6 +226,13 @@ function capabilities(item) {
 }
 
 export function initPluginPanel(container, host) {
+  container.addEventListener("error", event => {
+    const image = event.target;
+    if (!image.matches?.(".plugin-logo img")) return;
+    const badge = image.parentElement;
+    badge.classList.remove("is-image");
+    badge.innerHTML = glyph(badge.dataset.icon || "blocks", 24);
+  }, true);
   function loadDiscoveryStyle(items) {
     for (const item of items) {
       const href = item.def.catalog?.discovery?.style;
@@ -243,7 +251,7 @@ export function initPluginPanel(container, host) {
       <button type="button" class="btn btn-sm" data-action="add-agent">ACP 官方目录</button>
       <button type="button" class="btn btn-sm" data-action="download-package">从网址安装</button>
       <button type="button" class="btn btn-sm btn-primary" data-action="import">＋ 导入插件</button>
-      <input type="file" accept=".json,application/json" hidden data-import-file>
+      <input type="file" accept=".json,.zip,application/json,application/zip" hidden data-import-file>
     </div></div>
     <div class="plugin-layout">
       <aside class="plugin-catalog" aria-label="插件分类与管理">
@@ -571,8 +579,10 @@ export function initPluginPanel(container, host) {
       note.dataset.error = String(error);
     }
   }
+  let refreshWhenReady = false;
   function show(id, initialTab = "settings") {
-    void host.refreshCatalog().catch(console.warn);
+    if (host.loading) refreshWhenReady = true;
+    else void host.refreshCatalog().catch(console.warn);
     if (id && host.get(id) && !host.get(id).installed) {
       page = "discover";
       category = "";
@@ -695,10 +705,10 @@ export function initPluginPanel(container, host) {
     await refresh.onclick();
   }
 
-  function review(def) {
+  function review(def, install = () => host.install(def)) {
     const m = def.manifest;
     const prior = host.get(m.id);
-    if (prior && !prior.def.local) throw Error("该 ID 已被其他插件使用。");
+    if (prior?.installed && !prior.def.local) throw Error("该 ID 已被其他插件使用。");
     prompt(
       prior ? "更新插件" : "安装插件",
       `<div class="plugin-hero">${badge(m)}<div><strong>${esc(m.name)} · v${esc(m.version)}</strong>
@@ -709,7 +719,7 @@ export function initPluginPanel(container, host) {
       <p class="plugin-hint">安装后可停用或卸载。</p>`,
       prior ? "更新" : "安装并启用",
       async () => {
-        const next = await host.install(def);
+        const next = await install();
         show(next.id, "overview");
         dialog.close();
       },
@@ -779,11 +789,23 @@ export function initPluginPanel(container, host) {
       if (testBtn) testBtn.disabled = active.phase !== "active";
     }
   }
+  const readBundleData = file => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
   file.onchange = async () => {
     const f = file.files[0];
     file.value = "";
     if (!f) return;
     try {
+      if (/\.zip$/i.test(f.name)) {
+        const input = { data: await readBundleData(f) };
+        const def = parsePackage(await api.pluginPackageBundleManifest(input));
+        review(def, () => host.installBundle(input, def));
+        return;
+      }
       const source = await f.text();
       const data = JSON.parse(source);
       if (data?.transport && data?.command) reviewAgent(data);
@@ -959,10 +981,17 @@ export function initPluginPanel(container, host) {
           file.click();
           break;
         case "download-package":
-          prompt("从网址安装", '<input type="url" class="input" data-package-url placeholder="https://…/plugin.hub.json" aria-label="插件包网址">', "读取插件", async () => {
+          prompt("从网址安装", '<input type="url" class="input" data-package-url placeholder="https://…/plugin.zip" aria-label="插件包网址">', "读取插件", async () => {
             const input = dialog.querySelector("[data-package-url]");
             if (!input.value.trim() || !input.reportValidity()) return;
-            const source = await api.pluginPackageFetch(input.value.trim());
+            const url = input.value.trim();
+            if (/\.zip$/i.test(new URL(url).pathname)) {
+              const bundle = { url };
+              const def = parsePackage(await api.pluginPackageBundleManifest(bundle));
+              review(def, () => host.installBundle(bundle, def));
+              return;
+            }
+            const source = await api.pluginPackageFetch(url);
             const data = JSON.parse(source);
             if (data?.transport && data?.command) reviewAgent(data);
             else review(parsePackage(source));
@@ -1051,7 +1080,13 @@ export function initPluginPanel(container, host) {
     }
   });
   host.subscribe(() => {
-    if (!container.classList.contains("is-hidden")) render();
+    if (!container.classList.contains("is-hidden")) {
+      render();
+      if (refreshWhenReady && !host.loading) {
+        refreshWhenReady = false;
+        void host.refreshCatalog().catch(console.warn);
+      }
+    }
   });
   return { show };
 }

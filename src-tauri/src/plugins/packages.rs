@@ -1,7 +1,9 @@
 //! Installed packages share one on-disk registry across desktop and Aureole.
 //! The desktop's live registry owns subprocess lifetimes, not the webview.
 use crate::models::AppState;
-use astrism_plugin_host::{Host, Installed, Registration, Store};
+use astrism_plugin_host::{Host, Installed, PackageBundle, Registration, Store};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use std::{fs, path::Path, sync::Arc};
 use tauri::{AppHandle, Manager, State};
@@ -257,9 +259,10 @@ pub async fn plugin_package_catalog(
     if online.unwrap_or(false) {
         let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         let url = format!(
-            "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/main/catalog/{platform}.json"
+            "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/refs/heads/main/catalog/{platform}.json"
         );
-        let bytes = astrism_plugin_host::fetch(&state.http, &store(&state)?.dist, &url).await?;
+        let bytes = state.http.get(url).header("Cache-Control", "no-cache").send().await
+            .and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e|e.to_string())?;
         let catalog: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if catalog["apiVersion"] != json!(2) {
             return Err("Unsupported marketplace catalog version".into());
@@ -304,16 +307,11 @@ pub async fn plugin_package_fetch(
     String::from_utf8(astrism_plugin_host::fetch(&state.http, &store(&state)?.dist, &url).await?)
         .map_err(|e| e.to_string())
 }
-#[tauri::command]
-pub async fn plugin_package_install(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    source: String,
+async fn install_package(
+    app: AppHandle, state: &AppState, source: String, bundle: Option<PackageBundle>,
 ) -> Result<Value, String> {
-    let s = store(&state)?;
+    let s = store(state)?;
     let cfg = state.config.read().await.plugins.clone();
-    // Preserve the user's explicit choice from before packages were split out.
-    // Updates use the installed generation's choice, not the old preference.
     let parsed: Value = serde_json::from_str(&source).map_err(|e| e.to_string())?;
     let id = parsed["id"].as_str().unwrap_or("");
     let initially_enabled = if s.list()?.iter().any(|r| r.id == id) {
@@ -322,24 +320,58 @@ pub async fn plugin_package_install(
         Some(false)
     } else if cfg.enabled_plugins.contains(id) {
         Some(true)
-    } else {
-        None
+    } else { None };
+    let make = |item: &Installed| registration(&s, state, &cfg, RuntimeHost::Desktop(app.clone()), item);
+    let item = match bundle {
+        Some(bundle) => s.install_bundle_checked(bundle, initially_enabled, &state.package_registry, make).await?,
+        None => s.install_checked(&state.http, &source, initially_enabled, &state.package_registry, make).await?,
     };
-    let item = s
-        .install_checked(
-            &state.http,
-            &source,
-            initially_enabled,
-            &state.package_registry,
-            |item| registration(&s, &state, &cfg, RuntimeHost::Desktop(app.clone()), item),
-        )
-        .await?;
-    if let Err(e) = s.clean(&item.id) {
-        eprintln!("清理插件 {} 的旧版本失败: {e}", item.id);
-    }
-    super::refresh_runtime_tray(&app, &state).await;
+    if let Err(e) = s.clean(&item.id) { eprintln!("Plugin cleanup {}: {e}", item.id); }
+    super::refresh_runtime_tray(&app, state).await;
     Ok(public_record(&item))
 }
+
+#[tauri::command]
+pub async fn plugin_package_install(
+    app: AppHandle, state: State<'_, AppState>, source: String,
+) -> Result<Value, String> {
+    install_package(app, &state, source, None).await
+}
+
+async fn load_bundle(state: &AppState, url: Option<String>, data: Option<String>, sha256: Option<String>) -> Result<PackageBundle, String> {
+    let bytes = if let Some(url) = url {
+        astrism_plugin_host::fetch(&state.http, &store(state)?.dist, &url).await?
+    } else {
+        STANDARD.decode(data.ok_or("Missing plugin package")?).map_err(|e| e.to_string())?
+    };
+    if let Some(expected) = sha256 {
+        if !Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>().eq_ignore_ascii_case(&expected) {
+            return Err("Plugin package SHA-256 mismatch".into());
+        }
+    }
+    tokio::task::spawn_blocking(move || PackageBundle::read(bytes)).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_package_bundle_manifest(
+    state: State<'_, AppState>, url: Option<String>, data: Option<String>,
+) -> Result<String, String> {
+    Ok(load_bundle(&state, url, data, None).await?.source)
+}
+
+#[tauri::command]
+pub async fn plugin_package_install_bundle(
+    app: AppHandle, state: State<'_, AppState>, url: Option<String>, data: Option<String>,
+    expected_id: Option<String>, sha256: Option<String>,
+) -> Result<Value, String> {
+    let bundle = load_bundle(&state, url, data, sha256).await?;
+    if let Some(id) = expected_id {
+        let manifest = astrism_plugin_host::validate(&bundle.source)?;
+        if manifest["id"] != id { return Err("Downloaded package does not match the catalog".into()); }
+    }
+    install_package(app, &state, bundle.source.clone(), Some(bundle)).await
+}
+
 #[tauri::command]
 pub async fn plugin_package_remove(
     app: AppHandle,

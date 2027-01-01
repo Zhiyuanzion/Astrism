@@ -542,6 +542,8 @@ pub fn run() {
             plugins::packages::plugin_package_catalog,
             plugins::packages::plugin_package_list,
             plugins::packages::plugin_package_install,
+            plugins::packages::plugin_package_bundle_manifest,
+            plugins::packages::plugin_package_install_bundle,
             plugins::packages::plugin_package_fetch,
             plugins::packages::plugin_package_remove,
             plugins::packages::plugin_package_set_enabled,
