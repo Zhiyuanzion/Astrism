@@ -606,7 +606,7 @@ export const agyPicker = {
         ${dimmed ? "disabled" : ""}>
         <span class="agy-pt-z">${el.z}</span>
         <span class="agy-pt-sym">${el.sym}</span>
-        ${info.active ? '<span class="agy-pt-dot" aria-hidden="true"></span>' : (info.isDefault ? '<span class="agy-pt-default-dot" aria-hidden="true"></span>' : "")}
+        ${info.active ? '<span class="agy-pt-dot" aria-hidden="true"></span>' : ""}
       </button>`;
     }).join("");
 

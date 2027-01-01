@@ -1,4 +1,5 @@
 import { agyPicker as picker } from "./picker.js";
+export { discovery } from "./discovery.js";
 
 const gijinka = {
     key: "agy",

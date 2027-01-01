@@ -1,4 +1,317 @@
 @import url("./identity.css");
+
+/* Codex 4-column Celestial Model Picker (Astra -> Sol -> Terra -> Luna) */
+.model-popover.mtp-menu.codex-celestial-popover {
+  width: min(520px, 88vw);
+}
+.model-popover.mtp-menu.codex-celestial-popover .model-popover-list {
+  padding: 10px 12px 10px;
+}
+
+.codex-cel-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.codex-cel-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--codex-cols, 4), minmax(0, 1fr));
+  gap: 8px;
+}
+
+.codex-cel-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 7px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.20);
+  background: rgba(248, 250, 252, 0.65);
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+.codex-cel-col.has-active {
+  border-color: var(--cel-border);
+  background: linear-gradient(180deg, var(--cel-tint) 0%, rgba(255, 255, 255, 0.52) 64%);
+  box-shadow: 0 4px 14px -6px var(--cel-glow);
+}
+
+.codex-cel-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.24);
+}
+.codex-cel-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+}
+.codex-cel-svg {
+  width: 36px;
+  height: 36px;
+  display: block;
+  color: var(--cel-accent, var(--blue));
+  filter: drop-shadow(0 1.5px 4px var(--cel-glow));
+}
+.codex-cel-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--cel-active-fg, var(--cel-accent, var(--ink, #0f172a)));
+  line-height: 1.2;
+}
+
+.codex-cel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.codex-ver-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink, #0f172a);
+  font: inherit;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.codex-ver-btn:hover {
+  background: var(--surface-hover, rgba(15, 23, 42, 0.05));
+  border-color: rgba(148, 163, 184, 0.26);
+}
+.codex-ver-btn:focus-visible {
+  outline: 2px solid var(--cel-accent, var(--blue));
+  outline-offset: -1px;
+}
+.codex-ver-btn.is-active {
+  background: var(--cel-active-bg);
+  border-color: var(--cel-accent);
+  color: var(--cel-active-fg);
+  font-weight: 650;
+  box-shadow: 0 2px 8px -3px var(--cel-glow);
+}
+.codex-ver-main {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.codex-ver-tag {
+  font-size: 9.5px;
+  color: var(--ink-muted, #64748b);
+  line-height: 1.15;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.codex-ver-btn.is-active .codex-ver-tag {
+  color: var(--cel-active-fg);
+  opacity: 0.84;
+}
+.codex-ver-def {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--ink-muted, #64748b);
+  line-height: 1.45;
+}
+
+/* Subtle celestial column accents (keep native light white / dark black surface) */
+.codex-cel-col[data-codex-col="astra"] {
+  --cel-accent: #6366f1;
+  --cel-border: rgba(99, 102, 241, 0.36);
+  --cel-tint: rgba(99, 102, 241, 0.08);
+  --cel-glow: rgba(99, 102, 241, 0.30);
+  --cel-active-bg: rgba(99, 102, 241, 0.13);
+  --cel-active-fg: #4338ca;
+}
+.codex-cel-col[data-codex-col="sol"] {
+  --cel-accent: #f59e0b;
+  --cel-border: rgba(245, 158, 11, 0.42);
+  --cel-tint: rgba(251, 191, 36, 0.10);
+  --cel-glow: rgba(245, 158, 11, 0.32);
+  --cel-active-bg: rgba(245, 158, 11, 0.14);
+  --cel-active-fg: #b45309;
+}
+.codex-cel-col[data-codex-col="terra"] {
+  --cel-accent: #0284c7;
+  --cel-border: rgba(2, 132, 199, 0.36);
+  --cel-tint: rgba(14, 165, 233, 0.08);
+  --cel-glow: rgba(2, 132, 199, 0.28);
+  --cel-active-bg: rgba(14, 165, 233, 0.13);
+  --cel-active-fg: #0369a1;
+}
+.codex-cel-col[data-codex-col="luna"] {
+  --cel-accent: #64748b;
+  --cel-border: rgba(100, 116, 139, 0.38);
+  --cel-tint: rgba(148, 163, 184, 0.10);
+  --cel-glow: rgba(100, 116, 139, 0.24);
+  --cel-active-bg: rgba(100, 116, 139, 0.14);
+  --cel-active-fg: #334155;
+}
+
+/* Other non-celestial Codex models row */
+.codex-other-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.26);
+}
+.codex-other-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted, #64748b);
+  padding-left: 2px;
+}
+.codex-other-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.codex-other-chip {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: transparent;
+  color: var(--ink, #0f172a);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.codex-other-chip:hover {
+  background: var(--surface-hover, rgba(15, 23, 42, 0.05));
+}
+.codex-other-chip.is-active {
+  background: var(--blue-soft);
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+/* Compact width when side panel narrows the chat stage */
+.model-popover.mtp-menu.codex-celestial-popover.is-compact-codex .codex-cel-grid {
+  gap: 5px;
+}
+.model-popover.mtp-menu.codex-celestial-popover.is-compact-codex .codex-cel-col {
+  padding: 8px 4px 6px;
+}
+.model-popover.mtp-menu.codex-celestial-popover.is-compact-codex .codex-cel-logo,
+.model-popover.mtp-menu.codex-celestial-popover.is-compact-codex .codex-cel-svg {
+  width: 30px;
+  height: 30px;
+}
+.model-popover.mtp-menu.codex-celestial-popover.is-compact-codex .codex-cel-name {
+  font-size: 11.5px;
+}
+.model-popover.mtp-menu.codex-celestial-popover.is-compact-codex .codex-ver-main {
+  font-size: 11px;
+}
+
+/* Dark theme: native dark surface with subtle celestial accents */
+:root[data-theme="dark"] .codex-cel-col {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+}
+:root[data-theme="dark"] .codex-cel-col.has-active {
+  background: linear-gradient(180deg, var(--cel-tint) 0%, rgba(255, 255, 255, 0.03) 68%);
+}
+:root[data-theme="dark"] .codex-cel-head {
+  border-bottom-color: rgba(255, 255, 255, 0.09);
+}
+:root[data-theme="dark"] .codex-ver-btn,
+:root[data-theme="dark"] .codex-other-chip {
+  color: #f1f5f9;
+}
+:root[data-theme="dark"] .codex-cel-col[data-codex-col="astra"] {
+  --cel-accent: #818cf8; --cel-border: rgba(129, 140, 248, 0.42); --cel-tint: rgba(99, 102, 241, 0.16);
+  --cel-active-bg: rgba(99, 102, 241, 0.24); --cel-active-fg: #c7d2fe;
+}
+:root[data-theme="dark"] .codex-cel-col[data-codex-col="sol"] {
+  --cel-accent: #fbbf24; --cel-border: rgba(251, 191, 36, 0.42); --cel-tint: rgba(245, 158, 11, 0.15);
+  --cel-active-bg: rgba(245, 158, 11, 0.22); --cel-active-fg: #fde68a;
+}
+:root[data-theme="dark"] .codex-cel-col[data-codex-col="terra"] {
+  --cel-accent: #38bdf8; --cel-border: rgba(56, 189, 248, 0.42); --cel-tint: rgba(14, 165, 233, 0.15);
+  --cel-active-bg: rgba(14, 165, 233, 0.22); --cel-active-fg: #bae6fd;
+}
+:root[data-theme="dark"] .codex-cel-col[data-codex-col="luna"] {
+  --cel-accent: #94a3b8; --cel-border: rgba(148, 163, 184, 0.42); --cel-tint: rgba(148, 163, 184, 0.14);
+  --cel-active-bg: rgba(148, 163, 184, 0.22); --cel-active-fg: #e2e8f0;
+}
+:root[data-theme="dark"] .codex-other-row {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+:root[data-theme="dark"] .codex-other-chip {
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .codex-cel-col {
+    border-color: rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.03);
+  }
+  :root[data-theme="auto"] .codex-cel-col.has-active {
+    background: linear-gradient(180deg, var(--cel-tint) 0%, rgba(255, 255, 255, 0.03) 68%);
+  }
+  :root[data-theme="auto"] .codex-cel-head {
+    border-bottom-color: rgba(255, 255, 255, 0.09);
+  }
+  :root[data-theme="auto"] .codex-ver-btn,
+  :root[data-theme="auto"] .codex-other-chip {
+    color: #f1f5f9;
+  }
+  :root[data-theme="auto"] .codex-cel-col[data-codex-col="astra"] {
+    --cel-accent: #818cf8; --cel-border: rgba(129, 140, 248, 0.42); --cel-tint: rgba(99, 102, 241, 0.16);
+    --cel-active-bg: rgba(99, 102, 241, 0.24); --cel-active-fg: #c7d2fe;
+  }
+  :root[data-theme="auto"] .codex-cel-col[data-codex-col="sol"] {
+    --cel-accent: #fbbf24; --cel-border: rgba(251, 191, 36, 0.42); --cel-tint: rgba(245, 158, 11, 0.15);
+    --cel-active-bg: rgba(245, 158, 11, 0.22); --cel-active-fg: #fde68a;
+  }
+  :root[data-theme="auto"] .codex-cel-col[data-codex-col="terra"] {
+    --cel-accent: #38bdf8; --cel-border: rgba(56, 189, 248, 0.42); --cel-tint: rgba(14, 165, 233, 0.15);
+    --cel-active-bg: rgba(14, 165, 233, 0.22); --cel-active-fg: #bae6fd;
+  }
+  :root[data-theme="auto"] .codex-cel-col[data-codex-col="luna"] {
+    --cel-accent: #94a3b8; --cel-border: rgba(148, 163, 184, 0.42); --cel-tint: rgba(148, 163, 184, 0.14);
+    --cel-active-bg: rgba(148, 163, 184, 0.22); --cel-active-fg: #e2e8f0;
+  }
+  :root[data-theme="auto"] .codex-other-row {
+    border-top-color: rgba(255, 255, 255, 0.1);
+  }
+  :root[data-theme="auto"] .codex-other-chip {
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+}
+
 /* settings-controls.css */
 /* Codex Ultra / Persistent / Fast Mode trigger badges & popover row */
 .mtp-fast-badge {

@@ -1,0 +1,137 @@
+/* Antigravity · Chemistry & Periodic Table Discovery Theme */
+.plugin-market-card[data-plugin-id="agent-agy"] {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(99, 102, 241, 0.24);
+  background:
+    radial-gradient(115% 88% at 100% 0%, rgba(124, 58, 237, 0.11) 0%, rgba(56, 189, 248, 0.06) 38%, rgba(56, 189, 248, 0) 68%),
+    var(--surface-paper);
+  transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease), transform 0.2s var(--ease);
+}
+.plugin-market-card[data-plugin-id="agent-agy"]:hover {
+  border-color: rgba(124, 58, 237, 0.48);
+  box-shadow: 0 8px 24px rgba(59, 130, 246, 0.13);
+}
+.agy-card-chem {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 84px;
+  height: 72px;
+  color: #4f46e5;
+  pointer-events: none;
+  z-index: 0;
+}
+.plugin-market-card[data-plugin-id="agent-agy"] > :not(.agy-card-chem) {
+  position: relative;
+  z-index: 1;
+}
+
+.plugin-hero.is-agy-chem {
+  position: relative;
+  overflow: hidden;
+  padding: 22px 24px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  border: 1px solid rgba(124, 58, 237, 0.26);
+  background:
+    radial-gradient(110% 100% at 92% 16%, rgba(124, 58, 237, 0.18) 0%, rgba(56, 189, 248, 0.10) 42%, rgba(56, 189, 248, 0) 68%),
+    linear-gradient(135deg, rgba(242, 247, 255, 0.96) 0%, rgba(238, 236, 255, 0.90) 54%, rgba(236, 248, 255, 0.96) 100%);
+  box-shadow: 0 10px 28px rgba(59, 130, 246, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.plugin-hero.is-agy-chem > :not(.agy-hero-chem) {
+  position: relative;
+  z-index: 1;
+}
+.agy-hero-chem {
+  position: absolute;
+  inset: 0;
+  color: #4f46e5;
+  pointer-events: none;
+  z-index: 0;
+}
+.agy-hero-chem svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.agy-chem-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.agy-chem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font: 500 11px/1.45 var(--font-mono);
+  color: #3730a3;
+  background: rgba(99, 102, 241, 0.10);
+  border: 1px solid rgba(99, 102, 241, 0.24);
+}
+.agy-chem-pill.is-spectrum {
+  color: #4c1d95;
+  background: linear-gradient(120deg, rgba(224, 242, 254, 0.92), rgba(237, 233, 254, 0.92));
+  border-color: rgba(124, 58, 237, 0.34);
+}
+
+:root[data-theme="dark"] .plugin-market-card[data-plugin-id="agent-agy"] {
+  border-color: rgba(139, 92, 246, 0.30);
+  background:
+    radial-gradient(115% 88% at 100% 0%, rgba(139, 92, 246, 0.20) 0%, rgba(56, 189, 248, 0.10) 40%, rgba(56, 189, 248, 0) 68%),
+    var(--surface-paper);
+}
+:root[data-theme="dark"] .agy-card-chem {
+  color: #a5b4fc;
+}
+:root[data-theme="dark"] .plugin-hero.is-agy-chem {
+  border-color: rgba(139, 92, 246, 0.32);
+  background:
+    radial-gradient(110% 100% at 92% 16%, rgba(139, 92, 246, 0.26) 0%, rgba(56, 189, 248, 0.12) 45%, rgba(56, 189, 248, 0) 68%),
+    linear-gradient(135deg, #0d1328 0%, #19183e 54%, #0f1b33 100%);
+  box-shadow: 0 12px 32px rgba(4, 8, 22, 0.48), inset 0 1px 0 rgba(196, 181, 253, 0.16);
+}
+:root[data-theme="dark"] .agy-hero-chem {
+  color: #c4b5fd;
+}
+:root[data-theme="dark"] .agy-chem-pill {
+  color: #c7d2fe;
+  background: rgba(129, 140, 248, 0.16);
+  border-color: rgba(165, 180, 252, 0.28);
+}
+:root[data-theme="dark"] .agy-chem-pill.is-spectrum {
+  color: #ede9fe;
+  background: linear-gradient(120deg, rgba(37, 99, 235, 0.34), rgba(124, 58, 237, 0.38));
+  border-color: rgba(196, 181, 253, 0.40);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .plugin-market-card[data-plugin-id="agent-agy"] {
+    border-color: rgba(139, 92, 246, 0.30);
+    background:
+      radial-gradient(115% 88% at 100% 0%, rgba(139, 92, 246, 0.20) 0%, rgba(56, 189, 248, 0.10) 40%, rgba(56, 189, 248, 0) 68%),
+      var(--surface-paper);
+  }
+  :root[data-theme="auto"] .agy-card-chem { color: #a5b4fc; }
+  :root[data-theme="auto"] .plugin-hero.is-agy-chem {
+    border-color: rgba(139, 92, 246, 0.32);
+    background:
+      radial-gradient(110% 100% at 92% 16%, rgba(139, 92, 246, 0.26) 0%, rgba(56, 189, 248, 0.12) 45%, rgba(56, 189, 248, 0) 68%),
+      linear-gradient(135deg, #0d1328 0%, #19183e 54%, #0f1b33 100%);
+    box-shadow: 0 12px 32px rgba(4, 8, 22, 0.48), inset 0 1px 0 rgba(196, 181, 253, 0.16);
+  }
+  :root[data-theme="auto"] .agy-hero-chem { color: #c4b5fd; }
+  :root[data-theme="auto"] .agy-chem-pill {
+    color: #c7d2fe;
+    background: rgba(129, 140, 248, 0.16);
+    border-color: rgba(165, 180, 252, 0.28);
+  }
+  :root[data-theme="auto"] .agy-chem-pill.is-spectrum {
+    color: #ede9fe;
+    background: linear-gradient(120deg, rgba(37, 99, 235, 0.34), rgba(124, 58, 237, 0.38));
+    border-color: rgba(196, 181, 253, 0.40);
+  }
+}

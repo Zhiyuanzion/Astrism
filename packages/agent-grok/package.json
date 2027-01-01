@@ -1,7 +1,7 @@
 {
   "id": "agent-grok",
   "name": "Cursor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 2,
   "author": "Astrism",
   "category": "本地代理",
@@ -21,6 +21,7 @@
   "services": [
     "agent:grok"
   ],
+  "entry": "index.js",
   "presentation": {
     "shortName": "Cursor",
     "theme": {

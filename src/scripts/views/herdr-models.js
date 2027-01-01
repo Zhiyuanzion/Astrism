@@ -563,13 +563,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     if (thinkBtn) currentThinking = thinkBtn.dataset.mtpThinkVal || null;
     paintSelection();
     paintModels();
-    if (picker?.keepOpen?.(currentModel)) {
-      onChange(currentModel, currentThinking, { preservePicker: true });
-      return;
-    }
-    close();
-    trigger.focus({ preventScroll: true });
-    onChange(currentModel, currentThinking);
+    onChange(currentModel, currentThinking, { preservePicker: true });
   });
   return { refresh: paintSelection };
 }
