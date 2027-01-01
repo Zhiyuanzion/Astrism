@@ -216,6 +216,28 @@ fn history_response(
     })
 }
 
+async fn enrich_qoder_context_usage(resp: &mut Value) {
+    if resp["available"] != true {
+        return;
+    }
+    let path_str = resp["path"].as_str().unwrap_or("");
+    let is_qoder = Path::new(path_str)
+        .components()
+        .any(|c| c.as_os_str() == ".qoder-cn");
+    if !is_qoder {
+        return;
+    }
+    let detail_model = resp["detail"]["model"].as_str().map(str::to_string);
+    let usage = crate::commands::approvals::qoder_context::transcript_context_usage(
+        Path::new(path_str),
+        detail_model.as_deref(),
+    )
+    .await;
+    if !usage.is_null() {
+        resp["detail"]["context_usage"] = usage;
+    }
+}
+
 #[tauri::command]
 pub async fn herdr_get_agent_session(
     path: String,
@@ -226,9 +248,12 @@ pub async fn herdr_get_agent_session(
     if crate::commands::transcripts::session_agent_for_path(&path_buf).is_none() {
         return Err("只能读取 agent 会话目录下的转录文件".to_string());
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        history_response(crate::commands::transcripts::load_session_path(&path_buf, limit, snapshot_end))
-    }).await.map_err(|e| format!("读取历史失败：{e}"))
+    let loaded = tauri::async_runtime::spawn_blocking(move || {
+        crate::commands::transcripts::load_session_path(&path_buf, limit, snapshot_end)
+    }).await.map_err(|e| format!("读取历史失败：{e}"))?;
+    let mut resp = history_response(loaded);
+    enrich_qoder_context_usage(&mut resp).await;
+    Ok(resp)
 }
 
 pub(super) fn validate_continue_target(agent: &str, session_id: &str, cwd: &str) -> Result<(), String> {
@@ -347,12 +372,15 @@ pub(crate) async fn load_panel_chat_transcript(
         return crate::commands::aureole_agent::history(&state.config_path, &session, limit, snapshot_end);
     }
     let agent = normalize_agent_key(&session.agent);
-    tauri::async_runtime::spawn_blocking(move || {
-        history_response(crate::commands::transcripts::load_chat_session_history(
+    let loaded = tauri::async_runtime::spawn_blocking(move || {
+        crate::commands::transcripts::load_chat_session_history(
             &agent, &session.cwd, session.agent_session_id.as_deref(), session.created_ms,
             limit, snapshot_end,
-        ))
-    }).await.map_err(|e| format!("读取历史失败：{e}"))
+        )
+    }).await.map_err(|e| format!("读取历史失败：{e}"))?;
+    let mut resp = history_response(loaded);
+    enrich_qoder_context_usage(&mut resp).await;
+    Ok(resp)
 }
 
 #[tauri::command]

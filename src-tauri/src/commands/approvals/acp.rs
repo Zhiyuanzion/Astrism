@@ -1504,6 +1504,21 @@ async fn drive_turn(
                         let _ = msg.receipt.send(Err("当前轮次已结束，未收到插话确认。".into()));
                     }
                     let (turn_usage, reported_usage) = acp_counters(&conn.agent, &packet["result"]["usage"]);
+                    if context_usage.is_null()
+                        && super::qoder_context::is_qoder_agent(&conn.agent, conn.launch.argv.first().map(String::as_str))
+                    {
+                        let selected_model = conn.config_value("model");
+                        let usage = super::qoder_context::session_context_usage(
+                            &session.cwd,
+                            &conn.session,
+                            &selected_model,
+                            conn.launch.argv.first().map(String::as_str),
+                        )
+                        .await;
+                        if !usage.is_null() {
+                            context_usage = usage;
+                        }
+                    }
                     if stopping || packet["result"]["stopReason"] == "cancelled" {
                         trace.observe_external(&json!({
                             "context_usage":context_usage, "turn_usage":turn_usage, "reported_usage":reported_usage
@@ -1659,7 +1674,9 @@ pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:
         Ok(res) => {
             conn.session = res["sessionId"].as_str().unwrap_or_default().to_owned();
             conn.config = res["configOptions"].clone();
-            Ok(inspect_catalog_session(&mut conn,&res,label,progressive,selected_model).await)
+            let mut catalog = inspect_catalog_session(&mut conn,&res,label,progressive,selected_model).await;
+            super::qoder_context::enrich_catalog(&conn.agent, &conn.launch.argv, &mut catalog).await;
+            Ok(catalog)
         }
         Err(err) => Err(err),
     };

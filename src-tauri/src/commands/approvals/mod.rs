@@ -3,6 +3,7 @@
 //! No stored decisions, terminal scraping, command injection, or fallback to a
 //! less restrictive transport if one of these clients cannot start.
 pub mod acp;
+pub(crate) mod qoder_context;
 pub(super) mod package;
 use super::herdr::{find_agent_executable, AgentChatSession};
 use crate::models::now_ms;
