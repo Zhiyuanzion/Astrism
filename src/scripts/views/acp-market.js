@@ -103,7 +103,6 @@ export function openAcpMarket({ prompt, dialog, host, show, registryId, custom }
           try {
             const { item, methods } = await host.installRegistryAgent(a.id, a.version);
             if (!panel.isConnected || !dialog.open) return;
-            show(item.id);
             if (methods?.length && !current && item.enabled) await loginAgent(prompt, dialog, item.connection, methods);
             else dialog.close();
           } catch (e) {

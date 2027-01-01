@@ -23,6 +23,12 @@
   overflow: auto;
   scrollbar-width: none;
 }
+#plugin-nav .rail-plugin-logo {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: block;
+}
 #plugin-nav:empty {
   display: none;
 }

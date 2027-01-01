@@ -15,9 +15,8 @@ import {
 const canBrowseAcp = isTauriEnv() && /^Win/i.test(navigator.platform);
 const msg = (e) => String(e?.message || e);
 const time = (stamp) => (stamp ? new Date(stamp).toLocaleTimeString("zh-CN", { hour12: false }) : "尚未刷新");
-const marketplaceLogo = /^https:\/\/raw\.githubusercontent\.com\/Zhiyuanzion\/Astrism-Plugins\/main\/packages\/[\w-]+\/logo\.(?:svg|webp|png|jpe?g|gif)$/i;
 const badge = (m) => {
-  if (m.logo && (/^(?:astrism-plugin:\/\/localhost|https?:\/\/astrism-plugin\.localhost)\//.test(m.logo) || /^(?:assets\/[\w./-]+|plugins\/agent-[\w-]+\/[\w.-]+\.(?:svg|webp|png))$/.test(m.logo) || marketplaceLogo.test(m.logo))) {
+  if (typeof m.logo === "string" && m.logo) {
     return `<span class="plugin-logo is-image" data-icon="${esc(m.icon || "blocks")}" data-accent="${esc(m.accent || "blue")}"><img src="${esc(m.logo)}" alt="${esc(m.name || "")}" /></span>`;
   }
   return `<span class="plugin-logo" data-accent="${esc(m.accent || "blue")}">${glyph(m.icon, 24)}</span>`;
@@ -357,7 +356,7 @@ export function initPluginPanel(container, host) {
     if (isDiscover) {
       const next = JSON.stringify([
         page, category, query,
-        matches.map(p => [p.id, p.phase, p.installed, p.enabled, p.busy, p.incompatible, versionOf(p), sourceOf(p)]),
+        matches.map(p => [p.id, p.phase, p.installed, p.enabled, p.busy, p.incompatible, p.manifest.logo, versionOf(p), sourceOf(p)]),
         categories,
       ]);
       if (next !== signature || force) {
@@ -389,7 +388,7 @@ export function initPluginPanel(container, host) {
       page,
       selected,
       filter,
-      visible.map((p) => [p.id, p.phase, p.status?.level, p.busy, p.enabled, p.connection?.adapter?.registry?.version]),
+      visible.map((p) => [p.id, p.phase, p.status?.level, p.busy, p.enabled, p.manifest.logo, p.connection?.adapter?.registry?.version]),
     ]);
     if (next !== signature || force) {
       signature = next;
@@ -407,7 +406,7 @@ export function initPluginPanel(container, host) {
           .join("") || '<p class="plugin-message">没有匹配的插件</p>';
     }
     const active = item();
-    const key = JSON.stringify([selected, tab, active?.phase, active?.enabled, active?.connection?.adapter?.registry?.version]);
+    const key = JSON.stringify([selected, tab, active?.phase, active?.enabled, active?.manifest.logo, active?.connection?.adapter?.registry?.version]);
     if (!force && key === currentKey) {
       paintHealth();
       return;
@@ -626,10 +625,10 @@ export function initPluginPanel(container, host) {
       const status = dialog.querySelector("[role=status]");
       status.textContent = acp ? "正在验证 ACP 连接…" : "正在安装…";
       try {
-        const installed = await host.generateAdapter(manifest);
+        await host.generateAdapter(manifest);
         if (status.isConnected && dialog.open) {
           dialog.close();
-          show(installed.id);
+          render(true);
           feedback("已安装，可在新建对话时选择。");
         }
       } finally { status.textContent = ""; }
@@ -719,9 +718,9 @@ export function initPluginPanel(container, host) {
       <p class="plugin-hint">安装后可停用或卸载。</p>`,
       prior ? "更新" : "安装并启用",
       async () => {
-        const next = await install();
-        show(next.id, "overview");
+        await install();
         dialog.close();
+        render(true);
       },
     );
   }
@@ -880,8 +879,8 @@ export function initPluginPanel(container, host) {
         return;
       }
       if (b.dataset.marketInstall) {
-        const next = await host.installManaged(b.dataset.marketInstall);
-        if (next.installed) show(next.id, "overview");
+        await host.installManaged(b.dataset.marketInstall);
+        render(true);
         return;
       }
       if (b.dataset.marketDetail) {
@@ -890,9 +889,9 @@ export function initPluginPanel(container, host) {
           if (!candidate || candidate.incompatible) return;
           prompt(candidate.manifest.name, `<p>${esc(candidate.manifest.description)}</p>
             <p class="plugin-hint">v${esc(candidate.manifest.version)} · ${esc(sourceOf(candidate))} · ${esc(candidate.manifest.author)}</p>`, "下载插件", async () => {
-              const next = await host.installManaged(candidate.id);
+              await host.installManaged(candidate.id);
               dialog.close();
-              if (next.installed) show(next.id, "overview");
+              render(true);
             });
           return;
         }

@@ -316,6 +316,14 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     btn.title = m.name + " · " + m.category;
     btn.setAttribute("aria-label", m.name);
     btn.innerHTML = glyph(m.icon);
+    if (m.logo) {
+      const image = document.createElement("img");
+      image.className = "rail-plugin-logo";
+      image.alt = "";
+      image.addEventListener("error", () => { btn.innerHTML = glyph(m.icon); }, { once: true });
+      image.src = m.logo;
+      btn.replaceChildren(image);
+    }
     instance.nav = btn;
     views.settings.before(root);
     views[id] = root;
