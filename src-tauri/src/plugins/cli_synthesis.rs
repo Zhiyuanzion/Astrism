@@ -135,6 +135,8 @@ pub async fn synthesize(state: &crate::models::AppState, provider: &str, configu
         }
         return Ok(turn.reply);
     }
+    let mut prompt=prompt;
+    let transform=super::request_filter::external(state,&mut prompt,&mut None,&mut None,None).await?;
     let program = if matches!(provider, "qoder" | "codebuddy") {
         resolve(provider, configured)?
     } else {
@@ -172,7 +174,7 @@ pub async fn synthesize(state: &crate::models::AppState, provider: &str, configu
     let output = exchange.await?;
     let (reply, id) = extract_result(&output)?;
     if let Some(id) = id { std::fs::write(&id_path, id).map_err(|e| e.to_string())?; }
-    Ok::<_, String>(reply)
+    if let Some(t)=transform {t.restore(&reply).await} else {Ok::<_, String>(reply)}
     }.await;
     let empty = Value::Null;
     usage.finish(result.as_ref().map(|_| &empty).map_err(String::as_str));

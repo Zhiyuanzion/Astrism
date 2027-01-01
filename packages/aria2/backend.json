@@ -1,0 +1,38 @@
+{
+  "backend": {
+    "program": "bin/aria2",
+    "commands": [
+      "overview",
+      "test",
+      "addUri",
+      "options",
+      "control",
+      "pauseAll",
+      "unpauseAll",
+      "purgeDownloadResult",
+      "open",
+      "reveal",
+      "history",
+      "deleteHistory",
+      "clearHistory",
+      "pickDir"
+    ],
+    "services": [],
+    "host": [
+      "emit",
+      "ui.tooltip"
+    ],
+    "activate": true,
+    "background": true
+  },
+  "build": {
+    "manifest": "packages/aria2/Cargo.toml",
+    "bin": "aria2"
+  },
+  "menu": [
+    {
+      "command": "pauseAll",
+      "label": "暂停全部 aria2 任务"
+    }
+  ]
+}

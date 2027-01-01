@@ -152,6 +152,12 @@ pub fn normalize_models_payload(payload: &Value) -> Vec<ModelItem> {
         .collect()
 }
 
+pub(crate) async fn catalog_at(http: &reqwest::Client, url: &str, token: Option<&str>) -> Result<Vec<ModelItem>, String> {
+    super::validate_endpoint(url)?;
+    let endpoint = Endpoint { base_url:url.trim_end_matches('/').to_owned(), token:token.unwrap_or_default().into(), direct:false, protocol:Protocol::Openai, models:String::new(), id:String::new(), name:String::new(), owner:None };
+    list_endpoint_models(http,&endpoint).await
+}
+
 pub async fn list_endpoint_models(
     http: &reqwest::Client,
     cfg: &Endpoint,
@@ -1075,32 +1081,27 @@ impl<'de> Deserialize<'de> for Config {
 
 #[derive(Clone)]
 pub(crate) struct Endpoint {
-    base_url: String,
-    token: String,
-    direct: bool,
-    protocol: Protocol,
-    models: String,
-    id: String,
-    name: String,
+    base_url: String, token:String, direct:bool, protocol:Protocol, models:String, id:String, name:String,
+    owner:Option<std::sync::Arc<astrism_plugin_host::Registration>>,
 }
 
+fn installed_gateway(cfg:&super::PluginConfig) -> Option<std::sync::Arc<astrism_plugin_host::Registration>> {
+    cfg.package_registry()?.all().into_iter().find(|r|r.manifest["backend"]["gateway"]==true)
+}
+fn runtime_route(cfg:&super::PluginConfig) -> Result<Option<Endpoint>,String> {
+    let Some(owner)=installed_gateway(cfg) else{return Ok(None)};
+    let value=owner.call_sync("gateway.endpoint",json!({}))?;
+    let url=value["url"].as_str().ok_or("网关插件未提供接口地址")?;
+    super::validate_endpoint(url)?;
+    Ok(Some(Endpoint{base_url:url.trim_end_matches('/').to_owned(),token:value["token"].as_str().unwrap_or_default().into(),
+        direct:false,protocol:Protocol::Openai,models:String::new(),id:owner.id().into(),
+        name:value["name"].as_str().unwrap_or(owner.id()).into(),owner:Some(owner)}))
+}
 impl Endpoint {
-    pub(crate) fn magpie(url: String, token: String) -> Self {
-        Self {
-            base_url: format!("{}/v1", url.trim_end_matches('/')),
-            token,
-            direct: false,
-            protocol: Protocol::Openai,
-            models: String::new(),
-            id: "magpie".into(),
-            name: "Magpie".into(),
-        }
-    }
-
     fn native(cfg: &Provider) -> Self {
         Self { base_url: cfg.url.clone(), token: cfg.token.clone(), direct: true,
             protocol: cfg.protocol,
-            models: cfg.models.clone(), id: cfg.id.clone(), name: cfg.name.clone() }
+            models: cfg.models.clone(), id: cfg.id.clone(), name: cfg.name.clone(),owner:None }
     }
 
     fn prefix(&self) -> String {
@@ -1110,13 +1111,13 @@ impl Endpoint {
     // tag in saved picker selections, just like native-provider IDs.
     fn catalog_id(&self, wire: &str) -> String {
         if self.direct { format!("{}{wire}", self.prefix()) }
-        else if wire.starts_with("magpie/") { wire.into() }
-        else { format!("magpie:{wire}") }
+        else if wire.starts_with(&format!("{}/",self.id)) { wire.into() }
+        else { format!("{}:{wire}",self.id) }
     }
 
     fn model_id<'a>(&self, model: &'a str) -> &'a str {
         if self.direct { model.strip_prefix(&self.prefix()).unwrap_or(model) }
-        else { model.strip_prefix("magpie:").unwrap_or(model) }
+        else { model.strip_prefix(&format!("{}:",self.id)).unwrap_or(model) }
     }
 
     fn label(&self) -> &str { &self.name }
@@ -1129,18 +1130,19 @@ impl Endpoint {
 }
 
 pub(crate) fn available(cfg: &super::PluginConfig) -> bool {
-    cfg.gateway().providers.iter().any(|p| p.enabled) || !cfg.is_plugin_disabled("magpie")
+    cfg.gateway().providers.iter().any(|p| p.enabled) || installed_gateway(cfg).is_some()
 }
 
 fn endpoint(cfg: &super::PluginConfig, model: &str) -> Result<Endpoint, String> {
+    select_endpoint(cfg, model, runtime_route(cfg)?)
+}
+fn select_endpoint(cfg: &super::PluginConfig, model: &str,takeover:Option<Endpoint>) -> Result<Endpoint,String> {
     let native_id = model.strip_prefix("provider/").and_then(|s| s.split_once('/').map(|(id, _)| id))
         .or_else(|| model.starts_with("direct/").then_some("direct"));
-    if !cfg.is_plugin_disabled("magpie") {
-        if native_id.is_some() || model.starts_with("provider/") {
-            return Err("Magpie 已接管模型网关，请重新选择 Magpie 模型".into());
-        }
-        if model.trim().is_empty() { return Err("请选择 Magpie 模型".into()); }
-        return Ok(Endpoint::magpie(cfg.magpie().magpie_url.clone(), cfg.magpie().magpie_token.clone()));
+    if let Some(route)=takeover {
+        if native_id.is_some() || model.starts_with("provider/") { return Err(format!("{} 已接管模型网关，请重新选择模型",route.label())); }
+        if model.trim().is_empty() { return Err(format!("请选择 {} 模型",route.label())); }
+        return Ok(route);
     }
     if let Some(id) = native_id {
         let gw = cfg.gateway();
@@ -1184,11 +1186,10 @@ pub(crate) async fn warm_context_window(http: &reqwest::Client, cfg: &super::Plu
 }
 
 async fn catalog_report(http: &reqwest::Client, cfg: &super::PluginConfig) -> (Vec<ModelItem>, Vec<String>) {
-    let routes: Vec<_> = if cfg.is_plugin_disabled("magpie") {
-        cfg.gateway().providers.iter().filter(|p| p.enabled).map(Endpoint::native).collect()
-    } else {
-        vec![Endpoint::magpie(cfg.magpie().magpie_url.clone(), cfg.magpie().magpie_token.clone())]
-    };
+    let routes = match runtime_route(cfg){Ok(Some(route))=> vec![route], Ok(None)=>cfg.gateway().providers.iter().filter(|p|p.enabled).map(Endpoint::native).collect(),Err(error)=>return (vec![],vec![error])};
+    catalog_routes(http,routes).await
+}
+async fn catalog_routes(http:&reqwest::Client,routes:Vec<Endpoint>)->(Vec<ModelItem>,Vec<String>){
     let results = futures_util::future::join_all(routes.iter().map(|route| async move {
         let mut models = list_endpoint_models(http, route).await?;
         for item in &mut models {
@@ -1235,11 +1236,10 @@ pub(crate) async fn complete(
     let result = if route.direct {
         super::complete_native_request(state, &plugins, &route, &wire_model, effort, messages, tools, sink).await
     } else {
-        let (_cfg, mut changed) = super::permit(state, &super::magpie::PLUGIN, None).await?;
-        let route = Endpoint::magpie(_cfg.magpie().magpie_url.clone(), _cfg.magpie().magpie_token.clone());
+        let mut revoked = route.owner.as_ref().ok_or("网关插件已退出")?.on_revoke();
         tokio::select! {
             biased;
-            _=changed.changed()=>Err("Magpie 配置已更新".into()),
+            _=revoked.wait_for(|v|*v)=>Err(format!("{} 已停用或重新配置", route.label())),
             response=stream_chat_with_tools_metered(&state.http,&route,&wire_model,effort,messages,tools,None,sink)=>response,
         }
     };
@@ -1398,7 +1398,7 @@ fn apply(config: &mut Config, patch: Patch) -> Result<Provider, String> {
 
 fn public_settings(cfg: &super::PluginConfig) -> Value {
     json!({
-        "magpieEnabled": !cfg.is_plugin_disabled("magpie"),
+        "magpieEnabled": installed_gateway(cfg).is_some(),
         "nativeDefaultThinking": cfg.agent_config("native").default_thinking,
         "presets": protocols::provider_presets(),
         "providers": cfg.gateway().providers.iter().map(|p| json!({
@@ -1460,8 +1460,8 @@ pub async fn model_gateway(state: tauri::State<'_, AppState>, action: String, pa
         }
         "test" => {
             let cfg = state.config.read().await.plugins.clone();
-            if !cfg.is_plugin_disabled("magpie") {
-                return Err("Magpie 已接管模型网关".into());
+            if let Some(reg)=installed_gateway(&cfg) {
+                return Err(format!("{} 已接管模型网关",reg.id()));
             }
             let mut config = cfg.gateway();
             let provider = apply(&mut config, super::decode(params)?)?;
@@ -1573,14 +1573,30 @@ mod tests {
         { let mut g = cfg.gateway(); apply(&mut g, Patch { id:"native-one".into(), name:"Native".into(),
             preset: String::new(), protocol: Protocol::Openai,
             url:native_url.clone(), token:Some("native-key".into()), models:String::new(), enabled: true }).unwrap(); cfg.set_gateway(g); }
-        { let mut val = cfg.magpie(); val.magpie_url = magpie_url; cfg.set_magpie(val); }
-        { let mut val = cfg.magpie(); val.magpie_token = "magpie-key".into(); cfg.set_magpie(val); }
+        // Install a separate process supplying a gateway descriptor; a source
+        // selected by an old checkbox must never remain active after disable.
+        let tmp = tempfile::tempdir().unwrap();
+        let registry=std::sync::Arc::new(astrism_plugin_host::Registry::default()); cfg.bind_package_registry(&registry);
+        let store=astrism_plugin_host::Store{root:tmp.path().join("plugins"),dist:tmp.path().to_owned()};
+        let fixture=r#"const readline=require('readline');let settings;
+readline.createInterface({input:process.stdin}).on('line',l=>{let r=JSON.parse(l);
+if(r.method==='initialize')settings=r.params.settings;
+let result=r.method==='gateway.endpoint'?settings:null;
+process.stdout.write(JSON.stringify({id:r.id,result})+'\n');});"#;
+        let src=json!({"apiVersion":2,"id":"magpie","name":"Test gateway","description":"local fixture","version":"1.0.0","defaultDisabled":true,
+          "backend":{"gateway":true,"program":"gateway.cjs","runtime":"node"},"files":{"gateway.cjs":fixture}});
+        let registration=|item:&astrism_plugin_host::Installed|{
+          let empty:astrism_plugin_host::Host=std::sync::Arc::new(|_,_,_,_,_|Box::pin(async{Err("unexpected callback".into())}));
+          astrism_plugin_host::Registration::new(item,&store.root,json!({"url":format!("{magpie_url}/v1"),"token":"magpie-key","name":"Magpie"}),tmp.path().join("config.json"),false,empty)
+        };
         let before = serde_json::to_value(&cfg.gateway()).unwrap();
         let http = super::super::http_client();
         let model_ids = |rows: Vec<ModelItem>| rows.into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["provider/native-one/native-model"]);
-        cfg.enabled_plugins.insert("magpie".into());
-        let ids = model_ids(catalogs(&http, &cfg).await.unwrap());
+        store.install_checked(&http,&src.to_string(),None,&registry,&registration).await.unwrap();
+        assert!(installed_gateway(&cfg).is_none());
+        store.enable_checked("magpie",true,&registry,&registration).await.unwrap();
+        let ids = model_ids(catalogs(&http,&cfg).await.unwrap());
         assert_eq!(ids, ["magpie:same-model"]);
         let chosen = &ids[0];
         let route = endpoint(&cfg, chosen).unwrap();
@@ -1596,7 +1612,7 @@ mod tests {
         assert!(endpoint(&cfg, "direct/legacy").is_err());
         assert_eq!(endpoint(&cfg, "magpie/model").unwrap().token, "magpie-key");
         assert!(!endpoint(&cfg, "magpie/model").unwrap().direct);
-        cfg.set_plugin_disabled_for_test("magpie");
+        store.enable_checked("magpie",false,&registry,&registration).await.unwrap();
         assert_eq!(model_ids(catalogs(&http, &cfg).await.unwrap()), ["provider/native-one/native-model"]);
         assert_eq!(endpoint(&cfg, "provider/native-one/native-model").unwrap().token, "native-key");
         assert!(endpoint(&cfg, chosen).is_err());
@@ -1611,7 +1627,7 @@ mod tests {
     async fn direct_catalog_stream_and_metering_without_magpie() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut cfg = super::super::PluginConfig::default();
-        assert!(cfg.is_plugin_disabled("magpie"));
+        assert!(installed_gateway(&cfg).is_none());
         assert!(!available(&cfg));
         { let mut g = cfg.gateway(); apply(&mut g, Patch {
             id: "direct".into(), name: "Fixture".into(), preset: String::new(), protocol: Protocol::Openai,

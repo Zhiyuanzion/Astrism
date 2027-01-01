@@ -2,7 +2,7 @@ import { renderMail, playMail, traceAgentName } from "./trace-mail.js";
 import { canonicalAgentKey } from "../../plugins/agents/shared.js";
 import { toolLabelByName } from "./tool-labels.js";
 import { api } from "../api.js";
-import { escapeHtml as esc } from "../store.js";
+import { escapeHtml as esc, subscribeStore } from "../store.js";
 
 const CALLER_LABELS = {
   all: "全部",
@@ -652,7 +652,7 @@ export function initTrace(root) {
     `;
 
     return `
-      ${renderMail(trace, isExternal(trace), (trace.requests || [])[requestIndex] || trace.requests?.at(-1))}
+      ${renderMail(trace, isExternal(trace))}
       <div class="tr-summary-card">
         <div class="tr-summary-grid">
           <div class="tr-kv"><span>来源 / Agent</span><strong>${esc(callerLabel(trace.caller))} · ${esc(traceAgentName(trace))}</strong></div>
@@ -741,12 +741,16 @@ export function initTrace(root) {
     if (root.querySelector(".tr-detail")) root.querySelector(".tr-detail").scrollTop = scroll;
     // A second load follows event subscription. Keep the in-flight animation on refresh.
     const mail = root.querySelector(".tr-mail");
-    if (mail && previous === active.id && previousMail?.getAttribute("aria-label") === mail.getAttribute("aria-label")
+    if (mail && previous === active.id && previousMail?.dataset.mailVariant === mail.dataset.mailVariant && previousMail?.getAttribute("aria-label") === mail.getAttribute("aria-label")
         && previousMail.querySelector(".tr-sky").isEqualNode(mail.querySelector(".tr-sky"))) {
       mail.replaceWith(previousMail);
       if (!previousMail.querySelector(".tr-sky").getAnimations({ subtree: true }).length) playMail(previousMail);
     } else playMail(mail);
   }
+
+  subscribeStore(topic => {
+    if (visible && topic === "plugins") render();
+  });
 
   matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
     if (visible) playMail(root.querySelector(".tr-mail"));

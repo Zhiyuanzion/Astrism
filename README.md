@@ -42,18 +42,18 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 <div align="center">
   <table>
     <tr>
-      <td align="center" width="100"><img src="src/assets/agents/codex.png" width="44" height="44" alt="Codex" /><br /><b>Codex</b></td>
-      <td align="center" width="100"><img src="src/assets/agents/claude.webp" width="44" height="44" alt="Claude Code" /><br /><b>Claude Code</b></td>
-      <td align="center" width="100"><img src="src/assets/agents/antigravity.webp" width="44" height="44" alt="Antigravity" /><br /><b>Antigravity</b></td>
-      <td align="center" width="100"><img src="src/assets/agents/pi.webp" width="44" height="44" alt="Pi" /><br /><b>Pi</b></td>
-      <td align="center" width="100"><img src="src/assets/agents/omp.png" width="44" height="44" alt="OMP" /><br /><b>OMP</b></td>
-      <td align="center" width="100"><img src="src/assets/agents/deepseek.webp" width="44" height="44" alt="DSH" /><br /><b>DSH</b></td>
-      <td align="center" width="100"><img src="src/plugins/agent-kimi/kimi.svg" width="44" height="44" alt="Kimi Code" /><br /><b>Kimi Code</b></td>
+      <td align="center" width="100"><img src="packages/agent-codex/ui/assets/agents/codex.png" width="44" height="44" alt="Codex" /><br /><b>Codex</b></td>
+      <td align="center" width="100"><img src="packages/agent-claude/ui/assets/agents/claude.webp" width="44" height="44" alt="Claude Code" /><br /><b>Claude Code</b></td>
+      <td align="center" width="100"><img src="packages/agent-agy/ui/assets/agents/antigravity.webp" width="44" height="44" alt="Antigravity" /><br /><b>Antigravity</b></td>
+      <td align="center" width="100"><img src="packages/agent-pi/ui/assets/agents/pi.webp" width="44" height="44" alt="Pi" /><br /><b>Pi</b></td>
+      <td align="center" width="100"><img src="packages/agent-omp/ui/assets/agents/omp.png" width="44" height="44" alt="OMP" /><br /><b>OMP</b></td>
+      <td align="center" width="100"><img src="packages/agent-dsh/ui/assets/agents/deepseek.webp" width="44" height="44" alt="DSH" /><br /><b>DSH</b></td>
+      <td align="center" width="100"><img src="packages/agent-kimi/ui/kimi.svg" width="44" height="44" alt="Kimi Code" /><br /><b>Kimi Code</b></td>
     </tr>
   </table>
 </div>
 
-此外支持自定义 Agent，以及应用内置的 **Aureole**。外部 Agent 适配器可在插件市场按需下载，CLI 仍需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。
+此外支持自定义 Agent，以及应用内置的 **Aureole**。外部 Agent 适配器可在插件市场按需下载，CLI 仍需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。插件使用独立版本化包与运行时进程，安装和更新无需重新编译 Astrism；默认功能包随发行版提供，可选外部 Agent 适配器按需下载。
 
 <div align="center">
   <img src="docs/screenshots/plugin-market.webp" alt="Astrism 插件市场 · Agent 适配器按需下载" width="1200">
@@ -137,8 +137,9 @@ Astrism 基于 **Tauri 2 · Rust · 原生 ES Modules**，前端无需独立的�
 需要 Windows 10 / 11、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 与 Microsoft Edge WebView2。
 
 ```powershell
-# 开发启动（先构建执行进程）
+# 开发启动（先构建执行进程与运行时插件）
 cargo build --locked --manifest-path src-tauri/Cargo.toml --bin aureole
+node tools/package-runtime.mjs --debug --out src-tauri/target/debug
 cargo run --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 
 # Rust 后端测试
@@ -149,11 +150,13 @@ node --check src/scripts/main.js
 
 # 发布构建
 cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism --bin aureole
+node tools/package-runtime.mjs --out src-tauri/target/release
 ```
 
-产物位于 `src-tauri/target/release/` 下的 `astrism.exe` 与 `aureole.exe`。
+产物位于 `src-tauri/target/release/` 下的 `astrism.exe`、`aureole.exe` 与独立 `plugins/` 目录。便携发行版须完整解压；离线插件包可另外下载。
 
-- [src/](src/)：桌面界面、样式、插件与资源
+- [src/](src/)：桌面界面与共享资源
+- [packages/](packages/)：独立版本化插件及运行时后端
 - [src-tauri/](src-tauri/)：Rust 后端与 Tauri 配置
 - [sdk/](sdk/)：插件 API 类型声明
 - [examples/](examples/)：插件示例与验证脚本
@@ -199,7 +202,7 @@ Hypernova 是 Aureole 的持续工作模式。先将用户输入作为目标，�
 
 ### Aureole 终端客户端（TUI）
 
-桌面 Aureole 回合由同目录的 `aureole.exe` 独立执行模型请求及工具循环；Astrism 提供界面与桌面工具回调。便携版请完整解压两个可执行文件。
+桌面 Aureole 回合由同目录的 `aureole.exe` 独立执行模型请求及工具循环；Astrism 提供界面与桌面工具回调。便携版请完整解压可执行文件及插件目录。
 
 不启动 Astrism 桌面窗口，也能在终端中运行 Aureole。终端客户端复用同一模型网关、项目工具、Hashline 修改、LSP、Lumen 会话压缩与自定义工具 Hooks，而非另外实现一套 Agent。先在 Astrism 中配置模型网关（也可单独启用 Magpie），或用 `--config` 指定已有配置文件。
 

@@ -1,0 +1,16 @@
+[package]
+name = "astrism-magpie"
+version = "1.0.0"
+edition = "2021"
+license-file = "../../../LICENSE"
+publish = false
+[[bin]]
+name = "astrism-magpie"
+path = "main.rs"
+[dependencies]
+astrism-runtime = {path="../../runtime"}
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+reqwest = {version="0.12",default-features=false,features=["json","rustls-tls"]}
+tokio = {version="1",features=["rt-multi-thread","macros","process","time","sync"]}
+tempfile = "3"

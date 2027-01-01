@@ -1,0 +1,152 @@
+{
+  "agent": {
+    "key": "agy",
+    "aliases": [
+      "antigravity",
+      "google antigravity",
+      "agy-cli"
+    ],
+    "dispatchKey": "antigravity",
+    "galaxiaAgentType": "antigravity",
+    "magpieId": "antigravity",
+    "displayName": "Antigravity",
+    "fullName": "Antigravity",
+    "mcpTransport": "env",
+    "registryId": "antigravity-acp",
+    "definition": {
+      "permissions": [
+        {
+          "value": "auto",
+          "label": "自动 (Auto)",
+          "hint": "传入 --mode auto，由 Antigravity 自动判定执行与权限边界。",
+          "danger": false
+        },
+        {
+          "value": "accept-edits",
+          "label": "自动允许编辑",
+          "hint": "传入 --mode accept-edits，自动放行文件编辑操作。",
+          "danger": false
+        },
+        {
+          "value": "plan",
+          "label": "仅规划 (Plan)",
+          "hint": "传入 --mode plan，只读分析与规划方案，不直接修改文件。",
+          "danger": false
+        },
+        {
+          "value": "sandbox",
+          "label": "沙箱受限",
+          "hint": "传入 --sandbox，在受限终端沙箱中运行。",
+          "danger": false
+        },
+        {
+          "value": "turbo",
+          "label": "Turbo（全部放行）",
+          "hint": "传入 --dangerously-skip-permissions，自动放行全部工具权限请求（高风险）。",
+          "danger": true,
+          "confirmMessage": "启用 Turbo 模式后，Antigravity 将传入 --dangerously-skip-permissions 自动放行所有工具与命令权限请求。此选择将在重启后保留。确定启用？"
+        }
+      ],
+      "thinkingLevels": [],
+      "thinkingEmbedded": true,
+      "supportsApprovals": true,
+      "supportsStreaming": true,
+      "supportsContinue": true,
+      "continueRequiresCwd": false,
+      "supportsSteer": true,
+      "supportsAttachments": true,
+      "maxImageBytes": null,
+      "supportsNativeSystemPrompt": false,
+      "supportsCatalog": true,
+      "fields": [
+        {
+          "key": "permission_mode",
+          "label": "默认权限模式",
+          "type": "text",
+          "default": "",
+          "placeholder": "留空跟随 CLI（可选：auto / accept-edits / plan / sandbox / turbo）"
+        },
+        {
+          "key": "default_thinking",
+          "label": "默认思考等级",
+          "type": "text",
+          "default": "",
+          "placeholder": "思考强度由模型 ID 决定，留空即可"
+        },
+        {
+          "key": "cli_path",
+          "label": "CLI 可执行文件路径",
+          "type": "text",
+          "default": "",
+          "placeholder": "留空自动探测 agy"
+        },
+        {
+          "key": "allowed_tools",
+          "label": "允许的工具",
+          "type": "text",
+          "default": "",
+          "placeholder": "逗号分隔的工具白名单，留空使用默认"
+        },
+        {
+          "key": "disallowed_tools",
+          "label": "禁用的工具",
+          "type": "text",
+          "default": "",
+          "placeholder": "逗号分隔的工具黑名单，留空不限制"
+        },
+        {
+          "key": "extra_args",
+          "label": "额外启动参数",
+          "type": "text",
+          "default": "",
+          "placeholder": "追加到 CLI 的额外参数，留空不追加"
+        }
+      ],
+      "magpieProviderKeywords": [
+        "agy",
+        "antigravity"
+      ],
+      "picker": "agy"
+    },
+    "transcript": {
+      "terminalMarkers": [],
+      "terminalStems": [],
+      "grouping": "Directory",
+      "stemMemberName": false,
+      "directFind": false
+    },
+    "runtime": {
+      "keepsImagePathInReceipt": true,
+      "boostStrategy": [
+        "agy-side-query",
+        "Boost · 原生旁聊（可用时）"
+      ],
+      "protocol": "stream",
+      "slashCommands": true,
+      "mentions": true,
+      "nativeAcp": {
+        "preferResume": true,
+        "reuseModeChanges": true,
+        "authMessage": "请先在终端执行 agy login，再继续 Antigravity 对话。",
+        "busyCode": "",
+        "busyMessage": "Antigravity 正在执行任务，当前消息未提交；可在任务结束后继续。",
+        "requiredMessage": "Antigravity 的 Astrism 对话需要原生 ACP，请检查已安装的 agy CLI 和连接设置",
+        "invalidLaunch": "Antigravity 原生 ACP 需要有效的 agy 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 Antigravity 原生配置"
+      }
+    }
+  },
+  "backend": {
+    "program": "bin/agent",
+    "commands": [
+      "capabilities"
+    ],
+    "host": [
+      "agent.event",
+      "herdr.request"
+    ]
+  },
+  "build": {
+    "manifest": "packages/adapter-runtime/Cargo.toml",
+    "bin": "agent-agy"
+  }
+}

@@ -16,7 +16,7 @@ const canBrowseAcp = isTauriEnv() && /^Win/i.test(navigator.platform);
 const msg = (e) => String(e?.message || e);
 const time = (stamp) => (stamp ? new Date(stamp).toLocaleTimeString("zh-CN", { hour12: false }) : "尚未刷新");
 const badge = (m) => {
-  if (m.logo && /^(?:assets\/[\w./-]+|plugins\/agent-[\w-]+\/[\w.-]+\.(?:svg|webp|png))$/.test(m.logo)) {
+  if (m.logo && (/^(?:astrism-plugin:\/\/localhost|https?:\/\/astrism-plugin\.localhost)\//.test(m.logo) || /^(?:assets\/[\w./-]+|plugins\/agent-[\w-]+\/[\w.-]+\.(?:svg|webp|png))$/.test(m.logo))) {
     return `<span class="plugin-logo is-image" data-accent="${esc(m.accent || "blue")}"><img src="${esc(m.logo)}" alt="${esc(m.name || "")}" /></span>`;
   }
   return `<span class="plugin-logo" data-accent="${esc(m.accent || "blue")}">${glyph(m.icon, 24)}</span>`;
@@ -28,7 +28,7 @@ const phase = (item) =>
 const categoryOf = ({ manifest: m }) =>
   m.category === "本地代理" || m.category?.startsWith("Agent") ? "Agent" : m.category || "其他";
 const sourceOf = (item) =>
-  item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
+  item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.downloadable ? "插件市场" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
 const versionOf = item => item.def.agent?.adapter?.registry?.version || item.manifest.version;
 
 function marketCard(item) {
@@ -45,7 +45,7 @@ function marketCard(item) {
     <div class="plugin-market-foot">
       <small class="plugin-market-status" data-level="${esc(item.phase)}">${esc(status)}</small>
       ${!item.installed && item.downloadable && !item.incompatible
-        ? `<button type="button" class="btn btn-sm btn-primary" data-market-install="${esc(item.id)}" ${item.busy ? "disabled" : ""} title="下载适配包；不安装或替换 Agent CLI">${item.busy ? "下载中" : "下载"}</button>`
+        ? `<button type="button" class="btn btn-sm btn-primary" data-market-install="${esc(item.id)}" ${item.busy ? "disabled" : ""} title="下载此插件包">${item.busy ? "下载中" : "下载"}</button>`
         : item.enabled || item.incompatible
           ? `<button type="button" class="btn btn-sm" ${details}>管理</button>`
           : `<button type="button" class="btn btn-sm btn-primary" data-market-enable="${esc(item.id)}" ${item.busy ? "disabled" : ""}>启用</button>`}
@@ -111,7 +111,7 @@ function settingsHtml(item) {
         const secret = f.type === "password",
           configured = secret && item.settings[f.presence];
         const value = secret ? "" : (item.settings[f.key] ?? f.default ?? "");
-        const inlineHint = item.def.local || f.inlineHint === true;
+        const inlineHint = (item.def.local && !item.downloadable) || f.inlineHint === true;
         const hintTitle = f.hint && !inlineHint ? ` title="${esc(f.hint)}"` : "";
         if (f.type === "checkbox") {
           const checked = value === true || String(value).trim().toLowerCase() === "true";
@@ -215,7 +215,7 @@ function capabilities(item) {
     ["插件命令", [...item.commands.keys()].map((c) => item.id + "." + c)],
   ];
   return `<div class="plugin-capabilities">
-    <p class="plugin-message">${item.def.agent ? "聊天时会以当前用户身份启动本机程序。仅对可信程序使用。" : item.def.local ? "此插件使用声明式清单，只能执行下列操作。" : "随应用构建的受信任代码。本机命令受后端注册表和插件状态检查。"} </p>
+    <p class="plugin-message">${item.def.agent ? "聊天时会以当前用户身份启动本机程序。仅对可信程序使用。" : item.def.runtime ? "插件代码由已安装的包提供。" : "此工具按清单执行操作。"} </p>
     ${groups
       .filter(([, values]) => values?.length)
       .map(([title, values]) => `<h3>${title}</h3><div class="plugin-tags">${tags(values)}</div>`)
@@ -863,7 +863,7 @@ export function initPluginPanel(container, host) {
         if (!candidate?.installed) {
           if (!candidate || candidate.incompatible) return;
           prompt(candidate.manifest.name, `<p>${esc(candidate.manifest.description)}</p>
-            <p class="plugin-hint">下载适配包，复用 Astrism 连接桥；CLI 单独安装。</p>`, "下载适配器", async () => {
+            <p class="plugin-hint">安装后可在插件市场管理。</p>`, "下载插件", async () => {
               const next = await host.installManaged(candidate.id);
               dialog.close();
               if (next.installed) show(next.id, "overview");
@@ -1023,7 +1023,7 @@ export function initPluginPanel(container, host) {
         case "remove":
           prompt(
             "卸载 " + active.manifest.name,
-            active.downloadable ? "<p>移除适配包和关联的 ACP 托管文件。保留 CLI、设置、登录信息及会话历史。</p>"
+            active.downloadable ? "<p>移除已安装的插件包。</p>"
               : active.def.agent?.adapter?.registry ? "<p>移除 ACP 安装记录和托管文件，保留项目、登录信息和包管理器缓存。</p>"
               : active.def.agent ? "<p>将移除 Agent 接入配置，保留外部程序及项目文件。</p>"
               : "<p>将移除本机的插件清单、设置和便签。此操作无法撤销。</p>",

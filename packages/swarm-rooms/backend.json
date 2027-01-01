@@ -1,0 +1,149 @@
+{
+  "build": {
+    "manifest": "packages/collaboration/Cargo.toml",
+    "bin": "swarm-rooms"
+  },
+  "backend": {
+    "program": "bin/swarm-rooms",
+    "commands": [
+      "stella_load_state",
+      "galaxia_create_room",
+      "galaxia_delete_room",
+      "galaxia_add_member",
+      "galaxia_update_member",
+      "galaxia_remove_member",
+      "galaxia_set_member_model",
+      "galaxia_set_member_reasoning",
+      "galaxia_toggle_relay",
+      "galaxia_set_project_dir",
+      "galaxia_set_goal",
+      "galaxia_clear_room",
+      "galaxia_post_message",
+      "galaxia_proactive_ping"
+    ],
+    "services": [
+      "collaboration.snapshot",
+      "rooms.status",
+      "rooms.create"
+    ],
+    "background": false,
+    "host": [
+      "agent.list",
+      "agent.turn",
+      "emit",
+      "model.info",
+      "model.chat",
+      "plugin.service"
+    ],
+    "activate": true
+  },
+  "tools": [
+    {
+      "name": "group_chat_list",
+      "description": "列出当前项目普通群聊及成员，区别于 Galaxia 并行任务和临时子代理。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "nativeOnly": true,
+      "project": true,
+      "readOnly": true
+    },
+    {
+      "name": "group_chat_create",
+      "description": "在当前项目创建一个可在 Astrism 群聊界面打开的普通群聊。只创建并配置成员，不会自动派发任务或启动模型请求。需要独立并行子任务时使用 galaxia_disperse，不必创建群聊。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "title",
+          "members"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "goal": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "agent_type"
+              ],
+              "properties": {
+                "agent_type": {
+                  "type": "string",
+                  "description": "已配置的 Agent 类型，如 native、codex、kimi"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string",
+                  "description": "可选该成员使用的模型，留空使用该 Agent 的配置"
+                },
+                "reasoning_effort": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "nativeOnly": true,
+      "project": true,
+      "confirmation": true
+    },
+    {
+      "name": "group_chat_inspect",
+      "description": "读取当前项目普通群聊的消息、成员状态及目标；可用于查看已发送消息的后续回复。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "room_id"
+        ],
+        "properties": {
+          "room_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "nativeOnly": true,
+      "project": true,
+      "readOnly": true
+    },
+    {
+      "name": "group_chat_send",
+      "description": "向当前项目普通群聊发送一条署名 Aureole 的消息，按正常群聊逻辑异步触发回应；可用 @成员名 指定接收者。返回消息 ID，可随后使用 group_chat_inspect 查看回复。不会冒充用户。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "room_id",
+          "content"
+        ],
+        "properties": {
+          "room_id": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "nativeOnly": true,
+      "project": true,
+      "confirmation": true,
+      "desktopOnly": true
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "trail",
+  "name": "Trail",
+  "version": "1.1.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "开发工具",
+  "icon": "trail",
+  "accent": "blue",
+  "description": "实时追踪 Agent 的文件修改，在项目文件和代码预览中跟随编辑，补充脚本和终端写入记录。",
+  "permissions": [
+    "settings",
+    "native",
+    "events",
+    "services"
+  ],
+  "services": [
+    "trail"
+  ],
+  "events": [
+    "iris-edit-intent",
+    "trail-files"
+  ],
+  "commands": [],
+  "fields": [
+    {
+      "key": "watchDisk",
+      "type": "checkbox",
+      "default": true,
+      "label": "补充项目目录的磁盘变化",
+      "hint": "仅在对话运行期间监听，忽略隐藏文件和常见构建目录。其他程序同时写入的文件也会记录，并标记为外部。"
+    }
+  ],
+  "firstInstall": true,
+  "entry": "index.js",
+  "logo": "icon.svg"
+}

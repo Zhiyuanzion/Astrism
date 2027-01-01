@@ -354,6 +354,16 @@ pub(crate) fn is_missing_spawn_error(err: &std::io::Error) -> bool {
 /// Resolve the catalog from the same local agent used to run chat turns.
 #[tauri::command]
 pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> Result<Value, String> {
+    if let Some(r)=crate::plugins::packages::adapters::find(&state,&agent) {
+        let spec=&r.manifest["agent"];
+        let cfg=crate::plugins::packages::adapters::config(&r)?;
+        if spec["runtime"]["catalog"]=="acp" {
+            let launch=r.call("agent.acp",json!({"config":cfg,"mode":"inherit"})).await?;
+            return crate::commands::approvals::acp::package_catalog(&state,spec["key"].as_str().unwrap_or(&agent),&spec["displayName"],launch).await;
+        }
+        let catalog=r.call("agent.catalog",json!({"config":cfg})).await?;
+        return Ok(if catalog.is_null(){json!({"models":[],"source":r.id(),"problem":"empty"})}else{catalog});
+    }
     let key = crate::plugins::agents::canonical_key(&agent)
         .map(str::to_string)
         .unwrap_or_else(|| normalize_agent_key(&agent));
@@ -613,19 +623,7 @@ pub(super) fn command_on_path(name: &str) -> Option<String> {
 }
 
 pub(crate) fn find_agent_executable(agent: &str) -> Option<String> {
-    match crate::plugins::agents::canonical_key(agent) {
-        Some("pi") => pi_cli_entry().or_else(|| command_on_path("pi")),
-        Some("codex") => command_on_path("codex"),
-        Some("omp") => command_on_path("omp"),
-        Some("agy") => command_on_path("agy").or_else(|| {
-            let bin = crate::commands::agents::agy::resolve_agy_binary();
-            bin.is_file().then(|| bin.to_string_lossy().into_owned())
-        }).or_else(|| command_on_path("antigravity")),
-        Some("claude") => command_on_path("claude"),
-        Some("dsh") => command_on_path("dsh"),
-        Some("kimi") => command_on_path("kimi"),
-        _ => command_on_path(agent),
-    }
+    command_on_path(agent)
 }
 
 pub(crate) fn find_agent_executable_with_plugin(
@@ -639,61 +637,51 @@ pub(crate) fn find_agent_executable_with_plugin(
     find_agent_executable(agent)
 }
 
-fn agent_configured_model(agent: &str) -> (Option<String>, Option<String>) {
-    crate::commands::agents::adapter_for(agent).configured_model()
-}
-
-pub(crate) fn build_managed_agent_row(id: &str, label: &str, cfg: &crate::models::HubConfig) -> Value {
-    let plugin_id = crate::plugins::agents::plugin_id_for(id);
-    if plugin_id.is_some_and(|p| !cfg.plugins.is_plugin_installed(p)) {
-        // Catalog metadata remains visible, but do not probe an uninstalled CLI.
-        return json!({"agent_type":id, "plugin_id":plugin_id, "name":label,
-            "installed":false, "available":false, "enabled":false, "custom":false});
-    }
-    let plugin_cfg = cfg.plugins.agent_config(id);
-    let builtin = crate::commands::aureole_agent::is_native(id);
-    let executable = if builtin { None } else { find_agent_executable_with_plugin(id, &plugin_cfg) };
-    let registry = cfg.registry_connection(id).filter(|a| !plugin_cfg.force_legacy_connection
-        && plugin_cfg.acp_adapter_path.is_empty() && Path::new(&a.command).is_file());
-    let adapter = crate::commands::agents::adapter_for(id);
-    let native_acp = adapter.native_acp().is_some();
-    let available = if builtin { crate::plugins::gateway::available(&cfg.plugins) }
-        else if native_acp { adapter.terminal_launch_with_config(None, &plugin_cfg).is_ok() }
-        else { executable.is_some() || registry.is_some() };
-    let legacy_disabled = cfg
-        .agent_disabled
-        .iter()
-        .any(|d| normalize_agent_key(d) == normalize_agent_key(id));
-    let plugin_disabled = cfg.plugins.is_agent_plugin_disabled(id);
-    let (configured_model, configured_thinking) = agent_configured_model(id);
-    let capabilities = crate::plugins::agents::capabilities_for(id, &cfg.plugins);
-    json!({
-        "agent_type": id,
-        "plugin_id": plugin_id,
-        "installed": true,
-        "name": label,
-        "available": available,
-        "transport": if builtin { "builtin" } else if registry.is_some() || native_acp { "acp" } else { "cli" },
-        "enabled": !legacy_disabled && !plugin_disabled,
-        "executable": executable,
-        "configured_model": configured_model,
-        "configured_thinking": configured_thinking,
-        "capabilities": capabilities,
-        "custom": false,
-    })
+fn aureole_row(cfg:&crate::models::HubConfig)->Value {
+    let spec=&crate::plugins::agents::aureole::SPEC;
+    let p=cfg.plugins.agent_config(spec.agent_key);
+    json!({"agent_type":spec.dispatch_key,"plugin_id":spec.plugin_id,"name":spec.display_name,
+      "installed":true,"available":crate::plugins::gateway::available(&cfg.plugins),"transport":"builtin",
+      "enabled":!cfg.plugins.is_agent_plugin_disabled(spec.agent_key) && !cfg.agent_disabled.iter().any(|a|crate::commands::aureole_agent::is_native(a)),
+      "executable":null,"configured_model":null,"configured_thinking":null,"custom":false,
+      "capabilities":crate::plugins::agents::capabilities_value(spec,&p)})
 }
 
 /// List every manageable agent with availability, enabled flag, plugin capabilities and configured model.
 #[tauri::command]
 pub async fn herdr_list_agents(state: State<'_, AppState>) -> Result<Value, String> {
+    list_agent_rows(&state).await
+}
+
+pub(crate) async fn list_agent_rows(state: &AppState) -> Result<Value, String> {
     let cfg = state.config.read().await.clone();
     let mut rows = Vec::new();
-    for spec in crate::plugins::agents::ALL_SPECS {
-        rows.push(build_managed_agent_row(spec.dispatch_key, spec.display_name, &cfg));
+    let catalog=state.package_registry.all();
+    rows.push(aureole_row(&cfg));
+    for provider in catalog.iter().filter(|r|r.manifest["agent"]["engine"]!="native" && r.manifest["agent"]["key"].is_string()){
+        let spec=&provider.manifest["agent"];
+        let key=spec["key"].as_str().unwrap();
+        let p=crate::plugins::packages::adapters::config(provider)?;
+        let override_cli=(!p.cli_path.is_empty() && Path::new(&p.cli_path).is_file()).then(||Value::String(p.cli_path.clone()));
+        let exe=match override_cli { Some(exe)=>exe,None=>provider.call("agent.executable",json!({})).await.unwrap_or_default() };
+        let picked=provider.call("agent.configuredModel",json!({})).await.unwrap_or_default();
+        let registry=cfg.registry_connection(key).filter(|a|!p.force_legacy_connection && p.acp_adapter_path.is_empty() && Path::new(&a.command).is_file());
+        let native_acp=spec["runtime"]["nativeAcp"].is_object();
+        rows.push(json!({"agent_type":spec["dispatchKey"].as_str().unwrap_or(key),"plugin_id":provider.id(),
+          "installed":true,"enabled":true,"available":exe.is_string() || registry.is_some(),"name":spec["displayName"],"executable":exe,
+          "configured_model":picked[0],"configured_thinking":picked[1],"capabilities":crate::plugins::packages::adapters::capabilities(provider),"custom":false,
+          "transport":if native_acp || registry.is_some(){"acp"}else{"cli"}}));
+    }
+    for item in crate::plugins::packages::store(&state)?.list()?.into_iter().filter(|r|!r.enabled){
+        let manifest=item.manifest()?; let spec=&manifest["agent"];
+        if let Some(key)=spec["key"].as_str().filter(|_|spec["engine"]!="native"){
+          rows.push(json!({"agent_type":spec["dispatchKey"].as_str().unwrap_or(key),"plugin_id":item.id,"installed":true,
+            "available":false,"enabled":false,"name":spec["displayName"],"custom":false}));
+        }
     }
     let disabled = &cfg.agent_disabled;
     for custom in &cfg.custom_agents {
-        if custom.registry_plugin().is_some() { continue; }
+        if cfg.registry_plugin(custom).is_some() { continue; }
         let is_disabled = disabled
             .iter()
             .any(|d| normalize_agent_key(d) == custom.id);
@@ -751,7 +739,7 @@ pub async fn herdr_add_custom_agent(
     }
     {
         let mut cfg = state.config.write().await;
-        if crate::plugins::agents::canonical_key(&id).is_some() {
+        if crate::plugins::agents::canonical_key(&id).is_some() || crate::plugins::packages::adapters::find(&state,&id).is_some() {
             id = format!("{id}-custom");
         }
         if cfg.custom_agents.iter().any(|c| c.id == id) {
@@ -802,10 +790,17 @@ pub(super) fn custom_agent_command(cfg: &crate::models::HubConfig, agent: &str) 
 /// Enable or disable one agent and persist the choice in config.json.
 #[tauri::command]
 pub async fn herdr_set_agent_enabled(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     agent: String,
     enabled: bool,
 ) -> Result<Value, String> {
+    if let Some(item)=crate::plugins::packages::adapters::installed(&state,&agent)? {
+        let cfg=state.config.read().await.plugins.clone();
+        crate::plugins::packages::enable(&app,&state,&item.id,enabled,&cfg).await?;
+        if !enabled {crate::commands::approvals::acp::forget_agent(&state,&agent).await;}
+        return Ok(json!({"ok":true,"agent":agent,"enabled":enabled}));
+    }
     let key = normalize_agent_key(&agent);
     {
         let mut cfg = state.config.write().await;

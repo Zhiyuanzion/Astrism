@@ -11,11 +11,6 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use std::path::Path;
 use tokio::time::{timeout, Instant as AsyncInstant};
 
-#[path = "../../plugins/agents/kimi/acp.rs"]
-mod kimi;
-pub(crate) use kimi::catalog as kimi_catalog;
-pub(crate) use kimi::PROFILE as KIMI_PROFILE;
-
 pub(crate) const TRANSPORT: &str = "herdr-acp";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(6);
@@ -28,7 +23,7 @@ static STOPPING: LazyLock<Mutex<HashMap<String, Relay>>> = LazyLock::new(Mutex::
 
 type AcpResult<T> = Result<T, String>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq,serde::Deserialize)]
 pub(crate) struct Launch {
     pub(crate) registry: Option<crate::models::RegistryInstall>,
     pub(crate) argv: Vec<String>,
@@ -52,191 +47,11 @@ pub(crate) fn extension_launch(program: &str, mode: Option<String>) -> Option<La
     })
 }
 
-/// Native transport extension: connection lifecycle stays here; provider-specific
-/// launch, protocol quirks and diagnostic text are supplied by the adapter.
-pub struct NativeAcp {
-    launch: fn(Option<&str>, &str) -> Option<Launch>,
-    invalid_launch: fn(&AgentPluginConfig) -> String,
-    prefer_resume: bool,
-    reuse_mode_changes: bool,
-    auth_message: &'static str,
-    busy_code: &'static str,
-    busy_message: &'static str,
-    pub(crate) required_message: &'static str,
-}
-
-fn resolve_native_exe(agent: &str, program: PathBuf, override_path: Option<&str>) -> Option<PathBuf> {
-    let program = if program.is_absolute() {
-        program
-    } else if override_path.is_some() {
-        return None;
-    } else {
-        PathBuf::from(find_agent_executable(agent)?)
-    };
-    if !program.is_file() || !program.is_absolute() {
-        return None;
-    }
-    #[cfg(windows)]
-    if !program
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    {
-        return None;
-    }
-    Some(program)
-}
-
-fn omp_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
-    let (program, mut args) = crate::commands::agents::omp::resolve_launch(override_path);
-    let program = resolve_native_exe("omp", program, override_path)?;
-    let target = match mode {
-        "inherit" => None,
-        "standard" | "default" | "yolo" => Some("default"),
-        "readonly" | "plan" => Some("plan"),
-        _ => return None,
-    };
-    let mut argv = vec![program.to_str()?.to_string()];
-    argv.append(&mut args);
-    argv.push("acp".into());
-    // OMP exposes default/plan over ACP. Approval policy belongs to the process.
-    match mode {
-        "standard" | "default" => argv.push(crate::plugins::agents::omp::STANDARD_APPROVAL.into()),
-        "yolo" => argv.push(crate::plugins::agents::omp::AUTO_APPROVE.into()),
-        _ => {}
-    }
-    Some(Launch { registry: None, argv, mode: target.map(str::to_string) })
-}
-
-#[test]
-fn omp_approval_policy_follows_the_effective_mode() {
-    let cfg = AgentPluginConfig {
-        cli_path: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
-        permission_mode: "yolo".into(),
-        ..Default::default()
-    };
-    let launch = select_launch("omp", &cfg, None).unwrap();
-    assert_eq!(launch.mode.as_deref(), Some("default"));
-    assert_eq!(&launch.argv[1..], ["acp", "--auto-approve"]);
-    assert_eq!(crate::plugins::agents::omp::extra_turn_args(&cfg), ["--auto-approve"]);
-
-    let inherit_cfg = AgentPluginConfig {
-        cli_path: cfg.cli_path.clone(),
-        ..Default::default()
-    };
-    let inherit = select_launch("omp", &inherit_cfg, None).unwrap();
-    assert_eq!(inherit.mode, None);
-    assert_eq!(&inherit.argv[1..], ["acp"]);
-
-    let standard = select_launch("omp", &cfg, Some("standard")).unwrap();
-    assert_eq!(standard.mode.as_deref(), Some("default"));
-    assert_eq!(&standard.argv[1..], ["acp", "--approval-mode=write"]);
-
-    let readonly = select_launch("omp", &cfg, Some("readonly")).unwrap();
-    assert_eq!(readonly.mode.as_deref(), Some("plan"));
-    assert_eq!(&readonly.argv[1..], ["acp"]);
-}
-
-fn agy_launch(override_path: Option<&str>, mode: &str) -> Option<Launch> {
-    let program = override_path
-        .map(PathBuf::from)
-        .unwrap_or_else(crate::commands::agents::agy::resolve_agy_binary);
-    let program = resolve_native_exe("agy", program, override_path)?;
-    let (extra, target): (&[&str], Option<&'static str>) = match mode {
-        "inherit" | "standard" | "auto" => (&[], Some("auto")),
-        "default" => (&[], Some("default")),
-        "accept-edits" => (&[], Some("accept-edits")),
-        "plan" | "readonly" => (&[], Some("plan")),
-        "sandbox" => (&["--sandbox"], None),
-        "turbo" | "yolo" => (&["--dangerously-skip-permissions"], None),
-        _ => return None,
-    };
-    let mut argv = vec![program.to_str()?.to_string(), "acp".into()];
-    argv.extend(extra.iter().map(|s| (*s).to_string()));
-    Some(Launch { registry: None, argv, mode: target.map(str::to_string) })
-}
-
-pub(crate) static OMP_PROFILE: NativeAcp = NativeAcp {
-    launch: omp_launch,
-    invalid_launch: |_| "OMP 原生 ACP 需要有效的 omp 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 OMP 原生配置".into(),
-    prefer_resume: true,
-    reuse_mode_changes: true,
-    auth_message: "请先检查 OMP 本机模型与认证配置（~/.omp），再继续对话。",
-    busy_code: "",
-    busy_message: "OMP 正在执行任务，当前消息未提交；可在任务结束后继续。",
-    required_message: "OMP 的 Astrism 对话需要原生 ACP，请检查已安装的 omp CLI 和连接设置",
-};
-
-pub(crate) static AGY_PROFILE: NativeAcp = NativeAcp {
-    launch: agy_launch,
-    invalid_launch: |_| "Antigravity 原生 ACP 需要有效的 agy 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 Antigravity 原生配置".into(),
-    prefer_resume: true,
-    reuse_mode_changes: true,
-    auth_message: "请先在终端执行 agy login，再继续 Antigravity 对话。",
-    busy_code: "",
-    busy_message: "Antigravity 正在执行任务，当前消息未提交；可在任务结束后继续。",
-    required_message: "Antigravity 的 Astrism 对话需要原生 ACP，请检查已安装的 agy CLI 和连接设置",
-};
-
-fn native_profile(agent: &str) -> Option<&'static NativeAcp> {
-    crate::commands::agents::adapter_for(agent).native_acp()
-}
-
-fn built_in_acp(agent: &str) -> bool {
-    crate::commands::agents::adapter_for(agent).builtin_acp()
-}
-
-fn select_launch(
-    agent: &str,
-    cfg: &AgentPluginConfig,
-    approved_mode: Option<&str>,
-) -> Option<Launch> {
-    if !cfg.allowed_tools.trim().is_empty()
-        || !cfg.disallowed_tools.trim().is_empty()
-        || !cfg.extra_args.trim().is_empty()
-    {
-        // A transport must not silently drop CLI-specific ACLs or flags.
-        return None;
-    }
-    let mode = crate::plugins::agents::resolve_permission_mode(approved_mode, cfg);
-    let override_path = Some(cfg.cli_path.trim()).filter(|s| !s.is_empty());
-    if let Some(profile) = native_profile(agent) {
-        return (profile.launch)(override_path, mode);
-    }
-    crate::commands::agents::adapter_for(agent).acp_extension_launch(cfg, mode)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     Start,
     Resume,
     Legacy,
-}
-
-fn route(session: &AgentChatSession, key: &str, cfg: &AgentPluginConfig) -> Route {
-    // A managed native transport owns both new and imported sessions.
-    if native_profile(key).is_some() {
-        return if resume_id(session).is_some() || session.transport.as_deref() == Some(TRANSPORT) {
-            Route::Resume
-        } else {
-            Route::Start
-        };
-    }
-    if !session.id.starts_with("chat-") {
-        return Route::Legacy;
-    }
-    if session.transport.as_deref() == Some(TRANSPORT) {
-        return Route::Resume;
-    }
-    if cfg.force_legacy_connection || resume_id(session).is_some() {
-        return Route::Legacy;
-    }
-    if built_in_acp(key)
-        || (!cfg.acp_adapter_path.is_empty() && crate::commands::agents::adapter_for(key).supports_acp_extension())
-    {
-        Route::Start
-    } else {
-        Route::Legacy
-    }
 }
 
 fn rpc_packet(id: u64, method: &str, params: Value) -> Value {
@@ -255,16 +70,17 @@ fn invalid_method(id: &Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"ACP client method not supported"}})
 }
 
-fn api_error(packet: &Value, agent: &str) -> Option<String> {
+fn api_error(packet: &Value, conn: &Connection) -> Option<String> {
     let err = packet.get("error")?;
     Some(match err["code"].as_i64() {
-        Some(-32000) => native_profile(agent).map_or("ACP 需要在本地 CLI 登录后才能继续。", |p| p.auth_message).into(),
+        Some(-32000) => conn.profile["authMessage"].as_str().unwrap_or("ACP 需要在本地 CLI 登录后才能继续。").into(),
         Some(code) => format!("ACP CLI 拒绝请求（{code}）。请检查 CLI 状态和会话配置。"),
         None => "ACP CLI 返回无效的错误响应".into(),
     })
 }
 
 struct Connection {
+    profile:Value,
     relay: Relay,
     launch: Launch,
     agent: String,
@@ -300,7 +116,9 @@ impl Connection {
             },
         )
         .await?;
+        let profile=Self::profile_for(state,agent);
         let mut conn = Self {
+            profile,
             relay,
             launch,
             agent: agent.to_string(),
@@ -333,6 +151,12 @@ impl Connection {
         Ok((conn, init))
     }
 
+    fn profile_for(state:&AppState,agent:&str)->Value {
+        crate::plugins::packages::adapters::find(state,agent)
+            .map(|r|r.manifest["agent"]["runtime"]["nativeAcp"].clone())
+            .unwrap_or(Value::Null)
+    }
+
     async fn try_reattach(
         state: &AppState,
         panel_id: &str,
@@ -354,6 +178,7 @@ impl Connection {
         }
         match acp_transport::reattach(state, &record).await {
             Ok(relay) => Some(Self {
+                profile:Self::profile_for(state,agent),
                 relay,
                 launch: launch.clone(),
                 agent: record.agent,
@@ -444,7 +269,7 @@ impl Connection {
                 }
                 match packet["method"].as_str() {
                     None if packet["id"].as_u64() == Some(id) => {
-                        if let Some(err) = api_error(&packet, &self.agent) {
+                        if let Some(err) = api_error(&packet, self) {
                             return Err(err);
                         }
                         return packet
@@ -474,7 +299,7 @@ impl Connection {
     }
 
     fn resume_method(&self) -> Option<&'static str> {
-        if native_profile(&self.agent).is_some_and(|p| p.prefer_resume) && self.caps["sessionCapabilities"]["resume"].is_object() {
+        if (self.profile["preferResume"]==true) && self.caps["sessionCapabilities"]["resume"].is_object() {
             Some("session/resume")
         } else if self.caps["loadSession"] == true {
             Some("session/load")
@@ -694,7 +519,7 @@ pub(in crate::commands) async fn close_session(state: &AppState, sid: &str) {
     }
 }
 
-pub(in crate::commands) async fn forget_agent(state: &AppState, agent: &str) {
+pub(crate) async fn forget_agent(state: &AppState, agent: &str) {
     let cached: Vec<Connection> = SESSIONS
         .lock()
         .ok()
@@ -824,9 +649,17 @@ pub(in crate::commands) async fn maybe_turn(
     memory_prompt: Option<&str>,
     trace: &crate::commands::agent_engine::TraceHandle,
 ) -> AcpResult<Option<Value>> {
-    let mut route = route(session, key, plugin_cfg);
-    // Only unbound chats opt in. Existing sessions keep their original provider.
-    let may_start = native_profile(key).is_none() && session.id.starts_with("chat-") && route != Route::Resume
+    let provider=crate::plugins::packages::adapters::find(state,key);
+    let profile=provider.as_ref().map(|r|&r.manifest["agent"]["runtime"]);
+    let native=profile.is_some_and(|p|p["nativeAcp"].is_object());
+    let mut route=if let Some(p)=profile {
+        if native || session.transport.as_deref()==Some(TRANSPORT) {
+            if resume_id(session).is_some() || session.transport.as_deref()==Some(TRANSPORT){Route::Resume}else{Route::Start}
+        } else if session.id.starts_with("chat-") && !plugin_cfg.force_legacy_connection && resume_id(session).is_none() &&
+            (p["builtinAcp"]==true || (p["supportsAcpExtension"]==true && !plugin_cfg.acp_adapter_path.is_empty())){Route::Start}
+        else{Route::Legacy}
+    }else if session.transport.as_deref()==Some(TRANSPORT){Route::Resume}else{Route::Legacy};
+    let may_start = !native && session.id.starts_with("chat-") && route != Route::Resume
         && resume_id(session).is_none() && !plugin_cfg.force_legacy_connection
         && plugin_cfg.acp_adapter_path.trim().is_empty();
     let connection = if may_start || session.registry_id.is_some() {
@@ -842,7 +675,7 @@ pub(in crate::commands) async fn maybe_turn(
     }
     if may_start && registry.is_some() { route = Route::Start; }
     if route == Route::Legacy {
-        if built_in_acp(key) || !plugin_cfg.acp_adapter_path.is_empty() {
+        if profile.is_some_and(|p|p["builtinAcp"]==true) || !plugin_cfg.acp_adapter_path.is_empty() {
             transport_status(app, session, "使用原会话连接");
         }
         return Ok(None);
@@ -852,7 +685,10 @@ pub(in crate::commands) async fn maybe_turn(
         let mapped = if mode == "inherit" {
             Some(None)
         } else {
-            crate::commands::agents::adapter_for(key).acp_registry_mode(mode)
+            if let Some(r)=&provider {
+                let v=r.call("agent.registryMode",json!({"mode":mode})).await?;
+                (v["supported"]==true).then(||v["mode"].as_str().map(str::to_owned))
+            }else{None}
         };
         let compatible = [&plugin_cfg.allowed_tools, &plugin_cfg.disallowed_tools,
             &plugin_cfg.extra_args].iter().all(|s| s.trim().is_empty());
@@ -861,13 +697,14 @@ pub(in crate::commands) async fn maybe_turn(
             argv.extend(agent.adapter.as_ref().unwrap().args.iter().cloned());
             Launch { argv, mode, registry: Some(reg.clone()) }
         })
+    } else if let Some(r)=&provider {
+        let compatible=[&plugin_cfg.allowed_tools,&plugin_cfg.disallowed_tools,&plugin_cfg.extra_args].iter().all(|s|s.trim().is_empty());
+        if compatible {crate::plugins::packages::adapters::request(r,"agent.acp",json!({"config":plugin_cfg,"mode":crate::plugins::agents::resolve_permission_mode(approval_mode,plugin_cfg)})).await?}else{None}
     } else {
-        select_launch(key, plugin_cfg, approval_mode)
+        None
     };
     let Some(launch) = selected else {
-        if let Some(profile) = native_profile(key) {
-            return Err((profile.invalid_launch)(plugin_cfg));
-        }
+        if let Some(reason)=profile.and_then(|p|p["nativeAcp"]["invalidLaunch"].as_str()){return Err(reason.into());}
         if route == Route::Resume {
             return Err(
                 "当前 CLI 或工具/权限配置不兼容现有 ACP 会话。未改用其他连接或重发。".into(),
@@ -877,7 +714,7 @@ pub(in crate::commands) async fn maybe_turn(
         return Ok(None);
     };
     let thinking_resolved = crate::plugins::agents::resolve_thinking(thinking, plugin_cfg);
-    let allow_legacy_fallback = native_profile(key).is_none() && route == Route::Start && registry.is_none();
+    let allow_legacy_fallback = !native && route == Route::Start && registry.is_none();
     run_acp_turn(
         Some(app),
         state,
@@ -1115,7 +952,7 @@ async fn run_acp_turn(
         } else {
             match take_connection(&session.id) {
                 Some(mut conn)
-                    if (conn.launch == launch || (native_profile(agent_key).is_some_and(|p| p.reuse_mode_changes) && conn.launch.argv == launch.argv
+                    if (conn.launch == launch || ((conn.profile["reuseModeChanges"]==true) && conn.launch.argv == launch.argv
                         && conn.launch.registry == launch.registry))
                         && conn.cwd == session.cwd
                         && Some(conn.session.as_str()) == native =>
@@ -1221,7 +1058,7 @@ async fn run_acp_turn(
             result = configured => result?,
         };
         let mut effective_prompt =
-            crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
+            crate::plugins::context_envelope::prepend_prompt_memory(prompt, memory_prompt);
         let system_prompt = system_prompt.filter(|s| !s.trim().is_empty());
         if let Some(context) = system_prompt.filter(|s| Some(*s) == conn.system_sent.as_deref()) {
             trace.mark_static_context_reused(context);
@@ -1271,13 +1108,14 @@ async fn run_acp_turn(
                 Ok(Some(result))
             }
             Ok(Outcome::Busy) => {
+                let reason=conn.profile["busyMessage"].as_str().unwrap_or("ACP 正在执行后台任务，当前消息未提交。").to_owned();
                 if app.is_some() && !ephemeral {
                     conn.persist(state, &session.id);
                     store_connection(session.id.clone(), conn);
                 } else {
                     let _ = conn.relay.close(state).await;
                 }
-                Err(native_profile(agent_key).map_or("ACP 正在执行后台任务，当前消息未提交。", |p| p.busy_message).into())
+                Err(reason)
             }
             Ok(Outcome::Cancelled) => {
                 stop_or_remember(state, &session.id, conn.relay).await;
@@ -1329,7 +1167,7 @@ fn append_bounded(s: &mut String, text: &str) -> AcpResult<()> {
     Ok(())
 }
 
-fn tool_update(turn: &mut Turn<'_>, tools: &mut HashMap<String, Tool>, update: &Value, provenance_turn: Option<&str>, requested_model: Option<&str>, capture_trail: bool) {
+fn tool_update(turn: &mut Turn<'_>, tools: &mut HashMap<String, Tool>, update: &Value, provenance_turn: Option<&str>, requested_model: Option<&str>, trail: Option<&crate::plugins::trail::provenance::Owner>) {
     let Some(id) = update["toolCallId"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -1381,24 +1219,26 @@ fn tool_update(turn: &mut Turn<'_>, tools: &mut HashMap<String, Tool>, update: &
             }
         }
     }
-    for block in update["content"].as_array().into_iter().flatten().filter(|_| capture_trail) {
+    if let Some(owner)=trail {
+    for block in update["content"].as_array().into_iter().flatten() {
         if block["type"] != "diff" { continue; }
         let (Some(path),Some(new)) = (block["path"].as_str(),block["newText"].as_str()) else { continue };
         // ACP specifies oldText=null for a newly created file. Missing oldText
         // is not evidence of its prior contents.
         let Some(old) = block.get("oldText").and_then(|v|v.as_str().or_else(||v.is_null().then_some(""))) else {continue};
-        let hashes = crate::plugins::trail::provenance::text_hunks(old,new);
+        let hashes = crate::plugins::trail::provenance::text_hunks(owner,old,new);
         tool.diff_evidence.retain(|(prior,_)|prior!=path);
         tool.diff_evidence.push((path.to_owned(),hashes));
     }
+    }
     let done = matches!(update["status"].as_str(), Some("completed" | "failed"));
-    if capture_trail && update["status"] == "completed" {
+    if trail.is_some() && update["status"] == "completed" {
         if let Some(app) = turn.app {
             use tauri::Manager;
             let state = app.state::<AppState>();
             let mut files = Vec::new();
             for (path,hashes) in &tool.diff_evidence {
-                if let Some(source) = crate::plugins::trail::provenance::record(&state.config_path,&turn.session.cwd,path,
+                if let Some(source) = crate::plugins::trail::provenance::record(&state,&turn.session.cwd,path,
                     &turn.session.agent,None,requested_model.map(str::to_owned),&turn.session.id,provenance_turn.map(str::to_owned),id,
                     hashes.clone(),"structured_acp_diff") {
                     files.push(json!({"path":path,"kind":"update","attribution":source}));
@@ -1514,7 +1354,7 @@ fn handle_permission(turn: &mut Turn<'_>, pkt: &Value) -> AcpResult<()> {
         detail,
         reason,
         cwd: None,
-        scope: "tool",
+        scope: "tool".into(),
         // Never translate allow_once into broader, remembered permission.
         session: None,
         accept: option("allow_once").map(|choice| option_result(id, Some(choice))),
@@ -1548,9 +1388,9 @@ async fn drive_turn(
     let trace_snapshot=trace.worker_snapshot();
     let provenance_turn=trace_snapshot.as_ref().map(|t|t.id.clone()).unwrap_or_else(||format!("acp-{turn_id}-{}",now_ms()));
     let requested_model=trace_snapshot.and_then(|t|t.model).or_else(||conn.config_value("model").as_str().map(str::to_owned));
-    let capture_trail=app.is_some_and(|app| {
+    let capture_trail=app.and_then(|app| {
         use tauri::Manager;
-        crate::plugins::trail::provenance::enabled(&app.state::<AppState>())
+        crate::plugins::trail::provenance::owner(&app.state::<AppState>())
     });
     let mut tools: HashMap<String, Tool> = HashMap::new();
     let mut reply = String::new();
@@ -1629,10 +1469,10 @@ async fn drive_turn(
                         }));
                         return Ok(Outcome::Cancelled);
                     }
-                    if native_profile(&conn.agent).is_some_and(|p| packet["error"]["data"]["code"] == p.busy_code) {
+                    if conn.profile["busyCode"].as_str().filter(|s|!s.is_empty()).is_some_and(|code|packet["error"]["data"]["code"]==code) {
                         return Ok(Outcome::Busy);
                     }
-                    if let Some(err) = api_error(&packet, &conn.agent) {
+                    if let Some(err) = api_error(&packet, conn) {
                         return Err(format!("{err} 本轮不会自动重发。"));
                     }
                     let reason = packet["result"]["stopReason"].as_str().unwrap_or("");
@@ -1652,9 +1492,12 @@ async fn drive_turn(
                     return Ok(Outcome::Complete(json!({
                         "mode":"acp","reply":reply,"thinking_text":thoughts,"tools":tools,
                         "agent_session_id":conn.session,
-                        "actual_model":conn.config_value("model"),
+                        "requested_model":requested_model,
+                        "acknowledged_model":conn.config_value("model"),
+                        "actual_model":packet["result"].get("actualModel").and_then(Value::as_str),
                         "context_usage":context_usage, "turn_usage":turn_usage, "reported_usage":reported_usage,
-                        "actual_thinking":conn.config_value("thought_level"),
+                        "acknowledged_thinking":conn.config_value("thought_level"),
+                        "actual_thinking":packet["result"].get("actualThinking").and_then(Value::as_str),
                         "duration_ms":turn.started.elapsed().as_millis() as u64,
                         "stop_reason":reason,
                     })));
@@ -1696,14 +1539,16 @@ async fn drive_turn(
                                 if let Some(chunk) = text_block(&update["content"]) {
                                     if kind == "agent_message_chunk" {
                                         append_bounded(&mut reply, chunk)?;
+                                        crate::commands::agent_engine::headless_chunk("delta",chunk,Some(&reply));
                                         turn.log("assistant", chunk, json!({"delta":true}));
                                     } else {
                                         append_bounded(&mut thoughts, chunk)?;
+                                        crate::commands::agent_engine::headless_chunk("thinking",chunk,None);
                                         turn.log("thinking", chunk, json!({"delta":true}));
                                     }
                                 }
                             }
-                            Some("tool_call"|"tool_call_update") => tool_update(&mut turn, &mut tools, update, Some(&provenance_turn), requested_model.as_deref(), capture_trail),
+                            Some("tool_call"|"tool_call_update") => tool_update(&mut turn, &mut tools, update, Some(&provenance_turn), requested_model.as_deref(), capture_trail.as_ref()),
                             Some("plan") => turn.log("plan", "", json!({"plan":update["entries"]})),
                             _ => conn.update_config(update),
                         }
@@ -1719,4 +1564,48 @@ async fn drive_turn(
             }
         }
     }
+}
+
+/// Read an ACP provider’s actual advertised models, without a user turn.
+pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:&Value,launch:Value)->AcpResult<Value>{
+ let launch:Launch=serde_json::from_value(launch).map_err(|e|format!("无效 ACP 启动项：{e}"))?;
+ let label=label.as_str().unwrap_or(key);
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let (mut conn, _) = Connection::open(state, launch, key, &cwd, None, false).await?;
+    let session = conn.rpc("session/new", json!({"cwd": cwd, "mcpServers": []})).await;
+    let out = match session {
+        Ok(res) => {
+            conn.session = res["sessionId"].as_str().unwrap_or_default().to_owned();
+            conn.config = res["configOptions"].clone();
+            let (mut models, configured_model, configured_thinking) = model_catalog_from_session(&res);
+            for m in &mut models {
+                let levels = if m["id"] == configured_model {
+                    thought_levels(&res["configOptions"]).0
+                } else if let Some(id) = m["id"].as_str() {
+                    match conn.select_config("model", id).await {
+                        Ok(()) => thought_levels(&conn.config).0,
+                        Err(_) => Vec::new(),
+                    }
+                } else { Vec::new() };
+                m["thinking"] = json!(levels);
+            }
+            if let Some(orig) = configured_model.as_str() {
+                let _ = conn.select_config("model", orig).await;
+            }
+            let empty = models.is_empty();
+            Ok(json!({
+                "models": models, "thinking_embedded": false,
+                "configured_model": configured_model, "configured_thinking": configured_thinking,
+                "source": format!("{label} ACP"), "problem": if empty { json!("empty") } else { Value::Null },
+                "warning": if empty { json!("Agent 未公开模型目录") } else { Value::Null },
+            }))
+        }
+        Err(err) => Err(err),
+    };
+    if !conn.session.is_empty() {
+        let sid = conn.session.clone();
+        let _ = conn.rpc("session/delete", json!({"sessionId": sid})).await;
+    }
+    let _ = conn.relay.close(state).await;
+    out
 }

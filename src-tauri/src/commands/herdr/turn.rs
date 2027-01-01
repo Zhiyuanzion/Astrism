@@ -2,41 +2,7 @@ use super::*;
 
 // ------------------------------------------------- structured agent turns --
 
-/// One panel-owned agent chat session (one logical conversation per project dir).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct AgentChatSession {
-    pub id: String,
-    pub agent: String,
-    pub cwd: String,
-    /// pi session-id / codex session id / agy conversation id; stable across turns.
-    pub agent_session_id: Option<String>,
-    /// Pre-binding versions could create a second native file on "continue".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prior_session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transport: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry_id: Option<String>,
-    pub model: Option<String>,
-    pub thinking: Option<String>,
-    pub title: String,
-    pub created_ms: u64,
-    pub updated_ms: u64,
-}
-
-/// Result of one agent turn (structured when the agent supports it).
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct AgentTurnResult {
-    pub reply: String,
-    pub actual_model: Option<String>,
-    pub actual_thinking: Option<String>,
-    pub cost_usd: Option<f64>,
-    pub turn_usage: Value,
-    pub tools: Vec<Value>,
-    pub thinking_text: String,
-    pub agent_session_id: Option<String>,
-    pub mode: String,
-}
+pub use crate::commands::agents::wire::{AgentChatSession,AgentTurnResult};
 
 pub fn block_text(block: &Value) -> String {
     match block {
@@ -66,12 +32,6 @@ pub fn block_text(block: &Value) -> String {
 
 /// Resolve pi's node entry (`%APPDATA%\npm\node_modules\...cli.js`). The npm
 /// `pi` shim is a .cmd file, which machine.exec's raw spawn cannot execute.
-pub fn pi_cli_entry() -> Option<String> {
-    crate::commands::agents::pi::cli_entry().map(|p| p.to_string_lossy().into_owned())
-}
-
-/// Use the same native entry points as direct chat, including npm installs.
-/// The process cwd and Codex's explicit project root must agree on resume.
 pub fn prepare_project_argv(
     agent: &str, cli: &str, cwd: &str, argv: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -134,10 +94,17 @@ pub fn custom_agent_command_for(cfg: &crate::HubConfig, agent: &str) -> Option<S
 }
 
 pub fn check_agent_dispatch_allowed_for(
+    state: &AppState,
     cfg: &crate::HubConfig,
     agent: &str,
     is_custom: bool,
 ) -> Result<(), String> {
+    if crate::plugins::packages::adapters::find(state,agent).is_some(){return Ok(());}
+    if !is_custom && crate::plugins::packages::adapters::installed(state,agent)?.is_some_and(|i|!i.enabled){return Err(format!("Agent {agent} 已停用"));}
+    if !is_custom && !crate::commands::aureole_agent::is_native(agent)
+       && !cfg.custom_agents.iter().any(|a|a.id==agent || normalize_agent_key(&a.id)==normalize_agent_key(agent)){
+        return Err(format!("未安装 {agent} 的适配器；可在插件市场安装，或添加为自定义 CLI"));
+    }
     check_agent_dispatch_allowed(cfg, agent, is_custom)
 }
 
@@ -190,8 +157,22 @@ pub async fn run_prepared_headless_turn(
     limit: TurnLimit,
     subagent_ext_path: Option<&PathBuf>,
     prepared: crate::commands::agent_engine::PreparedTurnContext,
+    original_memory: Option<&str>,
 ) -> Result<AgentTurnResult, String> {
-    if prepared.custom_cmd.is_none() {
+    let provider=crate::plugins::packages::adapters::find(state,agent);
+    if let Some(r)=provider.as_ref().filter(|r|r.manifest["agent"]["runtime"]["headlessTransport"].is_string()){
+        let prompt=crate::plugins::context_envelope::prepend_prompt_memory(prompt.trim(),prepared.memory_block.as_deref());
+        let value=r.stream("agent.headless",json!({"config":prepared.plugin_cfg,
+           "system":prepared.system_prompt,"cwd":cwd,"session":agent_session_id,"model":model,"thinking":thinking,
+           "ephemeral":ephemeral,"prompt":prompt}), |event|{
+                if let (Some(kind @ ("delta"|"thinking")),Some(chunk)) =
+                    (event["type"].as_str(),event["delta"].as_str()){
+                    crate::commands::agent_engine::headless_chunk(kind,chunk,event["accumulated"].as_str());
+                }
+            }).await?;
+        return serde_json::from_value(value).map_err(|e|format!("{} agent.headless: {e}",r.id()));
+    }
+    if provider.is_none() && prepared.custom_cmd.is_none() {
         if let Some(turn) = crate::commands::agents::adapter_for(agent).headless_turn(
             state, cwd, agent_session_id, model, thinking, ephemeral, prompt, &prepared,
         ) {
@@ -203,7 +184,7 @@ pub async fn run_prepared_headless_turn(
     let iris_prompt = prepared.system_prompt;
     let memory_block = prepared.memory_block;
     let effective_prompt =
-        crate::plugins::mirage::prepend_prompt_memory(prompt.trim(), memory_block.as_deref());
+        crate::plugins::context_envelope::prepend_prompt_memory(prompt.trim(), memory_block.as_deref());
     let spec = crate::commands::agents::TurnSpec {
         agent_session_id,
         model,
@@ -212,18 +193,19 @@ pub async fn run_prepared_headless_turn(
         prompt: &effective_prompt,
     };
     let adapter = crate::commands::agents::adapter_for(agent);
-    let pi_entry = if !plugin_cfg.cli_path.trim().is_empty()
+    let pi_entry = if let Some(r)=&provider {crate::plugins::packages::adapters::request::<Option<String>>(r,"agent.entry",json!({"cli":plugin_cfg.cli_path})).await?} else if !plugin_cfg.cli_path.trim().is_empty()
         && Path::new(plugin_cfg.cli_path.trim()).is_file()
         && adapter.uses_entry_script()
     {
         Some(plugin_cfg.cli_path.trim().to_string())
     } else {
-        pi_cli_entry()
+        None
     };
     let custom = custom_cmd.is_some();
     let combined_sys = iris_prompt;
     let argv = match custom_cmd {
         Some(cmd) => vec![cmd, effective_prompt.clone()],
+        None if provider.is_some()=>crate::plugins::packages::adapters::request(provider.as_ref().unwrap(),"agent.turn",json!({"config":plugin_cfg, "system":combined_sys,"entry":pi_entry,"extension":subagent_ext_path,"turn":{"agent_session_id":agent_session_id,"model":model,"thinking":thinking,"ephemeral":ephemeral,"prompt":effective_prompt}})).await?,
         None => crate::commands::agents::turn_argv_for_with_options(
             agent,
             &spec,
@@ -238,7 +220,7 @@ pub async fn run_prepared_headless_turn(
     #[cfg(windows)]
     let argv = {
         let mut argv = argv;
-        if !custom {
+        if !custom && provider.is_none() {
             let bin_cmd = find_agent_executable_with_plugin(agent, &plugin_cfg)
                 .filter(|p| p.ends_with(".cmd"));
             let shim_bin = bin_cmd.filter(|_| adapter.windows_shim_exe().is_some() || adapter.windows_shim_script().is_some());
@@ -267,8 +249,28 @@ pub async fn run_prepared_headless_turn(
     };
     let mut argv = argv;
     let canonical = normalize_agent_key(agent);
-    let native_project = !custom && adapter.uses_native_project_exec();
-    if native_project {
+    let native_project=!custom && provider.as_ref().map_or_else(||adapter.uses_native_project_exec(),|r|r.manifest["agent"]["runtime"]["usesNativeProjectExec"]==true);
+    if let Some(r)=&provider {
+        let runtime=&r.manifest["agent"]["runtime"];
+        if let Some(flag)=runtime["projectCwdExecFlag"].as_str().filter(|_|native_project && argv.get(1).is_some_and(|v|v=="exec")){
+           if let Some(cwd)=cwd.filter(|s|!s.trim().is_empty()){argv.splice(2..2,[flag.into(),cwd.to_owned()]);}
+        }
+        if native_project {
+           let bin=if plugin_cfg.cli_path.trim().is_empty(){crate::plugins::packages::adapters::request::<Option<PathBuf>>(r,"agent.executable",json!({})).await?.ok_or_else(||format!("找不到 {agent} 可执行文件"))?}else{PathBuf::from(plugin_cfg.cli_path.trim())};
+           #[cfg(windows)]
+           let (bin,script)=if bin.extension().is_none_or(|x|!x.eq_ignore_ascii_case("exe")){
+              crate::plugins::packages::adapters::request::<(PathBuf,Option<PathBuf>)>(r,"agent.nativeProgram",json!({"bin":bin,"modules":bin.parent().ok_or("找不到代理安装目录")?.join("node_modules")})).await?
+           }else{(bin,None)};
+           #[cfg(not(windows))] let script:Option<PathBuf>=None;
+           let mut prefix=vec![bin.to_string_lossy().into_owned()]; if let Some(script)=script{prefix=vec!["node".into(),script.to_string_lossy().into_owned()];}
+           if argv.is_empty(){return Err("Agent 缺少启动命令".into());}
+           argv.splice(0..1,prefix);
+        }else{
+           let program=argv.first().ok_or("Agent 缺少启动命令")?;
+           let (bin,prefix):(PathBuf,Vec<String>)=crate::plugins::packages::adapters::request(r,"agent.launch",json!({"program":program,"cli":(!plugin_cfg.cli_path.trim().is_empty()).then(||plugin_cfg.cli_path.trim())})).await?;
+           argv.splice(0..1,std::iter::once(bin.to_string_lossy().into_owned()).chain(prefix));
+        }
+    }else if native_project {
         prepare_project_argv(&canonical, &plugin_cfg.cli_path, cwd.unwrap_or_default(), &mut argv)?;
     }
     let bridge = state.mcp.as_deref().filter(|_| !custom);
@@ -279,11 +281,17 @@ pub async fn run_prepared_headless_turn(
     let (stdout, stderr, exit, timed_out) =
         if !use_fixture && (native_project || bridge.is_some() || matches!(limit, TurnLimit::Collaboration)) {
             let bridge_session_id = agent_session_id.map(str::trim).unwrap_or("");
-            let mut _mcp_cfg = match bridge {
-                Some(bridge) => adapter.inject_mcp_bridge_args(bridge, bridge_session_id, &mut argv)?,
-                None => None,
+            let _mcp_cfg=match (bridge,&provider) {
+                (Some(b),Some(r))=>{
+                    let transport=&r.manifest["agent"]["mcpTransport"];
+                    let file=if transport=="config_file"{Some(b.write_claude_mcp_config(bridge_session_id)?)}else{None};
+                    if transport=="config_file"||transport=="cli_override" {argv=crate::plugins::packages::adapters::request(r,"agent.mcp",json!({"argv":argv,"file":file.as_ref().map(|f|f.path()),"session":bridge_session_id,"url":b.url()})).await?;}
+                    file
+                },
+                (Some(b),None)=>adapter.inject_mcp_bridge_args(b,bridge_session_id,&mut argv)?,
+                _=>None,
             };
-            let mut cmd = local_agent_command(&argv, if custom { "custom" } else { &canonical }, cwd, &plugin_cfg)?;
+            let mut cmd=if provider.is_some(){local_agent_command(&argv,"",cwd,&Default::default())?}else{local_agent_command(&argv, if custom { "custom" } else { &canonical }, cwd, &plugin_cfg)?};
             if let Some(bridge) = bridge { bridge.apply_env(&mut cmd, bridge_session_id); }
             let out = long_turn::run(cmd).await?;
             (out.stdout, out.stderr, out.exit, false)
@@ -313,11 +321,13 @@ pub async fn run_prepared_headless_turn(
                 .unwrap_or(0);
             (stdout, stderr, exit, res["timed_out"] == true)
         };
-    if !custom {
+    if !custom && provider.is_none() {
         adapter.check_turn_stdout(&stdout)?;
     }
     let mut result = if custom {
         AgentTurnResult { reply: stdout.trim().to_string(), mode: "text".into(), ..Default::default() }
+    } else if let Some(r)=&provider {
+        crate::plugins::packages::adapters::request(r,"agent.parse",json!({"stdout":stdout,"session":agent_session_id})).await?
     } else {
         crate::commands::agents::adapter_for(agent).parse_turn_output(&stdout, agent_session_id, &AgentTurnResult::default())
     };
@@ -352,7 +362,7 @@ pub async fn run_prepared_headless_turn(
     if !custom {
         crate::agent_hooks::commit_session_turn_context(
             result.agent_session_id.as_deref().unwrap_or(""),
-            memory_block.as_deref(),
+            original_memory,
         );
     }
     Ok(result)
@@ -495,7 +505,8 @@ pub async fn dispatch_chat_inner(
     plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
     if plan_acceptance.is_some()&&!crate::commands::aureole_agent::is_native(&session.agent){return Err("仅 Aureole 支持执行已审阅计划".into());}
-    let canonical = crate::plugins::agents::canonical_key(&session.agent).unwrap_or(&session.agent);
+    let adapter_owner=crate::plugins::packages::adapters::find(state,&session.agent);
+    let canonical=adapter_owner.as_ref().and_then(|r|r.manifest["agent"]["key"].as_str()).or_else(||crate::plugins::agents::canonical_key(&session.agent)).unwrap_or(&session.agent);
     let trace = crate::commands::agent_engine::TraceHandle::start(
         "chat",
         &session.agent,
@@ -605,11 +616,14 @@ pub async fn dispatch_chat_inner(
     };
     let custom = prepared.custom_cmd.is_some();
     let plugin_cfg = prepared.plugin_cfg;
-    let iris_prompt = prepared.system_prompt;
-    let memory_block = prepared.memory_block;
+    let mut iris_prompt = prepared.system_prompt;
+    let original_memory = prepared.memory_block;
+    let mut memory_block = original_memory.clone();
     let adapter = crate::commands::agents::adapter_for(&session.agent);
-    let key = if custom { "custom" } else { adapter.key() };
-    let input = crate::commands::attachments::prepare(app, key, prompt, attachments).await?;
+    let provider=crate::plugins::packages::adapters::find(state,&session.agent);
+    let key=if custom {"custom"}else{provider.as_ref().and_then(|r|r.manifest["agent"]["key"].as_str()).unwrap_or_else(||adapter.key())};
+    let mut input = crate::commands::attachments::prepare(app, key, prompt, attachments).await?;
+    let transform = crate::plugins::request_filter::external(state, &mut input.prompt, &mut iris_prompt, &mut memory_block, Some(&trace)).await?;
     if !custom || session.transport.as_deref() == Some(crate::commands::approvals::acp::TRANSPORT) {
         let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(state, canonical, &session.id, model);
         match Box::pin(crate::commands::approvals::acp::maybe_turn(
@@ -620,13 +634,13 @@ pub async fn dispatch_chat_inner(
                 usage.finish_traced(Ok(&result), &trace);
                 trace.set_transport("herdr-acp", None);
                 trace.stage("Herdr + ACP", "ACP 保活通道执行完成", "active", 0, "通过 Herdr Relay 保活连接完成本轮调用", None);
-                crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
+                crate::agent_hooks::commit_session_turn_context(&session.id, original_memory.as_deref());
                 trace.finish_ok(result["reply"].as_str().unwrap_or_default().chars().count());
-                return Ok(result);
+                return match &transform { Some(t) => t.restore_external(result).await, None => Ok(result) };
             }
-            Ok(None) if !custom && adapter.native_acp().is_some() => {
+            Ok(None) if !custom && provider.as_ref().is_some_and(|r|r.manifest["agent"]["runtime"]["nativeAcp"].is_object()) => {
                 usage.skip();
-                let err = adapter.native_acp().unwrap().required_message.to_string();
+                let err=provider.as_ref().and_then(|r|r.manifest["agent"]["runtime"]["nativeAcp"]["requiredMessage"].as_str()).unwrap_or("此 Agent 需要 ACP 连接").to_string();
                 trace.finish_err(&err);
                 return Err(err);
             }
@@ -644,15 +658,13 @@ pub async fn dispatch_chat_inner(
     }
     let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(state, canonical, &session.id, model);
     let result = match key {
-        "codex" => {
-            trace.set_transport("codex-cli", Some("回退 Codex 原生 CLI".into()));
-            Box::pin(crate::commands::approvals::codex_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref())).await
+        _ if provider.as_ref().is_some_and(|r|r.manifest["agent"]["runtime"]["protocol"]=="interactive")=>{
+           let reg=provider.as_ref().unwrap();
+           trace.set_transport("plugin-interactive",None);
+           Box::pin(crate::commands::approvals::package::interactive(app,state,session,reg.clone(),&input.prompt,model,thinking,
+              &input.images,approval_mode.as_deref(),&plugin_cfg,iris_prompt.as_deref(),memory_block.as_deref())).await
         }
-        "claude" => {
-            trace.set_transport("claude-cli", Some("回退 Claude 原生 CLI".into()));
-            Box::pin(crate::commands::approvals::claude_turn(app, session, &input.prompt, model, thinking, &input.images, approval_mode.as_deref(), &plugin_cfg, state.mcp.as_deref(), iris_prompt.as_deref(), memory_block.as_deref())).await
-        }
-        _ if !custom && adapter.streams() => {
+        _ if !custom && provider.as_ref().map_or_else(||adapter.streams(),|r|r.manifest["agent"]["runtime"]["protocol"]=="stream") => {
             trace.set_transport("streaming-cli", Some("回退流式 CLI".into()));
             let turn = Box::pin(streaming_agent_turn(app, state, session, &input.prompt, model, thinking, &input.images, &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(), &trace));
             crate::commands::run_control::controlled(app, &session.id, turn).await
@@ -677,6 +689,7 @@ pub async fn dispatch_chat_inner(
                     memory_block: memory_block.clone(),
                     is_resumed: prepared.is_resumed,
                 },
+                original_memory.as_deref(),
             )).await;
             turn.map(|turn| json!({
                 "reply": turn.reply,
@@ -696,13 +709,13 @@ pub async fn dispatch_chat_inner(
     };
     usage.finish_traced(result.as_ref().map_err(String::as_str), &trace);
     if result.is_ok() && !custom && adapter.commit_context_on_turn_result() {
-        crate::agent_hooks::commit_session_turn_context(&session.id, memory_block.as_deref());
+        crate::agent_hooks::commit_session_turn_context(&session.id, original_memory.as_deref());
     }
     match &result {
         Ok(val) => trace.finish_ok(val["reply"].as_str().unwrap_or_default().chars().count()),
         Err(err) => trace.finish_err(err),
     }
-    result
+    match (result, transform) {(Ok(r),Some(t))=>t.restore_external(r).await,(r,_)=>r}
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -834,4 +847,3 @@ pub async fn herdr_agent_send(
     )
     .await
 }
-

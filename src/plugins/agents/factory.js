@@ -1,8 +1,4 @@
-// Pure factory for built-in local agent plugins (no dependency on agent manifests).
-// These plugins do not declare "view", so they appear in the plugin manager
-// for enable/disable, settings and capability inspection without adding extra
-// icons to the left navigation rail.
-
+// Common UI adapter for definitions supplied by installed packages.
 export function agentPluginId(key) {
   return `agent-${key}`;
 }
@@ -31,86 +27,10 @@ function summarizeSettings(def, settings) {
   if (String(settings?.acp_adapter_path || "").trim()) parts.push("Herdr · 本地 ACP");
   if (!parts.length) {
     if (def.thinkingEmbedded) return "已就绪 · 思考档位随模型";
-    if (def.thinkingLevels?.length) return `已就绪 · ${def.permissions.length} 种权限 / ${def.thinkingLevels.length} 档思考`;
-    return `已就绪 · ${def.permissions.length} 种权限`;
+    if (def.thinkingLevels?.length) return `已就绪 · ${(def.permissions || []).length} 种权限 / ${def.thinkingLevels.length} 档思考`;
+    return `已就绪 · ${(def.permissions || []).length} 种权限`;
   }
   return parts.join(" · ");
-}
-
-export function buildAgentListing(def) {
-  return {
-    id: agentPluginId(def.key),
-    name: def.name,
-    version: "1.0.0",
-    apiVersion: 2,
-    author: "Astrism",
-    category: "本地代理",
-    icon: def.icon || "blocks",
-    logo: def.avatar || "",
-    accent: def.accent || "blue",
-    description: def.description,
-    permissions: ["settings", "commands", "services", "native"],
-    commands: ["capabilities"],
-    services: [agentServiceName(def.key)],
-    fields: [],
-  };
-}
-
-export function buildAgentManifest(def) {
-  const permHints = (def.permissions || []).map((p) => p.value).join(" / ");
-  const thinkPlaceholder = def.thinkingEmbedded
-    ? "思考强度由模型 ID 决定，留空即可"
-    : def.thinkingLevels?.length
-      ? `留空跟随模型（可选：${def.thinkingLevels.join(" / ")}）`
-      : "留空跟随 CLI 默认";
-  return {
-    ...buildAgentListing(def),
-    fields: Array.isArray(def.fields) ? def.fields : [
-      {
-        key: "permission_mode",
-        label: "默认权限模式",
-        type: "text",
-        default: "",
-        placeholder: permHints ? `留空跟随 CLI（可选：${permHints}）` : "留空跟随 CLI",
-      },
-      {
-        key: "default_thinking",
-        label: "默认思考等级",
-        type: "text",
-        default: "",
-        placeholder: thinkPlaceholder,
-      },
-      {
-        key: "cli_path",
-        label: "CLI 可执行文件路径",
-        type: "text",
-        default: "",
-        placeholder: def.cliPlaceholder || `留空自动探测 ${def.key}`,
-      },
-      ...(Array.isArray(def.extraFields) ? def.extraFields : []),
-      {
-        key: "allowed_tools",
-        label: "允许的工具",
-        type: "text",
-        default: "",
-        placeholder: "逗号分隔的工具白名单，留空使用默认",
-      },
-      {
-        key: "disallowed_tools",
-        label: "禁用的工具",
-        type: "text",
-        default: "",
-        placeholder: "逗号分隔的工具黑名单，留空不限制",
-      },
-      {
-        key: "extra_args",
-        label: "额外启动参数",
-        type: "text",
-        default: "",
-        placeholder: "追加到 CLI 的额外参数，留空不追加",
-      },
-    ],
-  };
 }
 
 export function mergeCapabilities(def, remote) {
@@ -165,28 +85,14 @@ export function mergeCapabilities(def, remote) {
   };
 }
 
-// Used only for a pre-market configured bridge or an actual official ACP install.
-// New marketplace downloads always provide their own complete fields and capabilities.
-export function legacyAgentDefinition(catalog, capabilities = {}) {
-  const def = mergeCapabilities({ ...catalog, permissions: [], thinkingLevels: [] }, capabilities);
-  const extras = [...(catalog.extraFields || [])];
-  if (catalog.localAcp) extras.push({
-    key: "acp_adapter_path", label: "本地 ACP 适配器", type: "select", default: "",
-    options: [{ value: "", label: "自动（优先官方 ACP，未安装时回退 CLI）" }],
-  });
-  def.extraFields = extras;
-  def.magpieMatchesAny = Boolean(catalog.magpieMatchesAny);
-  def.magpieProviderKeywords = [catalog.key, catalog.magpieId, ...(catalog.fuzzyKeywords || [])];
-  if (catalog.omitSettingsFields?.length) {
-    def.fields = buildAgentManifest(def).fields.filter(f => !catalog.omitSettingsFields.includes(f.key));
-  }
-  return def;
-}
-
 export function buildAgentDescriptor(def, getSettings) {
   return {
     key: def.key,
-    pluginId: agentPluginId(def.key),
+    pluginId: def.pluginId || agentPluginId(def.key),
+    fuzzyKeywords: def.fuzzyKeywords,
+    gijinka: def.gijinka,
+    registryId: def.registryId,
+    engine: def.engine,
     name: def.name,
     shortName: def.shortName || def.name,
     aliases: [...(def.aliases || [])],
@@ -250,19 +156,5 @@ export function createAgentPlugin(def) {
 
       ctx.status("active", summarizeSettings(current, getSettings()));
     },
-  };
-}
-
-export function createAgentPreview(def) {
-  return function preview(cmd, args = {}) {
-    if (cmd === "capabilities") {
-      return {
-        ...buildAgentDescriptor(def),
-        defaultPermission: args.permission_mode || def.defaultPermission || "inherit",
-        defaultThinking: args.default_thinking || def.defaultThinking || "",
-        settings: { ...args },
-      };
-    }
-    throw Error("预览不支持此命令");
   };
 }

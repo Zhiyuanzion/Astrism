@@ -1,3 +1,4 @@
+import { getPluginModule, watchPluginModule, openPlugin, pluginAction } from "../plugins/services.js";
 import { installProjectLayout } from "./project-layout.js";
 import { isProMode } from "../ui-prefs.js";
 import { openLspSetup } from "./project-lsp.js";
@@ -9,9 +10,6 @@ import { installSideBrowser } from "./side-browser.js";
 import { installChatTurnRail } from "./chat-turn-rail.js";
 import { createAureoleController } from "./aureole-state.js";
 import { createHypernovaController, renderAureoleUserInput, renderAureoleGoal, renderAgentPlan } from "./hypernova.js";
-import {registerFeatureNavigation,stageFeature,refOf,mountFeatureChip} from "./iris-feature-context.js";
-import { openArchModal } from "./iris-arch.js";
-import { flyStellaAvatar } from "./stella-avatar.js";
 import { createStreamRenderer } from "./herdr-stream.js";
 import { installComposerSuggestions } from "./herdr-suggestions.js";
 import { renderContextRing } from "./herdr-context-ring.js";
@@ -19,7 +17,7 @@ import { openGitReview, closeGitReview } from "./git-review.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
 import {
-  BUILTIN_AGENT_KEYS, resolveAgentDef, agentCatalogPreloadKeys, agentMatchesMagpieProvider,
+  agentKeys, resolveAgentDef, agentCatalogPreloadKeys, agentMatchesMagpieProvider,
   agentSupportsSteer,
 } from "../../plugins/agents/shared.js";
 import {
@@ -42,17 +40,13 @@ import {
   withTrailFiles, changeRelativePath, extractTurnChanges, getChangeRecordForCard,
   installChangeReviewHandlers, prepareChangeButtons,
 } from "./herdr-changes.js";
-import { installGalaxiaPanel, nativeRun, groupRun } from "./galaxia-panel.js";
-import { closeLumenPopover, openSessionLumenPopover, syncSessionLumenIfOpen } from "./lumen-popovers.js";
 import { renderProjectHub } from "./project-hub.js";
-import { hiveBusy, hiveProgress, renderHive, startAutonomousHive, galaxiaCalls, galaxiaResult } from "./galaxia.js";
-import { escapeHtml, notifyStore, DEFAULT_CHIEF_AVATAR, store, subscribeStore } from "../store.js";
+
+import { escapeHtml, notifyStore, chiefAvatarUrl, store, subscribeStore } from "../store.js";
 import { copyTextToClipboard, createContextMenuController, showAlertDialog, showConfirmDialog } from "../ui-utils.js";
 import { matchAgentGijinka } from "./gijinka-card.js";
 import { mountApprovals } from "./approvals.js";
 import { mountPopoverSelect } from "../popover-select.js";
-import { openNewGalaxiaModal, openProfileModal, renderChiefWorkspace, renderGalaxiaWorkspace } from "./stella.js";
-import { applyStellaStateSnapshot } from "./stella-shared.js";
 import { agentDisplayName, agentSvg, isShellSession } from "./herdr-agents.js";
 import {
   renderSafeMarkdown, timelineFragment, showTimelineBody, assistantContent, hydrateIris,
@@ -69,7 +63,29 @@ import {
 export { agentDisplayName, agentSvg, isShellSession } from "./herdr-agents.js";
 export { renderSafeMarkdown, renderUserMessageHtml } from "./herdr-messages.js";
 
-const BUILTIN_AGENT_PLUGIN_SET = new Set(BUILTIN_AGENT_KEYS);
+const stageFeature = (...args) => getPluginModule("iris", "iris-feature-context")?.stageFeature(...args);
+const refOf = (...args) => getPluginModule("iris", "iris-feature-context")?.refOf(...args);
+const mountFeatureChip = (...args) => getPluginModule("iris", "iris-feature-context")?.mountFeatureChip(...args);
+const openArchModal = pluginAction("iris", "iris-arch", "openArchModal");
+const flyStellaAvatar = (...args) => getPluginModule("stella", "stella-avatar")?.flyStellaAvatar(...args);
+const nativeRun = (...args) => getPluginModule("galaxia", "galaxia-panel")?.nativeRun(...args);
+const groupRun = (...args) => getPluginModule("galaxia", "galaxia-panel")?.groupRun(...args);
+const closeLumenPopover = (...args) => getPluginModule("lumen", "lumen-popovers")?.closeLumenPopover(...args);
+const openSessionLumenPopover = pluginAction("lumen", "lumen-popovers", "openSessionLumenPopover");
+const syncSessionLumenIfOpen = (...args) => getPluginModule("lumen", "lumen-popovers")?.syncSessionLumenIfOpen(...args);
+const hiveBusy = (...args) => getPluginModule("galaxia", "galaxia")?.hiveBusy(...args);
+const hiveProgress = (...args) => getPluginModule("galaxia", "galaxia")?.hiveProgress(...args);
+const renderHive = (...args) => getPluginModule("galaxia", "galaxia")?.renderHive(...args);
+const startAutonomousHive = pluginAction("galaxia", "galaxia", "startAutonomousHive");
+const galaxiaCalls = (...args) => getPluginModule("galaxia", "galaxia")?.galaxiaCalls(...args) ?? [];
+const galaxiaResult = (...args) => getPluginModule("galaxia", "galaxia")?.galaxiaResult(...args);
+const openNewGalaxiaModal = pluginAction("stella", "stella", "openNewGalaxiaModal");
+const openProfileModal = pluginAction("stella", "stella", "openProfileModal");
+const renderChiefWorkspace = (...args) => getPluginModule("stella", "stella")?.renderChiefWorkspace(...args);
+const renderGalaxiaWorkspace = (...args) => getPluginModule("stella", "stella")?.renderGalaxiaWorkspace(...args);
+const applyStellaStateSnapshot = (...args) => getPluginModule("stella", "stella-shared")?.applyStellaStateSnapshot(...args);
+
+
 
 
 
@@ -232,7 +248,7 @@ export function initHerdrView(container, hooks = {}) {
       <aside class="harness-sidebar">
         <div class="hub-chief-entry" id="hub-chief-card" title="点击进入总调度对话">
           <button type="button" class="hub-chief-avatar-wrap" id="hub-chief-avatar-wrap" aria-label="打开 Stella 对话">
-            <img id="hub-chief-avatar" src="${DEFAULT_CHIEF_AVATAR}" alt="" />
+            <img id="hub-chief-avatar"  alt="" />
             <span class="hub-chief-pulse"></span>
           </button>
           <div class="hub-chief-meta">
@@ -1316,13 +1332,13 @@ export function initHerdrView(container, hooks = {}) {
     ];
   }
 
-  let pluginHostActive = BUILTIN_AGENT_KEYS.some((k) => Boolean(getService("agent:" + k)));
+  let pluginHostActive = agentKeys().some((k) => Boolean(getService("agent:" + k)));
 
   function isAgentPluginDisabled(agentType) {
     const key = agentServiceKey(agentType);
     // An external managed Agent only becomes usable when its downloaded plugin has registered.
     if (!pluginHostActive && key === "native") return false;
-    return (BUILTIN_AGENT_PLUGIN_SET.has(key) || /^ext-\d+-\d+$/.test(key)) && !getService("agent:" + key);
+    return (hooks.pluginHost?.()?.get?.("agent-" + key) || /^ext-\d+-\d+$/.test(key)) && !getService("agent:" + key);
   }
 
   function currentCapabilities(agent) {
@@ -2184,9 +2200,10 @@ export function initHerdrView(container, hooks = {}) {
     const showChief = canShowStellaSidebar();
     chiefCardEl.hidden = !showChief;
     const chiefName = store.stella.chief_name || "Stella";
-    const chiefAvatar = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
-    if (chiefAvatarEl && chiefAvatarEl.getAttribute("src") !== chiefAvatar) {
-      chiefAvatarEl.setAttribute("src", chiefAvatar);
+    const chiefAvatar = chiefAvatarUrl(store.stella.chief_avatar);
+    if (chiefAvatarEl && (chiefAvatarEl.getAttribute("src") || "") !== chiefAvatar) {
+      if (chiefAvatar) chiefAvatarEl.src = chiefAvatar;
+      else chiefAvatarEl.removeAttribute("src");
     }
     if (activeSubView === "chief") showChiefTitle();
     if (chiefNameEl) chiefNameEl.textContent = chiefName;
@@ -2711,7 +2728,7 @@ export function initHerdrView(container, hooks = {}) {
           const resById = new Map(blocks.filter(b => b.block_type === "tool_result" && b.tool_use_id).map(b => [b.tool_use_id, b]));
           const comp = blocks
             .filter(b => b.block_type === "tool_use" && !b.is_error && (!b.tool_use_id || resById.get(b.tool_use_id)?.is_error === false))
-            .map(b => ({ name: b.tool_name, input: b.input_preview, is_error: false }));
+            .map(b => ({ name: b.tool_name, input: b.input_preview, output: resById.get(b.tool_use_id)?.output_preview, is_error: false }));
           if (comp.length) {
             turnTools = comp;
             turnText = blocks.filter(b => b.block_type === "text" && b.text).map(b => b.text).join("\n");
@@ -4440,14 +4457,14 @@ export function initHerdrView(container, hooks = {}) {
     if (row) {
       const sid = row.dataset.sid || row.dataset.past;
       const showMembers = e.target.closest("[data-chat-members]");
-      if (showMembers && galaxia.isOpen() && activeSubView==="chat" && store.herdr.selectedSessionId===sid) {
-        galaxia.close();
+      if (showMembers && galaxia?.isOpen() && activeSubView==="chat" && store.herdr.selectedSessionId===sid) {
+        galaxia?.close();
         return;
       }
       selectSession(sid);
       if (showMembers) {
         const session=sessionFor(sid);
-        galaxia.open(session ? "native:"+conversationKey(session,sid) : null,"members");
+        galaxia?.open(session ? "native:"+conversationKey(session,sid) : null,"members");
       }
       return;
     }
@@ -4751,6 +4768,7 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   const { closeSlashMenu, closeMentionMenu, fillSlash, maybeShowSlashMenu, executeSlash, slashKey, maybeShowMentionMenu, mentionKey, dismissOutside, refreshSuggestions } = installComposerSuggestions({
+    pluginHost: hooks.pluginHost,
     container, subpanelPaneEl, promptInput, selectedLocalProject,
     detailsBySessionId, chatHistoryDetailBySessionId, activeStreams, queues,
     controls, setDraft, library, sessionFor, canSteer, steer, handleSendPrompt,
@@ -5050,7 +5068,7 @@ export function initHerdrView(container, hooks = {}) {
       api.listAgents(),
     ]);
     if (sequence < appliedConnection) return;
-    if (agentsRes.status === "fulfilled" && Array.isArray(agentsRes.value) && agentsRes.value.length) {
+    if (agentsRes.status === "fulfilled" && Array.isArray(agentsRes.value)) {
       agentsCatalog = agentsRes.value;
       store.herdr.agents = agentsRes.value;
     }
@@ -5178,7 +5196,7 @@ export function initHerdrView(container, hooks = {}) {
 
   function showChiefTitle() {
     const name = store.stella.chief_name || "Stella";
-    const src = store.stella.chief_avatar || DEFAULT_CHIEF_AVATAR;
+    const src = chiefAvatarUrl(store.stella.chief_avatar);
     let button = activeTitleEl.querySelector(".chief-title-button");
     if (!button) {
       button = document.createElement("button");
@@ -5319,7 +5337,7 @@ export function initHerdrView(container, hooks = {}) {
       } else {
         renderConversation();
       }
-      galaxia.open(room.id, "board");
+      galaxia?.open(room.id, "board");
       return room;
     } finally {
       hiveLaunching.delete(launchKey);
@@ -5375,7 +5393,7 @@ export function initHerdrView(container, hooks = {}) {
     });
   }
 
-  registerFeatureNavigation(async (action,d,id)=>{
+  const featureNavigation = async (action,d,id)=>{
     const cwd=d.scope.cwd;
     if(action==="stella"&&store.stella.brainTurnId)throw Error("Stella 正在回复，请在这轮结束后再添加功能。");
     if(action==="room"&&!d.rooms.some(r=>r.id===id&&d.links.rooms.includes(id)))throw Error("此群聊已不在项目内");
@@ -5396,7 +5414,8 @@ export function initHerdrView(container, hooks = {}) {
     if(action==="create")return openCreateGalaxiaDialog(d);
     if(action==="stella"){stageFeature("stella",d);openChief();const input=subpanelPaneEl.querySelector("#chief-input");if(input)mountFeatureChip("stella",input);return;}
     if(action==="room"){stageFeature("room:"+id,d);openGalaxiaRoom(id);}
-  });
+  };
+  watchPluginModule("iris", "iris-feature-context", mod => { mod.registerFeatureNavigation(featureNavigation); return () => mod.registerFeatureNavigation(null); });
   function openCreateGalaxiaDialog(feature=null) {
     openNewGalaxiaModal({
       agentSvgFn: (t) => agentSvg(t, customAgentIconByType),
@@ -5425,7 +5444,8 @@ export function initHerdrView(container, hooks = {}) {
       const rid = delBtn.dataset.galaxiaDel;
       const room = roomById(rid);
       if (room?.hive && hiveBusy(room)) return;
-      const { deleteGalaxiaRoom } = await import("./stella-shared.js");
+      const { deleteGalaxiaRoom } = getPluginModule("stella", "stella-shared") || {};
+      if (!deleteGalaxiaRoom) return openPlugin("stella");
       const deleted = await deleteGalaxiaRoom(rid, {
         title: room?.title || "",
         isHive: Boolean(room?.hive),
@@ -5957,7 +5977,8 @@ export function initHerdrView(container, hooks = {}) {
     };
   }
 
-  galaxia=installGalaxiaPanel(container,{
+  watchPluginModule("galaxia", "galaxia-panel", mod => {
+    galaxia=mod.installGalaxiaPanel(container,{
     isSessionRunning: controls.active,
     scope:galaxiaScope, avatar:type=>agentSvg(type,customAgentIconByType),
     markdown:renderSafeMarkdown, stamp:formatSessionStamp, showBody:showTimelineBody,
@@ -5989,6 +6010,8 @@ export function initHerdrView(container, hooks = {}) {
       else if (activeSubView.startsWith("galaxia:")) subpanelPaneEl.__orchPaintSwarmFeed?.();
     },
   });
+    return () => { galaxia?.dispose?.(); galaxia=null; };
+  });
 
   container.querySelector("#lumen-session-btn")?.addEventListener("click", (e) => {
     const btn = e.currentTarget;
@@ -6008,5 +6031,5 @@ export function initHerdrView(container, hooks = {}) {
     if (workspace && isProMode()) switchSubView("project:"+folderId(path));
     else openFolderChat(folderId(path));
   }
-  return { refresh, openGalaxiaPanel:()=>{ if (isGalaxiaPluginActive()) galaxia.open(); }, openNewGalaxiaRoom:()=>{ if (isSwarmRoomsPluginActive()) openCreateGalaxiaDialog(); }, selectSession:openById, switchToNewChat, openChief, openGalaxiaRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
+  return { refresh, openGalaxiaPanel:()=>{ if (isGalaxiaPluginActive()) galaxia?.open(); }, openNewGalaxiaRoom:()=>{ if (isSwarmRoomsPluginActive()) openCreateGalaxiaDialog(); }, selectSession:openById, switchToNewChat, openChief, openGalaxiaRoom, openProject, addProjectFolder:path=>{ rememberDir(path); renderSidebar(); }, renderConversation, quickEntries:library.quickEntries };
 }

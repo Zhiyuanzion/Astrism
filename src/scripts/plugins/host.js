@@ -1,10 +1,11 @@
 import { api, isTauriEnv } from "../api.js";
 import { store, notifyStore } from "../store.js";
-import { bundled, generatedAgentPlugin, hydrateManagedAgent } from "../../plugins/registry.js";
+import { generatedAgentPlugin } from "../../plugins/registry.js";
 import { getService, provideService } from "./services.js";
 import { API_VERSION, glyph, parsePackage, validateManifest, targets } from "./packages.js";
 
 const LOCAL = "hub.plugins.packages.v1",
+  FIRST_INSTALL = "hub.plugins.firstInstall.",
   prefix = (id) => "hub.plugin." + id + ".";
 const loadJSON = (key, fallback) => {
   try {
@@ -43,6 +44,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     for (const fn of subscribers) safeCall(() => fn(item));
     if (services) notifyStore("plugins");
   };
+  window.addEventListener("astrism:show-plugin", ({ detail }) => switchView("plugins", detail));
   const lookup = (id) => {
     const item = entries.get(id);
     if (!item) throw Error("插件不存在");
@@ -59,8 +61,8 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     item.log.length = Math.min(item.log.length, 12);
     changed(item);
   }
-  function register(def, native) {
-    def = hydrateManagedAgent(def, native);
+  const catalog = new Map();
+  function register(def, native = {}) {
     const manifest = validateManifest(def.manifest),
       { id } = manifest;
     if (entries.has(id) || Object.hasOwn(views, id)) throw Error("插件 ID 已存在 " + id);
@@ -77,11 +79,11 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       native: trusted,
       get connection() { return def.agent ?? (trusted ? store.config.agent_connections?.[id] : null); },
       get registryId() { return this.connection?.adapter?.registry?.id ?? (trusted ? store.config.agent_registry_ids?.[id] : null); },
-      installed: saved?.installed !== false,
-      downloadable: saved?.downloadable === true,
-      packageVersion: saved?.packageVersion || "",
+      installed: !def.offer,
+      downloadable: catalog.has(id),
+      packageVersion: record?.version || "",
       enabled:
-        saved?.installed !== false && (record ? record.enabled : typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),
+        !def.offer && (record ? record.enabled : typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),
       settings: { ...defaults, ...saved?.settings },
       phase: "disabled",
       error: "",
@@ -92,17 +94,6 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       commands: new Map(),
       lastRefresh: 0,
     };
-    if (trusted) {
-      if (
-        !native ||
-        native.apiVersion !== API_VERSION ||
-        !(manifest.commands || []).every((c) => (native.commands || []).includes(c))
-      ) {
-        item.phase = "failed";
-        item.error = "本机插件缺失或 API 版本不匹配";
-        item.incompatible = true;
-      }
-    }
     entries.set(id, item);
     return item;
   }
@@ -117,21 +108,27 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     const safe = parsePackage(def.source);
     const id = safe.manifest.id;
     const previous = entries.get(id);
-    if (previous && (!previous.def.local || previous.busy)) throw Error("插件 ID 已被占用：" + id);
+    if (previous && !previous.def.offer && (!previous.def.local || previous.busy)) throw Error("插件 ID 已被占用：" + id);
     if (!previous && Object.hasOwn(views, id)) throw Error("插件 ID 已被占用：" + id);
     if (safe.runtime && !isTauriEnv()) throw Error("代码插件需要 Astrism 桌面应用");
     const installed = isTauriEnv() ? installedDefinition(await api.pluginPackageInstall(safe.source)) : safe;
+    if (installed.installedPackage) markFirstInstall(id);
+    const native = installed.hasBackend ? await nativeSettings(id).catch(e => {
+      console.warn("无法读取插件设置", id, e);
+      return {};
+    }) : undefined;
     if (previous) {
       dispose(previous, true);
       entries.delete(id);
     }
-    const item = register(installed);
+    const item = register(installed, native);
     if (!installed.installedPackage) {
       try { persistLocal(); }
       catch (e) { entries.delete(id); if (previous) { entries.set(id, previous); await activate(previous); } throw e; }
     }
     changed(item);
     if (item.enabled) await activate(item);
+    if (item.def.agentSpec) notifyStore("agent-catalog");
     return item;
   }
   function registerAdapter(agent) {
@@ -146,14 +143,8 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
   async function installRegistryAgent(id, version) {
     const { agent, methods, pluginId } = await api.acpRegistryInstall(id, version);
     if (pluginId) {
-      const item = lookup(pluginId);
+      const item = entries.get(pluginId)?.installed ? lookup(pluginId) : await installManaged(pluginId);
       (store.config.agent_connections ??= {})[pluginId] = agent;
-      if (!item.installed) {
-        const saved = (await api.pluginList()).find(p => p.id === pluginId);
-        if (!saved?.installed) throw Error("ACP 已安装，但未读取到适配器定义");
-        applyManagedInfo(item, saved);
-        await activate(item);
-      }
       changed(item, true);
       notifyStore("agent-catalog");
       return { item, methods };
@@ -190,13 +181,16 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     changed(item, true);
     notifyStore("agent-catalog");
   }
-  function applyManagedInfo(item, saved) {
-    item.def = hydrateManagedAgent(item.def, saved);
-    item.manifest = validateManifest(item.def.manifest);
-    item.installed = saved.installed;
-    item.enabled = saved.enabled;
-    item.packageVersion = saved.packageVersion || "";
-    item.settings = saved.settings;
+  async function nativeSettings(id) {
+    return (await api.pluginList()).find(plugin => plugin.id === id);
+  }
+  function registerOffer(offer) {
+    return register({ manifest: { apiVersion: API_VERSION, permissions: [], commands: [], ...offer }, offer });
+  }
+  function markFirstInstall(id) {
+    if (!catalog.get(id)?.firstInstall) return;
+    try { localStorage.setItem(FIRST_INSTALL + id, "1"); }
+    catch (e) { console.warn("无法保存插件初次安装状态", id, e); }
   }
   async function installManaged(id) {
     const item = lookup(id);
@@ -204,49 +198,34 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     item.busy = true;
     changed(item);
     try {
-      const saved = await api.pluginAgentInstall(id);
-      applyManagedInfo(item, saved);
-      if (item.enabled) await activate(item);
-      return item;
-    } catch (error) {
-      log(item, error);
-      throw error;
+      const def = parsePackage(await api.pluginPackageFetch(catalog.get(id).packageUrl));
+      if (def.manifest.id !== id) throw Error("下载的包与插件目录不匹配");
+      return await install(def);
     } finally {
       item.busy = false;
-      changed(item, true);
+      changed(entries.get(id) ?? null, true);
       notifyStore("agent-catalog");
     }
   }
   async function uninstallManaged(id) {
-    const item = lookup(id);
-    if (!item.installed || item.busy) return;
-    item.busy = true;
-    changed(item);
-    try {
-      const saved = await api.pluginAgentUninstall(id);
-      delete store.config.agent_connections?.[id];
-      dispose(item);
-      applyManagedInfo(item, saved);
-      item.phase = "disabled";
-      item.error = "";
-    } catch (error) {
-      log(item, error);
-      throw error;
-    } finally {
-      item.busy = false;
-      changed(item, true);
-      notifyStore("agent-catalog");
-    }
+    await uninstall(id);
+    notifyStore("agent-catalog");
   }
   async function uninstall(id) {
     const item = lookup(id);
     if (!item.def.local || item.busy) throw Error("当前插件不可卸载");
-    if (item.def.installedPackage) await api.pluginPackageRemove(id);
+    if (item.def.installedPackage) {
+      // Remember the explicit uninstall across app restarts.
+      markFirstInstall(id);
+      await api.pluginPackageRemove(id);
+    }
     else persistLocal([...entries.values()].filter((x) => x !== item).map((x) => x.def));
     dispose(item);
     entries.delete(id);
+    if (catalog.has(id)) registerOffer(catalog.get(id));
     for (const key of Object.keys(localStorage)) if (key.startsWith(prefix(id))) localStorage.removeItem(key);
     changed(item, true);
+    if (item.def.agentSpec) notifyStore("agent-catalog");
   }
   function insertOrdered(container, node, id) {
     const keys = [...entries.keys()];
@@ -444,11 +423,11 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       workspace: {
         open(target, arg) {
           check("workspace");
-          if (!Object.hasOwn(targets, target)) throw Error("未知工作区页面");
           if (target === "newChat") return newChat(arg);
           if (target === "galaxia") return galaxia();
           if (target === "stella") return stella?.();
           if (target === "swarmRooms") return swarmRooms?.();
+          if (!Object.hasOwn(targets, target)) throw Error("未知工作区页面");
           switchView(target === "workspace" ? "herdr" : target);
         },
         focus() {
@@ -518,23 +497,18 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     item.error = "";
     changed(item, true);
   }
-  // A stalled optional module must not block the workspace. Startup of
-  // individual plugins is bounded and disposes any resources registered so far.
-  async function bounded(work, signal) {
-    let timer, cancel;
-    signal?.throwIfAborted();
+  // The shell starts independently of optional packages. Only cancel an
+  // activation if that generation is actually stopped or replaced.
+  async function untilStopped(work, signal) {
+    signal.throwIfAborted();
+    let cancel;
     try {
-      return await Promise.race([
-        work,
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(Error("启动插件超时")), 10000);
-          cancel = () => reject(signal.reason);
-          signal?.addEventListener("abort", cancel, { once: true });
-        }),
-      ]);
+      return await Promise.race([work, new Promise((_, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener("abort", cancel, { once: true });
+      })]);
     } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", cancel);
+      signal.removeEventListener("abort", cancel);
     }
   }
   async function activate(item) {
@@ -545,15 +519,21 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     item.error = "";
     changed(item);
     try {
-      const mod = await bounded(item.def.load(), instance.controller.signal);
+      const mod = await untilStopped(item.def.load(), instance.controller.signal);
       if (item.instance !== instance) return;
+      const modules = await item.def.loadModules?.() || [];
+      if (item.instance !== instance) return;
+      for (const [name, value] of modules)
+        instance.dispose.push(provideService(item, "module:" + item.id + "/" + name, value));
+      if (item.def.installedPackage) instance.dispose.push(provideService(item, "assets:" + item.id, item.def.installedPackage.baseUrl));
+      if (mod.discovery) item.def.catalog = { ...item.def.catalog, discovery: mod.discovery };
       mount(item, instance);
       const ctx = context(item, instance);
       const setup = Promise.resolve(mod.activate(ctx)).then((control) => {
         if (typeof control?.dispose === "function") ctx.onDispose(() => control.dispose());
         return control;
       });
-      const control = (await bounded(setup, instance.controller.signal)) || {};
+      const control = (await untilStopped(setup, instance.controller.signal)) || {};
       if (item.instance !== instance) return;
       if (control.poll && !item.manifest.permissions.includes("poll")) throw Error("插件未声明后台刷新权限");
       instance.control = control;
@@ -666,25 +646,23 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     } finally {
       item.busy = false;
       changed(item, true);
+      if (item.def.agentSpec) notifyStore("agent-catalog");
     }
   }
   async function start() {
-    let native = [],
-      failed = "";
-    try {
-      native = await bounded(api.pluginList());
-    } catch (e) {
-      failed = message(e);
+    const [available, installed, native] = isTauriEnv() ? await Promise.all([
+      api.pluginPackageCatalog().catch(e => { console.warn("无法读取插件目录", e); return []; }),
+      api.pluginPackageList().catch(e => { console.warn("无法读取本机插件注册表", e); return null; }),
+      api.pluginList().catch(e => { console.warn("无法读取插件设置", e); return []; }),
+    ]) : [[], null, []];
+    for (const offer of available) catalog.set(offer.id, offer);
+    for (const record of installed || []) {
+      try { register(installedDefinition(record), native.find(p => p.id === record.id)); markFirstInstall(record.id); }
+      catch (e) { console.warn("无法加载已安装插件", record.id, e); }
     }
-    for (const def of bundled) {
-      try {
-        const item = register(
-          def,
-          native.find((p) => p.id === def.manifest.id),
-        );
-        if (failed && item.incompatible) log(item, failed);
-      } catch (e) {
-        console.error("插件注册失败", e);
+    for (const offer of available) {
+      if (!entries.has(offer.id)) {
+        try { registerOffer(offer); } catch (e) { console.warn("无法读取插件目录条目", offer.id, e); }
       }
     }
     for (const agent of store.config.custom_agents || []) {
@@ -695,17 +673,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     // The disk registry owns package installation, versions, paths and enablement.
     // Legacy declarative tools are imported once; browser preview retains its
     // existing localStorage-only implementation without pretending to load code.
-    let registryAvailable = false;
-    if (isTauriEnv()) {
-      try {
-        const records = await api.pluginPackageList();
-        registryAvailable = true;
-        for (const record of records) {
-          try { register(installedDefinition(record)); }
-          catch (e) { console.warn("无法加载已安装插件", record.id, e); }
-        }
-      } catch (e) { console.warn("无法读取本机插件注册表", e); }
-    }
+    const registryAvailable = installed !== null;
     const packages = loadJSON(LOCAL, []);
     if (Array.isArray(packages)) {
       const remaining = [];
@@ -737,7 +705,20 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     }
     loading = false;
     changed(null);
-    await Promise.allSettled([...entries.values()].map(activate));
+    // Default modules arrive as separately distributed, real packages. Do not
+    // auto-enable disabled packages or resurrect a user-uninstalled package.
+    // Start each independently; a failed download stays retryable in the market.
+    const defaults = registryAvailable ? [...catalog.values()].filter(offer =>
+      offer.firstInstall && !entries.get(offer.id)?.installed && !loadJSON(FIRST_INSTALL + offer.id, false)
+    ) : [];
+    await Promise.allSettled([
+      ...[...entries.values()].map(activate),
+      ...defaults.map(offer => installManaged(offer.id).catch(e => {
+        const item = entries.get(offer.id);
+        if (item) log(item, e);
+        else console.warn("插件初次安装失败", offer.id, e);
+      })),
+    ]);
     changed(null, true);
   }
   async function execute(id, key) {

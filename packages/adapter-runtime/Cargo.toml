@@ -1,0 +1,59 @@
+[package]
+name = "astrism-adapter-runtime"
+version = "2.0.0"
+edition = "2021"
+publish = false
+license-file = "../../LICENSE"
+
+[dependencies]
+astrism-runtime = { path = "../runtime" }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures-util = "0.3"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+toml_edit = "0.25"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+opt-level = "s"
+
+[[bin]]
+name = "agent-agy"
+path = "../agent-agy/backend/main.rs"
+
+[[bin]]
+name = "agent-claude"
+path = "../agent-claude/backend/main.rs"
+
+[[bin]]
+name = "agent-codex"
+path = "../agent-codex/backend/main.rs"
+
+[[bin]]
+name = "agent-dsh"
+path = "../agent-dsh/backend/main.rs"
+
+[[bin]]
+name = "agent-kimi"
+path = "../agent-kimi/backend/main.rs"
+
+[[bin]]
+name = "agent-omp"
+path = "../agent-omp/backend/main.rs"
+
+[[bin]]
+name = "agent-pi"
+path = "../agent-pi/backend/main.rs"

@@ -1,3 +1,4 @@
+import { getService, serviceFor } from "../plugins/services.js";
 import { agentAvatarUrl, resolveAgentDef } from "../../plugins/agents/shared.js";
 import { glyph } from "../plugins/packages.js";
 import { escapeHtml as esc } from "../store.js";
@@ -45,7 +46,7 @@ function stamp(item) {
 const series = (n, draw) => Array.from({ length: n }, (_, i) => draw(i)).join("");
 const star = "M0 -10 Q1 -1 9 0 Q1 1 0 10 Q-1 1 -9 0 Q-1 -1 0 -10";
 
-// Decorative strokes only. Neither the paper nor the scan uses request text.
+// Decorative strokes only. The letter never contains request text.
 const marks = "M400 -23h35m9 0h9M366 -2h22m10 0h13m59 0h27M421 19h18m10 0h37";
 const sheet = `<g>
   <path d="M348-46H508L531-23V75H341V-39Q341-46 348-46Z" fill="#fbfdff" stroke="#cde3ff" stroke-width="2"/>
@@ -58,23 +59,12 @@ const sheet = `<g>
 
 let mailSeq = 0;
 
-function polarizerSvg(uid) {
-  return `<g class="tr-polarizer" opacity="0">
-  <rect x="-31" y="-59" width="62" height="148" rx="7" fill="url(#${uid}-glass)" stroke="#d7fdff" stroke-width="1.8"/>
-  <rect x="-29" y="-57" width="58" height="144" rx="6" fill="url(#${uid}-grating)" stroke="#3869a4" stroke-width=".8"/>
-  <path d="M0-58V88" stroke="#00ebff" stroke-width="4" opacity=".5"/>
-  <path d="M0-58V88" stroke="white" stroke-width="1.4"/>
-  <path d="M-7-58H7L0-50ZM-7 88H7L0 80Z" fill="#f2ffff"/>
-  <path transform="translate(0 -58) scale(.7)" fill="white" d="${star}"/>
-</g>`;
-}
-
-function envelope(uid, sealed = false) {
+function envelope(uid, sealed = false, effect) {
   return `<g class="tr-paper">
     <rect class="tr-back" x="320" y="33" width="232" height="146" rx="13" fill="url(#${uid}-fold)" stroke="var(--mail-edge)" stroke-width="2"/>
     ${sealed ? "" : `<g class="tr-sheet" transform="translate(0 92)">
       ${sheet}
-      <path clip-path="url(#${uid}-reveal)" d="${marks}" stroke="#00b8c8" stroke-width="8.4" stroke-linecap="round"/>
+      ${effect?.sheet(uid) || ""}
     </g>`}
     <g class="tr-pocket">
     <path d="M321 45L436 125L551 45V166Q551 178 539 178H333Q321 178 321 166Z" fill="url(#${uid}-fold)" stroke="var(--mail-edge)"/>
@@ -89,23 +79,18 @@ function envelope(uid, sealed = false) {
   </g>`;
 }
 
-export function renderMail(trace, external, request) {
+export function renderMail(trace, external) {
   const uid = "trm-" + String(trace.id || ++mailSeq).replace(/[^a-zA-Z0-9_-]/g, "");
-  const scanned = Number(request?.masked_values) > 0;
+  const effect = getService("trace:mail");
   const items = postage(trace);
   const names = items.map(item => item.name).join(" + ");
   const scale = Math.min(1, 220 / (items.length * 55));
   const row = items.map((item, i) => `<g transform="translate(${(i - (items.length - 1) / 2) * 55} 0)"><g class="tr-stamp-drop">${stamp(item)}</g></g>`).join("");
   const description = external ? "Agent 自带提示词未公开" : "系统提示词与调用上下文";
-  return `<section class="tr-mail" data-masked="${scanned}" data-mail-uid="${uid}" style="--stamp-scale:${scale}" aria-label="${esc(names)} · ${description}${scanned ? ` · 已脱敏 ${request.masked_values} 处` : ""}">
+  return `<section class="tr-mail" data-mail-uid="${uid}" data-mail-variant="${esc(serviceFor("trace:mail") || "plain")}" style="--stamp-scale:${scale}" aria-label="${esc(names)} · ${description}${esc(effect?.label || "")}">
     <svg class="tr-sky" viewBox="0 0 900 228" aria-hidden="true">
       <defs>
-        <clipPath id="${uid}-reveal"><rect class="tr-reveal-rect" x="332" y="-46" width="0" height="90"/></clipPath>
-        <pattern id="${uid}-grating" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(27)">
-          <path d="M0 0V5" stroke="#175b94" stroke-width="1.7" opacity=".58"/>
-          <path d="M2 0V5" stroke="white" opacity=".45"/>
-        </pattern>
-        <linearGradient id="${uid}-glass" class="tr-grad-glass" x2=".85" y2=".45"><stop stop-color="#8a75f9" stop-opacity=".7"/><stop offset=".46" stop-color="#69e6ff" stop-opacity=".27"/><stop offset=".54" stop-color="#fff" stop-opacity=".56"/><stop offset="1" stop-color="#00bcd4" stop-opacity=".52"/></linearGradient>
+        ${effect?.defs(uid) || ""}
         <linearGradient id="${uid}-paper" class="tr-grad-paper" x2=".85" y2="1"><stop stop-color="#fcfffe"/><stop offset=".52" stop-color="#bfdcff"/><stop offset="1" stop-color="#beaafa"/></linearGradient>
         <linearGradient id="${uid}-fold" class="tr-grad-fold" x2=".1" y2="1"><stop stop-color="#648ed8"/><stop offset="1" stop-color="#d1eaff"/></linearGradient>
         <linearGradient id="${uid}-cloud" class="tr-grad-cloud" x2=".35" y2="1"><stop stop-color="#fff"/><stop offset=".55" stop-color="#a1eaff"/><stop offset="1" stop-color="#628deb"/></linearGradient>
@@ -123,8 +108,8 @@ export function renderMail(trace, external, request) {
       </g>
       <g class="tr-letter" opacity="0">
         <g transform="translate(436 105) scale(.56) translate(-436 -105)">
-          ${envelope(uid)}
-          <g transform="translate(0 75)">${polarizerSvg(uid)}</g>
+          ${envelope(uid, false, effect)}
+          <g transform="translate(0 75)">${effect?.overlay(uid) || ""}</g>
         </g>
       </g>
       <g class="tr-assembly" opacity="0" transform="translate(436 105) scale(.56) translate(-436 -105)">
@@ -149,8 +134,8 @@ export function playMail(scene) {
 
   // Hand off the sealed letter at the cycle boundary. While the central copy
   // is stamped and sent, the next sheet starts the same preparation on the left.
-  const scan = scene.dataset.masked === "true";
-  const pack = scan ? 1850 : 420;
+  const effect = getService("trace:mail");
+  const pack = effect?.duration ?? 420;
   const rise = pack + 740;
   const tuck = rise + 620;
   const seal = tuck + 330;
@@ -167,15 +152,7 @@ export function playMail(scene) {
   // The incoming sheet fades in while the previous envelope is stamped.
   loop(".tr-letter", [[0, { ...x(-293), opacity: 0 }], [320, { opacity: 1 }],
     [seal - 120, x(-293)], [cycle, { ...x(0), opacity: 1 }]]);
-  if (scan) {
-    loop(".tr-reveal-rect", [[260, { width: "0px" }], [pack, { width: "208px" }]]);
-    loop(".tr-polarizer", [
-      [170, { ...x(332), opacity: 0 }],
-      [260, { ...x(332), opacity: 1 }],
-      [pack - 120, { ...x(516), opacity: 1 }],
-      [pack, { ...x(540), opacity: 0 }],
-    ]);
-  }
+  effect?.animate({ loop, x, pack });
   for (const part of [".tr-back", ".tr-pocket"]) {
     loop(".tr-letter " + part, [[pack, y(310)], [rise, y(0)]]);
   }

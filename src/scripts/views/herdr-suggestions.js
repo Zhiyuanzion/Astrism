@@ -1,4 +1,4 @@
-import { bundled as BUNDLED_PLUGINS } from "../../plugins/registry.js";
+
 import { agentServiceKey } from "../chat-display.js";
 import { api } from "../api.js";
 import { openProjectFiles } from "./project-files.js";
@@ -12,7 +12,7 @@ export function installComposerSuggestions({
   detailsBySessionId, chatHistoryDetailBySessionId, activeStreams, queues,
   controls, setDraft, library, sessionFor, canSteer, steer, handleSendPrompt,
   openCurrentFolderChat, launchHive, handleGoalCommand, handlePlanCommand,
-  state,
+  pluginHost, state,
 }) {
   const slashMenuEl = container.querySelector("#herdr-slash-menu");
   const mentionMenuEl = container.querySelector("#herdr-mention-menu");
@@ -22,7 +22,7 @@ export function installComposerSuggestions({
   const agentSlashPending = new Set();
   const agentMentionCache = new Map();
   const agentMentionPending = new Set();
-  const hubPluginEnabledCache = { at: 0, ids: null };
+
 
   const SLASH_SOURCE_LABELS = {
     panel: "面板",
@@ -315,17 +315,6 @@ export function installComposerSuggestions({
   }
 
   // ===== @ Mention Menu (Real Agent plugins / MCP / extensions / skills + Hub plugins + agents + cached files) =====
-  function ensureHubPluginsList() {
-    if (hubPluginEnabledCache.ids && Date.now() - hubPluginEnabledCache.at < 30000) return;
-    hubPluginEnabledCache.at = Date.now();
-    api.pluginList?.()
-      .then((rows) => {
-        if (!Array.isArray(rows)) return;
-        hubPluginEnabledCache.ids = new Set(rows.filter((r) => r && r.enabled !== false).map((r) => r.id));
-        if (mentionInput && !mentionMenuEl.classList.contains("is-hidden")) maybeShowMentionMenu(mentionInput);
-      })
-      .catch(() => {});
-  }
 
   function ensureAgentMentions(agent, cwd, input, sid) {
     const key = catalogKey(agent) || String(agent || "").trim().toLowerCase();
@@ -410,7 +399,7 @@ export function installComposerSuggestions({
 
   function mentionCandidates(input) {
     const ctx = composerAgentContext(input);
-    ensureHubPluginsList();
+
     const out = [];
     const seen = new Set();
     const push = (item) => {
@@ -426,10 +415,10 @@ export function installComposerSuggestions({
     }
 
     // 2. Enabled Astrism non-agent plugins (e.g. iris, magpie, aria2)
-    for (const p of BUNDLED_PLUGINS || []) {
+    for (const p of pluginHost()?.list() || []) {
       const m = p?.manifest;
       if (!m || m.id.startsWith("agent-")) continue;
-      if (hubPluginEnabledCache.ids && !hubPluginEnabledCache.ids.has(m.id)) continue;
+      if (p.phase !== "active") continue;
       push({
         id: m.id,
         label: m.name || m.id,

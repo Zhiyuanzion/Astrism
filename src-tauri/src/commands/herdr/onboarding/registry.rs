@@ -116,13 +116,13 @@ fn runner(kind: &str) -> Result<(String, Vec<String>), String> {
 }
 
 #[tauri::command]
-pub async fn acp_registry_list() -> Result<Value, String> {
+pub async fn acp_registry_list(state: State<'_,AppState>) -> Result<Value, String> {
     let entries = index().await?;
     let mut rows = Vec::new();
     let npx_error = runner("npx").err();
     let uvx_error = runner("uvx").err();
     for e in entries {
-        if e["id"].as_str().is_some_and(|id| crate::commands::agents::adapter_for(id).native_acp().is_some()) {
+        if e["id"].as_str().is_some_and(|id|state.package_registry.all().iter().any(|r|r.manifest["agent"]["registryId"]==id && r.manifest["agent"]["runtime"]["nativeAcp"].is_object())) {
             continue;
         }
         let (kind, d) = distribution(&e).unwrap_or(("", &Value::Null));
@@ -427,10 +427,7 @@ pub async fn acp_registry_install(
     } else {
         updated.custom_agents.push(agent.clone());
     }
-    // A real official ACP installation also installs its matching managed bridge.
-    if let Some(spec) = agent.registry_plugin().and_then(crate::plugins::agents::external_spec) {
-        updated.install_agent_package(crate::plugins::agents::AgentPackage::managed(spec))?;
-    }
+    let plugin=updated.registry_plugin(&agent);
     crate::commands::persist_config(&state, &updated)?;
     *cfg = updated;
     drop(cfg);
@@ -439,5 +436,5 @@ pub async fn acp_registry_install(
         acp::forget_agent(&state, &previous.id).await;
         cleanup_registry(&previous);
     }
-    Ok(json!({"agent":agent,"pluginId":agent.registry_plugin(),"methods":probe["methods"]}))
+    Ok(json!({"agent":agent,"pluginId":plugin,"methods":probe["methods"]}))
 }

@@ -1,11 +1,11 @@
 //! Associate one panel chat with its native files. A title by itself never
 //! establishes identity. Never write to an agent's own transcript store.
-use super::{home_dir, peek_history, AgentChatSession, HistorySession};
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use super::{AgentChatSession, HistorySession};
+use std::collections::HashMap;
 use std::path::Path;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct Origin {
     pub astrism: bool,
     pub sidechain: bool,
@@ -14,58 +14,8 @@ pub(super) struct Origin {
     messages: Vec<String>,
 }
 
-impl Origin {
-    pub fn observe_claude(&mut self, value: &Value) {
-        self.sdk |= value["entrypoint"] == "sdk-cli" && value["promptSource"] == "sdk";
-        self.sidechain |= value["isSidechain"] == true;
-        if self.sidechain && self.parent_uuid.is_none() {
-            self.parent_uuid = value["parentUuid"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned);
-        }
-        if let Some(id) = value["uuid"].as_str().filter(|id| !id.is_empty()) {
-            self.messages.push(id.to_owned());
-        }
-    }
-}
-
-// The sidecar holds the display description. It does not establish
-// ownership and may be absent while a new worker starts.
-pub(super) fn read_claude_label(row: &mut HistorySession, path: &Path) {
-    let meta_path = path.with_extension("meta.json");
-    let Ok(info) = std::fs::symlink_metadata(&meta_path) else {
-        return;
-    };
-    if !info.is_file() || info.len() > 64 * 1024 {
-        return;
-    }
-    let Ok(bytes) = std::fs::read(meta_path) else {
-        return;
-    };
-    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
-        return;
-    };
-    apply_claude_label(row, &meta);
-}
-
-fn apply_claude_label(row: &mut HistorySession, meta: &Value) {
-    let Some(text) = meta["description"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return;
-    };
-    row.title = super::title_from_text(text);
-    row.member_name = match meta["agentType"].as_str() {
-        Some("workflow-subagent") => Some("工作流".into()),
-        Some(kind) if !kind.trim().is_empty() => Some(super::title_from_text(kind)),
-        _ => None,
-    };
-}
-
 fn is_claude_format(row: &HistorySession) -> bool {
-    super::session_format_for_path(Path::new(&row.path)).as_deref() == Some("claude")
+    super::row_grouping(row)==super::GroupingKind::Sidechain
 }
 
 fn claude_root(row: &HistorySession) -> bool {
@@ -158,6 +108,14 @@ pub(in crate::commands) fn link_managed(
     if chats.is_empty() {
         return;
     }
+    // Native pending IDs are recoverable from the history inventory which was
+    // already requested. No extra directory scan during desktop startup.
+    for i in 0..chats.len() {
+        if pending(&chats[i]) {
+            if let Some(id)=recover_id(&chats[i],chats,rows){chats[i].agent_session_id=Some(id);}
+        }
+    }
+
     let owners: HashMap<_, _> = chats
         .iter()
         .enumerate()
@@ -175,7 +133,7 @@ pub(in crate::commands) fn link_managed(
         if !claude_root(current) || current.parent_thread.is_some() {
             continue;
         }
-        let Some(&owner) = owners.get(&("claude", &current.session_id)) else {
+        let Some(&owner) = owners.get(&(current.agent.as_str(), current.session_id.as_str())) else {
             continue;
         };
         let chat = &chats[owner];
@@ -233,7 +191,7 @@ pub(in crate::commands) fn link_managed(
 }
 
 fn pending(chat: &AgentChatSession) -> bool {
-    crate::commands::agents::adapter_for(&chat.agent).is_pending_history_chat(chat)
+    super::runtime_flag(&chat.agent,"pendingHistory") && chat.id.starts_with("chat-") && chat.agent_session_id.as_deref().is_some_and(|id|id.starts_with("hub-"))
 }
 
 fn recover_id(
@@ -253,53 +211,4 @@ fn recover_id(
     }))?;
     unique(all.iter().filter(|c| pending(c) && same_launch(c, row)))?;
     Some(row.session_id.clone())
-}
-
-// Only on loading a legacy registry, and only look in the launch minute(s).
-// Never infer the target of an in-flight or already bound conversation.
-pub(in crate::commands) fn recover_pending_codex(chats: &mut [AgentChatSession]) {
-    if !chats.iter().any(pending) {
-        return;
-    }
-    let Some(home) = home_dir() else { return };
-    let root = home.join(".codex/sessions");
-    let mut minutes = HashSet::new();
-    for chat in chats.iter().filter(|s| pending(s)) {
-        for ms in [chat.created_ms, chat.created_ms.saturating_add(15_000)] {
-            let Some(utc) = chrono::DateTime::from_timestamp_millis(ms as i64) else {
-                continue;
-            };
-            let local = utc.with_timezone(&chrono::Local);
-            minutes.insert((
-                root.join(local.format("%Y/%m/%d").to_string()),
-                local.format("rollout-%Y-%m-%dT%H-%M-").to_string(),
-            ));
-        }
-    }
-    let mut rows = Vec::new();
-    for (dir, prefix) in minutes {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !entry.file_name().to_string_lossy().starts_with(&prefix)
-                || !entry.file_type().is_ok_and(|kind| kind.is_file())
-                || path.extension().and_then(|ext| ext.to_str()) != Some("jsonl")
-            {
-                continue;
-            }
-            if let Some(row) = peek_history(&path, "codex", 0) {
-                rows.push(row);
-            }
-        }
-    }
-    for i in 0..chats.len() {
-        if !pending(&chats[i]) {
-            continue;
-        }
-        if let Some(id) = recover_id(&chats[i], chats, &rows) {
-            chats[i].agent_session_id = Some(id);
-        }
-    }
 }

@@ -1,0 +1,36 @@
+{
+  "id": "agent-agy",
+  "name": "Antigravity",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "本地代理",
+  "icon": "compass",
+  "logo": "assets/agents/antigravity.webp",
+  "accent": "violet",
+  "description": "Antigravity (agy) · 原生 ACP 代理插件，提供独立权限与模型思考配置。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "native"
+  ],
+  "commands": [
+    "capabilities"
+  ],
+  "services": [
+    "agent:agy"
+  ],
+  "entry": "index.js",
+  "presentation": {
+    "shortName": "Antigravity",
+    "theme": {
+      "color": "#256ce0",
+      "badge": "AGY"
+    },
+    "fuzzyKeywords": [
+      "gemini"
+    ]
+  },
+  "style": "style.css"
+}

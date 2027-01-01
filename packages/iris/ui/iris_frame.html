@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+  // This document is served only by the isolated Iris protocol. The parent
+  // checks both the source window and the per-frame nonce before replying.
+  if (parent !== window) {
+    const nonce = location.hash.slice(1);
+    const port = new MessageChannel();
+    port.port1.onmessage = ({ data }) => {
+      port.port1.close();
+      if (typeof data !== "string") return;
+      document.open();
+      document.write(data);
+      document.close();
+    };
+    parent.postMessage({ channel: "iris-boost", type: "iris:bootstrap", nonce }, "*", [port.port2]);
+  }
+</script>

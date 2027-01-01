@@ -7,20 +7,9 @@ use crate::commands::herdr::AgentTurnResult;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-#[path = "../../plugins/agents/agy/adapter.rs"]
-pub mod agy;
-#[path = "../../plugins/agents/claude/adapter.rs"]
-pub mod claude;
-#[path = "../../plugins/agents/codex/adapter.rs"]
-pub mod codex;
-#[path = "../../plugins/agents/dsh/adapter.rs"]
-pub mod dsh;
 pub mod generic;
-pub(crate) use crate::plugins::agents::kimi::adapter as kimi;
-#[path = "../../plugins/agents/omp/adapter.rs"]
-pub mod omp;
-#[path = "../../plugins/agents/pi/adapter.rs"]
-pub mod pi;
+pub mod wire;
+pub(crate) mod process_tree;
 
 /// One non-interactive turn request, already trimmed of panel concerns.
 pub struct TurnSpec<'a> {
@@ -98,23 +87,6 @@ pub trait AgentAdapter: Send + Sync {
     fn terminal_launch_with_config(&self, model: Option<&str>, _cfg: &crate::plugins::agents::AgentPluginConfig) -> Result<Vec<String>, String> {
         Ok(self.terminal_launch(model))
     }
-    /// Native ACP policy owned by a managed adapter, rather than a registry CLI.
-    fn native_acp(&self) -> Option<&'static crate::commands::approvals::acp::NativeAcp> { None }
-    /// Whether this plugin speaks ACP natively without external extension adapters.
-    fn builtin_acp(&self) -> bool { self.native_acp().is_some() }
-    /// Whether an explicitly configured `acp_adapter_path` extension may be launched.
-    fn supports_acp_extension(&self) -> bool { false }
-    /// Plugin-owned launch construction for an ACP extension or native profile.
-    fn acp_extension_launch(
-        &self,
-        _cfg: &crate::plugins::agents::AgentPluginConfig,
-        _mode: &str,
-    ) -> Option<crate::commands::approvals::acp::Launch> {
-        None
-    }
-    /// Map a logical permission mode to this adapter's ACP registry mode.
-    /// `Some(None)` means use the adapter default, `None` means unsupported.
-    fn acp_registry_mode(&self, _mode: &str) -> Option<Option<String>> { None }
     /// Validate/normalize a plugin-specific setting key. `None` removes the key.
     fn normalize_setting(&self, _key: &str, value: &Value) -> Result<Option<Value>, String> {
         default_normalize_setting(value)

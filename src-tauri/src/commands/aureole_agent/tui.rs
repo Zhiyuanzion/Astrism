@@ -6,7 +6,7 @@ use screen::{ContextInfo, Message};
 use super::{load, run_inner_policy, user_input, RunPolicy};
 use crate::{
     agent_hooks::Hooks,
-    commands::{agent_engine::TraceHandle, herdr::{self, AgentChatSession}, stella},
+    commands::{agent_engine::TraceHandle, herdr::{self, AgentChatSession}},
     models::{now_ms, AppState},
     native_plugin_tools::Backend,
     plugins,
@@ -228,28 +228,24 @@ pub(super) fn state(config_path: PathBuf) -> Result<Arc<AppState>, String> {
     let mut cfg = serde_json::from_str::<crate::models::HubConfig>(&raw)
         .map_err(|e| format!("Invalid Astrism configuration: {e}"))?;
     crate::migrate_legacy_plugin_ids(&mut cfg);
-    let stella_state_path = dir.join("nexus_state.json");
-    let nexus = stella::load_persisted_stella_state(&stella_state_path);
-    let mirage_state_path = plugins::mirage::resolve_mirage_path(&config_path);
-    let mirage = plugins::mirage::load_persisted_state(&mirage_state_path, &nexus.memories);
     let agent_sessions_path = dir.join("agent_sessions.json");
-    Ok(Arc::new(AppState {
+    let runtime_cfg = cfg.plugins.clone();
+    let state = Arc::new(AppState {
         http: plugins::http_client(),
         config: RwLock::new(cfg),
         config_path: config_path.clone(),
-        plugin_events: Default::default(),
+        package_registry: Default::default(),
+                plugin_events: Default::default(),
         window_state_path: dir.join("window-state.json"),
         last_maximized: AtomicBool::new(false),
         herdr: herdr::HerdClient::default(),
         agent_sessions: RwLock::new(herdr::load_agent_sessions(&agent_sessions_path)),
         agent_sessions_path,
         subagent_ext_path: dir.join("herdr/herdr-subagent.ts"),
-        stella_state_path,
-        stella_state: RwLock::new(nexus),
-        mirage_state_path,
-        mirage_state: RwLock::new(mirage),
         mcp: None,
-    }))
+    });
+    plugins::packages::refresh_standalone(&state, &runtime_cfg)?;
+    Ok(state)
 }
 
 fn session_path(dir: &Path, id: &str) -> Result<PathBuf,String> {
@@ -423,7 +419,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         let fallback = if let Some(m) = recent {
             Some(m)
         } else {
-            let brain = state.stella_state.read().await.brain_model.trim().to_owned();
+            let brain = crate::commands::stella::collaboration_snapshot(&state,&["brain_model"]).await?.brain_model.trim().to_owned();
             if !brain.is_empty() {
                 Some(brain)
             } else {

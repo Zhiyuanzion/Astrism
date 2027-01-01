@@ -1,0 +1,44 @@
+{
+  "build": {
+    "manifest": "packages/spark/Cargo.toml",
+    "bin": "spark"
+  },
+  "backend": {
+    "program": "bin/spark",
+    "services": [
+      "request.snapshot"
+    ],
+    "commands": [
+      "state",
+      "predict",
+      "cancel",
+      "setPolicies",
+      "setTuning",
+      "setMode",
+      "syncCodex"
+    ],
+    "configKeys": [
+      "mode",
+      "efficient_model",
+      "timeout_secs",
+      "takeover_codex",
+      "agent_policies",
+      "agent_codex",
+      "agent_native",
+      "agent_claude",
+      "agent_pi",
+      "agent_omp",
+      "agent_agy",
+      "agent_dsh",
+      "agent_kimi"
+    ],
+    "host": [
+      "settings.patch",
+      "model.chat",
+      "agent.predictFromSession",
+      "plugin.service"
+    ],
+    "deactivate": true,
+    "activate": true
+  }
+}

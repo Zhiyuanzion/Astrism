@@ -1,0 +1,33 @@
+{
+  "id": "agent-kimi",
+  "name": "Kimi Code",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "本地代理",
+  "icon": "terminal",
+  "logo": "kimi.webp",
+  "accent": "lunar",
+  "description": "Kimi Code · 原生 ACP · KAP 协作",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "native"
+  ],
+  "commands": [
+    "capabilities"
+  ],
+  "services": [
+    "agent:kimi"
+  ],
+  "entry": "index.js",
+  "presentation": {
+    "shortName": "Kimi",
+    "theme": {
+      "color": "#4f6ef7",
+      "badge": "KIMI"
+    }
+  },
+  "style": "style.css"
+}

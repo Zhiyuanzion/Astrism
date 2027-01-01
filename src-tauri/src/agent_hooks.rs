@@ -1072,7 +1072,7 @@ pub async fn tool_with_args_checked(
     args: &Value,
 ) -> Result<(), String> {
     // Native clients may also report a Bridge invocation. The server emits it once.
-    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+    if name.starts_with("mcp__astrism__") || app.try_state::<crate::models::AppState>().is_some_and(|s| s.package_registry.tool(name).is_some()) {
         return Ok(());
     }
     app.state::<Hooks>()
@@ -1089,7 +1089,7 @@ pub fn tool_with_args_checked_sync(
     name: &str,
     args: &Value,
 ) -> Result<(), String> {
-    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+    if name.starts_with("mcp__astrism__") || app.try_state::<crate::models::AppState>().is_some_and(|s| s.package_registry.tool(name).is_some()) {
         return Ok(());
     }
     app.state::<Hooks>().eval_event_blocking(
@@ -1106,7 +1106,7 @@ pub fn tool_with_args_checked_sync(
 
 /// Fire built-in Iris/Lumen hooks when finalized tool args arrive on `"update"`.
 pub fn tool_builtin_only(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
-    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+    if name.starts_with("mcp__astrism__") || app.try_state::<crate::models::AppState>().is_some_and(|s| s.package_registry.tool(name).is_some()) {
         return;
     }
     run_builtin_tool_hooks(app, session, name, args);
@@ -1121,7 +1121,7 @@ pub fn tool_checked(app: &AppHandle, session: &AgentChatSession, name: &str) -> 
 #[allow(dead_code)]
 pub fn tool_with_args(app: &AppHandle, session: &AgentChatSession, name: &str, args: &Value) {
     // Native clients may also report a Bridge invocation. The server emits it once.
-    if name.starts_with("mcp__astrism__") || crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+    if name.starts_with("mcp__astrism__") || app.try_state::<crate::models::AppState>().is_some_and(|s| s.package_registry.tool(name).is_some()) {
         return;
     }
     app.state::<Hooks>().fire(
@@ -1154,16 +1154,6 @@ fn fnv1a_64(text: &str) -> u64 {
 }
 
 /// Advice sent to the working agent at the actual context compaction point.
-pub(crate) const LUMEN_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：正在进行上下文压缩。使用 lumen_update_state 保存有价值的变化。项目级 scope=project 的 summary 是跨会话滚动压缩上下文：项目目的、已实现功能与实现入口、架构/API、重要决策约定及已确认缺口。结合完整已有项目摘要更新，保留无变化内容（必要时用 lumen_get_state 读取）。不是近期操作列表；没有实质项目变化就省略 summary。会话级 scope=session 保存本次任务现状、原始目标、要求、下一步及阻塞；重要修改与验证记录在 trail_entry。完成后继续当前任务。";
-
-pub(crate) const LUMEN_NORMAL_COMPACTION_HOOK: &str = "Lumen 压缩 Hook：压缩后早期对话将不可直接见到，请用 lumen_update_state 保留接续所需信息。项目级 scope=project 的 summary 是整个项目跨会话累计的压缩上下文：项目目的、已实现功能与实现方式/入口、架构/API、关键决策和用户约定、已确认缺口。以前一份完整项目摘要为基础滚动合并（若看不到可用 lumen_get_state 读取），只改发生实质变化的部分，保留其他模块与约定；没有变化则省略 summary。不要把近期命令、提交、文件操作或会话进度写成项目总体摘要。旧摘要若只有 Git 状态或近期流水账，以已掌握的真实项目内容建立摘要，不猜测未了解模块。会话级 scope=session 保存本次任务现状、原始目标、验收条件、未完成事项和具体下一步；轨迹记录重要尝试、失败原因、修改位置和实际验证。逐项对照原需求，实际满足才更新同一需求 ID 为 done，未验证或部分完成仍为 active，暂停则 paused。随后继续当前任务。";
-
-pub(crate) fn lumen_write_hook(cfg: &crate::plugins::PluginConfig, available: bool) -> bool {
-    available && !cfg.is_plugin_disabled("lumen") && matches!(cfg.lumen().fill_mode.as_str(), "agent" | "both")
-}
-
-/// Build the static, session-invariant system prompt (Iris UI + MCP tools).
-/// Kept free of per-turn dynamic data so provider prompt caches stay warm.
 pub fn build_static_system_prompt(
     cfg: &crate::plugins::PluginConfig,
     has_mcp: bool,
@@ -1225,39 +1215,17 @@ pub fn commit_session_turn_context(session_id: &str, context: Option<&str>) {
 /// Unified `TurnStart` context injection hook for Iris/MCP and Mirage.
 /// Lumen project state is available on demand; Aureole writes at compaction.
 /// Returns `(static_system_prompt, dynamic_memory_context)`.
-pub fn build_turn_context_hooks(
-    _config_path: &Path,
-    cfg: &crate::plugins::PluginConfig,
-    mirage_state: &crate::plugins::mirage::MirageState,
-    agent: &str,
-    cwd: &str,
-    user_prompt: &str,
-    has_mcp: bool,
-    initial_index: Option<bool>,
-) -> (Option<String>, Option<String>) {
-    let system_tools_prompt = build_static_system_prompt(cfg, has_mcp);
+pub(crate) async fn package_context(state:&crate::models::AppState, owner:&str, service:&str, params:serde_json::Value)->Result<Option<String>,String>{
+    let Some(reg)=state.package_registry.get(owner).filter(|r|r.provides("services",service)) else{return Ok(None)};
+    let result=reg.call("service",serde_json::json!({"service":service,"params":params})).await?;
+    Ok(result.as_str().filter(|s|!s.trim().is_empty()).map(str::to_owned))
+}
 
-    let memory_ctx = if !cfg.is_plugin_disabled("mirage") {
-        if let Some(initial) = initial_index.filter(|_| has_mcp) {
-            let index = if initial { crate::plugins::mirage::context_index(cfg, mirage_state, agent) } else { String::new() };
-            (!index.is_empty()).then_some(index)
-        } else {
-        let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd);
-        crate::plugins::mirage::build_query_aware_prompt(
-            cfg,
-            mirage_state,
-            agent,
-            Some(user_prompt),
-            cwd_opt,
-        )
-        .or_else(|| crate::plugins::mirage::render_memory_block(cfg, mirage_state, agent))
-        .filter(|s| !s.trim().is_empty())
-        }
-    } else {
-        None
-    };
-
-    (system_tools_prompt, memory_ctx)
+/// Fetch a stable, initial-only index. Never search memory on the user's behalf.
+pub async fn build_turn_context_hooks(state:&crate::models::AppState,cfg:&crate::plugins::PluginConfig,agent:&str,has_mcp:bool,initial:bool)->Result<(Option<String>,Option<String>),String>{
+    let system=build_static_system_prompt(cfg,has_mcp);
+    let memory=if initial {package_context(state,"mirage","context.index",serde_json::json!({"agent":agent})).await?}else{None};
+    Ok((system,memory))
 }
 
 /// Aureole invokes in-process tools directly, so no MCP request will run the
@@ -1270,7 +1238,7 @@ pub(crate) async fn native_tool_checked(app: &AppHandle, sid: &str, cwd: &str, a
 }
 
 pub async fn bridge_tool_checked(app: &AppHandle, sid: &str, name: &str) -> Result<(), String> {
-    if crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+    if app.try_state::<crate::models::AppState>().is_some_and(|s| s.package_registry.tool(name).is_some()) {
         app.state::<Hooks>()
             .eval_event_async("ToolCall", sid, "mcp", "", name, "")
             .await?;
@@ -1280,7 +1248,7 @@ pub async fn bridge_tool_checked(app: &AppHandle, sid: &str, name: &str) -> Resu
 
 #[allow(dead_code)]
 pub fn bridge_tool(app: &AppHandle, sid: &str, name: &str) {
-    if crate::mcp_bridge::TOOL_NAMES.contains(&name) {
+    if app.try_state::<crate::models::AppState>().is_some_and(|s| s.package_registry.tool(name).is_some()) {
         app.state::<Hooks>()
             .fire("ToolCall", sid, "mcp", "", name, "");
     }

@@ -1,0 +1,22 @@
+{
+  "build": {
+    "manifest": "packages/trail/Cargo.toml",
+    "bin": "trail"
+  },
+  "backend": {
+    "program": "bin/trail",
+    "services": [
+      "project_events",
+      "record",
+      "record_changes",
+      "review",
+      "fingerprints",
+      "text_hunks",
+      "watch_start",
+      "watch_finish"
+    ],
+    "host": [
+      "emit"
+    ]
+  }
+}

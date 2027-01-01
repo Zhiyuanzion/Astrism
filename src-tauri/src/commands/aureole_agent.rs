@@ -3,7 +3,7 @@
 //! ordinary desktop turns run in the bundled Aureole process; its TUI uses
 //! the same execution loop. No external agent or MCP listener is required.
 use crate::models::{now_ms, AppState, HerdrConversationDetail, HerdrTurn, HerdrTurnBlock};
-use crate::native_plugin_tools::{self as native, Backend, NativeCall, NativeScope};
+use crate::native_plugin_tools::{self as native, Backend, NativeScope};
 use crate::plugins;
 use crate::commands::{herdr::{AgentChatSession, AgentTurnResult}, stella::tools as base_tools};
 use serde_json::{json, Value};
@@ -151,14 +151,54 @@ pub(crate) fn load(config: &Path, id: &str) -> Result<Vec<HerdrTurn>, String> {
 pub(crate) fn load_turns(config: &Path, id: &str) -> Vec<HerdrTurn> {
     load(config, id).unwrap_or_default()
 }
-fn save(config: &Path, id: &str, turns: &[HerdrTurn]) -> Result<(), String> {
-    let path = path_for(config, id)?;
-    std::fs::create_dir_all(path.parent().ok_or("无效会话目录")?).map_err(|e| e.to_string())?;
-    crate::commands::write_atomic(&path, &serde_json::to_vec(turns).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("保存原生会话失败: {e}"))
+// Every writer (desktop worker and TUI included) commits only a suffix.
+// An empty streaming placeholder has never been sent or committed.
+fn transcript_lock(path: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(path.parent().ok_or("无效会话目录")?).map_err(|e|e.to_string())?;
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path.with_extension("lock")).map_err(|e|e.to_string())?;
+    lock.lock().map_err(|e|e.to_string())?;
+    Ok(lock)
+}
+
+struct TranscriptWriter {
+    original: usize,
+    committed: usize,
+}
+impl TranscriptWriter {
+    fn new(turns: &[HerdrTurn]) -> Self {
+        Self {original:turns.len(), committed:turns.len()}
+    }
+    fn save(&mut self, config: &Path, id: &str, turns: &[HerdrTurn]) -> Result<(), String> {
+        let path = path_for(config, id)?;
+        let _guard = transcript_lock(&path)?;
+        let old = load(config,id)?;
+        let turns = match turns.split_last() {
+            Some((draft, rest)) if draft.role=="assistant" && draft.blocks.is_empty() && turns.len()>self.original => rest,
+            _ => turns,
+        };
+        let immutable = old.len().saturating_sub(1).max(self.original);
+        if old.len()!=self.committed || turns.len()<old.len() || old[..immutable]!=turns[..immutable] {
+            return Err("会话历史已变化，不能覆盖已保存的消息".into());
+        }
+        if let Some(previous)=old.get(immutable) {
+            let current=&turns[immutable];
+            if previous!=current && (previous.role!="assistant" || previous.role!=current.role
+                || previous.id!=current.id || previous.timestamp!=current.timestamp
+                || !current.blocks.starts_with(&previous.blocks)) {
+                return Err("会话只能追加，不能修改已有消息或工具记录".into());
+            }
+        }
+        if old==turns {return Ok(());}
+        crate::commands::write_atomic(&path, &serde_json::to_vec(turns).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("保存原生会话失败: {e}"))?;
+        self.committed=turns.len();
+        Ok(())
+    }
 }
 pub(crate) fn delete(config: &Path, id: &str) -> Result<(), String> {
     let path = path_for(config, id)?;
+    let _guard = transcript_lock(&path)?;
     context::prefix::take(id);
     let _ = std::fs::remove_file(path.with_extension("usage"));
     let _ = std::fs::remove_file(path.with_extension("mirage"));
@@ -307,20 +347,25 @@ fn local_defs() -> Vec<Value> {
     defs
 }
 
-fn filter_defs(mut defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig, readonly: bool) -> Result<Vec<Value>, String> {
+fn filter_defs(mut defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig, readonly: bool, registry:Option<&astrism_plugin_host::Registry>) -> Result<Vec<Value>, String> {
     let allow = plugins::agents::csv_tools(&cfg.allowed_tools)?;
     let deny = plugins::agents::csv_tools(&cfg.disallowed_tools)?;
     defs.retain_mut(|d| {
-        if readonly && d["function"]["name"]=="galaxia_disperse" {
-            let f=&mut d["function"];
-            f["description"]=json!("只读模式仅允许预览色散方案，必须传 preview_only=true，不会派发。");
-            f["parameters"]["properties"]["preview_only"]=json!({"type":"boolean","enum":[true]});
-            f["parameters"]["required"]=json!(["tasks","preview_only"]);
-        }
         let n = d["function"]["name"].as_str().unwrap_or_default();
-        let mutation = matches!(n, "write_file" | "run_command" | "galaxia_handoff" | "lumen_update_state" | "iris_edit_intent" | "group_chat_create" | "group_chat_send");
-        (!readonly || !mutation) && (allow.is_empty() || allow.iter().any(|a| a == n))
-            && !deny.iter().any(|a| a == n)
+        if (!allow.is_empty() && !allow.iter().any(|a| a == n)) || deny.iter().any(|a| a == n) {return false;}
+        if !readonly {return true;}
+        if matches!(n, "write_file" | "run_command") {return false;}
+        let Some(tool)=registry.and_then(|registry|registry.tool(n)) else{return true;};
+        if tool.definition["readOnly"]==true {return true;}
+        let Some(fields)=tool.definition["readOnlyWhen"].as_object().filter(|f|!f.is_empty()) else{return false;};
+        let schema=&mut d["function"]["parameters"];
+        let mut required=schema["required"].as_array().cloned().unwrap_or_default();
+        for (key,value) in fields {
+            schema["properties"][key]["enum"]=json!([value]);
+            if !required.iter().any(|v|v.as_str()==Some(key.as_str())) {required.push(json!(key));}
+        }
+        schema["required"]=json!(required);
+        true
     });
     Ok(defs)
 }
@@ -329,7 +374,7 @@ fn filter_defs(mut defs: Vec<Value>, cfg: &plugins::agents::AgentPluginConfig, r
 fn headless_defs(cfg: &plugins::agents::AgentPluginConfig) -> Result<Vec<Value>, String> {
     filter_defs(local_defs().into_iter().filter(|d| {
         d["function"]["name"].as_str().is_some_and(|name| WORKTREE_READS.contains(&name) || name == "lsp_query")
-    }).collect(), cfg, true)
+    }).collect(), cfg, true,None)
 }
 
 fn ensure_trusted_root(cwd: &str) -> Result<(), String> {
@@ -561,7 +606,7 @@ pub(crate) async fn hashline_write_shared(
     let prepared = tokio::task::spawn_blocking(move || hashline::prepare(&cwd_owned, &args_owned))
         .await
         .map_err(|e| format!("Hashline 校验任务失败: {e}"))??;
-    let result = hashline::commit(cwd, args, prepared, crate::plugins::trail::provenance::enabled(state))?;
+    let result = hashline::commit(cwd, args, prepared, crate::plugins::trail::provenance::owner(state))?;
     if let Some(path) = result["path"].as_str() {
         let detail = format!(
             "会话 {} · Hashline revision {}",
@@ -582,22 +627,9 @@ pub(crate) fn record_file_mutation(
     path: &str,
     detail: &str,
 ) {
-    let record_lumen = state
-        .config
-        .try_read()
-        .map(|cfg| !cfg.plugins.is_plugin_disabled("lumen"))
-        .unwrap_or(false);
-    if record_lumen && !cwd.trim().is_empty() {
-        let _ = crate::plugins::lumen::record_trail_event(
-            &state.config_path,
-            cwd,
-            "edit",
-            agent_label,
-            "已写入文件",
-            detail,
-            vec![path.to_string()],
-        );
-        crate::plugins::lumen::mark_arch_dirty(&state.config_path, cwd);
+    if let Some(reg)=state.package_registry.get("lumen"){
+        let args=json!({"service":"recordTrail","params":{"cwd":cwd,"session_id":session_id,"kind":"edit","actor":agent_label,"title":"已写入文件","detail":detail,"files":[path]}});
+        if let Err(e)=reg.call_sync("service",args){eprintln!("Lumen edit trail: {e}");}
     }
     if let Some(app) = app {
         let _ = app.emit(
@@ -721,7 +753,7 @@ struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>
 impl plugins::DeltaSink for Sink<'_> {
     fn trace(&self) -> Option<&TraceHandle> { Some(self.trace) }
     fn require_complete(&self)->bool {true}
-    fn source(&self) -> (&'static str, Option<&str>) {if self.remote || self.terminal {("aureole",Some(self.sid))}else{("astrism",None)}}
+    fn source(&self) -> (&str, Option<&str>) {if self.remote || self.terminal {("aureole",Some(self.sid))}else{("astrism",None)}}
     fn request(&self,payload:&serde_json::Map<String,Value>){
         self.trace.model_request_body(payload);
         self.estimated_request.store(context::compaction::raw_estimate(payload),Ordering::Relaxed);
@@ -733,6 +765,7 @@ impl plugins::DeltaSink for Sink<'_> {
 
     fn emit<'a>(&'a self, delta: &'a str, _accumulated: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
+            if !self.stream_assistant { super::agent_engine::headless_chunk("delta",delta,Some(_accumulated)); }
             if self.terminal && self.stream_assistant { tui::write_output(delta); }
             if self.stream_assistant { emit_turn(self.app,self.remote,self.sid,"assistant",delta,json!({"delta":true,"itemId":self.round_id})); }
         })
@@ -740,6 +773,7 @@ impl plugins::DeltaSink for Sink<'_> {
 
     fn emit_thinking<'a>(&'a self, delta: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
+            if !self.stream_assistant { super::agent_engine::headless_chunk("thinking",delta,None); }
             emit_turn(self.app,self.remote,self.sid,"thinking",delta,json!({"delta":true,"itemId":format!("{}-think", self.round_id),"beforeText":true}));
         })
     }
@@ -793,34 +827,15 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         }
         return super::webdev::execute(app,&session.id,args).await.map(compact);
     }
-    if native::plugin_for(name).is_some() {
-        if matches!(name,"lumen_get_state"|"lumen_update_state"|"galaxia_disperse"|"galaxia_handoff"|"iris_edit_intent"|"iris_project_features"){
-            verify_lumen_scope(&session.cwd,lumen_scope).await?;
+    if let Some(tool)=state.package_registry.tool(name){
+        if readonly && !tool.read_only(&args){return Err("当前对话为只读模式，工具未执行".into());}
+        if tool.requires_confirmation(&args) && !auto_approve {
+            let detail=serde_json::to_string_pretty(&args).map_err(|e|e.to_string())?;
+            if !confirm_tool(app,backend,session,name,&detail).await?{return Err("用户拒绝此操作；未执行".into())}
         }
-        // Agent/both Lumen mode already opts into automatic local context
-        // maintenance. Do not ask again for each checkpoint update.
-        let lumen_context_write = name == "lumen_update_state" && !readonly && policy.reuse_context();
-        match backend.native_call(name, args, lumen_context_write).await? {
-            NativeCall::Executed(out) => return Ok(compact(out)),
-            NativeCall::AwaitingConfirmation(args) => {
-                if readonly { return Err("当前对话为只读模式，工具未执行".into()); }
-                if !auto_approve {
-                    let detail = serde_json::to_string_pretty(&args).map_err(|e| e.to_string())?;
-                    if !confirm_tool(app, backend, session, name, &detail).await? {
-                        return Err("用户拒绝此操作；未执行".into());
-                    }
-                }
-                {
-                    let cfg = state.config.read().await;
-                    super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
-                }
-                policy.validate(state,session,Some(name)).await?;
-                match backend.native_call(name, args, true).await? {
-                    NativeCall::Executed(out) => return Ok(compact(out)),
-                    NativeCall::AwaitingConfirmation(_) => return Err("操作未获批准".into()),
-                }
-            }
-        }
+        policy.validate(state,session,Some(name)).await?;
+        // Keep the approved generation pinned across the user's decision.
+        return backend.invoke_package(&tool,args,Some(&session.id)).await.map(compact);
     }
     if let Some(app) = app {
         crate::agent_hooks::native_tool_checked(app, &session.id, &session.cwd, "native", name).await?;
@@ -865,28 +880,17 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
         }
         backend.terminal_tool_checked(&session.id, &session.cwd, name).await?;
         verify_lumen_scope(&session.cwd,lumen_scope).await?;
-        let record_lumen={
-            let cfg = state.config.read().await;
-            super::herdr::check_agent_dispatch_allowed(&cfg, "native", false)?;
-            !cfg.plugins.is_plugin_disabled("lumen")
-        };
+        {let cfg=state.config.read().await;super::herdr::check_agent_dispatch_allowed(&cfg,"native",false)?;}
         policy.validate(state,session,Some(name)).await?;
         if let Some(prepared) = approved_file {
             // This commit runs synchronously after the final hook and approval
             // checks: no cancellation point may leave a detached writer.
-            let result=hashline::commit(&session.cwd,&args,prepared,crate::plugins::trail::provenance::enabled(state))?;
+            let result=hashline::commit(&session.cwd,&args,prepared,crate::plugins::trail::provenance::owner(state))?;
             // Only a successful atomic write is a completed edit. Failure to
             // record secondary telemetry must not trigger a duplicate write.
             if let Some(path)=result["path"].as_str() {
                 let detail = format!("会话 {} · Hashline revision {}", session.id, result["revision"].as_str().unwrap_or(""));
-                if record_lumen {
-                    let _=crate::plugins::lumen::record_trail_event(&state.config_path,&session.cwd,"edit","Aureole","已写入文件",
-                        &detail,vec![path.to_string()]);
-                    crate::plugins::lumen::mark_arch_dirty(&state.config_path,&session.cwd);
-                }
-                if let Some(app) = app {
-                    let _=app.emit("iris-feature-written",json!({"cwd":session.cwd,"path":path,"agent":"Aureole","session_id":session.id}));
-                }
+                record_file_mutation(app,state,"Aureole",&session.id,&session.cwd,path,&detail);
             }
             return Ok(result.to_string());
         }
@@ -992,16 +996,10 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     let hypernova_exec = matches!(policy, RunPolicy::HypernovaWrite { .. });
     let mut defs = local_defs();
     if cfg!(target_os="windows") && (app.is_some() || remote) {defs.push(super::webdev::definition());}
-    defs.extend(native::native_definitions(&cfg));
-    if terminal {
-        // These tools require a running Astrism desktop/panels; don't offer
-        // a capability the terminal cannot actually fulfill.
-        defs.retain(|d| !matches!(d["function"]["name"].as_str().unwrap_or_default(),
-            "iris_render" | "iris_edit_intent" | "galaxia_disperse" | "galaxia_handoff" | "group_chat_send"));
-    }
+    defs.extend(native::catalog(state,&cfg,true,!terminal));
     defs.push(context::history_definition());
     if hypernova_exec { defs.push(super::hypernova::wake_definition()); }
-    let mut defs = filter_defs(defs, &plugin_cfg, readonly)?;
+    let mut defs = filter_defs(defs, &plugin_cfg, readonly,Some(&state.package_registry))?;
     defs.retain(|d|policy.allows(d["function"]["name"].as_str().unwrap_or_default()));
     if !lsp::available(plugin_cfg.setting_str("lsp_servers"),&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
     let mut catalog=if policy.reuse_context(){context::Catalog::new(defs,&plugin_cfg)}
@@ -1010,35 +1008,37 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     let model = model.filter(|m| !m.trim().is_empty()).ok_or("请先选择模型网关中的模型")?;
     let live_turn=if remote {None} else {Some(user_input::LiveTurn::begin(&session.id)?)};
     let mut turns = load(&state.config_path, &session.id)?;
+    let mut transcript = TranscriptWriter::new(&turns);
     let user_id = format!("{}-{}", session.id, now_ms());
     let assistant_id = format!("{user_id}-assistant");
     let _ = plugins::gateway::warm_context_window(&state.http, &cfg, model).await;
+    let lumen_cfg=plugins::lumen::context_config(state).await?;
     let budget = context::Budget::for_model(&cfg,model);
-    let lumen_scope = if !cfg.is_plugin_disabled("lumen") {
+    let lumen_scope = if state.package_registry.get("lumen").is_some() {
         let root = root.clone();
         Some(tokio::task::spawn_blocking(move || super::project_arch::features::scope(&root))
             .await.map_err(|e| e.to_string())?)
     } else { None };
     let lumen_prior = lumen_scope.as_ref().map(|s|
-        plugins::lumen::aureole::checked_state(&state.config_path,&session.id,s)).transpose()?;
+        plugins::lumen::aureole::checked_state(state,&session.id,s)).transpose()?;
     let binding = context::prefix::fingerprint((
         &session.id, &session.cwd, model, thinking, effective_mode, collaboration_mode, terminal,
         &catalog.active, plugins::gateway::context_route(&cfg, model), lumen_scope.as_ref().map(|scope| &scope.view_id),
-        plugins::mirage::is_enabled_for_target(&cfg, "native"), policy.instructions(),
+        state.package_registry.get("mirage").map(|p|p.generation), policy.instructions(),
     ));
     let previous = context::prefix::take(&session.id)
         .filter(|p| policy.reuse_context() && p.accepts(binding));
-    let context::Prepared {mut messages, mut history, initial, mut updates} = context::messages(state,&cfg,session,prompt,&turns,effective_mode,collaboration_mode,goal,policy.instructions(),true,budget,trace,
+    let context::Prepared {mut messages, mut history, initial, mut updates} = context::messages(state,session,prompt,&turns,effective_mode,collaboration_mode,goal,policy.instructions(),true,budget,lumen_cfg.max_prompt_chars,trace,
         lumen_scope.as_ref().map(|s|(s,lumen_prior.as_ref())), previous).await?;
     if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
     }
     turns.push(turn("user", user_id.clone(), vec![text_block(prompt)]));
     turns.push(turn("assistant", assistant_id, Vec::new()));
-    save(&state.config_path,&session.id,&turns)?;
+    transcript.save(&state.config_path,&session.id,&turns)?;
     let mut checkpoint = match (lumen_scope.as_ref(), lumen_prior.as_ref()) {
         (Some(scope),Some(_)) => Some(plugins::lumen::aureole::TurnCheckpoint::begin(
-            &state.config_path,&session.id,scope.clone(),&user_id,cfg.lumen().max_trail_items)?),
+            state,&session.id,scope.clone(),&user_id,lumen_cfg.max_trail_items)?),
         _ => None,
     };
     if remote && checkpoint.is_some(){worker::event("checkpoint",json!({"turn_id":user_id}));}
@@ -1046,20 +1046,20 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         cp.save_prompt(snapshot)?;
     }
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
-        budget.window,cfg.lumen().aster_compaction_percent,true));
+        budget.window,lumen_cfg.aster_compaction_percent,true));
     let mut compacted = false;
     // Some(false): the current agent is about to write before trimming.
     // Some(true): the request was already over its window, so it was trimmed
     // first and the frozen snapshot must be refreshed after the write.
     let mut lumen_hook_pending: Option<bool> = None;
     let normal = true;
-    let hook_prompt = if normal { crate::agent_hooks::LUMEN_NORMAL_COMPACTION_HOOK } else { crate::agent_hooks::LUMEN_COMPACTION_HOOK };
+    let hook_prompt=lumen_cfg.write_hook.as_str();
     let apply_compaction = |compactor: &mut context::compaction::Compactor, messages: &mut Vec<Value>,
         defs: &[Value], history: &mut context::History, turns: &[HerdrTurn],
         scope: &super::project_arch::features::Scope, cp: &plugins::lumen::aureole::TurnCheckpoint,
         refresh: bool| -> Result<bool, String> {
-        let limit = if normal { budget.lumen } else { budget.lumen.min(cfg.lumen().max_prompt_chars) };
-        let candidate = history.candidate(&state.config_path,&session.id,scope,turns,prompt,limit,normal)?;
+        let limit = if normal { budget.lumen } else { budget.lumen.min(lumen_cfg.max_prompt_chars) };
+        let candidate = history.candidate(state,&session.id,scope,turns,prompt,limit,normal)?;
         let trimmed = compactor.compact(messages,defs,model,thinking,trace,Some(&mut *history));
         if trimmed || refresh {
             history.commit(candidate,limit,trace,messages,cp,&user_id,normal)?;
@@ -1094,10 +1094,10 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if turns.last().is_some_and(|t|t.role=="assistant" && t.blocks.is_empty()){turns.pop();}
             turns.push(turn("user",note_id.clone(),vec![text_block(&content)]));
             turns.push(turn("assistant",format!("{note_id}-assistant"),Vec::new()));
-            save(&state.config_path,&session.id,&turns)?;
+            transcript.save(&state.config_path,&session.id,&turns)?;
         }
         let sink = Sink { trace, round, app, sid: &session.id, round_id: format!("{user_id}-{round}"),stream_assistant:true,terminal,remote,actual_model:Default::default(),actual_thinking:Default::default(),estimated_request:AtomicUsize::new(0) };
-        if compactor.is_some() && state.config.read().await.plugins.is_plugin_disabled("lumen") {
+        if compactor.is_some() && state.package_registry.get("lumen").is_none() {
             compactor=None;
             catalog.disable_lumen();
             if let Some(mut cp)=checkpoint.take() {cp.suspend();}
@@ -1123,7 +1123,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 }
                 if needs_compaction {
                     let write_requested = normal
-                        && crate::agent_hooks::lumen_write_hook(&cfg, catalog.available("lumen_update_state"));
+                        && (!hook_prompt.is_empty() && catalog.available("lumen_update_state"));
                     if write_requested {
                         messages.push(json!({"role":"system","content":hook_prompt}));
                         if compactor.fits_window(&messages,defs,model,thinking) {
@@ -1152,7 +1152,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 }
             }
         } else if compactor.is_none() {
-            if history.has_replay() && context::compaction::Compactor::new(budget.window, cfg.lumen().aster_compaction_percent, false)
+            if history.has_replay() && context::compaction::Compactor::new(budget.window, lumen_cfg.aster_compaction_percent, false)
                 .should_compact(&messages,defs,model,thinking) {
                 history.reduce_replay(&mut messages,&turns,budget.history,&mut updates,prompt,terminal);
             }
@@ -1183,11 +1183,8 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if !(if remote {worker::finish_if_empty()?} else {live_turn.as_ref().unwrap().finish_if_empty()}) {
                 continue;
             }
-            if remote && matches!(policy, RunPolicy::Normal) && plugins::spark::native_boost_enabled(&state.config.read().await.plugins) {
-                worker::spark_context(plugins::spark::BoostContext {
-                    model: model.to_owned(), thinking: thinking.map(str::to_owned),
-                    messages: messages.clone(), tools: defs.clone(),
-                });
+            if remote && matches!(policy, RunPolicy::Normal) && worker::capture_requested() {
+                worker::request_snapshot(json!({"model":model,"thinking":thinking,"messages":messages,"tools":defs}));
             }
             // If the agent finished without further tool calls, complete the
             // pending compaction locally rather than making another model call.
@@ -1208,7 +1205,10 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 .and_then(|v|if tc.name=="update_plan"{context::validated_plan(&v)}else{Ok(v)});
             // Native traces persist only bounded routing/operation metadata,
             // never full file contents, command arguments, or retrieval output.
-            let saved_args = if tc.name == "request_user_input" {
+            let plan = (tc.name == "update_plan").then(||args.as_ref().ok().cloned()).flatten();
+            let saved_args = if let Some(validated) = &plan {
+                validated.to_string()
+            } else if tc.name == "request_user_input" {
                 args.as_ref().ok().map(user_input::format_questions_preview).unwrap_or_else(|| "{}".into())
             } else {
                 args.as_ref().ok().map(|args| json!({
@@ -1216,8 +1216,8 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 }).to_string()).unwrap_or_else(||"{}".into())
             };
             turns.last_mut().unwrap().blocks.push(tool_block("tool_use",&id,&tc.name,Some(saved_args),None,false));
-            save(&state.config_path,&session.id,&turns)?;
-            if checkpoint.is_some() && state.config.read().await.plugins.is_plugin_disabled("lumen") {
+            transcript.save(&state.config_path,&session.id,&turns)?;
+            if checkpoint.is_some() && state.package_registry.get("lumen").is_none() {
                 if let Some(mut cp)=checkpoint.take() { cp.suspend(); }
             }
             if let Some(cp) = &checkpoint {
@@ -1261,17 +1261,12 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                         .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok()).unwrap_or_default();
                     if let Some(path) = result["path"].as_str().filter(|_|crate::plugins::trail::provenance::enabled(state)) {
                         let attribution = crate::plugins::trail::provenance::record(
-                            &state.config_path, &session.cwd, path, "native",
+                            state, &session.cwd, path, "native",
                             response_reported_model.clone(), Some(response_requested_model.clone()),
                             &session.id, turns.last().map(|t| t.id.clone()), &id, hashes, "atomic_write");
                         if let Some(source) = attribution {
                             trail_files.push(json!({"path":path,"kind":result["kind"].as_str().unwrap_or("update"),"attribution":source}));
-                            if let Some(block) = turns.last_mut().and_then(|turn| turn.blocks.last_mut()) {
-                                let mut preview: Value = block.input_preview.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| json!({}));
-                                preview["path"] = json!(path);
-                                preview["attribution"] = source;
-                                block.input_preview = Some(preview.to_string());
-                            }
+
                         }
                     }
                     text = result.to_string();
@@ -1280,20 +1275,10 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if tc.name=="write_file"&&!error{successful_writes+=1;}
             if matches!(tc.name.as_str(),"write_file"|"run_command")&&error{mutation_errors+=1;}
             if tc.name=="iris_render"&&!error{successful_iris+=1;}
-            if tc.name=="update_plan" && !error {
-                let raw_plan = if tc.arguments.trim().is_empty() { "{}" } else { tc.arguments.as_str() };
-                if let Some(validated) = serde_json::from_str::<Value>(raw_plan).ok()
-                    .and_then(|v| context::validated_plan(&v).ok())
-                {
-                    if let Some(block) = turns.last_mut().and_then(|t| t.blocks.last_mut()) {
-                        block.input_preview = Some(validated.to_string());
-                    }
-                    latest_plan=validated["steps"].clone();
-                    emit_turn(app,remote,&session.id,"plan","",json!({"plan":latest_plan}));
-                    if terminal {
-                        tui::show_plan(&validated);
-                    }
-                }
+            if let Some(validated) = plan.filter(|_|!error) {
+                latest_plan=validated["steps"].clone();
+                emit_turn(app,remote,&session.id,"plan","",json!({"plan":latest_plan}));
+                if terminal { tui::show_plan(&validated); }
             }
             trace.stage("Aureole 工具",&tc.name,if error{"error"}else{"active"},text.chars().count(),if error{"调用失败"}else{"调用成功"},None);
             emit_turn(app,remote,&session.id,"tool",&text,json!({"phase":"end","toolCallId":id,"toolName":tc.name,"isError":error,"files":trail_files}));
@@ -1304,6 +1289,9 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 "工具未执行或执行失败（详情见本轮回复）".into()
             } else if tc.name == "request_user_input" {
                 user_input::format_answers_preview(ui_args.as_ref(), &text)
+            } else if let Some(file)=trail_files.first() {
+                // Attribution becomes known only after the write succeeded.
+                file.to_string()
             } else if tc.name == "mirage_search" && policy.reuse_context() {
                 // This is an explicit memory retrieval, kept in the transcript
                 // so a subsequent turn can use it without querying again.
@@ -1312,8 +1300,8 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 "原生工具已执行（中间输出未持久化）".into()
             };
             turns.last_mut().unwrap().blocks.push(tool_block("tool_result",&id,&tc.name,None,Some(result_preview),error));
-            save(&state.config_path,&session.id,&turns)?;
-            if checkpoint.is_some() && state.config.read().await.plugins.is_plugin_disabled("lumen") {
+            transcript.save(&state.config_path,&session.id,&turns)?;
+            if checkpoint.is_some() && state.package_registry.get("lumen").is_none() {
                 if let Some(mut cp)=checkpoint.take() { cp.suspend(); }
             }
             if let Some(cp) = &checkpoint {
@@ -1336,7 +1324,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             }
         }
     }
-    save(&state.config_path,&session.id,&turns)?;
+    transcript.save(&state.config_path,&session.id,&turns)?;
     if policy.reuse_context() {
         let prefix = context::prefix::Prefix::capture(binding, &turns, messages, updates, terminal);
         if remote { worker::return_prefix(prefix); }
@@ -1352,7 +1340,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         "agent_session_id":session.id,"duration_ms":started.elapsed().as_millis() as u64,"mode":"native-tools",
         "successful_writes":successful_writes,"mutation_errors":mutation_errors,"successful_iris":successful_iris,"plan":latest_plan}))
     }.await;
-    if checkpoint.is_some() && state.config.read().await.plugins.is_plugin_disabled("lumen") {
+    if checkpoint.is_some() && state.package_registry.get("lumen").is_none() {
         if let Some(mut cp)=checkpoint.take() { cp.suspend(); }
     }
     if let Some(cp) = &mut checkpoint {
@@ -1405,22 +1393,23 @@ async fn headless_inner(
     let cwd = root.to_string_lossy();
     let model = match model {
         Some(m) if !m.trim().is_empty() => m.to_string(),
-        _ => state.stella_state.read().await.brain_model.clone(),
+        _ => crate::commands::stella::collaboration_snapshot(&state,&["brain_model"]).await?.brain_model.clone(),
     };
     if model.trim().is_empty() { return Err("请先选择 Aureole 协作模型或 Stella 模型".into()); }
     let session = AgentChatSession { agent:"native".into(), cwd:cwd.into(), ..Default::default() };
     let mut defs=headless_defs(&plugin_cfg)?;
     if !lsp::available(plugin_cfg.setting_str("lsp_servers"),&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}
     let _ = plugins::gateway::warm_context_window(&state.http, &cfg, &model).await;
+    let lumen_cfg=plugins::lumen::context_config(state).await?;
     let budget = context::Budget::for_model(&cfg,&model);
-    let lumen_scope = if !cfg.is_plugin_disabled("lumen") {
+    let lumen_scope = if state.package_registry.get("lumen").is_some() {
         Some(tokio::task::spawn_blocking(move || super::project_arch::features::scope(&root))
             .await.map_err(|e| e.to_string())?)
     } else { None };
-    let context::Prepared {mut messages, ..} = context::messages(state,&cfg,&session,prompt,&[],"readonly","default","",None,false,budget,trace,
+    let context::Prepared {mut messages, ..} = context::messages(state,&session,prompt,&[],"readonly","default","",None,false,budget,lumen_cfg.max_prompt_chars,trace,
         lumen_scope.as_ref().map(|s|(s,None)), None).await?;
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
-        budget.window,cfg.lumen().aster_compaction_percent,false));
+        budget.window,lumen_cfg.aster_compaction_percent,false));
     for round in 0usize.. {
         let sink = Sink { trace, round, app: None, sid: "", round_id: String::new(), stream_assistant:false, terminal:false, remote:false, actual_model:Default::default(), actual_thinking:Default::default(), estimated_request:AtomicUsize::new(0) };
         if let Some(c)=&mut compactor {
@@ -1452,4 +1441,33 @@ async fn headless_inner(
         }
     }
     unreachable!("open-ended range")
+}
+
+#[cfg(test)]
+#[test]
+fn committed_transcript_survives_replay_and_rejects_stale_or_mutated_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config.json");
+    let id = "chat-append";
+    let mut history=vec![];
+    let mut writer=TranscriptWriter::new(&history);
+    history.push(turn("user","q".into(), vec![text_block("first")]));
+    history.push(turn("assistant","a".into(),vec![]));
+    writer.save(&config,id,&history).unwrap();
+    assert_eq!(load(&config,id).unwrap(),history[..1]);
+    history[1].blocks.push(tool_block("tool_use","call","write_file",Some("original".into()),None,false));
+    writer.save(&config,id,&history).unwrap();
+    let mut changed=history.clone();
+    changed[1].blocks[0].input_preview=Some("rewritten".into());
+    assert!(writer.save(&config,id,&changed).is_err());
+    history[1].blocks.push(tool_block("tool_result","call","write_file",None,Some("receipt".into()),false));
+    writer.save(&config,id,&history).unwrap();
+    let mut stale=TranscriptWriter::new(&history);
+    let mut damaged=history.clone();
+    damaged[0].blocks.clear();
+    assert!(stale.save(&config,id,&damaged).is_err());
+    assert_eq!(load(&config,id).unwrap(),history);
+    delete(&config,id).unwrap();
+    assert!(writer.save(&config,id,&history).is_err());
+    assert!(load(&config,id).unwrap().is_empty());
 }

@@ -58,52 +58,20 @@ pub struct RegistryInstall {
     pub env: std::collections::BTreeMap<String, String>,
 }
 
-/// Official distributions that provide a connection for an existing plugin.
-pub const AGENT_REGISTRY_IDS: &[(&str, &str)] = &[
-    ("agent-codex", "codex-acp"),
-    ("agent-claude", "claude-acp"),
-    ("agent-pi", "pi-acp"),
-    ("agent-agy", "antigravity-acp"),
-];
-
-impl CustomAgent {
-    pub fn registry_plugin(&self) -> Option<&'static str> {
-        let registration = self.adapter.as_ref()?.registry.as_ref()?;
-        AGENT_REGISTRY_IDS.iter().find(|(_, id)| *id == registration.id).map(|(plugin, _)| *plugin)
-    }
-}
-
 impl HubConfig {
-    pub(crate) fn install_agent_package(&mut self, package: crate::plugins::agents::AgentPackage) -> Result<(), String> {
-        use crate::plugins::agents;
-        let spec = agents::external_spec(&package.id).ok_or("不是可下载的 Agent 适配器")?;
-        package.validate(spec)?;
-        if !self.plugins.is_plugin_installed(spec.plugin_id) {
-            self.plugins.installed_agent_packages.insert(package.id.clone(), package);
-            self.plugins.set_agent_plugin_enabled(spec.agent_key, true);
-            self.agent_disabled.retain(|d| agents::canonical_key(d) != Some(spec.agent_key));
-        }
-        Ok(())
+    pub(crate) fn agent_registry_ids(&self)->std::collections::BTreeMap<String,String>{
+        self.plugins.package_registry().into_iter().flat_map(|r|r.all()).filter_map(|r|{
+            Some((r.id().to_owned(),r.manifest["agent"]["registryId"].as_str()?.to_owned()))
+        }).collect()
     }
-
-    pub(crate) fn remove_agent_package(&mut self, id: &str) -> Result<Vec<CustomAgent>, String> {
-        use crate::plugins::agents;
-        let spec = agents::external_spec(id).ok_or("该插件不可卸载")?;
-        let removed: Vec<_> = self.custom_agents.iter()
-            .filter(|a| a.registry_plugin() == Some(spec.plugin_id)).cloned().collect();
-        self.custom_agents.retain(|a| a.registry_plugin() != Some(spec.plugin_id));
-        self.agent_disabled.retain(|d| !removed.iter().any(|a| &a.id == d)
-            && agents::canonical_key(d) != Some(spec.agent_key));
-        self.plugins.installed_agent_packages.remove(id);
-        self.plugins.enabled_plugins.remove(id);
-        self.plugins.disabled_plugins.remove(id);
-        Ok(removed)
+    pub(crate) fn registry_plugin(&self,agent:&CustomAgent)->Option<String>{
+        let id=&agent.adapter.as_ref()?.registry.as_ref()?.id;
+        self.agent_registry_ids().into_iter().find(|(_,v)|v==id).map(|(k,_)|k)
     }
-
-    pub fn registry_connection(&self, key: &str) -> Option<&CustomAgent> {
-        let plugin = crate::plugins::agents::plugin_id_for(key)?;
-        self.custom_agents.iter().find(|a| a.registry_plugin() == Some(plugin)
-            && !self.agent_disabled.contains(&a.id))
+    pub(crate) fn registry_connection(&self,key:&str)->Option<&CustomAgent>{
+        let provider=crate::plugins::packages::adapters::from_registry(self.plugins.package_registry()?.as_ref(),key)?;
+        let id=provider.manifest["agent"]["registryId"].as_str()?;
+        self.custom_agents.iter().find(|a|a.adapter.as_ref().and_then(|p|p.registry.as_ref()).is_some_and(|r|r.id==id) && !self.agent_disabled.contains(&a.id))
     }
 }
 
@@ -123,6 +91,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub config: RwLock<HubConfig>,
     pub config_path: PathBuf,
+    pub package_registry: std::sync::Arc<astrism_plugin_host::Registry>,
     pub plugin_events: crate::plugins::PluginEvents,
     pub window_state_path: PathBuf,
     pub last_maximized: AtomicBool,
@@ -130,10 +99,6 @@ pub struct AppState {
     pub agent_sessions_path: PathBuf,
     pub agent_sessions: RwLock<Vec<crate::commands::herdr::AgentChatSession>>,
     pub subagent_ext_path: PathBuf,
-    pub stella_state_path: PathBuf,
-    pub stella_state: RwLock<StellaState>,
-    pub mirage_state_path: PathBuf,
-    pub mirage_state: RwLock<crate::plugins::mirage::MirageState>,
     pub mcp: Option<std::sync::Arc<crate::mcp_bridge::McpBridge>>,
 }
 
@@ -675,7 +640,7 @@ pub struct HerdrSession {
     pub raw: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HerdrTurnBlock {
     pub block_type: String,
     pub text: Option<String>,
@@ -686,7 +651,7 @@ pub struct HerdrTurnBlock {
     pub is_error: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HerdrTurn {
     pub id: String,
     pub role: String,
@@ -726,26 +691,11 @@ mod market_tests {
     use super::*;
 
     #[test]
-    fn agent_package_install_and_removal_preserve_settings() {
-        let mut cfg = HubConfig::default();
-        for spec in crate::plugins::agents::ALL_SPECS.iter().filter(|s| !s.is_in_process()) {
-            assert!(!cfg.plugins.is_plugin_installed(spec.plugin_id));
-        }
-        assert!(cfg.plugins.is_plugin_installed("agent-native"));
-        let mut package: crate::plugins::agents::AgentPackage = serde_json::from_str(
-            include_str!("../../market/agent-kimi/package-v1.json")).unwrap();
-        // Package data can evolve without an equality lock to compiled metadata.
-        package.version = "1.1.0".into();
-        package.definition.as_mut().unwrap()["permissions"][0]["label"] = "更新的选项".into();
-        cfg.install_agent_package(package).unwrap();
-        cfg.plugins.agents.kimi.cli_path = "custom-kimi".into();
-        let mut cfg: HubConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert!(crate::plugins::require_agent(&cfg.plugins, "kimi").is_ok());
-        assert_eq!(cfg.plugins.installed_agent_packages["agent-kimi"]
-            .definition.as_ref().unwrap()["permissions"][0]["label"], "更新的选项");
-        cfg.remove_agent_package("agent-kimi").unwrap();
-        let cfg: HubConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert!(crate::plugins::require_agent(&cfg.plugins, "kimi").is_err());
-        assert_eq!(cfg.plugins.agents.kimi.cli_path, "custom-kimi");
+    fn previously_saved_agent_configuration_remains_readable_without_the_adapter() {
+        let original=serde_json::json!({"agents":{"independent-cli":{"cli_path":"/tmp/custom-cli"}}});
+        let cfg:HubConfig=serde_json::from_value(original).unwrap();
+        assert_eq!(cfg.plugins.agent_config("independent-cli").cli_path,"/tmp/custom-cli");
+        let saved=serde_json::to_value(cfg).unwrap();
+        assert_eq!(saved["agents"]["independent-cli"]["cli_path"],"/tmp/custom-cli");
     }
 }

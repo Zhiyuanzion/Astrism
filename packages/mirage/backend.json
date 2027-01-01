@@ -1,0 +1,82 @@
+{
+  "build": {
+    "manifest": "packages/mirage/Cargo.toml",
+    "bin": "mirage"
+  },
+  "backend": {
+    "program": "bin/mirage",
+    "commands": [
+      "state",
+      "search",
+      "dreamNow",
+      "saveSummary",
+      "upsertItem",
+      "deleteItem",
+      "togglePin",
+      "setAgentPolicies",
+      "setTuning",
+      "previewPrompt",
+      "importLegacy",
+      "reset",
+      "sleepConsolidate"
+    ],
+    "services": [
+      "sleep.preview",
+      "stella.takeover",
+      "stella.memory",
+      "stella.index",
+      "context.index",
+      "context.enabled",
+      "stella.recall"
+    ],
+    "host": [
+      "session.list",
+      "agent.list",
+      "plugins.list",
+      "plugin.service",
+      "transcript.list",
+      "transcript.read",
+      "model.chat",
+      "model.synthesize",
+      "settings.patch",
+      "emit"
+    ],
+    "background": true,
+    "activate": true
+  },
+  "tools": [
+    {
+      "name": "mirage_search",
+      "description": "在 Mirage 长期记忆中执行本地零依赖混合检索（中英文混合分词 + BM25 + 时间衰减 + 置顶/置信度加权），返回排序后的记忆命中列表。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "检索关键词或自然语言问题"
+          },
+          "scope": {
+            "type": "string",
+            "description": "可选作用域过滤（如 global / stella / codex / claude）"
+          },
+          "category": {
+            "type": "string",
+            "description": "可选分类过滤"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "返回最大条数（默认 10）"
+          }
+        },
+        "additionalProperties": false
+      },
+      "readOnly": true,
+      "confirmation": false
+    }
+  ]
+}

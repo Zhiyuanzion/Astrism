@@ -62,14 +62,6 @@ struct Message {
     end: u64,
 }
 
-// Exclude thinking, tool input/results, attachments, command metadata and
-// duplicate event_msg records even if they contain the requested phrase.
-fn prose(format: &str, line: &str, end: u64) -> Option<Message> {
-    let spec = super::transcript_spec(format)?;
-    let (role, text, timestamp) = (spec.prose_line)(line)?;
-    Some(Message { role, text, timestamp, end })
-}
-
 fn snippet(text: &str, needle: &str) -> Option<String> {
     let lower = text.to_lowercase();
     let offset = lower.find(needle)?;
@@ -124,39 +116,27 @@ fn read_page(
     }
     let valid = &bytes[skip..];
     let mut cursor = end;
-    let mut consume = |line: Option<&str>, size: usize| {
-        let record_end = cursor;
-        cursor -= size as u64;
-        let Some(line) = line else {
-            page.skipped = true;
-            return false;
-        };
-        let Some(mut message) = prose(agent, line.trim(), record_end) else {
-            return false;
-        };
-        if let Some(q) = needle {
-            let Some(excerpt) = snippet(&message.text, q) else {
-                return false;
-            };
-            message.text = excerpt;
+
+    let spec=super::transcript_spec(agent)?;
+    let records:Vec<_>=valid.split_inclusive(|&b|b==b'\n').rev().collect();
+    let lines:Vec<_>=records.iter().map(|line|std::str::from_utf8(line).unwrap_or_default().trim()).collect();
+    let decoded:Vec<Option<(String,String,Option<String>)>>=super::call(&spec,"prose",serde_json::json!({"lines":lines}))?;
+    if decoded.len()!=records.len(){return None}
+    for (record,decoded) in records.into_iter().zip(decoded){
+        let record_end=cursor;
+        cursor-=record.len() as u64;
+        if std::str::from_utf8(record).is_err(){page.skipped=true;}
+        let Some((role,text,timestamp))=decoded else{continue};
+        let mut message=Message{role,text,timestamp,end:record_end};
+        if let Some(q)=needle{
+            let Some(excerpt)=snippet(&message.text,q)else{continue};
+            message.text=excerpt;
         }
         page.messages.push(message);
-        if needle.is_some() || page.messages.len() >= MAX_MESSAGES {
-            before = cursor;
-            return true;
+        if needle.is_some()||page.messages.len()>=MAX_MESSAGES{
+            before=cursor;
+            break;
         }
-        false
-    };
-    if let Ok(text) = std::str::from_utf8(valid) {
-        text.split_inclusive('\n')
-            .rev()
-            .any(|s| consume(Some(s), s.len()));
-    } else {
-        // Keep exact offsets even if a writer stopped in the middle of a character.
-        valid
-            .split_inclusive(|&b| b == b'\n')
-            .rev()
-            .any(|s| consume(std::str::from_utf8(s).ok(), s.len()));
     }
     page.messages.reverse();
     page.before = (before > 0).then_some(before);

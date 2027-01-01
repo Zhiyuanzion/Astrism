@@ -1,0 +1,102 @@
+@import url("./identity.css");
+/* settings-controls.css */
+/* Codex Ultra / Persistent / Fast Mode trigger badges & popover row */
+.mtp-fast-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  color: var(--ink);
+  flex: none;
+  margin-right: -1px;
+}
+.mtp-fast-badge svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+.mtp-fast-badge[hidden] {
+  display: none;
+}
+.codex-fast-fallback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.codex-fast-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin-left: -2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex: none;
+  transition: color 160ms var(--ease);
+}
+.codex-fast-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.codex-fast-btn svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  transition: fill 160ms var(--ease), stroke-width 160ms var(--ease);
+}
+.codex-fast-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+.codex-fast-btn[aria-checked="true"] {
+  color: #0067c0;
+}
+.codex-fast-btn[aria-checked="true"] svg path {
+  fill: currentColor;
+  stroke-width: 1.2;
+}
+.codex-fast-btn[aria-checked="true"]:hover:not(:disabled) {
+  color: #005a9e;
+}
+:root[data-theme="dark"] .codex-fast-btn[aria-checked="true"] {
+  color: #60a5fa;
+}
+:root[data-theme="dark"] .codex-fast-btn[aria-checked="true"]:hover:not(:disabled) {
+  color: #93c5fd;
+}
+@media (prefers-color-scheme: dark) {
+:root[data-theme="auto"] .codex-fast-btn[aria-checked="true"] {
+    color: #60a5fa;
+  }:root[data-theme="auto"] .codex-fast-btn[aria-checked="true"]:hover:not(:disabled) {
+    color: #93c5fd;
+  }
+}
+.codex-fast-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.codex-fast-btn:focus-visible {
+  outline: 2px solid rgba(0, 103, 192, 0.65);
+  outline-offset: 2px;
+}
+
+/* galaxia-panel.css */
+:root {
+  --tone-codex-fg: var(--blue);
+  --tone-codex-bg: var(--blue-soft);
+}
+
+[data-agent-tone="codex"] { --agent-fg: var(--tone-codex-fg); --agent-bg: var(--tone-codex-bg); }

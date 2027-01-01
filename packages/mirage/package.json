@@ -1,0 +1,131 @@
+{
+  "id": "mirage",
+  "name": "Mirage 记忆",
+  "version": "2.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "长期记忆",
+  "icon": "mirage",
+  "accent": "violet",
+  "description": "Mirage 长期记忆与零依赖本地混合检索：扫描 Stella 主控对话、Galaxia 协作与本地 Agent 会话自动合成活体用户画像，内置中英文 BM25 + 时间衰减 + 置顶/置信度加权检索引擎。",
+  "permissions": [
+    "view",
+    "settings",
+    "metrics",
+    "search",
+    "commands",
+    "native",
+    "events",
+    "services",
+    "workspace",
+    "poll",
+    "copy"
+  ],
+  "commands": [
+    "state",
+    "search",
+    "dreamNow",
+    "saveSummary",
+    "upsertItem",
+    "deleteItem",
+    "togglePin",
+    "setAgentPolicies",
+    "setTuning",
+    "previewPrompt",
+    "importLegacy",
+    "reset"
+  ],
+  "events": [
+    "mirage-updated"
+  ],
+  "services": [
+    "mirage"
+  ],
+  "fields": [
+    {
+      "key": "takeover_nexus",
+      "label": "接管 Stella 记忆与 MEMORY.md (true/false)",
+      "type": "text",
+      "default": "true",
+      "placeholder": "true 或 false"
+    },
+    {
+      "key": "unified_memory",
+      "label": "注入跨 Agent 近期交接简报 (true/false)",
+      "type": "text",
+      "default": "true",
+      "placeholder": "true 或 false"
+    },
+    {
+      "key": "synthesis_provider",
+      "inlineHint": true,
+      "label": "合成提供方",
+      "hint": "输入 Agent ID（已安装的内置或自定义适配器），或 magpie（Astrism 模型网关）、qoder（Qoder CN）、codebuddy。CLI 合成使用独立的持久会话。",
+      "type": "text",
+      "default": "magpie"
+    },
+    {
+      "key": "synthesis_cli_path",
+      "label": "CLI 可执行文件",
+      "hint": "留空使用所选 Agent 已有连接配置，Qoder CN / CodeBuddy 自动发现。指定路径时，程序须支持 print/JSON 与 resume 协议。",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "synthesis_cli_model",
+      "picker": "agent-model",
+      "label": "CLI 模型（可选）",
+      "hint": "只用于 CLI 提供方，按其官方客户端支持的模型名称填写；留空使用 CLI 默认模型。",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "synthesis_model",
+      "label": "Magpie 合成模型",
+      "type": "text",
+      "picker": "gateway-model",
+      "default": "",
+      "placeholder": "留空默认跟随 Stella 主脑"
+    },
+    {
+      "key": "auto_dream_minutes",
+      "label": "自动巩固间隔（分钟，0 为仅手动）",
+      "type": "number",
+      "min": 0,
+      "max": 1440,
+      "default": 30
+    },
+    {
+      "key": "scan_agent_logs",
+      "label": "扫描本地 Agent 会话记录 (true/false)",
+      "type": "text",
+      "default": "true",
+      "placeholder": "true 或 false"
+    },
+    {
+      "key": "max_prompt_chars",
+      "label": "单次注入最大字符预算",
+      "type": "number",
+      "min": 400,
+      "max": 16000,
+      "default": 2000
+    },
+    {
+      "key": "default_for_custom",
+      "label": "自定义 Agent 默认启用记忆 (true/false)",
+      "type": "text",
+      "default": "false",
+      "placeholder": "true 或 false"
+    }
+  ],
+  "firstInstall": true,
+  "entry": "index.js",
+  "logo": "icon.svg",
+  "style": "style.css",
+  "modules": {
+    "memory-cloud": "memory-cloud.js"
+  },
+  "uiIncludes": [
+    "galaxia/galaxia-prism.js"
+  ]
+}

@@ -1,0 +1,155 @@
+{
+  "agent": {
+    "key": "omp",
+    "aliases": [
+      "oh-my-pi",
+      "oh my pi"
+    ],
+    "dispatchKey": "omp",
+    "galaxiaAgentType": "custom:omp",
+    "magpieId": "omp",
+    "displayName": "OMP",
+    "fullName": "OMP",
+    "mcpTransport": "env",
+    "definition": {
+      "permissions": [
+        {
+          "value": "inherit",
+          "label": "跟随 CLI",
+          "hint": "沿用 OMP 本机权限与工具配置。",
+          "danger": false
+        },
+        {
+          "value": "readonly",
+          "label": "只读",
+          "hint": "切入 OMP 原生 ACP plan 模式，仅做只读分析与规划。",
+          "danger": false
+        },
+        {
+          "value": "standard",
+          "label": "标准",
+          "hint": "传入 --approval-mode=write，写入与命令执行经 ACP 审批。",
+          "danger": false
+        },
+        {
+          "value": "yolo",
+          "label": "自动执行",
+          "hint": "传入 --auto-approve，自动放行全部工具调用。仅用于可信任务。",
+          "danger": true,
+          "confirmMessage": "启用自动执行后，OMP 将放宽工具执行限制。此选择将在重启后保留。确定启用？"
+        }
+      ],
+      "thinkingLevels": [
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "thinkingEmbedded": false,
+      "supportsApprovals": true,
+      "supportsStreaming": true,
+      "supportsContinue": true,
+      "continueRequiresCwd": true,
+      "supportsSteer": true,
+      "supportsAttachments": true,
+      "maxImageBytes": null,
+      "supportsNativeSystemPrompt": true,
+      "supportsCatalog": true,
+      "magpieMatchesAny": true,
+      "fields": [
+        {
+          "key": "permission_mode",
+          "label": "默认权限模式",
+          "type": "text",
+          "default": "",
+          "placeholder": "留空跟随 CLI（可选：inherit / readonly / standard / yolo）"
+        },
+        {
+          "key": "default_thinking",
+          "label": "默认思考等级",
+          "type": "text",
+          "default": "",
+          "placeholder": "留空跟随模型（可选：off / minimal / low / medium / high / xhigh）"
+        },
+        {
+          "key": "cli_path",
+          "label": "CLI 可执行文件路径",
+          "type": "text",
+          "default": "",
+          "placeholder": "留空自动探测 omp"
+        },
+        {
+          "key": "allowed_tools",
+          "label": "允许的工具",
+          "type": "text",
+          "default": "",
+          "placeholder": "逗号分隔的工具白名单，留空使用默认"
+        },
+        {
+          "key": "disallowed_tools",
+          "label": "禁用的工具",
+          "type": "text",
+          "default": "",
+          "placeholder": "逗号分隔的工具黑名单，留空不限制"
+        },
+        {
+          "key": "extra_args",
+          "label": "额外启动参数",
+          "type": "text",
+          "default": "",
+          "placeholder": "追加到 CLI 的额外参数，留空不追加"
+        }
+      ]
+    },
+    "transcript": {
+      "terminalMarkers": [
+        "@oh-my-pi",
+        "oh-my-pi"
+      ],
+      "terminalStems": [
+        "omp"
+      ],
+      "grouping": "Directory",
+      "stemMemberName": true,
+      "directFind": false,
+      "resumeFlags": [
+        "--session"
+      ]
+    },
+    "runtime": {
+      "escapesPositionalAtPrompt": true,
+      "groupsExternalUsageBySession": true,
+      "refillsMissingUsageParts": true,
+      "protocol": "stream",
+      "acpUsage": "turn",
+      "slashCommands": true,
+      "mentions": true,
+      "nativeAcp": {
+        "preferResume": true,
+        "reuseModeChanges": true,
+        "authMessage": "请先检查 OMP 本机模型与认证配置（~/.omp），再继续对话。",
+        "busyCode": "",
+        "busyMessage": "OMP 正在执行任务，当前消息未提交；可在任务结束后继续。",
+        "requiredMessage": "OMP 的 Astrism 对话需要原生 ACP，请检查已安装的 omp CLI 和连接设置",
+        "invalidLaunch": "OMP 原生 ACP 需要有效的 omp 可执行文件，且不支持 allowed_tools / disallowed_tools / extra_args，请使用 OMP 原生配置"
+      },
+      "rpcStreaming": true,
+      "rpcStripDoubleDash": true
+    }
+  },
+  "backend": {
+    "program": "bin/agent",
+    "commands": [
+      "capabilities"
+    ],
+    "host": [
+      "agent.event"
+    ]
+  },
+  "build": {
+    "manifest": "packages/adapter-runtime/Cargo.toml",
+    "bin": "agent-omp"
+  }
+}

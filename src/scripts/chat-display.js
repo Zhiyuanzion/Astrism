@@ -2,8 +2,7 @@ import { getService } from "./plugins/services.js";
 import { escapeHtml, subscribeStore } from "./store.js";
 import { showConfirmDialog } from "./ui-utils.js";
 import {
-  BUILTIN_AGENT_KEYS,
-  agentFallbackDescriptor,
+  agentKeys,
   canonicalAgentKey,
 } from "../plugins/agents/shared.js";
 
@@ -51,9 +50,7 @@ function resolveAccessDescriptor(agent, capabilities) {
   if (capabilities === null) return null;
   const key = agentServiceKey(agent);
   if (!key) return null;
-  const source = capabilities !== undefined ? capabilities : getAgentCapabilities(agent);
-  const fallback = capabilities === undefined ? agentFallbackDescriptor(key) : null;
-  const cap = source || fallback;
+  const cap = capabilities ?? getAgentCapabilities(agent);
   if (!cap) return null;
   const permissions = normalizePermissions(cap);
   if (!permissions.length) return null;
@@ -77,11 +74,6 @@ try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch { /* Use de
 export const chatDisplay = {};
 for (const [name, [, choices]] of Object.entries(GLOBAL_OPTIONS)) {
   chatDisplay[name] = Object.hasOwn(choices, saved?.[name]) ? saved[name] : Object.keys(choices)[0];
-}
-for (const key of BUILTIN_AGENT_KEYS) {
-  const def = agentFallbackDescriptor(key);
-  if (typeof saved?.[key] === "string" && saved[key]) chatDisplay[key] = saved[key];
-  else if (def?.permissions?.length) chatDisplay[key] = def.permissions[0].value;
 }
 if (saved && typeof saved === "object") {
   for (const [k, v] of Object.entries(saved)) {
@@ -439,20 +431,8 @@ function renderAgentAccessRow(parent, descriptor, signal) {
   parent.append(hint);
 }
 
-function collectActiveAgentDescriptors(pluginHostReady) {
-  const out = [];
-  for (const key of BUILTIN_AGENT_KEYS) {
-    const cap = getService("agent:" + key);
-    const descriptor = cap ? resolveAccessDescriptor(key, cap) : null;
-    if (descriptor) out.push(descriptor);
-  }
-  if (!out.length && !pluginHostReady) {
-    for (const key of BUILTIN_AGENT_KEYS) {
-      const descriptor = resolveAccessDescriptor(key, undefined);
-      if (descriptor) out.push(descriptor);
-    }
-  }
-  return out;
+function collectActiveAgentDescriptors() {
+  return agentKeys().map(key => resolveAccessDescriptor(key)).filter(Boolean);
 }
 
 export function initChatDisplay(host) {
@@ -465,12 +445,11 @@ export function initChatDisplay(host) {
   agentsSlot.dataset.chatDisplayAgents = "";
   host.append(agentsSlot);
 
-  let pluginHostReady = BUILTIN_AGENT_KEYS.some((k) => Boolean(getService("agent:" + k)));
   let agentRowsAbort = null;
   let lastAgentsSig = "";
 
   const paintAgentRows = () => {
-    const descriptors = collectActiveAgentDescriptors(pluginHostReady);
+    const descriptors = collectActiveAgentDescriptors();
     const sig = JSON.stringify(
       descriptors.map((d) => [d.key, d.label, d.permissions.map((p) => [p.value, p.label, p.hint, p.danger])]),
     );
@@ -487,7 +466,6 @@ export function initChatDisplay(host) {
   paintAgentRows();
   subscribeStore((topic) => {
     if (topic === "plugins" || String(topic).startsWith("plugin:agent:")) {
-      pluginHostReady = true;
       paintAgentRows();
     }
   });

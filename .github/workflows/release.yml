@@ -54,9 +54,29 @@ jobs:
       - name: Build Aureole console executable
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
 
+      - name: Build independent runtime packages and catalog
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $base = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}"
+            node tools/package-runtime.mjs --out dist --release-assets release-assets --base-url $base
+          } else {
+            node tools/package-runtime.mjs --out dist
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Tagged release ships core/default plugins as independent files plus the
+          # catalog; optional external adapters are remote package offers. Manual
+          # build artifacts keep a complete offline test distribution.
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $resources = @{"../dist/installer/plugins/"="plugins/"}
+          } else {
+            $resources = @{"../dist/plugins/"="plugins/"}
+          }
+          @{bundle=@{resources=$resources}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
+
       - name: Build Tauri installers (MSI & NSIS)
         working-directory: src-tauri
-        run: cargo tauri build -- --locked
+        run: cargo tauri build --config runtime-bundle.json -- --locked
 
       - name: Collect release assets & SHA256SUMS
         shell: pwsh
@@ -66,7 +86,9 @@ jobs:
 
           $exe = "src-tauri/target/release/astrism.exe"
           $worker = "src-tauri/target/release/aureole.exe"
-          Compress-Archive -Path $exe, $worker -DestinationPath "$out/astrism-aureole-windows-x64-portable.zip"
+          $pluginDir = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "dist/installer/plugins" } else { "dist/plugins" }
+          Compress-Archive -Path $exe, $worker, $pluginDir -DestinationPath "$out/astrism-aureole-windows-x64-portable.zip"
+          Compress-Archive -Path "dist/plugins" -DestinationPath "$out/astrism-plugins-windows-x64-offline.zip"
           Copy-Item $worker "$out/aureole.exe"
 
           $msiFiles = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue

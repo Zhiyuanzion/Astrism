@@ -1,0 +1,71 @@
+{
+  "id": "agent-native",
+  "name": "Aureole",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "本地代理",
+  "icon": "aster",
+  "logo": "assets/agents/aster.svg",
+  "accent": "blue",
+  "description": "独立的内置 Agent，通过 Astrism 模型网关选择模型，在应用中执行内置工具；不启动 CLI、Herdr 或 MCP 服务。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "native"
+  ],
+  "commands": [
+    "capabilities"
+  ],
+  "services": [
+    "agent:native"
+  ],
+  "fields": [
+    {
+      "key": "permission_mode",
+      "label": "默认权限模式",
+      "type": "text",
+      "default": "",
+      "placeholder": "留空采用逐次变更审批"
+    },
+    {
+      "key": "default_thinking",
+      "label": "默认思考等级",
+      "type": "text",
+      "default": "",
+      "placeholder": "留空跟随网关模型"
+    },
+    {
+      "key": "allowed_tools",
+      "label": "允许的工具",
+      "type": "text",
+      "default": "",
+      "placeholder": "逗号分隔的工具白名单，留空使用默认"
+    },
+    {
+      "key": "disallowed_tools",
+      "label": "禁用的工具",
+      "type": "text",
+      "default": "",
+      "placeholder": "逗号分隔的工具黑名单，留空不限制"
+    },
+    {
+      "key": "lsp_servers",
+      "label": "LSP 语言服务器（JSON）",
+      "type": "text",
+      "default": "",
+      "placeholder": "[{\"language\":\"rust\",\"extensions\":[\"rs\"],\"program\":\"rust-analyzer\",\"args\":[]}]",
+      "hint": "留空时自动识别 PATH 中常见语言服务器；可配置任意语言、程序路径或命令及参数。workspace 可省略（所有项目），也可为指定目录。项目内服务器和命令包装器均可使用。"
+    }
+  ],
+  "firstInstall": true,
+  "presentation": {
+    "shortName": "Aureole",
+    "theme": {
+      "color": "#6989b8",
+      "badge": "A"
+    },
+    "magpieMatchesAny": true
+  }
+}

@@ -42,14 +42,49 @@ async fn respond(stream: &mut tokio::net::TcpStream, delta: Value, finish: &str)
     stream.write_all(body.as_bytes()).await.unwrap();
 }
 
+// Test the installed runtime plugin, not a feature compiled into Aureole.
+// A CI job may supply its prebuilt dist; a standalone cargo test builds only the two packages it exercises.
+async fn install_plugins(config:&std::path::Path)->(std::sync::Arc<astrism_plugin_host::Registration>,std::sync::Arc<std::sync::Mutex<Option<Value>>>){
+    use astrism_plugin_host::{Registration, Registry, Store};
+    let root = config.parent().unwrap();
+    let dist = if let Some(dist) = std::env::var_os("ASTRISM_TEST_PLUGIN_DIST") {
+        std::path::PathBuf::from(dist)
+    } else {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dist = root.join("dist");
+        let target = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| repo.join("src-tauri/target")).join("runtime-fixtures");
+        let status = Command::new("node").current_dir(repo).arg("tools/package-runtime.mjs")
+            .args(["--only","polarizer,spark","--debug","--out"]).arg(&dist)
+            .arg("--target-dir").arg(target).status().await.unwrap();
+        assert!(status.success(),"Runtime package build failed");
+        dist
+    };
+    let store=Store{root:root.join("plugins"),dist};
+    let registry=Registry::default();
+    let sampled=std::sync::Arc::new(std::sync::Mutex::new(None));
+    for package in ["polarizer","spark"]{
+        let src=std::fs::read_to_string(store.dist.join(format!("plugins/packages/{package}.json"))).unwrap();
+        let sample=sampled.clone();
+        store.install_checked(&reqwest::Client::new(),&src,Some(true),&registry,|item|
+            Registration::new(item,&store.root,json!({"mode":"boost","agent_native":true}),config.to_owned(),false,
+                std::sync::Arc::new(move |_,_,method,p,_| {let sample=sample.clone();Box::pin(async move{
+                    if method!="model.chat"{return Err(format!("Unexpected callback {method}"));}
+                    *sample.lock().unwrap()=Some(p);Ok(json!({"content":"{\"prediction\":\"继续\"}","prompt_tokens":100,"cached_tokens":90}))
+                })}))
+        ).await.unwrap();
+    }
+    (registry.service("request.snapshot").unwrap(),sampled)
+}
+
 #[tokio::test]
 async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (snapshot,sampled)=install_plugins(&dir.path().join("config.json")).await;
     tokio::time::timeout(Duration::from_secs(60), async {
-        let dir = tempfile::TempDir::new().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let secret = "example-worker-secret-42";
-        let cfg=json!({"disabled_plugins":["lumen","mirage"],"enabled_plugins":["spark","polarizer"],
-            "spark":{"mode":"boost","agent_policies":{"native":true}},"gateway":{"providers":[
+        let cfg=json!({"disabled_plugins":["lumen","mirage"],"gateway":{"providers":[
             {"id":"fixture","name":"Fixture","url":format!("http://{}",listener.local_addr().unwrap()),"models":"fixture","token":"test-token"}
         ]}});
         let config=dir.path().join("config.json");
@@ -99,7 +134,9 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
             let mut data=[0u8;1];
             assert!(matches!(third.read(&mut data).await, Ok(0)|Err(_)));
         });
-        let mut turn=json!({"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
+        let capture=snapshot.call("service",json!({"service":"request.snapshot","params":{"op":"begin","session_id":"chat-native-test","agent":"native"}})).await.unwrap();
+        assert_eq!(capture,true);
+        let mut turn=json!({"capture_request":capture,"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
             "prompt":format!("Read fixture.txt. API_KEY={secret}"),"model":"provider/fixture/fixture","thinking":null,
             "mode":null,"collaboration_mode":"default","goal":"","policy":"Normal"});
         let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
@@ -126,11 +163,19 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
                 "event"=>{if msg["payload"]["content"]==format!("worker completed {secret}") {delta=true;}},
                 "trace"=>trace=true,
                 "prefix"=>turn["previous"]=msg["prefix"].clone(),
-                "spark_context"=>{
+                "request_snapshot"=>{
                     let expected=expected_rx.take().unwrap().await.unwrap();
                     assert_eq!(msg["context"]["model"],"provider/fixture/fixture");
                     assert_eq!(msg["context"]["messages"],expected["messages"]);
                     assert_eq!(msg["context"]["tools"],expected["tools"]);
+                    snapshot.call("service",json!({"service":"request.snapshot","params":{"op":"complete","session_id":"chat-native-test","agent":"native","context":msg["context"]}})).await.unwrap();
+                    let prediction=snapshot.call("command",json!({"command":"predict","params":{"session_id":"chat-native-test","agent":"native"}})).await.unwrap();
+                    assert_eq!(prediction["prediction"],"继续");assert_eq!(prediction["cached_tokens"],90);
+                    let request=sampled.lock().unwrap().take().unwrap();
+                    let messages=request["messages"].as_array().unwrap();
+                    assert_eq!(&messages[..messages.len()-1],expected["messages"].as_array().unwrap());
+                    assert_eq!(messages.last().unwrap()["role"],"user");
+                    assert_eq!(request["tools"],expected["tools"]);assert_eq!(request["model"],msg["context"]["model"]);
                     spark=true;
                 },
                 "done"=>{assert_eq!(msg["result"]["Ok"]["reply"],format!("worker completed {secret}"));break;},

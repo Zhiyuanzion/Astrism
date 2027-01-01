@@ -3,12 +3,7 @@
 //! No stored decisions, terminal scraping, command injection, or fallback to a
 //! less restrictive transport if one of these clients cannot start.
 pub mod acp;
-mod claude;
-#[path = "../../plugins/agents/codex/app_server.rs"]
-mod codex;
-pub(super) use codex::{codex_models, codex_turn};
-pub(super) mod fork;
-
+pub(super) mod package;
 use super::herdr::{find_agent_executable, AgentChatSession};
 use crate::models::now_ms;
 use serde::Serialize;
@@ -38,7 +33,7 @@ pub struct Card {
     action: String,
     detail: String,
     reason: String,
-    scope: &'static str,
+    scope: String,
     can_allow: bool,
     can_session: bool,
     created_ms: u64,
@@ -134,7 +129,7 @@ pub(crate) async fn native_consent(
         key: key.clone(), session_id: session.id.clone(), agent: session.agent.clone(),
         title: session.title.clone(), cwd: session.cwd.clone(), action: action.into(),
         detail: detail.into(), reason: "Aureole 请求执行此项变更".into(),
-        scope: "once", can_allow: true, can_session: false, created_ms: now,
+        scope: "once".into(), can_allow: true, can_session: false, created_ms: now,
     };
     PENDING.lock().map_err(|_| "审批状态不可用")?
         .insert(key.clone(), Entry { card, tx, submitting: false });
@@ -159,17 +154,7 @@ pub(crate) async fn native_consent(
     Ok(allow)
 }
 
-struct Request {
-    id: Value,
-    action: String,
-    detail: String,
-    reason: String,
-    cwd: Option<String>,
-    scope: &'static str,
-    session: Option<Value>,
-    accept: Option<Value>,
-    decline: Value,
-}
+use crate::commands::agents::wire::Request;
 
 struct Callback {
     key: String,
@@ -186,7 +171,7 @@ struct Turn<'a> {
     tx: mpsc::UnboundedSender<Decision>,
     outbox: Vec<Value>,
     /// Mirror of every `log` call so offline tests can assert on them.
-    logs: Vec<(&'static str, String, Value)>,
+    logs: Vec<(String, String, Value)>,
     declined: bool,
     blocked_reason: Option<String>,
     started: Instant,
@@ -199,7 +184,15 @@ impl<'a> Turn<'a> {
         }
     }
 
-    fn log(&mut self, kind: &'static str, content: &str, raw: Value) {
+    fn log(&mut self, kind: &str, content: &str, mut raw: Value) {
+        // Runtime adapters supply structured completion evidence; source attribution
+        // belongs to the installed Trail service, not a guess from terminal output.
+        if kind=="tool" && raw["phase"]=="end" && raw["isError"]!=true && raw["attributionContext"].is_object(){
+            if let Some(app)=self.app {
+                use tauri::Manager;
+                crate::plugins::trail::provenance::adapter_completion(&app.state::<crate::models::AppState>(),self.session,&mut raw);
+            }
+        }
         if kind == "tool" {
             if let (Some(app), Some(name)) = (self.app, raw["toolName"].as_str()) {
                 if raw["phase"] == "start" {
@@ -217,7 +210,7 @@ impl<'a> Turn<'a> {
                 }
             }
         }
-        self.logs.push((kind, content.to_owned(), raw.clone()));
+        self.logs.push((kind.to_string(), content.to_owned(), raw.clone()));
         if let Some(app) = self.app {
             let _ = app.emit(
                 "herdr-log",
@@ -598,159 +591,4 @@ async fn run(
             }
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn claude_turn(
-    app: &AppHandle,
-    session: &AgentChatSession,
-    prompt: &str,
-    model: Option<&str>,
-    thinking: Option<&str>,
-    images: &[PathBuf],
-    permission_mode: Option<&str>,
-    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
-    mcp: Option<&crate::mcp_bridge::McpBridge>,
-    system_tools_prompt: Option<&str>,
-    memory_prompt: Option<&str>,
-) -> Result<Value, String> {
-    // In bypassPermissions (YOLO) the CLI still forwards safety-check requests
-    // to its permission host; the panel answers them automatically instead of
-    // surfacing approval cards.
-    let effective_mode =
-        crate::plugins::agents::resolve_permission_mode(permission_mode, plugin_cfg);
-    let auto_allow = effective_mode == "bypassPermissions";
-    super::run_control::controlled(app, &session.id, async {
-        let mut cmd = local_command_with_path(session, Some(&plugin_cfg.cli_path))?;
-        let _mcp_cfg = if let Some(bridge) = mcp {
-            Some(claude::apply_mcp(&mut cmd, &session.id, bridge)?)
-        } else {
-            None
-        };
-        claude::configure_with_plugin(
-            &mut cmd,
-            session,
-            model,
-            thinking,
-            permission_mode,
-            plugin_cfg,
-        )?;
-        if let Some(sys_prompt) = system_tools_prompt
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            claude::apply_system_prompt(&mut cmd, Some(sys_prompt));
-        }
-        let effective_prompt =
-            crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
-        let first = claude::input(&effective_prompt, images).await?;
-        run(
-            app,
-            session,
-            cmd,
-            claude::Claude::default()
-                .with_requested_mode(effective_mode)
-                .with_auto_allow(auto_allow),
-            first,
-        )
-        .await
-    })
-    .await
-}
-
-/// Run an ephemeral forked Claude Code prediction on the exact same session,
-/// model, tool ACL, MCP config, and `--append-system-prompt` prefix so Anthropic
-/// prompt cache hits without mutating the main session history.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn claude_sample(
-    session: &AgentChatSession,
-    prompt: &str,
-    model: Option<&str>,
-    thinking: Option<&str>,
-    permission_mode: Option<&str>,
-    plugin_cfg: &crate::plugins::agents::AgentPluginConfig,
-    mcp: Option<&crate::mcp_bridge::McpBridge>,
-    system_tools_prompt: Option<&str>,
-    timeout_secs: u64,
-    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<String, String> {
-    let sid = resume_id(session)
-        .ok_or_else(|| "当前 Claude 对话尚未建立会话，跳过预测".to_string())?;
-    if !sid
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        || sid.starts_with('-')
-    {
-        return Err("Claude 会话编号无效".into());
-    }
-    let mut cmd = local_command_with_path(session, Some(&plugin_cfg.cli_path))?;
-    let _mcp_cfg = if let Some(bridge) = mcp {
-        Some(claude::apply_mcp(&mut cmd, &session.id, bridge)?)
-    } else {
-        None
-    };
-    cmd.args([
-        "-p",
-        "--output-format",
-        "json",
-        "--resume",
-        sid,
-        "--fork-session",
-        "--no-session-persistence",
-    ]);
-    let (flags, envs) =
-        crate::plugins::agents::claude::build_cli_flags(permission_mode, thinking, plugin_cfg)?;
-    cmd.args(flags);
-    for (key, value) in envs {
-        cmd.env(key, value);
-    }
-    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('-')) {
-        cmd.args(["--model", m]);
-    }
-    if let Some(sys_prompt) = system_tools_prompt
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        claude::apply_system_prompt(&mut cmd, Some(sys_prompt));
-    }
-    cmd.stdin(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("无法启动 Claude 预测进程：{e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        let _ = stdin.write_all(prompt.as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
-
-    let wait_future = child.wait_with_output();
-    tokio::pin!(wait_future);
-    let output = tokio::select! {
-        biased;
-        changed = cancel_rx.changed() => {
-            if changed.is_err() || *cancel_rx.borrow() {
-                return Err("预测已取消".to_string());
-            }
-            tokio::time::timeout(Duration::from_secs(timeout_secs), &mut wait_future)
-                .await
-                .map_err(|_| "Claude 预测超时，已取消".to_string())?
-                .map_err(|e| format!("等待 Claude 预测失败：{e}"))?
-        }
-        res = tokio::time::timeout(Duration::from_secs(timeout_secs), &mut wait_future) => {
-            res.map_err(|_| "Claude 预测超时，已取消".to_string())?
-                .map_err(|e| format!("等待 Claude 预测失败：{e}"))?
-        }
-    };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Claude 预测返回错误：{}", stderr.trim().chars().take(200).collect::<String>()));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Ok(event) = serde_json::from_str::<Value>(stdout.trim()) {
-        if event["type"] == "result" && event["is_error"] != true {
-            return Ok(event["result"].as_str().unwrap_or_default().trim().to_string());
-        }
-    }
-    Ok(stdout.trim().to_string())
 }

@@ -1,0 +1,181 @@
+{
+  "build": {
+    "manifest": "packages/collaboration/Cargo.toml",
+    "bin": "galaxia"
+  },
+  "backend": {
+    "program": "bin/galaxia",
+    "commands": [
+      "stella_load_state",
+      "hive_start",
+      "hive_message",
+      "galaxia_set_dispersion_mode",
+      "galaxia_confirm_dispersion",
+      "galaxia_reject_dispersion"
+    ],
+    "services": [
+      "collaboration.snapshot",
+      "galaxia.status"
+    ],
+    "background": false,
+    "host": [
+      "agent.list",
+      "agent.turn",
+      "emit",
+      "model.info",
+      "plugin.service",
+      "worktree.source",
+      "worktree.setup",
+      "worktree.release"
+    ],
+    "activate": true
+  },
+  "tools": [
+    {
+      "name": "galaxia_list_agents",
+      "description": "列出 Astrism 当前已启用的本地 Agent 插件及其安装状态与能力声明（权限模式、思考等级、流式与审批支持），供主代理按能力选择合适的协作者。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "readOnly": true
+    },
+    {
+      "name": "galaxia_disperse",
+      "description": "由主代理通过 Dispersion 色散机制并行委派一个或多个自包含子任务给 Astrism 本地 Agent 插件。支持 preview_only=true 仅做校验与预览而不立即执行；正式派发会自动登记到当前会话的 Galaxia 实时观测面板（支持暂停/插话/中止），完成后返回结构化结果数组。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tasks"
+        ],
+        "properties": {
+          "goal": {
+            "type": "string",
+            "description": "可选协作总目标说明，用于在 Galaxia 面板展示"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "可选所属对话会话 ID；缺省自动读取 X-Hub-Session-Id"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "可选工作目录绝对路径；缺省继承当前会话项目目录"
+          },
+          "preview_only": {
+            "type": "boolean",
+            "description": "设为 true 时仅校验并返回色散预览，不执行子代理"
+          },
+          "tasks": {
+            "type": "array",
+            "minItems": 1,
+            "description": "并行委派的子任务列表",
+            "items": {
+              "type": "object",
+              "required": [
+                "agent",
+                "task"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "可选任务短 ID（如 t1）"
+                },
+                "agent": {
+                  "type": "string",
+                  "description": "目标 Agent key（如 codex/claude/pi/omp/agy/dsh）"
+                },
+                "role": {
+                  "type": "string",
+                  "description": "子代理角色说明（如 代码审查、单元测试）"
+                },
+                "task": {
+                  "type": "string",
+                  "description": "完整自包含的可执行任务描述"
+                },
+                "files_boundary": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "允许该子任务修改的文件路径边界"
+                },
+                "model": {
+                  "type": "string",
+                  "description": "可选目标 Agent 的实际模型 ID；省略时采用该 Agent 配置"
+                },
+                "thinking": {
+                  "type": "string",
+                  "description": "可选思考等级覆写（如 low/medium/high/max/xhigh）"
+                },
+                "permission_mode": {
+                  "type": "string",
+                  "description": "可选权限模式覆写（须在目标 Agent 支持范围内）"
+                },
+                "cwd": {
+                  "type": "string",
+                  "description": "可选单任务工作目录覆写"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "project": true,
+      "confirmation": true,
+      "readOnlyWhen": {
+        "preview_only": true
+      }
+    },
+    {
+      "name": "galaxia_handoff",
+      "description": "将当前任务与交接上下文移交给另一位专长 Agent 插件执行（Handoff）。会自动在 Galaxia 实时观测面板追加移交记录与 handoff_chain（支持暂停/中止），并返回目标 Agent 的执行结果。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "target_agent",
+          "context"
+        ],
+        "properties": {
+          "target_agent": {
+            "type": "string",
+            "description": "目标 Agent key（如 claude/codex/pi/omp/agy/dsh）"
+          },
+          "role": {
+            "type": "string",
+            "description": "接管角色说明（如 安全审计、重构专家）"
+          },
+          "reason": {
+            "type": "string",
+            "description": "移交原因"
+          },
+          "context": {
+            "type": "string",
+            "description": "交接上下文与待完成任务摘要（必须自包含）"
+          },
+          "thinking": {
+            "type": "string",
+            "description": "可选思考等级覆写"
+          },
+          "permission_mode": {
+            "type": "string",
+            "description": "可选权限模式覆写"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "可选所属对话会话 ID；缺省自动读取 X-Hub-Session-Id"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "可选工作目录绝对路径；缺省继承当前会话项目目录"
+          }
+        },
+        "additionalProperties": false
+      },
+      "project": true,
+      "confirmation": true
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "agent-codex",
+  "name": "Codex",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "本地代理",
+  "icon": "blocks",
+  "logo": "assets/agents/codex.png",
+  "accent": "blue",
+  "description": "本地 Codex CLI 代理插件，提供独立审批与沙箱权限模式、思考等级与参数配置。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "native"
+  ],
+  "commands": [
+    "capabilities"
+  ],
+  "services": [
+    "agent:codex"
+  ],
+  "entry": "index.js",
+  "presentation": {
+    "shortName": "Codex",
+    "theme": {
+      "color": "#138a57",
+      "badge": "CDX"
+    },
+    "fuzzyKeywords": [
+      "openai"
+    ]
+  },
+  "style": "style.css"
+}

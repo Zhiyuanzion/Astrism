@@ -9,7 +9,7 @@ pub mod mcp_bridge;
 mod native_plugin_tools;
 pub mod models;
 pub mod plugins;
-use plugins::{plugin_agent_install, plugin_agent_uninstall, plugin_configure, plugin_invoke, plugin_list};
+use plugins::{plugin_configure, plugin_invoke, plugin_list};
 #[cfg(target_os = "windows")]
 mod single_instance;
 #[cfg(target_os = "windows")]
@@ -33,20 +33,6 @@ use commands::{
     },
     approvals::{herdr_approval_resolve, herdr_approvals_pending},
     hub_copy_text, hub_load_config, hub_save_config,
-    stella::galaxia::{
-        galaxia_confirm_dispersion, galaxia_reject_dispersion, galaxia_set_dispersion_mode,
-        hive_message, hive_start,
-    },
-    stella::{
-        stella_add_memory, stella_ask_brain, stella_interrupt_brain, stella_cancel_plan, stella_clear_chat,
-        stella_clear_memories, stella_delete_memory, stella_delete_schedule, stella_dispatch_plan, stella_load_state, stella_read_docs,
-        stella_run_schedule_now, stella_set_brain, stella_toggle_memory_pin, stella_toggle_schedule,
-        stella_update_profile, stella_upsert_schedule, stella_write_doc, galaxia_add_member,
-        galaxia_clear_room, galaxia_create_room, galaxia_delete_room, galaxia_post_message,
-        galaxia_proactive_ping, galaxia_remove_member, galaxia_set_goal, galaxia_set_member_model,
-        galaxia_set_member_reasoning, galaxia_set_project_dir, galaxia_toggle_relay,
-        galaxia_update_member,
-    },
 };
 use models::{AppState, HubConfig, WindowStatePayload};
 use std::path::PathBuf;
@@ -76,57 +62,11 @@ fn migrate_legacy_plugin_ids(cfg: &mut HubConfig) {
     }
 }
 
-fn migrate_agent_packages(
-    cfg: &mut HubConfig,
-    sessions: &[commands::herdr::AgentChatSession],
-    stella: &models::StellaState,
-) {
-    // Previous versions bundled every adapter. Preserve real use and settings,
-    // not untouched defaults, and never redownload an existing local bridge.
-    let referenced = sessions.iter().map(|s| s.agent.as_str())
-        .chain(stella.swarm_rooms.iter().flat_map(|r| r.members.iter().map(|m| m.agent_type.as_str())))
-        .chain(stella.schedules.iter().filter(|s| s.kind == "agent").map(|s| s.target.as_str()))
-        .chain(stella.missions.iter().flat_map(|m| m.steps.iter()
-            .filter(|s| s.kind == "agent").map(|s| s.target.as_str())))
-        .chain((stella.brain_terminal_id.is_some() || stella.brain_agent != "antigravity")
-            .then_some(stella.brain_agent.as_str()))
-        .filter_map(plugins::agents::canonical_key)
-        .collect::<std::collections::BTreeSet<_>>();
-    for spec in plugins::agents::ALL_SPECS.iter().filter(|s| !s.is_in_process()) {
-        let configured = cfg.plugins.agents.get(spec.agent_key)
-            .is_some_and(|c| c != &plugins::agents::AgentPluginConfig::default());
-        let selected = cfg.plugins.enabled_plugins.contains(spec.plugin_id)
-            || cfg.plugins.disabled_plugins.contains(spec.plugin_id)
-            || cfg.agent_disabled.iter().any(|d| plugins::agents::canonical_key(d) == Some(spec.agent_key));
-        let connected = cfg.custom_agents.iter().any(|a| a.registry_plugin() == Some(spec.plugin_id));
-        if configured || selected || referenced.contains(spec.agent_key) || connected {
-            cfg.plugins.installed_agent_packages.insert(spec.plugin_id.into(),
-                plugins::agents::AgentPackage::managed(spec));
-            if cfg.agent_disabled.iter().any(|d| plugins::agents::canonical_key(d) == Some(spec.agent_key)) {
-                cfg.plugins.set_agent_plugin_enabled(spec.agent_key, false);
-            }
-        }
-    }
-}
-
-fn load_persisted_config(
-    path: &PathBuf,
-    sessions: &[commands::herdr::AgentChatSession],
-    stella: &models::StellaState,
-) -> HubConfig {
-    if let Ok(content) = std::fs::read_to_string(path) {
-        if let Ok(mut cfg) = serde_json::from_str::<HubConfig>(&content) {
-            migrate_legacy_plugin_ids(&mut cfg);
-            if serde_json::from_str::<serde_json::Value>(&content).ok()
-                .is_some_and(|v| v.get("installed_agent_packages").is_none())
-            {
-                migrate_agent_packages(&mut cfg, sessions, stella);
-            }
-            return cfg;
-        }
-    }
-    let mut cfg = HubConfig::default();
-    migrate_agent_packages(&mut cfg, sessions, stella);
+fn load_persisted_config(path: &std::path::Path) -> HubConfig {
+    let mut cfg = std::fs::read(path).ok()
+        .and_then(|content| serde_json::from_slice(&content).ok())
+        .unwrap_or_default();
+    migrate_legacy_plugin_ids(&mut cfg);
     cfg
 }
 
@@ -359,6 +299,9 @@ pub fn run() {
                 .body(include_bytes!("iris_frame.html").to_vec())
                 .unwrap()
         })
+        .register_uri_scheme_protocol("astrism-frame", |app, request| {
+            plugins::packages::serve_frame(app.app_handle(), request.uri().path())
+        })
         .register_uri_scheme_protocol("astrism-plugin", |app, request| {
             plugins::packages::serve_asset(app.app_handle(), request.uri().path())
         })
@@ -372,21 +315,14 @@ pub fn run() {
                 .unwrap_or_else(|_| PathBuf::from("."));
             let config_path = config_dir.join("config.json");
             let window_state_path = config_dir.join("window-state.json");
-            let stella_state_path = config_dir.join("nexus_state.json");
-            let mirage_state_path = plugins::mirage::resolve_mirage_path(&config_path);
             let agent_sessions_path = config_dir.join("agent_sessions.json");
             let herdr_dir = config_dir.join("herdr");
             let subagent_ext_path = herdr_dir.join("herdr-subagent.ts");
             let _ = std::fs::create_dir_all(&herdr_dir);
             let _ = commands::herdr::ensure_subagent_extension(&subagent_ext_path);
-            let initial_nexus = commands::stella::load_persisted_stella_state(&stella_state_path);
             let initial_sessions = commands::herdr::load_agent_sessions(&agent_sessions_path);
-            let initial_cfg = load_persisted_config(&config_path, &initial_sessions, &initial_nexus);
+            let initial_cfg = load_persisted_config(&config_path);
             commands::transcripts::update_custom_transcript_roots(&initial_cfg);
-            let initial_mirage = plugins::mirage::load_persisted_state(
-                &mirage_state_path,
-                &initial_nexus.memories,
-            );
             let saved_win = window_state::load(&window_state_path);
             let initial_max = saved_win.is_some_and(|s| s.maximized);
             let initial_dark = initial_cfg.theme == "dark";
@@ -403,11 +339,11 @@ pub fn run() {
                     None
                 }
             };
-            let builtin_plugins_cfg = initial_cfg.plugins.clone();
             let menu = plugins::menu(app.handle(), &initial_cfg.plugins)?;
             app.manage(AppState {
                 http,
                 config: RwLock::new(initial_cfg),
+                package_registry: Default::default(),
                 plugin_events: Default::default(),
                 config_path,
                 window_state_path,
@@ -416,13 +352,16 @@ pub fn run() {
                 agent_sessions_path: agent_sessions_path.clone(),
                 agent_sessions: RwLock::new(initial_sessions),
                 subagent_ext_path: subagent_ext_path.clone(),
-                stella_state_path,
-                stella_state: RwLock::new(initial_nexus),
-                mirage_state_path,
-                mirage_state: RwLock::new(initial_mirage),
                 mcp,
             });
 
+            {
+                let state = app.state::<AppState>();
+                let cfg = tauri::async_runtime::block_on(state.config.read());
+                if let Err(err) = plugins::packages::refresh(&state, &cfg.plugins, Some(app.handle())) {
+                    eprintln!("载入已安装的插件失败: {err}");
+                }
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let monitor = window.current_monitor().ok().flatten();
                 let _ = window_state::place(&window, monitor.as_ref(), saved_win);
@@ -489,10 +428,6 @@ pub fn run() {
             single_instance::listen(instance, app.handle().clone())?;
 
             plugins::start(app.handle());
-            tauri::async_runtime::spawn(async move {
-                builtin_skills::sync_builtin_skills(&builtin_plugins_cfg).await;
-            });
-            commands::stella::spawn_stella_scheduler_loop(app.handle().clone());
             commands::hypernova::wake::wake_loop(app.handle().clone());
             tauri::async_runtime::spawn(commands::herdr::activity_notify_loop(
                 app.handle().clone(),
@@ -599,15 +534,12 @@ pub fn run() {
             commands::file_preview::local_pdf_page,
             commands::file_preview::attachment_document_preview,
             commands::file_preview::local_file_action,
-            commands::project_arch::iris_scan_project_arch,
-            commands::project_arch::features::iris_feature_catalog,
             hub_set_theme,
             plugins::gateway::model_gateway,
             plugin_list,
-            plugin_agent_install,
-            plugin_agent_uninstall,
             plugin_configure,
             plugin_invoke,
+            plugins::packages::plugin_package_catalog,
             plugins::packages::plugin_package_list,
             plugins::packages::plugin_package_install,
             plugins::packages::plugin_package_fetch,
@@ -685,41 +617,6 @@ pub fn run() {
             herdr_create_project,
             herdr_ensure_temp_chat_dir,
             hub_pick_folder,
-            stella_load_state,
-            stella_set_brain,
-            stella_clear_chat,
-            stella_ask_brain, stella_interrupt_brain,
-            stella_dispatch_plan,
-            stella_cancel_plan,
-            stella_add_memory,
-            stella_clear_memories,
-            stella_delete_memory,
-            stella_toggle_memory_pin,
-            stella_upsert_schedule,
-            stella_delete_schedule,
-            stella_toggle_schedule,
-            stella_run_schedule_now,
-            stella_update_profile,
-            stella_read_docs,
-            stella_write_doc,
-            hive_start,
-            hive_message,
-            galaxia_set_dispersion_mode,
-            galaxia_confirm_dispersion,
-            galaxia_reject_dispersion,
-            galaxia_create_room,
-            galaxia_delete_room,
-            galaxia_add_member,
-            galaxia_update_member,
-            galaxia_remove_member,
-            galaxia_set_member_model,
-            galaxia_set_member_reasoning,
-            galaxia_set_project_dir,
-            galaxia_set_goal,
-            galaxia_toggle_relay,
-            galaxia_clear_room,
-            galaxia_post_message,
-            galaxia_proactive_ping
         ]; move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
             if invoke.message.webview().label() == "astrism-dev-browser" {invoke.resolver.reject("开发浏览器不能调用应用命令");true}
             else {handler(invoke)}

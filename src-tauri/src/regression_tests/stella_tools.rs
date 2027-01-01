@@ -1,4 +1,4 @@
-use crate::commands::stella::{self, tools};
+use crate::commands::stella::tools;
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
@@ -18,7 +18,6 @@ fn work_mode_exposes_core_execution_and_session_tools() {
         "read_command_output",
         "list_directory",
         "search_files",
-        "manage_memory",
         "send_to_session",
         "create_agent_session",
     ] {
@@ -112,76 +111,6 @@ async fn sensitive_files_and_writes_are_blocked() {
             "read_file should block sensitive path: {name}"
         );
     }
-}
-
-#[tokio::test]
-async fn manage_memory_add_list_delete_roundtrip() {
-    let (_cfg_dir, state) = super::test_state();
-
-    let add_args = json!({
-        "action": "add",
-        "content": "项目默认使用 Rust + Tauri",
-        "tag": "stack"
-    });
-    let (add_out, _) = tools::execute(&state, "manage_memory", &add_args.to_string())
-        .await
-        .expect("add memory");
-    assert!(!add_out.is_empty());
-
-    let (recalled, _) = tools::execute(&state, "recall_memory", r#"{"query":"Rust"}"#)
-        .await
-        .expect("recall memory");
-    assert!(recalled.contains("Rust + Tauri"));
-
-    let mem_id = serde_json::from_str::<serde_json::Value>(&add_out).unwrap()["id"]
-        .as_str().unwrap().to_owned();
-
-    let del_args = json!({ "action": "delete", "id": mem_id });
-    tools::execute(&state, "manage_memory", &del_args.to_string())
-        .await
-        .expect("delete memory");
-    let (recalled, _) = tools::execute(&state, "recall_memory", r#"{"query":"Rust"}"#).await.unwrap();
-    assert!(!recalled.contains("Rust + Tauri"));
-
-    // Add again and verify clear
-    tools::execute(&state, "manage_memory", &add_args.to_string())
-        .await
-        .expect("re-add memory");
-    tools::execute(&state, "manage_memory", r#"{"action":"clear"}"#)
-        .await
-        .expect("clear memories");
-    let (recalled, _) = tools::execute(&state, "recall_memory", r#"{"query":"Rust"}"#).await.unwrap();
-    assert!(!recalled.contains("Rust + Tauri"));
-}
-
-#[test]
-fn persisted_state_migrates_legacy_name_and_png_avatars() {
-    let dir = TempDir::new().expect("tempdir");
-    let path = dir.path().join("nexus_state.json");
-    let legacy = json!({
-        "chief_name": "Nexus",
-        "chief_avatar": "assets/gijinka/agy.png",
-        "stella_avatar_migrated": false,
-        "swarm_rooms": [{
-            "id": "r1",
-            "title": "群聊",
-            "members": [{
-                "id": "codex",
-                "agent_type": "codex",
-                "display_name": "Codex",
-                "avatar": "assets/gijinka/codex.png"
-            }]
-        }]
-    });
-    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-
-    let loaded = stella::load_persisted_stella_state(&path);
-    assert_eq!(loaded.chief_name, "Stella");
-    assert_eq!(loaded.chief_avatar, "assets/gijinka/stella.webp");
-    assert_eq!(
-        loaded.swarm_rooms[0].members[0].avatar.as_deref(),
-        Some("assets/gijinka/codex.webp")
-    );
 }
 
 #[tokio::test]

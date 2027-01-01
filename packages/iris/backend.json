@@ -1,0 +1,220 @@
+{
+  "build": {
+    "manifest": "packages/iris/Cargo.toml",
+    "bin": "iris"
+  },
+  "backend": {
+    "program": "bin/iris",
+    "commands": [
+      "iris_scan_project_arch",
+      "iris_feature_catalog"
+    ],
+    "services": [
+      "session.featureLinks",
+      "feature.context",
+      "widgets.list",
+      "widgets.delete"
+    ],
+    "host": [
+      "emit",
+      "model.chat",
+      "model.info",
+      "session.list",
+      "plugin.service"
+    ]
+  },
+  "tools": [
+    {
+      "name": "iris_render",
+      "description": "向当前 Astrism 对话流实时渲染 Iris 三档可视化组件（light 轻量原生组件 / standard 持久化交互组件 / boost 受限沙箱 HTML）。至少提供 spec、markup 或 html 之一。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "type": "string",
+            "enum": [
+              "light",
+              "standard",
+              "boost"
+            ],
+            "description": "可选渲染档位：light、standard 或 boost；省略时使用插件设置里的默认可视化档位"
+          },
+          "widget_id": {
+            "type": "string",
+            "description": "可选组件唯一 ID（用于 standard/boost 状态持久化或就地更新）"
+          },
+          "title": {
+            "type": "string",
+            "description": "可选组件标题，展示在卡片或降级摘要头部"
+          },
+          "spec": {
+            "type": [
+              "object",
+              "array"
+            ],
+            "description": "与 iris 插件 ui-spec 围栏块一致的 JSON 组件树"
+          },
+          "markup": {
+            "type": "string",
+            "description": "白名单声明式标签字符串，支持 <ui-card> <ui-metrics> <ui-metric> <ui-table> <ui-row> <ui-collapse> <ui-form> <ui-input> <ui-button> <ui-progress> <ui-chart>"
+          },
+          "html": {
+            "type": "string",
+            "description": "仅用于 tier=\"boost\" 的自包含 HTML 片段（在严格 CSP 无同源沙箱 iframe 中渲染）"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "可选目标会话 ID；缺省自动读取 HTTP 请求头 X-Hub-Session-Id"
+          }
+        },
+        "additionalProperties": false
+      },
+      "nativeOnly": false,
+      "project": false,
+      "desktopOnly": true,
+      "confirmation": false,
+      "readOnly": true,
+      "largePayload": true,
+      "nativeSchema": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "type": "string",
+            "enum": [
+              "light",
+              "standard",
+              "boost"
+            ],
+            "description": "可选渲染档位：light、standard 或 boost；省略时使用插件设置里的默认可视化档位"
+          },
+          "widget_id": {
+            "type": "string",
+            "description": "可选组件唯一 ID（用于 standard/boost 状态持久化或就地更新）"
+          },
+          "title": {
+            "type": "string",
+            "description": "可选组件标题，展示在卡片或降级摘要头部"
+          },
+          "spec": {
+            "type": [
+              "object",
+              "array"
+            ],
+            "description": "与 iris 插件 ui-spec 围栏块一致的 JSON 组件树"
+          },
+          "markup": {
+            "type": "string",
+            "description": "白名单声明式标签字符串，支持 <ui-card> <ui-metrics> <ui-metric> <ui-table> <ui-row> <ui-collapse> <ui-form> <ui-input> <ui-button> <ui-progress> <ui-chart>"
+          },
+          "html": {
+            "type": "string",
+            "description": "仅用于 tier=\"boost\" 的自包含 HTML 片段（在严格 CSP 无同源沙箱 iframe 中渲染）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "iris_edit_intent",
+      "description": "上报准备修改的文件、行号与理由，供项目界面定位及 Lumen 记录修改意图。此事件不是已完成修改的凭证。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "即将修改的目标文件路径（相对项目根目录或绝对路径）"
+          },
+          "line_start": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "可选起始行号（1-based）"
+          },
+          "line_end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "可选结束行号（1-based）"
+          },
+          "reason": {
+            "type": "string",
+            "description": "可选修改原因说明，显示在右侧实时跟随浮条"
+          },
+          "agent": {
+            "type": "string",
+            "description": "可选上报 Agent 名称；缺省继承会话 Agent"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "可选会话 ID；缺省自动读取 X-Hub-Session-Id"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "可选项目目录绝对路径；缺省继承会话项目目录"
+          }
+        },
+        "additionalProperties": false
+      },
+      "nativeOnly": false,
+      "project": true,
+      "desktopOnly": false,
+      "confirmation": true,
+      "readOnly": false,
+      "nativeSchema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "即将修改的目标文件路径（相对项目根目录或绝对路径）"
+          },
+          "line_start": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "可选起始行号（1-based）"
+          },
+          "line_end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "可选结束行号（1-based）"
+          },
+          "reason": {
+            "type": "string",
+            "description": "可选修改原因说明，显示在右侧实时跟随浮条"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "iris_project_features",
+      "description": "查询当前工作树的 Iris 功能、用途和源码依据。不传 reference 返回可分页目录；再用返回的 reference 展开一个功能、与其文件匹配的 Lumen 记录及当前会话关联。不会调用模型或执行项目代码。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reference": {
+            "type": "object",
+            "description": "目录条目随附的 reference 原样传入"
+          }
+        },
+        "additionalProperties": false
+      },
+      "nativeOnly": true,
+      "project": true,
+      "desktopOnly": false,
+      "confirmation": false,
+      "readOnly": true
+    }
+  ]
+}

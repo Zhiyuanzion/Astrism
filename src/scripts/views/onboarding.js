@@ -1,6 +1,6 @@
 // First-run Onboarding Wizard for Astrism
 import { api } from "../api.js";
-import { DEFAULT_CHIEF_AVATAR, escapeHtml as esc, store } from "../store.js";
+import { chiefAvatarUrl, escapeHtml as esc, store } from "../store.js";
 import { agentSvg, agentDisplayName } from "./herdr-agents.js";
 
 const DONE_KEY = "astrism.onboardingDone";
@@ -75,7 +75,7 @@ export function openOnboardingWizard({
     <div class="onb-modal" role="dialog" aria-modal="true" aria-labelledby="onb-title">
       <header class="onb-head">
         <div class="onb-brand">
-          <img class="onb-brand-avatar" src="${esc(store.stella?.chief_avatar || DEFAULT_CHIEF_AVATAR)}" alt="" />
+          <img class="onb-brand-avatar" ${chiefAvatarUrl(store.stella?.chief_avatar) ? `src="${esc(chiefAvatarUrl(store.stella.chief_avatar))}"` : ""} alt="" />
           <div>
             <h2 id="onb-title">欢迎来到 Astrism</h2>
 

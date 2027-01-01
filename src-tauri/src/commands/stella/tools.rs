@@ -44,72 +44,9 @@ const SKIP_DIRS: &[&str] = &[
     ".svelte-kit",
 ];
 
-const BLOCKED_PATH_SEGMENTS: &[&str] = &[
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    "windows",
-    "system32",
-    "syswow64",
-    "programdata",
-    "keychain",
-    "keychains",
-    "vault",
-];
-
-const BLOCKED_EXACT_NAMES: &[&str] = &[
-    ".env",
-    ".npmrc",
-    ".netrc",
-    ".pypirc",
-    ".git-credentials",
-    "id_rsa",
-    "id_dsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "authorized_keys",
-    "known_hosts",
-    "kubeconfig",
-    "cookies",
-    "login data",
-    "web data",
-    "shadow",
-    "passwd",
-];
-
-const BLOCKED_EXTENSIONS: &[&str] = &[
-    "env", "pem", "key", "p12", "pfx", "ppk", "jks", "kdbx", "p8", "ovpn", "lnk",
-];
-
-const CODE_EXTENSIONS: &[&str] = &[
-    "rs", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "go", "java", "kt", "c", "cc", "cpp", "h",
-    "hpp", "cs", "rb", "php", "swift", "scala", "vue", "svelte", "html", "css", "scss", "less",
-    "md", "mdx", "sql", "sh", "ps1", "bat", "cmd", "gd", "lua", "zig", "ex", "exs",
-];
-
-const SENSITIVE_NAME_SUBSTRINGS: &[&str] = &[
-    "credential",
-    "secret",
-    "passwd",
-    "password",
-    "private_key",
-    "private-key",
-    "service_account",
-    "service-account",
-    "serviceaccount",
-    "api_key",
-    "api-key",
-    "apikey",
-    "access_token",
-    "access-token",
-    "refresh_token",
-    "refresh-token",
-    "bearer_token",
-    "keystore",
-];
-
+#[path="../../../../packages/runtime/support/source_path.rs"] mod source_path;
+pub(crate) use source_path::{is_drive_or_fs_root,is_sensitive_filename,validate_safe_path};
+use source_path::BLOCKED_PATH_SEGMENTS;
 pub fn definitions() -> Vec<Value> {
     vec![
         json!({
@@ -129,22 +66,7 @@ pub fn definitions() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "type":"function",
-            "function":{
-                "name":"recall_memory",
-                "description":"在 Stella 可见的长期记忆中按关键词查找相关片段（最多三条）；仅在稳定上下文或索引不足时用，不读项目文件或 Agent 历史。",
-                "parameters":{
-                    "type":"object",
-                    "properties":{
-                        "query":{"type":"string","description":"明确关键词或简短问题"},
-                        "limit":{"type":"integer","description":"最多三条，默认三条"}
-                    },
-                    "required":["query"],
-                    "additionalProperties":false
-                }
-            }
-        }),
+
         json!({
             "type": "function",
             "function": {
@@ -388,24 +310,7 @@ pub fn definitions() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "manage_memory",
-                "description": "管理 Stella 长期记忆：新增（add）、删除单条（delete）或清空全部记忆（clear），同步更新 MEMORY.md 与 Mirage。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["add", "delete", "clear"], "description": "操作类型。" },
-                        "tag": { "type": "string", "description": "add 时的标签，如 偏好/项目/约束。" },
-                        "content": { "type": "string", "description": "add 时的记忆内容。" },
-                        "pinned": { "type": "boolean", "description": "add 时是否置顶，默认 false。" },
-                        "id": { "type": "string", "description": "delete 时的记忆 ID。" }
-                    },
-                    "required": ["action"]
-                }
-            }
-        }),
+
     ]
 }
 
@@ -421,7 +326,6 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
             };
             ("查阅 Astrism 指南".into(), truncate_chars(detail, 48))
         }
-        "recall_memory" => ("查阅相关记忆".into(),truncate_chars(str_arg("query"),48)),
         "list_projects" => {
             let summary = match str_arg("scope") {
                 "all" => "明确请求的项目清单".to_string(),
@@ -563,22 +467,6 @@ pub fn describe_call(name: &str, args_json: &str) -> (String, String) {
                 truncate_chars(msg, 44),
             )
         }
-        "manage_memory" => {
-            let action = str_arg("action");
-            let label = match action {
-                "add" => "写入记忆",
-                "delete" => "删除记忆",
-                "clear" => "清空记忆",
-                _ => "管理记忆",
-            };
-            let detail = match action {
-                "add" => truncate_chars(str_arg("content"), 40),
-                "delete" => truncate_chars(str_arg("id"), 28),
-                "clear" => "清空全部长期记忆".to_string(),
-                _ => action.to_string(),
-            };
-            (label.to_string(), detail)
-        }
         other => (other.to_string(), truncate_chars(args_json, 48)),
     }
 }
@@ -607,7 +495,6 @@ pub(crate) async fn execute_scoped(
 
     match name {
         "query_astrism_guide" => guide::query(&args),
-        "recall_memory" => exec_recall_memory(state,&args).await,
         "list_projects" => exec_list_projects(state, &args, context).await,
         "list_directory" => exec_list_directory(&args).await,
         "read_file" => exec_read_file(&args, context).await,
@@ -641,7 +528,6 @@ pub(crate) async fn execute_scoped(
         }
         "send_to_session" => exec_send_to_session(state, app, &args).await,
         "create_agent_session" => exec_create_agent_session(state, app, &args, context).await,
-        "manage_memory" => exec_manage_memory(state, &args).await,
         _ => Err(format!("未知工具: {name}")),
     }
 }
@@ -890,89 +776,6 @@ fn display_clean_path(path: &Path) -> String {
     }
 }
 
-pub(crate) fn is_drive_or_fs_root(path: &Path) -> bool {
-    let mut normal_count = 0usize;
-    for comp in path.components() {
-        if matches!(comp, Component::Normal(_)) {
-            normal_count += 1;
-        }
-    }
-    normal_count == 0
-}
-
-pub(crate) fn is_sensitive_filename(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return true;
-    }
-    if BLOCKED_EXACT_NAMES.contains(&lower.as_str()) {
-        return true;
-    }
-    if lower.starts_with(".env.") || lower.starts_with("id_rsa") || lower.starts_with("id_ed25519")
-    {
-        return true;
-    }
-    if let Some((_, ext)) = lower.rsplit_once('.') {
-        if BLOCKED_EXTENSIONS.contains(&ext) {
-            return true;
-        }
-        // Allow normal source code files even if named e.g. `token_parser.rs` or `secret_box.ts`.
-        if CODE_EXTENSIONS.contains(&ext) {
-            return false;
-        }
-    }
-    SENSITIVE_NAME_SUBSTRINGS
-        .iter()
-        .any(|needle| lower.contains(needle))
-}
-
-pub(crate) fn validate_safe_path(raw: &str, allow_file: bool, allow_dir: bool) -> Result<PathBuf, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("路径不能为空".to_string());
-    }
-    let path = PathBuf::from(trimmed);
-    if !path.is_absolute() {
-        return Err("请提供本地绝对路径".to_string());
-    }
-    let canonical = fs::canonicalize(&path).map_err(|_| format!("路径不存在或无法访问: {trimmed}"))?;
-
-    if is_drive_or_fs_root(&canonical) {
-        return Err("出于安全与性能限制，不允许直接操作磁盘根目录".to_string());
-    }
-
-    for comp in canonical.components() {
-        if let Component::Normal(seg) = comp {
-            let lower = seg.to_string_lossy().to_ascii_lowercase();
-            if BLOCKED_PATH_SEGMENTS.contains(&lower.as_str()) {
-                return Err(format!("出于安全策略，禁止访问敏感或系统路径: {}", seg.to_string_lossy()));
-            }
-        }
-    }
-
-    let meta = fs::metadata(&canonical).map_err(|_| format!("无法读取路径属性: {trimmed}"))?;
-    if meta.is_file() {
-        if !allow_file {
-            return Err("目标路径是文件，需要目录路径".to_string());
-        }
-        let fname = canonical
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if is_sensitive_filename(fname) {
-            return Err(format!("出于安全策略，禁止读取敏感文件: {fname}"));
-        }
-    } else if meta.is_dir() {
-        if !allow_dir {
-            return Err("目标路径是目录，需要文件路径".to_string());
-        }
-    } else {
-        return Err("不支持的文件类型".to_string());
-    }
-
-    Ok(canonical)
-}
-
 pub(crate) fn is_safe_git_ref(r: &str) -> bool {
     let trimmed = r.trim();
     !trimmed.is_empty()
@@ -1022,48 +825,12 @@ struct ProjectAgg {
 }
 
 
-async fn exec_recall_memory(state:&AppState,args:&Value) -> Result<(String,String),String> {
-    let query=args["query"].as_str().map(str::trim).filter(|q|!q.is_empty())
-        .ok_or("记忆查询需要具体关键词")?;
-    if query.chars().count()>256 { return Err("记忆查询过长".into()); }
-    let limit=args["limit"].as_u64().unwrap_or(3).clamp(1,3) as usize;
-    let use_mirage = {
-        let cfg=state.config.read().await;
-        let takeover=crate::plugins::mirage::is_taking_over_stella(&cfg.plugins);
-        if takeover && !crate::plugins::mirage::is_enabled_for_target(&cfg.plugins,"stella") {
-            return Err("Mirage 对 Stella 的记忆已禁用".into());
-        }
-        takeover
-    };
-    let snippets:Vec<Value>=if use_mirage {
-        let mirage=state.mirage_state.read().await;
-        crate::plugins::mirage::stella_recall(&mirage,query,limit).into_iter().map(|hit|json!({
-            "category":hit.item.category,"content":truncate_chars(&crate::plugins::mirage::strip_injected_memory_blocks(&hit.item.content),360),
-            "pinned":hit.item.pinned
-        })).collect()
-    } else {
-        let nexus=state.stella_state.read().await;
-        let q=query.to_lowercase();
-        let mut matches:Vec<_>=nexus.memories.iter().filter(|m|m.tag.to_lowercase().contains(&q)||m.content.to_lowercase().contains(&q)).collect();
-        matches.sort_by(|a,b|b.pinned.cmp(&a.pinned).then_with(||b.created_at_ms.cmp(&a.created_at_ms)));
-        matches.into_iter().take(limit).map(|m|json!({"tag":m.tag,"content":truncate_chars(&m.content,360),"pinned":m.pinned})).collect()
-    };
-    let count=snippets.len();
-    Ok((json!({"source":if use_mirage {"Mirage"} else {"Stella"},"query":query,"matches":snippets}).to_string(),format!("匹配记忆 {count} 条")))
-}
-
 async fn exec_read_project_lumen(
     state: &AppState,
     args: &Value,
     context: &ToolContext<'_>,
 ) -> Result<(String, String), String> {
-    let disabled = {
-        let cfg = state.config.read().await;
-        cfg.plugins.is_plugin_disabled(crate::plugins::lumen::PLUGIN_ID)
-    };
-    if disabled {
-        return Err("Lumen 插件已禁用".into());
-    }
+    if state.package_registry.get("lumen").is_none(){return Err("未启用 Lumen 插件".into())}
     let raw_path = args
         .get("path")
         .and_then(Value::as_str)
@@ -1073,12 +840,7 @@ async fn exec_read_project_lumen(
         .ok_or("请提供项目目录路径或先绑定当前项目")?;
     let project_dir = validate_safe_path(raw_path, false, true)?;
     let dir_str = project_dir.to_string_lossy().to_string();
-    let config_path = state.config_path.clone();
-    let content = tokio::task::spawn_blocking(move || {
-        crate::plugins::lumen::format_prompt_context(&config_path, &dir_str, 2400)
-    })
-    .await
-    .map_err(|err| format!("读取 Lumen 状态失败: {err}"))?;
+    let content=crate::agent_hooks::package_context(state,"lumen","project.summary",json!({"cwd":dir_str})).await?.unwrap_or_default();
     let summary = if content.trim().is_empty() {
         "该项目暂无 Lumen 状态".to_string()
     } else {
@@ -1103,7 +865,7 @@ async fn exec_list_projects(state: &AppState, args: &Value, context: &ToolContex
             "当前未绑定项目".into()));
     }
     let panel_sessions = state.agent_sessions.read().await.clone();
-    let swarm_dirs: Vec<(String,String)> = state.stella_state.read().await.swarm_rooms.iter()
+    let swarm_dirs: Vec<(String,String)> = crate::commands::stella::collaboration_snapshot(state,&["swarm_rooms"]).await?.swarm_rooms.iter()
         .map(|r| (r.project_dir.clone(),r.title.clone())).collect();
     let history = if discovery.scan_history() {
         tokio::task::spawn_blocking(|| transcripts::list_history_sessions(None, 250))
@@ -1847,7 +1609,7 @@ async fn exec_inspect_hub_state(state: &AppState, args: &Value) -> Result<(Strin
         .unwrap_or("summary")
         .trim();
 
-    let nexus = state.stella_state.read().await.clone();
+    let nexus = crate::commands::stella::collaboration_snapshot(state,&["chief_name","brain_model","brain_agent","brain_mode","missions","memories","swarm_rooms","schedules"]).await?;
     if section == "summary" {
         return Ok((json!({"missions":nexus.missions.len(),"schedules":nexus.schedules.len(),
             "swarm_rooms":nexus.swarm_rooms.len(),"memories":nexus.memories.len()}).to_string(),"面板状态摘要".into()));
@@ -2287,64 +2049,4 @@ async fn exec_create_agent_session(
     .to_string();
     let detail = format!("{} · {}（{} 字）", session.agent, truncate_chars(&session.id, 18), reply.chars().count());
     Ok((out, detail))
-}
-
-async fn exec_manage_memory(state: &AppState, args: &Value) -> Result<(String, String), String> {
-    let action = args
-        .get("action")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    match action {
-        "add" => {
-            let tag = args
-                .get("tag")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("通用")
-                .to_string();
-            let content = args
-                .get("content")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "add 操作需要提供 content".to_string())?
-                .to_string();
-            let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(false);
-            let memory = super::missions::new_memory(tag.clone(), content.clone(), pinned);
-            let id = memory.id.clone();
-            super::edit_state(state, |nexus| {
-                nexus.memories.insert(0, memory.clone());
-                Ok(())
-            })
-            .await?;
-            crate::plugins::mirage::mirror_stella_add(state, &memory).await;
-            let out = json!({ "ok": true, "action": "add", "id": id, "tag": tag, "pinned": pinned }).to_string();
-            Ok((out, format!("已记录 [{tag}]")))
-        }
-        "delete" => {
-            let id = args
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "delete 操作需要提供 id".to_string())?
-                .to_string();
-            super::edit_state(state, |nexus| {
-                nexus.memories.retain(|m| m.id != id);
-                Ok(())
-            })
-            .await?;
-            crate::plugins::mirage::mirror_stella_delete(state, &id).await;
-            let out = json!({ "ok": true, "action": "delete", "id": id }).to_string();
-            Ok((out, format!("已删除记忆 {id}")))
-        }
-        "clear" => {
-            super::missions::clear_memories_internal(state).await?;
-            let out = json!({ "ok": true, "action": "clear" }).to_string();
-            Ok((out, "已清空全部长期记忆".to_string()))
-        }
-        _ => Err("manage_memory 的 action 只能是 add、delete 或 clear".to_string()),
-    }
 }

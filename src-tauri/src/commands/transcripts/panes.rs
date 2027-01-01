@@ -23,12 +23,9 @@ fn native_id<'a>(agent: &str, term: &'a Value) -> Option<&'a str> {
         return None;
     }
     let resumed = if executable.is_some() {
-        match (agent, args[1].as_str().unwrap_or_default()) {
-            ("codex", "resume")
-            | ("claude", "--resume" | "-r" | "--session-id")
-            | ("pi" | "omp", "--session") => args[2].as_str(),
-            _ => None,
-        }
+        transcript_spec(agent).and_then(|spec|spec.manifest["agent"]["transcript"]["resumeFlags"]
+            .as_array().and_then(|flags|flags.iter().any(|v|v.as_str()==args[1].as_str()).then_some(())))
+            .and_then(|_|args[2].as_str())
     } else {
         None
     };
@@ -130,8 +127,9 @@ pub(in crate::commands) fn load_activity(
     if !matches_session(agent, cwd, id, &target) {
         return None;
     }
-    let text = read_tail(path, MAX_ACTIVITY_BYTES).ok()?;
-    let parsed = parse_for(agent, &text);
+    let spec=transcript_spec(&format_for_owner(agent))?;
+    let mut parsed:Parsed=call(&spec,"tailParse",serde_json::json!({"path":path,"maxBytes":MAX_ACTIVITY_BYTES}))?;
+    strip_injected_context_from_turns(&mut parsed.turns);
     if parsed.turns.is_empty()
         || parsed
             .session_id

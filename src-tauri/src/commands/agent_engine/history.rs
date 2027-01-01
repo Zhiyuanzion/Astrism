@@ -5,8 +5,6 @@ use crate::commands::transcripts;
 use crate::plugins::gateway::{self, external_usage::accumulate_pi_usage, UsageRecord};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
 
 pub(super) async fn recover(state: &AppState) {
     let pending: Vec<_> = TURN_TRACES
@@ -22,7 +20,7 @@ pub(super) async fn recover(state: &AppState) {
                         && t.caller == "chat"
                         && !crate::commands::agents::adapter_for(&t.canonical_agent).in_process_runtime()
                         && ((t.archived && t.external_usage.is_none())
-                            || (crate::commands::agents::adapter_for(&t.canonical_agent).refills_missing_usage_parts()
+                            || (transcripts::runtime_flag(&t.canonical_agent,"refillsMissingUsageParts")
                                 && t.external_usage.as_ref().is_some_and(|u| u.parts.is_none())))
                 })
                 .map(|t| {
@@ -116,7 +114,7 @@ fn resolve(
         }})) {
             found.insert(t.id.clone(), usage);
         }
-        if crate::commands::agents::adapter_for(&record.agent).groups_external_usage_by_session() {
+        if transcripts::runtime_flag(&record.agent,"groupsExternalUsageBySession") {
             by_session.entry(&record.session).or_default().push(t);
         }
     }
@@ -134,49 +132,19 @@ fn resolve(
         if rows.iter().any(|t| t.canonical_agent != session.agent) {
             continue;
         }
-        let paths = transcripts::pi_session_paths(&session.agent, &session.cwd, sid);
-        if let [path] = paths.as_slice() {
-            if let Some(usage) = pi_turns(path, sid, &rows) {
-                found.extend(usage);
-            }
+        if let Some(events)=transcripts::usage_events(&session.agent,&session.cwd,sid,rows.iter().any(|t|t.archived)){
+            if let Some(usage)=usage_turns(&events,&rows){found.extend(usage);}
         }
     }
     found
 }
 
-fn pi_turns(
-    path: &Path,
-    sid: &str,
-    traces: &[&TurnTrace],
-) -> Option<HashMap<String, ExternalUsageTrace>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = BufReader::new(file).lines();
-    let header = reader
-        .by_ref()
-        .take(4)
-        .filter_map(|line| serde_json::from_str::<Value>(&line.ok()?).ok())
-        .find(|event| event["type"] == "session")?;
-    if header["id"] != sid {
-        return None;
-    }
-    // During a live session the counters come from ACP. Only inspect the
-    // tail for the last request's category breakdown, never replay history.
-    let historic = traces.iter().any(|t| t.archived);
-    let lines: Box<dyn Iterator<Item = std::io::Result<String>>> = if historic {
-        Box::new(reader)
-    } else {
-        let tail = transcripts::read_tail(path, 1024 * 1024).ok()?;
-        Box::new(std::io::Cursor::new(tail).lines())
-    };
-    let mut turns = HashMap::<&str, (usize, Value, Option<ContextParts>)>::new();
-    for line in lines {
-        let Ok(event) = serde_json::from_str::<Value>(&line.ok()?) else {
-            continue;
-        };
-        if event["type"] != "message" {
-            continue;
-        }
-        let msg = &event["message"];
+fn usage_turns(
+    events:&[Value],
+    traces:&[&TurnTrace],
+)->Option<HashMap<String, ExternalUsageTrace>>{
+    let mut turns=HashMap::<&str,(usize,Value,Option<ContextParts>)>::new();
+    for msg in events{
         let Some(at) = msg["timestamp"].as_u64() else {
             continue;
         };
@@ -194,7 +162,7 @@ fn pi_turns(
                 if (*users == 1 || !row.archived) && msg["usage"]["input"].is_u64() =>
             {
                 accumulate_pi_usage(total, &msg["usage"]);
-                *parts = ContextParts::from_snapshot(&msg["contextSnapshot"]);
+                *parts = serde_json::from_value(msg["parts"].clone()).ok();
             }
             _ => {}
         }
@@ -217,25 +185,15 @@ fn pi_turns(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn snapshot_checks_session_turn_and_inclusive_tool_count() {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        for row in [
-            json!({"type":"title"}),
-            json!({"type":"session","id":"s"}),
-            json!({"type":"message","message":{"timestamp":90,"role":"assistant","usage":{"input":9999}}}),
-            json!({"type":"message","message":{"timestamp":102,"role":"user"}}),
-            json!({"type":"message","message":{"timestamp":108,"role":"assistant","usage":{
-                "input":12,"cacheRead":100,"cacheWrite":0,"output":4
-            }}}),
-            json!({"type":"message","message":{"timestamp":110,"role":"assistant","usage":{
-                "input":16,"cacheRead":110,"cacheWrite":0,"output":2
-            },"contextSnapshot":{"promptTokens":126,"nonMessageTokens":36,"toolSchemaTokens":20}}}),
-        ] {
-            writeln!(file, "{row}").unwrap();
-        }
+        let events=vec![
+            json!({"timestamp":90,"role":"assistant","usage":{"input":9999}}),
+            json!({"timestamp":102,"role":"user"}),
+            json!({"timestamp":108,"role":"assistant","usage":{"input":12,"cacheRead":100,"cacheWrite":0,"output":4}}),
+            json!({"timestamp":110,"role":"assistant","usage":{"input":16,"cacheRead":110,"cacheWrite":0,"output":2},"parts":{"messages":90,"tools":20,"other":16}}),
+        ];
         let mut t = TurnTrace {
             id: "t".into(),
             archived: true,
@@ -243,22 +201,21 @@ mod tests {
             finished_at_ms: Some(111),
             ..Default::default()
         };
-        assert!(pi_turns(file.path(), "wrong", &[&t]).is_none());
-        let recent = pi_turns(file.path(), "s", &[&t]).unwrap();
+        let recent = usage_turns(&events,&[&t]).unwrap();
         assert_eq!(recent["t"].context_tokens, Some(126));
         assert_eq!(recent["t"].input_tokens, Some(238));
         let p = recent["t"].parts.as_ref().unwrap();
         assert_eq!((p.messages, p.tools, p.other), (90, 20, 16));
         t.archived = false;
         assert_eq!(
-            pi_turns(file.path(), "s", &[&t]).unwrap()["t"]
+            usage_turns(&events,&[&t]).unwrap()["t"]
                 .parts
                 .as_ref()
                 .unwrap()
                 .tools,
             20
         );
-        assert!(pi_turns(file.path(), "s", &[&t, &t]).is_none());
+        assert!(usage_turns(&events,&[&t, &t]).is_none());
         assert!(ContextParts::from_snapshot(
             &json!({"promptTokens":8,"nonMessageTokens":42,"toolSchemaTokens":9})
         )

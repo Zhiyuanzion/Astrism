@@ -1,13 +1,14 @@
+import { getPluginModule, watchPluginModule } from "../plugins/services.js";
 // Project Hub View: clicking a project folder opens this 2-pane workspace:
 //   Main area  — full-canvas Galaxia Project StarMap (project at center, conversations orbiting)
 //   Right pane — docked sidebar for Lumen / Worktree / 群聊 (tabs live in the main topbar)
 import { isProMode } from "../ui-prefs.js";
 import { api } from "../api.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
-import { mountGalaxiaStarmap } from "./galaxia-starmap.js";
-import { mountProjectLumenInto } from "./lumen-popovers.js";
-import { applyStellaStateSnapshot, getPluginGalaxiaAgents } from "./stella-shared.js";
 import { escapeHtml as esc, store, subscribeStore } from "../store.js";
+
+const applyStellaStateSnapshot = (...args) => getPluginModule("stella", "stella-shared")?.applyStellaStateSnapshot(...args);
+const getPluginGalaxiaAgents = (...args) => getPluginModule("stella", "stella-shared")?.getPluginGalaxiaAgents(...args) ?? [];
 
 const WIDTH_KEY = "astrism.projectHubSideWidth";
 const MIN_SIDE_WIDTH = 280;
@@ -498,7 +499,9 @@ export function renderProjectHub(
     }
   });
 
-  const starmapCtrl = mountGalaxiaStarmap(starmapHost, {
+  let starmapCtrl = null, lumenCtrl = null;
+  const stopStarmap = watchPluginModule("galaxia", "galaxia-starmap", mod => {
+    starmapCtrl = mod.mountGalaxiaStarmap(starmapHost, {
     level: "project",
     projectPath: path,
     projectName: label,
@@ -515,9 +518,13 @@ export function renderProjectHub(
     },
     onOpenSession: openSession,
     onOpenRoom: openRoom,
+    });
+    return () => { starmapCtrl?.destroy?.(); starmapCtrl = null; };
   });
-
-  const lumenCtrl = mountProjectLumenInto(lumenPane, path, label);
+  const stopLumen = watchPluginModule("lumen", "lumen-popovers", mod => {
+    lumenCtrl = mod.mountProjectLumenInto(lumenPane, path, label);
+    return () => { lumenCtrl?.destroy?.(); lumenCtrl = null; };
+  });
   let wtCtrl = null;
   let wtMounted = false;
 
@@ -566,8 +573,8 @@ export function renderProjectHub(
     unsubStore?.();
     document.removeEventListener("keydown", onSideEscape, true);
     detachResizer();
-    starmapCtrl?.destroy?.();
-    lumenCtrl?.destroy?.();
+    stopStarmap();
+    stopLumen();
     wtCtrl?.hide?.();
     if (topbarTabsHost) {
       topbarTabsHost.replaceChildren();

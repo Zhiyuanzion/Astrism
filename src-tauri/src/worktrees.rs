@@ -348,7 +348,7 @@ pub async fn hub_review(
     }
     let c = std::path::PathBuf::from(&source.path);
     let b = std::path::PathBuf::from(&primary.path);
-    let config = state.config_path.clone();
+    let trail=crate::plugins::trail::provenance::owner(&state);
     tauri::async_runtime::spawn_blocking(move || {
         if action == "state" {
             return serde_json::to_value(review::state(&c, &b)?).map_err(|e| e.to_string());
@@ -374,7 +374,7 @@ pub async fn hub_review(
                 return Err("工作树已变化，请刷新".into());
             }
             let patch = review::diff(&c, &v, scope.as_deref().unwrap_or("working"), name)?;
-            let attribution = crate::plugins::trail::provenance::review(&config, &c, name, &patch.text);
+            let attribution = crate::plugins::trail::provenance::review(trail.as_ref(), &c, name, &patch.text);
             let mut payload = serde_json::to_value(patch).map_err(|e|e.to_string())?;
             payload["attribution"] = attribution;
             return Ok(payload);

@@ -1,0 +1,20 @@
+[package]
+name = "astrism-polarizer"
+version = "1.0.0"
+edition = "2021"
+publish = false
+license-file = "../../LICENSE"
+
+[[bin]]
+name = "polarizer"
+path = "backend/main.rs"
+
+[dependencies]
+astrism-runtime = { path = "../runtime" }
+tokio = { version = "1", features = ["rt","macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ring = "0.17"
+regex = "1"
+siphasher = "1"
+tempfile = "3"

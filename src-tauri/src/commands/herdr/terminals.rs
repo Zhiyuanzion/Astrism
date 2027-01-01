@@ -154,12 +154,16 @@ pub async fn run_agent_terminal(
     let custom_cmd = {
         let cfg = state.config.read().await;
         let custom = custom_agent_command(&cfg, agent_type);
-        check_agent_dispatch_allowed(&cfg, agent_type, custom.is_some())?;
+        check_agent_dispatch_allowed_for(&state,&cfg, agent_type, custom.is_some())?;
         custom
     };
     let key = normalize_agent_key(agent_type);
     let mut argv = match custom_cmd {
         Some(cmd) => vec![cmd],
+        None if crate::plugins::packages::adapters::find(state,agent_type).is_some()=>{
+            let r=crate::plugins::packages::adapters::find(state,agent_type).ok_or("适配器已停用")?;
+            crate::plugins::packages::adapters::request(&r,"agent.terminal",json!({"model":model,"config":crate::plugins::packages::adapters::config(&r)?})).await?
+        },
         None => {
             let adapter = crate::commands::agents::adapter_for(agent_type);
             let cfg = state.config.read().await.plugins.agent_config(adapter.key());

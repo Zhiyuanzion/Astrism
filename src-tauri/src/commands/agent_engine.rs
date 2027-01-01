@@ -507,7 +507,7 @@ pub(crate) struct PreparedTurnContext {
 /// Single unified context builder for all non-Stella Agent invocations.
 /// Guarantees:
 /// - Lumen is NEVER passively injected into Coding Agent prompts.
-/// - Mirage reads strictly from in-memory `AppState.mirage_state` and defaults to off for Coding Agents.
+/// - Mirage contributes a frozen initial index only through the installed package.
 /// - Per-call `permission_mode` overrides `plugin_cfg.permission_mode` consistently across all callers.
 /// - Every component participation (injected / skipped / dedup) is recorded into `TraceHandle`.
 #[allow(clippy::too_many_arguments)]
@@ -537,33 +537,19 @@ pub(crate) async fn prepare_turn_context(
         system_prompt,
         raw_memory,
     ) = {
-        let cfg = state.config.read().await;
-        let mirage = state.mirage_state.read().await;
+        let cfg = state.config.read().await.clone();
         let custom_cmd = herdr::custom_agent_command_for(&cfg, agent);
-        if enforce_enabled {
-            herdr::check_agent_dispatch_allowed_for(&cfg, agent, custom_cmd.is_some())?;
-        }
+        herdr::check_agent_dispatch_allowed_for(state,&cfg, agent, custom_cmd.is_some())?;
         let has_mcp = custom_cmd.is_none() && state.mcp.is_some() &&
-            (enforce_enabled || super::agents::adapter_for(agent).headless_injected_mcp());
+            (enforce_enabled || crate::plugins::packages::adapters::find(state,agent).is_some_and(|r|r.manifest["agent"]["mcpTransport"]!="none" && r.manifest["agent"]["runtime"]["headlessInjectedMcp"]!=false));
         let iris_enabled = !cfg.plugins.is_plugin_disabled("iris");
-        let lumen_disabled = cfg.plugins.is_plugin_disabled("lumen");
-        let mirage_disabled = cfg.plugins.is_plugin_disabled("mirage");
-        let mirage_enabled_for_agent =
-            crate::plugins::mirage::is_enabled_for_target(&cfg.plugins, agent);
-
-        let (sys_prompt, mem_block) = crate::agent_hooks::build_turn_context_hooks(
-            &state.config_path,
-            &cfg.plugins,
-            &mirage,
-            agent,
-            cwd,
-            prompt,
-            has_mcp,
-            enforce_enabled.then_some(!is_resumed),
-        );
+        let lumen_disabled = state.package_registry.get("lumen").is_none();
+        let mirage_disabled = state.package_registry.get("mirage").is_none();
+        let (sys_prompt, mem_block) = crate::agent_hooks::build_turn_context_hooks(state,&cfg.plugins,agent,has_mcp,!is_resumed).await?;
+        let mirage_enabled_for_agent = mem_block.is_some();
         (
             custom_cmd,
-            cfg.plugins.agent_config(agent),
+            crate::plugins::packages::adapters::find(state,agent).map(|r|crate::plugins::packages::adapters::config(&r)).transpose()?.unwrap_or_else(||cfg.plugins.agent_config(agent)),
             iris_enabled,
             has_mcp,
             lumen_disabled,
@@ -641,7 +627,7 @@ pub(crate) async fn prepare_turn_context(
         if let Some(ref kept) = deduped {
             trace.stage(
                 "Mirage",
-                "注入长期记忆（内存态检索）",
+                "注入会话初始记忆索引",
                 "injected",
                 kept.chars().count(),
                 format!("已为 {agent} 注入长期记忆（{} 字）", kept.chars().count()),
@@ -662,7 +648,7 @@ pub(crate) async fn prepare_turn_context(
         let reason = if mirage_disabled {
             "Mirage 插件已禁用"
         } else if !mirage_enabled_for_agent {
-            "Mirage 默认仅对 Stella 开启，当前 Coding Agent 已关闭"
+            "当前轮未附加记忆索引（续聊、未启用或没有条目）"
         } else {
             "当前无匹配或置顶的长期记忆条目"
         };
@@ -695,6 +681,21 @@ pub(crate) struct HeadlessInvokeRequest<'a> {
     pub subagent_ext_path: Option<&'a PathBuf>,
 }
 
+// The caller may subscribe to native transport events. A scoped callback
+// cannot accidentally receive output belonging to another concurrent room.
+tokio::task_local! {
+    pub(crate) static HEADLESS_PROGRESS: Option<astrism_plugin_host::Progress>;
+}
+pub(crate) fn headless_chunk(kind: &str, delta: &str, accumulated: Option<&str>) {
+    if !delta.is_empty() {
+        let _ = HEADLESS_PROGRESS.try_with(|p| {
+            if let Some(p) = p {
+                let _ = p.send(json!({"type":kind,"delta":delta,"accumulated":accumulated}));
+            }
+        });
+    }
+}
+
 /// Single unified headless execution engine.
 /// Routes Aureole, Custom/Registry ACP plugins, and Built-in Agents through one
 /// consistent pipeline with full `permission_mode` support, context dedup commit, and tracing.
@@ -705,7 +706,8 @@ pub(crate) async fn invoke_headless(
     if req.prompt.trim().is_empty() {
         return Err("Agent 指令不能为空".to_string());
     }
-    let canonical = crate::plugins::agents::canonical_key(req.agent).unwrap_or(req.agent);
+    let adapter_owner=crate::plugins::packages::adapters::find(state,req.agent);
+    let canonical=adapter_owner.as_ref().and_then(|r|r.manifest["agent"]["key"].as_str()).or_else(||crate::plugins::agents::canonical_key(req.agent)).unwrap_or(req.agent);
     let trace = TraceHandle::start(
         req.caller,
         req.agent,
@@ -809,6 +811,11 @@ pub(crate) async fn invoke_headless(
                 trace.finish_ok(reply.chars().count());
                 Ok(AgentTurnResult {
                     reply,
+                    actual_model: value["actual_model"].as_str().map(str::to_owned),
+                    actual_thinking: value["actual_thinking"].as_str().map(str::to_owned),
+                    turn_usage: value["turn_usage"].clone(),
+                    tools: value["tools"].as_array().cloned().unwrap_or_default(),
+                    thinking_text: value["thinking_text"].as_str().unwrap_or_default().to_string(),
                     agent_session_id: value["agent_session_id"].as_str().map(str::to_owned),
                     mode: transport.to_string(),
                     ..Default::default()
@@ -842,10 +849,11 @@ pub(crate) async fn invoke_headless(
         }
     };
 
+    let provider=crate::plugins::packages::adapters::find(state,req.agent);
     let transport_label = if prepared.custom_cmd.is_some() {
         "custom-cli"
     } else {
-        super::agents::adapter_for(req.agent).headless_transport().unwrap_or("headless-cli")
+        provider.as_ref().and_then(|r|r.manifest["agent"]["runtime"]["headlessTransport"].as_str()).unwrap_or("headless-cli")
     };
     trace.set_transport(
         transport_label,
@@ -873,7 +881,11 @@ pub(crate) async fn invoke_headless(
 
     let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(
         state, canonical, req.agent_session_id.unwrap_or_default(), req.model);
-    let res = Box::pin(herdr::run_prepared_headless_turn(
+    let mut prepared = prepared;
+    let original_memory=prepared.memory_block.clone();
+    let mut wire_prompt = req.prompt.to_owned();
+    let transform = crate::plugins::request_filter::external(state,&mut wire_prompt,&mut prepared.system_prompt,&mut prepared.memory_block,Some(&trace)).await?;
+    let run = Box::pin(herdr::run_prepared_headless_turn(
         state,
         req.agent,
         req.cwd,
@@ -881,13 +893,15 @@ pub(crate) async fn invoke_headless(
         req.model,
         req.thinking,
         req.ephemeral,
-        req.prompt,
+        &wire_prompt,
         req.limit,
         req.subagent_ext_path,
         prepared,
-    ))
-    .await;
+        original_memory.as_deref(),
+    ));
+    let mut res = if transform.is_some() { HEADLESS_PROGRESS.scope(None,run).await } else { run.await };
 
+    if let (Some(t),Ok(out))=(transform,&mut res){out.reply=t.restore(&out.reply).await?;out.thinking_text=t.restore(&out.thinking_text).await?;}
     let metadata = res.as_ref().map(|out| json!({"actual_model": out.actual_model, "turn_usage": out.turn_usage}));
     usage.finish_traced(metadata.as_ref().map_err(|err| err.as_str()), &trace);
     match &res {

@@ -1,40 +1,13 @@
-// Single-source-of-truth frontend registry for built-in local agent plugins.
-// All agent metadata, aliases, icons, themes and capability fallbacks flow
-// from the agent-*/manifest.js definitions registered here.
+// Agent identities and capabilities follow the current service generation.
+import { listServices } from "../../scripts/plugins/services.js";
+export { agentPluginId, agentServiceName, normalizeAgentPermission } from "./factory.js";
 
-export {
-  agentPluginId,
-  agentServiceName,
-  normalizeAgentPermission,
-  buildAgentManifest,
-  buildAgentDescriptor,
-  createAgentPlugin,
-  createAgentPreview,
-} from "./factory.js";
-
-import { AGENT_DEF as claudeDef } from "../agent-claude/manifest.js";
-import { AGENT_DEF as codexDef } from "../agent-codex/manifest.js";
-import { AGENT_DEF as piDef } from "../agent-pi/manifest.js";
-import { AGENT_DEF as ompDef } from "../agent-omp/manifest.js";
-import { AGENT_DEF as agyDef } from "../agent-agy/manifest.js";
-import { AGENT_DEF as dshDef } from "../agent-dsh/manifest.js";
-import { AGENT_DEF as kimiDef } from "../agent-kimi/manifest.js";
-import { AGENT_DEF as nativeDef } from "../agent-native/manifest.js";
-import { buildAgentDescriptor, agentServiceName } from "./factory.js";
-import { getService } from "../../scripts/plugins/services.js";
-
-export const BUILTIN_AGENT_DEFS = Object.freeze([
-  claudeDef,
-  codexDef,
-  piDef,
-  ompDef,
-  agyDef,
-  dshDef,
-  kimiDef,
-  nativeDef,
-]);
-
-export const BUILTIN_AGENT_KEYS = Object.freeze(BUILTIN_AGENT_DEFS.map((d) => d.key));
+export function agentDefinitions() {
+  return listServices("agent:").map(entry => entry.value).filter(def => def?.key);
+}
+export function agentKeys() {
+  return agentDefinitions().map(def => def.key);
+}
 
 function normRaw(raw) {
   return String(raw || "").trim().toLowerCase().replace(/^custom:/, "");
@@ -58,16 +31,14 @@ function fuzzyMatchesDef(def, norm) {
 }
 
 /**
- * Resolve a built-in agent plugin definition by key, alias, or (optionally) fuzzy substring.
+ * Resolve an active agent by key, alias, or (optionally) fuzzy substring.
  */
 export function resolveAgentDef(raw, { fuzzy = false } = {}) {
   const norm = normRaw(raw);
   if (!norm) return null;
-  const exact = BUILTIN_AGENT_DEFS.find((def) => exactMatchesDef(def, norm));
-  const catalog = exact || (fuzzy ? BUILTIN_AGENT_DEFS.find((def) => fuzzyMatchesDef(def, norm)) : null);
-  if (!catalog) return null;
-  const installed = getService(agentServiceName(catalog.key));
-  return installed ? { ...catalog, ...installed } : catalog;
+  const defs = agentDefinitions();
+  return defs.find(def => exactMatchesDef(def, norm)) ||
+    (fuzzy ? defs.find(def => fuzzyMatchesDef(def, norm)) : null) || null;
 }
 
 export function canonicalAgentKey(raw, opts) {
@@ -80,7 +51,7 @@ export function agentDispatchKey(raw, opts) {
   return def ? def.dispatchKey || def.key : normRaw(raw);
 }
 
-export function agentGalaxiaType(raw, fallback = "antigravity") {
+export function agentGalaxiaType(raw, fallback = "") {
   const trimmed = String(raw || "").trim();
   if (!trimmed) return fallback;
   const def = resolveAgentDef(trimmed, { fuzzy: true });
@@ -115,12 +86,8 @@ export function agentToneFor(raw) {
   const k = normRaw(raw);
   let hash = 0;
   for (let i = 0; i < k.length; i++) hash = (hash * 31 + k.charCodeAt(i)) | 0;
-  return BUILTIN_AGENT_KEYS[Math.abs(hash) % BUILTIN_AGENT_KEYS.length] || "codex";
-}
-
-export function agentFallbackDescriptor(raw) {
-  const def = resolveAgentDef(raw);
-  return def ? buildAgentDescriptor(def, () => ({})) : null;
+  const keys = agentKeys();
+  return keys[Math.abs(hash) % keys.length] || "agent";
 }
 
 export function agentSupportsSteer(raw, cap = null) {
@@ -142,7 +109,7 @@ export function agentMaxImageBytes(raw, cap = null) {
 }
 
 export function agentCatalogPreloadKeys() {
-  return BUILTIN_AGENT_DEFS.map(d => resolveAgentDef(d.key)).filter(d => d?.supportsCatalog)
+  return agentDefinitions().filter(d => d?.supportsCatalog)
     .map(d => d.dispatchKey || d.key);
 }
 

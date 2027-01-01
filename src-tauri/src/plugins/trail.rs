@@ -1,215 +1,23 @@
-//! Trail watches only during a managed turn. Disk events identify changes, not authors.
-use super::{permit, Plugin};
+//! Managed-turn integration only. The downloaded Trail backend owns the watcher and the store.
 pub(crate) mod provenance;
-use crate::{commands::herdr::AgentChatSession, models::AppState};
-use notify::{
-    event::{ModifyKind, RenameMode},
-    Event, EventKind, RecursiveMode, Watcher,
-};
-use serde_json::{json, Value};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
-use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::{mpsc, oneshot};
-
-pub(super) const PLUGIN: Plugin = Plugin {
-    after_configure: None,
-    native_gateway: None,
-    default_disabled: false,
-    id: "trail",
-    commands: &[],
-    menu: &[],
-    settings: |cfg| json!({"watchDisk":cfg.trail_watch_disk().unwrap_or(true)}),
-    configure: |cfg, patch| {
-        for (key, value) in patch.as_object().ok_or("Trail 设置无效")? {
-            if key != "watchDisk" {
-                return Err("未知的 Trail 设置".into());
-            }
-            cfg.set_trail_watch_disk(Some(value.as_bool().ok_or("watchDisk 必须是布尔值")?));
-        }
-        Ok(())
-    },
-    invoke: |_, _, _, _| Box::pin(async { Err("Trail 不提供可调用命令".into()) }),
-    background: |_, _| Box::pin(async {}),
-};
-
-fn relative(root: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    let mut parts = Vec::new();
-    for component in rel.components() {
-        let std::path::Component::Normal(part) = component else {
-            return None;
-        };
-        let name = part.to_str()?;
-        if name.starts_with('.')
-            || name.ends_with('~')
-            || parts.len() >= 64
-            || matches!(
-                name.to_ascii_lowercase().as_str(),
-                "node_modules"
-                    | "target"
-                    | "dist"
-                    | "build"
-                    | "__pycache__"
-                    | "vendor"
-                    | "coverage"
-            )
-        {
-            return None;
-        }
-        #[cfg(windows)]
-        if !crate::commands::project_files::safe_name(name) {
-            return None;
-        }
-        parts.push(name);
-    }
-    let rel = parts.join("/");
-    if rel.is_empty() || rel.len() > 2048 || rel.ends_with(".tmp") || rel.ends_with(".swp") {
-        return None;
-    }
-    Some(rel)
-}
-
-#[derive(Default)]
-struct Changes(Vec<Value>);
-impl Changes {
-    fn record(&mut self, root: &Path, event: Event) -> bool {
-        let kind = match event.kind {
-            EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => "add",
-            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
-                "delete"
-            }
-            EventKind::Modify(ModifyKind::Metadata(_)) => return false,
-            EventKind::Modify(_) => "update",
-            _ => return false,
-        };
-        let mut dirty = false;
-        for (idx, path) in event.paths.iter().enumerate() {
-            let Some(rel) = relative(root, path) else {
-                continue;
-            };
-            let mut op = if matches!(
-                event.kind,
-                EventKind::Modify(ModifyKind::Name(RenameMode::Both))
-            ) {
-                if idx == 0 {
-                    "delete"
-                } else {
-                    "add"
-                }
-            } else {
-                kind
-            };
-            if op != "delete" && !path.is_file() {
-                continue;
-            }
-            if let Some(index) = self.0.iter().position(|f| {
-                f["path"]
-                    .as_str()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(&rel))
-            }) {
-                let prev = self.0.remove(index);
-                if prev["kind"] == "add" && op == "update" {
-                    op = "add";
-                }
-                if prev["kind"] == "delete" && op == "add" {
-                    op = "update";
-                }
-            }
-            self.0.push(
-                json!({"path":rel,"kind":op,"source":"external","note":"Trail · 外部"}),
-            );
-            dirty = true;
-        }
-        dirty
-    }
-}
-
-fn watch(root: &Path) -> notify::Result<(notify::RecommendedWatcher, mpsc::UnboundedReceiver<Event>)> {
-    let (tx, rx) = mpsc::unbounded_channel();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if let Ok(event) = event {
-            let _ = tx.send(event);
-        }
-    })?;
-    watcher.watch(root, RecursiveMode::Recursive)?;
-    Ok((watcher, rx))
-}
-
-pub(crate) struct TurnWatch {
-    stop: oneshot::Sender<()>,
-    task: tauri::async_runtime::JoinHandle<Vec<Value>>,
-}
-
+use crate::{commands::herdr::AgentChatSession,models::AppState};
+use astrism_plugin_host::Registration;
+use serde_json::{json,Value};
+use std::sync::Arc;
+use tauri::{AppHandle,Manager};
+pub(crate) struct TurnWatch { owner:Arc<Registration>, id:Option<u64> }
 impl TurnWatch {
-    pub(crate) async fn start(app: &AppHandle, session: &AgentChatSession) -> Option<Self> {
-        let state = app.state::<AppState>();
-        let (cfg, mut changed) = permit(&state, &PLUGIN, None).await.ok()?;
-        let root = PathBuf::from(&session.cwd);
-        if cfg.trail_watch_disk() == Some(false)
-            || !root.is_absolute()
-            || root.parent().is_none()
-            || !root.is_dir()
-        {
-            return None;
-        }
-        let dir = root.clone();
-        let (watcher, mut rx) = tokio::task::spawn_blocking(move || watch(&dir))
-            .await
-            .ok()?
-            .map_err(|e| eprintln!("Trail: {e}"))
-            .ok()?;
-        let (stop, mut done) = oneshot::channel();
-        let app = app.clone();
-        let sid = session.id.clone();
-        let agent = session.agent.clone();
-        let task = tauri::async_runtime::spawn(async move {
-            let mut changes = Changes::default();
-            let mut dirty = false;
-            let mut tick = tokio::time::interval(Duration::from_millis(160));
-            loop {
-                tokio::select! {
-                    biased;
-                    _=changed.changed()=>return vec![],
-                    _=&mut done=>break,
-                    _=tick.tick(), if dirty=>{
-                        let _=app.emit("trail-files",json!({"session_id":sid,"agent":agent,"cwd":root,"files":changes.0}));
-                        dirty=false;
-                    }
-                    event=rx.recv()=>match event {
-                        Some(e)=>dirty |= changes.record(&root,e),
-                        None=>break,
-                    }
-                }
-            }
-            drop(watcher);
-            while let Ok(e) = rx.try_recv() {
-                dirty |= changes.record(&root, e);
-            }
-            if dirty {
-                let _ = app.emit(
-                    "trail-files",
-                    json!({"session_id":sid,"agent":agent,"cwd":root,"files":changes.0}),
-                );
-            }
-            changes.0
-        });
-        Some(Self { stop, task })
+    pub(crate) async fn start(app:&AppHandle,session:&AgentChatSession)->Option<Self>{
+        let owner=app.state::<AppState>().package_registry.get("trail")?;
+        let out=owner.call("service",json!({"service":"watch_start","params":{"cwd":session.cwd,"session_id":session.id,"agent":session.agent}})).await.ok()?;
+        Some(Self{owner,id:Some(out.as_u64()?)})
     }
-    pub(crate) async fn finish(self) -> Vec<Value> {
-        let _ = self.stop.send(());
-        self.task.await.unwrap_or_default()
+    pub(crate) async fn finish(mut self)->Vec<Value>{
+        let result=self.owner.call("service",json!({"service":"watch_finish","params":{"watch_id":self.id}})).await;
+        self.id=None;
+        result.ok().and_then(|v|v.as_array().cloned()).unwrap_or_default()
     }
 }
-
-impl crate::plugins::PluginConfig {
-    pub(crate) fn trail_watch_disk(&self) -> Option<bool> { self.typed_opt("trail_watch_disk") }
-    pub(crate) fn set_trail_watch_disk(&mut self, v: Option<bool>) {
-        match v {
-            Some(b) => self.set_typed("trail_watch_disk", &b),
-            None => { self.plugin_states.remove("trail_watch_disk"); }
-        }
-    }
+impl Drop for TurnWatch{
+    fn drop(&mut self){if let Some(id)=self.id.take(){self.owner.notify("service",json!({"service":"watch_finish","params":{"watch_id":id}}));}}
 }

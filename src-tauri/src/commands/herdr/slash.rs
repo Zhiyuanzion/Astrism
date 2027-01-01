@@ -365,10 +365,20 @@ pub(crate) fn collect_agent_slash_commands(
 /// by the panel. `cwd` is optional for backward compatibility.
 #[tauri::command]
 pub async fn herdr_agent_slash_commands(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     agent: String,
     cwd: Option<String>,
 ) -> Result<Value, String> {
+    if let Some(r)=crate::plugins::packages::adapters::find(&state,&agent) {
+        let home=home_dir_path(); let cwd=validate_slash_cwd(cwd.as_deref());
+        let mut panel=collect_agent_slash_commands("",&home,cwd.as_deref());
+        if r.manifest["agent"]["runtime"]["slashCommands"]==true {
+            let seen:Vec<_>=panel.iter().filter_map(|c|c["cmd"].as_str().map(|s|s.trim_start_matches('/'))).collect();
+            let extra:Vec<Value>=crate::plugins::packages::adapters::request(&r,"agent.slash",json!({"home":home,"cwd":cwd,"seen":seen})).await?;
+            panel.extend(extra);
+        }
+        return Ok(json!(panel));
+    }
     let key = normalize_agent_key(&agent);
     let commands = tokio::task::spawn_blocking(move || {
         let home = home_dir_path();

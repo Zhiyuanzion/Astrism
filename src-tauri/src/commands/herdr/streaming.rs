@@ -87,32 +87,24 @@ pub(super) async fn streaming_agent_turn(
     trace: &crate::commands::agent_engine::TraceHandle,
 ) -> Result<Value, String> {
     let adapter = crate::commands::agents::adapter_for(&session.agent);
-    let agent = adapter.key();
-    if adapter.custom_streaming_loop() {
-        return streaming_agy_turn(
-            app,
-            state,
-            session,
-            prompt,
-            model,
-            thinking,
-            images,
-            plugin_cfg,
-            system_tools_prompt,
-            memory_prompt,
-        )
-        .await;
-    }
+    let package=crate::plugins::packages::adapters::find(state,&session.agent);
+    let profile=package.as_ref().map(|r|&r.manifest["agent"]["runtime"]);
+    let agent=package.as_ref().and_then(|r|r.manifest["agent"]["key"].as_str()).unwrap_or_else(||adapter.key());
     let configured_cli = plugin_cfg.cli_path.trim();
     let configured_cli = (!configured_cli.is_empty() && Path::new(configured_cli).is_file())
         .then_some(configured_cli);
-    let pi_entry = adapter.streaming_entry_script(configured_cli)?;
+    let pi_entry=if let Some(r)=&package{crate::plugins::packages::adapters::request(r,"agent.entry",json!({"cli":configured_cli})).await?}
+      else{adapter.streaming_entry_script(configured_cli)?};
     let effective_prompt =
-        crate::plugins::mirage::prepend_prompt_memory(prompt, memory_prompt);
+        crate::plugins::context_envelope::prepend_prompt_memory(prompt, memory_prompt);
     let static_sys = system_tools_prompt
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let mut argv = crate::commands::agents::turn_argv_for_with_options(
+    let mut argv=if let Some(r)=&package {
+        crate::plugins::packages::adapters::request(r,"agent.turn",json!({"config":plugin_cfg,"system":static_sys,
+          "entry":pi_entry,"extension":state.subagent_ext_path,"turn":{"agent_session_id":session.agent_session_id,"model":model,"thinking":thinking,
+          "ephemeral":false,"prompt":effective_prompt}})).await?
+    }else{crate::commands::agents::turn_argv_for_with_options(
         agent,
         &crate::commands::agents::TurnSpec {
             agent_session_id: session.agent_session_id.as_deref(),
@@ -125,19 +117,19 @@ pub(super) async fn streaming_agent_turn(
         Some(state.subagent_ext_path.as_path()),
         plugin_cfg,
         static_sys,
-    )?;
-    let use_rpc = adapter.uses_rpc_streaming();
+    )?};
+    let use_rpc=profile.map_or_else(||adapter.uses_rpc_streaming(),|p|p["rpcStreaming"]==true);
     let rpc_images = if use_rpc && !images.is_empty() {
         encode_rpc_images(images).await?
     } else {
         Vec::new()
     };
     if use_rpc {
-        argv = rpc_turn_argv(adapter.rpc_strip_double_dash(), argv);
+        argv = rpc_turn_argv(profile.map_or_else(||adapter.rpc_strip_double_dash(),|p|p["rpcStripDoubleDash"]==true), argv);
     } else {
         crate::commands::attachments::add_image_args(&mut argv, images)?;
     }
-    let (executable, prefix_args) = if adapter.uses_entry_script() {
+    let (executable, prefix_args) = if profile.map_or_else(||adapter.uses_entry_script(),|p|p["usesEntryScript"]==true) {
         if let Some(cli) = configured_cli {
             let cli_path = Path::new(cli);
             let is_js = cli_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs") || e.eq_ignore_ascii_case("cjs"));
@@ -151,7 +143,7 @@ pub(super) async fn streaming_agent_turn(
             (PathBuf::from(&argv[0]), Vec::new())
         }
     } else {
-        adapter.resolve_launch_argv0(configured_cli, &argv[0])
+        if let Some(r)=&package {crate::plugins::packages::adapters::request(r,"agent.launch",json!({"cli":configured_cli,"program":argv.first().ok_or("Agent 缺少启动命令")?})).await?}else{adapter.resolve_launch_argv0(configured_cli, &argv[0])}
     };
     let mut cmd = Command::new(executable);
     cmd.args(&prefix_args);
@@ -507,7 +499,7 @@ pub(super) async fn streaming_agent_turn(
                             .unwrap_or("模型请求失败或已中断").to_string()),
                         _ => None,
                     };
-                    reply = crate::commands::agents::pi::text_from_blocks(&msg["content"]);
+                    reply = msg["content"].as_array().into_iter().flatten().filter(|b|b["type"]=="text").filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n");
                     if reply.is_empty() {
                         reply = std::mem::take(&mut deltas);
                     }

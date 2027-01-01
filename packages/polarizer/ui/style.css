@@ -1,0 +1,4 @@
+.tr-grad-glass stop:nth-child(1) { stop-color: light-dark(#b9d5e9, #8a75f9) }
+.tr-grad-glass stop:nth-child(2) { stop-color: light-dark(#ffffff, #69e6ff) }
+.tr-grad-glass stop:nth-child(4) { stop-color: light-dark(#e3edf5, #00bcd4) }
+.tr-polarizer { filter: drop-shadow(0 2px 5px #087dbea8) }

@@ -3,11 +3,10 @@ use super::*;
 // ------------------------------------------------------------ chat registry --
 
 pub fn load_agent_sessions(path: &PathBuf) -> Vec<AgentChatSession> {
-    let mut sessions: Vec<AgentChatSession> = std::fs::read_to_string(path)
+    let sessions: Vec<AgentChatSession> = std::fs::read_to_string(path)
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok())
         .unwrap_or_default();
-    crate::commands::transcripts::recover_pending_codex(&mut sessions);
     sessions
 }
 
@@ -161,7 +160,7 @@ pub async fn create_agent_session_internal(
     }
     {
         let cfg = state.config.read().await;
-        check_agent_dispatch_allowed(&cfg, &agent, custom_agent_command(&cfg, &agent).is_some())?;
+        check_agent_dispatch_allowed_for(&state,&cfg, &agent, custom_agent_command(&cfg, &agent).is_some())?;
     }
     if crate::commands::aureole_agent::is_native(&agent) {
         let cfg = state.config.read().await;
@@ -227,7 +226,7 @@ pub async fn herdr_agent_fork(
     let source = if let Some(history_id) = session_id.strip_prefix("past:") {
         let history_id = history_id.to_owned();
         tauri::async_runtime::spawn_blocking(move || {
-            crate::commands::transcripts::list_history_sessions(Some("codex"), 0)
+            crate::commands::transcripts::list_history_sessions(None, 0)
                 .into_iter().find(|row| row.id == history_id)
                 .map(|row| AgentChatSession {
                     agent: row.agent,
@@ -245,9 +244,13 @@ pub async fn herdr_agent_fork(
     }
     {
         let cfg = state.config.read().await;
-        check_agent_dispatch_allowed(&cfg, &source.agent, false)?;
+        check_agent_dispatch_allowed_for(&state,&cfg, &source.agent, false)?;
     }
-    let native_id = crate::commands::approvals::fork::from_session(&source).await?;
+    let provider=crate::plugins::packages::adapters::find(&state,&source.agent).ok_or("该会话未安装支持分支的适配器")?;
+    let parent=source.agent_session_id.as_deref().filter(|s|!s.is_empty()).ok_or("尚未关联原生会话")?;
+    let cli=provider.config["cli_path"].as_str().filter(|s|!s.is_empty());
+    let native_id:String=crate::plugins::packages::adapters::request(&provider,"agent.fork",json!({"parent":parent,"cwd":source.cwd,"cli":cli})).await?;
+    if native_id.is_empty() || native_id==parent{return Err("适配器未返回独立的分支编号".into())}
     let now = now_ms();
     let session = AgentChatSession {
         id: format!("chat-fork-{native_id}"),
@@ -290,7 +293,9 @@ pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: 
         crate::commands::aureole_agent::delete(&state.config_path, &id)?;
         crate::commands::aureole_state::delete(&state.config_path, &id)?;
     }
-    crate::mcp_bridge::delete_persisted_ui_widgets(&state.config_path, &id);
+    if let Some(owner)=state.package_registry.get("iris"){
+        owner.call("service",json!({"service":"widgets.delete","params":{"session_id":&id}})).await?;
+    }
     let deleted = update_agent_sessions(&state, |sessions| {
         Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
     }).await?;

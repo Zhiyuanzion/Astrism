@@ -8,8 +8,7 @@
 use crate::models::{now_ms, AppState};
 use crate::native_plugin_tools::{Backend, ToolError, dispatch_tool};
 pub use crate::native_plugin_tools::{
-    delete_persisted_ui_widgets, load_persisted_ui_widgets, tool_definitions,
-    MAX_UI_PAYLOAD_BYTES, TOOL_NAMES,
+    MAX_UI_PAYLOAD_BYTES,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -37,10 +36,9 @@ pub async fn herdr_list_ui_widgets(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Vec<Value>, String> {
-    let config_path = state.config_path.clone();
-    tokio::task::spawn_blocking(move || load_persisted_ui_widgets(&config_path, &session_id))
-        .await
-        .map_err(|e| e.to_string())
+    let Some(owner)=state.package_registry.get("iris") else {return Ok(vec![])};
+    let records=owner.call("service",json!({"service":"widgets.list","params":{"session_id":session_id}})).await?;
+    serde_json::from_value(records).map_err(|e|e.to_string())
 }
 
 pub struct TempMcpConfig {
@@ -72,7 +70,7 @@ type Metrics = Arc<std::sync::Mutex<Activity>>;
 
 struct ToolCall {
     metrics: Metrics,
-    name: &'static str,
+    name: String,
     started: std::time::Instant,
     ok: bool,
 }
@@ -83,7 +81,7 @@ impl ToolCall {
         state.active += 1;
         Self {
             metrics: metrics.clone(),
-            name: TOOL_NAMES.iter().copied().find(|key| *key == name).unwrap_or("unknown"),
+            name: name.to_owned(),
             started: std::time::Instant::now(),
             ok: false,
         }
@@ -205,12 +203,6 @@ impl McpBridge {
         }
     }
 
-    /// Build Codex `-c` overrides that register `astrism` as an HTTP MCP server.
-    /// Uses `bearer_token_env_var` so the secret token stays off the CLI argv.
-    pub fn codex_mcp_args(&self, session_id: &str) -> Vec<String> {
-        crate::plugins::agents::codex::mcp_args(&self.url, session_id)
-    }
-
     /// Write a short-lived session MCP config JSON file for Claude Code `--mcp-config`.
     /// Dropped automatically when the returned guard leaves scope.
     pub fn write_claude_mcp_config(&self, session_id: &str) -> Result<TempMcpConfig, String> {
@@ -291,8 +283,11 @@ pub fn iris_ui_system_prompt(has_mcp: bool) -> &'static str {
 
 /// Read-only status command for UI/settings inspection. Never exposes the Bearer token.
 #[tauri::command]
-pub fn hub_mcp_info(state: State<'_, AppState>) -> Value {
-    status(state.mcp.as_deref())
+pub async fn hub_mcp_info(state: State<'_, AppState>) -> Result<Value,String> {
+    let mut info=status(state.mcp.as_deref());
+    let cfg=state.config.read().await;
+    info["tools"]=json!(crate::native_plugin_tools::catalog(&state,&cfg.plugins,false,true).into_iter().map(|d|d["name"].clone()).collect::<Vec<_>>());
+    Ok(info)
 }
 
 fn status(bridge: Option<&McpBridge>) -> Value {
@@ -303,7 +298,7 @@ fn status(bridge: Option<&McpBridge>) -> Value {
         "url":bridge.map(|b| b.url()), "port":bridge.map(|b| b.port()),
         "started_ms":bridge.map(|b| b.started_ms),
         "protocol_version":PROTOCOL_VERSION, "server_name":SERVER_NAME,
-        "server_version":SERVER_VERSION,"tools":TOOL_NAMES.as_slice(),
+        "server_version":SERVER_VERSION,"tools":[],
         "requests":m.requests,"rejected":m.rejected,"calls":m.calls,"active":m.active,
         "failed":m.failed,"recent":m.recent,
     })
@@ -546,7 +541,7 @@ async fn read_http_request(
         }
     }
 
-    // Only authenticated loopback MCP requests can carry large Iris artifacts.
+    // Only authenticated loopback MCP requests can carry large package payloads.
     // Tool-specific validation below retains the ordinary body cap elsewhere.
     let body_limit = if method == "POST" && path == "/mcp"
         && is_origin_allowed(find_header(&headers, "origin"))
@@ -665,7 +660,7 @@ async fn handle_connection(
                 }
             };
             if body.len() > MAX_HTTP_BODY_BYTES
-                && !(req["method"] == "tools/call" && req["params"]["name"] == "iris_render")
+                && !(req["method"] == "tools/call" && req["params"]["name"].as_str().is_some_and(|name|backend.accepts_large_payload(name)))
             {
                 return write_json(
                     &mut stream,
@@ -719,7 +714,7 @@ async fn handle_connection(
                 "tools/list" => {
                     let resp = rpc_ok(
                         id.unwrap_or(Value::Null),
-                        json!({ "tools": tool_definitions() }),
+                        json!({ "tools": backend.mcp_definitions().await }),
                     );
                     write_json(&mut stream, "200 OK", &resp).await
                 }

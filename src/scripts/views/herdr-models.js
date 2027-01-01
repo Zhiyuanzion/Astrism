@@ -1,4 +1,4 @@
-import { BUILTIN_AGENT_DEFS, agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.js";
+import { agentDefinitions, agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import { api } from "../api.js";
 import { escapeHtml, notifyStore, subscribeStore } from "../store.js";
@@ -41,7 +41,7 @@ function resolvePicker(agent, options = []) {
   if (own) return own;
   // Cross-provider options may use an active plugin's custom picker. An
   // uninstalled or disabled plugin publishes no picker and cannot take over.
-  for (const def of BUILTIN_AGENT_DEFS) {
+  for (const def of agentDefinitions()) {
     const picker = resolveAgentDef(def.key)?.picker;
     if (picker?.matchesOptions?.(options)) return picker;
   }

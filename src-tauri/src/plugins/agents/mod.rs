@@ -3,13 +3,6 @@
 //! Each agent plugin owns its permission options, thinking levels, feature
 //! flags, config validation and independent persistence under `HubConfig.plugins.agents`.
 
-pub mod agy;
-pub mod claude;
-pub mod codex;
-pub mod dsh;
-pub mod kimi;
-pub mod omp;
-pub mod pi;
 pub mod aureole;
 
 use serde::{Deserialize, Serialize};
@@ -109,48 +102,12 @@ impl<'de> Deserialize<'de> for AgentPluginConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AgentsConfig {
-    pub claude: AgentPluginConfig,
-    pub codex: AgentPluginConfig,
-    pub pi: AgentPluginConfig,
-    pub omp: AgentPluginConfig,
-    pub agy: AgentPluginConfig,
-    pub dsh: AgentPluginConfig,
-    pub kimi: AgentPluginConfig,
-    pub native: AgentPluginConfig,
-}
-
+#[serde(transparent)]
+pub struct AgentsConfig(std::collections::BTreeMap<String,AgentPluginConfig>);
 impl AgentsConfig {
-    pub fn get(&self, agent: &str) -> Option<&AgentPluginConfig> {
-        match canonical_key(agent)? {
-            "claude" => Some(&self.claude),
-            "codex" => Some(&self.codex),
-            "pi" => Some(&self.pi),
-            "omp" => Some(&self.omp),
-            "agy" => Some(&self.agy),
-            "dsh" => Some(&self.dsh),
-            "kimi" => Some(&self.kimi),
-            "native" => Some(&self.native),
-            _ => None,
-        }
-    }
-
-    pub fn get_mut(&mut self, agent: &str) -> Option<&mut AgentPluginConfig> {
-        match canonical_key(agent)? {
-            "claude" => Some(&mut self.claude),
-            "codex" => Some(&mut self.codex),
-            "pi" => Some(&mut self.pi),
-            "omp" => Some(&mut self.omp),
-            "agy" => Some(&mut self.agy),
-            "dsh" => Some(&mut self.dsh),
-            "kimi" => Some(&mut self.kimi),
-            "native" => Some(&mut self.native),
-            _ => None,
-        }
-    }
+    pub fn get(&self,agent:&str)->Option<&AgentPluginConfig>{self.0.get(canonical_key(agent).unwrap_or(agent))}
+    pub fn get_mut(&mut self,agent:&str)->Option<&mut AgentPluginConfig>{Some(self.0.entry(canonical_key(agent).unwrap_or(agent).to_owned()).or_default())}
 }
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct AgentPluginPatch {
@@ -201,7 +158,6 @@ pub struct AgentPluginSpec {
     pub full_name: &'static str,
     /// Runtime bridge registered by the owning plugin (native uses its own loop).
     pub adapter: Option<fn() -> &'static dyn crate::commands::agents::AgentAdapter>,
-    pub transcript: Option<crate::commands::transcripts::TranscriptSpec>,
     pub permissions: &'static [PermissionOption],
     pub thinking_levels: &'static [&'static str],
     pub thinking_embedded: bool,
@@ -225,16 +181,8 @@ impl AgentPluginSpec {
 
 pub type DiscoveryFn = fn(&std::path::Path, Option<&std::path::Path>, &mut usize, &mut Vec<Value>, &mut std::collections::HashSet<String>);
 
-pub const ALL_SPECS: &[AgentPluginSpec] = &[
-    claude::SPEC,
-    codex::SPEC,
-    pi::SPEC,
-    omp::SPEC,
-    agy::SPEC,
-    dsh::SPEC,
-    kimi::SPEC,
-    aureole::SPEC,
-];
+/// Only the host's own Agent is compiled into Astrism.
+pub const ALL_SPECS: &[AgentPluginSpec] = &[aureole::SPEC];
 
 fn matches_spec(spec: &AgentPluginSpec, normalized: &str) -> bool {
     spec.agent_key == normalized
@@ -283,96 +231,6 @@ pub fn plugin_id_for(agent: &str) -> Option<&'static str> {
     spec_for(agent).map(|s| s.plugin_id)
 }
 
-/// A downloaded adapter manifest activates a matching compiled host bridge.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AgentPackage {
-    pub id: String,
-    pub api_version: u32,
-    pub version: String,
-    pub agent: String,
-    pub bridge: String,
-    /// Downloaded UI/adapter contract. Existing local/Registry bridges use
-    /// native capabilities instead of pretending a package was downloaded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub definition: Option<Value>,
-}
-
-pub(crate) fn external_spec(id: &str) -> Option<&'static AgentPluginSpec> {
-    ALL_SPECS.iter().find(|s| !s.is_in_process() && s.plugin_id == id)
-}
-
-impl AgentPackage {
-    // Existing managed adapters and official Registry installs already own their
-    // integration; only a new market download needs to fetch the manifest.
-    pub(crate) fn managed(spec: &AgentPluginSpec) -> Self {
-        Self {
-            id: spec.plugin_id.into(),
-            api_version: 1,
-            version: "1.0.0".into(),
-            agent: spec.agent_key.into(),
-            bridge: "astrism-managed".into(),
-            definition: None,
-        }
-    }
-
-    pub(crate) fn validate(&self, spec: &AgentPluginSpec) -> Result<(), String> {
-        if self.id != spec.plugin_id || self.agent != spec.agent_key
-            || self.api_version != 1 || self.bridge != "astrism-managed"
-            || semver::Version::parse(&self.version).is_err() {
-            return Err("适配器清单与当前 Astrism 版本不匹配".into());
-        }
-        if let Some(d) = &self.definition {
-            let permissions = d["permissions"].as_array().ok_or("适配器缺少权限定义")?;
-            let fields = d["fields"].as_array().ok_or("适配器缺少设置定义")?;
-            if permissions.is_empty() || d["thinkingLevels"].as_array().is_none()
-                || fields.is_empty() {
-                return Err("适配器缺少必要的运行定义".into());
-            }
-            // Native validation remains the authority for actions/settings.
-            // Keep UI declarations bound to real native permission modes and
-            // known form shapes; the downloaded labels/options may evolve.
-            for p in permissions {
-                let mode = p["value"].as_str().ok_or("适配器权限格式错误")?;
-                let native = spec.permissions.iter().find(|v| v.value == mode)
-                    .ok_or("适配器声明了当前连接桥不支持的权限模式")?;
-                if native.danger && p["danger"].as_bool() != Some(true) {
-                    return Err("适配器缺少权限风险标记".into());
-                }
-            }
-            for f in fields {
-                let valid_key = f["key"].as_str().is_some_and(|k| !k.is_empty() && k.len() <= 64
-                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-                if !valid_key
-                    || f["label"].as_str().is_none()
-                    || !matches!(f["type"].as_str(), Some("text" | "checkbox" | "select" | "number")) {
-                    return Err("适配器设置字段格式错误".into());
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(crate) async fn download_package(id: &str) -> Result<AgentPackage, String> {
-    let spec = external_spec(id).ok_or("不是可下载的 Agent 适配器")?;
-    let url = format!(
-        "https://raw.githubusercontent.com/Zhiyuanzion/Astrism/main/market/{}/package-v1.json",
-        spec.plugin_id
-    );
-    fetch_package(spec, &url).await
-}
-
-async fn fetch_package(spec: &AgentPluginSpec, url: &str) -> Result<AgentPackage, String> {
-    let package: AgentPackage = super::http_client().get(url).send().await
-        .map_err(|e| format!("下载适配器清单失败：{e}"))?
-        .error_for_status().map_err(|e| format!("下载适配器清单失败：{e}"))?
-        .json().await.map_err(|e| format!("无法读取适配器清单：{e}"))?;
-    package.validate(spec)?;
-    if package.definition.is_none() { return Err("下载的适配器缺少运行定义".into()); }
-    Ok(package)
-}
-
 pub fn capabilities_value(spec: &AgentPluginSpec, cfg: &AgentPluginConfig) -> Value {
     let configured = cfg.permission_mode.trim();
     let default_permission = if !configured.is_empty()
@@ -412,9 +270,9 @@ pub fn capabilities_value(spec: &AgentPluginSpec, cfg: &AgentPluginConfig) -> Va
 }
 
 pub fn capabilities_for(agent: &str, all: &super::PluginConfig) -> Option<Value> {
-    let spec = spec_for(agent)?;
-    let cfg = all.agents.get(spec.agent_key)?;
-    Some(capabilities_value(spec, cfg))
+    if let Some(r)=all.package_registry().and_then(|reg|super::packages::adapters::from_registry(&reg,agent)){return Some(super::packages::adapters::capabilities(&r))}
+    let spec=spec_for(agent)?;
+    Some(capabilities_value(spec,&all.agent_config(spec.agent_key)))
 }
 
 pub fn settings_value(cfg: &AgentPluginConfig) -> Value {
@@ -643,11 +501,6 @@ mod generic_setting_tests {
         .unwrap();
         assert!(legacy.setting_bool("fast_mode"));
         assert_eq!(settings_value(&legacy)["fast_mode"], json!(true));
-
-        let mut codex_cfg = AgentPluginConfig::default();
-        let patch: AgentPluginPatch = serde_json::from_value(json!({ "fast_mode": true })).unwrap();
-        apply_patch(&codex::SPEC, &mut codex_cfg, patch).unwrap();
-        assert!(codex_cfg.setting_bool("fast_mode"));
 
         let mut native_cfg = AgentPluginConfig::default();
         let bad_lsp: AgentPluginPatch = serde_json::from_value(json!({ "lsp_servers": 42 })).unwrap();

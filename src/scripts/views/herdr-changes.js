@@ -222,9 +222,14 @@ function resolveChangeSource({ file, tool, note, context }) {
   const explicitSource = String(file?.source || tool?.source || "").trim().toLowerCase();
   const isExternal = explicitSource === "external"
     || (typeof note === "string" && note.startsWith("Trail ·"));
-  let args = tool?.args ?? tool?.input;
-  if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
-  const attribution = file ? file.attribution : args?.attribution || (Array.isArray(tool?.files) && tool.files.length === 1 ? tool.files[0].attribution : null);
+  // Results carry provenance recorded after the edit. Earlier transcripts
+  // supplied it on the input. Neither block is rewritten for display.
+  const fromPreview = value => {
+    if (typeof value !== "string") return value?.attribution;
+    try { return JSON.parse(value)?.attribution; } catch { return null; }
+  };
+  const attribution = file ? file.attribution : fromPreview(tool?.output) ||
+    fromPreview(tool?.args ?? tool?.input) || (tool?.files?.length === 1 ? tool.files[0].attribution : null);
   if (attribution) {
     const agent = formatAgentName(attribution.agent);
     const model = attribution.actual_model || (attribution.requested_model ? `${attribution.requested_model}（请求）` : "模型未知");

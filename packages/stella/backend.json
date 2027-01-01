@@ -1,0 +1,47 @@
+{
+  "build": {
+    "manifest": "packages/collaboration/Cargo.toml",
+    "bin": "stella"
+  },
+  "backend": {
+    "program": "bin/stella",
+    "commands": [
+      "stella_load_state",
+      "stella_set_brain",
+      "stella_clear_chat",
+      "stella_ask_brain",
+      "stella_interrupt_brain",
+      "stella_dispatch_plan",
+      "stella_cancel_plan",
+      "stella_add_memory",
+      "stella_clear_memories",
+      "stella_delete_memory",
+      "stella_toggle_memory_pin",
+      "stella_upsert_schedule",
+      "stella_delete_schedule",
+      "stella_toggle_schedule",
+      "stella_run_schedule_now",
+      "stella_update_profile",
+      "stella_read_docs",
+      "stella_write_doc"
+    ],
+    "services": [
+      "collaboration.snapshot",
+      "memory.manage",
+      "memory.recall",
+      "memory.document"
+    ],
+    "background": true,
+    "host": [
+      "emit",
+      "agent.turn",
+      "agent.list",
+      "model.info",
+      "model.chat",
+      "tools.list",
+      "tools.call",
+      "plugin.service"
+    ],
+    "activate": true
+  }
+}

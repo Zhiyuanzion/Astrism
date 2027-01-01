@@ -1,0 +1,69 @@
+{
+  "agent": {
+    "key": "native",
+    "aliases": [
+      "aureole",
+      "astrism-aureole",
+      "astrism aureole",
+      "aster",
+      "astrism-aster",
+      "astrism aster",
+      "astrism-native",
+      "astrism native"
+    ],
+    "dispatchKey": "native",
+    "galaxiaAgentType": "native",
+    "magpieId": "native",
+    "displayName": "Aureole",
+    "fullName": "Aureole",
+    "mcpTransport": "none",
+    "engine": "native",
+    "definition": {
+      "permissions": [
+        {
+          "value": "confirm",
+          "label": "变更审批",
+          "hint": "查询自动执行；文件写入、命令或插件变更仅本次确认",
+          "danger": false
+        },
+        {
+          "value": "acceptEdits",
+          "label": "自动编辑",
+          "hint": "文件写入自动执行，命令、插件变更和派发仍需确认",
+          "danger": false
+        },
+        {
+          "value": "auto",
+          "label": "自动执行",
+          "hint": "文件写入、本机命令、插件变更和派发均不逐次询问。命令不在沙箱内运行",
+          "danger": true
+        },
+        {
+          "value": "readonly",
+          "label": "只读",
+          "hint": "仅查询和展示，不执行变更或派发",
+          "danger": false
+        }
+      ],
+      "thinkingLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "fields": [],
+      "thinkingEmbedded": false,
+      "supportsApprovals": true,
+      "supportsStreaming": true,
+      "supportsContinue": true,
+      "continueRequiresCwd": true,
+      "supportsSteer": false,
+      "supportsAttachments": false,
+      "supportsNativeSystemPrompt": true,
+      "supportsCatalog": true,
+      "maxImageBytes": null
+    }
+  }
+}

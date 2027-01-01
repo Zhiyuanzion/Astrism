@@ -443,7 +443,19 @@ pub(super) fn prepare(cwd: &str, raw: &Value) -> Result<Prepared, String> {
     Ok(Prepared { path, body: PreparedBody::Full { before, after }, detail })
 }
 
-pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared, capture_trail:bool) -> Result<Value,String> {
+// Capture the exact transition under the writer lock, rather than letting a
+// package inspect the live source or the writable temporary file. Matching and
+// attribution belong to Trail and run only after the atomic write has finished.
+fn unified_diff(before:&std::path::Path, after:&std::path::Path)->Option<String>{
+    let mut cmd=std::process::Command::new("git");
+    #[cfg(windows)]
+    {use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
+    let out=cmd.args(["diff","--no-index","--no-ext-diff","--no-color","--no-textconv","--unified=3","--"]).arg(before).arg(after).output().ok()?;
+    if out.status.code()!=Some(1){return None}
+    String::from_utf8(out.stdout).ok()
+}
+
+pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared, trail:Option<crate::plugins::trail::provenance::Owner>) -> Result<Value,String> {
     // Serialize Aureole file commits across conversations. External processes
     // cannot be locked portably: repeat path and byte checks immediately before
     // same-directory rename; creation uses an atomic no-clobber operation.
@@ -491,12 +503,11 @@ pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared, capture_trail:
     if latest.path != approved.path || latest.body != approved.body {
         return Err("文件在写入前发生变化，未执行".into());
     }
-    let hunks = if !capture_trail {Vec::new()}else if exists_before {
-        crate::plugins::trail::provenance::atomic_hunks(&approved.path, tmp.path())
-    } else {
-        tempfile::NamedTempFile::new_in(parent).ok().map(|empty|
-            crate::plugins::trail::provenance::atomic_hunks(empty.path(), tmp.path())).unwrap_or_default()
-    };
+    let delta=trail.as_ref().and_then(|_|if exists_before {
+        unified_diff(&approved.path,tmp.path())
+    }else{
+        tempfile::NamedTempFile::new_in(parent).ok().and_then(|empty|unified_diff(empty.path(),tmp.path()))
+    });
     // The diff was computed from the exact approved revision; reject a file
     // modified while generating anchors just as before atomic persistence.
     let latest = prepare(cwd,args)?;
@@ -505,5 +516,7 @@ pub(super) fn commit(cwd: &str, args: &Value, approved: Prepared, capture_trail:
     }
     let saved = if exists_before { tmp.persist(&approved.path) } else { tmp.persist_noclobber(&approved.path) };
     saved.map_err(|e|format!("原子保存失败: {e}"))?;
+    drop(_guard);
+    let hunks=trail.as_ref().zip(delta.as_deref()).map(|(owner,diff)|crate::plugins::trail::provenance::fingerprints(owner,diff)).unwrap_or_default();
     Ok(json!({"ok":true,"path":approved.path,"bytes":written_bytes,"revision":new_revision,"kind":if exists_before{"update"}else{"add"},"trail_hunks":hunks}))
 }

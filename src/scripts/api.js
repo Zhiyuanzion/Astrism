@@ -1,3 +1,4 @@
+import { serviceFor } from "./plugins/services.js";
 import { resolveAgentDef } from "../plugins/agents/shared.js";
 import { DEFAULT_CHIEF_AVATAR, readLocalConfig, writeLocalConfig } from "./store.js";
 
@@ -311,6 +312,9 @@ function recordPreview(args, session, reply) {
   emitMock("hub-agent-trace-updated", {});
 }
 
+function collaborationCommand(owner, command, params = {}) {
+  return isTauriEnv() ? invokeCmd("plugin_invoke", {id:owner, command, params}) : invokeCmd(command, params);
+}
 async function invokeCmd(cmd, args = {}) {
   if (isTauriEnv()) {
     return tauriGlobal().core.invoke(cmd, args);
@@ -371,8 +375,6 @@ async function invokeCmd(cmd, args = {}) {
       return (await import("./views/model-gateway-preview.js")).gatewayPreview(args.action,args.params || {});
     case "plugin_list":
     case "plugin_configure":
-    case "plugin_agent_install":
-    case "plugin_agent_uninstall":
     case "plugin_invoke":
       return (await import("../plugins/preview.js")).invokePreview(cmd,args);
     case "herdr_agent_list":
@@ -1177,11 +1179,10 @@ export const api = {
   saveConfig: (config) => invokeCmd("hub_save_config", { config }),
   modelGateway: (action, params = {}) => invokeCmd("model_gateway", { action, params }),
   pluginList: () => invokeCmd("plugin_list"),
-  pluginAgentInstall: id => invokeCmd("plugin_agent_install", {id}),
-  pluginAgentUninstall: id => invokeCmd("plugin_agent_uninstall", {id}),
   pluginConfigure: (id, {enabled = null, settings = null}) =>
     invokeCmd("plugin_configure", {id,enabled,settings}),
   pluginInvoke: (id, command, params = {}) => invokeCmd("plugin_invoke", {id,command,params}),
+  pluginPackageCatalog: () => invokeCmd("plugin_package_catalog"),
   pluginPackageList: () => invokeCmd("plugin_package_list"),
   pluginPackageInstall: (source) => invokeCmd("plugin_package_install", { source }),
   pluginPackageFetch: (url) => invokeCmd("plugin_package_fetch", { url }),
@@ -1273,41 +1274,45 @@ export const api = {
   localPdfPage: (path, data, page) => invokeCmd("local_pdf_page", { path: path || null, data: path ? null : data, page }),
   attachmentDocumentPreview: (name, data) => invokeCmd("attachment_document_preview", { name, data }),
   localFileAction: (path, action) => invokeCmd("local_file_action", { path, action }),
-  irisFeatureCatalog: (cwd,operation="list",request={}) => invokeCmd("iris_feature_catalog",{cwd,operation,request}),
+  irisFeatureCatalog: (cwd,operation="list",request={}) => isTauriEnv() ? invokeCmd("plugin_invoke",{id:"iris",command:"iris_feature_catalog",params:{cwd,operation,request}}) : invokeCmd("iris_feature_catalog",{cwd,operation,request}),
   irisScanProjectArch: (cwd, { forceRefresh = false, useAi = false } = {}) =>
-    invokeCmd("iris_scan_project_arch", { cwd, forceRefresh, useAi }),
+    isTauriEnv() ? invokeCmd("plugin_invoke",{id:"iris",command:"iris_scan_project_arch",params:{cwd,forceRefresh,useAi}}) : invokeCmd("iris_scan_project_arch", { cwd, forceRefresh, useAi }),
   ensureTempChatDir: () => invokeCmd("herdr_ensure_temp_chat_dir"),
-  stellaLoadState: () => invokeCmd("stella_load_state"),
+  stellaLoadState: () => {
+    if (!isTauriEnv()) return invokeCmd("stella_load_state");
+    const owner = serviceFor("stella") || serviceFor("swarm-rooms") || serviceFor("galaxia");
+    return owner ? collaborationCommand(owner, "stella_load_state") : Promise.resolve(null);
+  },
   stellaSetBrain: (brainModel = null, brainReasoningEffort = null, brainAgent = null, brainTerminalId = null, brainMode = null) =>
-    invokeCmd("stella_set_brain", { brainModel, brainReasoningEffort, brainMode, brainAgent, brainTerminalId }),
-  stellaClearChat: () => invokeCmd("stella_clear_chat"),
+    collaborationCommand("stella", "stella_set_brain", { brainModel, brainReasoningEffort, brainMode, brainAgent, brainTerminalId }),
+  stellaClearChat: () => collaborationCommand("stella", "stella_clear_chat"),
   stellaAskBrain: (message, liveContext = null, { cwd = null, knownProjects = [], turnId = null, irisFeature = null, mode = null } = {}) =>
-    invokeCmd("stella_ask_brain", { message, liveContext, cwd, knownProjects, turnId, ...(irisFeature?{irisFeature}:{}), ...(mode?{mode}:{}) }),
-  stellaInterruptBrain: turnId => invokeCmd("stella_interrupt_brain", { turnId }),
+    collaborationCommand("stella", "stella_ask_brain", { message, liveContext, cwd, knownProjects, turnId, ...(irisFeature?{irisFeature}:{}), ...(mode?{mode}:{}) }),
+  stellaInterruptBrain: turnId => collaborationCommand("stella", "stella_interrupt_brain", { turnId }),
   stellaDispatchPlan: (messageId, plan) =>
-    invokeCmd("stella_dispatch_plan", { messageId, plan }),
+    collaborationCommand("stella", "stella_dispatch_plan", { messageId, plan }),
   stellaCancelPlan: (messageId) =>
-    invokeCmd("stella_cancel_plan", { messageId }),
+    collaborationCommand("stella", "stella_cancel_plan", { messageId }),
   stellaAddMemory: (tag, content, pinned = false) =>
-    invokeCmd("stella_add_memory", { tag, content, pinned }),
-  stellaClearMemories: () => invokeCmd("stella_clear_memories"),
+    collaborationCommand("stella", "stella_add_memory", { tag, content, pinned }),
+  stellaClearMemories: () => collaborationCommand("stella", "stella_clear_memories"),
   stellaDeleteMemory: (id) =>
-    invokeCmd("stella_delete_memory", { id }),
+    collaborationCommand("stella", "stella_delete_memory", { id }),
   stellaToggleMemoryPin: (id) =>
-    invokeCmd("stella_toggle_memory_pin", { id }),
+    collaborationCommand("stella", "stella_toggle_memory_pin", { id }),
   stellaUpsertSchedule: ({ id = null, name, kind = "agent", target, payload, intervalMinutes = 60, enabled = true }) =>
-    invokeCmd("stella_upsert_schedule", { id, name, kind, target, payload, intervalMinutes, enabled }),
+    collaborationCommand("stella", "stella_upsert_schedule", { id, name, kind, target, payload, intervalMinutes, enabled }),
   stellaDeleteSchedule: (id) =>
-    invokeCmd("stella_delete_schedule", { id }),
+    collaborationCommand("stella", "stella_delete_schedule", { id }),
   stellaToggleSchedule: (id, enabled) =>
-    invokeCmd("stella_toggle_schedule", { id, enabled }),
+    collaborationCommand("stella", "stella_toggle_schedule", { id, enabled }),
   stellaRunScheduleNow: (id) =>
-    invokeCmd("stella_run_schedule_now", { id }),
+    collaborationCommand("stella", "stella_run_schedule_now", { id }),
   stellaUpdateProfile: (name, avatar = null) =>
-    invokeCmd("stella_update_profile", { name, avatar }),
-  stellaReadDocs: () => invokeCmd("stella_read_docs"),
+    collaborationCommand("stella", "stella_update_profile", { name, avatar }),
+  stellaReadDocs: () => collaborationCommand("stella", "stella_read_docs"),
   stellaWriteDoc: (docName, content) =>
-    invokeCmd("stella_write_doc", { docName, content }),
+    collaborationCommand("stella", "stella_write_doc", { docName, content }),
   hiveStart: (payload = {}) => {
     const clean = {};
     for (const [k, v] of Object.entries(payload || {})) {
@@ -1318,42 +1323,42 @@ export const api = {
         clean[k] = v;
       }
     }
-    return invokeCmd("hive_start", clean);
+    return collaborationCommand("galaxia", "hive_start", clean);
   },
   hiveMessage: (roomId, content = "", action = "note") =>
-    invokeCmd("hive_message", { room_id: roomId, content: String(content ?? ""), action: action || "note" }),
+    collaborationCommand("galaxia", "hive_message", { room_id: roomId, content: String(content ?? ""), action: action || "note" }),
   galaxiaSetDispersionMode: (roomId, mode) =>
-    invokeCmd("galaxia_set_dispersion_mode", { room_id: roomId, mode }),
+    collaborationCommand("galaxia", "galaxia_set_dispersion_mode", { room_id: roomId, mode }),
   galaxiaConfirmDispersion: (roomId, projectDir, planId, tasks) =>
-    invokeCmd("galaxia_confirm_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, tasks }),
+    collaborationCommand("galaxia", "galaxia_confirm_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, tasks }),
   galaxiaRejectDispersion: (roomId, projectDir, planId, reason = "") =>
-    invokeCmd("galaxia_reject_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, reason }),
+    collaborationCommand("galaxia", "galaxia_reject_dispersion", { room_id: roomId, project_dir: projectDir, plan_id: planId, reason }),
   galaxiaCreateRoom: (title, members = [], memberModels = null, projectDir = null, memberSpecs = null, goal = null) =>
-    invokeCmd("galaxia_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
+    collaborationCommand("swarm-rooms", "galaxia_create_room", { title, members, memberModels, projectDir, memberSpecs, goal }),
   galaxiaDeleteRoom: (roomId) =>
-    invokeCmd("galaxia_delete_room", { roomId }),
+    collaborationCommand("swarm-rooms", "galaxia_delete_room", { roomId }),
   galaxiaAddMember: (roomId, agentType, role = null, model = null, displayName = null, avatar = null, reasoningEffort = null) =>
-    invokeCmd("galaxia_add_member", { roomId, agentType, role, model, displayName, avatar, reasoningEffort }),
+    collaborationCommand("swarm-rooms", "galaxia_add_member", { roomId, agentType, role, model, displayName, avatar, reasoningEffort }),
   galaxiaUpdateMember: (roomId, memberId, { displayName = null, role = null, avatar = undefined } = {}) =>
-    invokeCmd("galaxia_update_member", { roomId, memberId, displayName, role, avatar }),
+    collaborationCommand("swarm-rooms", "galaxia_update_member", { roomId, memberId, displayName, role, avatar }),
   galaxiaRemoveMember: (roomId, agentType) =>
-    invokeCmd("galaxia_remove_member", { roomId, agentType }),
+    collaborationCommand("swarm-rooms", "galaxia_remove_member", { roomId, agentType }),
   galaxiaSetMemberModel: (roomId, agentType, model = null) =>
-    invokeCmd("galaxia_set_member_model", { roomId, agentType, model }),
+    collaborationCommand("swarm-rooms", "galaxia_set_member_model", { roomId, agentType, model }),
   galaxiaSetMemberReasoning: (roomId, agentType, reasoningEffort = null) =>
-    invokeCmd("galaxia_set_member_reasoning", { roomId, agentType, reasoningEffort }),
+    collaborationCommand("swarm-rooms", "galaxia_set_member_reasoning", { roomId, agentType, reasoningEffort }),
   galaxiaSetProjectDir: (roomId, projectDir) =>
-    invokeCmd("galaxia_set_project_dir", { roomId, projectDir }),
+    collaborationCommand("swarm-rooms", "galaxia_set_project_dir", { roomId, projectDir }),
   galaxiaSetGoal: (roomId, goal) =>
-    invokeCmd("galaxia_set_goal", { roomId, goal }),
+    collaborationCommand("swarm-rooms", "galaxia_set_goal", { roomId, goal }),
   galaxiaToggleRelay: (roomId, enabled) =>
-    invokeCmd("galaxia_toggle_relay", { roomId, enabled }),
+    collaborationCommand("swarm-rooms", "galaxia_toggle_relay", { roomId, enabled }),
   galaxiaClearRoom: (roomId) =>
-    invokeCmd("galaxia_clear_room", { roomId }),
+    collaborationCommand("swarm-rooms", "galaxia_clear_room", { roomId }),
   galaxiaPostMessage: (roomId, content, liveContext = null, irisFeature = null) =>
-    invokeCmd("galaxia_post_message", { roomId, content, liveContext, ...(irisFeature?{irisFeature}:{}) }),
+    collaborationCommand("swarm-rooms", "galaxia_post_message", { roomId, content, liveContext, ...(irisFeature?{irisFeature}:{}) }),
   galaxiaProactivePing: (roomId, agentType, liveContext = null) =>
-    invokeCmd("galaxia_proactive_ping", { roomId, agentType, liveContext }),
+    collaborationCommand("swarm-rooms", "galaxia_proactive_ping", { roomId, agentType, liveContext }),
 
   async listen(eventName, handler) {
     if (isTauriEnv() && tauriGlobal().event?.listen) {

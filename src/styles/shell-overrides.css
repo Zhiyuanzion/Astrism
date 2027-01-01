@@ -461,7 +461,7 @@
 }
 
 /* Stella default avatar is already a centered 512x512 head portrait. */
-img[src="assets/gijinka/stella.webp"] {
+img[src$="assets/gijinka/stella.webp"] {
   object-fit: cover;
   object-position: 50% 38%;
 }

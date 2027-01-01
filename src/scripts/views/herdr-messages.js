@@ -1090,7 +1090,7 @@ export function renderTurnHtml(turn, bodies, editable, options = {}) {
       }
       const paired = b.tool_use_id ? resultByToolId.get(b.tool_use_id) : null;
       if (paired && !b.is_error && paired.is_error === false) {
-        completed.push({name: b.tool_name, input: b.input_preview, is_error: false});
+        completed.push({name: b.tool_name, input: b.input_preview, output: paired.output_preview, is_error: false});
       }
       timelineNodes.push(
         tlToolNodeHtml({

@@ -1,0 +1,551 @@
+@import url("./identity.css");
+@import url("./discovery.css");
+/* settings-controls.css */
+/* Kimi Code · 原生五线谱乐谱选择器（脱离胶囊轨道，月之亮面 / 月之暗面） */
+.aureole-effort.is-kimi-staff {
+  gap: 6px;
+}
+.kimi-staff {
+  position: relative;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: pointer;
+  height: 44px;
+  padding: 0;
+  border-radius: 10px;
+  background: transparent;
+}
+.kimi-staff[hidden] {
+  display: none !important;
+}
+.kimi-staff-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 44px;
+  pointer-events: none;
+  stroke: rgba(46, 74, 168, 0.24);
+  stroke-width: 1;
+}
+.kimi-staff-lines .kimi-staff-bar {
+  stroke: rgba(46, 74, 168, 0.34);
+  stroke-width: 1.2;
+}
+.kimi-staff-lines .kimi-staff-bar.is-end {
+  stroke-width: 2;
+}
+.kimi-staff-progress {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 0;
+  height: 44px;
+  pointer-events: none;
+  overflow: hidden;
+}
+.kimi-staff-progress > i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: rgba(45, 92, 232, 0.56);
+  clip-path: inset(0 calc(100% - var(--staff-progress, 0%)) 0 0);
+  will-change: clip-path;
+  transition: clip-path 320ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+.kimi-staff.is-scrubbing .kimi-melody-g {
+  animation-play-state: paused;
+}
+.kimi-staff-melody {
+  display: block;
+  width: 100%;
+  height: 44px;
+}
+@media (prefers-reduced-motion: no-preference) {
+.kimi-melody-g {
+    animation: kimiNoteFloat 3.8s ease-in-out infinite;
+  }.kimi-melody-g.b { animation-duration: 4.2s; animation-delay: -0.9s; }.kimi-melody-g.c { animation-duration: 3.6s; animation-delay: -1.8s; }.kimi-melody-g.d { animation-duration: 4.4s; animation-delay: -2.7s; }
+}
+@keyframes kimiNoteFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.35px); }
+}
+.kimi-staff.is-scrubbing .kimi-staff-progress > i {
+  clip-path: inset(0 calc(100% - var(--staff-preview, var(--staff-progress, 0%))) 0 0);
+  transition: none;
+}
+.kimi-staff-stops {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.kimi-staff-note {
+  appearance: none;
+  -webkit-appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  color: #1f44d4;
+  position: relative;
+  transform: translateX(0);
+  transition: transform 280ms cubic-bezier(0.22, 1.24, 0.36, 1);
+}
+.aureole-effort.is-kimi-staff .kimi-staff-note:hover,
+.aureole-effort.is-kimi-staff .kimi-staff-note:active,
+.aureole-effort.is-kimi-staff .kimi-staff-note:focus,
+.aureole-effort.is-kimi-staff .kimi-staff-note:focus-visible,
+.mtp-levels .kimi-staff-note:hover,
+.mtp-levels .kimi-staff-note:active,
+.mtp-levels .kimi-staff-note:focus,
+.mtp-levels .kimi-staff-note:focus-visible {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.kimi-staff.is-scrubbing .kimi-staff-note.is-selected {
+  transform: translateX(var(--thumb-shift, 0px));
+  transition: none;
+}
+.kimi-staff-note[hidden] {
+  display: none !important;
+}
+.kimi-staff-dot {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(56, 86, 186, 0.44);
+  transition: transform 180ms var(--ease), background 180ms var(--ease), opacity 160ms var(--ease);
+}
+.kimi-staff-note:hover .kimi-staff-dot {
+  transform: scale(1.4);
+  background: #2949c8;
+}
+.kimi-staff-note.is-passed .kimi-staff-dot {
+  opacity: 0;
+  pointer-events: none;
+}
+.kimi-note-glyph {
+  display: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 2px 8px rgba(34, 62, 168, 0.24),
+    0 0 0 1.5px rgba(79, 110, 247, 0.44);
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 220ms var(--ease);
+}
+.kimi-note-glyph svg {
+  width: 20px;
+  height: 20px;
+}
+.kimi-staff-note[data-staff-tier="max"] .kimi-note-glyph svg {
+  width: 21px;
+  height: 21px;
+}
+.kimi-staff-note.is-selected .kimi-staff-dot {
+  display: none;
+}
+.kimi-staff-note.is-selected .kimi-note-glyph {
+  display: grid;
+}
+.kimi-staff-note.is-selected:hover .kimi-note-glyph {
+  transform: scale(1.08);
+}
+.kimi-staff-note[data-staff-tier="max"].is-selected {
+  color: #5b4bff;
+}
+.kimi-staff-note[data-staff-tier="max"].is-selected .kimi-note-glyph {
+  box-shadow:
+    0 3px 12px rgba(109, 74, 246, 0.34),
+    0 0 0 1.5px rgba(116, 82, 247, 0.60);
+}
+.aureole-effort.is-kimi-staff.is-max .kimi-staff-progress > i {
+  color: rgba(106, 76, 245, 0.62);
+}
+.aureole-effort.is-kimi-staff.is-max .aureole-effort-head [data-orbit-label] {
+  color: #5b4bff;
+  background: linear-gradient(120deg, rgba(59, 130, 246, 0.16), rgba(124, 58, 237, 0.20));
+}
+:root[data-theme="dark"] .kimi-staff-lines {
+  stroke: rgba(249, 168, 212, 0.28);
+}
+:root[data-theme="dark"] .kimi-staff-lines .kimi-staff-bar {
+  stroke: rgba(249, 168, 212, 0.42);
+}
+:root[data-theme="dark"] .kimi-staff-progress > i {
+  color: rgba(244, 114, 182, 0.72);
+}
+:root[data-theme="dark"] .kimi-staff-dot {
+  background: rgba(249, 168, 212, 0.48);
+}
+:root[data-theme="dark"] .kimi-staff-note:hover .kimi-staff-dot,
+:root[data-theme="dark"] .kimi-staff-note.is-passed .kimi-staff-dot {
+  background: #fbcfe8;
+}
+:root[data-theme="dark"] .kimi-staff-note {
+  color: #ffe4f2;
+}
+:root[data-theme="dark"] .kimi-note-glyph {
+  background: radial-gradient(circle at 32% 28%, #6e2256 0%, #2a0f26 100%);
+  box-shadow:
+    0 2px 10px rgba(24, 4, 22, 0.62),
+    0 0 0 1.5px rgba(249, 168, 212, 0.56);
+}
+:root[data-theme="dark"] .aureole-effort.is-kimi-staff .aureole-effort-head [data-orbit-label] {
+  color: #fbcfe8;
+  background: rgba(244, 114, 182, 0.20);
+}
+:root[data-theme="dark"] .kimi-staff-note[data-staff-tier="max"].is-selected {
+  color: #f5d0fe;
+}
+:root[data-theme="dark"] .kimi-staff-note[data-staff-tier="max"].is-selected .kimi-note-glyph {
+  background: radial-gradient(circle at 32% 28%, #6b21a8 0%, #2c0f47 100%);
+  box-shadow:
+    0 0 14px rgba(232, 121, 249, 0.50),
+    0 0 0 1.5px rgba(240, 171, 252, 0.70);
+}
+:root[data-theme="dark"] .aureole-effort.is-kimi-staff.is-max .kimi-staff-progress > i {
+  color: rgba(232, 121, 249, 0.74);
+}
+:root[data-theme="dark"] .aureole-effort.is-kimi-staff.is-max .aureole-effort-head [data-orbit-label] {
+  color: #f0abfc;
+  background: linear-gradient(120deg, rgba(244, 114, 182, 0.22), rgba(192, 132, 252, 0.26));
+}
+@media (prefers-color-scheme: dark) {
+:root[data-theme="auto"] .kimi-staff-lines { stroke: rgba(249, 168, 212, 0.28); }:root[data-theme="auto"] .kimi-staff-lines .kimi-staff-bar { stroke: rgba(249, 168, 212, 0.42); }:root[data-theme="auto"] .kimi-staff-progress > i { color: rgba(244, 114, 182, 0.72); }:root[data-theme="auto"] .kimi-staff-dot { background: rgba(249, 168, 212, 0.48); }:root[data-theme="auto"] .kimi-staff-note:hover .kimi-staff-dot,
+  :root[data-theme="auto"] .kimi-staff-note.is-passed .kimi-staff-dot { background: #fbcfe8; }:root[data-theme="auto"] .kimi-staff-note { color: #ffe4f2; }:root[data-theme="auto"] .kimi-note-glyph {
+    background: radial-gradient(circle at 32% 28%, #6e2256 0%, #2a0f26 100%);
+    box-shadow:
+      0 2px 10px rgba(24, 4, 22, 0.62),
+      0 0 0 1.5px rgba(249, 168, 212, 0.56);
+  }:root[data-theme="auto"] .aureole-effort.is-kimi-staff .aureole-effort-head [data-orbit-label] {
+    color: #fbcfe8;
+    background: rgba(244, 114, 182, 0.20);
+  }:root[data-theme="auto"] .kimi-staff-note[data-staff-tier="max"].is-selected {
+    color: #f5d0fe;
+  }:root[data-theme="auto"] .kimi-staff-note[data-staff-tier="max"].is-selected .kimi-note-glyph {
+    background: radial-gradient(circle at 32% 28%, #6b21a8 0%, #2c0f47 100%);
+    box-shadow:
+      0 0 14px rgba(232, 121, 249, 0.50),
+      0 0 0 1.5px rgba(240, 171, 252, 0.70);
+  }:root[data-theme="auto"] .aureole-effort.is-kimi-staff.is-max .kimi-staff-progress > i {
+    color: rgba(232, 121, 249, 0.74);
+  }:root[data-theme="auto"] .aureole-effort.is-kimi-staff.is-max .aureole-effort-head [data-orbit-label] {
+    color: #f0abfc;
+    background: linear-gradient(120deg, rgba(244, 114, 182, 0.22), rgba(192, 132, 252, 0.26));
+  }
+}
+
+/* herdr-chat.css */
+/* Moonshot AI · Kimi Code Active Chat Composer Accent */
+#herdr-composer-wrap[data-active-agent="kimi"] .harness-composer-card {
+  border-color: rgba(79, 110, 247, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(178, 204, 255, 0.42),
+    0 6px 20px rgba(30, 52, 132, 0.07);
+}
+#herdr-composer-wrap[data-active-agent="kimi"] .harness-composer-card:focus-within {
+  border-color: rgba(79, 110, 247, 0.68);
+  box-shadow:
+    0 0 0 2px rgba(79, 110, 247, 0.15),
+    0 8px 24px rgba(34, 58, 148, 0.12);
+}
+#herdr-composer-wrap[data-active-agent="kimi"] .send-circle-btn {
+  background: linear-gradient(135deg, #273c8c 0%, #4f6ef7 100%);
+  border-color: rgba(168, 196, 255, 0.65);
+}
+:root[data-theme="dark"] #herdr-composer-wrap[data-active-agent="kimi"] .harness-composer-card {
+  border-color: rgba(244, 114, 182, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(251, 207, 232, 0.16),
+    0 8px 24px rgba(26, 6, 24, 0.38);
+}
+:root[data-theme="dark"] #herdr-composer-wrap[data-active-agent="kimi"] .harness-composer-card:focus-within {
+  border-color: rgba(244, 114, 182, 0.68);
+  box-shadow:
+    0 0 0 2px rgba(244, 114, 182, 0.18),
+    0 8px 24px rgba(42, 10, 38, 0.36);
+}
+:root[data-theme="dark"] #herdr-composer-wrap[data-active-agent="kimi"] .send-circle-btn {
+  background: linear-gradient(135deg, #a22c6d 0%, #f472b6 100%);
+  border-color: rgba(251, 207, 232, 0.65);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] #herdr-composer-wrap[data-active-agent="kimi"] .harness-composer-card {
+    border-color: rgba(244, 114, 182, 0.34);
+    box-shadow:
+      inset 0 1px 0 rgba(251, 207, 232, 0.16),
+      0 8px 24px rgba(26, 6, 24, 0.38);
+  }
+  :root[data-theme="auto"] #herdr-composer-wrap[data-active-agent="kimi"] .harness-composer-card:focus-within {
+    border-color: rgba(244, 114, 182, 0.68);
+    box-shadow:
+      0 0 0 2px rgba(244, 114, 182, 0.18),
+      0 8px 24px rgba(42, 10, 38, 0.36);
+  }
+  :root[data-theme="auto"] #herdr-composer-wrap[data-active-agent="kimi"] .send-circle-btn {
+    background: linear-gradient(135deg, #a22c6d 0%, #f472b6 100%);
+    border-color: rgba(251, 207, 232, 0.65);
+  }
+}
+
+/* herdr-workspace-layout.css */
+/* Moonshot AI · Kimi Code New-Chat Lunar Stage */
+.new-chat-stage[data-active-agent="kimi"] {
+  position: relative;
+  background:
+    radial-gradient(520px 240px at 50% 12%, rgba(79, 110, 247, 0.11) 0%, rgba(132, 164, 255, 0.04) 48%, transparent 76%);
+}
+
+.new-chat-stage[data-active-agent="kimi"] .new-chat-identity {
+  align-items: center;
+}
+
+.kimi-stage-moon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: #dbe8ff;
+  background: radial-gradient(circle at 30% 25%, #3753b8 0%, #15214d 68%, #0a1026 100%);
+  box-shadow: 0 3px 12px rgba(48, 78, 196, 0.32), inset 0 0 0 1px rgba(176, 202, 255, 0.38);
+}
+
+.kimi-stage-moon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.kimi-stage-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  height: 14px;
+  padding: 0 2px;
+}
+
+.kimi-stage-eq i {
+  display: block;
+  width: 2.5px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #5e82ff 0%, #1d7fff 100%);
+  opacity: 0.78;
+  animation: kimiEqPulse 2.1s ease-in-out infinite;
+}
+
+.kimi-stage-eq i:nth-child(1) { height: 7px; animation-delay: 0s; }
+.kimi-stage-eq i:nth-child(2) { height: 13px; animation-delay: 0.35s; }
+.kimi-stage-eq i:nth-child(3) { height: 9px; animation-delay: 0.7s; }
+
+@keyframes kimiEqPulse {
+  0%, 100% { transform: scaleY(0.55); opacity: 0.58; }
+  50% { transform: scaleY(1); opacity: 0.96; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kimi-stage-eq i { animation: none; }
+}
+
+.new-chat-stage[data-active-agent="kimi"] .agent-pill-btn.is-active {
+  background: linear-gradient(135deg, #1a2759 0%, #2e4596 100%);
+  color: #f4f8ff;
+  box-shadow: 0 2px 10px rgba(34, 58, 148, 0.28), inset 0 0 0 1px rgba(164, 192, 255, 0.36);
+}
+
+/* Official dual-tone Kimi mark: light ("月之亮面") vs dark ("月之暗面") */
+.new-chat-stage[data-active-agent="kimi"] .agent-pill-btn.is-active img[src$="/kimi.webp"],
+:root[data-theme="dark"] img[src$="/kimi.webp"] {
+  content: url("./kimi-dark.webp");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] img[src$="/kimi.webp"] {
+    content: url("./kimi-dark.webp");
+  }
+}
+
+.new-chat-stage[data-active-agent="kimi"] .harness-composer-card {
+  border-color: rgba(79, 110, 247, 0.34);
+  box-shadow:
+    0 1px 0 inset rgba(186, 210, 255, 0.5),
+    0 10px 28px rgba(30, 52, 132, 0.09),
+    var(--shadow-composer);
+}
+
+.new-chat-stage[data-active-agent="kimi"] .harness-composer-card:focus-within {
+  border-color: rgba(79, 110, 247, 0.68);
+  box-shadow:
+    0 0 0 2.5px rgba(79, 110, 247, 0.16),
+    0 12px 32px rgba(34, 58, 148, 0.13),
+    var(--shadow-composer);
+}
+
+.new-chat-stage[data-active-agent="kimi"] .send-circle-btn {
+  background: linear-gradient(135deg, #273c8c 0%, #4f6ef7 100%);
+  border-color: rgba(168, 196, 255, 0.65);
+  box-shadow: 0 3px 12px rgba(56, 86, 214, 0.30);
+}
+
+:root[data-theme="dark"] .new-chat-stage[data-active-agent="kimi"] {
+  background:
+    radial-gradient(560px 260px at 50% 10%, rgba(244, 114, 182, 0.18) 0%, rgba(157, 44, 107, 0.08) 46%, transparent 76%);
+}
+
+:root[data-theme="dark"] .kimi-stage-moon {
+  color: #ffe4f2;
+  background: radial-gradient(circle at 30% 25%, #b8377c 0%, #4d1944 68%, #200a1e 100%);
+  box-shadow: 0 3px 12px rgba(190, 58, 130, 0.36), inset 0 0 0 1px rgba(251, 207, 232, 0.42);
+}
+
+:root[data-theme="dark"] .kimi-stage-eq i {
+  background: linear-gradient(180deg, #fbcfe8 0%, #f472b6 100%);
+}
+
+:root[data-theme="dark"] .new-chat-stage[data-active-agent="kimi"] .agent-pill-btn.is-active {
+  background: linear-gradient(135deg, #43183c 0%, #8e2862 100%);
+  color: #fff0f7;
+  box-shadow: 0 2px 10px rgba(157, 44, 107, 0.32), inset 0 0 0 1px rgba(249, 168, 212, 0.42);
+}
+
+:root[data-theme="dark"] .new-chat-stage[data-active-agent="kimi"] .harness-composer-card {
+  border-color: rgba(244, 114, 182, 0.34);
+  box-shadow:
+    0 1px 0 inset rgba(251, 207, 232, 0.18),
+    0 12px 34px rgba(26, 6, 24, 0.42),
+    var(--shadow-composer);
+}
+
+:root[data-theme="dark"] .new-chat-stage[data-active-agent="kimi"] .harness-composer-card:focus-within {
+  border-color: rgba(244, 114, 182, 0.68);
+  box-shadow:
+    0 0 0 2.5px rgba(244, 114, 182, 0.18),
+    0 12px 32px rgba(42, 10, 38, 0.42),
+    var(--shadow-composer);
+}
+
+:root[data-theme="dark"] .new-chat-stage[data-active-agent="kimi"] .send-circle-btn {
+  background: linear-gradient(135deg, #a22c6d 0%, #f472b6 100%);
+  border-color: rgba(251, 207, 232, 0.65);
+  box-shadow: 0 3px 12px rgba(244, 114, 182, 0.34);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .new-chat-stage[data-active-agent="kimi"] {
+    background:
+      radial-gradient(560px 260px at 50% 10%, rgba(244, 114, 182, 0.18) 0%, rgba(157, 44, 107, 0.08) 46%, transparent 76%);
+  }
+  :root[data-theme="auto"] .kimi-stage-moon {
+    color: #ffe4f2;
+    background: radial-gradient(circle at 30% 25%, #b8377c 0%, #4d1944 68%, #200a1e 100%);
+    box-shadow: 0 3px 12px rgba(190, 58, 130, 0.36), inset 0 0 0 1px rgba(251, 207, 232, 0.42);
+  }
+  :root[data-theme="auto"] .kimi-stage-eq i {
+    background: linear-gradient(180deg, #fbcfe8 0%, #f472b6 100%);
+  }
+  :root[data-theme="auto"] .new-chat-stage[data-active-agent="kimi"] .agent-pill-btn.is-active {
+    background: linear-gradient(135deg, #43183c 0%, #8e2862 100%);
+    color: #fff0f7;
+    box-shadow: 0 2px 10px rgba(157, 44, 107, 0.32), inset 0 0 0 1px rgba(249, 168, 212, 0.42);
+  }
+  :root[data-theme="auto"] .new-chat-stage[data-active-agent="kimi"] .harness-composer-card {
+    border-color: rgba(244, 114, 182, 0.34);
+    box-shadow:
+      0 1px 0 inset rgba(251, 207, 232, 0.18),
+      0 12px 34px rgba(26, 6, 24, 0.42),
+      var(--shadow-composer);
+  }
+  :root[data-theme="auto"] .new-chat-stage[data-active-agent="kimi"] .harness-composer-card:focus-within {
+    border-color: rgba(244, 114, 182, 0.68);
+    box-shadow:
+      0 0 0 2.5px rgba(244, 114, 182, 0.18),
+      0 12px 32px rgba(42, 10, 38, 0.42),
+      var(--shadow-composer);
+  }
+  :root[data-theme="auto"] .new-chat-stage[data-active-agent="kimi"] .send-circle-btn {
+    background: linear-gradient(135deg, #a22c6d 0%, #f472b6 100%);
+    border-color: rgba(251, 207, 232, 0.65);
+    box-shadow: 0 3px 12px rgba(244, 114, 182, 0.34);
+  }
+}
+
+/* galaxia-orbit.css */
+/* Kimi Code · 星图与分光旋转月相球 (🌘 low / 🌗 high / 🌕 max，融入星图瓷蓝/曜石风格) */
+.kimi-moon-orb {
+  display: grid;
+  place-items: center;
+  width: 74%;
+  height: 74%;
+  border-radius: 50%;
+  overflow: hidden;
+  position: relative;
+}
+.orbit-disc .kimi-moon-svg,
+.orbit-sun .kimi-moon-svg {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: block;
+}
+.kimi-moon-craters {
+  fill: #4f6ec8;
+  will-change: transform;
+}
+.kimi-moon-shadow {
+  fill: rgba(28, 44, 96, 0.80);
+}
+.kimi-moon-rim {
+  stroke: rgba(96, 134, 232, 0.34);
+  stroke-width: 0.9;
+}
+.kimi-moon-orb[data-moon-phase="max"] {
+  filter: drop-shadow(0 0 5px rgba(96, 134, 245, 0.42));
+}
+.kimi-moon-orb[data-moon-phase="high"] {
+  filter: drop-shadow(0 0 3px rgba(96, 134, 245, 0.22));
+}
+:root[data-theme="dark"] .kimi-moon-shadow {
+  fill: rgba(13, 21, 48, 0.88);
+}
+:root[data-theme="dark"] .kimi-moon-rim {
+  stroke: rgba(164, 194, 255, 0.42);
+}
+@media (prefers-color-scheme: dark) {
+:root[data-theme="auto"] .kimi-moon-shadow {
+    fill: rgba(13, 21, 48, 0.88);
+  }:root[data-theme="auto"] .kimi-moon-rim {
+    stroke: rgba(164, 194, 255, 0.42);
+  }
+}
+
+/* galaxia-panel.css */
+:root {
+  --tone-kimi-fg: #3b55c4;
+  --tone-kimi-bg: rgba(79, 110, 247, 0.12);
+}
+
+:root[data-theme="dark"] {
+  --tone-kimi-fg: #9db8ff;
+  --tone-kimi-bg: rgba(122, 162, 255, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+:root[data-theme="auto"] {
+    --tone-kimi-fg: #9db8ff;
+    --tone-kimi-bg: rgba(122, 162, 255, 0.18);
+}
+
+}
+[data-agent-tone="kimi"] { --agent-fg: var(--tone-kimi-fg); --agent-bg: var(--tone-kimi-bg); }

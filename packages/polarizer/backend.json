@@ -1,0 +1,8 @@
+{
+  "backend": {
+    "program": "bin/polarizer",
+    "services": ["request.transform"],
+    "commands": ["status", "remember", "clear"]
+  },
+  "build": {"manifest": "packages/polarizer/Cargo.toml", "bin": "polarizer"}
+}

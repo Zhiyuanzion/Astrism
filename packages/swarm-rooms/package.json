@@ -1,0 +1,74 @@
+{
+  "id": "swarm-rooms",
+  "name": "多代理群聊",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "多代理协作",
+  "icon": "galaxia",
+  "accent": "teal",
+  "description": "多 Agent 协同群聊（Swarm Rooms）：在独立群聊房间中拉入多个 Agent 成员，支持 @成员 点名、自动接力协作、独立模型/思考等级配置与项目目录绑定。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "workspace",
+    "native",
+    "events"
+  ],
+  "services": [
+    "swarm-rooms"
+  ],
+  "fields": [
+    {
+      "key": "showSidebarList",
+      "label": "在侧栏显示群聊房间列表 (true/false)",
+      "type": "text",
+      "default": "true",
+      "placeholder": "true 或 false"
+    },
+    {
+      "key": "defaultRelay",
+      "label": "新建群聊默认开启 @成员 接力 (true/false)",
+      "type": "text",
+      "default": "true",
+      "placeholder": "true 或 false"
+    }
+  ],
+  "firstInstall": true,
+  "entry": "index.js",
+  "commands": [
+    "stella_load_state",
+    "galaxia_create_room",
+    "galaxia_delete_room",
+    "galaxia_add_member",
+    "galaxia_update_member",
+    "galaxia_remove_member",
+    "galaxia_set_member_model",
+    "galaxia_set_member_reasoning",
+    "galaxia_set_project_dir",
+    "galaxia_set_goal",
+    "galaxia_toggle_relay",
+    "galaxia_clear_room",
+    "galaxia_post_message",
+    "galaxia_proactive_ping"
+  ],
+  "events": [
+    "galaxia-delta",
+    "hub-stella-updated"
+  ],
+  "logo": "icon.svg",
+  "style": "style.css",
+  "modules": {
+    "stella-room": "stella-room.js"
+  },
+  "uiIncludes": [
+    "stella/stella-shared.js",
+    "stella/stella-feed.js",
+    "stella/docs-snapshot-gate.js",
+    "stella/stella.css",
+    "stella/stella-workspace.css",
+    "stella/assets/gijinka/stella.webp",
+    "galaxia/galaxia-shared.js"
+  ]
+}

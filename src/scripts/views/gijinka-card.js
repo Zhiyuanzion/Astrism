@@ -1,7 +1,10 @@
-import { BUILTIN_AGENT_DEFS } from "../../plugins/agents/shared.js";
-import { stellaBlinkFrame } from "./stella-avatar.js";
-export const GIJINKA_ROSTER = [
-  ...BUILTIN_AGENT_DEFS.map(def => def.gijinka).filter(Boolean),
+import { getPluginModule } from "../plugins/services.js";
+import { agentDefinitions } from "../../plugins/agents/shared.js";
+
+const stellaBlinkFrame = (...args) => getPluginModule("stella", "stella-avatar")?.stellaBlinkFrame(...args);
+
+export const gijinkaRoster = () => [
+  ...agentDefinitions().map(def => def.gijinka).filter(Boolean),
   {
     key: "zcode",
     code: "03",
@@ -27,18 +30,6 @@ export const GIJINKA_ROSTER = [
     test: (p) => /^(qwen-cn|qwen|opencode|open_code)$/i.test(String(p || "").trim()),
   },
   {
-    key: "deepseek",
-    code: "05",
-    agentType: "deepseek",
-    house: "DeepSeek",
-    img: "assets/gijinka/deepseek.webp",
-    title: "DeepSeek 娘",
-    color: "#2388e8",
-    glow: "rgba(35, 136, 232, 0.26)",
-    soft: "rgba(35, 136, 232, 0.10)",
-    test: (p) => /^(deepseek|deepseek-chat|deepseek-coder)$/i.test(String(p || "").trim()),
-  },
-  {
     key: "minimax",
     code: "07",
     agentType: "minimax",
@@ -55,17 +46,16 @@ export const GIJINKA_ROSTER = [
 export function matchAgentGijinka(agentOrProvider) {
   const norm = String(agentOrProvider || "").trim();
   if (!norm) return null;
-  return GIJINKA_ROSTER.find((item) => item.test(norm)) || null;
+  return gijinkaRoster().find((item) => item.test(norm)) || null;
 }
 
 // Square in source-width units, including transparent space above horns and ears.
 // Only avatar slots use these frames. Cards and saved paths keep the full PNG.
-const headFrames = new Map([
-  ...BUILTIN_AGENT_DEFS.filter(def => def.gijinka).map(def => [def.gijinka.key, def.gijinka.frame]),
+const headFrames = () => new Map([
+  ...agentDefinitions().filter(def => def.gijinka).map(def => [def.gijinka.key, def.gijinka.frame]),
   ["stella",   [0.50,  0, 1]],
   ["qwen",     [0.50, -0.045, 0.82]],
   ["zcode",    [0.50, -0.072, 0.86]],
-  ["deepseek", [0.50, -0.088, 0.86]],
   ["minimax",  [0.50, -0.083, 0.84]],
 ]);
 
@@ -78,7 +68,7 @@ function portraitLevels(img, key, frame) {
     const url = frame === "open" ? "normal" : 'url("' + img.toDataURL("image/png") + '")';
     return "--small-" + frame + ":" + url + ";--large-" + frame + ":var(--small-" + frame + ");";
   }
-  const [cx, top, width] = headFrames.get(key);
+  const [cx, top, width] = headFrames().get(key);
   const levels = [];
   for (const size of [64, 144, 288, 432]) {
     const canvas = document.createElement("canvas");
@@ -139,7 +129,7 @@ async function installBlink(src, key, rule) {
 
 export function installHeadPortraits() {
   // Static identity artwork is also used by model-provider cards and historical chats.
-  for (const {style} of GIJINKA_ROSTER) {
+  for (const {style} of gijinkaRoster()) {
     if (!style) continue;
     const link = document.createElement("link");
     link.rel = "stylesheet";
@@ -150,8 +140,8 @@ export function installHeadPortraits() {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
     const src = img.getAttribute("src");
-    const key = /^assets\/gijinka\/([a-z]+)\.(?:png|jpg|webp)$/.exec(src)?.[1];
-    if (!headFrames.has(key) || portraits.has(key)) return;
+    const key = /(?:^|\/)assets\/gijinka\/([a-z]+)\.(?:png|jpg|webp)$/.exec(src)?.[1];
+    if (!headFrames().has(key) || portraits.has(key)) return;
     const open = portraitLevels(img, key, "open");
     if (!open) return;
     const style = document.createElement("style");

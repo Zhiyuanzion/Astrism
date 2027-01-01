@@ -39,7 +39,17 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
+      - name: Build independent runtime packages
+        run: node tools/package-runtime.mjs --out dist
+
+      - name: Verify plugin process lifecycle
+        env:
+          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist
+        run: cargo test --locked --manifest-path src-tauri/plugin-host/Cargo.toml --target-dir src-tauri/target
+
       - name: Run Rust tests
+        env:
+          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build release binary
@@ -62,6 +72,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: astrism-windows-x64
-          path: dist/*
+          path: dist/**
           if-no-files-found: error
           retention-days: 14

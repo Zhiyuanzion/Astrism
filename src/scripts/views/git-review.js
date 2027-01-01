@@ -448,19 +448,20 @@ export function openGitReview({ host, cwd, target, recipients, initialFile="", i
       let hunkIndex=0;
       for(const line of lines)if(line.classList.contains("diff-hunk")){
         const attribution=sources.get(hunkIndex++);
-        const verified=attribution?.sources?.length?attribution.sources:attribution?.source?[attribution.source]:[];
+        const candidates=attribution?.historical_matches||[];
         const badge=el("div",null,"gr-hunk-source");
-        const labels=new Set(verified.map(source=>[
+        const labels=new Set(candidates.map(source=>[
+          "历史匹配（未核实）",
           formatAgentName(source.agent)||"Agent 未知",source.actual_model||"实际模型未知",
           source.requested_model&&source.requested_model!==source.actual_model?`请求 ${source.requested_model}`:""
         ].filter(Boolean).join(" · ")));
         if(!labels.size)labels.add("修改来源未知");
         else if(Number(attribution?.matched_changes)<Number(attribution?.total_changes))labels.add("部分归属未知");
         badge.append(el("small",[...labels].join(" / ")));
-        const source=attribution?.source;
+        const source=candidates.length===1?candidates[0]:null;
         if(source?.session_id && recipients){
           const dest=recipientChoices().find(c=>c.id===source.session_id);
-          if(dest)badge.append(btn("选择此会话",()=>{recipientId=dest.id;paintNotes()}));
+          if(dest)badge.append(btn("选择匹配会话",()=>{recipientId=dest.id;paintNotes()}));
         }
         line.after(badge);
       }

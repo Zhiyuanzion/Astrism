@@ -63,7 +63,6 @@ pub const SPEC: AgentPluginSpec = AgentPluginSpec {
     plugin_id: "agent-native", agent_key: "native", aliases: &["aureole", "astrism-aureole", "astrism aureole", "aster", "astrism-aster", "astrism aster", "astrism-native", "astrism native"],
     dispatch_key: "native", galaxia_agent_type: "native", magpie_id: "native",
     display_name: "Aureole", full_name: "Aureole",
-    transcript: None,
     permissions: PERMISSIONS,
     thinking_levels: &["low", "medium", "high", "xhigh", "max", "ultra"],
     thinking_embedded: false, supports_approvals: true, supports_streaming: true,
@@ -76,11 +75,11 @@ pub(in crate::plugins) const PLUGIN: Plugin = Plugin {
     native_gateway: None,
     default_disabled: false,
     id: SPEC.plugin_id, commands: &["capabilities"], menu: &[],
-    settings: |all| settings_value(&all.agents.native),
-    configure: |all, patch| apply_patch(&SPEC, &mut all.agents.native, crate::plugins::decode(patch)?),
+    settings: |all| settings_value(&all.agent_config(SPEC.agent_key)),
+    configure: |all, patch| apply_patch(&SPEC, all.agents.get_mut(SPEC.agent_key).expect("Aureole config"), crate::plugins::decode(patch)?),
     invoke: |_state, all, command, _params| Box::pin(async move {
         match command {
-            "capabilities" => Ok(capabilities_value(&SPEC, &all.agents.native)),
+            "capabilities" => Ok(capabilities_value(&SPEC, &all.agent_config(SPEC.agent_key))),
             _ => Err("不支持的命令".into()),
         }
     }),

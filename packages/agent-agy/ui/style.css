@@ -1,0 +1,116 @@
+@import url("./identity.css");
+/* settings-controls.css */
+.agy-orch-dual {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 10px;
+  border-top: 1px solid var(--border-subtle, rgba(15, 23, 42, 0.08));
+}
+.agy-orch-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.agy-orch-lane + .agy-orch-lane {
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle, rgba(15, 23, 42, 0.08));
+}
+.agy-orch-lane-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.agy-orch-tag {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--blue);
+  background: var(--blue-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex: none;
+}
+.agy-orch-select-host {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.agy-orch-select-host .popover-select-trigger {
+  width: 100%;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  justify-content: space-between;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.agy-orch-select-host .popover-select-menu {
+  left: 0;
+  right: 0;
+  min-width: 100%;
+  max-width: none;
+  z-index: 40;
+}
+.agy-orch-effort-pill {
+  flex: none;
+  min-width: 44px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--aureole-orbit-ink, var(--blue));
+  background: rgba(0, 128, 255, 0.12);
+}
+.agy-orch-orbit.aureole-effort {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border-top: 0;
+  gap: 0;
+}
+.agy-orch-orbit .aureole-effort-head,
+.agy-orch-orbit .aureole-effort-detail,
+.agy-orch-orbit .aureole-persistent-toggle {
+  display: none !important;
+}
+.agy-orch-orbit .aureole-orbit-row {
+  width: 100%;
+  height: 30px;
+  gap: 0;
+}
+.agy-orch-orbit .aureole-orbit {
+  width: 100%;
+  flex: 1 1 100%;
+}
+:root[data-theme="dark"] .agy-orch-dual,
+:root[data-theme="dark"] .agy-orch-lane + .agy-orch-lane {
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+/* galaxia-panel.css */
+:root {
+  --tone-agy-fg: #a4781f;
+  --tone-agy-bg: var(--gold-soft);
+}
+
+:root[data-theme="dark"] {
+  --tone-agy-fg: var(--gold-light);
+  --tone-agy-bg: var(--gold-soft);
+}
+
+@media (prefers-color-scheme: dark) {
+:root[data-theme="auto"] {
+    --tone-agy-fg: var(--gold-light);
+    --tone-agy-bg: var(--gold-soft);
+}
+
+}
+[data-agent-tone="agy"] { --agent-fg: var(--tone-agy-fg); --agent-bg: var(--tone-agy-bg); }

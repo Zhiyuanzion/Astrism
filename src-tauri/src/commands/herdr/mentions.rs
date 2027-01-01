@@ -189,10 +189,16 @@ pub(super) fn collect_agent_mentions(
 /// for the given agent, used to populate the `@` mention menu.
 #[tauri::command]
 pub async fn herdr_agent_mentions(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     agent: String,
     cwd: Option<String>,
 ) -> Result<Value, String> {
+    if let Some(r)=crate::plugins::packages::adapters::find(&state,&agent) {
+        let items=if r.manifest["agent"]["runtime"]["mentions"]==true{
+            r.call("agent.mentions",json!({"home":home_dir_path(),"cwd":validate_slash_cwd(cwd.as_deref()),"seen":[]})).await?
+        }else{json!([])};
+        return Ok(json!({"agent":r.manifest["agent"]["key"],"items":items}));
+    }
     let key = normalize_agent_key(&agent);
     tokio::task::spawn_blocking(move || {
         let home = home_dir_path();

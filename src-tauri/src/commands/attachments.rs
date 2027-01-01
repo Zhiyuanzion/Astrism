@@ -373,25 +373,23 @@ pub async fn prepare(
     let dir = root(app)?;
     let agent = agent.to_owned();
     let prompt = prompt.trim().to_owned();
-    tokio::task::spawn_blocking(move || build_input(&dir, &agent, &prompt, &ids))
-        .await
-        .map_err(|e| e.to_string())?
+    let provider=crate::plugins::packages::adapters::find(&app.state::<AppState>(),&agent);
+    tokio::task::spawn_blocking(move || build_input_with_profile(&dir,&agent,&prompt,&ids,provider.as_ref().map(|r|&r.manifest["agent"])))
+        .await.map_err(|e|e.to_string())?
 }
 
-fn build_input(root: &Path, agent: &str, text: &str, ids: &[String]) -> Result<Prepared, String> {
-    let spec = crate::plugins::agents::spec_for(agent).filter(|s| s.supports_attachments);
-    let Some(spec) = spec else {
-        let supported: Vec<&str> = crate::plugins::agents::ALL_SPECS
-            .iter()
-            .filter(|s| s.supports_attachments)
-            .map(|s| s.display_name)
-            .collect();
-        return Err(format!(
-            "此代理不支持附件，请切换到 {}；未发送任何内容",
-            supported.join("、")
-        ));
+#[cfg(test)]
+fn build_input(root:&Path,agent:&str,text:&str,ids:&[String])->Result<Prepared,String>{build_input_with_profile(root,agent,text,ids,None)}
+fn build_input_with_profile(root:&Path,agent:&str,text:&str,ids:&[String],profile:Option<&Value>)->Result<Prepared,String>{
+    let (label,max_image,keep_image,escape_at)=if let Some(p)=profile{
+        let definition=&p["definition"];
+        if definition["supportsAttachments"]!=true{return Err("此代理不支持附件；未发送任何内容".into());}
+        (p["displayName"].as_str().unwrap_or(agent),definition["maxImageBytes"].as_u64(),p["runtime"]["keepsImagePathInReceipt"]==true,p["runtime"]["escapesPositionalAtPrompt"]==true)
+    }else{
+        let spec=crate::plugins::agents::spec_for(agent).filter(|s|s.supports_attachments).ok_or("此代理不支持附件；未发送任何内容")?;
+        let adapter=crate::commands::agents::adapter_for(spec.agent_key);
+        (spec.display_name,spec.max_image_bytes,adapter.keeps_image_path_in_receipt(),adapter.escapes_positional_at_prompt())
     };
-    let canonical = spec.agent_key;
     if ids.len() > MAX_FILES {
         return Err("每条消息最多添加 8 个文件".into());
     }
@@ -416,18 +414,18 @@ fn build_input(root: &Path, agent: &str, text: &str, ids: &[String]) -> Result<P
         // paths from the agent, nor keeping megabytes of image data in storage.
         let mut receipt = json!({"name":m.name, "size":m.size, "mime":m.mime});
         if m.mime.starts_with("image/") {
-            if let Some(limit) = spec.max_image_bytes {
+            if let Some(limit) = max_image {
                 let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
                 if m.size > limit_usize {
                     return Err(format!(
                         "{} 单张图片不能超过 {} MiB",
-                        spec.display_name,
+                        label,
                         limit / (MIB as u64)
                     ));
                 }
             }
             receipt["source"] = json!("image");
-            if crate::commands::agents::adapter_for(canonical).keeps_image_path_in_receipt() {
+            if keep_image {
                 receipt["path"] = json!(m.path);
             }
             images.push(m.path);
@@ -447,7 +445,7 @@ fn build_input(root: &Path, agent: &str, text: &str, ids: &[String]) -> Result<P
         prompt.push_str(&format!("\n[Panel附件:{id}] {receipt}"));
     }
     // Pi/OMP parse positional @files. A user prompt is never a file argument.
-    if crate::commands::agents::adapter_for(canonical).escapes_positional_at_prompt() && (prompt.starts_with('@') || prompt.starts_with('-')) {
+    if escape_at && (prompt.starts_with('@') || prompt.starts_with('-')) {
         prompt.insert_str(0, "用户消息：");
     }
     Ok(Prepared { prompt, images })

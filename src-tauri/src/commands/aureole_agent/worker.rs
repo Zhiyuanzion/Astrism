@@ -10,6 +10,8 @@ use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
 struct Turn {
     #[serde(default)]
     previous: Option<context::prefix::Prefix>,
+    #[serde(default)]
+    capture_request: bool,
     config: PathBuf,
     session: AgentChatSession,
     prompt: String,
@@ -25,7 +27,7 @@ struct Turn {
 enum Message {
     Event { event:String, payload:Value },
     Trace { trace:super::super::agent_engine::TurnTrace },
-    SparkContext { context:plugins::spark::BoostContext },
+    RequestSnapshot { context:Value },
     Prefix { prefix: context::prefix::Prefix },
     Call { method:String, args:Value },
     Done { result:Result<Value,String> },
@@ -64,8 +66,10 @@ pub(super) fn event(event:&str,payload:Value) {
 pub(super) fn trace(trace:&TraceHandle) {
     if let Some(trace)=trace.worker_snapshot(){ let _=write_message(&Message::Trace {trace}); }
 }
-pub(super) fn spark_context(context:plugins::spark::BoostContext) {
-    let _ = write_message(&Message::SparkContext { context });
+static CAPTURE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub(super) fn capture_requested()->bool{CAPTURE.load(std::sync::atomic::Ordering::Relaxed)}
+pub(super) fn request_snapshot(context:Value) {
+    let _ = write_message(&Message::RequestSnapshot { context });
 }
 pub(super) fn return_prefix(prefix: context::prefix::Prefix) {
     let _ = write_message(&Message::Prefix { prefix });
@@ -94,6 +98,7 @@ pub(super) fn tool(name:&str,id:&str,args:Value)->Result<String,String>{
 
 pub(crate) fn run()->Result<(),String>{
     let turn:Turn=read_line()?;
+    CAPTURE.store(turn.capture_request,std::sync::atomic::Ordering::Relaxed);
     if !is_native(&turn.session.agent) {return Err("Expected native Aureole session".into());}
     if let Some(prefix) = turn.previous { context::prefix::remember(&turn.session.id, prefix); }
     let state=match tui::state(turn.config.clone()){Ok(s)=>s,Err(e)=>return write_message(&Message::Done{result:Err(e)})};
@@ -112,7 +117,7 @@ static WORKERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<S
 struct OwnedWorker {
     child: Option<tokio::process::Child>,
     session: Option<tokio::sync::OwnedMutexGuard<()>>,
-    checkpoint: Option<(PathBuf,String,super::super::project_arch::features::Scope,String)>,
+    checkpoint: Option<(std::sync::Arc<astrism_plugin_host::Registration>,String,super::super::project_arch::features::Scope,String)>,
 }
 impl Drop for OwnedWorker {
     fn drop(&mut self) {
@@ -150,13 +155,13 @@ pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&A
         }
     };
     let session_guard = session_lock.lock_owned().await;
-    plugins::spark::discard_native_context(&session.id);
+    let capture=plugins::request_snapshot::begin(state,&session.agent,&session.id).await;
     let live=user_input::LiveTurn::begin(&session.id)?;
     let cfg=state.config.read().await.plugins.clone();
     let plugin_cfg=cfg.agent_config("native");
     let effective_mode=if collaboration_mode=="plan" {"readonly"}else{permission_mode(plugins::agents::resolve_permission_mode(mode,&plugin_cfg))};
     let readonly=effective_mode=="readonly";
-    let lumen_scope=if cfg.is_plugin_disabled("lumen"){None}else{
+    let lumen_scope=if state.package_registry.get("lumen").is_none(){None}else{
         let root=root.clone();
         Some(tokio::task::spawn_blocking(move || super::super::project_arch::features::scope(&root)).await.map_err(|e|e.to_string())?)
     };
@@ -169,14 +174,14 @@ pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&A
     let child=worker.child.as_mut().unwrap();
     let mut input=child.stdin.take().ok_or("Aureole worker stdin unavailable")?;
     let mut output=BufReader::new(child.stdout.take().ok_or("Aureole worker stdout unavailable")?).lines();
-    let turn=Turn {previous:context::prefix::take(&session.id),config:state.config_path.clone(),session:session.clone(),prompt:prompt.into(),model:model.map(str::to_owned),thinking:thinking.map(str::to_owned),mode:mode.map(str::to_owned),collaboration_mode:collaboration_mode.into(),goal:goal.into(),policy:policy.clone()};
+    let turn=Turn {capture_request:capture.is_some(),previous:context::prefix::take(&session.id),config:state.config_path.clone(),session:session.clone(),prompt:prompt.into(),model:model.map(str::to_owned),thinking:thinking.map(str::to_owned),mode:mode.map(str::to_owned),collaboration_mode:collaboration_mode.into(),goal:goal.into(),policy:policy.clone()};
     send(&mut input,&turn).await?;
     drop(turn);
     trace_handle.set_transport("aureole-worker",None);
     trace_handle.stage("Aureole 进程","启动","active",0,format!("PID {}",child.id().unwrap_or_default()),None);
     let stage_prefix=trace_handle.worker_snapshot().map_or(0,|t|t.stages.len());
     let backend=Backend::app(app.clone()).native(NativeScope::new(Some(&session.cwd),&session.id));
-    let mut spark_context = None;
+    let mut request_snapshot = None;
     let mut next_prefix = None;
     while let Some(line)=output.next_line().await.map_err(|e|e.to_string())? {
         let message:Message=serde_json::from_str(&line).map_err(|_|"Aureole worker returned an invalid protocol message")?;
@@ -184,7 +189,7 @@ pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&A
             Message::Event{event,payload} if event=="herdr-log"=>{let _=app.emit(&event,payload);}
             Message::Event{event,payload} if event=="checkpoint"=>{
                 if let (Some(scope),Some(turn_id))=(&lumen_scope,payload["turn_id"].as_str()){
-                    worker.checkpoint=Some((state.config_path.clone(),session.id.clone(),scope.clone(),turn_id.into()));
+                    worker.checkpoint=state.package_registry.get("lumen").map(|reg|(reg,session.id.clone(),scope.clone(),turn_id.into()));
                 }
             }
             Message::Event{event,payload} if event=="compacted"=>{
@@ -192,7 +197,7 @@ pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&A
             }
             Message::Event{..}=>return Err("Unknown Aureole worker event".into()),
             Message::Trace{trace}=>trace_handle.merge_worker_snapshot(trace,stage_prefix),
-            Message::SparkContext{context}=>spark_context=Some(context),
+            Message::RequestSnapshot{context}=>request_snapshot=Some(context),
             Message::Prefix{prefix}=>next_prefix=Some(prefix),
             Message::Call{method,args}=>{
                 let reply=match method.as_str(){
@@ -224,8 +229,8 @@ pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&A
                 if result.is_ok() {
                     if let Some(prefix) = next_prefix { context::prefix::remember(&session.id, prefix); }
                 }
-                if result.is_ok() && plugins::spark::native_boost_enabled(&state.config.read().await.plugins) {
-                    if let Some(context) = spark_context { plugins::spark::remember_native_context(&session.id, context); }
+                if result.is_ok() {
+                    if let (Some(ticket),Some(context))=(capture,request_snapshot){ticket.complete(context).await;}
                 }
                 return result;
             }

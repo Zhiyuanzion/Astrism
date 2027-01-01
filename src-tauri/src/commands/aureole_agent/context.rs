@@ -125,7 +125,15 @@ pub(super) struct Prepared {
 // The worker is restarted for each desktop turn. Persist the session's
 // rendered Mirage index beside its transcript, not a copy of the memory store.
 // An empty index is also a snapshot; new memories are retrieved by the tool.
-async fn frozen_mirage(state: &AppState, cfg: &plugins::PluginConfig, session: &AgentChatSession, trace: &TraceHandle) -> String {
+async fn frozen_mirage(state: &AppState, session: &AgentChatSession, trace: &TraceHandle) -> String {
+    // Honor the per-agent opt-out before using an existing frozen snapshot.
+    // This is a settings-only service; it does not inspect or rank memory.
+    let Some(reg) = state.package_registry.get("mirage") else { return String::new() };
+    match reg.call("service", json!({"service":"context.enabled","params":{"agent":"native"}})).await {
+        Ok(enabled) if enabled == true => {},
+        Ok(_) => return String::new(),
+        Err(e) => {trace.stage("Mirage","读取应用设置","error",0,e,None);return String::new();}
+    }
     let Ok(path) = path_for(&state.config_path, &session.id).map(|p| p.with_extension("mirage")) else {
         return String::new();
     };
@@ -137,9 +145,8 @@ async fn frozen_mirage(state: &AppState, cfg: &plugins::PluginConfig, session: &
             return String::new();
         }
     }
-    let index = {
-        let mem = state.mirage_state.read().await;
-        plugins::mirage::context_index(cfg, &mem, "native")
+    let index=match crate::agent_hooks::package_context(state,"mirage","context.index",json!({"agent":"native"})).await{
+        Ok(Some(index))=>index, Ok(None)=>String::new(),Err(e)=>{trace.stage("Mirage","读取初始索引","error",0,e,None);return String::new()}
     };
     let snapshot = if index.is_empty() { index } else {
         format!("Mirage 会话初始记忆索引（仅作参考；需要最新或完整记忆时按需调用 mirage_search）\n{index}")
@@ -154,7 +161,6 @@ async fn frozen_mirage(state: &AppState, cfg: &plugins::PluginConfig, session: &
 
 pub(super) async fn messages(
     state: &AppState,
-    cfg: &plugins::PluginConfig,
     session: &AgentChatSession,
     prompt: &str,
     turns: &[HerdrTurn],
@@ -164,6 +170,7 @@ pub(super) async fn messages(
     mode_instructions: Option<&str>,
     freeze_mirage: bool,
     budget: Budget,
+    max_prompt_chars:usize,
     trace: &TraceHandle,
     lumen: Option<(&crate::commands::project_arch::features::Scope, Option<&plugins::lumen::SessionLumenState>)>,
     previous: Option<prefix::Prefix>,
@@ -207,18 +214,10 @@ pub(super) async fn messages(
     if let Some(instructions)=mode_instructions {
         base_at = add("Hypernova", instructions.to_owned());
     }
-    let memory = if plugins::mirage::is_enabled_for_target(cfg, "native") {
-        if freeze_mirage {
-            frozen_mirage(state, cfg, session, trace).await
-        } else {
-            let mem = state.mirage_state.read().await;
-            plugins::mirage::build_query_aware_prompt(
-                cfg, &mem, "native", Some(prompt), Some(&session.cwd),
-            ).unwrap_or_default()
-        }
-    } else {
-        String::new()
-    };
+    let memory=if state.package_registry.get("mirage").is_some(){
+        if freeze_mirage{frozen_mirage(state,session,trace).await}
+        else{crate::agent_hooks::package_context(state,"mirage","context.index",json!({"agent":"native"})).await?.unwrap_or_default()}
+    }else{String::new()};
     let mut updates = prefix::Updates {
         project, memory, goal: goal.trim().into(),
         base_at,
@@ -228,7 +227,7 @@ pub(super) async fn messages(
     let mut retained = turns;
     let mut window = History::default();
     if let Some((scope, current)) = lumen {
-        let limit = if freeze_mirage { budget.lumen } else { budget.lumen.min(cfg.lumen().max_prompt_chars) };
+        let limit = if freeze_mirage { budget.lumen } else { budget.lumen.min(max_prompt_chars) };
         // Headless workers do not own the parent session's transcript.
         let frozen = current.and_then(|s| s.aureole_prompt.as_ref())
             .filter(|_| !turns.is_empty())
@@ -243,7 +242,7 @@ pub(super) async fn messages(
             Some(s) if s.current_layout() && s.grouped && (!freeze_mirage || s.full) => s,
             previous => {
                 let mut snapshot = plugins::lumen::aureole::context(
-                    &state.config_path, scope, &session.id, current, prompt, if freeze_mirage { usize::MAX } else { limit });
+                    state, scope, &session.id, prompt, if freeze_mirage { usize::MAX } else { limit })?;
                 // Rebuild the old layout once without undoing its history trim.
                 if let Some(s) = previous {
                     snapshot.history_start.clone_from(&s.history_start);
@@ -262,7 +261,12 @@ pub(super) async fn messages(
     } else {
         trace.stage("Lumen", "跳过", "skipped", 0, "插件未启用或没有适用内容", None);
     }
-    let previous = previous.filter(|p| p.matches(turns, &out));
+    // Turning off memory injection is an explicit configuration change,
+    // not a memory update. Do not replay a request prefix containing the
+    // disabled Mirage index; this only rebuilds the outgoing projection.
+    let previous = previous.filter(|p| {
+        p.matches(turns, &out) && (!updates.memory.is_empty() || p.updates.memory.is_empty())
+    });
     let prior = previous.as_ref().map(|p| &p.updates);
     let current = updates.append_changes(prior, prompt, trace);
     let history = if let Some(p) = previous {
@@ -341,11 +345,11 @@ impl History {
     }
 
     pub(super) fn candidate(
-        &mut self, config: &Path, sid: &str, scope: &crate::commands::project_arch::features::Scope,
+        &mut self, config: &AppState, sid: &str, scope: &crate::commands::project_arch::features::Scope,
         turns: &[HerdrTurn], prompt: &str, limit: usize, normal: bool,
     ) -> Result<PromptSnapshot, String> {
         let current = plugins::lumen::aureole::checked_state(config, sid, scope)?;
-        let snapshot = plugins::lumen::aureole::context(config, scope, sid, Some(&current), prompt, if normal { usize::MAX } else { limit });
+        let snapshot = plugins::lumen::aureole::context(config, scope, sid, prompt, if normal { usize::MAX } else { limit })?;
         self.summary_chars = limit;
         self.covered = if snapshot.includes_summary() {
             self.covered_messages(turns, current.summarized_turns)

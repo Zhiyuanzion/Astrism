@@ -360,16 +360,10 @@ fn installed_profile<'a>(cfg: &'a crate::models::HubConfig, agent: &str) -> Opti
     if let Some(agent) = cfg.custom_agents.iter().find(|a| a.id == key) {
         return Some(agent);
     }
-    if let Some(managed) = crate::plugins::agents::canonical_key(agent) {
-        // Managed Kimi is ACP for interactive turns and KAP for collaboration.
-        // A separately installed ACP Registry Kimi must not shadow either.
-        if crate::commands::agents::adapter_for(managed).native_acp().is_some() { return None; }
-        let settings = cfg.plugins.agent_config(managed);
-        return if settings.force_legacy_connection || !settings.acp_adapter_path.is_empty() {
-            None
-        } else {
-            cfg.registry_connection(managed)
-        };
+    if cfg.plugins.package_registry().and_then(|g|crate::plugins::packages::adapters::from_registry(&g,agent)).is_some(){
+        // Installed packages own their interactive route; a similarly named ACP entry
+        // must not shadow it. Embeddable ACP connections are selected by the transport.
+        return None;
     }
     let needle = key.to_lowercase();
     if needle.is_empty() { return None; }
@@ -389,18 +383,18 @@ pub(crate) async fn installed(
     let key = normalize_agent_key(agent);
     let cfg = state.config.read().await;
     if let Some(plugin) = crate::plugins::agents::plugin_id_for(agent) {
-        if !cfg.plugins.is_plugin_installed(plugin) {
+        if !cfg.plugins.is_plugin_installed(plugin) && crate::plugins::packages::adapters::find(state,agent).is_none() {
             return Err(format!("适配器 {plugin} 未安装，请在插件市场下载"));
         }
     }
     let item = installed_profile(&cfg, agent);
-    if let Some(plugin) = item.and_then(|a| a.registry_plugin()) {
-        check_agent_dispatch_allowed(&cfg, plugin.trim_start_matches("agent-"), false)?;
+    if let Some(plugin) = item.and_then(|a| cfg.registry_plugin(a)) {
+        check_agent_dispatch_allowed_for(state,&cfg, &plugin, false)?;
     }
     if let Some(found) = item {
-        check_agent_dispatch_allowed(&cfg, &found.id, true)?;
+        check_agent_dispatch_allowed_for(state,&cfg, &found.id, true)?;
     } else if is_generated_id(&key) {
-        check_agent_dispatch_allowed(&cfg, &key, false)?;
+        check_agent_dispatch_allowed_for(state,&cfg, &key, false)?;
     }
     Ok(item.filter(|a| a.adapter.is_some()).cloned())
 }
@@ -434,32 +428,17 @@ pub(crate) async fn send(
         .as_ref()
         .map(|a| a.transport.as_str())
         .unwrap_or("");
-    let (system, memory) = {
-        let cfg = state.config.read().await;
-        let mirage = state.mirage_state.read().await;
-        let (system, mut memory) = crate::agent_hooks::build_turn_context_hooks(
-            &state.config_path,
-            &cfg.plugins,
-            &mirage,
-            &agent.id,
-            &session.cwd,
-            prompt,
-            transport == "acp" && state.mcp.is_some(),
-            (!ephemeral).then_some(session.agent_session_id.as_deref().is_none_or(|id| id.trim().is_empty() || id.starts_with("hub-"))),
-        );
+    let (mut system, mut memory) = {
+        let cfg=state.config.read().await.plugins.clone();
+        let initial=ephemeral || session.agent_session_id.as_deref().is_none_or(|id|id.trim().is_empty() || id.starts_with("hub-"));
+        let (system,mut memory)=crate::agent_hooks::build_turn_context_hooks(state,&cfg,&agent.id,transport=="acp" && state.mcp.is_some(),initial).await?;
         for (component, content) in [("Iris / MCP Bridge", system.as_deref()), ("Mirage", memory.as_deref())] {
             if let Some(content) = content.filter(|s| !s.trim().is_empty()) {
                 trace.stage(component, "生成应用上下文", "injected", content.chars().count(), "", Some(content));
             }
         }
-        if !ephemeral && !cfg.plugins.is_plugin_disabled("lumen") && !session.id.trim().is_empty() {
-            let session_ctx = crate::plugins::lumen::format_session_prompt_context(
-                &state.config_path,
-                &session.id,
-                &session.cwd,
-                cfg.plugins.lumen().max_prompt_chars.clamp(1200, 4000),
-            );
-            if !session_ctx.trim().is_empty() {
+        if !ephemeral && !session.id.trim().is_empty() {
+            if let Some(session_ctx)=crate::agent_hooks::package_context(state,"lumen","session.summary",json!({"session_id":session.id,"cwd":session.cwd})).await? {
                 trace.stage("Lumen · 会话上下文", "生成应用上下文", "injected", session_ctx.chars().count(), "", Some(&session_ctx));
                 memory = Some(match memory {
                     Some(existing) if !existing.trim().is_empty() => format!("{existing}\n\n{session_ctx}"),
@@ -469,9 +448,12 @@ pub(crate) async fn send(
         }
         (system, memory)
     };
-    match transport {
+    let mut wire_prompt = prompt.to_owned();
+    let transform = crate::plugins::request_filter::external(state,&mut wire_prompt,&mut system,&mut memory,Some(trace)).await?;
+    let prompt = wire_prompt.as_str();
+    let result = match transport {
         "acp" => {
-            acp::custom_turn(
+            let run = acp::custom_turn(
                 app,
                 state,
                 agent,
@@ -485,18 +467,24 @@ pub(crate) async fn send(
                 memory.as_deref(),
                 ephemeral,
                 trace,
-            )
-            .await
+            );
+            // Headless external adapters restore the filtered turn as a whole.
+            // Do not expose intermediate transport placeholders as final text.
+            if transform.is_some() {
+                crate::commands::agent_engine::HEADLESS_PROGRESS.scope(None, run).await
+            } else {
+                run.await
+            }
         }
         "cli" => {
             if !images.is_empty() {
                 return Err("该 CLI Agent 插件暂仅支持文本消息".into());
             }
-            let context = crate::plugins::mirage::combine_system_prompts(
+            let context = crate::plugins::context_envelope::combine_system_prompts(
                 system.as_deref(),
                 memory.as_deref(),
             );
-            let text = crate::plugins::mirage::prepend_prompt_memory(prompt, context.as_deref());
+            let text = crate::plugins::context_envelope::prepend_prompt_memory(prompt, context.as_deref());
             if let Some(app) = app {
                 crate::commands::run_control::controlled(
                     app,
@@ -509,5 +497,6 @@ pub(crate) async fn send(
             }
         }
         _ => Err("不支持的 Agent 传输方式".into()),
-    }
+    }?;
+    match transform {Some(t)=>t.restore_external(result).await,None=>Ok(result)}
 }

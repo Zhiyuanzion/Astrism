@@ -10,8 +10,6 @@ pub(crate) use long_turn::IDLE_LIMIT as COLLABORATION_IDLE_LIMIT;
 pub(crate) mod onboarding;
 pub(crate) use onboarding::registry_root;
 pub use onboarding::*;
-mod agy;
-use agy::*;
 mod streaming;
 use streaming::*;
 pub(crate) mod catalog;

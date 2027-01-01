@@ -1,0 +1,88 @@
+{
+  "id": "stella",
+  "name": "Stella 助手",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "个人助手与编排",
+  "icon": "stella",
+  "accent": "blue",
+  "description": "个人 AI 搭档与本地工作台助手（Stella）：支持 Work / Chat 双模式切换、本地文件读写与命令执行、与 Agent 会话直接通信、长期记忆管理与定时任务。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "workspace",
+    "native",
+    "events"
+  ],
+  "services": [
+    "stella"
+  ],
+  "fields": [
+    {
+      "key": "showSidebarCard",
+      "label": "在侧栏显示 Stella 入口卡片 (true/false)",
+      "type": "text",
+      "default": "true",
+      "placeholder": "true 或 false"
+    },
+    {
+      "key": "defaultMode",
+      "label": "默认工作模式",
+      "type": "select",
+      "default": "work",
+      "options": [
+        {
+          "value": "work",
+          "label": "Work（开放全部工作工具）"
+        },
+        {
+          "value": "chat",
+          "label": "Chat（纯对话，不加载工具）"
+        }
+      ]
+    }
+  ],
+  "firstInstall": true,
+  "entry": "index.js",
+  "commands": [
+    "stella_load_state",
+    "stella_set_brain",
+    "stella_clear_chat",
+    "stella_ask_brain",
+    "stella_interrupt_brain",
+    "stella_dispatch_plan",
+    "stella_cancel_plan",
+    "stella_add_memory",
+    "stella_clear_memories",
+    "stella_delete_memory",
+    "stella_toggle_memory_pin",
+    "stella_upsert_schedule",
+    "stella_delete_schedule",
+    "stella_toggle_schedule",
+    "stella_run_schedule_now",
+    "stella_update_profile",
+    "stella_read_docs",
+    "stella_write_doc"
+  ],
+  "events": [
+    "hub-stella-updated",
+    "stella-brain-mode",
+    "stella-brain-delta",
+    "stella-brain-thinking",
+    "stella-brain-tool"
+  ],
+  "logo": "icon.svg",
+  "style": "style.css",
+  "modules": {
+    "stella": "stella.js",
+    "stella-avatar": "stella-avatar.js",
+    "stella-feed": "stella-feed.js",
+    "stella-shared": "stella-shared.js",
+    "stella-dialogs": "stella-dialogs.js"
+  },
+  "uiIncludes": [
+    "mirage/memory-cloud.js"
+  ]
+}

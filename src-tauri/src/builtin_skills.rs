@@ -2,7 +2,7 @@
 //! shared skill library (`library/skills/<id>/SKILL.md` + `library.json` +
 //! `magpie library sync`).
 
-use crate::plugins::PluginConfig;
+
 
 pub struct BuiltinSkill {
     pub id: &'static str,
@@ -93,23 +93,3 @@ pub const ALL_BUILTIN_SKILLS: &[BuiltinSkill] = &[
     GALAXIA_COLLABORATION_SKILL,
     IRIS_VISUALIZATION_SKILL,
 ];
-
-/// Register all bundled built-in skills into Magpie's resource library and
-/// trigger `magpie library sync` when newly registered or updated.
-pub async fn sync_builtin_skills(plugins_cfg: &PluginConfig) {
-    if plugins_cfg.is_plugin_disabled("magpie") {
-        return;
-    }
-    for skill in ALL_BUILTIN_SKILLS {
-        if let Err(err) = crate::plugins::magpie::library::register_builtin_skill(
-            plugins_cfg,
-            &plugins_cfg.magpie(),
-            skill.id,
-            skill.content,
-        )
-        .await
-        {
-            eprintln!("通过 Magpie 注册内置 Skill（{}）失败：{err}", skill.id);
-        }
-    }
-}

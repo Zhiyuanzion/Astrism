@@ -2,15 +2,13 @@
 //! webview. The same capability check also covers tray actions and Stella jobs.
 pub mod agents;
 mod cli_synthesis;
-mod aria2;
-pub(crate) mod local_llm;
 pub mod lumen;
-pub mod iris;
-pub(crate) mod magpie;
 pub(crate) mod gateway;
-mod polarizer;
-pub mod mirage;
-pub mod spark;
+pub(crate) mod request_filter;
+pub(crate) mod context_envelope {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../packages/runtime/src/envelope.rs"));
+}
+pub(crate) mod request_snapshot;
 pub mod trail;
 pub mod packages;
 
@@ -28,38 +26,28 @@ use tokio::sync::watch;
 
 const API_VERSION: u32 = 2;
 const PLUGINS: &[Plugin] = &[
-    magpie::PLUGIN,
-    polarizer::PLUGIN,
-    local_llm::PLUGIN,
-    aria2::PLUGIN,
-    lumen::PLUGIN,
-    mirage::PLUGIN,
-    iris::PLUGIN,
-    spark::PLUGIN,
-    trail::PLUGIN,
-    agents::claude::PLUGIN,
-    agents::codex::PLUGIN,
-    agents::pi::PLUGIN,
-    agents::omp::PLUGIN,
-    agents::agy::PLUGIN,
-    agents::dsh::PLUGIN,
-    agents::kimi::PLUGIN,
     agents::aureole::PLUGIN,
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PluginConfig {
+    #[serde(skip)]
+    runtime_packages: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<astrism_plugin_host::Registry>>>,
+
     pub agents: agents::AgentsConfig,
     pub(crate) enabled_plugins: BTreeSet<String>,
     pub(crate) disabled_plugins: BTreeSet<String>,
-    pub(crate) installed_agent_packages: BTreeMap<String, agents::AgentPackage>,
+    pub(crate) installed_agent_packages: BTreeMap<String, Value>,
     /// Plugin-owned settings: nested under plugin key or original top-level flat keys.
     #[serde(flatten)]
     pub(crate) plugin_states: BTreeMap<String, Value>,
 }
 
 impl PluginConfig {
+    pub(crate) fn bind_package_registry(&self, registry:&std::sync::Arc<astrism_plugin_host::Registry>) { let _=self.runtime_packages.set(std::sync::Arc::downgrade(registry)); }
+    pub(crate) fn package_registry(&self)->Option<std::sync::Arc<astrism_plugin_host::Registry>> { self.runtime_packages.get()?.upgrade() }
+
     pub(crate) fn typed<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> T {
         self.typed_opt(key).unwrap_or_default()
     }
@@ -87,17 +75,24 @@ impl PluginConfig {
     }
 
     pub(crate) fn agent_config(&self, agent: &str) -> agents::AgentPluginConfig {
+        if let Some(r)=self.package_registry().and_then(|registry|packages::adapters::from_registry(&registry,agent)){
+            if let Ok(cfg)=packages::adapters::config(&r){return cfg;}
+        }
         self.agents.get(agent).cloned().unwrap_or_default()
     }
 
     pub(crate) fn is_plugin_installed(&self, id: &str) -> bool {
-        agents::external_spec(id).is_none() || self.installed_agent_packages.contains_key(id)
+        if let Some(registry)=self.package_registry(){return PLUGINS.iter().any(|p|p.id==id)||registry.get(id).is_some()||registry.backend_installed(id);}
+        PLUGINS.iter().any(|p|p.id==id)
     }
 
     pub(crate) fn plugin_default_disabled(id: &str) -> bool {
         PLUGINS.iter().any(|p| p.id == id && p.default_disabled)
     }
     pub(crate) fn is_plugin_disabled(&self, id: &str) -> bool {
+        if let Some(registry)=self.package_registry(){
+            if !PLUGINS.iter().any(|p|p.id==id){return registry.get(id).is_none();}
+        }
         if !self.is_plugin_installed(id) { return true; }
         if Self::plugin_default_disabled(id) {
             !self.enabled_plugins.contains(id) || self.disabled_plugins.contains(id)
@@ -155,12 +150,7 @@ impl Plugin {
     fn info(&self, cfg: &PluginConfig) -> Value {
         json!({"id":self.id, "apiVersion":API_VERSION,"enabled":self.enabled(cfg),
                "installed":cfg.is_plugin_installed(self.id),
-               "downloadable":agents::external_spec(self.id).is_some(),
-               "packageVersion":cfg.installed_agent_packages.get(self.id).map(|p| &p.version),
-               "agentPackage":cfg.installed_agent_packages.get(self.id),
-               "agentCapabilities":cfg.installed_agent_packages.get(self.id)
-                    .filter(|p| p.definition.is_none())
-                    .and_then(|p| agents::capabilities_for(&p.agent, cfg)),
+               "downloadable":false,"agentCapabilities":agents::ALL_SPECS.iter().find(|s|s.plugin_id==self.id).and_then(|s|agents::capabilities_for(s.agent_key,cfg)),
                "settings":(self.settings)(cfg), "commands":self.commands})
     }
     fn update(
@@ -208,7 +198,7 @@ fn registered(id: &str) -> Result<&'static Plugin, String> {
 
 pub struct PluginEvents {
     revisions: BTreeMap<&'static str, watch::Sender<()>>,
-    tips: Mutex<BTreeMap<&'static str, String>>,
+    tips: Mutex<BTreeMap<String, String>>,
 }
 impl Default for PluginEvents {
     fn default() -> Self {
@@ -240,7 +230,10 @@ async fn permit(
 #[tauri::command]
 pub async fn plugin_list(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
     let cfg = state.config.read().await;
-    Ok(PLUGINS.iter().map(|p| p.info(&cfg.plugins)).collect())
+    let packages=packages::store(&state)?.list()?;
+    let mut result=packages.iter().map(|p|packages::info(p,&cfg.plugins)).collect::<Result<Vec<_>,_>>()?;
+    result.extend(PLUGINS.iter().filter(|p|!packages.iter().any(|item|item.id==p.id)).map(|p|p.info(&cfg.plugins)));
+    Ok(result)
 }
 
 #[tauri::command]
@@ -251,6 +244,18 @@ pub async fn plugin_configure(
     enabled: Option<bool>,
     settings: Option<Value>,
 ) -> Result<Value, String> {
+    if let Some(mut item)=packages::store(&state)?.list()?.into_iter().find(|p|p.id==id) {
+        if let Some(patch)=settings {
+            packages::patch_settings(&state,&id,&patch).await?;
+            packages::refresh(&state,&state.config.read().await.plugins,Some(&app))?;
+        }
+        let cfg=state.config.read().await.plugins.clone();
+        if let Some(on)=enabled{
+            packages::enable(&app,&state,&id,on,&cfg).await?;
+            item.enabled=on;
+        }
+        return packages::info(&item,&cfg);
+    }
     let plugin = registered(&id)?;
     let mut current = state.config.write().await;
     let mut next = current.clone();
@@ -284,43 +289,12 @@ pub async fn plugin_configure(
     Ok(plugin.info(&cfg))
 }
 
-#[tauri::command]
-pub async fn plugin_agent_install(state: State<'_, AppState>, id: String) -> Result<Value, String> {
-    let plugin = registered(&id)?;
-    agents::external_spec(&id).ok_or("不是可下载的 Agent 适配器")?;
-    if state.config.read().await.plugins.is_plugin_installed(&id) {
-        return Ok(plugin.info(&state.config.read().await.plugins));
-    }
-    let package = agents::download_package(&id).await?;
-    let mut current = state.config.write().await;
-    let mut next = current.clone();
-    if !next.plugins.is_plugin_installed(&id) {
-        next.install_agent_package(package)?;
-        crate::commands::persist_config(&state, &next)?;
-        *current = next;
-        state.plugin_events.revisions[plugin.id].send_replace(());
-    }
-    Ok(plugin.info(&current.plugins))
-}
-
-#[tauri::command]
-pub async fn plugin_agent_uninstall(state: State<'_, AppState>, id: String) -> Result<Value, String> {
-    let plugin = registered(&id)?;
-    let mut current = state.config.write().await;
-    let mut next = current.clone();
-    let removed = next.remove_agent_package(&id)?;
-    crate::commands::persist_config(&state, &next)?;
-    *current = next;
-    let info = plugin.info(&current.plugins);
-    state.plugin_events.revisions[plugin.id].send_replace(());
-    drop(current);
-    for agent in removed {
-        crate::commands::herdr::forget_market_connection(&state, &agent).await;
-    }
-    Ok(info)
-}
-
 pub(crate) async fn invoke(state: &AppState, id: &str, command: &str, params: Value) -> Result<Value, String> {
+    if state.package_registry.backend_installed(id) {
+        let reg=state.package_registry.get(id).ok_or_else(||format!("插件 {id} 已停用"))?;
+        if !reg.provides("commands",command){return Err(format!("插件 {id} 未提供命令 {command}"))}
+        return reg.call("command",json!({"command":command,"params":params})).await;
+    }
     let plugin = registered(id)?;
     let (cfg, mut changed) = permit(state, plugin, Some(command)).await?;
     tokio::select! {
@@ -339,23 +313,15 @@ pub async fn plugin_invoke(
     params: Option<Value>,
 ) -> Result<Value, String> {
     let result = invoke(&state, &id, &command, params.unwrap_or_else(|| json!({}))).await?;
-    if id == lumen::PLUGIN_ID
-        && matches!(command.as_str(), "synthesizeProject" | "synthesizeSession")
-    {
-        let _ = app.emit(lumen::EVENT_UPDATED, &result);
-    }
     Ok(result)
 }
 
-pub(crate) async fn require_gateway(state: &AppState) -> Result<(), String> {
-    magpie::PLUGIN.check(&state.config.read().await.plugins, None)
-}
 pub(crate) async fn require_model_gateway(state: &AppState) -> Result<(), String> {
     if gateway::available(&state.config.read().await.plugins) { Ok(()) }
     else { Err("请先配置 Astrism 模型网关，或启用 Magpie".into()) }
 }
 pub(crate) async fn require_downloads(state: &AppState) -> Result<(), String> {
-    aria2::PLUGIN.check(&state.config.read().await.plugins, None)
+    if state.package_registry.get("aria2").is_some() { Ok(()) } else { Err("请启用 aria2 下载插件".into()) }
 }
 pub(crate) fn require_agent(cfg: &PluginConfig, agent: &str) -> Result<(), String> {
     let Some(plugin_id) = agents::plugin_id_for(agent) else {
@@ -371,7 +337,7 @@ pub(crate) fn require_agent(cfg: &PluginConfig, agent: &str) -> Result<(), Strin
 }
 
 pub(crate) async fn download(state: &AppState, url: &str) -> Result<String, String> {
-    let result = invoke(state, aria2::PLUGIN.id, "addUri", json!({"uri":url})).await?;
+    let result = invoke(state, "aria2", "addUri", json!({"uri":url})).await?;
     result
         .as_str()
         .filter(|v| !v.is_empty())
@@ -383,7 +349,7 @@ pub(crate) trait DeltaSink: Sync {
     fn trace(&self) -> Option<&crate::commands::agent_engine::TraceHandle> { None }
     fn request(&self, _payload: &serde_json::Map<String, Value>) {}
     fn require_complete(&self) -> bool { false }
-    fn source(&self) -> (&'static str, Option<&str>) { ("astrism", None) }
+    fn source(&self) -> (&str, Option<&str>) { ("astrism", None) }
     fn emit<'a>(&'a self, delta: &'a str, accumulated: &'a str) -> BoxFuture<'a, ()>;
     fn emit_thinking<'a>(&'a self, _delta: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async {})
@@ -405,14 +371,8 @@ pub(super) async fn complete_native_request(
     state: &AppState, cfg: &PluginConfig, route: &gateway::Endpoint, model: &str,
     effort: Option<&str>, messages: Vec<Value>, tools: Option<&[Value]>, sink: &dyn DeltaSink,
 ) -> Result<(ChatCompletionTurn, gateway::TurnMetrics), String> {
-    if let Some(complete) = PLUGINS.iter()
-        .filter(|plugin| plugin.enabled(cfg))
-        .find_map(|plugin| plugin.native_gateway)
-    {
-        return complete(state, route, model, effort, messages, tools, sink).await;
-    }
-    if let Some(trace) = sink.trace() { trace.model_request_masking(0, None); }
-    gateway::stream_chat_with_tools_metered(&state.http, route, model, effort, messages, tools, None, sink).await
+    let _ = cfg;
+    request_filter::direct(state, route, model, effort, messages, tools, sink).await
 }
 
 
@@ -534,7 +494,8 @@ pub(crate) fn menu(app: &AppHandle, cfg: &PluginConfig) -> tauri::Result<Menu<Wr
         true,
         None::<&str>,
     )?)?;
-    for plugin in PLUGINS.iter().filter(|p| p.enabled(cfg)) {
+    let state = app.try_state::<AppState>();
+    for plugin in PLUGINS.iter().filter(|p| p.enabled(cfg) && !state.as_ref().is_some_and(|s|s.package_registry.backend_installed(p.id))) {
         for &(key, label) in plugin.menu {
             menu.append(&MenuItem::with_id(
                 app,
@@ -543,6 +504,16 @@ pub(crate) fn menu(app: &AppHandle, cfg: &PluginConfig) -> tauri::Result<Menu<Wr
                 true,
                 None::<&str>,
             )?)?;
+        }
+    }
+    if let Some(state)=state {
+        for reg in state.package_registry.all() {
+            for item in reg.manifest["menu"].as_array().into_iter().flatten() {
+                let (Some(key),Some(label))=(item["command"].as_str(),item["label"].as_str()) else {continue};
+                if reg.provides("commands",key) {
+                    menu.append(&MenuItem::with_id(app,format!("plugin:{}:{key}",reg.id()),label,true,None::<&str>)?)?;
+                }
+            }
         }
     }
     menu.append(&MenuItem::with_id(
@@ -562,23 +533,28 @@ pub(crate) fn menu_action(app: &AppHandle, action: &str) {
     else {
         return;
     };
-    let Ok(plugin) = registered(id) else { return };
-    let Some(&(key, _)) = plugin.menu.iter().find(|(key, _)| *key == command) else {
-        return;
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = invoke(&app.state::<AppState>(), plugin.id, key, json!({})).await;
-    });
+    let state=app.state::<AppState>();
+    let allowed=if state.package_registry.backend_installed(id) {
+        state.package_registry.get(id).is_some_and(|reg|reg.provides("commands",command) && reg.manifest["menu"].as_array().is_some_and(|rows|rows.iter().any(|row|row["command"]==command)))
+    } else {registered(id).is_ok_and(|plugin|plugin.menu.iter().any(|(key,_)|*key==command))};
+    if !allowed {return;}
+    let id=id.to_owned(); let command=command.to_owned();
+    let app=app.clone();
+    tauri::async_runtime::spawn(async move {let _=invoke(&app.state::<AppState>(),&id,&command,json!({})).await;});
 }
 
-fn tooltip(app: &AppHandle, id: &'static str, text: Option<String>) {
+pub(super) async fn refresh_runtime_tray(app:&AppHandle,state:&AppState) {
+    let cfg=state.config.read().await.plugins.clone();
+    if let (Some(tray),Ok(new_menu))=(app.tray_by_id("hub-tray"),menu(app,&cfg)){let _=tray.set_menu(Some(new_menu));}
+}
+
+pub(super) fn tooltip(app: &AppHandle, id: &str, text: Option<String>) {
     let state = app.state::<AppState>();
     let Ok(mut tips) = state.plugin_events.tips.lock() else {
         return;
     };
     if let Some(text) = text {
-        tips.insert(id, text);
+        tips.insert(id.to_owned(), text);
     } else {
         tips.remove(id);
     }

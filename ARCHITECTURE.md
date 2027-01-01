@@ -53,7 +53,7 @@ Stella 可以在当前聊天中访问一个或多个明确相关的项目（例�
 - 原生工具优先复用已有 handler：Aureole 直接调用；外部 Agent 可经 MCP Bridge 或其原生扩展接入相同服务。普通 Aureole 的可用工具名称与参数结构已在请求中声明；`load_tools` 只补充精简过的字段说明，不是第二次申请能力。未启用的插件和确实不存在的运行环境不应声称具备工具。
 - 用户明确选择的执行模式和实际工具能力是边界。工具用不用、何时搜索、何时画图、如何完成复杂任务由模型根据意图决定；不要再叠加关键词分桶、字面词匹配、一次只申请一个工具等推测性机制。
 
-主要入口：[Aureole 执行循环](src-tauri/src/commands/aureole_agent.rs)、[桌面 worker](src-tauri/src/commands/aureole_agent/worker.rs)、[TUI](src-tauri/src/commands/aureole_agent/tui.rs)、[工具公共实现](src-tauri/src/native_plugin_tools.rs)、[MCP Bridge](src-tauri/src/mcp_bridge.rs)、[Agent 适配器](src-tauri/src/plugins/agents/)、[市场包](market/)、[前端插件](src/plugins/)、[插件 SDK](sdk/)。
+主要入口：[Aureole 执行循环](src-tauri/src/commands/aureole_agent.rs)、[桌面 worker](src-tauri/src/commands/aureole_agent/worker.rs)、[TUI](src-tauri/src/commands/aureole_agent/tui.rs)、[工具公共实现](src-tauri/src/native_plugin_tools.rs)、[MCP Bridge](src-tauri/src/mcp_bridge.rs)、[Agent 适配器](packages/adapter-runtime/)、[市场包](packages/)、[前端插件宿主](src/scripts/plugins/host.js)、[插件 SDK](sdk/)。
 
 ### 2.1 插件 API 是扩展契约，不是开关
 
@@ -115,7 +115,7 @@ Lumen 保存的是可接续的工作状态，不是泛泛的聊天摘要。压�
 
 **当前实现差距**：`lumen_update_state` 已支持按 ID/标题更新状态；可选合成的 `merge_requirements` 在非强制合并时对已有条目只补 detail，不接受新 status。压缩 Hook 也尚未明确逐项核对验收条件。修正这两处应复用原写入路径，保留更新期间发生的真实写入，不必新建判断服务。
 
-源码：[Lumen 状态与写入](src-tauri/src/plugins/lumen.rs)、[Aureole 三块快照](src-tauri/src/plugins/lumen/aureole.rs)、[公共工具](src-tauri/src/native_plugin_tools.rs)。
+源码：[Lumen 插件入口](packages/lumen/backend/main.rs)、[压缩与合并](packages/lumen/backend/compression.rs)、[Aureole 三块快照与检查点](packages/lumen/backend/aureole.rs)。
 
 ### Mirage：记忆与工作状态不同
 
@@ -123,17 +123,17 @@ Lumen 保存的是可接续的工作状态，不是泛泛的聊天摘要。压�
 
 后台整理读新增真实来源并提炼长期知识，不用重复检索或让所有历史常驻。用户明确修正的内容、可靠经验及可追溯来源才值得保留。未来学习新工具或策略属于 Mirage-Next 的探索方向，必须观察后续任务结果来判断改进是否有效；不是多存一份 Skill 就代表能力提升。现有 Mirage 实现与未来实验分开演进。
 
-源码：[Mirage](src-tauri/src/plugins/mirage.rs)、[原生上下文](src-tauri/src/commands/aureole_agent/context.rs)。
+源码：[Mirage 插件入口](packages/mirage/backend/main.rs)、[Dream 整理](packages/mirage/backend/dream.rs)、[原生会话读取与前缀冻结](src-tauri/src/commands/aureole_agent/context.rs)。
 
 ## 4. IRIS、Spark 与网关
 
 - **IRIS 项目地图**应能回答“有哪些功能、各有什么用、如何实现”，能追溯真实文件/符号并与 Lumen、Stella、项目会话衔接；文件关系图是辅助而非最终目的。
 - **IRIS 对话可视化**：当图表、对比、流程或交互展示比纯文字更清楚，Agent 主动调用 `iris_render` 或使用现成支持的结构输出，不要求用户使用特定关键词。普通 Aureole 在当前基线已经直接提供已启用的 renderer schema。IRIS 复用已有结构化数据和渲染器；复杂 Boost 生成若需要推理应明确使用已有上下文，不能把每段回复都自动转成一次新请求。目前手动 Enhance 仍是基于选定回复的额外推理，这并不是自动无成本展示。
 - **Spark** 的 Efficient 使用用户选定的低成本模型；未配置时不悄悄改用主模型。Boost 尽量复用真实会话模型输入及最终回复；无完整上下文 API 的 Agent 按实际能力回落。预测开销不能简单按 Token 数量推断，缓存、模型价格和额外请求都影响费用。
-- **模型网关**默认原生可独立工作。启用 Magpie 时由其接管模型目录与路由，关闭后恢复保留的原生配置。Polarizer 是可选原生网关插件，负责发送脱敏与返回还原，不改变 Agent 的真实本地工具上下文；哈希命中记忆不是可逆加密。不自动探测或注入系统代理，保留用户明确配置的网络环境。
+- **模型网关**默认原生可独立工作。启用 Magpie 时由其接管模型目录与路由，关闭后恢复保留的原生配置。Polarizer 是可选请求层插件，通过运行时服务处理原生直连模型的消息、工具说明与返回内容。外部 CLI/ACP 只处理 Astrism 送出的文本（含系统提示与上下文）及最终回复，不控制 CLI 内部取文件、组装模型请求或执行工具。Magpie 接管的模型请求由 Magpie 自己处理，不重复脱敏。原始历史不改写；指纹可跨请求匹配，明文还原表只在当次请求的插件进程内。不自动探测或注入系统代理，保留用户明确配置的网络环境。
 - **Trace 与用量**展示实际消息、工具、注入块、缓存命中和费用字段。动画随真实阶段启用情况变化。外部 Agent 的 Astrism 注入与其私有提示词/历史分开显示，未知量明确标为未知。热力图统计 Astrism 经手的原生请求和外部 Agent 轮次；外部一轮可能有多个内部模型请求，不假装知道调用次数。缓存 Token 属于输入的子集，不重复加到总 Token。
 
-源码：[IRIS 功能图](src-tauri/src/commands/project_arch.rs)、[IRIS 前端](src/plugins/iris/index.js)、[Spark](src-tauri/src/plugins/spark.rs)、[网关](src-tauri/src/plugins/gateway.rs)、[外部用量](src-tauri/src/plugins/gateway/external_usage.rs)、[Polarizer](src-tauri/src/plugins/polarizer/)、[Trace](src/scripts/views/trace.js)。
+源码：[IRIS 功能图](src-tauri/src/commands/project_arch.rs)、[IRIS 前端](packages/iris/ui/index.js)、[Spark](packages/spark/)、[网关](src-tauri/src/plugins/gateway.rs)、[外部用量](src-tauri/src/plugins/gateway/external_usage.rs)、[Polarizer](packages/polarizer/)、[Trace](src/scripts/views/trace.js)。
 
 ### Trail 与代码审阅
 
@@ -149,7 +149,7 @@ Diff 行内评论对应真实的文件、旧/新行、原始选区与实际工�
 | LSP 导航、一键配置 | [lsp.rs](src-tauri/src/commands/aureole_agent/lsp.rs)、[discovery.rs](src-tauri/src/commands/aureole_agent/lsp/discovery.rs)、[project-lsp.js](src/scripts/views/project-lsp.js) |
 | Run/Build/Test、命令、调试 | [project_terminal.rs](src-tauri/src/commands/project_terminal.rs)、[project-tasks.js](src/scripts/views/project-tasks.js) |
 | Diff、提交、PR/CI | [git-review.js](src/scripts/views/git-review.js)、[github-checks.js](src/scripts/views/github-checks.js) |
-| 连接外部 Agent、模型选择、强度 | [适配器](src-tauri/src/plugins/agents/)、[ACP transport](src-tauri/src/commands/herdr/acp_transport.rs)、[herdr-models.js](src/scripts/views/herdr-models.js)、[aureole-effort.js](src/scripts/views/aureole-effort.js) |
+| 连接外部 Agent、模型选择、强度 | [适配器](packages/adapter-runtime/)、[ACP transport](src-tauri/src/commands/herdr/acp_transport.rs)、[herdr-models.js](src/scripts/views/herdr-models.js)、[aureole-effort.js](src/scripts/views/aureole-effort.js) |
 | 群聊与并行任务 | [rooms.rs](src-tauri/src/commands/stella/rooms.rs)、[galaxia.rs](src-tauri/src/commands/stella/galaxia.rs) |
 | Stella 工具和跨项目查证 | [stella.rs](src-tauri/src/commands/stella.rs)、[内置产品指南](src-tauri/builtin_docs/astrism-guide.md) |
 | 旁聊、开发浏览器 | [side_chat.rs](src-tauri/src/commands/side_chat.rs)、[webdev.rs](src-tauri/src/commands/webdev.rs)、[side-browser.js](src/scripts/views/side-browser.js) |

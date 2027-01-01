@@ -1,3 +1,4 @@
+import { agentAvatarUrl } from "../plugins/agents/shared.js";
 import { installHeadPortraits } from "./views/gijinka-card.js";
 import { initBridge } from "./views/bridge.js";
 import { initTrace } from "./views/trace.js";
@@ -61,7 +62,7 @@ document.addEventListener("click", async (e) => {
   await copyWithButtonFeedback(codeBtn, code, messageIcon);
 });
 
-function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onOpenOnboarding) {
+function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onOpenOnboarding, pluginHost) {
   container.innerHTML = `
     <div class="dsh-settings-modal" role="dialog" aria-modal="true" aria-label="设置">
       <div class="view-header dsh-settings-head">
@@ -413,21 +414,12 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
           : "未读取到配置模型";
         const exec = row.executable || "未检测到可执行文件";
         const custom = row.custom === true;
-        const iconUrl =
-          {
-            pi: "assets/agents/pi.webp",
-            codex: "assets/agents/codex.png",
-            antigravity: "assets/agents/antigravity.webp",
-            omp: "assets/agents/omp.png",
-            claude: "assets/agents/claude.webp",
-            dsh: "assets/agents/deepseek.webp",
-            native: "assets/agents/aster.svg",
-          }[id] || (String(name).toLowerCase().includes("qoder") ? "assets/agents/qoder.svg" : "");
+        const iconUrl = agentAvatarUrl(id);
         return `
           <div class="agent-manage-row" data-agent-row="${escapeHtml(id)}">
             <div class="agent-manage-main">
               <div class="agent-manage-title">
-                ${iconUrl ? `<img class="agent-avatar-img agent-manage-icon" src="${iconUrl}" alt="" />` : ""}
+                ${iconUrl ? `<img class="agent-avatar-img agent-manage-icon" src="${escapeHtml(iconUrl)}" alt="" />` : ""}
                 <strong>${escapeHtml(name)}</strong>
                 <span class="tag">${escapeHtml(id)}</span>
                 ${custom ? `<span class="tag">自定义</span>` : ""}
@@ -504,7 +496,9 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     const enabled = Boolean(input.checked);
     input.disabled = true;
     try {
-      await api.setAgentEnabled(agentId, enabled);
+      const owner = pluginHost?.list().find(item => item.installed && (item.def.agentSpec?.key === agentId || item.def.agent?.id === agentId));
+      if (owner) await pluginHost.configure(owner.id, { enabled });
+      else await api.setAgentEnabled(agentId, enabled);
       const disabled = new Set(Array.isArray(store.config.agent_disabled) ? store.config.agent_disabled : []);
       if (enabled) disabled.delete(agentId);
       else disabled.add(agentId);
@@ -844,6 +838,7 @@ async function bootstrap() {
     openMagpie: () => switchView("magpie"),
   });
   installHeadPortraits();
+  let plugins;
   const herdrCtrl = initHerdrView(views.herdr, {
     pluginHost: () => plugins,
     openPlugins: id=>switchView("plugins",id),
@@ -855,7 +850,7 @@ async function bootstrap() {
     switchView("herdr");
     herdrCtrl.openGalaxiaPanel();
   }
-  const plugins=createPluginHost({
+  plugins=createPluginHost({
     views,switchView,galaxia:showGalaxia,
     stella:()=>{switchView("herdr");herdrCtrl.openChief();},
     swarmRooms:()=>{switchView("herdr");herdrCtrl.openNewGalaxiaRoom?.();},
@@ -929,7 +924,8 @@ async function bootstrap() {
     refreshAll,
     setThemePreference,
     () => applyTheme(currentTheme()),
-    launchOnboarding
+    launchOnboarding,
+    plugins
   );
   const appUpdater = initAppUpdater({
     topbarBtn: document.getElementById("btn-app-update"),

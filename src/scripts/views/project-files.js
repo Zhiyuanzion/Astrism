@@ -1,3 +1,4 @@
+import { getPluginModule, pluginAction } from "../plugins/services.js";
 import { bindPaneGrip } from "./project-resize.js";
 import { createSourceEditor, projectDrafts } from "./project-editor.js";
 import { api } from "../api.js";
@@ -5,7 +6,7 @@ import { formatTime as formatTimeHmS, subscribeStore } from "../store.js";
 import { getService } from "../plugins/services.js";
 import { changeRelativePath, renderDiffElement } from "./herdr-changes.js";
 import { isProMode } from "../ui-prefs.js";
-import { mountIrisArch, openArchModal } from "./iris-arch.js";
+
 import { localFilePath, absoluteFilePath, openFileContextMenu, appendFileActions, releaseFilePreview, renderFileContent } from "./file-preview.js";
 import { getActiveSideBrowser } from "./side-browser.js";
 
@@ -13,6 +14,9 @@ import { getActiveSideBrowser } from "./side-browser.js";
 // 1. #project-files-dock   — full-height right-hand project file tree + Iris architecture graph tab
 // 2. #code-preview-panel   — standalone workspace side pane (same level as #galaxia-panel)
 //    with live code editor, Trail Live Edit Follow banner, live inline diff & Agent notes.
+const mountIrisArch = (...args) => getPluginModule("iris", "iris-arch")?.mountIrisArch(...args);
+const openArchModal = pluginAction("iris", "iris-arch", "openArchModal");
+
 const granted = new Map();
 const changesByRoot = new Map(); // Map<rootLower, Map<relLower, changeRec>>
 const preEditSnapshots = new Map(); // Map<`${rootLower}::${relLower}`, { text, atMs }>
