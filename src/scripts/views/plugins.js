@@ -29,7 +29,7 @@ const categoryOf = ({ manifest: m }) =>
   m.category === "本地代理" || m.category?.startsWith("Agent") ? "Agent" : m.category || "其他";
 const sourceOf = (item) =>
   item.builtIn ? "内置" : item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.downloadable ? "插件市场" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
-const versionOf = item => item.def.agent?.adapter?.registry?.version || item.manifest.version;
+const versionOf = item => item.packageVersion || item.def.agent?.adapter?.registry?.version || item.manifest.version;
 
 function marketCard(item) {
   const m = item.manifest;
@@ -39,14 +39,16 @@ function marketCard(item) {
     ${item.def.catalog?.discovery?.card || ""}
     <button type="button" class="plugin-market-title" ${details}>
       ${badge(m)}
-      <span><strong>${esc(m.name)}</strong></span>
+      <span><strong>${esc(m.name)}</strong><small>v${esc(versionOf(item))}</small></span>
     </button>
     <p title="${esc(m.description)}">${esc(m.description)}</p>
     <div class="plugin-market-foot">
       <small class="plugin-market-status" data-level="${esc(item.phase)}">${esc(status)}</small>
       ${!item.installed && item.downloadable && !item.incompatible
         ? `<button type="button" class="btn btn-sm btn-primary" data-market-install="${esc(item.id)}" ${item.busy ? "disabled" : ""} title="下载此插件包">${item.busy ? "下载中" : "下载"}</button>`
-        : item.enabled || item.incompatible
+        : item.updateAvailable
+          ? `<button type="button" class="btn btn-sm btn-primary" data-market-update="${esc(item.id)}" ${item.busy ? "disabled" : ""}>更新 v${esc(item.marketVersion)}</button>`
+          : item.enabled || item.incompatible
           ? `<button type="button" class="btn btn-sm" ${details}>管理</button>`
           : `<button type="button" class="btn btn-sm btn-primary" data-market-enable="${esc(item.id)}" ${item.busy ? "disabled" : ""}>启用</button>`}
     </div>
@@ -246,7 +248,7 @@ export function initPluginPanel(container, host) {
   container.innerHTML = `<div class="view-header">
     <div class="view-title-group"><span class="view-title">插件市场</span><small data-total></small></div>
     <div class="plugin-actions">
-      <button type="button" class="btn btn-sm" data-action="refresh-catalog" title="刷新插件市场">↻</button>
+      <button type="button" class="btn btn-sm" data-action="refresh-catalog" title="刷新市场并检查插件更新">检查更新</button>
       <button type="button" class="btn btn-sm" data-action="add-agent">ACP 官方目录</button>
       <button type="button" class="btn btn-sm" data-action="download-package">从网址安装</button>
       <button type="button" class="btn btn-sm btn-primary" data-action="import">＋ 导入插件</button>
@@ -357,7 +359,7 @@ export function initPluginPanel(container, host) {
       const discoverable = matches.filter(p => !p.builtIn);
       const next = JSON.stringify([
         page, category, query,
-        discoverable.map(p => [p.id, p.phase, p.installed, p.enabled, p.busy, p.incompatible, p.manifest.logo, versionOf(p), sourceOf(p)]),
+        discoverable.map(p => [p.id, p.phase, p.installed, p.enabled, p.busy, p.incompatible, p.manifest.logo, versionOf(p), p.marketVersion, sourceOf(p)]),
         categories,
       ]);
       if (next !== signature || force) {
@@ -389,7 +391,7 @@ export function initPluginPanel(container, host) {
       page,
       selected,
       filter,
-      visible.map((p) => [p.id, p.phase, p.status?.level, p.busy, p.enabled, p.manifest.logo, p.connection?.adapter?.registry?.version]),
+      visible.map((p) => [p.id, p.phase, p.status?.level, p.busy, p.enabled, p.manifest.logo, versionOf(p), p.marketVersion, p.connection?.adapter?.registry?.version]),
     ]);
     if (next !== signature || force) {
       signature = next;
@@ -401,13 +403,13 @@ export function initPluginPanel(container, host) {
             (
               p,
             ) => `<button class="plugin-row" type="button" data-select="${p.id}" aria-pressed="${p.id === selected}">
-        ${badge(p.manifest)}<span class="plugin-row-name"><strong>${esc(p.manifest.name)}</strong><small>${esc(p.manifest.category)} · v${esc(p.def.agent?.adapter?.registry?.version || p.manifest.version)}</small></span>
+        ${badge(p.manifest)}<span class="plugin-row-name"><strong>${esc(p.manifest.name)}</strong><small>${esc(p.manifest.category)} · v${esc(versionOf(p))}${p.updateAvailable ? ` · ↑ ${esc(p.marketVersion)}` : ""}</small></span>
         <i data-level="${esc(p.phase === "active" ? p.status?.level || "active" : p.phase)}" title="${esc(phase(p))}"></i></button>`,
           )
           .join("") || '<p class="plugin-message">没有匹配的插件</p>';
     }
     const active = item();
-    const key = JSON.stringify([selected, tab, active?.phase, active?.enabled, active?.manifest.logo, active?.connection?.adapter?.registry?.version]);
+    const key = JSON.stringify([selected, tab, active?.phase, active?.enabled, active?.busy, active?.packageVersion, active?.manifest.logo, active?.marketVersion, active?.connection?.adapter?.registry?.version]);
     if (!force && key === currentKey) {
       paintHealth();
       return;
@@ -426,10 +428,11 @@ export function initPluginPanel(container, host) {
     ];
     detail.innerHTML = `<div class="plugin-body" data-plugin-id="${esc(active.id)}">
       <div class="plugin-hero${active.def.catalog?.discovery?.heroClass ? " " + esc(active.def.catalog.discovery.heroClass) : ""}">${active.def.catalog?.discovery?.backdrop || ""}${badge(m)}<div class="plugin-heading">
-        <h2>${esc(m.name)}<small>v${esc(active.def.agent?.adapter?.registry?.version || m.version)}</small></h2>
+        <h2>${esc(m.name)}<small>v${esc(versionOf(active))}</small></h2>
         <span>${esc(m.author)} · ${esc(m.category)}</span>${active.def.catalog?.discovery?.pills || ""}</div>
         <div class="plugin-actions">
           ${active.phase === "active" && m.permissions.includes("view") ? '<button type="button" class="btn btn-sm" data-action="open">打开插件 ↗</button>' : ""}
+          ${active.updateAvailable ? `<button type="button" class="btn btn-sm btn-primary" data-market-update="${esc(active.id)}" ${active.busy ? "disabled" : ""}>更新 v${esc(active.marketVersion)}</button>` : ""}
           ${active.phase === "failed" && !active.incompatible ? '<button type="button" class="btn btn-sm" data-action="retry">重试</button>' : ""}
           <button type="button" role="switch" class="plugin-toggle" data-action="toggle" aria-label="启用 ${esc(m.name)}" aria-checked="${active.enabled}" ${active.busy || active.incompatible ? "disabled" : ""}>
             <span>${phase(active)}</span><i></i></button>
@@ -879,6 +882,12 @@ export function initPluginPanel(container, host) {
         render();
         return;
       }
+      if (b.dataset.marketUpdate) {
+        const next = await host.updateManaged(b.dataset.marketUpdate);
+        render(true);
+        feedback(`已更新至 v${versionOf(next)}`);
+        return;
+      }
       if (b.dataset.marketInstall) {
         await host.installManaged(b.dataset.marketInstall);
         render(true);
@@ -938,7 +947,11 @@ export function initPluginPanel(container, host) {
       switch (action) {
         case "refresh-catalog":
           b.disabled = true;
-          try { await host.refreshCatalog(); render(true); } finally { b.disabled = false; }
+          try {
+            await host.refreshCatalog(); render(true);
+            const count = host.list().filter(p => p.updateAvailable).length;
+            feedback(count ? `${count} 个插件有更新` : "插件已是最新版本");
+          } finally { b.disabled = false; }
           break;
         case "add-agent":
           addAgent(search.value.trim());

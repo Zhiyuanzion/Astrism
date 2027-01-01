@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>Aureole</title>
+  <defs>
+    <linearGradient id="aureole-ring" x1="44" y1="52" x2="206" y2="218" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38D6FF"/>
+      <stop offset="42%" stop-color="#0A84FF"/>
+      <stop offset="78%" stop-color="#2554EB"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="aureole-star" x1="162" y1="28" x2="224" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="48%" stop-color="#0EA5FF"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <!-- Sculpted tapered eclipse halo with a radiant four-point crown star -->
+  <path d="M213.77 129.44A94 94 0 1 1 126.56 42.23A9.03 9.03 0 0 1 125.30 60.25A65 65 0 1 0 195.75 130.70A9.03 9.03 0 0 1 213.77 129.44Z" fill="url(#aureole-ring)"/>
+  <path d="M194 22C199.21 44.39 211.61 56.79 234 62C211.61 67.21 199.21 79.61 194 102C188.79 79.61 176.39 67.21 154 62C176.39 56.79 188.79 44.39 194 22Z" fill="url(#aureole-star)"/>
+</svg>

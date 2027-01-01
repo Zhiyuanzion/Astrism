@@ -42,6 +42,26 @@ impl Installed {
     }
 }
 
+// Resource bytes already live in the installed generation directory. Keep only
+// filenames in the registry instead of duplicating JS, CSS and base64 images.
+fn installed_metadata(mut manifest: Value) -> Result<String, String> {
+    for key in ["files", "assets"] {
+        if let Some(files) = manifest.get(key).and_then(Value::as_object) {
+            let paths = files.keys().cloned().map(Value::String).collect::<Vec<_>>();
+            manifest[key] = Value::Array(paths);
+        }
+    }
+    if manifest.get("code").is_some() {
+        let entry = manifest["entry"].as_str().unwrap_or("index.js").to_owned();
+        manifest["entry"] = Value::String(entry.clone());
+        if !manifest["files"].is_array() { manifest["files"] = Value::Array(vec![]); }
+        let files = manifest["files"].as_array_mut().unwrap();
+        if !files.iter().any(|path| path.as_str() == Some(&entry)) { files.push(Value::String(entry)); }
+        manifest.as_object_mut().unwrap().remove("code");
+    }
+    serde_json::to_string(&manifest).map_err(|e| e.to_string())
+}
+
 pub fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
@@ -450,7 +470,7 @@ impl Store {
             let target = &artifacts[platform()];
             Some(fetch(http, &self.dist, target["url"].as_str().unwrap()).await?)
         } else { None };
-        self.install_materialized(m, source, artifact, prior, enabled, registry, make).await
+        self.install_materialized(m, artifact, prior, enabled, registry, make).await
     }
 
     pub async fn install_bundle_checked(
@@ -462,11 +482,11 @@ impl Store {
     ) -> Result<Installed, String> {
         let m = validate(&bundle.source)?;
         let prior = self.list()?.into_iter().find(|i| Some(i.id.as_str()) == m["id"].as_str());
-        self.install_materialized(m, &bundle.source, bundle.artifact, prior, enabled, registry, make).await
+        self.install_materialized(m, bundle.artifact, prior, enabled, registry, make).await
     }
 
     async fn install_materialized(
-        &self, m: Value, source: &str, artifact: Option<Vec<u8>>,
+        &self, m: Value, artifact: Option<Vec<u8>>,
         prior: Option<Installed>, enabled: Option<bool>, registry: &Registry,
         make: impl FnOnce(&Installed) -> Result<Registration, String>,
     ) -> Result<Installed, String> {
@@ -474,10 +494,9 @@ impl Store {
             return Err("Missing package backend".into());
         }
         let store = self.clone();
-        let source = source.to_owned();
         let previous = prior.clone();
         let mut staged = tokio::task::spawn_blocking(move || {
-            store.stage(&m, source, artifact, enabled, previous.as_ref())
+            store.stage(&m, artifact, enabled, previous.as_ref())
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -518,7 +537,6 @@ impl Store {
     fn stage(
         &self,
         m: &Value,
-        source: String,
         artifact: Option<Vec<u8>>,
         enabled: Option<bool>,
         prev: Option<&Installed>,
@@ -536,7 +554,7 @@ impl Store {
             enabled: enabled
                 .or_else(|| prev.map(|p| p.enabled))
                 .unwrap_or(m["defaultDisabled"] != true),
-            source,
+            source: installed_metadata(m.clone())?,
             installed_at_ms: generation(prev.map_or(0, |p| p.installed_at_ms)),
         };
         // Another process can stage the same version in the same millisecond.
@@ -741,7 +759,13 @@ impl Store {
         mut make: impl FnMut(&Installed) -> Result<Registration, String>,
     ) -> Result<Vec<Arc<Registration>>, String> {
         let _lock = self.lock()?;
-        let items = self.list()?;
+        let mut items = self.list()?;
+        let mut compacted = false;
+        for item in &mut items {
+            let source = installed_metadata(item.manifest()?)?;
+            if source != item.source { item.source = source; compacted = true; }
+        }
+        if compacted { self.write(&items)?; }
         let registrations = items
             .iter()
             .filter(|p| p.enabled)

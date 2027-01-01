@@ -67,7 +67,7 @@ const stageFeature = (...args) => getPluginModule("iris", "iris-feature-context"
 const refOf = (...args) => getPluginModule("iris", "iris-feature-context")?.refOf(...args);
 const mountFeatureChip = (...args) => getPluginModule("iris", "iris-feature-context")?.mountFeatureChip(...args);
 const openArchModal = pluginAction("iris", "iris-arch", "openArchModal");
-const flyStellaAvatar = (...args) => getPluginModule("stella", "stella-avatar")?.flyStellaAvatar(...args);
+import { flyStellaAvatar } from "./stella-avatar.js";
 const nativeRun = (...args) => getPluginModule("galaxia", "galaxia-panel")?.nativeRun(...args);
 const groupRun = (...args) => getPluginModule("galaxia", "galaxia-panel")?.groupRun(...args);
 const closeLumenPopover = (...args) => getPluginModule("lumen", "lumen-popovers")?.closeLumenPopover(...args);

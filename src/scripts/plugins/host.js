@@ -26,6 +26,29 @@ function scopedStorage(id) {
   };
 }
 const message = (e) => String(e?.message || e || "未知错误").slice(0, 400);
+// Package versions are independent of the connected CLI's own version.
+function newerVersion(candidate, current) {
+  if (!candidate || !current) return false;
+  const [a, ap] = String(candidate).split(/-(.*)/s);
+  const [b, bp] = String(current).split(/-(.*)/s);
+  const av = a.split(".").map(Number), bv = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(av.length, bv.length); i++) {
+    const diff = (av[i] || 0) - (bv[i] || 0);
+    if (diff) return diff > 0;
+  }
+  if (!ap || !bp) return !ap && !!bp;
+  const partsA = ap.split("."), partsB = bp.split(".");
+  for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
+    const x=partsA[i], y=partsB[i];
+    if (x === y) continue;
+    if (x === undefined || y === undefined) return y === undefined;
+    const xn=/^\d+$/.test(x), yn=/^\d+$/.test(y);
+    if(xn && yn) return Number(x)>Number(y);
+    if(xn!==yn) return yn;
+    return x>y;
+  }
+  return false;
+}
 const safeCall = (fn) => {
   try {
     Promise.resolve(fn()).catch(console.warn);
@@ -40,9 +63,15 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     bus = new EventTarget();
   let visible = false;
   let loading = true;
+  let serviceNotificationPending = false;
   const changed = (item, services = false) => {
     for (const fn of subscribers) safeCall(() => fn(item));
-    if (services) notifyStore("plugins");
+    if (services && !serviceNotificationPending) {
+      serviceNotificationPending = true;
+      const flush = () => { serviceNotificationPending = false; notifyStore("plugins"); };
+      if (document.hidden) queueMicrotask(flush);
+      else requestAnimationFrame(flush);
+    }
   };
   window.addEventListener("astrism:show-plugin", ({ detail }) => switchView("plugins", detail));
   const lookup = (id) => {
@@ -127,6 +156,8 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       builtIn: bundledCatalog.get(id)?.builtIn === true,
       downloadable: catalog.has(id) && !bundledCatalog.get(id)?.builtIn,
       packageVersion: record?.version || "",
+      get marketVersion() { return this.builtIn ? "" : catalog.get(id)?.version || ""; },
+      get updateAvailable() { return this.installed && this.downloadable && newerVersion(this.marketVersion, this.packageVersion || manifest.version); },
       enabled:
         !def.offer && (record ? record.enabled : typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),
       settings: { ...defaults, ...saved?.settings },
@@ -150,13 +181,13 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
   }
   async function install(def, record = null) {
     if (loading) throw Error("正在读取插件列表，请稍候");
-    const safe = parsePackage(def.source);
+    const safe = record ? installedDefinition(record) : parsePackage(def.source);
     const id = safe.manifest.id;
     const previous = entries.get(id);
-    if (previous && !previous.def.offer && (!previous.def.local || previous.busy)) throw Error("插件 ID 已被占用：" + id);
+    if (previous && !previous.def.offer && (!previous.def.local || (previous.busy && !record))) throw Error("插件 ID 已被占用：" + id);
     if (!previous && Object.hasOwn(views, id)) throw Error("插件 ID 已被占用：" + id);
     if (safe.runtime && !isTauriEnv()) throw Error("代码插件需要 Astrism 桌面应用");
-    const installed = isTauriEnv() ? installedDefinition(record ?? await api.pluginPackageInstall(safe.source)) : safe;
+    const installed = record ? safe : isTauriEnv() ? installedDefinition(await api.pluginPackageInstall(safe.source)) : safe;
     if (installed.installedPackage) markFirstInstall(id);
     const native = installed.hasBackend ? await nativeSettings(id).catch(e => {
       console.warn("无法读取插件设置", id, e);
@@ -247,9 +278,9 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     const record = await api.pluginPackageInstallBundle({ ...input, expectedId: id });
     return install(checked, record);
   }
-  async function installManaged(id) {
+  async function installManaged(id, update = false) {
     const item = lookup(id);
-    if (item.installed || item.busy) return item;
+    if (item.busy || (item.installed && !update)) return item;
     item.busy = true;
     changed(item);
     try {
@@ -260,7 +291,8 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       }
       const def = parsePackage(await api.pluginPackageFetch(offer.packageUrl));
       if (def.manifest.id !== id) throw Error("下载的包与插件目录不匹配");
-      return await install(def);
+      const record = await api.pluginPackageInstall(def.source);
+      return await install(def, record);
     } finally {
       item.busy = false;
       changed(entries.get(id) ?? null, true);
@@ -724,17 +756,9 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       api.pluginList().catch(e => { console.warn("无法读取插件设置", e); return []; }),
     ]) : [[], null, []];
     for (const offer of available) { catalog.set(offer.id, offer); bundledCatalog.set(offer.id, offer); }
-    for (let record of installed || []) {
-      try {
-        const bundled = bundledCatalog.get(record.id);
-        if (bundled?.builtIn && bundled.builtInRevision !== JSON.parse(record.source).builtInRevision) {
-          try { record = await api.pluginPackageInstall(await api.pluginPackageFetch(bundled.packageUrl)); }
-          catch (e) { console.warn("Built-in update failed", record.id, e); }
-        }
-        register(installedDefinition(record), native.find(p => p.id === record.id));
-        markFirstInstall(record.id);
-      }
-      catch (e) { console.warn("无法加载已安装插件", record.id, e); }
+    for (const record of installed || []) {
+      try { register(installedDefinition(record), native.find(p => p.id === record.id)); markFirstInstall(record.id); }
+      catch (e) { console.warn("Failed to read installed module", record.id, e); }
     }
     for (const offer of available) {
       if (!entries.has(offer.id)) {
@@ -788,7 +812,17 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       (offer.builtIn || (offer.firstInstall && !loadJSON(FIRST_INSTALL + offer.id, false))) && !entries.get(offer.id)?.installed
     ) : [];
     await Promise.allSettled([
-      ...[...entries.values()].map(activate),
+      ...[...entries.values()].map(async item => {
+        const bundled = bundledCatalog.get(item.id);
+        const record = item.def.installedPackage;
+        if (record && bundled?.builtIn && bundled.builtInRevision !== JSON.parse(record.source).builtInRevision) {
+          try {
+            const updated = await api.pluginPackageInstall(await api.pluginPackageFetch(bundled.packageUrl));
+            return await install(installedDefinition(updated), updated);
+          } catch (e) { console.warn("Built-in update failed", item.id, e); }
+        }
+        return activate(item);
+      }),
       ...defaults.map(offer => installManaged(offer.id).catch(e => {
         const item = entries.get(offer.id);
         if (item) log(item, e);
@@ -856,6 +890,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     open,
     install,
     installManaged,
+    updateManaged: id => installManaged(id, true),
     installBundle,
     uninstallManaged,
     generateAdapter,

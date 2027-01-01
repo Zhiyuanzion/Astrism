@@ -1,10 +1,10 @@
-import { getPluginModule } from "../plugins/services.js";
+import { staticAgentPortraits, resolveIdentityArtwork } from "../identity-assets.js";
+import { stellaBlinkFrame } from "./stella-avatar.js";
 import { agentDefinitions } from "../../plugins/agents/shared.js";
 
-const stellaBlinkFrame = (...args) => getPluginModule("stella", "stella-avatar")?.stellaBlinkFrame(...args);
-
 export const gijinkaRoster = () => [
-  ...agentDefinitions().map(def => def.gijinka).filter(Boolean),
+  ...staticAgentPortraits,
+  ...agentDefinitions().map(def => def.gijinka).filter(p => p && !staticAgentPortraits.some(a=>a.key===p.key)),
   {
     key: "zcode",
     code: "03",
@@ -52,7 +52,7 @@ export function matchAgentGijinka(agentOrProvider) {
 // Square in source-width units, including transparent space above horns and ears.
 // Only avatar slots use these frames. Cards and saved paths keep the full PNG.
 const headFrames = () => new Map([
-  ...agentDefinitions().filter(def => def.gijinka).map(def => [def.gijinka.key, def.gijinka.frame]),
+  ...gijinkaRoster().filter(p=>p.frame).map(p=>[p.key,p.frame]),
   ["stella",   [0.50,  0, 1]],
   ["qwen",     [0.50, -0.045, 0.82]],
   ["zcode",    [0.50, -0.072, 0.86]],
@@ -62,10 +62,11 @@ const headFrames = () => new Map([
 // WebView2 can alias a large object-view-box at small sizes. Render lossless
 // display levels once per character and let the browser choose for the screen.
 const portraits = new Set();
-function portraitLevels(img, key, frame) {
+const imageUrl = canvas => new Promise(resolve => canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : ""), "image/png"));
+async function portraitLevels(img, key, frame) {
   if (key === "stella") {
     // Stella is already a square headshot. Keep the source resolution at large sizes.
-    const url = frame === "open" ? "normal" : 'url("' + img.toDataURL("image/png") + '")';
+    const url = frame === "open" ? "normal" : 'url("' + await imageUrl(img) + '")';
     return "--small-" + frame + ":" + url + ";--large-" + frame + ":var(--small-" + frame + ");";
   }
   const [cx, top, width] = headFrames().get(key);
@@ -78,7 +79,9 @@ function portraitLevels(img, key, frame) {
     ctx.imageSmoothingQuality = "high";
     const w = size / width;
     ctx.drawImage(img, size / 2 - cx * w, -top * w, w, w * (img.displayHeight ?? img.naturalHeight) / (img.displayWidth ?? img.naturalWidth));
-    levels.push({size, url: canvas.toDataURL("image/png")});
+    const url = await imageUrl(canvas);
+    if (!url) return;
+    levels.push({size, url});
   }
   const set = base => "image-set(" + levels.filter(l => l.size >= base)
     .map(l => 'url("' + l.url + '") ' + (l.size / base) + "x").join(",") + ")";
@@ -96,7 +99,7 @@ async function installBlink(src, key, rule) {
   if (!window.ImageDecoder) return;
   const response = await fetch(src);
   if (!response.ok) return;
-  const mime = src.endsWith(".webp") ? "image/webp" : "image/png";
+  const mime = /\.webp(?:$|[?#])/i.test(src) ? "image/webp" : "image/png";
   const decoder = new ImageDecoder({type: mime, data: await response.arrayBuffer()});
   try {
     await decoder.tracks.ready;
@@ -108,11 +111,11 @@ async function installBlink(src, key, rule) {
     try {
       const duration = second.duration / 1000;
       if (!(delay > 0 && duration > 0)) return;
-      const closed = portraitLevels(second, key, "closed");
+      const closed = await portraitLevels(second, key, "closed");
       if (!closed) return;
       rule.style.cssText += closed;
       const blink = () => {
-        showFrame(rule, "closed");
+        if (!document.hidden && !matchMedia("(prefers-reduced-motion: reduce)").matches) showFrame(rule, "closed");
         setTimeout(() => {
           showFrame(rule, "open");
           setTimeout(blink, delay);
@@ -136,38 +139,53 @@ export function installHeadPortraits() {
     link.href = style;
     document.head.append(link);
   }
-  document.addEventListener("load", e => {
-    const img = e.target;
-    if (!(img instanceof HTMLImageElement)) return;
+  async function preparePortrait(img) {
+    if (!(img instanceof HTMLImageElement) || !img.complete || !img.naturalWidth) return;
     const src = img.getAttribute("src");
-    const key = /(?:^|\/)assets\/gijinka\/([a-z]+)\.(?:png|jpg|webp)$/.exec(src)?.[1];
-    if (!headFrames().has(key) || portraits.has(key)) return;
-    const open = portraitLevels(img, key, "open");
-    if (!open) return;
-    const style = document.createElement("style");
-    style.textContent = 'img[src="' + src + '"]{' + open + '}';
-    document.head.append(style);
-    portraits.add(key);
-    const rule = style.sheet.cssRules[0];
-    showFrame(rule, "open");
-    rule.style.setProperty("--portrait-ready", "visible");
-    if (key === "stella") {
-      const closed = stellaBlinkFrame(img);
-      if (!closed) return;
-      rule.style.cssText += portraitLevels(closed, key, "closed");
-      const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-      const blink = () => {
-        if (!document.hidden && !reduced.matches) {
-          showFrame(rule, "closed");
-          setTimeout(() => showFrame(rule, "open"), 145);
-        }
-        setTimeout(blink, 2800 + Math.random() * 2400);
-      };
-      setTimeout(blink, 1800);
-      return;
+    const local = resolveIdentityArtwork(src);
+    const key = /(?:^|\/)assets\/gijinka\/([a-z]+)\.(?:png|jpg|webp)$/.exec(local)?.[1];
+    if (!key || !headFrames().has(key) || portraits.has(src)) return;
+    portraits.add(src);
+    try {
+      // Use the local copy for known artwork, even when a previous plugin
+      // generation URL was saved. This keeps the canvas same-origin.
+      let source = img;
+      if (local !== src) { source = new Image(); source.src = local; await source.decode(); }
+      const open = await portraitLevels(source, key, "open");
+      if (!open) { portraits.delete(src); return; }
+      const style = document.createElement("style");
+      style.textContent = 'img[src="' + CSS.escape(src) + '"]{' + open + '}';
+      document.head.append(style);
+      const rule = style.sheet.cssRules[0];
+      showFrame(rule, "open");
+      rule.style.setProperty("--portrait-ready", "visible");
+      if (key === "stella") {
+        const closed = stellaBlinkFrame(source);
+        if (!closed) return;
+        rule.style.cssText += await portraitLevels(closed, key, "closed");
+        const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+        const blink = () => {
+          if (!document.hidden && !reduced.matches) {
+            showFrame(rule, "closed");
+            setTimeout(() => showFrame(rule, "open"), 145);
+          }
+          setTimeout(blink, 2800 + Math.random() * 2400);
+        };
+        setTimeout(blink, 1800);
+        return;
+      }
+      if (/\.(png|webp)$/i.test(local)) await installBlink(source.src, key, rule);
+    } catch (err) {
+      portraits.delete(src);
+      console.warn("Avatar animation unavailable", key, err);
     }
-    if (!src.endsWith(".png")) return;
-    installBlink(img.src, key, rule)
-      .catch(err => console.warn("Avatar animation unavailable", key, err));
+  }
+  const enqueue = img => {
+    if (typeof requestIdleCallback === "function") requestIdleCallback(() => void preparePortrait(img));
+    else void preparePortrait(img);
+  };
+  document.addEventListener("load", e => {
+    if (e.target instanceof HTMLImageElement && e.target.src.includes("/assets/gijinka/")) enqueue(e.target);
   }, true);
+  for (const img of document.images) if (img.complete && img.src.includes("/assets/gijinka/")) enqueue(img);
 }

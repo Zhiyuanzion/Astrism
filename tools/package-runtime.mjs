@@ -19,7 +19,6 @@ const build = !args.includes('--no-build');
 const selected = opt('--only','').split(',').filter(Boolean);
 const all = args.includes('--all');
 const marketplace = args.includes('--market');
-const builtInRevision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).stdout?.trim() || '';
 const directory = join(repo,'packages');
 const list = [];
 for(const id of (await readdir(directory)).sort()){
@@ -34,7 +33,7 @@ for(const id of (await readdir(directory)).sort()){
   const ui=await buildUI(id);
   if(meta.id!==id)throw Error(`Invalid package ${id}`);
   const manifest={...ui,...runtime};
-  if(meta.builtIn) { manifest.builtIn=true; manifest.builtInRevision=builtInRevision; }
+  if(meta.builtIn) manifest.builtIn=true;
   if(ui.backend&&runtime.backend)manifest.backend={...ui.backend,...runtime.backend};
   if(spec && (!manifest.backend?.program || !spec.manifest || !spec.bin))throw Error(`${id}: incomplete native backend build definition`);
   if(!spec && manifest.backend&&!manifest.backend.runtime&&!manifest.backend.artifacts && !manifest.files?.[manifest.backend.program] && !manifest.assets?.[manifest.backend.program])throw Error(`${id}: executable backend is missing build metadata`);
@@ -65,9 +64,10 @@ for(const {id,manifest,spec} of list){
     await copyFile(builtin,join(out,'plugins','bin',filename));
     local.backend.artifacts={...(local.backend.artifacts||{}),[platform]:{url:`astrism-dist:plugins/bin/${filename}`,sha256:hash}};
   }
+  if(local.builtIn) local.builtInRevision=createHash('sha256').update(serialize(local)).digest('hex');
   await writeFile(join(out,'plugins','packages',`${id}.json`),serialize(local));
   // Catalog metadata is lightweight. Full executable manifests are fetched only when installed.
-  const {name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,logo,presentation}=manifest;
+  const {name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,logo,presentation}=local;
   const item={id,apiVersion:2,name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,presentation};
   // Core packages can install on first use; optional provider adapters are never preinstalled.
   entries.push({...item,packageUrl:`astrism-dist:plugins/packages/${id}.json`});

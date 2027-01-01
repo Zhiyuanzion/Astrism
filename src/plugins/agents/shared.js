@@ -1,4 +1,5 @@
 // Agent identities and capabilities follow the current service generation.
+import { fallbackAgentAvatar, resolveIdentityArtwork } from "../../scripts/identity-assets.js";
 import { listServices } from "../../scripts/plugins/services.js";
 export { agentPluginId, agentServiceName, normalizeAgentPermission } from "./factory.js";
 
@@ -71,7 +72,7 @@ export function agentShortName(raw, catalog = []) {
 
 export function agentAvatarUrl(raw) {
   const def = resolveAgentDef(raw, { fuzzy: true });
-  return def?.avatar || "";
+  return resolveIdentityArtwork(def?.avatar) || fallbackAgentAvatar(raw);
 }
 
 export function agentThemeFor(raw) {

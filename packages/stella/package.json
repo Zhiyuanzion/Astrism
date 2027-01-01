@@ -78,7 +78,6 @@
   "style": "style.css",
   "modules": {
     "stella": "stella.js",
-    "stella-avatar": "stella-avatar.js",
     "stella-feed": "stella-feed.js",
     "stella-shared": "stella-shared.js",
     "stella-dialogs": "stella-dialogs.js"

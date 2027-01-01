@@ -117,7 +117,9 @@ function buildCodePackage(data, source, { baseUrl = "" }) {
   if ((!entry && !hasBackend) || (entry && (!isSafeRelPath(entry) || !/\.m?js$/i.test(entry)))) {
     throw Error("插件入口应为包内的 .js 或 .mjs 文件");
   }
-  const files = data.files ?? {};
+  const files = baseUrl && Array.isArray(data.files)
+    ? Object.fromEntries(data.files.map(path => [path, ""]))
+    : data.files ?? {};
   if (typeof files !== "object" || Array.isArray(files)) throw Error("files 应为文件映射");
   for (const [path, text] of Object.entries(files)) {
     if (!isSafeRelPath(path) || typeof text !== "string") throw Error("插件文件无效 " + path);

@@ -3,7 +3,9 @@ import { agentDefinitions, agentKeys, agentGalaxiaType } from "astrism/plugins/a
 import { agentServiceKey } from "astrism/scripts/chat-display.js";
 import { api } from "astrism/scripts/api.js";
 import { createDocsSnapshotGate } from "./docs-snapshot-gate.js";
-import { DEFAULT_CHIEF_AVATAR, escapeHtml, notifyStore, store } from "astrism/scripts/store.js";
+import { gijinkaRoster } from "astrism/scripts/views/gijinka-card.js";
+import { staticAgentBadges, resolveIdentityArtwork } from "astrism/scripts/identity-assets.js";
+import { DEFAULT_CHIEF_AVATAR, chiefAvatarUrl, escapeHtml, notifyStore, store } from "astrism/scripts/store.js";
 
 export const docsSnapshotGate = createDocsSnapshotGate({
   readDocs: () => api.stellaReadDocs(),
@@ -111,20 +113,16 @@ export function enabledKnownAgents() {
 }
 
 export function presetAvatars() {
-  const own = [{id:DEFAULT_CHIEF_AVATAR,label:"Stella",src:new URL("./assets/gijinka/stella.webp",import.meta.url).href}];
-  const extras = [
-    {id:"assets/gijinka/zcode.webp",label:"GLM 娘"},
-    {id:"assets/gijinka/qwen.webp",label:"Qwen 娘"},
-    {id:"assets/gijinka/minimax.webp",label:"MiniMax 娘"},
-    ...agentDefinitions().flatMap(d => [
-      d.gijinka?.img && {id:d.gijinka.img,label:d.gijinka.name || d.name},
-      d.avatar && {id:d.avatar,label:d.name},
-    ].filter(Boolean)),
+  const choices = [
+    {id: DEFAULT_CHIEF_AVATAR, label: "Stella"},
+    ...gijinkaRoster().map(p => ({id: p.img, label: p.title})),
+    ...staticAgentBadges.map(p => ({id: p.id, label: p.label})),
+    ...agentDefinitions().flatMap(d => d.avatar ? [{id: resolveIdentityArtwork(d.avatar), label: d.name}] : []),
   ];
-  return [...own,...extras].filter((a,i,all)=>all.findIndex(x=>x.id===a.id)===i).map(a=>({...a,src:a.src||a.id}));
+  return [...new Map(choices.map(p=>[p.id,p])).values()].map(p=>({...p,src:p.id}));
 }
 export function resolveStellaAvatar(value) {
-  return !value || value === DEFAULT_CHIEF_AVATAR ? new URL("./assets/gijinka/stella.webp",import.meta.url).href : value;
+  return chiefAvatarUrl(value);
 }
 
 export const KIND_LABELS = {

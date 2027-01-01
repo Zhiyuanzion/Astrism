@@ -1,10 +1,7 @@
-import { getService } from "./plugins/services.js";
+import { resolveIdentityArtwork } from "./identity-assets.js";
 export const DEFAULT_CHIEF_AVATAR = "assets/gijinka/stella.webp";
-// Keep the saved path stable while serving the installed package generation.
 export function chiefAvatarUrl(value) {
-  if (value && value !== DEFAULT_CHIEF_AVATAR) return value;
-  const base = getService("assets:stella");
-  return base ? base + DEFAULT_CHIEF_AVATAR : "";
+  return resolveIdentityArtwork(value || DEFAULT_CHIEF_AVATAR);
 }
 const LS_CONFIG_KEY = "astrism_config_v1";
 
