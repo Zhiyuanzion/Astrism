@@ -4,7 +4,6 @@ use super::{process::program_path, Registration, Registry, Starting};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::{
     collections::BTreeSet,
@@ -257,12 +256,8 @@ pub fn validate(source: &str) -> Result<Value, String> {
                 return Err("后端入口与包内文件冲突".into());
             }
             let target = &artifacts[platform()];
-            if !target["url"].is_string()
-                || !target["sha256"]
-                    .as_str()
-                    .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                return Err(format!("缺少 {} 平台的可验证后端", platform()));
+            if !target["url"].is_string() {
+                return Err(format!("缺少 {} 平台的后端", platform()));
             }
         } else if !(m["files"][rel].is_string() || m["assets"][rel].is_string()) {
             return Err(format!("插件包缺少后端文件 {rel}"));
@@ -426,12 +421,8 @@ impl Store {
         prior: Option<Installed>, enabled: Option<bool>, registry: &Registry,
         make: impl FnOnce(&Installed) -> Result<Registration, String>,
     ) -> Result<Installed, String> {
-        if let Some(artifacts) = m["backend"].get("artifacts") {
-            let bytes = artifact.as_ref().ok_or("Missing package backend")?;
-            let actual = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
-            if !actual.eq_ignore_ascii_case(artifacts[platform()]["sha256"].as_str().unwrap()) {
-                return Err("Plugin backend SHA-256 mismatch".into());
-            }
+        if m["backend"].get("artifacts").is_some() && artifact.is_none() {
+            return Err("Missing package backend".into());
         }
         let store = self.clone();
         let source = source.to_owned();

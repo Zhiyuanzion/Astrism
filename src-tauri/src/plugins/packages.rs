@@ -3,7 +3,6 @@
 use crate::models::AppState;
 use astrism_plugin_host::{Host, Installed, PackageBundle, Registration, Store};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use std::{fs, path::Path, sync::Arc};
 use tauri::{AppHandle, Manager, State};
@@ -338,17 +337,12 @@ pub async fn plugin_package_install(
     install_package(app, &state, source, None).await
 }
 
-async fn load_bundle(state: &AppState, url: Option<String>, data: Option<String>, sha256: Option<String>) -> Result<PackageBundle, String> {
+async fn load_bundle(state: &AppState, url: Option<String>, data: Option<String>) -> Result<PackageBundle, String> {
     let bytes = if let Some(url) = url {
         astrism_plugin_host::fetch(&state.http, &store(state)?.dist, &url).await?
     } else {
         STANDARD.decode(data.ok_or("Missing plugin package")?).map_err(|e| e.to_string())?
     };
-    if let Some(expected) = sha256 {
-        if !Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>().eq_ignore_ascii_case(&expected) {
-            return Err("Plugin package SHA-256 mismatch".into());
-        }
-    }
     tokio::task::spawn_blocking(move || PackageBundle::read(bytes)).await.map_err(|e|e.to_string())?
 }
 
@@ -356,15 +350,15 @@ async fn load_bundle(state: &AppState, url: Option<String>, data: Option<String>
 pub async fn plugin_package_bundle_manifest(
     state: State<'_, AppState>, url: Option<String>, data: Option<String>,
 ) -> Result<String, String> {
-    Ok(load_bundle(&state, url, data, None).await?.source)
+    Ok(load_bundle(&state, url, data).await?.source)
 }
 
 #[tauri::command]
 pub async fn plugin_package_install_bundle(
     app: AppHandle, state: State<'_, AppState>, url: Option<String>, data: Option<String>,
-    expected_id: Option<String>, sha256: Option<String>,
+    expected_id: Option<String>,
 ) -> Result<Value, String> {
-    let bundle = load_bundle(&state, url, data, sha256).await?;
+    let bundle = load_bundle(&state, url, data).await?;
     if let Some(id) = expected_id {
         let manifest = astrism_plugin_host::validate(&bundle.source)?;
         if manifest["id"] != id { return Err("Downloaded package does not match the catalog".into()); }

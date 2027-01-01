@@ -86,7 +86,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
         const current = entries.get(id);
         if (current?.busy) { if (remoteOfferIds.has(id)) incoming.set(id, catalog.get(id)); continue; }
         const bundled = bundledCatalog.get(id);
-        const next = bundled?.firstInstall ? bundled : incoming.get(id) ?? bundled;
+        const next = incoming.get(id) ?? bundled;
         if (current?.installed) {
           if (current.def.installedPackage) {
             if (next) { catalog.set(id, next); current.downloadable = true; }
@@ -231,7 +231,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     return register({ manifest: { apiVersion: API_VERSION, permissions: [], commands: [], ...offer }, offer });
   }
   function markFirstInstall(id) {
-    if (!catalog.get(id)?.firstInstall) return;
+    if (!bundledCatalog.get(id)?.firstInstall) return;
     try { localStorage.setItem(FIRST_INSTALL + id, "1"); }
     catch (e) { console.warn("无法保存插件初次安装状态", id, e); }
   }
@@ -253,7 +253,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     try {
       const offer = catalog.get(id);
       if (offer.format === "zip") {
-        const record = await api.pluginPackageInstallBundle({ url: offer.packageUrl, expectedId: id, sha256: offer.sha256 });
+        const record = await api.pluginPackageInstallBundle({ url: offer.packageUrl, expectedId: id });
         return await install(installedDefinition(record), record);
       }
       const def = parsePackage(await api.pluginPackageFetch(offer.packageUrl));
