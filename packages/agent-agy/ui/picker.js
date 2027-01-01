@@ -18,71 +18,73 @@ const EMBEDDED_EFFORT_DISPLAY = {
 };
 const DEFAULT_ORCH_LEVELS = ["low", "medium", "high", "xhigh"];
 
-// Subatomic particle effort icons for Antigravity (viewBox 0 0 24 24):
-// low -> Quark, medium -> Electron, high -> Proton, xhigh -> Atom
-const AGY_PARTICLE_ICONS = {
-  low: {
-    name: "夸克",
-    shape:
-      '<circle cx="12" cy="12.6" r="5.6" fill="none" stroke-width="1.5" opacity=".45"/>' +
-      '<circle cx="12" cy="6.6" r="3" fill="currentColor" stroke="none"/>' +
-      '<circle cx="6.8" cy="15.6" r="3" fill="currentColor" stroke="none"/>' +
-      '<circle cx="17.2" cy="15.6" r="3" fill="currentColor" stroke="none"/>',
-  },
-  medium: {
-    name: "电子",
-    shape:
-      '<circle cx="12" cy="12" r="6.8" fill="currentColor" fill-opacity=".14" stroke-width="1.65"/>' +
-      '<text x="12" y="11.9" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="10.5" font-weight="700" fill="currentColor" stroke="none">e</text>',
-  },
-  high: {
-    name: "质子",
-    shape:
-      '<circle cx="12" cy="12" r="9.4" fill="currentColor" fill-opacity=".18" stroke-width="1.65"/>' +
-      '<text x="9.6" y="13.1" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="10.2" font-weight="700" fill="currentColor" stroke="none">H</text>' +
-      '<path d="M16.2 6.8v3.6M14.4 8.6h3.6" stroke-width="1.55"/>',
-  },
-  xhigh: {
-    name: "原子",
-    shape:
-      '<ellipse cx="12" cy="12" rx="9.4" ry="4.1" stroke-width="1.45"/>' +
-      '<ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(60 12 12)" stroke-width="1.45"/>' +
-      '<ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(120 12 12)" stroke-width="1.45"/>' +
-      '<circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>',
-  },
-};
-
+// Reuse the host orbit's supported levels, pointer capture and keyboard controls.
+// Only the presentation belongs to this adapter; colour comes from the same
+// periodic element palette as the model tile.
 const ORBIT_STOP_VALUES = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const ORBIT_STOP_LABELS = ["低", "中", "高", "极高", "Max", "Ultra"];
+let particleUid = 0;
+
+function particleMarkup(rank) {
+  const uid = "agy-particle-" + ++particleUid;
+  const rings = Array.from({length: rank}, (_, i) => {
+    const angle = -44 + i * 36;
+    return `<ellipse cx="24" cy="24" rx="${18 + i * .45}" ry="${6 + i * 1.4}" transform="rotate(${angle} 24 24)" opacity="${Math.max(.22, .82 - i * .16)}"/>`;
+  }).join("");
+  const sparks = Array.from({length: rank}, (_, i) => {
+    const angle = (i * 137.5 - 54) * Math.PI / 180;
+    return `<circle cx="${(24 + 19 * Math.cos(angle)).toFixed(2)}" cy="${(24 + 19 * Math.sin(angle)).toFixed(2)}" r="${i % 2 ? 1 : 1.5}" class="agy-particle-spark" style="--spark-delay:${i * -.38}s"/>`;
+  }).join("");
+  return `<defs><radialGradient id="${uid}" cx="32%" cy="27%" r="78%"><stop offset="0" stop-color="white"/><stop offset=".42" stop-color="var(--agy-particle-hi)"/><stop offset="1" stop-color="var(--agy-particle-accent)"/></radialGradient></defs>
+    <g class="agy-particle-rings" fill="none" stroke="currentColor" stroke-width="1.25">${rings}</g>
+    <circle class="agy-particle-core" cx="24" cy="24" r="${8 + Math.min(rank, 3) * .8}" fill="url(#${uid})" stroke="white" stroke-opacity=".62" stroke-width=".85"/>
+    <g fill="currentColor" stroke="none">${sparks}</g>`;
+}
 
 function mountAgyParticleOrbit(host, options) {
   const orbit = options.mountOrbit(host, options);
+  host.classList.add("agy-particle-effort");
+  const heading = host.querySelector(".aureole-effort-head > span:first-child");
+  if (heading) heading.insertAdjacentHTML("afterbegin", '<svg class="agy-energy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="4.3"/><ellipse cx="12" cy="12" rx="10" ry="4.3" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4.3" transform="rotate(120 12 12)"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>');
   const stopButtons = [...host.querySelectorAll("[data-orbit-index]")];
   stopButtons.forEach((btn, idx) => {
-    const val = ORBIT_STOP_VALUES[idx];
-    const particle = AGY_PARTICLE_ICONS[val];
-    if (!particle) return;
+    const level = ORBIT_STOP_VALUES[idx];
+    if (!level) return;
+    btn.dataset.agyRank = String(idx);
+    const label = document.createElement("span");
+    label.className = "agy-energy-label";
+    label.textContent = `n=${idx + 1} · ${ORBIT_STOP_LABELS[idx]}`;
+    label.setAttribute("aria-hidden", "true");
+    btn.append(label);
     const svgEl = btn.querySelector("svg");
-    if (svgEl) svgEl.innerHTML = particle.shape;
+    if (svgEl) {
+      svgEl.classList.add("agy-particle-thumb");
+      svgEl.setAttribute("viewBox", "0 0 48 48");
+      svgEl.innerHTML = particleMarkup(idx);
+    }
+    const wave = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    wave.setAttribute("class", "agy-particle-wave");
+    wave.setAttribute("viewBox", "0 0 102 28");
+    wave.setAttribute("aria-hidden", "true");
+    wave.innerHTML = '<path d="M0 14 Q23 14 34 14 T50 14 Q56 4 64 14 T80 14 T96 14 L102 14"/>' +
+      '<path d="M0 14 Q34 14 50 14 Q57 24 64 14 T80 14 T96 14 L102 14"/>';
+    btn.append(wave);
   });
-
-  const relabel = () => {
-    stopButtons.forEach((btn, idx) => {
-      const particle = AGY_PARTICLE_ICONS[ORBIT_STOP_VALUES[idx]];
-      if (!particle) return;
-      const cur = btn.getAttribute("aria-label") || "";
-      const sep = cur.indexOf(" · ");
-      if (sep >= 0) {
-        const nextDesc = `${particle.name}${cur.slice(sep)}`;
-        btn.setAttribute("aria-label", nextDesc);
-        btn.title = nextDesc;
-      }
-    });
-  };
 
   return {
     paint(next) {
+      const tone = matchPeriodicElement({option:{value:next.model, label:next.modelLabel}})?.tone;
+      host.dataset.agyTone = tone || (isClaudeModel(next.model, next.modelLabel) ? "amber" : "indigo");
       orbit.paint(next);
-      relabel();
+      // Host owns selection and keyboard/drag behavior. The accessible label
+      // names the actual provider effort rather than the generic celestial icon.
+      stopButtons.forEach((btn, idx) => {
+        const level = ORBIT_STOP_VALUES[idx];
+        if (!level) return;
+        const label = EMBEDDED_EFFORT_DISPLAY[level];
+        btn.setAttribute("aria-label", label);
+        btn.title = label;
+      });
     },
   };
 }
@@ -740,6 +742,7 @@ export const agyPicker = {
       levelsHost.classList.add("agy-orch-host");
       levelsHost.classList.remove(
         "aureole-effort",
+        "agy-particle-effort",
         "is-max",
         "is-ultra",
         "is-peak",
@@ -892,11 +895,13 @@ export const agyPicker = {
       ctrl.planOrbit.paint({
         levels: planFam?.levels?.length ? planFam.levels : DEFAULT_ORCH_LEVELS,
         effort: parsed.planEffort,
+        model: parsed.planModel, modelLabel: planFam?.label,
         showDefault: false,
       });
       ctrl.execOrbit.paint({
         levels: execFam?.levels?.length ? execFam.levels : DEFAULT_ORCH_LEVELS,
         effort: parsed.execEffort,
+        model: parsed.execModel, modelLabel: execFam?.label,
         showDefault: false,
       });
       return true;

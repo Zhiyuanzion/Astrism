@@ -60,6 +60,21 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
   <p><small>插件市场 · Agent 分类 · 实际界面演示数据</small></p>
 </div>
 
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/gemini-picker-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/gemini-picker-light.webp">
+    <img src="docs/screenshots/gemini-picker-light.webp" alt="Antigravity 的 Gemini 周期表模型选择器与粒子能级思考强度" width="760">
+  </picture>
+  <p><small>Antigravity · Gemini 元素周期表与动态粒子能级 · 实际界面演示数据</small></p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/kimi-picker-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/kimi-picker-light.webp">
+    <img src="docs/screenshots/kimi-picker-light.webp" alt="Kimi Code 唱片模型卡片与五线谱思考强度" width="400">
+  </picture>
+  <p><small>Kimi Code · 唱片封套与五线谱 · 实际界面演示数据</small></p>
+</div>
+
 ## 核心体验
 
 **Astrism Remote**：通过局域网或 Tailscale 连接桌面，在手机继续项目会话、查看实时输出、处理审批和查看 Diff。[Android / 连接指南](remote/README.md)，[自建 Cloudflare 中继](remote/relay/README.md)。
