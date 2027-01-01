@@ -28,7 +28,7 @@ const phase = (item) =>
 const categoryOf = ({ manifest: m }) =>
   m.category === "本地代理" || m.category?.startsWith("Agent") ? "Agent" : m.category || "其他";
 const sourceOf = (item) =>
-  item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.downloadable ? "插件市场" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
+  item.builtIn ? "内置" : item.def.agent?.adapter?.registry ? "ACP Registry" : item.def.agent ? "本地 Agent" : item.downloadable ? "插件市场" : item.def.local ? "本地导入" : item.connection?.adapter?.registry ? "ACP Registry" : item.downloadable ? "Astrism 适配器" : "内置";
 const versionOf = item => item.def.agent?.adapter?.registry?.version || item.manifest.version;
 
 function marketCard(item) {
@@ -333,7 +333,7 @@ export function initPluginPanel(container, host) {
     const installed = all.filter(p => p.installed);
     const count = installed.filter(p => p.enabled).length;
     q("[data-total]").textContent = `已安装 ${installed.length} · 已启用 ${count}`;
-    const categories = [...new Set(all.map(categoryOf))];
+    const categories = [...new Set(all.filter(p => !p.builtIn).map(categoryOf))];
     if (category && !categories.includes(category)) category = "";
     const categoryBar = q(".plugin-market-categories");
     const isDiscover = page === "discover";
@@ -354,18 +354,19 @@ export function initPluginPanel(container, host) {
           .includes(query),
     );
     if (isDiscover) {
+      const discoverable = matches.filter(p => !p.builtIn);
       const next = JSON.stringify([
         page, category, query,
-        matches.map(p => [p.id, p.phase, p.installed, p.enabled, p.busy, p.incompatible, p.manifest.logo, versionOf(p), sourceOf(p)]),
+        discoverable.map(p => [p.id, p.phase, p.installed, p.enabled, p.busy, p.incompatible, p.manifest.logo, versionOf(p), sourceOf(p)]),
         categories,
       ]);
       if (next !== signature || force) {
         signature = next;
         categoryBar.innerHTML = ["", ...categories].map(c =>
           `<button type="button" data-market-category="${esc(c)}" aria-pressed="${category === c}">
-            <span>${esc(c || "全部分类")}</span><small>${c ? matches.filter(p => categoryOf(p) === c).length : matches.length}</small>
+            <span>${esc(c || "全部分类")}</span><small>${c ? discoverable.filter(p => categoryOf(p) === c).length : discoverable.length}</small>
           </button>`).join("");
-        const visible = matches.filter(p => !category || categoryOf(p) === category);
+        const visible = discoverable.filter(p => !category || categoryOf(p) === category);
         detail.innerHTML = `<div class="plugin-market-body">
           <div class="plugin-market-summary"><h2>${esc(category || "发现插件")}</h2><small>${visible.length} 个插件</small></div>
           <div data-feedback role="status"></div>
@@ -438,7 +439,7 @@ export function initPluginPanel(container, host) {
       <p role="alert" hidden data-error></p>
       ${tab === "overview" ? overview(active) : tab === "api" ? capabilities(active) : settingsHtml(active)}
       <div data-feedback role="status"></div>
-      ${active.def.local || active.def.agent || active.downloadable ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
+      ${!active.builtIn && (active.def.local || active.def.agent || active.downloadable) ? '<div class="plugin-actions plugin-remove"><button class="btn btn-sm btn-danger" type="button" data-action="remove">卸载插件</button></div>' : ""}
       </div>`;
     detail.scrollTop = 0;
     const customSettings = detail.querySelector("[data-custom-settings]");

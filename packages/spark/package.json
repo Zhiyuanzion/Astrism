@@ -135,6 +135,7 @@
       "default": 30
     }
   ],
+  "builtIn": true,
   "firstInstall": true,
   "entry": "index.js",
   "logo": "icon.svg"

@@ -79,7 +79,7 @@
       "legacyKey": "aria2_split"
     }
   ],
-  "firstInstall": true,
+  "firstInstall": false,
   "entry": "index.js",
   "logo": "icon.svg",
   "style": "style.css"

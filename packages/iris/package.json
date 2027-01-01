@@ -57,6 +57,7 @@
       "default": true
     }
   ],
+  "builtIn": true,
   "firstInstall": true,
   "entry": "index.js",
   "logo": "icon.svg",

@@ -3,7 +3,7 @@
 import { mkdir, readdir, readFile, writeFile, copyFile, access } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { resolve, dirname, join, basename } from 'node:path';
+import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildUI } from './package-ui.mjs';
 
@@ -11,18 +11,15 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 function opt(key, fallback) { const i=args.indexOf(key); return i<0?fallback:args[i+1]; }
 const out = resolve(opt('--out', join(repo,'dist')));
-const release = opt('--release-assets', '');
-const releaseDir = release ? resolve(release) : null;
-const remote = opt('--base-url', '');
-if (Boolean(releaseDir)!==Boolean(remote) || (remote && !remote.startsWith('https://'))) throw Error('Release assets require --release-assets and HTTPS --base-url');
-const base = remote.replace(/\/$/,'');
 const platform = `${({win32:'windows',darwin:'macos',linux:'linux'})[process.platform]||process.platform}-${({x64:'x86_64',arm64:'aarch64',ia32:'x86'})[process.arch]||process.arch}`;
 const exe = process.platform==='win32'?'.exe':'';
 const target = resolve(opt('--target-dir', join(repo,'src-tauri','target')));
 const profile = args.includes('--debug')?'debug':'release';
 const build = !args.includes('--no-build');
 const selected = opt('--only','').split(',').filter(Boolean);
-if (releaseDir && selected.length) throw Error('Partial packages cannot create a release catalog');
+const all = args.includes('--all');
+const marketplace = args.includes('--market');
+const builtInRevision = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).stdout?.trim() || '';
 const directory = join(repo,'packages');
 const list = [];
 for(const id of (await readdir(directory)).sort()){
@@ -30,12 +27,14 @@ for(const id of (await readdir(directory)).sort()){
   const dir=join(directory,id);
   let meta;
   try { meta=JSON.parse(await readFile(join(dir,'package.json'),'utf8')); } catch(e) { if(e.code==='ENOENT')continue; throw e; }
+  if (!selected.length && !all && (marketplace ? meta.builtIn : !meta.builtIn)) continue;
   let backend={};
   try {backend=JSON.parse(await readFile(join(dir,'backend.json'),'utf8'));} catch(e){if(e.code!=='ENOENT')throw e;}
   const {build:spec,...runtime}=backend;
   const ui=await buildUI(id);
   if(meta.id!==id)throw Error(`Invalid package ${id}`);
   const manifest={...ui,...runtime};
+  if(meta.builtIn) { manifest.builtIn=true; manifest.builtInRevision=builtInRevision; }
   if(ui.backend&&runtime.backend)manifest.backend={...ui.backend,...runtime.backend};
   if(spec && (!manifest.backend?.program || !spec.manifest || !spec.bin))throw Error(`${id}: incomplete native backend build definition`);
   if(!spec && manifest.backend&&!manifest.backend.runtime&&!manifest.backend.artifacts && !manifest.files?.[manifest.backend.program] && !manifest.assets?.[manifest.backend.program])throw Error(`${id}: executable backend is missing build metadata`);
@@ -54,11 +53,10 @@ if(build)for(const [manifest,bins] of groups){
 }
 await mkdir(join(out,'plugins','packages'),{recursive:true});
 await mkdir(join(out,'plugins','bin'),{recursive:true});
-if(releaseDir){await mkdir(releaseDir,{recursive:true});await mkdir(join(out,'installer','plugins','packages'),{recursive:true});await mkdir(join(out,'installer','plugins','bin'),{recursive:true});}
-const entries=[], remoteEntries=[], installerEntries=[];
+const entries=[];
 const serialize=v=>JSON.stringify(v,null,2)+'\n';
 for(const {id,manifest,spec} of list){
-  const local=structuredClone(manifest), published=structuredClone(manifest);
+  const local=structuredClone(manifest);
   if(spec){
     const builtin=join(target,profile,spec.bin+exe);
     await access(builtin);
@@ -66,30 +64,14 @@ for(const {id,manifest,spec} of list){
     const hash=createHash('sha256').update(await readFile(builtin)).digest('hex');
     await copyFile(builtin,join(out,'plugins','bin',filename));
     local.backend.artifacts={...(local.backend.artifacts||{}),[platform]:{url:`astrism-dist:plugins/bin/${filename}`,sha256:hash}};
-    if(releaseDir){await copyFile(builtin,join(releaseDir,filename));published.backend.artifacts={...(published.backend.artifacts||{}),[platform]:{url:`${base}/${filename}`,sha256:hash}};}
   }
-  const packageName=`plugin-${id}-${platform}.json`;
   await writeFile(join(out,'plugins','packages',`${id}.json`),serialize(local));
   // Catalog metadata is lightweight. Full executable manifests are fetched only when installed.
-  const {name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,logo,presentation}=manifest;
-  const item={id,apiVersion:2,name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,presentation};
+  const {name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,logo,presentation}=manifest;
+  const item={id,apiVersion:2,name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,presentation};
   // Core packages can install on first use; optional provider adapters are never preinstalled.
   entries.push({...item,packageUrl:`astrism-dist:plugins/packages/${id}.json`});
-  if(releaseDir){
-    await writeFile(join(releaseDir,packageName),serialize(published));
-    const remoteItem={...item,packageUrl:`${base}/${packageName}`};
-    remoteEntries.push(remoteItem);
-    if(firstInstall===true){
-      // Core/default packages are independent files so a fresh offline install
-      // works. External Agent adapters remain remote offers, never bundled.
-      const dest=join(out,'installer','plugins');
-      await writeFile(join(dest,'packages',`${id}.json`),serialize(local));
-      if(spec){const file=basename(local.backend.artifacts[platform].url);await copyFile(join(out,'plugins','bin',file),join(dest,'bin',file));}
-      installerEntries.push({...item,packageUrl:`astrism-dist:plugins/packages/${id}.json`});
-    }else installerEntries.push(remoteItem);
-  }
   console.log(`Packaged ${id} ${version}${spec?' '+platform:''}`);
 }
 await writeFile(join(out,'plugins','catalog.json'),serialize({apiVersion:2,packages:entries}));
-if(releaseDir){await writeFile(join(releaseDir,`plugin-catalog-${platform}.json`),serialize({apiVersion:2,packages:remoteEntries}));await writeFile(join(out,'installer','plugins','catalog.json'),serialize({apiVersion:2,packages:installerEntries}));}
 console.log(`Built ${entries.length} plugin package(s); ${groups.size} native crate(s)`);

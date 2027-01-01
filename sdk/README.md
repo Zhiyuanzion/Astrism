@@ -20,4 +20,6 @@
 
 ## Marketplace directory
 
-Each marketplace plugin lives in its own directory. The catalog points to package.hub.json (format=directory). The manifest lists relative files and assets as arrays and declares relative backend artifact paths; the host downloads those files and installs them through the existing Store. Plugins can be edited and updated by committing their directory; marketplace updates do not require a Release or ZIP.
+Each marketplace plugin lives in its own directory. The catalog points to package.hub.json (format=directory). The manifest lists relative files and assets as arrays and declares relative backend artifact paths; the host downloads those files and installs them through the existing Store. Develop optional plugins on the marketplace main branch, then fast-forward its release branch when ready. Astrism downloads from release; no tag, GitHub Release or ZIP is needed.
+
+Astrism core modules are identified by builtIn in their package metadata. The default desktop build includes these modules locally; --market builds only optional plugins, and --all is used for testing. Core revisions follow the desktop build rather than the marketplace.

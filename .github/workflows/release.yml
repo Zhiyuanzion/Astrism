@@ -54,26 +54,11 @@ jobs:
       - name: Build Aureole console executable
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
 
-      - name: Checkout plugin marketplace
-        uses: actions/checkout@v4
-        with:
-          repository: Zhiyuanzion/Astrism-Plugins
-          ref: main
-          path: marketplace
-          persist-credentials: false
-
-      - name: Prepare default plugin directories
+      - name: Build Astrism core modules
         shell: pwsh
         run: |
-          $catalog = Get-Content marketplace/catalog/windows-x86_64.json -Raw | ConvertFrom-Json
-          New-Item -ItemType Directory -Force -Path dist/installer/plugins/packages | Out-Null
-          foreach ($plugin in $catalog.packages) {
-            if ($plugin.firstInstall) {
-              Copy-Item -LiteralPath "marketplace/packages/$($plugin.id)" -Destination "dist/installer/plugins/packages/$($plugin.id)" -Recurse
-              $plugin.packageUrl = "astrism-dist:plugins/packages/$($plugin.id)/package.hub.json"
-            }
-          }
-          $catalog | ConvertTo-Json -Depth 100 | Set-Content dist/installer/plugins/catalog.json -Encoding utf8
+          node tools/package-runtime.mjs --out dist/installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           @{bundle=@{resources=@{"../dist/installer/plugins/"="plugins/"}}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
 
       - name: Build Tauri installers (MSI & NSIS)

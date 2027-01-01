@@ -74,6 +74,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       for (const row of rows) {
         try {
           if (new URL(row.packageUrl).protocol !== "https:" || row.format !== "directory") continue;
+          if (bundledCatalog.get(row.id)?.builtIn) continue;
           const offer = { ...row, firstInstall: false };
           validateManifest({ apiVersion: API_VERSION, permissions: [], commands: [], ...offer });
           incoming.set(offer.id, offer);
@@ -123,7 +124,8 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       get connection() { return def.agent ?? (trusted ? store.config.agent_connections?.[id] : null); },
       get registryId() { return this.connection?.adapter?.registry?.id ?? (trusted ? store.config.agent_registry_ids?.[id] : null); },
       installed: !def.offer,
-      downloadable: catalog.has(id),
+      builtIn: bundledCatalog.get(id)?.builtIn === true,
+      downloadable: catalog.has(id) && !bundledCatalog.get(id)?.builtIn,
       packageVersion: record?.version || "",
       enabled:
         !def.offer && (record ? record.enabled : typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),
@@ -722,8 +724,16 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       api.pluginList().catch(e => { console.warn("无法读取插件设置", e); return []; }),
     ]) : [[], null, []];
     for (const offer of available) { catalog.set(offer.id, offer); bundledCatalog.set(offer.id, offer); }
-    for (const record of installed || []) {
-      try { register(installedDefinition(record), native.find(p => p.id === record.id)); markFirstInstall(record.id); }
+    for (let record of installed || []) {
+      try {
+        const bundled = bundledCatalog.get(record.id);
+        if (bundled?.builtIn && bundled.builtInRevision !== JSON.parse(record.source).builtInRevision) {
+          try { record = await api.pluginPackageInstall(await api.pluginPackageFetch(bundled.packageUrl)); }
+          catch (e) { console.warn("Built-in update failed", record.id, e); }
+        }
+        register(installedDefinition(record), native.find(p => p.id === record.id));
+        markFirstInstall(record.id);
+      }
       catch (e) { console.warn("无法加载已安装插件", record.id, e); }
     }
     for (const offer of available) {
@@ -775,7 +785,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     // auto-enable disabled packages or resurrect a user-uninstalled package.
     // Start each independently; a failed download stays retryable in the market.
     const defaults = registryAvailable ? [...catalog.values()].filter(offer =>
-      offer.firstInstall && !entries.get(offer.id)?.installed && !loadJSON(FIRST_INSTALL + offer.id, false)
+      (offer.builtIn || (offer.firstInstall && !loadJSON(FIRST_INSTALL + offer.id, false))) && !entries.get(offer.id)?.installed
     ) : [];
     await Promise.allSettled([
       ...[...entries.values()].map(activate),

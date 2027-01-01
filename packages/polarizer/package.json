@@ -20,7 +20,7 @@
     "clear"
   ],
   "settingsPanel": true,
-  "firstInstall": true,
+  "firstInstall": false,
   "entry": "index.js",
   "services": [
     "trace:mail"

@@ -73,7 +73,7 @@
       "legacyKey": "magpie_config_dir"
     }
   ],
-  "firstInstall": true,
+  "firstInstall": false,
   "entry": "index.js",
   "logo": "icon.svg",
   "style": "style.css"

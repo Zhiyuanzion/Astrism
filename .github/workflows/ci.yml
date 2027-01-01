@@ -40,16 +40,16 @@ jobs:
           workspaces: "src-tauri -> target"
 
       - name: Build independent runtime packages
-        run: node tools/package-runtime.mjs --out dist
+        run: node tools/package-runtime.mjs --all --out dist/test
 
       - name: Verify plugin process lifecycle
         env:
-          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist
+          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
         run: cargo test --locked --manifest-path src-tauri/plugin-host/Cargo.toml --target-dir src-tauri/target
 
       - name: Run Rust tests
         env:
-          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist
+          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build release binary
@@ -58,7 +58,9 @@ jobs:
       - name: Stage artifact & checksum
         shell: pwsh
         run: |
-          $dist = "dist"
+          $dist = "dist/desktop"
+          node tools/package-runtime.mjs --no-build --out $dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item "src-tauri/target/release/astrism.exe" "$dist/astrism-windows-x64.exe"
           Copy-Item "src-tauri/target/release/aureole.exe" "$dist/aureole.exe"
@@ -72,6 +74,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: astrism-windows-x64
-          path: dist/**
+          path: dist/desktop/**
           if-no-files-found: error
           retention-days: 14

@@ -44,6 +44,7 @@
       ]
     }
   ],
+  "builtIn": true,
   "firstInstall": true,
   "entry": "index.js",
   "commands": [

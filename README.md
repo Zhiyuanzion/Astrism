@@ -153,6 +153,8 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astris
 node tools/package-runtime.mjs --out src-tauri/target/release
 ```
 
+自研核心（Aureole、Stella、Mirage、Lumen、IRIS、Spark、Galaxia、群聊、Trail）随主程序构建。外部 Agent 与其他可选插件从 [插件市场 release 分支](https://github.com/Zhiyuanzion/Astrism-Plugins/tree/release) 按需下载。
+
 产物位于 `src-tauri/target/release/` 下的 `astrism.exe`、`aureole.exe` 与独立 `plugins/` 目录。便携发行版须完整解压；离线插件包可另外下载。
 
 - [src/](src/)：桌面界面与共享资源

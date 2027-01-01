@@ -54,7 +54,7 @@
       "legacyKey": "local_llm_poll_sec"
     }
   ],
-  "firstInstall": true,
+  "firstInstall": false,
   "entry": "index.js",
   "logo": "icon.svg",
   "style": "style.css"

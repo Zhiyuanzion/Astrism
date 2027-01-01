@@ -59,6 +59,7 @@
       "hint": "留空时自动识别 PATH 中常见语言服务器；可配置任意语言、程序路径或命令及参数。workspace 可省略（所有项目），也可为指定目录。项目内服务器和命令包装器均可使用。"
     }
   ],
+  "builtIn": true,
   "firstInstall": true,
   "presentation": {
     "shortName": "Aureole",
