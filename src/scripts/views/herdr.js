@@ -2330,7 +2330,6 @@ export function initHerdrView(container, hooks = {}) {
     if (folders.length !== projectFolders.length || folders.some((f,i) =>
         f.path !== projectFolders[i].path || f.name !== projectFolders[i].name)) {
       projectFolders = folders;
-      void api.remoteSetProjects(folders.map(({path,name})=>({path,name}))).catch(()=>{});
       syncFolderPicker?.();
     }
     const folderIdSet = new Set(folders.map((f) => f.id));
@@ -4821,17 +4820,6 @@ export function initHerdrView(container, hooks = {}) {
     },
   });
 
-  api.listen("remote-turn-finished", async ({payload}) => {
-    const sid = payload?.session_id;
-    if (!sid || !canReplaceHistory(sid)) return;
-    historyLoadedAt = 0;
-    await refresh();
-    if (sid === store.herdr.selectedSessionId) {
-      // Reload the authoritative transcript instead of fabricating a local turn.
-      changedHistory.set(sid,{session_id:sessionFor(sid)?.agent_session_id});
-      void updateChangedHistory(sid);
-    }
-  });
   api.listen("herdr-session-bound", ({payload}) => {
     if (bindNativeSession(payload?.session_id,payload?.agent_session_id)) {
       galaxia?.sync();

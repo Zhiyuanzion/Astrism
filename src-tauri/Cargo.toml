@@ -1,6 +1,6 @@
 [package]
 name = "astrism"
-version = "0.0.3"
+version = "0.0.4"
 license-file = "../LICENSE"
 description = "Local desktop workspace for AI agents, Galaxia collaboration, and plugins"
 authors = ["Astrism"]
@@ -30,10 +30,7 @@ regex = "1"
 toml_edit = "0.25"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["full"] }
-tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
-axum = "0.8"
-tower = { version = "0.5", features = ["util"] }
-if-addrs = "0.14"
+tokio-tungstenite = "0.24"
 futures-util = "0.3"
 url = "2"
 base64 = "0.22"
