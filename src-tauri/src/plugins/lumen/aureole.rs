@@ -66,11 +66,10 @@ impl TurnCheckpoint {
         sid: &str,
         scope: Scope,
         id: &str,
-        limit: usize,
     ) -> Result<Self, String> {
         let mut t = Self {
             reg: current(state)?,
-            common: json!({"session_id":sid,"scope":scope,"turn_id":id,"limit":limit}),
+            common: json!({"session_id":sid,"scope":scope,"turn_id":id}),
             finished: true,
         };
         t.send(json!({"op":"begin"}))?;
@@ -84,23 +83,11 @@ impl TurnCheckpoint {
             .extend(extra.as_object().unwrap().clone());
         request(&self.reg, "checkpoint", p).map(|_| ())
     }
+    pub(crate) fn summary_covered(&self, summary: &str, covered: usize) -> Result<(), String> {
+        self.send(json!({"op":"summary_covered","summary":summary,"summarized_turns":covered}))
+    }
     pub(crate) fn save_prompt(&self, s: PromptSnapshot) -> Result<(), String> {
         self.send(json!({"op":"prompt","snapshot":s}))
-    }
-    pub(crate) fn tool_started(&self, id: &str, name: &str) -> Result<(), String> {
-        self.send(json!({"op":"started","id":id,"name":name}))
-    }
-    pub(crate) fn tool_finished(
-        &self,
-        id: &str,
-        name: &str,
-        success: bool,
-        result: Option<&Value>,
-        path: Option<String>,
-    ) -> Result<(), String> {
-        let observation =
-            result.map(|r| json!({"exit_code":r["exit_code"],"output_id":r["output_id"]}));
-        self.send(json!({"op":"finished","id":id,"name":name,"success":success,"result":observation,"path":path}))
     }
     pub(crate) fn suspend(&mut self) {
         self.finished = true;

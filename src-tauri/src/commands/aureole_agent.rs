@@ -608,12 +608,7 @@ pub(crate) async fn hashline_write_shared(
         .map_err(|e| format!("Hashline 校验任务失败: {e}"))??;
     let result = hashline::commit(cwd, args, prepared, crate::plugins::trail::provenance::owner(state))?;
     if let Some(path) = result["path"].as_str() {
-        let detail = format!(
-            "会话 {} · Hashline revision {}",
-            session_id,
-            result["revision"].as_str().unwrap_or("")
-        );
-        record_file_mutation(app, state, agent_label, session_id, cwd, path, &detail);
+        record_file_mutation(app, state, agent_label, session_id, cwd, path);
     }
     Ok(result)
 }
@@ -625,12 +620,8 @@ pub(crate) fn record_file_mutation(
     session_id: &str,
     cwd: &str,
     path: &str,
-    detail: &str,
 ) {
-    if let Some(reg)=state.package_registry.get("lumen"){
-        let args=json!({"service":"recordTrail","params":{"cwd":cwd,"session_id":session_id,"kind":"edit","actor":agent_label,"title":"已写入文件","detail":detail,"files":[path]}});
-        if let Err(e)=reg.call_sync("service",args){eprintln!("Lumen edit trail: {e}");}
-    }
+    plugins::lumen::file_changed(state,cwd,session_id,path);
     if let Some(app) = app {
         let _ = app.emit(
             "iris-feature-written",
@@ -924,8 +915,7 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
             // Only a successful atomic write is a completed edit. Failure to
             // record secondary telemetry must not trigger a duplicate write.
             if let Some(path)=result["path"].as_str() {
-                let detail = format!("会话 {} · Hashline revision {}", session.id, result["revision"].as_str().unwrap_or(""));
-                record_file_mutation(app,state,"Aureole",&session.id,&session.cwd,path,&detail);
+                record_file_mutation(app,state,"Aureole",&session.id,&session.cwd,path);
             }
             return Ok(result.to_string());
         }
@@ -1071,12 +1061,13 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     if terminal {
         messages.insert(1, json!({"role":"system","content":"当前在 Aureole 终端对话中。只调用已提供的工具；Iris 图形渲染、Galaxia 执行派发和桌面浏览器需要桌面应用，不能在终端执行。"}));
     }
+    let previous_turns = turns.len();
     turns.push(turn("user", user_id.clone(), vec![text_block(prompt)]));
     turns.push(turn("assistant", assistant_id, Vec::new()));
     transcript.save(&state.config_path,&session.id,&turns)?;
     let mut checkpoint = match (lumen_scope.as_ref(), lumen_prior.as_ref()) {
         (Some(scope),Some(_)) => Some(plugins::lumen::aureole::TurnCheckpoint::begin(
-            state,&session.id,scope.clone(),&user_id,lumen_cfg.max_trail_items)?),
+            state,&session.id,scope.clone(),&user_id)?),
         _ => None,
     };
     if remote && checkpoint.is_some(){worker::event("checkpoint",json!({"turn_id":user_id}));}
@@ -1085,7 +1076,6 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     }
     let mut compactor=lumen_scope.as_ref().map(|_|context::compaction::Compactor::new(
         budget.window,lumen_cfg.aster_compaction_percent,true));
-    let mut compacted = false;
     // Some(false): the current agent is about to write before trimming.
     // Some(true): the request was already over its window, so it was trimmed
     // first and the frozen snapshot must be refreshed after the write.
@@ -1100,7 +1090,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         let candidate = history.candidate(state,&session.id,scope,turns,prompt,limit,normal)?;
         let trimmed = compactor.compact(messages,defs,model,thinking,trace,Some(&mut *history));
         if trimmed || refresh {
-            history.commit(candidate,limit,trace,messages,cp,&user_id,normal)?;
+            history.commit(candidate,limit,trace,messages,cp,&user_id)?;
         }
         Ok(trimmed || refresh)
     };
@@ -1151,7 +1141,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 // The previous model request received the hook and its tool
                 // results are now recorded in Lumen. Freeze that state.
                 messages.retain(|m| !(m["role"] == "system" && m["content"] == hook_prompt));
-                compacted |= apply_compaction(compactor,&mut messages,defs,&mut history,&turns,scope,cp,refresh)?;
+                apply_compaction(compactor,&mut messages,defs,&mut history,&turns,scope,cp,refresh)?;
             } else {
                 let mut needs_compaction = compactor.should_compact(&messages,defs,model,thinking);
                 if needs_compaction && history.has_replay() {
@@ -1171,7 +1161,6 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                             // Trim to a sendable request before asking for the handoff.
                             messages.pop();
                             let trimmed = apply_compaction(compactor,&mut messages,defs,&mut history,&turns,scope,cp,false)?;
-                            compacted |= trimmed;
                             if trimmed {
                                 messages.push(json!({"role":"system","content":hook_prompt}));
                                 if compactor.fits_window(&messages,defs,model,thinking) {
@@ -1185,7 +1174,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                             trace.stage("Lumen", "压缩 Hook", "injected", hook_prompt.chars().count(), "由当前 Agent 更新上下文", None);
                         }
                     } else {
-                        compacted |= apply_compaction(compactor,&mut messages,defs,&mut history,&turns,scope,cp,false)?;
+                        apply_compaction(compactor,&mut messages,defs,&mut history,&turns,scope,cp,false)?;
                     }
                 }
             }
@@ -1229,7 +1218,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if let (Some(refresh), Some(compactor), Some(scope), Some(cp)) =
                 (lumen_hook_pending.take(), &mut compactor, &lumen_scope, &checkpoint) {
                 messages.retain(|m| !(m["role"] == "system" && m["content"] == hook_prompt));
-                compacted |= apply_compaction(compactor,&mut messages,&catalog.active,&mut history,&turns,scope,cp,refresh)?;
+                apply_compaction(compactor,&mut messages,&catalog.active,&mut history,&turns,scope,cp,refresh)?;
             }
             break;
         }
@@ -1258,14 +1247,19 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if checkpoint.is_some() && state.package_registry.get("lumen").is_none() {
                 if let Some(mut cp)=checkpoint.take() { cp.suspend(); }
             }
-            if let Some(cp) = &checkpoint {
-                if let Err(e) = cp.tool_started(&id,&tc.name) {
-                    trace.stage("Lumen","记录工具开始","error",0,e,None);
-                }
-            }
             emit_turn(app,remote,&session.id,"tool",&tc.name,json!({"phase":"start","toolCallId":id,"toolName":tc.name,"args":if tc.name=="request_user_input"{args.as_ref().ok().and_then(|a|serde_json::from_str::<Value>(&user_input::format_questions_preview(a)).ok())}else{args.as_ref().ok().cloned()}}));
             if terminal { tui::write_output(&format!("\n[tool] {}\n", tc.name)); }
             let ui_args = (tc.name == "request_user_input").then(|| args.as_ref().ok().cloned()).flatten();
+            // Record coverage only for the current agent's explicit session
+            // handoff, not a project edit, an ordinary memo write, or a failed tool.
+            let handoff = if tc.name == "lumen_update_state" && lumen_hook_pending.is_some() {
+                args.as_ref().ok()
+                    .filter(|a| a["scope"].as_str().unwrap_or("session") == "session")
+                    .and_then(|a| a["summary"].as_str()).map(str::trim).filter(|s| !s.is_empty())
+                    .zip(lumen_prior.as_ref()).map(|(memo, prior)| {
+                        (memo.to_owned(), history.handoff_coverage(&turns[..previous_turns], prior, &messages))
+                    })
+            } else { None };
             let result = if if remote { worker::has_live_notes()? } else {user_input::has_live_notes(&session.id)} {
                 Err("用户已补充条件，未执行旧工具调用；先处理新条件".into())
             } else if
@@ -1292,6 +1286,13 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
                 },
                 Err(err) => (compact(json!({"error":err})),true),
             };
+            if !error {
+                if let (Some(cp), Some((memo, count))) = (&checkpoint, handoff) {
+                    if let Err(e)=cp.summary_covered(&memo, count) {
+                        trace.stage("Lumen","记录摘要覆盖位置","error",0,e,None);
+                    }
+                }
+            }
             let mut trail_files = Vec::<Value>::new();
             if tc.name == "write_file" && !error {
                 if let Ok(mut result) = serde_json::from_str::<Value>(&text) {
@@ -1342,17 +1343,6 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             if checkpoint.is_some() && state.package_registry.get("lumen").is_none() {
                 if let Some(mut cp)=checkpoint.take() { cp.suspend(); }
             }
-            if let Some(cp) = &checkpoint {
-                let value = serde_json::from_str::<Value>(&text).ok();
-                let changed_file = if tc.name=="write_file" && !error {
-                    value.as_ref().and_then(|v|v["path"].as_str())
-                        .and_then(|p|target_path(&session.cwd,p).ok())
-                        .and_then(|p|p.strip_prefix(Path::new(&session.cwd)).ok().map(|p|p.to_string_lossy().replace('\\',"/")))
-                } else { None };
-                if let Err(e)=cp.tool_finished(&id,&tc.name,!error,value.as_ref(),changed_file) {
-                    trace.stage("Lumen","记录工具结束","error",0,e,None);
-                }
-            }
             messages.push(json!({"role":"tool","tool_call_id":tc.id,"content":text}));
             if tc.name=="run_command" && checkpoint.is_some() {
                 // A confirmed command may intentionally switch branches. Its
@@ -1384,15 +1374,6 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     if let Some(cp) = &mut checkpoint {
         if let Err(e)=cp.finish(if outcome.is_ok() {"reply_recorded"} else {"failed"}) {
             trace.stage("Lumen","保存会话检查点","error",0,e,None);
-        }
-    }
-    // Coalesce multiple tool-round compactions. Never interrupt the active
-    // model prefix with an unrelated automatic summary generation.
-    if compacted && checkpoint.is_some() {
-        if remote {worker::event("compacted",json!({"outcome":if outcome.is_ok() {"ok"} else {"failed"}}));}
-        if let Some(app) = app {
-            plugins::lumen::on_lifecycle_hook(app, plugins::lumen::AUREOLE_COMPACTED,
-                &session.id, "native", &session.cwd, "", if outcome.is_ok() { "ok" } else { "failed" });
         }
     }
     outcome

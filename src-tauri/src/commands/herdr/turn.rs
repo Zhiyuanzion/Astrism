@@ -481,6 +481,9 @@ pub async fn dispatch_chat_turn(
     let mut result = Box::pin(dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode, plan_acceptance)).await;
     if let Some(watch) = run.trail.take() {
         let files = watch.finish().await;
+        if let Some(path) = files.iter().find_map(|file|file["path"].as_str()) {
+            crate::plugins::lumen::file_changed(state,&session.cwd,&session.id,path);
+        }
         if let Ok(value) = &mut result {
             if !files.is_empty() { value["trail_files"] = json!(files); }
         }

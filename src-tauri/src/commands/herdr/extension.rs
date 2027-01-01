@@ -140,8 +140,9 @@ export default function (pi) {
   pi.registerTool({
     name: "lumen_get_state",
     label: "Lumen Get State",
-    description: "Read the active project's Lumen state (git status, requirements, work trail, arch cache) and summary.",
+    description: "Read the project or session memo and requirements on demand.",
     parameters: Type.Object({
+      scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("session")])),
       cwd: Type.Optional(Type.String({ description: "Optional absolute project directory" })),
       session_id: Type.Optional(Type.String({ description: "Optional session id" })),
     }),
@@ -153,13 +154,12 @@ export default function (pi) {
   pi.registerTool({
     name: "lumen_update_state",
     label: "Lumen Update State",
-    description: "Update project-level or session-level Lumen state (summary, goal, requirements, active_work, trail_entry, files).",
+    description: "Update the session memo or requirements when a task changes; before closing the session, leave any outstanding handoff here.",
     parameters: Type.Object({
-      scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("session")], { description: "Target layer (default project)" })),
+      scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("session")], { description: "Defaults to the current session when a session ID is available, otherwise project" })),
       cwd: Type.Optional(Type.String({ description: "Optional absolute project directory" })),
       session_id: Type.Optional(Type.String({ description: "Optional session id" })),
       summary: Type.Optional(Type.String({ description: "Rolling whole-project context across sessions, or current session task summary; preserve unchanged project information" })),
-      goal: Type.Optional(Type.String({ description: "Session goal (scope=session only)" })),
       requirements: Type.Optional(
         Type.Array(
           Type.Object({
@@ -170,21 +170,6 @@ export default function (pi) {
           })
         )
       ),
-      active_work: Type.Optional(Type.Object({
-        next_action: Type.Optional(Type.String()),
-        waiting_on: Type.Optional(Type.String()),
-        key_identifiers: Type.Optional(Type.Array(Type.String())),
-      })),
-      trail_entry: Type.Optional(
-        Type.Object({
-          title: Type.Optional(Type.String()),
-          detail: Type.Optional(Type.String()),
-          files: Type.Optional(Type.Array(Type.String())),
-          kind: Type.Optional(Type.Union([Type.Literal("git"), Type.Literal("edit"), Type.Literal("chat"), Type.Literal("galaxia"), Type.Literal("manual")])),
-          actor: Type.Optional(Type.String()),
-        })
-      ),
-      files: Type.Optional(Type.Array(Type.String({ description: "Related file paths (scope=session only)" }))),
     }),
     async execute(_toolCallId, params, signal) {
       return await callHubMcp("lumen_update_state", params, signal);

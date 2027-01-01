@@ -37,7 +37,7 @@ flowchart TD
 | 外部 Agent 适配器 | 连接实际 CLI、会话、模型与协议；映射真实事件 | 修改主程序来硬编码某个厂商的交互选项 |
 | Galaxia / Dispersion | 任务分解、委派、并行执行和交接 | 等同于群聊，或让多个 Agent 为同一简单问题反复消耗额度 |
 | Group Chat | 围绕项目的共享讨论空间，所有成员仍有自己的会话 | 自动同步全部上下文给所有成员或自动创建无关任务 |
-| Lumen | 项目及会话的当前状态、目标、需求、下一步和可追溯轨迹；为压缩、接续、交接提供上下文 | 长期偏好记忆、独立重复任务数据库、靠关键词猜测任务是否完成 |
+| Lumen | 项目、会话两级摘要与用户需求备忘录；Aureole 用于压缩接续，外部 Agent 按需读写 | 长期偏好记忆、独立重复任务数据库、靠关键词猜测任务是否完成 |
 | Mirage | 跨会话长期记忆、选择性检索、后台整理和来源追溯 | 每轮重建系统提示词、替代当前任务状态、将失败过程自动提升为可靠经验 |
 | IRIS | 可理解的项目功能地图和对话内可视化、交互 Artifact | 只有文件依赖关系的图；为了展示而额外发起重复推理 |
 | Spark | 输入预测；Efficient 用指定廉价模型，Boost 复用已有会话上下文 | 另造上下文管理器或默认用昂贵主模型跑 Efficient |
@@ -84,12 +84,12 @@ V2 支持独立 JavaScript 代码包：插件市场可以导入本地 JSON 或�
 | 部分 | 内容与生命周期 |
 |---|---|
 | 固定 | Agent 系统提示、项目约定与技能索引、已启用工具结构、会话初始 Mirage 索引。尽可能保持序列化前缀稳定；真正发生更新时追加差异或在必要边界重建。 |
-| 可变 | Lumen 的三块快照（现状、任务、轨迹）、当前目标及用户最新补充。Lumen 在建立会话快照和压缩时更新，不每轮重写；用户主动改目标或 Agent 主动记录任务状态可以单独写入。 |
+| 可变 | Aureole 的 Lumen 摘要与需求快照、当前目标及用户最新补充。会话初始载入项目摘要，压缩时更新会话摘要；不每轮重写。项目级由 Mirage Dream 增量汇总。外部 Agent 不自动注入 Lumen。 |
 | 可丢弃 | 已处理的早期对话、冗长工具结果及不必带入后续推理的细节；从请求窗口压缩移出不等于删除真实会话记录。必要时重新读取原文。 |
 
 正常新轮次沿用已有前缀和可复用的模型历史，追加本轮输入，再按能力执行工具。工具结果接在对应调用后面，而不是把整份工具输出重新塞回系统提示词。实际使用量和上下文窗口来自当前模型及 Trace；无法得到的数值不伪造。进程重启时可以用落盘记录恢复，但恢复后的请求不保证与内存中的原始模型历史完全相同，亦不保证缓存命中。
 
-当前普通原生会话的自动压缩阈值预设为上下文窗口的 60%，可配置。压缩时由正在工作的 Agent 写出下一段上下文，尽量保留用户意图与真实结果；随后移出旧内容，而不是每句话调用一个额外的摘要模型。显式选用的独立合成、手动整理等功能与普通自动维护区别对待。对应实现：[context.rs](src-tauri/src/commands/aureole_agent/context.rs)、[prefix.rs](src-tauri/src/commands/aureole_agent/context/prefix.rs)、[compaction.rs](src-tauri/src/commands/aureole_agent/context/compaction.rs)、[agent_hooks.rs](src-tauri/src/agent_hooks.rs)。
+当前普通原生会话的自动压缩阈值预设为上下文窗口的 60%，可配置。压缩时由正在工作的 Agent 写出下一段上下文，尽量保留用户意图与真实结果；随后移出旧内容，而不是每句话调用一个额外的摘要模型。不另外启动 Lumen 合成任务；项目汇总由 Mirage Dream 使用既有配置完成。对应实现：[context.rs](src-tauri/src/commands/aureole_agent/context.rs)、[prefix.rs](src-tauri/src/commands/aureole_agent/context/prefix.rs)、[compaction.rs](src-tauri/src/commands/aureole_agent/context/compaction.rs)、[agent_hooks.rs](src-tauri/src/agent_hooks.rs)。
 
 ### Aureole Goal / Plan 和 Hypernova
 
@@ -99,23 +99,14 @@ Hypernova 是同一 Aureole 执行循环的持续模式。用户输入成为 Goa
 
 源码：[Aureole](src-tauri/src/commands/aureole_agent.rs)、[Hypernova 模式](src-tauri/src/commands/hypernova/runtime.rs)、[唤醒](src-tauri/src/commands/hypernova/wake.rs)、[群聊原生工具](src-tauri/src/commands/stella/group_chat_tools.rs)。
 
-### Lumen：什么才算完成
+### Lumen：两级备忘录
 
-Lumen 保存的是可接续的工作状态，不是泛泛的聊天摘要。压缩之后，Agent 应当无需重新探索已做完的工作。
+- **项目级**记录跨会话的整体项目现状、功能与实现方式、架构、重要约定和用户需求。Mirage Dream 使用同一套选定的模型配置增量整合尚未汇总的会话记录；必要时补齐未形成会话摘要的新历史。没有变化就不调用模型，成功写入才推进同步位置。
+- **会话级**记录当前会话的接续摘要和用户实际提出的需求。Aureole 压缩时由正在工作的 Agent 主动写入，不独立调用摘要模型。外部 Agent 自己管理上下文，不自动注入 Lumen；可通过工具主动读取、写入备忘录，在任务会话结束前提醒维护，而不是强制另起一次推理。
+- **需求**合并原任务和轨迹的语义：用户实际提出的事项、实际进展和验收状态。Agent 根据证据更新状态，而非程序从命令、SHA、分支、关键词或提交次数猜测。内部 Todo、Goal、Plan 仍归各 Agent。无需专门跨会话匹配需求。
+- 实际文件改动归属由 Trail 记录，Lumen 展示其证据而不复制事件账本。Git、IRIS 等实时事实各自由对应组件提供。原始会话历史不改写。
 
-| 块 | 内容 |
-|---|---|
-| 现状 | 实际实现、当前分支或工作树、关键决策、涉及模块及源码位置 |
-| 任务 | 用户原始目标、验收条件、尚未满足的需求、当前动作与阻塞 |
-| 轨迹 | 重要尝试、失败原因、具体修改、真实验证结果与可复查引用 |
-
-**需求的状态是验收结果，不是 Agent 发完回复的标志。** 使用已有的 `requirements[].id` 更新同一条需求，保留原始验收条件。实际执行 Agent 在完成时对照需求与证据：满足则标记 `done`，尚有步骤或证据缺失则保持 `active` 并说明剩余项，暂停时使用 `paused`。例如“修复且推到 main”不能仅凭代码写完、模拟测试或分支 CI 通过就标记 done；仅要求“PR CI 通过”时，真实通过的 PR CI 就是相应证据。目标达成后清除过时的下一步/等待项，轨迹只记对接续有价值的证据。
-
-自动维护保持在压缩点，不另加每轮 TurnEnd 审查或额外的模型调用。无需为此新增数据库、状态枚举或关键词识别器。普通 Agent 也可以主动调用 `lumen_update_state` 写入已经确定的结果。项目与会话层使用已有 Lumen 标识和数据，不重复记录同一需求。
-
-**当前实现差距**：`lumen_update_state` 已支持按 ID/标题更新状态；可选合成的 `merge_requirements` 在非强制合并时对已有条目只补 detail，不接受新 status。压缩 Hook 也尚未明确逐项核对验收条件。修正这两处应复用原写入路径，保留更新期间发生的真实写入，不必新建判断服务。
-
-源码：[Lumen 插件入口](packages/lumen/backend/main.rs)、[压缩与合并](packages/lumen/backend/compression.rs)、[Aureole 三块快照与检查点](packages/lumen/backend/aureole.rs)。
+源码：[Lumen](packages/lumen/backend/main.rs)、[Aureole 上下文](src-tauri/src/commands/aureole_agent/context.rs)、[Mirage Dream](packages/mirage/backend/dream.rs)。
 
 ### Mirage：记忆与工作状态不同
 
@@ -137,7 +128,7 @@ Lumen 保存的是可接续的工作状态，不是泛泛的聊天摘要。压�
 
 ### Trail 与代码审阅
 
-改动归属由 Astrism 从实际完成的工具事件和请求元数据自动记录，不要求 Agent 自己声明，也不从当前会话模型猜历史编辑者。Trail 是这类变更证据的持久来源，Lumen 的轨迹、对话改动卡与 Git Diff 读取对应数据，不另外复制成多份账本。实际模型和请求模型要区分；磁盘监听事件或无法唯一对应的历史改动标记为外部或未知。合并后的差异若含不同来源，应展示能够核实的来源和未确认部分，不向整份文件套用最后一次模型。
+改动归属由 Astrism 从实际完成的工具事件和请求元数据自动记录，不要求 Agent 自己声明，也不从当前会话模型猜历史编辑者。Trail 是这类变更证据的持久来源，Lumen 的改动归属、对话改动卡与 Git Diff 读取对应数据，不另外复制成多份账本。实际模型和请求模型要区分；磁盘监听事件或无法唯一对应的历史改动标记为外部或未知。合并后的差异若含不同来源，应展示能够核实的来源和未确认部分，不向整份文件套用最后一次模型。
 
 Diff 行内评论对应真实的文件、旧/新行、原始选区与实际工作树。项目级入口也应允许选择真实接收会话；对历史改动不静默切到另一份文件或伪造当前行号。未发送批注保存在本机，只有完成发送操作才清除草稿。读取使用完整的每文件差异；分页/折叠不丢失原始证据。
 

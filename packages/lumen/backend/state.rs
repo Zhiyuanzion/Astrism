@@ -1,11 +1,7 @@
 use super::*;
-
-// Desktop and Aureole may update the same checkpoint from different processes.
+use std::collections::BTreeMap;
 pub fn io_lock(config_path: &Path) -> Result<fs::File, String> {
-    let dir = config_path
-        .parent()
-        .ok_or("无效的 Lumen 配置目录")?
-        .join("lumen");
+    let dir = lumen_dir(config_path).ok_or("无效的 Lumen 配置目录")?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = fs::OpenOptions::new()
         .read(true)
@@ -18,114 +14,60 @@ pub fn io_lock(config_path: &Path) -> Result<fs::File, String> {
     Ok(file)
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Requirement {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default = "active")]
+    pub status: String,
+    pub updated_at_ms: u64,
+    pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_session: Option<String>,
+}
+fn active() -> String {
+    "active".into()
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectStatus {
-    pub branch: String,
-    pub dirty_files: Vec<String>,
-    pub recent_commits: Vec<String>,
-    /// Rolling, cross-session project context. Git facts and work trail are separate.
     pub summary: String,
-    /// Origin of the latest write, not a lock on future compaction.
     pub manual_summary: bool,
     pub updated_at_ms: u64,
 }
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UserRequirement {
-    pub id: String,
-    pub title: String,
-    pub detail: String,
-    #[serde(default = "default_requirement_status")]
-    pub status: String,
-    pub updated_at_ms: u64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct WorkTrailEvent {
-    pub id: String,
-    #[serde(default = "default_trail_kind")]
-    pub kind: String,
-    pub actor: String,
-    pub title: String,
-    pub detail: String,
-    pub files: Vec<String>,
-    pub at_ms: u64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct RequirementTombstone {
-    pub id: String,
-    pub title_key: String,
-    pub deleted_at_ms: u64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ActiveWork {
-    pub next_action: String,
-    pub waiting_on: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub key_identifiers: Vec<String>,
-}
-
-impl ActiveWork {
-    pub fn is_empty(&self) -> bool {
-        self.next_action.trim().is_empty()
-            && self.waiting_on.trim().is_empty()
-            && self.key_identifiers.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct LumenState {
+pub struct Project {
     pub cwd: String,
     pub project_status: ProjectStatus,
-    pub user_requirements: Vec<UserRequirement>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requirement_tombstones: Vec<RequirementTombstone>,
-    #[serde(default, skip_serializing_if = "ActiveWork::is_empty")]
-    pub active_work: ActiveWork,
-    pub work_trail: Vec<WorkTrailEvent>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_requirements: Vec<Requirement>,
     pub arch_cache: Option<Value>,
     pub updated_at_ms: u64,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub load_error: String,
+    pub revision: u64,
+    pub synced_sessions: BTreeMap<String, u64>,
 }
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionLumenState {
     pub session_id: String,
     pub cwd: String,
-    pub goal: String,
     pub summary: String,
-    #[serde(default)]
-    pub manual_summary: bool,
-    #[serde(default)]
-    pub summarized_turns: usize,
-    pub requirements: Vec<UserRequirement>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requirement_tombstones: Vec<RequirementTombstone>,
-    #[serde(default, skip_serializing_if = "ActiveWork::is_empty")]
-    pub active_work: ActiveWork,
-    pub trail: Vec<WorkTrailEvent>,
-    pub files: Vec<String>,
-    /// Runtime evidence maintained by the Aureole turn, not a model summary.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aster_checkpoint: Option<aureole::Checkpoint>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aureole_prompt: Option<aureole::PromptSnapshot>,
+    pub requirements: Vec<Requirement>,
+    pub revision: u64,
     pub updated_at_ms: u64,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub load_error: String,
+    pub summarized_turns: usize,
+    // Dream progress is independent of native compaction and crash checkpoints.
+    pub dream_turns: usize,
+    pub last_turn: String,
+    pub observed_history_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aster_checkpoint: Option<aureole::Checkpoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aureole_prompt: Option<aureole::PromptSnapshot>,
 }
-
 /// Normalize a project path consistently before hashing so equivalent paths
 /// map to the same Lumen storage file.
 pub use astrism_runtime::workspace_path::normalize_cwd;
@@ -238,199 +180,107 @@ pub fn session_file_path(config_path: &Path, session_id: &str) -> Option<PathBuf
     Some(sessions_dir(config_path)?.join(format!("{safe}.json")))
 }
 
-pub fn normalize_requirement_status(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "done" | "completed" | "finished" | "已完成" | "完成" => "done",
-        "paused" | "hold" | "blocked" | "已暂停" | "暂停" => "paused",
-        _ => "active",
-    }
-    .to_string()
+fn file(path: Option<PathBuf>) -> Result<PathBuf, String> {
+    path.ok_or_else(|| "缺少项目或会话标识".into())
 }
-
-pub fn normalize_trail_kind(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "git" => "git",
-        "commit" => "commit",
-        "session" => "session",
-        "edit" | "file" => "edit",
-        "chat" | "conversation" => "chat",
-        "galaxia" | "swarm" | "hive" | "dispersion" => "galaxia",
-        _ => "manual",
+fn read(path: &Path) -> Result<Option<Value>, String> {
+    match fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
-    .to_string()
 }
-
-pub fn sanitize_files(files: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in files {
-        let cleaned = raw.trim().replace('\\', "/");
-        if cleaned.is_empty() || out.contains(&cleaned) {
-            continue;
+fn persist(path: PathBuf, state: Value) -> Result<(), String> {
+    let parent = path.parent().ok_or("缺少 Lumen 目录")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    // First write only: keep every byte of the previous schema, including retired fields.
+    // Readers never rewrite files. No change to raw conversation history.
+    let mut state = state;
+    state["schema_version"] = json!(2);
+    if !path.with_extension("v1.backup").exists() {
+        if let Some(existing) = read(&path)? {
+            if existing["schema_version"].as_u64().unwrap_or(1) < 2 {
+                let raw = fs::read(&path).map_err(|e| e.to_string())?;
+                write_atomic(&path.with_extension("v1.backup"), &raw).map_err(|e| e.to_string())?;
+            }
         }
-        out.push(cleaned);
     }
-    out
+    write_atomic(
+        &path,
+        &serde_json::to_vec(&state).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
-
-pub fn load_project_state_unlocked(config_path: &Path, cwd: &str) -> LumenState {
-    let trimmed = cwd.trim();
-    let fresh = || LumenState {
-        cwd: trimmed.to_string(),
-        ..Default::default()
+pub fn project(path: &Path, cwd: &str) -> Result<Project, String> {
+    let mut s: Project = match read(&file(project_file_path(path, cwd))?)? {
+        Some(v) => decode(v)?,
+        None => Project::default(),
     };
-    if let Some(path) = project_file_path(config_path, trimmed) {
-        match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<LumenState>(&bytes) {
-                Ok(mut state) => {
-                    if state.cwd.trim().is_empty() {
-                        state.cwd = trimmed.to_string();
-                    }
-                    return state;
-                }
-                Err(err) => {
-                    let mut state = fresh();
-                    state.load_error = format!(
-                        "Lumen 项目状态文件 {} 解析失败：{err}；已保留原文件并拒绝覆盖",
-                        path.display()
+    if !s.cwd.is_empty() && normalize_cwd(&s.cwd) != normalize_cwd(cwd) {
+        return Err("项目与 Lumen 记录不符".into());
+    }
+    if s.cwd.is_empty() {
+        s.cwd = cwd.to_owned()
+    }
+    Ok(s)
+}
+pub fn save_project(path: &Path, p: &Project) -> Result<(), String> {
+    persist(file(project_file_path(path, &p.cwd))?, json!(p))
+}
+pub fn session(path: &Path, sid: &str, cwd: &str) -> Result<SessionLumenState, String> {
+    let mut s = match read(&file(session_file_path(path, sid))?)? {
+        None => SessionLumenState::default(),
+        Some(v) => {
+            let mut s: SessionLumenState = decode(v.clone())?;
+            if v["schema_version"].as_u64().unwrap_or(1) < 2 {
+                if let Some(goal) = v["goal"].as_str().filter(|g| !g.trim().is_empty()) {
+                    s.summary = format!(
+                        "{}{}原会话目标：{}",
+                        s.summary,
+                        if s.summary.is_empty() { "" } else { "\n" },
+                        goal
                     );
-                    return state;
                 }
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                let mut state = fresh();
-                state.load_error = format!(
-                    "Lumen 项目状态文件 {} 读取失败：{err}；已保留原文件并拒绝覆盖",
-                    path.display()
-                );
-                return state;
+                if !s.summary.is_empty() || !s.requirements.is_empty() {
+                    s.revision = 1;
+                }
+                s.dream_turns = s.summarized_turns;
+            }
+            s
+        }
+    };
+    if !s.session_id.is_empty() && s.session_id != sid {
+        return Err("会话标识与 Lumen 记录不符".into());
+    }
+    if !s.cwd.is_empty() && !cwd.is_empty() && normalize_cwd(&s.cwd) != normalize_cwd(cwd) {
+        return Err("会话与项目不符".into());
+    }
+    s.session_id = sid.to_owned();
+    if s.cwd.is_empty() {
+        s.cwd = cwd.to_owned()
+    }
+    Ok(s)
+}
+pub fn save_session_state_unlocked(path: &Path, s: &SessionLumenState) -> Result<(), String> {
+    persist(file(session_file_path(path, &s.session_id))?, json!(s))
+}
+pub fn rows(dir: Option<PathBuf>) -> Result<Vec<Value>, String> {
+    let dir = file(dir)?;
+    let files = match fs::read_dir(dir) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut out = vec![];
+    for entry in files {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("json") {
+            if let Some(v) = read(&p)? {
+                out.push(v)
             }
         }
     }
-    fresh()
-}
-
-pub fn save_project_state_unlocked(config_path: &Path, state: &LumenState) -> Result<(), String> {
-    if !state.load_error.is_empty() {
-        return Err(state.load_error.clone());
-    }
-    if state.cwd.trim().is_empty() {
-        return Err("项目路径不能为空".to_string());
-    }
-    let Some(path) = project_file_path(config_path, &state.cwd) else {
-        return Ok(());
-    };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建 Lumen 目录失败: {e}"))?;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(state).map_err(|e| format!("序列化 Lumen 状态失败: {e}"))?;
-    write_atomic(&path, &bytes).map_err(|e| format!("写入 Lumen 状态失败: {e}"))
-}
-
-/// Load persisted Lumen state for the given project cwd. Returns an empty
-/// initialized state when no snapshot exists yet.
-pub fn load_project_state(config_path: &Path, cwd: &str) -> LumenState {
-    let _guard = io_lock(config_path).ok();
-    load_project_state_unlocked(config_path, cwd)
-}
-
-/// Persist Lumen state into `<config_dir>/lumen/<hash16>.json`.
-pub fn save_project_state(config_path: &Path, state: &LumenState) -> Result<(), String> {
-    let _guard = io_lock(config_path)?;
-    save_project_state_unlocked(config_path, state)
-}
-
-pub fn load_session_state_unlocked(
-    config_path: &Path,
-    session_id: &str,
-    cwd: &str,
-) -> SessionLumenState {
-    let trimmed_id = session_id.trim();
-    let trimmed_cwd = cwd.trim();
-    let fresh = || SessionLumenState {
-        session_id: trimmed_id.to_string(),
-        cwd: trimmed_cwd.to_string(),
-        ..Default::default()
-    };
-    if let Some(path) = session_file_path(config_path, trimmed_id) {
-        match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<SessionLumenState>(&bytes) {
-                Ok(mut state) => {
-                    if state.session_id.trim().is_empty() {
-                        state.session_id = trimmed_id.to_string();
-                    }
-                    if state.cwd.trim().is_empty() && !trimmed_cwd.is_empty() {
-                        state.cwd = trimmed_cwd.to_string();
-                    }
-                    return state;
-                }
-                Err(err) => {
-                    let mut state = fresh();
-                    state.load_error = format!(
-                        "Lumen 会话状态文件 {} 解析失败：{err}；已保留原文件并拒绝覆盖",
-                        path.display()
-                    );
-                    return state;
-                }
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                let mut state = fresh();
-                state.load_error = format!(
-                    "Lumen 会话状态文件 {} 读取失败：{err}；已保留原文件并拒绝覆盖",
-                    path.display()
-                );
-                return state;
-            }
-        }
-    }
-    fresh()
-}
-
-pub fn save_session_state_unlocked(
-    config_path: &Path,
-    state: &SessionLumenState,
-) -> Result<(), String> {
-    if !state.load_error.is_empty() {
-        return Err(state.load_error.clone());
-    }
-    if state.session_id.trim().is_empty() {
-        return Err("会话 ID 不能为空".to_string());
-    }
-    let Some(path) = session_file_path(config_path, &state.session_id) else {
-        return Err("无效的会话 ID".to_string());
-    };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建会话 Lumen 目录失败: {e}"))?;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(state).map_err(|e| format!("序列化会话 Lumen 状态失败: {e}"))?;
-    write_atomic(&path, &bytes).map_err(|e| format!("写入会话 Lumen 状态失败: {e}"))
-}
-
-/// Load persisted session-level Lumen state for the given session id.
-pub fn load_session_state(config_path: &Path, session_id: &str, cwd: &str) -> SessionLumenState {
-    let _guard = io_lock(config_path).ok();
-    load_session_state_unlocked(config_path, session_id, cwd)
-}
-
-/// Persist session-level Lumen state into `<config_dir>/lumen/sessions/<safe_session_id>.json`.
-pub fn save_session_state(config_path: &Path, state: &SessionLumenState) -> Result<(), String> {
-    let _guard = io_lock(config_path)?;
-    let mut merged = state.clone();
-    let latest = load_session_state_unlocked(config_path, &state.session_id, &state.cwd);
-    // Public writers of manual/auto Lumen state may have loaded an older copy.
-    if latest.aster_checkpoint.is_some() {
-        if latest.aster_checkpoint != merged.aster_checkpoint {
-            for path in latest.files {
-                if !merged.files.contains(&path) {
-                    merged.files.push(path);
-                }
-            }
-        }
-        merged.aster_checkpoint = latest.aster_checkpoint;
-        merged.aureole_prompt = latest.aureole_prompt;
-    }
-    save_session_state_unlocked(config_path, &merged)
+    Ok(out)
 }

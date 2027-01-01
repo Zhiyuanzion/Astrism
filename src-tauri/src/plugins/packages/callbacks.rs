@@ -76,43 +76,49 @@ pub(super) async fn dispatch(
         }
         "session.list" => {
             let cwd = params["cwd"].as_str().map(std::path::Path::new);
-            let sessions = state.agent_sessions.read().await;
-            Ok(Value::Array(sessions.iter().filter(|s|cwd.is_none_or(|dir|dir==std::path::Path::new(&s.cwd))).map(|s|
-                json!({"id":s.id,"cwd":s.cwd,"agent":s.agent,"model":s.model,"title":s.title,"created_ms":s.created_ms,"updated_ms":s.updated_ms})
-            ).collect()))
+            let mut sessions = state.agent_sessions.read().await.clone();
+            let panel_ids: std::collections::HashSet<_> = sessions.iter().map(|s| s.id.clone()).collect();
+            let running = crate::commands::run_control::herdr_running_turns().ok();
+            if params["include_tui"] == true {
+                if let Some(parent) = state.config_path.parent() {
+                    sessions.extend(crate::commands::aureole_agent::tui::sessions(&parent.join("tui_sessions"))?);
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            Ok(Value::Array(sessions.iter().filter(|s|cwd.is_none_or(|dir|dir==std::path::Path::new(&s.cwd)) && seen.insert(s.id.clone())).map(|s| {
+                let updated_ms = if params["include_tui"] == true && crate::commands::aureole_agent::is_native(&s.agent) {
+                    crate::commands::aureole_agent::transcript_modified_ms(&state.config_path, &s.id).unwrap_or(s.updated_ms)
+                } else { s.updated_ms };
+                let running = if panel_ids.contains(&s.id) { running.as_ref().map(|turns| turns.iter().any(|t| t.session_id == s.id)) } else { None };
+                json!({"id":s.id,"cwd":s.cwd,"agent":s.agent,"model":s.model,"title":s.title,"created_ms":s.created_ms,"updated_ms":updated_ms,"running":running})
+            }).collect()))
         }
         "session.history" => {
             let id = field(&params, "session_id")?;
-            let metadata = state
-                .agent_sessions
-                .read()
-                .await
-                .iter()
-                .find(|s| s.id == id)
-                .cloned()
-                .ok_or("会话不存在")?;
+            if params["completed_only"] == true && crate::commands::run_control::herdr_running_turns()?.iter().any(|turn| turn.session_id == id) {
+                return Err("会话仍在运行，下次 Dream 更新".into());
+            }
+            let metadata = state.agent_sessions.read().await.iter().find(|s| s.id == id).cloned();
             let path = state.config_path.clone();
+            let id = id.to_owned();
             tokio::task::spawn_blocking(move || {
+                let metadata = match metadata {
+                    Some(s) => s,
+                    None => crate::commands::aureole_agent::tui::sessions(&path.parent().ok_or("配置目录不存在")?.join("tui_sessions"))?
+                        .into_iter().find(|s| s.id == id).ok_or("会话不存在")?,
+                };
                 let turns = if crate::commands::aureole_agent::is_native(&metadata.agent) {
                     crate::commands::aureole_agent::load(&path, &metadata.id)?
                 } else {
-                    crate::commands::transcripts::load_chat_session_history(
-                        &metadata.agent,
-                        &metadata.cwd,
-                        metadata.agent_session_id.as_deref(),
-                        metadata.created_ms,
-                        None,
-                        None,
-                    )
-                    .ok_or("未找到此会话的转录记录")?
-                    .0
-                    .detail
-                    .turns
+                    let (transcript, page) = crate::commands::transcripts::load_chat_session_history(
+                        &metadata.agent, &metadata.cwd, metadata.agent_session_id.as_deref(),
+                        metadata.created_ms, None, None,
+                    ).ok_or("未找到此会话的转录记录")?;
+                    if page.byte_clipped { return Err("会话转录没有完整读取".into()); }
+                    transcript.detail.turns
                 };
                 serde_json::to_value(turns).map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())?
+            }).await.map_err(|e| e.to_string())?
         }
         "agent.predictFromSession" => super::prediction::callback(state, params).await,
         "gateway.models" => serde_json::to_value(

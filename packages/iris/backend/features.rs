@@ -524,13 +524,23 @@ struct Targets {
     sessions: Vec<(String, Value)>,
     tasks: Vec<(String, Value)>,
 }
+pub(crate) async fn project_memo_with_edits(cwd: &str) -> Value {
+    let (memo, edits) = tokio::join!(
+        service("lumen", "project.state", json!({"cwd":cwd})),
+        service("trail", "project_events", json!({"cwd":cwd}))
+    );
+    let mut state = memo.unwrap_or_default();
+    if !state.is_object() { state = json!({}); }
+    state["edit_attribution"] = edits.unwrap_or_default();
+    state
+}
 impl Targets {
     async fn for_project(cwd: &str) -> Self {
         let (rooms, tasks, sessions, state) = tokio::join!(
             service("swarm-rooms", "collaboration.snapshot", json!({"fields":["swarm_rooms"]})),
             service("stella", "collaboration.snapshot", json!({"fields":["missions"]})),
             host("session.list", json!({"cwd":cwd})),
-            service("lumen", "project.state", json!({"cwd":cwd}))
+            project_memo_with_edits(cwd)
         );
         let canonical = normalize_cwd(cwd);
         let same = |v: &Value| {
@@ -560,7 +570,7 @@ impl Targets {
             }
         }
         Self {
-            state: state.unwrap_or_default(),
+            state,
             rooms,
             tasks: work,
             sessions: sessions
@@ -572,6 +582,27 @@ impl Targets {
                 .collect(),
         }
     }
+}
+fn dirty_paths(root: &Path) -> Vec<String> {
+    let mut command = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let Ok(output) = command.current_dir(root)
+        .args(["--no-optional-locks", "-c", "status.relativePaths=true", "status", "--short", "-z", "--", "."])
+        .output() else { return vec![] };
+    if !output.status.success() { return vec![]; }
+    let mut parts = output.stdout.split(|b| *b == 0);
+    let mut paths = Vec::new();
+    while let Some(part) = parts.next() {
+        if part.len() < 4 { continue; }
+        let renamed = part[..2].contains(&b'R') || part[..2].contains(&b'C');
+        paths.push(String::from_utf8_lossy(part).into_owned());
+        if renamed { let _ = parts.next(); }
+    }
+    paths
 }
 fn action(
     config: &Path,
@@ -709,32 +740,19 @@ fn action(
         }
     };
     let matches = |p: &str| f.evidence.iter().any(|e| e.path == relative(p));
-    let updates: Vec<_> = state["work_trail"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|e| {
-            e["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|v| v.as_str().is_some_and(&matches))
-        })
+    let updates: Vec<_> = state["edit_attribution"]
+        .as_array().into_iter().flatten()
+        .filter(|e| e["path"].as_str().is_some_and(&matches))
         .collect();
-    let dirty: Vec<_> = state["project_status"]["dirty_files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|_| state["project_status"]["branch"] == s.branch)
-        .filter(|p| matches(p.split_once(' ').map_or(*p, |(_, v)| v.trim())))
-        .collect();
+    // Read current Git facts only when the feature detail is requested.
+    let dirty: Vec<_> = dirty_paths(&root).into_iter()
+        .filter(|p| matches(p.get(3..).unwrap_or(""))).collect();
     Ok(
         json!({"scope":s,"revision":rev,"evidence_revision":stamp,"id":fid,
         "title":if overlay.title.is_empty(){&f.title}else{&overlay.title},
         "purpose":if overlay.purpose.is_empty(){&f.purpose}else{&overlay.purpose},
         "provenance":f.provenance,"evidence":evidence,"links":overlay,"trail":updates,
-        "rooms":targets.rooms.iter().map(|(_,v)|v).collect::<Vec<_>>(),"sessions":targets.sessions.iter().map(|(_,v)|v).collect::<Vec<_>>(),"tasks":targets.tasks.iter().map(|(_,v)|v).collect::<Vec<_>>(),"requirements":requirements,"dirty_files":dirty,"status_at":state["project_status"]["updated_at_ms"]}),
+        "rooms":targets.rooms.iter().map(|(_,v)|v).collect::<Vec<_>>(),"sessions":targets.sessions.iter().map(|(_,v)|v).collect::<Vec<_>>(),"tasks":targets.tasks.iter().map(|(_,v)|v).collect::<Vec<_>>(),"requirements":requirements,"dirty_files":dirty,"status_at":now_ms()}),
     )
 }
 pub(crate) fn native_query(

@@ -611,13 +611,13 @@ pub(crate) async fn prepare_turn_context(
         if lumen_disabled {
             "Lumen 插件已禁用"
         } else {
-            "按规范不向 Coding Agent 被动注入 Lumen（仅后台更新状态供 UI 与按需读取）"
+            "备忘录按需读写，不向外部 Agent 自动发送内容"
         },
         None,
     );
 
     // Record Mirage + Context Dedup
-    let memory_block = if let Some(ref mem) = raw_memory {
+    let mut memory_block = if let Some(ref mem) = raw_memory {
         let mem_chars = mem.chars().count();
         let deduped = crate::agent_hooks::dedup_session_turn_context(
             dedup_session_id,
@@ -656,6 +656,10 @@ pub(crate) async fn prepare_turn_context(
         None
     };
 
+    crate::agent_hooks::append_closeout_hint(
+        &mut memory_block, trace, !is_resumed && has_mcp && !dedup_session_id.is_empty()
+            && state.package_registry.tool("lumen_update_state").is_some(),
+    );
     Ok(PreparedTurnContext {
         custom_cmd,
         plugin_cfg,

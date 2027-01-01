@@ -1,13 +1,13 @@
 {
   "id": "lumen",
   "name": "Lumen",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "apiVersion": 2,
   "author": "Astrism",
   "category": "项目状态",
   "icon": "lumen",
   "accent": "blue",
-  "description": "双层 Lumen 工作区状态系统：提供项目级（Git 状态、项目需求、项目轨迹）与会话级（目标、摘要、需求、轨迹）隔离状态，内嵌于侧栏项目头与对话顶栏。",
+  "description": "项目与会话备忘录：Aureole 会话压缩、外部 Agent 按需读写、Mirage Dream 增量汇总项目现状和需求。",
   "permissions": [
     "settings",
     "search",
@@ -25,18 +25,12 @@
     "upsertRequirement",
     "deleteRequirement",
     "setSummary",
-    "recordTrail",
-    "clearTrail",
     "listProjects",
     "previewPrompt",
-    "synthesizeProject",
     "getSessionState",
-    "setSessionGoal",
+    "setSessionSummary",
     "upsertSessionRequirement",
-    "deleteSessionRequirement",
-    "recordSessionTrail",
-    "clearSessionTrail",
-    "synthesizeSession"
+    "deleteSessionRequirement"
   ],
   "events": [
     "lumen-updated"
@@ -46,89 +40,13 @@
   ],
   "fields": [
     {
-      "key": "fill_mode",
-      "label": "状态填充模式",
-      "hint": "选择由 Agent 填写（Aureole 内置工具，其他 Agent 可通过 MCP）、指定模型自动填充，或两者共同维护",
-      "type": "select",
-      "default": "agent",
-      "options": [
-        {
-          "value": "agent",
-          "label": "Agent 自己填写"
-        },
-        {
-          "value": "model",
-          "label": "指定模型自动填写"
-        },
-        {
-          "value": "both",
-          "label": "Agent + 指定模型共同维护"
-        }
-      ]
-    },
-    {
-      "key": "synthesis_provider",
-      "inlineHint": true,
-      "label": "合成提供方",
-      "hint": "输入 Agent ID（已安装的内置或自定义适配器），或 magpie（Astrism 模型网关）、qoder（Qoder CN）、codebuddy。CLI 合成使用独立的持久会话。",
-      "type": "text",
-      "default": "magpie"
-    },
-    {
-      "key": "synthesis_cli_path",
-      "label": "CLI 可执行文件",
-      "hint": "留空使用所选 Agent 已有连接配置，Qoder CN / CodeBuddy 自动发现。指定路径时，程序须支持 print/JSON 与 resume 协议。",
-      "type": "text",
-      "default": ""
-    },
-    {
-      "key": "synthesis_cli_model",
-      "picker": "agent-model",
-      "label": "CLI 模型（可选）",
-      "hint": "只用于 CLI 提供方，按其官方客户端支持的模型名称填写；留空使用 CLI 默认模型。",
-      "type": "text",
-      "default": ""
-    },
-    {
-      "key": "synthesis_model",
-      "label": "Magpie 自动填充模型（留空跟随 Stella 主脑模型）",
-      "hint": "复用 Magpie 模型列表；留空则使用默认模型",
-      "type": "text",
-      "picker": "gateway-model",
-      "default": "",
-      "placeholder": "跟随默认模型"
-    },
-    {
-      "key": "auto_track_git",
-      "label": "后台自动跟踪 Git 状态",
-      "hint": "定期检测当前项目分支、未提交改动和最近提交",
-      "type": "checkbox",
-      "default": true
-    },
-    {
-      "key": "max_trail_items",
-      "label": "工作轨迹最大保留条数",
-      "type": "number",
-      "min": 10,
-      "max": 500,
-      "default": 120
-    },
-    {
       "key": "aster_compaction_percent",
       "label": "Aureole 自动压缩触发比例（%）",
-      "hint": "默认在上下文占用约 60% 时压缩旧消息，保留最近交互。Aureole 首轮建立 Lumen 快照，之后仅在实际压缩后刷新。启用模型自动填写时，只在发生压缩的回合结束后尝试生成摘要。",
+      "hint": "Aureole 在上下文达到指定比例时压缩并更新当前会话摘要。",
       "type": "number",
       "min": 10,
       "max": 95,
       "default": 60
-    },
-    {
-      "key": "max_prompt_chars",
-      "label": "上下文注入最大字符数",
-      "type": "number",
-      "min": 200,
-      "max": 12000,
-      "default": 1500
     }
   ],
   "builtIn": true,

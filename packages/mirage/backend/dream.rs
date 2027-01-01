@@ -161,13 +161,6 @@ pub(super) async fn run(
     let before = read_memory(path)?;
     let started = now_ms();
     let d = collect(settings, &before, force).await?;
-    if !force
-        && before.last_dream_at_ms > 0
-        && d.watermark_ms <= before.last_source_watermark_ms
-        && d.native_watermark_ms <= before.last_native_watermark_ms
-    {
-        return Ok(false);
-    }
     let provider = settings["synthesis_provider"].as_str().unwrap_or("magpie");
     let cli = provider != "magpie";
     let model = if cli {
@@ -181,6 +174,34 @@ pub(super) async fn run(
             .filter(|s| !s.is_empty())
             .unwrap_or(&d.brain_model)
     };
+    // Project-memo progress is independent of Mirage's global memory watermark.
+    // Each Dream gives Lumen one opportunity to reconcile unsummarized session
+    // deltas; Lumen has its own per-session cursor and skips unchanged inputs.
+    let mut lumen_changed = false;
+    if prefer && !model.is_empty() {
+        let inventory = host("plugins.list", json!({})).await?;
+        let enabled = inventory.as_array().into_iter().flatten()
+            .any(|v| v.as_str() == Some("lumen") || v["id"] == "lumen");
+        if enabled {
+            match service("lumen", "dream.sync", json!({"settings":settings,"model":model})).await {
+                Ok(result) => {
+                    lumen_changed = result["sessions_updated"].as_u64().unwrap_or(0) > 0
+                        || result["projects_updated"].as_u64().unwrap_or(0) > 0;
+                    for error in result["errors"].as_array().into_iter().flatten() {
+                        eprintln!("Lumen dream: {error}");
+                    }
+                }
+                Err(error) => eprintln!("Lumen dream: {error}"),
+            }
+        }
+    }
+    if !force
+        && before.last_dream_at_ms > 0
+        && d.watermark_ms <= before.last_source_watermark_ms
+        && d.native_watermark_ms <= before.last_native_watermark_ms
+    {
+        return Ok(lumen_changed);
+    }
     let evidence = !d.rollout_snippets.is_empty()
         || !d.nexus_msgs.is_empty()
         || !d.swarm_msgs.is_empty()

@@ -219,20 +219,6 @@ pub(crate) async fn delegate_via_mcp(
     let plan_step_id = format!("step-{}-t{turn}-mcp-plan", stella_id());
     let plan_now = now_ms();
     ctrl.record_progress(plan_now).await;
-    let mcp_files: Vec<String> = req
-        .tasks
-        .iter()
-        .flat_map(|t| t.files_boundary.iter().cloned())
-        .collect();
-    record_galaxia_trail(
-        state,
-        &req.cwd,
-        "galaxia",
-        &active_agent,
-        "MCP Dispersion 派发",
-        &format!("{goal}（{} 个子任务）", req.tasks.len()),
-        mcp_files,
-    ).await;
     let mut prepared = Vec::with_capacity(req.tasks.len());
     let mut room_concurrency = 0u32;
     edit_state(state, |m| {

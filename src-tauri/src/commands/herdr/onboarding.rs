@@ -437,15 +437,10 @@ pub(crate) async fn send(
                 trace.stage(component, "生成应用上下文", "injected", content.chars().count(), "", Some(content));
             }
         }
-        if !ephemeral && !session.id.trim().is_empty() {
-            if let Some(session_ctx)=crate::agent_hooks::package_context(state,"lumen","session.summary",json!({"session_id":session.id,"cwd":session.cwd})).await? {
-                trace.stage("Lumen · 会话上下文", "生成应用上下文", "injected", session_ctx.chars().count(), "", Some(&session_ctx));
-                memory = Some(match memory {
-                    Some(existing) if !existing.trim().is_empty() => format!("{existing}\n\n{session_ctx}"),
-                    _ => session_ctx,
-                });
-            }
-        }
+        crate::agent_hooks::append_closeout_hint(
+            &mut memory, trace, initial && !ephemeral && transport=="acp" && state.mcp.is_some()
+                && state.package_registry.tool("lumen_update_state").is_some(),
+        );
         (system, memory)
     };
     let mut wire_prompt = prompt.to_owned();

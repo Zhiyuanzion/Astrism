@@ -262,7 +262,7 @@ MCP: galaxia_list_agents, galaxia_disperse, galaxia_handoff, lumen_get_state, lu
 pub const ASTRISM_MCP_TOOLS_PROMPT: &str = "\
 Astrism MCP (`astrism`) tools (full schemas via MCP; use proactively):
 - `galaxia_list_agents` / `galaxia_disperse` / `galaxia_handoff`: inspect agents, split multi-module work, or hand off.
-- `lumen_get_state` / `lumen_update_state`: read or update project/session goals, requirements & work trail.
+- `lumen_get_state` / `lumen_update_state`: read or update project/session memos and requirements on demand.
 - `mirage_search`: search long-term memory beyond the auto-recalled subset.
 - `iris_render` / `iris_edit_intent`: render UI or report file/lines/reason before editing.";
 

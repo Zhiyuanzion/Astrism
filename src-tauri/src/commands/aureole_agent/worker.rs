@@ -192,9 +192,6 @@ pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&A
                     worker.checkpoint=state.package_registry.get("lumen").map(|reg|(reg,session.id.clone(),scope.clone(),turn_id.into()));
                 }
             }
-            Message::Event{event,payload} if event=="compacted"=>{
-                plugins::lumen::on_lifecycle_hook(app,plugins::lumen::AUREOLE_COMPACTED,&session.id,"native",&session.cwd,"",payload["outcome"].as_str().unwrap_or("failed"));
-            }
             Message::Event{..}=>return Err("Unknown Aureole worker event".into()),
             Message::Trace{trace}=>trace_handle.merge_worker_snapshot(trace,stage_prefix),
             Message::RequestSnapshot{context}=>request_snapshot=Some(context),

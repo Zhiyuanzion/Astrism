@@ -13,19 +13,12 @@
       "upsertRequirement",
       "deleteRequirement",
       "setSummary",
-      "recordTrail",
-      "clearTrail",
       "getSessionState",
-      "setSessionGoal",
+      "setSessionSummary",
       "upsertSessionRequirement",
-      "deleteSessionRequirement",
-      "recordSessionTrail",
-      "clearSessionTrail",
-      "synthesizeProject",
-      "synthesizeSession"
+      "deleteSessionRequirement"
     ],
     "services": [
-      "recordTrail",
       "project.summary",
       "session.summary",
       "context.read",
@@ -34,7 +27,8 @@
       "project.state",
       "archiveGraph",
       "lifecycle",
-      "context.config"
+      "context.config",
+      "dream.sync"
     ],
     "host": [
       "plugin.service",
@@ -44,14 +38,12 @@
       "model.chat",
       "model.synthesize",
       "emit"
-    ],
-    "background": true,
-    "activate": true
+    ]
   },
   "tools": [
     {
       "name": "lumen_get_state",
-      "description": "读取指定项目（缺省继承当前会话项目目录）的 Lumen 状态（跨会话滚动项目摘要、Git 实时信息、用户需求、工作轨迹、架构缓存）及压缩提示词摘要。",
+      "description": "按需读取 Lumen 的项目摘要、用户需求及当前会话备忘录。外部 Agent 不会自动注入这些内容。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -71,7 +63,7 @@
     },
     {
       "name": "lumen_update_state",
-      "description": "更新项目级（scope=\"project\"）或会话级（scope=\"session\"）的 Lumen 状态，支持写入现状摘要、会话目标、需求条目（按 id 或标题新增/更新）、下一步/等待事项/关键标识与工作轨迹。主动维护在收到上下文压缩 Hook 时进行；用户明确要求写入时也可直接调用。若用户将 Lumen 设为 model-only 自动填充模式，将返回提示且不覆盖状态。",
+      "description": "写入 Lumen 摘要和用户实际提出的需求。Aureole 压缩时维护会话摘要；外部 Agent 在任务会话结束前按需更新备忘录。只记录有依据的完成状态，不要重复保存内部 Todo/Plan。省略字段不修改。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -81,7 +73,7 @@
               "project",
               "session"
             ],
-            "description": "更新层级：project（默认，项目级）或 session（当前会话级）"
+            "description": "项目或会话层级；有当前会话时默认会话，否则项目。项目级主要由 Mirage Dream 维护。"
           },
           "cwd": {
             "type": "string",
@@ -93,15 +85,11 @@
           },
           "summary": {
             "type": "string",
-            "description": "项目级为跨会话滚动压缩上下文（项目目的、功能、实现方式、架构、约定、缺口），结合旧摘要更新并保留未改变的信息；会话级为当前任务接续摘要。没有变化就省略此字段。"
-          },
-          "goal": {
-            "type": "string",
-            "description": "仅 scope=\"session\" 有效：会话核心目标"
+            "description": "新的完整摘要，保留仍适用的旧信息。会话级记录接续所需的信息；项目级记录整体目的、功能、架构、约定和缺口。"
           },
           "requirements": {
             "type": "array",
-            "description": "待新增或更新的需求列表（按 id 或标题匹配，支持 status: active|done|paused）",
+            "description": "用户实际提出的需求及有依据的进展、完成状态；已有记录通过 id 更新。",
             "items": {
               "type": "object",
               "properties": {
@@ -124,68 +112,12 @@
                 }
               }
             }
-          },
-          "active_work": {
-            "type": "object",
-            "description": "当前任务接续信息，仅更新提供的字段；空字符串或空数组清除对应字段",
-            "properties": {
-              "next_action": {
-                "type": "string"
-              },
-              "waiting_on": {
-                "type": "string"
-              },
-              "key_identifiers": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "trail_entry": {
-            "type": "object",
-            "description": "可选新增一条工作轨迹记录",
-            "properties": {
-              "title": {
-                "type": "string"
-              },
-              "detail": {
-                "type": "string"
-              },
-              "files": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "git",
-                  "edit",
-                  "chat",
-                  "galaxia",
-                  "manual"
-                ]
-              },
-              "actor": {
-                "type": "string"
-              }
-            }
-          },
-          "files": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "仅 scope=\"session\" 有效：追加关联文件路径列表"
           }
         },
         "additionalProperties": false
       },
       "readOnly": false,
-      "confirmation": true
+      "confirmation": false
     }
   ]
 }
