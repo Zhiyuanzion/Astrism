@@ -11,7 +11,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 20px;
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--line, rgba(128, 128, 128, 0.18));
   flex-wrap: wrap;
 }
@@ -78,7 +78,7 @@
 .tr-list {
   border-right: 1px solid var(--line, rgba(128, 128, 128, 0.18));
   overflow-y: auto;
-  padding: 10px;
+  padding: var(--space-2);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -90,7 +90,7 @@
   border: 1px solid var(--line, rgba(128, 128, 128, 0.18));
   background: var(--surface-paper, transparent);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 10px calc(var(--space-2) - 1px);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -143,7 +143,7 @@
 .tr-detail {
   overflow-y: auto;
   min-width: 0;
-  padding: 18px 22px;
+  padding: var(--space-4);
   display: flex;
   flex-direction: column;
   gap: 16px;

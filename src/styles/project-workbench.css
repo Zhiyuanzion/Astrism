@@ -79,7 +79,8 @@
 
 .has-project .harness-main{container:project-main / inline-size}
 @container project-main (width < 420px){
-  .has-project .harness-main .harness-composer-wrap{padding:6px 8px 8px}
+  .has-project .harness-main :is(.herdr-log-box,.harness-composer-wrap){--chat-inline:var(--space-3)}
+  .has-project .harness-main .harness-composer-wrap{padding:6px var(--chat-inline) 8px}
   .has-project .harness-main .harness-composer-card{padding:8px 9px}
   .has-project .harness-main .harness-composer-foot,.has-project .harness-main .composer-foot-left{gap:4px}
 }

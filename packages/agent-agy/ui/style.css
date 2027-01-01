@@ -6,7 +6,7 @@
   max-height: min(540px, 76vh);
 }
 .model-popover.mtp-menu.agy-periodic-popover .model-popover-list {
-  padding: 10px 12px 10px;
+  padding: 6px var(--space-2, 8px);
 }
 
 .agy-pt-shell {
@@ -26,7 +26,7 @@
 
 /* Compact / tight adaptive sizing when side file view narrows the chat stage */
 .model-popover.mtp-menu.agy-periodic-popover.is-compact-pt .model-popover-list {
-  padding: 9px 10px 8px;
+  padding: 6px var(--space-2, 8px);
 }
 .model-popover.mtp-menu.agy-periodic-popover.is-compact-pt .agy-pt-grid {
   gap: 2.5px;
@@ -61,7 +61,7 @@
 }
 
 .model-popover.mtp-menu.agy-periodic-popover.is-tight-pt .model-popover-list {
-  padding: 7px 8px;
+  padding: 6px var(--space-2, 8px);
 }
 .model-popover.mtp-menu.agy-periodic-popover.is-tight-pt .agy-pt-grid {
   gap: 2px;

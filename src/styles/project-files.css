@@ -218,7 +218,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
-  padding: 8px 10px 8px 14px;
+  padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--line);
   flex: none;
 }
@@ -363,14 +363,14 @@
 .pf-chg-dot.is-del { color: var(--danger); }
 
 .pf-toolbar {
-  padding: 8px 10px 6px 12px;
+  padding: var(--space-2) var(--space-2) 6px;
   flex: none;
 }
 .pf-toolbar input {
   width: 100%;
   min-width: 0;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 calc(var(--space-2) - 1px);
   font: 12px var(--font-sans);
   background: var(--surface-input);
   border: 1px solid var(--line);
@@ -384,7 +384,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 2px 6px 6px 8px;
+  padding: 2px var(--space-2) 6px;
 }
 
 .pf-list {
@@ -400,7 +400,7 @@
   gap: 5px;
   width: 100%;
   min-height: 26px;
-  padding: 3px 8px 3px calc(8px + var(--depth, 0) * 14px);
+  padding: 3px var(--space-2) 3px calc(var(--space-2) + var(--depth, 0) * 14px);
   border: none;
   border-radius: 6px;
   background: transparent;

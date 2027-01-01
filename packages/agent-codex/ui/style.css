@@ -5,7 +5,7 @@
   width: min(520px, 88vw);
 }
 .model-popover.mtp-menu.codex-celestial-popover .model-popover-list {
-  padding: 10px 12px 10px;
+  padding: 6px var(--space-2, 8px);
 }
 
 .codex-cel-shell {

@@ -385,16 +385,13 @@ export function mountModelGatewayPage(root, { openMagpie } = {}) {
           <input class="input input-mono" data-url value="${esc(p.url)}" placeholder="https://api.example.com/v1" />
         </label>
 
-        <label class="gw-field">
-          <span>API Key</span>
-          <input class="input input-mono" type="password" data-token autocomplete="off" placeholder="${esc(tokenPlaceholder)}" />
-        </label>
-
-        ${
-          p.hasToken
-            ? `<label class="gw-clear-key"><input type="checkbox" data-clear /> 清除已保存的 API Key</label>`
-            : ""
-        }
+        <div class="gw-field">
+          <div class="gw-key-head">
+            <span>API Key</span>
+            ${p.hasToken ? `<label class="gw-clear-key"><input type="checkbox" data-clear /> 清除已保存的 API Key</label>` : ""}
+          </div>
+          <input class="input input-mono" type="password" data-token aria-label="API Key" autocomplete="off" placeholder="${esc(tokenPlaceholder)}" />
+        </div>
 
         <label class="gw-field">
           <span>补充 / 回退模型 ID（逗号或换行分隔，可选）</span>

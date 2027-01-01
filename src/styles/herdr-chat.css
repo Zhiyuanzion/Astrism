@@ -587,7 +587,9 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior-x: none;
-  padding: 12px 28px 12px 16px;
+  --chat-inline: var(--space-6);
+  scrollbar-gutter: stable both-edges;
+  padding: var(--space-3) calc(var(--chat-inline) - var(--scrollbar-size));
   background: transparent;
   user-select: text;
 }
@@ -710,7 +712,7 @@
 }
 
 .harness-feed {
-  max-width: 860px;
+  max-width: var(--chat-content-width);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -997,7 +999,7 @@
 
 .harness-composer-card {
   width: 100%;
-  max-width: 860px;
+  max-width: var(--chat-content-width, 860px);
   margin: 0 auto;
   background: var(--surface-paper);
   border: 1px solid var(--line-strong);

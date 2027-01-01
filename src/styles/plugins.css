@@ -93,7 +93,7 @@ dialog.plugin-dialog:not([open]) {
   background: var(--surface-rail);
 }
 .plugin-search {
-  padding: 18px 14px 10px;
+  padding: var(--space-3) var(--space-3) var(--space-2);
 }
 .plugin-search input {
   width: 100%;
@@ -136,7 +136,7 @@ dialog.plugin-dialog:not([open]) {
 .plugin-list {
   flex: 1;
   overflow: auto;
-  padding: 3px 10px 15px;
+  padding: 3px var(--space-3) var(--space-4);
 }
 .plugin-list .plugin-message {
   text-align: center;
@@ -145,7 +145,7 @@ dialog.plugin-dialog:not([open]) {
 .plugin-row {
   width: 100%;
   text-align: left;
-  padding: 12px 10px;
+  padding: var(--space-3) var(--space-2);
   margin-block: 3px;
   border-radius: var(--radius-md);
 }
@@ -684,7 +684,7 @@ dialog.plugin-dialog:has(.acp-market) {
 .plugin-market-nav {
   display: flex;
   gap: 4px;
-  padding: 14px 14px 0;
+  padding: var(--space-3) var(--space-3) 0;
 }
 .plugin-market-nav button,
 .plugin-market-categories button {
@@ -713,7 +713,7 @@ dialog.plugin-dialog:has(.acp-market) {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 10px 15px;
+  padding: 0 var(--space-3) var(--space-4);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -722,8 +722,8 @@ dialog.plugin-dialog:has(.acp-market) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 10px;
-  gap: 12px;
+  padding: 9px calc(var(--space-2) + 1px);
+  gap: var(--space-3);
   text-align: left;
   flex: none;
 }
@@ -753,7 +753,7 @@ dialog.plugin-dialog:has(.acp-market) {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 15px;
+  padding: calc(var(--space-4) - 1px);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface-paper);

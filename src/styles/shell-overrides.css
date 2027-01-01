@@ -130,7 +130,7 @@
 .harness-sidebar {
   background: transparent;
   border-right: none;
-  padding: 2px 6px 8px;
+  padding: 2px var(--space-2) var(--space-2);
 }
 
 .harness-workspace {
@@ -183,7 +183,7 @@
   flex-direction: row;
   align-items: center;
   gap: 4px;
-  padding: 2px 4px 6px;
+  padding: 2px 0 6px;
   border-bottom: none;
 }
 
@@ -316,7 +316,7 @@
 
 /* Collapsible Galaxia section: single light header when empty */
 .harness-sidebar .galaxia-sidebar-sec {
-  padding: 2px 2px 4px;
+  padding: 2px 0 4px;
   border-bottom: none;
   max-height: clamp(32px, 16vh, 140px);
 }
@@ -347,7 +347,7 @@
 }
 
 .harness-sidebar .session-list {
-  padding: 2px 2px 8px;
+  padding: 2px 0 var(--space-2);
 }
 
 .harness-sidebar .conv-row {
@@ -408,7 +408,8 @@
 
 /* 8. Active chat bottom composer matches elevated canvas style */
 .harness-composer-wrap {
-  padding: 6px 12px 10px;
+  --chat-inline: var(--space-6);
+  padding: 6px var(--chat-inline) 10px;
   background: transparent;
   border-top: none;
 }

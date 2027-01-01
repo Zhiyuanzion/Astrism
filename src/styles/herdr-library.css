@@ -31,21 +31,21 @@
 .library-icon:hover:not(:disabled), #library-view:hover, .library-footer button:hover, #library-clear:hover,
 .library-icon[data-menu-open], .folder-toggle[data-menu-open] { background:var(--surface-hover); color:var(--ink); }
 .library-icon:focus-visible, .library-picker button:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
-.harness-sidebar .folder-section-head { padding:6px 7px 3px; }
+.harness-sidebar .folder-section-head { padding:6px 0 3px; }
 .harness-sidebar .folder-head-actions { gap:1px; }
 .harness-sidebar .folder-head-actions button { color:var(--ink-muted); }
-#library-view { font-weight:600; color:var(--ink-soft); white-space:nowrap; gap:3px; }
+#library-view { padding-inline:var(--space-2); font-weight:600; color:var(--ink-soft); white-space:nowrap; gap:3px; }
 .folder-bulk-toggle span { display:none; }
 #library-clear { margin:2px 10px 5px; align-self:flex-start; height:24px; }
 #library-clear, #library-filter[aria-pressed=true], #library-activity[aria-pressed=true] { color:var(--blue); background:var(--surface-selected); }
 .sidebar-quota-dock {
   --quota-scale: 1;
   container-type: inline-size;
-  width: calc(100% - 14px);
-  max-width: calc(100% - 14px);
+  width: 100%;
+  max-width: 100%;
   box-sizing: border-box;
-  margin: 6px 7px;
-  padding: calc(8px * var(--quota-scale)) 10px;
+  margin: 6px 0;
+  padding: calc(8px * var(--quota-scale)) var(--space-2);
   display: flex;
   flex-direction: column;
   gap: calc(5px * var(--quota-scale));
@@ -313,13 +313,13 @@
   display: none !important;
 }
 
-.library-footer { padding:6px 8px; display:flex; gap:3px; align-items:center; border-top:1px solid var(--line); }
+.library-footer { padding:6px 0; display:flex; gap:3px; align-items:center; border-top:1px solid var(--line); }
 .library-footer button { height:30px; }
 .library-footer .library-icon { margin-left:auto; }
 .library-footer span:not(:empty) { color:var(--ink-muted); font:11px var(--font-mono); }
 .library-footer span:empty { display:none; }
 #library-activity span:not(:empty) { color:var(--blue); }
-#herdr-session-list { overflow-x:hidden; overscroll-behavior:contain; scrollbar-gutter:stable; padding-right:2px; }
+#herdr-session-list { overflow-x:hidden; overscroll-behavior:contain; scrollbar-gutter:stable; padding-right:0; }
 #herdr-session-list .folder-group, .chat-line, .folder-items, .folder-header { min-width:0; }
 .harness-sidebar .folder-toggle .folder-name { flex:0 1 auto; min-width:0; max-width:100%; }
 .folder-header > .library-icon { width:24px; height:25px; }

@@ -78,6 +78,14 @@
   --shadow-lift: 0 14px 36px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.07);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
+  /* Shared spacing: a panel edge and its content inset. */
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --scrollbar-size: 5px;
+  --chat-content-width: 860px;
+
   /* Layout Dimensions */
   --topbar-height: 34px;
   --rail-width: 42px;

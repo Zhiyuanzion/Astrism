@@ -580,11 +580,15 @@ export function createGatewayUsageController(hostEl, { onPeriodChange, onClearUs
             <strong style="font-size:14px;font-weight:600;color:var(--ink);">活动热力图 · 全年记录</strong>
             <div class="gw-um-activity-tabs" role="tablist" aria-label="活动视图">
               <select class="input" data-um-year aria-label="年份">${activity.years.map(y=>`<option value="${y}" ${y === activity.year ? "selected" : ""}>${y} 年</option>`).join("")}</select>
-              <button type="button" class="gw-um-act-tab ${state.activityMetric === "tokens" ? "is-active" : ""}" data-um-metric="tokens">Token</button>
-              <button type="button" class="gw-um-act-tab ${state.activityMetric === "calls" ? "is-active" : ""}" data-um-metric="calls">调用</button>
-              <button type="button" class="gw-um-act-tab ${state.activityMode === "daily" ? "is-active" : ""}" data-um-act="daily" role="tab">每天</button>
-              <button type="button" class="gw-um-act-tab ${state.activityMode === "weekly" ? "is-active" : ""}" data-um-act="weekly" role="tab">每周</button>
-              <button type="button" class="gw-um-act-tab ${state.activityMode === "cumulative" ? "is-active" : ""}" data-um-act="cumulative" role="tab">累计总量</button>
+              <div class="tab-group" role="group" aria-label="活动指标">
+                <button type="button" class="gw-um-act-tab ${state.activityMetric === "tokens" ? "is-active" : ""}" data-um-metric="tokens">Token</button>
+                <button type="button" class="gw-um-act-tab ${state.activityMetric === "calls" ? "is-active" : ""}" data-um-metric="calls">调用</button>
+              </div>
+              <div class="tab-group" role="group" aria-label="活动粒度">
+                <button type="button" class="gw-um-act-tab ${state.activityMode === "daily" ? "is-active" : ""}" data-um-act="daily" role="tab">每天</button>
+                <button type="button" class="gw-um-act-tab ${state.activityMode === "weekly" ? "is-active" : ""}" data-um-act="weekly" role="tab">每周</button>
+                <button type="button" class="gw-um-act-tab ${state.activityMode === "cumulative" ? "is-active" : ""}" data-um-act="cumulative" role="tab">累计总量</button>
+              </div>
             </div>
           </div>
           <div style="overflow-x:auto;">${activity.html}</div>
