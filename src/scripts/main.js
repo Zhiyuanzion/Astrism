@@ -1,3 +1,4 @@
+import { initRemoteSettings } from "./views/remote-settings.js";
 import { agentAvatarUrl } from "../plugins/agents/shared.js";
 import { installHeadPortraits } from "./views/gijinka-card.js";
 import { initBridge } from "./views/bridge.js";
@@ -239,6 +240,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
             </div>
           </form>
           <div class="dsh-row dsh-row-block" id="settings-updater-host"></div>
+          <div class="dsh-row dsh-row-block" id="settings-remote-host"></div>
           <div class="dsh-row about-card">
             <div class="about-brand">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -263,6 +265,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
   `;
 
   initChatDisplay(container.querySelector("#settings-chat-display"));
+  const refreshRemote = initRemoteSettings(container.querySelector("#settings-remote-host"));
   const form = container.querySelector("#settings-form");
   const saveBtn = container.querySelector("#settings-save-btn");
   const resetBtn = container.querySelector("#settings-reset-btn");
@@ -285,6 +288,7 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
       pane.classList.toggle("is-hidden", pane.dataset.spane !== target);
     }
     if (target === "agents") loadAgents();
+    if (target === "core") refreshRemote();
   });
 
   const modeToggle = document.getElementById("interface-mode-toggle");

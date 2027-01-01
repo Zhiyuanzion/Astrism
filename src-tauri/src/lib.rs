@@ -1,4 +1,5 @@
 mod agent_hooks;
+mod remote;
 #[cfg(test)]
 mod regression_tests;
 pub mod worktrees;
@@ -330,6 +331,7 @@ pub fn run() {
 
             app.manage(agent_hooks::Hooks::new(config_dir.join("agent-hooks.json")));
             app.manage(commands::project_terminal::Terminals::default());
+            app.manage(remote::RemoteHost::default());
             let mcp = match tauri::async_runtime::block_on(
                 mcp_bridge::McpBridge::start_for_app(app.handle().clone()),
             ) {
@@ -548,6 +550,10 @@ pub fn run() {
             plugins::packages::plugin_package_remove,
             plugins::packages::plugin_package_set_enabled,
             herdr_agent_list,
+            remote::remote_status,
+            remote::remote_start,
+            remote::remote_stop,
+            remote::remote_set_projects,
             herdr_list_agents,
             herdr_set_agent_enabled,
             commands::herdr::agent_adapter_guide,

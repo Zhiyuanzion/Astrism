@@ -51,3 +51,8 @@ src/plugins/magpie/preview.js
 
 # Python smoke test bytecode
 __pycache__/
+
+# Android companion build outputs
+/remote/android/.gradle/
+/remote/android/**/build/
+/remote/android/local.properties

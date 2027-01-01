@@ -1,0 +1,19 @@
+plugins { id "com.android.application" }
+android {
+    namespace "com.astrism.remote"
+    compileSdk 35
+    defaultConfig {
+        applicationId "com.astrism.remote"
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName "0.1.0"
+    }
+    sourceSets.main.res.srcDir(layout.buildDirectory.dir("generated/astrism-icons"))
+}
+tasks.register("copyAstrismIcon", Copy) {
+    from(rootProject.file("../../src-tauri/icons/icon.png"))
+    into(layout.buildDirectory.dir("generated/astrism-icons/drawable"))
+    rename { "astrism_icon.png" }
+}
+tasks.named("preBuild").configure { dependsOn("copyAstrismIcon") }

@@ -1,0 +1,17 @@
+{
+  "name": "Astrism Remote",
+  "short_name": "Astrism",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#f5f7fc",
+  "background_color": "#f5f7fc",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
