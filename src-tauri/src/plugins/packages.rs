@@ -248,7 +248,25 @@ fn public_settings(cfg: &super::PluginConfig, m: &Value) -> Value {
     out
 }
 #[tauri::command]
-pub async fn plugin_package_catalog(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+pub async fn plugin_package_catalog(
+    state: State<'_, AppState>,
+    online: Option<bool>,
+) -> Result<Vec<Value>, String> {
+    // Keep offline startup local. The marketplace requests the independent
+    // platform catalog only when it is opened or refreshed.
+    if online.unwrap_or(false) {
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let url = format!(
+            "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/main/catalog/{platform}.json"
+        );
+        let bytes = astrism_plugin_host::fetch(&state.http, &store(&state)?.dist, &url).await?;
+        let catalog: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if catalog["apiVersion"] != json!(2) {
+            return Err("Unsupported marketplace catalog version".into());
+        }
+        return catalog["packages"].as_array().cloned()
+            .ok_or_else(|| "Invalid marketplace catalog".into());
+    }
     let path = store(&state)?.dist.join("plugins/catalog.json");
     let bytes = match tokio::fs::read(path).await {
         Ok(bytes) => bytes,

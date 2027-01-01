@@ -39,7 +39,7 @@ function marketCard(item) {
     ${item.def.catalog?.discovery?.card || ""}
     <button type="button" class="plugin-market-title" ${details}>
       ${badge(m)}
-      <span><strong>${esc(m.name)}</strong><small>${esc(categoryOf(item))} · ${esc(sourceOf(item))}</small></span>
+      <span><strong>${esc(m.name)}</strong></span>
     </button>
     <p title="${esc(m.description)}">${esc(m.description)}</p>
     <div class="plugin-market-foot">
@@ -239,6 +239,7 @@ export function initPluginPanel(container, host) {
   container.innerHTML = `<div class="view-header">
     <div class="view-title-group"><span class="view-title">插件市场</span><small data-total></small></div>
     <div class="plugin-actions">
+      <button type="button" class="btn btn-sm" data-action="refresh-catalog" title="刷新插件市场">↻</button>
       <button type="button" class="btn btn-sm" data-action="add-agent">ACP 官方目录</button>
       <button type="button" class="btn btn-sm" data-action="download-package">从网址安装</button>
       <button type="button" class="btn btn-sm btn-primary" data-action="import">＋ 导入插件</button>
@@ -309,6 +310,8 @@ export function initPluginPanel(container, host) {
     }
   }
   function render(force = false) {
+    q('[data-action="refresh-catalog"]').hidden = !isTauriEnv();
+    q('[data-action="refresh-catalog"]').disabled = host.loading;
     q('[data-action="add-agent"]').disabled = host.loading;
     q('[data-action="import"]').disabled = host.loading;
     q('[data-action="download-package"]').hidden = !isTauriEnv();
@@ -569,6 +572,7 @@ export function initPluginPanel(container, host) {
     }
   }
   function show(id, initialTab = "settings") {
+    void host.refreshCatalog().catch(console.warn);
     if (id && host.get(id) && !host.get(id).installed) {
       page = "discover";
       category = "";
@@ -863,7 +867,7 @@ export function initPluginPanel(container, host) {
         if (!candidate?.installed) {
           if (!candidate || candidate.incompatible) return;
           prompt(candidate.manifest.name, `<p>${esc(candidate.manifest.description)}</p>
-            <p class="plugin-hint">安装后可在插件市场管理。</p>`, "下载插件", async () => {
+            <p class="plugin-hint">v${esc(candidate.manifest.version)} · ${esc(sourceOf(candidate))} · ${esc(candidate.manifest.author)}</p>`, "下载插件", async () => {
               const next = await host.installManaged(candidate.id);
               dialog.close();
               if (next.installed) show(next.id, "overview");
@@ -910,6 +914,10 @@ export function initPluginPanel(container, host) {
         return;
       }
       switch (action) {
+        case "refresh-catalog":
+          b.disabled = true;
+          try { await host.refreshCatalog(); render(true); } finally { b.disabled = false; }
+          break;
         case "add-agent":
           addAgent(search.value.trim());
           break;

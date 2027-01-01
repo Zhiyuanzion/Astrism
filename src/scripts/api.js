@@ -1182,7 +1182,7 @@ export const api = {
   pluginConfigure: (id, {enabled = null, settings = null}) =>
     invokeCmd("plugin_configure", {id,enabled,settings}),
   pluginInvoke: (id, command, params = {}) => invokeCmd("plugin_invoke", {id,command,params}),
-  pluginPackageCatalog: () => invokeCmd("plugin_package_catalog"),
+  pluginPackageCatalog: (online = false) => invokeCmd("plugin_package_catalog", { online }),
   pluginPackageList: () => invokeCmd("plugin_package_list"),
   pluginPackageInstall: (source) => invokeCmd("plugin_package_install", { source }),
   pluginPackageFetch: (url) => invokeCmd("plugin_package_fetch", { url }),

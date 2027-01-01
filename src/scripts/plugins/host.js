@@ -62,6 +62,49 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
     changed(item);
   }
   const catalog = new Map();
+  const bundledCatalog = new Map();
+  let remoteOfferIds = new Set();
+  let catalogRefresh;
+  function refreshCatalog() {
+    if (!isTauriEnv() || loading) return Promise.resolve();
+    if (catalogRefresh) return catalogRefresh;
+    catalogRefresh = (async () => {
+      const rows = await api.pluginPackageCatalog(true);
+      const incoming = new Map();
+      for (const row of rows) {
+        try {
+          if (new URL(row.packageUrl).protocol !== "https:") continue;
+          const offer = { ...row, firstInstall: false };
+          validateManifest({ apiVersion: API_VERSION, permissions: [], commands: [], ...offer });
+          incoming.set(offer.id, offer);
+        } catch (e) {
+          console.warn("Invalid marketplace offer", row?.id, e);
+        }
+      }
+      // A refresh only changes offers, never installed code or enablement.
+      for (const id of new Set([...remoteOfferIds, ...incoming.keys()])) {
+        const current = entries.get(id);
+        if (current?.busy) { if (remoteOfferIds.has(id)) incoming.set(id, catalog.get(id)); continue; }
+        const bundled = bundledCatalog.get(id);
+        const next = bundled?.firstInstall ? bundled : incoming.get(id) ?? bundled;
+        if (current?.installed) {
+          if (current.def.installedPackage) {
+            if (next) { catalog.set(id, next); current.downloadable = true; }
+            else { catalog.delete(id); current.downloadable = false; }
+          }
+          continue;
+        }
+        if (current) entries.delete(id);
+        if (next) {
+          catalog.set(id, next);
+          try { registerOffer(next); } catch (e) { console.warn("Invalid marketplace offer", id, e); }
+        } else catalog.delete(id);
+      }
+      remoteOfferIds = new Set(incoming.keys());
+      changed(null);
+    })().finally(() => { catalogRefresh = null; });
+    return catalogRefresh;
+  }
   function register(def, native = {}) {
     const manifest = validateManifest(def.manifest),
       { id } = manifest;
@@ -655,7 +698,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       api.pluginPackageList().catch(e => { console.warn("无法读取本机插件注册表", e); return null; }),
       api.pluginList().catch(e => { console.warn("无法读取插件设置", e); return []; }),
     ]) : [[], null, []];
-    for (const offer of available) catalog.set(offer.id, offer);
+    for (const offer of available) { catalog.set(offer.id, offer); bundledCatalog.set(offer.id, offer); }
     for (const record of installed || []) {
       try { register(installedDefinition(record), native.find(p => p.id === record.id)); markFirstInstall(record.id); }
       catch (e) { console.warn("无法加载已安装插件", record.id, e); }
@@ -776,6 +819,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
   }
   return {
     start,
+    refreshCatalog,
     open,
     install,
     installManaged,
