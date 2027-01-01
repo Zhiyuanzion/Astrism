@@ -57,18 +57,18 @@ jobs:
       - name: Fetch published marketplace bootstrap
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
-        env:
-          MARKET_TAG: ${{ github.ref_name }}
         run: |
-          $base = "https://github.com/Zhiyuanzion/Astrism-Plugins/releases/download/$env:MARKET_TAG"
+          $catalogUrl = "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/HEAD/catalog/windows-x86_64.json"
+          $catalog = Invoke-RestMethod $catalogUrl -Headers @{"Cache-Control"="no-cache"}
+          $bootstrap = $catalog.bootstrap
+          if ($catalog.apiVersion -ne 2 -or -not $bootstrap.url -or -not $bootstrap.sha256) {
+            throw "Marketplace bootstrap is not published."
+          }
           $zip = "astrism-plugins-windows-x64-bootstrap.zip"
           New-Item -ItemType Directory -Force -Path dist/installer | Out-Null
-          Invoke-WebRequest "$base/$zip" -OutFile "dist/$zip"
-          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile "dist/market-SHA256SUMS.txt"
-          $line = Get-Content "dist/market-SHA256SUMS.txt" | Where-Object { $_.EndsWith("  $zip") } | Select-Object -First 1
-          if (-not $line) { throw "Marketplace release does not contain the bootstrap checksum." }
-          $expected = ($line -split '\s+')[0]
-          if ((Get-FileHash "dist/$zip" -Algorithm SHA256).Hash -ne $expected) { throw "Marketplace bootstrap checksum mismatch." }
+          Invoke-WebRequest $bootstrap.url -OutFile "dist/$zip"
+          if ((Get-FileHash "dist/$zip" -Algorithm SHA256).Hash -ne $bootstrap.sha256) { throw "Marketplace bootstrap checksum mismatch." }
+          Write-Host "Using verified marketplace bootstrap: $($bootstrap.url)"
           Expand-Archive -LiteralPath "dist/$zip" -DestinationPath dist/installer
           $resources = @{"../dist/installer/plugins/"="plugins/"}
           @{bundle=@{resources=$resources}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
