@@ -303,8 +303,7 @@ pub async fn plugin_package_fetch(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<String, String> {
-    String::from_utf8(astrism_plugin_host::fetch(astrism_plugin_host::download_client(), &store(&state)?.dist, &url).await?)
-        .map_err(|e| e.to_string())
+    astrism_plugin_host::fetch_manifest(astrism_plugin_host::download_client(), &store(&state)?.dist, &url).await
 }
 async fn install_package(
     app: AppHandle, state: &AppState, source: String, bundle: Option<PackageBundle>,

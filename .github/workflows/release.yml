@@ -54,33 +54,27 @@ jobs:
       - name: Build Aureole console executable
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
 
-      - name: Fetch published marketplace bootstrap
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $catalogUrl = "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/HEAD/catalog/windows-x86_64.json"
-          $catalog = Invoke-RestMethod $catalogUrl -Headers @{"Cache-Control"="no-cache"}
-          $bootstrap = $catalog.bootstrap
-          if ($catalog.apiVersion -ne 2 -or -not $bootstrap.url -or -not $bootstrap.sha256) {
-            throw "Marketplace bootstrap is not published."
-          }
-          $zip = "astrism-plugins-windows-x64-bootstrap.zip"
-          New-Item -ItemType Directory -Force -Path dist/installer | Out-Null
-          Invoke-WebRequest $bootstrap.url -OutFile "dist/$zip"
-          if ((Get-FileHash "dist/$zip" -Algorithm SHA256).Hash -ne $bootstrap.sha256) { throw "Marketplace bootstrap checksum mismatch." }
-          Write-Host "Using verified marketplace bootstrap: $($bootstrap.url)"
-          Expand-Archive -LiteralPath "dist/$zip" -DestinationPath dist/installer
-          $resources = @{"../dist/installer/plugins/"="plugins/"}
-          @{bundle=@{resources=$resources}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
+      - name: Checkout plugin marketplace
+        uses: actions/checkout@v4
+        with:
+          repository: Zhiyuanzion/Astrism-Plugins
+          ref: main
+          path: marketplace
+          persist-credentials: false
 
-      - name: Prepare local packages for manual build
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - name: Prepare default plugin directories
         shell: pwsh
         run: |
-          node tools/package-runtime.mjs --out dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $resources = @{"../dist/plugins/"="plugins/"}
-          @{bundle=@{resources=$resources}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
+          $catalog = Get-Content marketplace/catalog/windows-x86_64.json -Raw | ConvertFrom-Json
+          New-Item -ItemType Directory -Force -Path dist/installer/plugins/packages | Out-Null
+          foreach ($plugin in $catalog.packages) {
+            if ($plugin.firstInstall) {
+              Copy-Item -LiteralPath "marketplace/packages/$($plugin.id)" -Destination "dist/installer/plugins/packages/$($plugin.id)" -Recurse
+              $plugin.packageUrl = "astrism-dist:plugins/packages/$($plugin.id)/package.hub.json"
+            }
+          }
+          $catalog | ConvertTo-Json -Depth 100 | Set-Content dist/installer/plugins/catalog.json -Encoding utf8
+          @{bundle=@{resources=@{"../dist/installer/plugins/"="plugins/"}}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
 
       - name: Build Tauri installers (MSI & NSIS)
         working-directory: src-tauri
@@ -94,7 +88,7 @@ jobs:
 
           $exe = "src-tauri/target/release/astrism.exe"
           $worker = "src-tauri/target/release/aureole.exe"
-          $pluginDir = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "dist/installer/plugins" } else { "dist/plugins" }
+          $pluginDir = "dist/installer/plugins"
           Compress-Archive -Path $exe, $worker, $pluginDir -DestinationPath "$out/astrism-aureole-windows-x64-portable.zip"
           Copy-Item $worker "$out/aureole.exe"
 

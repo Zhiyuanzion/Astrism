@@ -309,6 +309,45 @@ pub fn download_client() -> &'static reqwest::Client {
 }
 
 /// An offline distribution contains a separate catalog next to its binaries.
+/// Resolve files belonging to the manifest's directory, for both a remote
+/// marketplace directory and a copy bundled with the desktop application.
+fn package_file_url(manifest_url: &str, path: &str) -> Result<String, String> {
+    if !relative(path) { return Err(format!("Invalid package file path: {path}")); }
+    if manifest_url.starts_with("astrism-dist:") {
+        let (dir, _) = manifest_url.rsplit_once('/').ok_or("Missing package directory")?;
+        return Ok(format!("{dir}/{path}"));
+    }
+    reqwest::Url::parse(manifest_url).and_then(|base| base.join(path))
+        .map(|url| url.to_string()).map_err(|e| e.to_string())
+}
+
+/// Directory manifests list ordinary editable files. Materialize them into the
+/// same package value that the existing Store installs; no archive is needed.
+pub async fn fetch_manifest(http: &reqwest::Client, dist: &Path, url: &str) -> Result<String, String> {
+    let bytes = fetch(http, dist, url).await?;
+    let mut manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    for field in ["files", "assets"] {
+        let Some(paths) = manifest[field].as_array().cloned() else { continue; };
+        let mut files = serde_json::Map::new();
+        for path in paths {
+            let path = path.as_str().ok_or("Expected package file path")?;
+            let bytes = fetch(http, dist, &package_file_url(url, path)?).await?;
+            let value = if field == "assets" { STANDARD.encode(bytes) }
+                else { String::from_utf8(bytes).map_err(|e| e.to_string())? };
+            files.insert(path.to_owned(), Value::String(value));
+        }
+        manifest[field] = Value::Object(files);
+    }
+    if let Some(artifacts) = manifest.get_mut("backend").and_then(|b| b.get_mut("artifacts")).and_then(Value::as_object_mut) {
+        for artifact in artifacts.values_mut() {
+            if let Some(path) = artifact["url"].as_str() {
+                if relative(path) { artifact["url"] = Value::String(package_file_url(url, path)?); }
+            }
+        }
+    }
+    serde_json::to_string(&manifest).map_err(|e| e.to_string())
+}
+
 pub async fn fetch(http: &reqwest::Client, dist: &Path, url: &str) -> Result<Vec<u8>, String> {
     if let Some(rel) = url.strip_prefix("astrism-dist:") {
         if !relative(rel) {
