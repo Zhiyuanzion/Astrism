@@ -80,10 +80,12 @@ export function mountKimiStaffEffort(host, { onEffort }) {
         <line class="kimi-staff-bar" x1="256" y1="6" x2="256" y2="38"/>
         <line class="kimi-staff-bar is-end" x1="259" y1="6" x2="259" y2="38"/>
       </svg>
-      <div class="kimi-staff-progress" aria-hidden="true"><i></i></div>
+      <div class="kimi-staff-progress" aria-hidden="true">
+        <i><svg class="kimi-staff-melody" viewBox="0 0 400 44" preserveAspectRatio="xMinYMid slice"><g class="kimi-melody-notes"></g></svg></i>
+      </div>
       <span class="kimi-staff-clef" aria-hidden="true">${gcClefMarkup}</span>
       <div class="kimi-staff-stops">
-        ${steps.map((step, idx) => `<button type="button" role="radio" aria-checked="false" data-orbit-index="${idx}" data-staff-tier="${step.tier}" class="kimi-staff-note"><i class="kimi-staff-dot"></i><span class="kimi-note-glyph">${svg(step.shape)}</span></button>`).join("")}
+        ${steps.map((step, idx) => `<button type="button" role="radio" aria-checked="false" data-orbit-index="${idx}" data-staff-tier="${step.tier}" class="kimi-staff-note"><i class="kimi-staff-dot"></i><span class="kimi-note-passed" aria-hidden="true">${svg(step.shape)}</span><span class="kimi-note-glyph">${svg(step.shape)}</span></button>`).join("")}
       </div>
       <div class="kimi-staff-labels" aria-hidden="true">
         ${steps.map(step => `<span data-staff-label>${step.zh}</span>`).join("")}
@@ -102,6 +104,68 @@ export function mountKimiStaffEffort(host, { onEffort }) {
 
   const visibleIndices = (levels) => steps.map((s, i) => (levels.includes(s.value) ? i : -1)).filter(i => i >= 0);
 
+  const melodySvg = host.querySelector(".kimi-staff-melody");
+  const melodyGroup = host.querySelector(".kimi-melody-notes");
+  const MELODY_QUARTERS = [30, 26, 22, 34, 26, 30, 18, 26, 22, 30];
+  const MELODY_PAIRS = [[30, 26], [26, 22], [34, 30], [22, 26], [30, 34], [26, 30]];
+  let melodyKey = "";
+  let melodyBeat = 0;
+  let melodyQuarter = 0;
+  let melodyPair = 0;
+
+  const melodyNoteMarkup = (x, y) => {
+    const sx = (x + 2.55).toFixed(2);
+    const tipY = Math.max(7, y - 13).toFixed(2);
+    return `<ellipse cx="${x.toFixed(2)}" cy="${y}" rx="2.8" ry="1.95" transform="rotate(-20 ${x.toFixed(2)} ${y})" stroke="none"/>` +
+      `<path d="M${sx} ${y - 0.4}V${tipY}" fill="none" stroke-width="1.3"/>`;
+  };
+
+  const renderMelody = (m) => {
+    if (!m || !m.centers) return;
+    const vis = visibleIndices(state.levels).filter(i => m.centers.has(i));
+    const key = m.width.toFixed(1) + "|" + vis.map(i => m.centers.get(i).toFixed(1)).join(",");
+    if (key === melodyKey) return;
+    melodyKey = key;
+    melodySvg.setAttribute("viewBox", `0 0 ${Math.max(1, m.width.toFixed(2))} 44`);
+    melodyBeat = 0;
+    melodyQuarter = 0;
+    melodyPair = 0;
+    const html = [];
+    let prev = 30;
+    for (const idx of vis) {
+      const cx = m.centers.get(idx);
+      const a = prev, b = cx - 18;
+      const L = b - a;
+      if (L >= 18) {
+        const beats = Math.max(1, Math.min(12, Math.floor(L / 21)));
+        const step = L / beats;
+        for (let k = 0; k < beats; k++) {
+          const bx = a + (k + 0.5) * step;
+          const beatIdx = melodyBeat++;
+          const gClass = ["a", "b", "c", "d"][beatIdx % 4];
+          if (beatIdx % 2 === 1 || step < 21) {
+            html.push(`<g class="kimi-melody-g ${gClass}">${melodyNoteMarkup(bx, MELODY_QUARTERS[melodyQuarter++ % MELODY_QUARTERS.length])}</g>`);
+          } else {
+            const [y1, y2] = MELODY_PAIRS[melodyPair++ % MELODY_PAIRS.length];
+            const x1 = bx - 5.8, x2 = bx + 5.8;
+            const sx1 = (x1 + 2.55).toFixed(2), sx2 = (x2 + 2.55).toFixed(2);
+            const beamY = Math.max(7, Math.min(y1, y2) - 13).toFixed(2);
+            const stems = `<path d="M${sx1} ${y1 - 0.4}V${beamY}M${sx2} ${y2 - 0.4}V${beamY}" fill="none" stroke-width="1.3"/>` +
+              `<path d="M${sx1} ${beamY}L${sx2} ${beamY}" fill="none" stroke-width="2.4"/>`;
+            html.push(
+              `<g class="kimi-melody-g ${gClass}">` +
+              `<ellipse cx="${x1.toFixed(2)}" cy="${y1}" rx="2.8" ry="1.95" transform="rotate(-20 ${x1.toFixed(2)} ${y1})" stroke="none"/>` +
+              `<ellipse cx="${x2.toFixed(2)}" cy="${y2}" rx="2.8" ry="1.95" transform="rotate(-20 ${x2.toFixed(2)} ${y2})" stroke="none"/>` +
+              stems + `</g>`
+            );
+          }
+        }
+      }
+      prev = cx + 18;
+    }
+    melodyGroup.innerHTML = html.join("");
+  };
+
   let lastMetrics = null;
   const measureLayout = () => {
     const sr = staff.getBoundingClientRect();
@@ -118,12 +182,13 @@ export function mountKimiStaffEffort(host, { onEffort }) {
 
   const updateProgress = (layout = null) => {
     const { levels, effort } = state;
+    const m = layout || measureLayout() || (lastMetrics && visibleIndices(levels).every(i => lastMetrics.centers.has(i)) ? lastMetrics : null);
+    renderMelody(m);
     const saved = steps.findIndex(s => s.value === effort && levels.includes(effort));
     if (saved < 0) {
       staff.style.setProperty("--staff-progress", "0%");
       return;
     }
-    const m = layout || measureLayout() || (lastMetrics && visibleIndices(levels).every(i => lastMetrics.centers.has(i)) ? lastMetrics : null);
     if (!m || !m.centers.has(saved)) return;
     const pct = (m.centers.get(saved) / m.width) * 100;
     staff.style.setProperty("--staff-progress", `${pct.toFixed(2)}%`);
