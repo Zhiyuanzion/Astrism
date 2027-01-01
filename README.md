@@ -62,6 +62,12 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 
 <div align="center">
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/codex-picker-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/codex-picker-light.webp">
+    <img src="docs/screenshots/codex-picker-light.webp" alt="Codex 天体模型家族选择器与思考强度" width="640">
+  </picture>
+  <p><small>Codex · 天体模型家族与思考强度 · 实际界面演示数据</small></p>
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/gemini-picker-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/gemini-picker-light.webp">
     <img src="docs/screenshots/gemini-picker-light.webp" alt="Antigravity 的 Gemini 周期表模型选择器与粒子能级思考强度" width="760">
