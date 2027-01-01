@@ -2,7 +2,7 @@
 //! process is required. CLI metadata is separate from desktop panel records.
 mod env;
 mod screen;
-use screen::{ContextInfo, Message};
+use screen::{ConfirmDecision, ContextInfo, Message};
 use super::{load, run_inner_policy, user_input, RunPolicy};
 use crate::{
     agent_hooks::Hooks,
@@ -13,15 +13,19 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, LazyLock, Mutex, atomic::AtomicBool},
 };
 use tokio::sync::{oneshot, RwLock};
 
+static SESSION_GRANTS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+const DEFAULT_SESSION_TITLE: &str = "Aureole terminal";
+
 const HELP: &str = "Aureole terminal\n\
-Usage: aureole [--plain] [--model MODEL] [-C PROJECT] [--thinking LEVEL] [--permission confirm|readonly|acceptEdits|auto|yolo] [--config FILE]\n\
+Usage: aureole [--plain] [--model MODEL] [-C PROJECT] [--thinking off|low|medium|high|xhigh|max|ultra|hypernova] [--permission confirm|readonly|acceptEdits|auto|yolo] [--config FILE]\n\
        aureole --resume SESSION_ID [--config FILE]\n\
        aureole --version\n\
        aureole --models [--config FILE]\n\
@@ -29,8 +33,8 @@ Usage: aureole [--plain] [--model MODEL] [-C PROJECT] [--thinking LEVEL] [--perm
        aureole --install-path | --uninstall-path\n\
        aureole --set-env KEY=VALUE | --unset-env KEY\n\n\
 Environment defaults: AUREOLE_CONFIG, AUREOLE_MODEL, AUREOLE_THINKING, AUREOLE_PERMISSION.\n\
-Shortcuts: / slash commands, Shift+Tab cycle mode, ↑/↓ prompt history, Shift+Enter or Ctrl+J newline, PgUp/PgDn scroll, Esc interrupt, Ctrl+L clear, Ctrl+C/Ctrl+D exit.\n\
-Commands: /goal, /plan, /model, /mode, /thinking, /resume, /new, /env, /clear, /history, /help, /exit.";
+Shortcuts: / slash commands, Shift+Tab cycle permission mode, ↑/↓ prompt history, Shift+Enter or Ctrl+J newline, Mouse wheel / drag scrollbar / PgUp / PgDn / Ctrl+Home / Ctrl+End scroll, Esc interrupt, Ctrl+L clear, Ctrl+C/Ctrl+D exit.\n\
+Commands: /permissions, /mode, /thinking, /hypernova, /title, /goal, /plan, /model, /resume, /new, /env, /clear, /history, /help, /exit.";
 
 #[derive(Default, Debug)]
 struct Options {
@@ -181,13 +185,96 @@ async fn read_line(prompt: &'static str) -> Result<Option<String>, String> {
     rx.await.map_err(|_| "Terminal input closed".to_owned())?
 }
 
+fn grant_key_and_label(name: &str, detail: &str) -> (String, String) {
+    if name == "run_command" {
+        if let Some(first) = detail.lines().next().and_then(|l| l.strip_prefix("$ ")) {
+            let token = first.trim().split_whitespace().next().unwrap_or("");
+            let prog = token.trim_matches('"');
+            if !prog.is_empty() {
+                return (format!("run_command:{prog}"), format!("'{prog}'"));
+            }
+        }
+    }
+    (name.to_owned(), name.to_owned())
+}
+
+fn has_session_grant(key: &str) -> bool {
+    SESSION_GRANTS
+        .lock()
+        .map(|g| g.contains(key))
+        .unwrap_or(false)
+}
+
+fn add_session_grant(key: String) {
+    if let Ok(mut g) = SESSION_GRANTS.lock() {
+        g.insert(key);
+    }
+}
+
+fn clear_session_grants() -> usize {
+    SESSION_GRANTS
+        .lock()
+        .map(|mut g| {
+            let n = g.len();
+            g.clear();
+            n
+        })
+        .unwrap_or(0)
+}
+
+fn session_grants_list() -> Vec<String> {
+    let mut items = SESSION_GRANTS
+        .lock()
+        .map(|g| g.iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    items.sort();
+    items
+}
+
+fn derive_session_title(prompt: &str) -> String {
+    let collapsed: String = prompt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(36).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else if head.is_empty() {
+        DEFAULT_SESSION_TITLE.to_owned()
+    } else {
+        head
+    }
+}
+
 pub(super) async fn confirm(name: &str, detail: &str) -> Result<bool,String> {
+    let (grant_key, grant_label) = grant_key_and_label(name, detail);
+    if has_session_grant(&grant_key) {
+        write_output(&format!("[allowed] {name} ({grant_label} · session)\n"));
+        return Ok(true);
+    }
     if screen::enabled() {
-        return Ok(screen::confirm_dialog(name.to_owned(), detail.to_owned()).await);
+        return match screen::confirm_dialog(name.to_owned(), grant_label.clone(), detail.to_owned()).await {
+            ConfirmDecision::AllowOnce => Ok(true),
+            ConfirmDecision::AllowSession => {
+                add_session_grant(grant_key);
+                write_output(&format!("✓ Session permission granted for {grant_label}\n"));
+                Ok(true)
+            }
+            ConfirmDecision::Deny => Ok(false),
+        };
     }
     write_output(&format!("\nApproval required: {name}\n{detail}\n"));
-    Ok(read_line("Execute this operation? [y/N] ").await?
-        .is_some_and(|s| matches!(s.trim().to_lowercase().as_str(), "y" | "yes")))
+    let answer = read_line("Execute? [y=once / a=always in session / N=deny] ").await?;
+    match answer.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("y" | "yes") => Ok(true),
+        Some("a" | "always") => {
+            add_session_grant(grant_key);
+            write_output(&format!("✓ Session permission granted for {grant_label}\n"));
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 pub(super) async fn ask(args: &Value) -> Result<String,String> {
@@ -322,6 +409,30 @@ async fn model_ids(state:&Arc<AppState>)->Result<Vec<String>,String>{
     Ok(plugins::gateway::models(state).await?.into_iter().map(|m|m.id).collect())
 }
 
+async fn resolve_hypernova_effort(state: &Arc<AppState>, model: Option<&str>) -> Option<String> {
+    let model_id = model?.trim();
+    if model_id.is_empty() {
+        return None;
+    }
+    let models = plugins::gateway::models(state).await.ok()?;
+    let entry = models.into_iter().find(|m| m.id == model_id)?;
+    let rank = |s: &str| match s.to_ascii_lowercase().as_str() {
+        "minimal" => Some(1),
+        "low" => Some(2),
+        "medium" => Some(3),
+        "high" => Some(4),
+        "xhigh" => Some(5),
+        "max" => Some(6),
+        "ultra" => Some(7),
+        _ => None,
+    };
+    entry
+        .reasoning_levels
+        .into_iter()
+        .filter(|s| !matches!(s.to_ascii_lowercase().as_str(), "off" | "none" | ""))
+        .max_by_key(|s| rank(s).unwrap_or(0))
+}
+
 fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
@@ -348,6 +459,39 @@ fn format_env_status(in_path: bool) -> String {
         read("AUREOLE_MODEL"),
         read("AUREOLE_THINKING"),
         read("AUREOLE_PERMISSION"),
+    )
+}
+
+async fn format_permission_status(state: &Arc<AppState>, mode: &str, collaboration_mode: &str) -> String {
+    let (resolved, allowed, disallowed) = {
+        let cfg = state.config.read().await;
+        let plugin = cfg.plugins.agent_config("native");
+        let resolved = super::permission_mode(plugins::agents::resolve_permission_mode(Some(mode), &plugin)).to_owned();
+        (resolved, plugin.allowed_tools.trim().to_owned(), plugin.disallowed_tools.trim().to_owned())
+    };
+    let effective = if collaboration_mode == "plan" { "readonly".to_owned() } else { resolved.clone() };
+    let grants = session_grants_list();
+    let grants_line = if grants.is_empty() {
+        "(none)".to_owned()
+    } else {
+        grants.join(", ")
+    };
+    let mode_desc = match effective.as_str() {
+        "readonly" => "Read-only inspection (no file writes or local commands)",
+        "confirm" => "Ask before every file edit, local command, and plugin mutation",
+        "acceptEdits" => "Auto-approve file edits; ask before local commands and plugin mutations",
+        "auto" => "Auto-approve file edits, local commands, and plugin mutations",
+        _ => "Ask before edits and commands",
+    };
+    let plan_note = if collaboration_mode == "plan" {
+        format!("\n  Plan override:     active (enforcing readonly over '{resolved}')")
+    } else {
+        String::new()
+    };
+    format!(
+        "Agent Permission Status:\n  Configured mode:   {mode}\n  Effective mode:    {effective} — {mode_desc}{plan_note}\n  Session grants:    {grants_line}\n  Allowed tools:     {}\n  Disallowed tools:  {}\n\nTip: Press Shift+Tab to cycle mode, `/permissions` to manage, or `/permissions reset` to clear session grants.\n",
+        if allowed.is_empty() { "(all enabled)" } else { &allowed },
+        if disallowed.is_empty() { "(none)" } else { &disallowed },
     )
 }
 
@@ -462,17 +606,29 @@ async fn main_loop(opts: Options) -> Result<(),String> {
     }
     loop {
         if screen::enabled() {
-            let effective = {
+            let interaction = crate::commands::aureole_state::read(&state.config_path, &session.id)
+                .unwrap_or_default();
+            let resolved = {
                 let cfg = state.config.read().await;
                 let plugin = cfg.plugins.agent_config("native");
                 super::permission_mode(plugins::agents::resolve_permission_mode(Some(&mode), &plugin))
             };
-            let status = if mode == "inherit" {effective.to_owned()} else {mode.clone()};
+            let effective = if interaction.collaboration_mode == "plan" {
+                "readonly".to_owned()
+            } else {
+                resolved.to_owned()
+            };
+            let display_mode = if mode == "inherit" { resolved.to_owned() } else { mode.clone() };
             screen::send(Message::Context(ContextInfo {
                 project: session.cwd.clone(),
+                title: session.title.clone(),
                 model: session.model.clone().unwrap_or_default(),
                 thinking: session.thinking.clone().unwrap_or_default(),
-                mode: status,
+                mode: display_mode,
+                effective_mode: effective,
+                collaboration_mode: interaction.collaboration_mode,
+                goal: interaction.goal,
+                session_grants: session_grants_list().len(),
             }));
         }
         let line=tokio::select!{
@@ -486,7 +642,24 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         if prompt=="/help"{write_output(&format!("{HELP}\n"));continue;}
         if prompt=="/history"{history(&state,&session)?;continue;}
         if prompt=="/clear" && screen::enabled() {screen::send(Message::Reset);continue;}
+        if prompt=="/title" {
+            write_output(&format!("Title: {}\nUse `/title NEW TITLE` to rename this session.\n", session.title));
+            continue;
+        }
+        if let Some(new_title) = prompt.strip_prefix("/title ") {
+            let cleaned = new_title.trim();
+            if cleaned.is_empty() {
+                write_output("Title cannot be empty.\n");
+            } else {
+                session.title = cleaned.chars().take(60).collect();
+                session.updated_ms = now_ms();
+                if session.model.is_some() { save_session(&dir, &session)?; }
+                write_output(&format!("✓ Title updated: {}\n", session.title));
+            }
+            continue;
+        }
         if prompt=="/new" {
+            clear_session_grants();
             let now = now_ms();
             let next_id = format!("chat-tui-{now}-{}", std::process::id());
             let next_lock = SessionLock::acquire(&dir, &next_id)?;
@@ -501,7 +674,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
                 registry_id: None,
                 model: session.model.clone(),
                 thinking: session.thinking.clone(),
-                title: "Aureole terminal".into(),
+                title: DEFAULT_SESSION_TITLE.into(),
                 created_ms: now,
                 updated_ms: now,
             };
@@ -525,6 +698,11 @@ async fn main_loop(opts: Options) -> Result<(),String> {
                 _ => "confirm",
             }
             .to_owned();
+            let interaction = crate::commands::aureole_state::read(&state.config_path, &session.id)
+                .unwrap_or_default();
+            if interaction.collaboration_mode == "plan" && mode != "readonly" {
+                write_output(&format!("Permissions: {mode} (plan mode currently enforces readonly; run /plan off to apply)\n"));
+            }
             continue;
         }
         if prompt=="/install-path" {
@@ -659,7 +837,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         }
         if screen::enabled() && matches!(prompt, "/resume" | "/sessions") {
             let items=sessions(&dir)?.into_iter().filter(|s|s.id!=session.id)
-                .map(|s|(s.id.clone(),format!("{}  {}  {}",s.id,s.model.unwrap_or_default(),s.cwd.trim_start_matches(r"\\?\")))).collect();
+                .map(|s|(s.id.clone(),format!("{}  ·  {}  ·  {}",s.title,s.model.unwrap_or_default(),s.cwd.trim_start_matches(r"\\?\")))).collect();
             if let Some(id)=screen::choose("Resume session",items).await {
                 let open=||{
                     let next_lock=SessionLock::acquire(&dir,&id)?;
@@ -669,6 +847,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
                 };
                 match open() {
                     Ok((next_lock,next))=>{
+                        clear_session_grants();
                         _lock=next_lock;
                         session=next;
                         screen::send(Message::Reset);
@@ -680,45 +859,130 @@ async fn main_loop(opts: Options) -> Result<(),String> {
             }
             continue;
         }
-        if screen::enabled() && matches!(prompt, "/mode" | "/permission") {
-            let items = vec![
-                ("confirm".into(), "confirm      Ask before edits and commands".into()),
-                ("acceptEdits".into(), "acceptEdits  Auto-approve file edits; ask before commands".into()),
-                ("auto".into(), "auto         Auto-approve edits and local commands".into()),
-                ("readonly".into(), "readonly     Read-only inspection".into()),
-                ("yolo".into(), "yolo         Unrestricted local execution".into()),
-                ("inherit".into(), "inherit      Follow Astrism desktop settings".into()),
+        if matches!(prompt, "/permissions status" | "/perm status" | "/mode status")
+            || (!screen::enabled() && matches!(prompt, "/permissions" | "/perm" | "/mode" | "/permission"))
+        {
+            let interaction = crate::commands::aureole_state::read(&state.config_path, &session.id)
+                .unwrap_or_default();
+            let status = format_permission_status(&state, &mode, &interaction.collaboration_mode).await;
+            write_output(&status);
+            continue;
+        }
+        if matches!(prompt, "/permissions reset" | "/perm reset" | "/mode reset") {
+            let cleared = clear_session_grants();
+            write_output(&format!("✓ Cleared {cleared} session-level tool approval(s).\n"));
+            continue;
+        }
+        if screen::enabled() && matches!(prompt, "/mode" | "/permission" | "/permissions" | "/perm") {
+            let resolved = {
+                let cfg = state.config.read().await;
+                let plugin = cfg.plugins.agent_config("native");
+                super::permission_mode(plugins::agents::resolve_permission_mode(Some(&mode), &plugin)).to_owned()
+            };
+            let mark = |k: &str| if mode == k { "✓ " } else { "  " };
+            let mut items = vec![
+                ("confirm".into(), format!("{}confirm      Ask before edits and commands", mark("confirm"))),
+                ("acceptEdits".into(), format!("{}acceptEdits  Auto-approve file edits; ask before commands", mark("acceptEdits"))),
+                ("auto".into(), format!("{}auto         Auto-approve edits and local commands", mark("auto"))),
+                ("readonly".into(), format!("{}readonly     Read-only inspection (no writes or commands)", mark("readonly"))),
+                ("yolo".into(), format!("{}yolo         Unrestricted local execution", mark("yolo"))),
+                ("inherit".into(), format!("{}inherit      Follow Astrism desktop settings (now: {resolved})", mark("inherit"))),
             ];
-            if let Some(chosen) = screen::choose("Permission mode", items).await {
-                mode = chosen;
+            let grants_count = session_grants_list().len();
+            if grants_count > 0 {
+                items.push(("__reset_grants".into(), format!("  reset        Clear {grants_count} session-level tool approval(s)")));
+            }
+            if mode != "inherit" {
+                items.push(("__save_perm".into(), format!("  save         Persist AUREOLE_PERMISSION={mode} as default")));
+            }
+            items.push(("__perm_status".into(), "  status       Show full permission & tool policy status".into()));
+            if let Some(chosen) = screen::choose("Agent Permissions", items).await {
+                match chosen.as_str() {
+                    "__reset_grants" => {
+                        let cleared = clear_session_grants();
+                        write_output(&format!("✓ Cleared {cleared} session-level tool approval(s).\n"));
+                    }
+                    "__save_perm" => {
+                        let p = mode.clone();
+                        match tokio::task::spawn_blocking(move || env::set_user_env("AUREOLE_PERMISSION", &p)).await {
+                            Ok(Ok(msg)) => write_output(&format!("✓ {msg}\n")),
+                            Ok(Err(e)) => write_output(&format!("Error: {e}\n")),
+                            Err(e) => write_output(&format!("Error: {e}\n")),
+                        }
+                    }
+                    "__perm_status" => {
+                        let interaction = crate::commands::aureole_state::read(&state.config_path, &session.id)
+                            .unwrap_or_default();
+                        let status = format_permission_status(&state, &mode, &interaction.collaboration_mode).await;
+                        write_output(&status);
+                    }
+                    _ => {
+                        mode = chosen;
+                        write_output(&format!("✓ Permission mode: {mode}\n"));
+                        if matches!(mode.as_str(), "auto" | "yolo") {
+                            write_output("YOLO: file changes and local commands will execute without confirmation.\n");
+                        }
+                    }
+                }
             }
             continue;
         }
         if screen::enabled() && prompt == "/thinking" {
+            let current = session.thinking.as_deref().unwrap_or("off");
+            let mark = |k: &str| if current.eq_ignore_ascii_case(k) { "✓ " } else { "  " };
             let items = vec![
-                ("off".into(), "off     Disable extra reasoning".into()),
-                ("low".into(), "low     Fast, light reasoning".into()),
-                ("medium".into(), "medium  Balanced reasoning".into()),
-                ("high".into(), "high    Deep reasoning".into()),
+                ("off".into(), format!("{}○  off        Disable extra reasoning", mark("off"))),
+                ("low".into(), format!("{}☄  low        小行星 · Fast, light reasoning", mark("low"))),
+                ("medium".into(), format!("{}☾  medium     月亮 · Balanced reasoning", mark("medium"))),
+                ("high".into(), format!("{}◉  high       地球 · Deep reasoning", mark("high"))),
+                ("xhigh".into(), format!("{}☀  xhigh      太阳 · Extra high reasoning", mark("xhigh"))),
+                ("max".into(), format!("{}◎  max        银河 · Maximum reasoning", mark("max"))),
+                ("ultra".into(), format!("{}✧  ultra      超频 · Ultra reasoning", mark("ultra"))),
+                ("hypernova".into(), format!("{}✴  hypernova  超新星 · Autonomous peak reasoning & deep execution", mark("hypernova"))),
             ];
-            if let Some(chosen) = screen::choose("Thinking effort", items).await {
-                session.thinking = if chosen == "off" { None } else { Some(chosen) };
+            if let Some(chosen) = screen::choose("Thinking & Hypernova", items).await {
+                session.thinking = if chosen == "off" { None } else { Some(chosen.clone()) };
                 if session.model.is_some() { save_session(&dir, &session)?; }
+                if chosen == "hypernova" {
+                    write_output("✓ ✴ Hypernova enabled: using model peak reasoning + autonomous deep execution.\n");
+                }
+            }
+            continue;
+        }
+        if matches!(prompt, "/hypernova" | "/hypernova on" | "/hypernova off") {
+            let currently_on = session
+                .thinking
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("hypernova"));
+            let enable = match prompt {
+                "/hypernova on" => true,
+                "/hypernova off" => false,
+                _ => !currently_on,
+            };
+            session.thinking = if enable { Some("hypernova".into()) } else { None };
+            if session.model.is_some() { save_session(&dir, &session)?; }
+            if enable {
+                write_output("✓ ✴ Hypernova enabled: using model peak reasoning + autonomous deep execution.\n");
+            } else {
+                write_output("✓ Hypernova disabled.\n");
             }
             continue;
         }
         if let Some(level) = prompt.strip_prefix("/thinking ") {
             let lv = level.trim();
-            session.thinking = if lv.is_empty() || lv == "off" { None } else { Some(lv.to_owned()) };
+            session.thinking = if lv.is_empty() || lv.eq_ignore_ascii_case("off") { None } else { Some(lv.to_owned()) };
             if session.model.is_some() { save_session(&dir, &session)?; }
+            if lv.eq_ignore_ascii_case("hypernova") {
+                write_output("✓ ✴ Hypernova enabled: using model peak reasoning + autonomous deep execution.\n");
+            }
             continue;
         }
         if let Some(model)=prompt.strip_prefix("/model ") {
             if !model.trim().is_empty(){session.model=Some(model.trim().into());save_session(&dir,&session)?;}
             continue;
         }
-        if let Some(raw)=prompt.strip_prefix("/permission ").or_else(|| prompt.strip_prefix("/mode ")) {
-            match permission(raw.trim()) {Ok(p)=>{mode=p;write_output(&format!("Permissions: {mode}\n"));if matches!(mode.as_str(),"auto"|"yolo"){write_output("YOLO: local commands and mutations now run without confirmation.\n");}},Err(e)=>write_output(&format!("{e}\n"))}
+        if let Some(raw)=prompt.strip_prefix("/permission ").or_else(|| prompt.strip_prefix("/mode ")).or_else(|| prompt.strip_prefix("/permissions ")).or_else(|| prompt.strip_prefix("/perm ")) {
+            match permission(raw.trim()) {Ok(p)=>{mode=p;write_output(&format!("✓ Permission mode: {mode}\n"));if matches!(mode.as_str(),"auto"|"yolo"){write_output("YOLO: local commands and mutations now run without confirmation.\n");}},Err(e)=>write_output(&format!("{e}\n"))}
             continue;
         }
         if prompt == "/goal" || prompt.starts_with("/goal ") {
@@ -742,7 +1006,48 @@ async fn main_loop(opts: Options) -> Result<(),String> {
             write_output("No model selected. Type /model to choose one.\n");
             continue;
         }
-        let trace=TraceHandle::start("terminal","native","native",&session.cwd,&session.id,session.model.as_deref(),session.thinking.as_deref(),prompt);
+        if session.title == DEFAULT_SESSION_TITLE {
+            session.title = derive_session_title(prompt);
+            if screen::enabled() {
+                let resolved = {
+                    let cfg = state.config.read().await;
+                    let plugin = cfg.plugins.agent_config("native");
+                    super::permission_mode(plugins::agents::resolve_permission_mode(Some(&mode), &plugin))
+                };
+                let effective = if interaction.collaboration_mode == "plan" {
+                    "readonly".to_owned()
+                } else {
+                    resolved.to_owned()
+                };
+                let display_mode = if mode == "inherit" { resolved.to_owned() } else { mode.clone() };
+                screen::send(Message::Context(ContextInfo {
+                    project: session.cwd.clone(),
+                    title: session.title.clone(),
+                    model: session.model.clone().unwrap_or_default(),
+                    thinking: session.thinking.clone().unwrap_or_default(),
+                    mode: display_mode,
+                    effective_mode: effective,
+                    collaboration_mode: interaction.collaboration_mode.clone(),
+                    goal: interaction.goal.clone(),
+                    session_grants: session_grants_list().len(),
+                }));
+            }
+        }
+        let hypernova_active = session
+            .thinking
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("hypernova"));
+        let wire_thinking: Option<String> = if hypernova_active {
+            resolve_hypernova_effort(&state, session.model.as_deref()).await
+        } else {
+            session.thinking.clone()
+        };
+        let policy = if hypernova_active {
+            RunPolicy::TerminalHypernova
+        } else {
+            RunPolicy::Normal
+        };
+        let trace=TraceHandle::start("terminal","native","native",&session.cwd,&session.id,session.model.as_deref(),wire_thinking.as_deref(),prompt);
         trace.set_transport("native-tui",None);
         let turn=async {
             {
@@ -751,7 +1056,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
             }
             hooks.eval_event_async("TurnStart",&session.id,"native",&session.cwd,"","").await?;
             write_output("\nAureole > ");
-            run_inner_policy(None,&state,&session,prompt,session.model.as_deref(),session.thinking.as_deref(),Some(&mode),&interaction.collaboration_mode,&interaction.goal,&trace,Backend::terminal(state.clone(),hooks.clone()),RunPolicy::Normal).await
+            run_inner_policy(None,&state,&session,prompt,session.model.as_deref(),wire_thinking.as_deref(),Some(&mode),&interaction.collaboration_mode,&interaction.goal,&trace,Backend::terminal(state.clone(),hooks.clone()),policy).await
         };
         let result=tokio::select! {
             result=turn=>result,

@@ -799,6 +799,32 @@ async fn confirm_tool(app: Option<&AppHandle>, backend: &Backend, session: &Agen
     super::approvals::native_consent(app, session, name, detail).await
 }
 
+fn format_command_preview(args: &Value) -> String {
+    let program = args["program"].as_str().unwrap_or("").trim();
+    let argv = args["args"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|arg| {
+                    if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || c == '"') {
+                        format!("\"{}\"", arg.replace('"', "\\\""))
+                    } else {
+                        arg.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    if argv.is_empty() {
+        program.to_owned()
+    } else {
+        format!("{program} {argv}")
+    }
+}
+
 fn permission_mode(mode: &str) -> &'static str {
     match mode {
         "yolo" | "bypassPermissions" | "full" | "auto" | "full-auto" | "danger-full-access" => "auto",
@@ -872,7 +898,13 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
             let detail = if let Some(prepared) = &approved_file {
                 prepared.detail.clone()
             } else {
-                format!("工作目录: {}\n本地进程，不是沙箱。\n{}", session.cwd, serde_json::to_string_pretty(&args).unwrap_or_default())
+                let cmd_line = format_command_preview(&args);
+                let clean_cwd = session.cwd.trim_start_matches(r"\\?\");
+                if cmd_line.is_empty() {
+                    format!("工作目录: {clean_cwd}\n本地进程，不是沙箱。\n{}", serde_json::to_string_pretty(&args).unwrap_or_default())
+                } else {
+                    format!("$ {cmd_line}\n工作目录: {clean_cwd}\n本地进程，不是沙箱。")
+                }
             };
             if !confirm_tool(app, backend, session, name, &detail).await? {
                 return Err("用户拒绝此操作；未执行".into());
@@ -911,6 +943,7 @@ fn exact_thinking<'a>(thinking:Option<&'a str>,cfg:&'a plugins::agents::AgentPlu
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum RunPolicy {
     Normal,
+    TerminalHypernova,
     HypernovaAlign { claim: String },
     HypernovaWrite { claim: String, instructions: String },
     HypernovaReport { revision: String },
@@ -918,8 +951,7 @@ enum RunPolicy {
 impl RunPolicy {
     fn allows(&self,name:&str)->bool{
         match self{
-            Self::Normal=>!matches!(name,"hypernova_schedule_wake"|"hypernova_timer"),
-            Self::HypernovaAlign{..}=>name!="hypernova_schedule_wake",
+            Self::Normal|Self::TerminalHypernova|Self::HypernovaAlign{..}=>!matches!(name,"hypernova_schedule_wake"|"hypernova_timer"),
             // The user's explicitly selected execution mode allows the normal
             // tools. Iris is deferred until this long task has ended.
             Self::HypernovaWrite{..}=>!name.starts_with("iris_"),
@@ -928,6 +960,7 @@ impl RunPolicy {
     }
     fn instructions(&self)->Option<&str>{
         match self {
+            Self::TerminalHypernova=>Some("当前为 Aureole Hypernova 深度自主模式。充分推理，复杂任务主动使用 update_plan 管理进度，自主查证、修改并运行验证；需求不明确时使用 request_user_input 对齐，完成时给出具体结果与验证证据。"),
             Self::HypernovaAlign{..}=>Some("当前为 Hypernova 的普通 Plan 对齐阶段。先按需调用 read_skill 加载 grill-me 对齐目标；使用已有 request_user_input 提问，只读地查证必要信息。没有具体任务时自然交流，不要生成计划。目标清楚后依照正常 Plan 模式输出实施计划，不另生成 JSON 编排。"),
             Self::HypernovaWrite{instructions,..}=>Some(instructions),
             _=>None,
@@ -936,7 +969,7 @@ impl RunPolicy {
     fn reuse_context(&self)->bool{!matches!(self,Self::HypernovaReport{..})}
     async fn validate(&self,state:&AppState,session:&AgentChatSession,tool:Option<&str>)->Result<(),String>{
         match self{
-            Self::Normal=>Ok(()),
+            Self::Normal|Self::TerminalHypernova=>Ok(()),
             Self::HypernovaAlign{claim}=>super::hypernova::validate_alignment_scope(state,session,claim).await,
             Self::HypernovaWrite{claim,..}=>super::hypernova::validate_managed_scope(state,session,claim,tool).await,
             Self::HypernovaReport{revision}=>super::hypernova::validate_report_scope(state,session,revision).await,
