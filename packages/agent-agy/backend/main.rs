@@ -21,7 +21,10 @@ let cfg: AgentPluginConfig=decode(&p["config"])?;
 
 Ok(json!(acp::launch(Some(cfg.cli_path.trim()).filter(|s|!s.is_empty()),text(&p,"mode")?)))
 },
-"agent.catalog"=>adapter::model_catalog::load().await,
+"agent.catalog"=>{
+let path=p["config"]["cli_path"].as_str().map(str::trim).filter(|s|!s.is_empty());
+adapter::model_catalog::load(path).await
+},
 "agent.executable"=>Ok(json!(find_agent_executable("agy").or_else(||{
 let binary=adapter::resolve_agy_binary();
 binary.is_file().then(||binary.to_string_lossy().into_owned())
