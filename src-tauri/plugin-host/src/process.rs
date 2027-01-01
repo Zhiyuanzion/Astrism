@@ -78,7 +78,8 @@ fn launch(reg: &Registration) -> Result<Command, String> {
     let path = program_path(&reg.dir, backend)?
         .canonicalize()
         .map_err(|e| format!("插件 {} 后端不可用: {e}", reg.id()))?;
-    if !path.is_file() || !path.starts_with(reg.dir.canonicalize().map_err(|e| e.to_string())?) {
+    let base = reg.dir.canonicalize().map_err(|e| e.to_string())?;
+    if !path.is_file() || !path.starts_with(&base) {
         return Err("插件入口越过包目录".into());
     }
     let mut cmd = match backend.get("runtime").and_then(Value::as_str) {
@@ -96,7 +97,11 @@ fn launch(reg: &Registration) -> Result<Command, String> {
             if runtime == "powershell" {
                 cmd.args(["-NoProfile", "-File"]);
             }
-            cmd.arg(path);
+            // Rust canonicalize returns a verbatim Windows path (\\?\\C:\\...).
+            // Script interpreters such as Node can fail resolving that prefix.
+            // The checked entry is relative to the package working directory.
+            let entry = path.strip_prefix(&base).map_err(|e| e.to_string())?;
+            cmd.arg(Path::new(".").join(entry));
             cmd
         }
     };
