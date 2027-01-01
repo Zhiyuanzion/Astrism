@@ -753,6 +753,7 @@ mod custom_transcript_tests {
         let dir=tempfile::tempdir().unwrap();
         let sid="fixture-session";
         let path=dir.path().join("fixture-session.jsonl");
+        std::fs::write(&path, b"{\"sessionId\":\"fixture-session\",\"type\":\"user\"}\n").unwrap();
         let custom=vec![CustomTranscriptRoot{agent:"ext-test-qoder".into(),format:"claude",root:dir.path().to_owned()}];
         assert_eq!(custom_owner_for_path(&path,&custom),Some(("ext-test-qoder".into(),"claude".into())));
         assert_eq!(custom_owner_for_path(&path,&[]),None);
