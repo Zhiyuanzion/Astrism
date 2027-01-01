@@ -1,6 +1,7 @@
 // Antigravity (agy) model picker adapter:
-// 1. Groups embedded-effort variants into single flat model rows (no legacy multi-level flyout).
-// 2. Renders dual Plan + Execute model & effort sliders when an Orchestrator model is selected.
+// 1. Groups embedded-effort variants into single flat model entries.
+// 2. Renders a Periodic Table of Gemini model picker with Orchestrator & Claude arranged in a dedicated bottom dock.
+// 3. Renders dual Plan + Execute model & effort sliders when an Orchestrator model is selected.
 import { mountPopoverSelect } from "astrism/scripts/popover-select.js";
 
 const EMBEDDED_EFFORT_ORDER = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -17,10 +18,204 @@ const EMBEDDED_EFFORT_DISPLAY = {
 };
 const DEFAULT_ORCH_LEVELS = ["low", "medium", "high", "xhigh"];
 
+// Subatomic particle effort icons for Antigravity (viewBox 0 0 24 24):
+// low -> Quark, medium -> Electron, high -> Proton, xhigh -> Atom
+const AGY_PARTICLE_ICONS = {
+  low: {
+    name: "夸克",
+    shape:
+      '<circle cx="12" cy="12.6" r="5.6" fill="none" stroke-width="1.5" opacity=".45"/>' +
+      '<circle cx="12" cy="6.6" r="3" fill="currentColor" stroke="none"/>' +
+      '<circle cx="6.8" cy="15.6" r="3" fill="currentColor" stroke="none"/>' +
+      '<circle cx="17.2" cy="15.6" r="3" fill="currentColor" stroke="none"/>',
+  },
+  medium: {
+    name: "电子",
+    shape:
+      '<circle cx="12" cy="12" r="6.8" fill="currentColor" fill-opacity=".14" stroke-width="1.65"/>' +
+      '<text x="12" y="11.9" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="10.5" font-weight="700" fill="currentColor" stroke="none">e</text>',
+  },
+  high: {
+    name: "质子",
+    shape:
+      '<circle cx="12" cy="12" r="9.4" fill="currentColor" fill-opacity=".18" stroke-width="1.65"/>' +
+      '<text x="9.6" y="13.1" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="10.2" font-weight="700" fill="currentColor" stroke="none">H</text>' +
+      '<path d="M16.2 6.8v3.6M14.4 8.6h3.6" stroke-width="1.55"/>',
+  },
+  xhigh: {
+    name: "原子",
+    shape:
+      '<ellipse cx="12" cy="12" rx="9.4" ry="4.1" stroke-width="1.45"/>' +
+      '<ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(60 12 12)" stroke-width="1.45"/>' +
+      '<ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(120 12 12)" stroke-width="1.45"/>' +
+      '<circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>',
+  },
+};
+
+const ORBIT_STOP_VALUES = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+function mountAgyParticleOrbit(host, options) {
+  const orbit = options.mountOrbit(host, options);
+  const stopButtons = [...host.querySelectorAll("[data-orbit-index]")];
+  stopButtons.forEach((btn, idx) => {
+    const val = ORBIT_STOP_VALUES[idx];
+    const particle = AGY_PARTICLE_ICONS[val];
+    if (!particle) return;
+    const svgEl = btn.querySelector("svg");
+    if (svgEl) svgEl.innerHTML = particle.shape;
+  });
+
+  const relabel = () => {
+    stopButtons.forEach((btn, idx) => {
+      const particle = AGY_PARTICLE_ICONS[ORBIT_STOP_VALUES[idx]];
+      if (!particle) return;
+      const cur = btn.getAttribute("aria-label") || "";
+      const sep = cur.indexOf(" · ");
+      if (sep >= 0) {
+        const nextDesc = `${particle.name}${cur.slice(sep)}`;
+        btn.setAttribute("aria-label", nextDesc);
+        btn.title = nextDesc;
+      }
+    });
+  };
+
+  return {
+    paint(next) {
+      orbit.paint(next);
+      relabel();
+    },
+  };
+}
+
+// First 5 periods of the periodic table (1 H .. 54 Xe).
+// Row 5 fades softly at the bottom unless an element in it is active/available.
+const PERIODIC_ELEMENTS = [
+  [1, "H", "Hydrogen", 1, 1, "azure"],
+  [2, "He", "Helium", 1, 18, "teal"],
+  [3, "Li", "Lithium", 2, 1, "indigo"],
+  [4, "Be", "Beryllium", 2, 2, "cyan"],
+  [5, "B", "Boron", 2, 13, "emerald"],
+  [6, "C", "Carbon", 2, 14, "violet"],
+  [7, "N", "Nitrogen", 2, 15, "azure"],
+  [8, "O", "Oxygen", 2, 16, "rose"],
+  [9, "F", "Fluorine", 2, 17, "amber"],
+  [10, "Ne", "Neon", 2, 18, "coral"],
+  [11, "Na", "Sodium", 3, 1, "indigo"],
+  [12, "Mg", "Magnesium", 3, 2, "cyan"],
+  [13, "Al", "Aluminum", 3, 13, "slate"],
+  [14, "Si", "Silicon", 3, 14, "violet"],
+  [15, "P", "Phosphorus", 3, 15, "amber"],
+  [16, "S", "Sulfur", 3, 16, "amber"],
+  [17, "Cl", "Chlorine", 3, 17, "emerald"],
+  [18, "Ar", "Argon", 3, 18, "indigo"],
+  [19, "K", "Potassium", 4, 1, "violet"],
+  [20, "Ca", "Calcium", 4, 2, "cyan"],
+  [21, "Sc", "Scandium", 4, 3, "slate"],
+  [22, "Ti", "Titanium", 4, 4, "cyan"],
+  [23, "V", "Vanadium", 4, 5, "indigo"],
+  [24, "Cr", "Chromium", 4, 6, "azure"],
+  [25, "Mn", "Manganese", 4, 7, "rose"],
+  [26, "Fe", "Iron", 4, 8, "amber"],
+  [27, "Co", "Cobalt", 4, 9, "azure"],
+  [28, "Ni", "Nickel", 4, 10, "teal"],
+  [29, "Cu", "Copper", 4, 11, "coral"],
+  [30, "Zn", "Zinc", 4, 12, "slate"],
+  [31, "Ga", "Gallium", 4, 13, "teal"],
+  [32, "Ge", "Germanium", 4, 14, "violet"],
+  [33, "As", "Arsenic", 4, 15, "emerald"],
+  [34, "Se", "Selenium", 4, 16, "coral"],
+  [35, "Br", "Bromine", 4, 17, "rose"],
+  [36, "Kr", "Krypton", 4, 18, "indigo"],
+  [37, "Rb", "Rubidium", 5, 1, "violet"],
+  [38, "Sr", "Strontium", 5, 2, "cyan"],
+  [39, "Y", "Yttrium", 5, 3, "slate"],
+  [40, "Zr", "Zirconium", 5, 4, "cyan"],
+  [41, "Nb", "Niobium", 5, 5, "indigo"],
+  [42, "Mo", "Molybdenum", 5, 6, "azure"],
+  [43, "Tc", "Technetium", 5, 7, "teal"],
+  [44, "Ru", "Ruthenium", 5, 8, "violet"],
+  [45, "Rh", "Rhodium", 5, 9, "rose"],
+  [46, "Pd", "Palladium", 5, 10, "slate"],
+  [47, "Ag", "Silver", 5, 11, "cyan"],
+  [48, "Cd", "Cadmium", 5, 12, "amber"],
+  [49, "In", "Indium", 5, 13, "indigo"],
+  [50, "Sn", "Tin", 5, 14, "slate"],
+  [51, "Sb", "Antimony", 5, 15, "violet"],
+  [52, "Te", "Tellurium", 5, 16, "teal"],
+  [53, "I", "Iodine", 5, 17, "rose"],
+  [54, "Xe", "Xenon", 5, 18, "azure"],
+].map(([z, sym, name, row, col, tone]) => ({
+  z,
+  sym,
+  name,
+  row,
+  col,
+  tone,
+  re: new RegExp(`\\b${name === "Aluminum" ? "alumin(?:um|ium)" : name}\\b`, "i"),
+}));
+
+const CLAUDE_MODEL_RE = /\b(claude|opus|sonnet|haiku)\b/i;
+
 export function isOrchestratorModel(modelId, label = "") {
   const id = String(modelId || "").toLowerCase();
   const text = String(label || "").toLowerCase();
   return id.includes("orchestrator") || text.startsWith("orchestrator");
+}
+
+function isClaudeModel(modelId, label = "") {
+  return CLAUDE_MODEL_RE.test(`${modelId || ""} ${label || ""}`);
+}
+
+function matchPeriodicElement(entry) {
+  const raw = entry.grouped
+    ? `${entry.baseLabel} ${entry.baseId}`
+    : `${entry.option?.label || ""} ${entry.option?.value || ""}`;
+  if (isOrchestratorModel(raw, raw) || isClaudeModel(raw, raw)) return null;
+  const normalized = raw.replace(/[-_/]+/g, " ");
+  for (const el of PERIODIC_ELEMENTS) {
+    if (el.re.test(normalized)) return el;
+  }
+  return null;
+}
+
+function entryDisplayInfo(entry, currentModel, configuredModel) {
+  if (entry.grouped) {
+    const activeVariant = entry.variants.find((v) => v.value === currentModel);
+    const defaultVariant =
+      activeVariant ||
+      entry.variants.find((v) => v.value === configuredModel) ||
+      entry.variants.find((v) => v.effortKey === "medium") ||
+      entry.variants[0];
+    return {
+      title: entry.baseLabel,
+      value: defaultVariant.value,
+      effortLabel: defaultVariant.effortLabel,
+      sub: entry.sub || "",
+      active: Boolean(activeVariant),
+      isDefault: entry.variants.some((v) => v.value === configuredModel),
+      grouped: true,
+    };
+  }
+  const o = entry.option;
+  const active = o.value === currentModel || (entry.isOrchestrator && isOrchestratorModel(currentModel));
+  const isDefault = o.value === configuredModel || (entry.isOrchestrator && isOrchestratorModel(configuredModel));
+  return {
+    title: o.label || o.value,
+    value: o.value,
+    effortLabel: "",
+    sub: o.sub || "",
+    active,
+    isDefault,
+    grouped: false,
+  };
+}
+
+function claudeBadgeSymbol(title, value) {
+  const text = `${title} ${value}`.toLowerCase();
+  if (text.includes("opus")) return { code: "Op", tag: "Opus" };
+  if (text.includes("sonnet")) return { code: "So", tag: "Sonnet" };
+  if (text.includes("haiku")) return { code: "Ha", tag: "Haiku" };
+  return { code: "Cl", tag: "Claude" };
 }
 
 export function parseEmbeddedEffortOption(option) {
@@ -214,6 +409,57 @@ function escapeAttr(value) {
     .replace(/>/g, "&gt;");
 }
 
+function escapeText(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function entryKey(entry) {
+  return entry.isOrchestrator
+    ? "__orch__"
+    : entry.grouped
+      ? `grp:${entry.baseLabel.toLowerCase()}`
+      : `opt:${entry.option?.value || ""}`;
+}
+
+function fitPeriodicPopover(menu) {
+  if (!menu?.classList?.contains?.("agy-periodic-popover") || typeof menu.closest !== "function") return;
+  const host = menu.parentElement;
+  const stage = menu.closest(".new-chat-stage, .chat-stage, .herdr-chat-main, .herdr-chat, main");
+  if (!stage || !host) return;
+  const stageRect = stage.getBoundingClientRect();
+  const hostRect = host.getBoundingClientRect();
+  if (stageRect.width <= 0) return;
+
+  // Compute available width from the popover's left anchor to the right edge of the chat column.
+  const leftAnchor = Math.max(stageRect.left + 10, hostRect.left);
+  const availFromAnchor = stageRect.right - leftAnchor - 12;
+  const maxStageW = stageRect.width - 24;
+  const targetW = Math.floor(Math.max(320, Math.min(620, availFromAnchor > 340 ? availFromAnchor : maxStageW)));
+
+  menu.style.width = `${targetW}px`;
+  // If anchor is too close to the right edge, shift menu left so it stays fully inside stage.
+  const overflowRight = (hostRect.left + targetW) - (stageRect.right - 12);
+  if (overflowRight > 0) {
+    const maxShift = Math.max(0, hostRect.left - (stageRect.left + 12));
+    menu.style.left = `${-Math.min(overflowRight, maxShift)}px`;
+  } else {
+    menu.style.removeProperty("left");
+  }
+
+  const compact = targetW < 540;
+  const tight = targetW < 450;
+  menu.classList.toggle("is-compact-pt", compact);
+  menu.classList.toggle("is-tight-pt", tight);
+
+  const pad = tight ? 16 : compact ? 20 : 24;
+  const gap = tight ? 2 : compact ? 2.5 : 3;
+  const cellH = Math.max(22, Math.min(32, Math.floor((targetW - pad - 17 * gap) / 18) + 1));
+  menu.style.setProperty("--agy-pt-row", `${cellH}px`);
+}
+
 export const agyPicker = {
   id: "agy",
   disableFlyout: true,
@@ -222,8 +468,232 @@ export const agyPicker = {
   matchesGroup: (entry, model) => entry.isOrchestrator && isOrchestratorModel(model),
   keepOpen: isOrchestratorModel,
 
+  mount({ menu, list }) {
+    if (menu) {
+      menu.classList.add("agy-periodic-popover");
+      if (!menu._agyResizeBound && typeof ResizeObserver !== "undefined") {
+        menu._agyResizeBound = true;
+        const stage = menu.closest(".new-chat-stage, .chat-stage, .herdr-chat-main, .herdr-chat, main");
+        if (stage) {
+          const ro = new ResizeObserver(() => {
+            if (!menu.isConnected) {
+              ro.disconnect();
+              return;
+            }
+            if (!menu.classList.contains("is-hidden")) fitPeriodicPopover(menu);
+          });
+          ro.observe(stage);
+        }
+      }
+    }
+    if (list && !list._agyHoverBound) {
+      list._agyHoverBound = true;
+      const updatePreview = (target) => {
+        const previewEl = list.querySelector("[data-agy-pt-preview]");
+        if (!previewEl) return;
+        const card = target?.closest?.("[data-agy-preview]");
+        previewEl.textContent = card?.dataset.agyPreview || previewEl.dataset.defaultPreview || "";
+      };
+      list.addEventListener("pointerover", (e) => updatePreview(e.target));
+      list.addEventListener("focusin", (e) => updatePreview(e.target));
+      list.addEventListener("pointerleave", () => {
+        const previewEl = list.querySelector("[data-agy-pt-preview]");
+        if (previewEl) previewEl.textContent = previewEl.dataset.defaultPreview || "";
+      });
+    }
+    return {};
+  },
+
   groupOptions(options) {
     return groupEmbeddedModelOptions(options);
+  },
+
+  paintModels({ menu, list, query = [], options = [], matches = [], groupedEntries = [], currentModel, configuredModel, message, countEl }) {
+    if (!options.length) {
+      menu?.classList.remove("agy-periodic-popover");
+      if (countEl) countEl.textContent = "0";
+      list.innerHTML = `<div class="account-note">${escapeText(message)}</div>`;
+      return true;
+    }
+
+    const allEntries = groupEmbeddedModelOptions(options);
+    const matchedKeys = new Set(groupedEntries.map(entryKey));
+    const matchedIndexByKey = new Map(groupedEntries.map((e, i) => [entryKey(e), i]));
+    const hasQuery = query.length > 0;
+
+    const elementMap = new Map();
+    const orchItems = [];
+    const claudeItems = [];
+    const otherItems = [];
+
+    for (const entry of allEntries) {
+      const key = entryKey(entry);
+      const isMatched = !hasQuery || matchedKeys.has(key);
+      const groupIdx = matchedIndexByKey.has(key) ? matchedIndexByKey.get(key) : -1;
+      const info = entryDisplayInfo(entry, currentModel, configuredModel);
+      const item = { entry, info, isMatched, groupIdx };
+
+      if (entry.isOrchestrator) {
+        orchItems.push(item);
+        continue;
+      }
+      if (isClaudeModel(info.value, info.title)) {
+        claudeItems.push(item);
+        continue;
+      }
+      const el = matchPeriodicElement(entry);
+      if (el && !elementMap.has(el.z)) {
+        elementMap.set(el.z, { ...item, el });
+      } else {
+        otherItems.push(item);
+      }
+    }
+
+    // If catalog has no periodic-table elements and no Orchestrator/Claude (e.g. generic fallback),
+    // still render the periodic table if there are any Gemini elements, otherwise fall back gracefully.
+    const availableElementCount = elementMap.size;
+    if (availableElementCount === 0 && orchItems.length === 0 && claudeItems.length === 0) {
+      menu?.classList.remove("agy-periodic-popover");
+      return false;
+    }
+
+    menu?.classList.add("agy-periodic-popover");
+    fitPeriodicPopover(menu);
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => fitPeriodicPopover(menu));
+    }
+    if (countEl) countEl.textContent = String(hasQuery ? groupedEntries.length : allEntries.length);
+
+    if (hasQuery && !matches.length) {
+      list.innerHTML = `<div class="account-note">${escapeText(message)}</div>`;
+      return true;
+    }
+
+    let defaultPreview = `${availableElementCount} 个元素模型可用`;
+    for (const item of [...elementMap.values(), ...orchItems, ...claudeItems, ...otherItems]) {
+      if (item.info.active) {
+        const eff = item.info.effortLabel ? ` · ${item.info.effortLabel}` : (item.info.sub ? ` · ${item.info.sub}` : "");
+        defaultPreview = item.el
+          ? `${item.el.z} ${item.el.sym} · ${item.info.title}${eff}`
+          : `${item.info.title}${eff}`;
+        break;
+      }
+    }
+
+    const cellsHtml = PERIODIC_ELEMENTS.map((el) => {
+      const bound = elementMap.get(el.z);
+      const posStyle = `grid-row:${el.row};grid-column:${el.col}`;
+      const fadeCls = el.row === 5 && !bound ? " is-fade" : "";
+      if (!bound) {
+        return `<span class="agy-pt-cell is-placeholder${fadeCls}" style="${posStyle}" aria-hidden="true">
+          <span class="agy-pt-z">${el.z}</span>
+          <span class="agy-pt-sym">${el.sym}</span>
+        </span>`;
+      }
+      const { info, isMatched, groupIdx } = bound;
+      const dimmed = hasQuery && !isMatched;
+      const effText = info.effortLabel ? ` · ${info.effortLabel}` : "";
+      const preview = `${el.z} ${el.sym} · ${info.title}${effText}`;
+      const groupAttr = info.grouped && groupIdx >= 0 ? ` data-mtp-group-idx="${groupIdx}"` : "";
+      return `<button type="button"
+        class="agy-pt-cell is-available${info.active ? " is-active" : ""}${dimmed ? " is-dimmed" : ""}"
+        style="${posStyle}"
+        data-agy-tone="${el.tone}"
+        data-agy-preview="${escapeAttr(preview)}"
+        data-mtp-model-val="${escapeAttr(info.value)}"${groupAttr}
+        aria-pressed="${info.active}"
+        title="${escapeAttr(`${info.title}${effText} (${info.value})`)}"
+        ${dimmed ? "disabled" : ""}>
+        <span class="agy-pt-z">${el.z}</span>
+        <span class="agy-pt-sym">${el.sym}</span>
+        ${info.active ? '<span class="agy-pt-dot" aria-hidden="true"></span>' : (info.isDefault ? '<span class="agy-pt-default-dot" aria-hidden="true"></span>' : "")}
+      </button>`;
+    }).join("");
+
+    const renderDockCard = (item, kind) => {
+      const { info, isMatched, groupIdx } = item;
+      const dimmed = hasQuery && !isMatched;
+      const groupAttr = info.grouped && groupIdx >= 0 ? ` data-mtp-group-idx="${groupIdx}"` : "";
+      let badgeNum = "★";
+      let badgeSym = "AI";
+      let tone = "other";
+      let subText = info.effortLabel || info.sub || "";
+
+      if (kind === "orch") {
+        badgeNum = "∞";
+        badgeSym = "Or";
+        tone = "orch";
+        subText = "规划 + 执行";
+      } else if (kind === "claude") {
+        const b = claudeBadgeSymbol(info.title, info.value);
+        badgeNum = "Cl";
+        badgeSym = b.code;
+        tone = "claude";
+        subText = info.effortLabel || info.sub || b.tag;
+      }
+
+      const preview = subText ? `${info.title} · ${subText}` : info.title;
+      return `<button type="button"
+        class="agy-dock-card${info.active ? " is-active" : ""}${dimmed ? " is-dimmed" : ""}"
+        data-agy-dock="${tone}"
+        data-agy-preview="${escapeAttr(preview)}"
+        data-mtp-model-val="${escapeAttr(info.value)}"${groupAttr}
+        aria-pressed="${info.active}"
+        title="${escapeAttr(`${info.title} (${info.value})`)}"
+        ${dimmed ? "disabled" : ""}>
+        <span class="agy-dock-tile" aria-hidden="true">
+          <span class="agy-dock-z">${badgeNum}</span>
+          <span class="agy-dock-sym">${badgeSym}</span>
+        </span>
+        <span class="agy-dock-body">
+          <span class="agy-dock-title">${escapeText(info.title)}</span>
+          ${subText ? `<span class="agy-dock-sub">${escapeText(subText)}</span>` : ""}
+        </span>
+        ${info.isDefault && !info.active ? '<span class="agy-dock-pill">默认</span>' : ""}
+        ${info.active ? '<span class="agy-dock-check" aria-hidden="true">●</span>' : ""}
+      </button>`;
+    };
+
+    const dockSections = [];
+    if (orchItems.length) {
+      dockSections.push(`<div class="agy-dock-group agy-dock-orch">
+        <div class="agy-dock-label">Orchestrator</div>
+        <div class="agy-dock-row">${orchItems.map((it) => renderDockCard(it, "orch")).join("")}</div>
+      </div>`);
+    }
+    if (claudeItems.length) {
+      dockSections.push(`<div class="agy-dock-group agy-dock-claude">
+        <div class="agy-dock-label">Claude</div>
+        <div class="agy-dock-row">${claudeItems.map((it) => renderDockCard(it, "claude")).join("")}</div>
+      </div>`);
+    }
+    if (otherItems.length) {
+      dockSections.push(`<div class="agy-dock-group agy-dock-other">
+        <div class="agy-dock-label">其他模型</div>
+        <div class="agy-dock-row">${otherItems.map((it) => renderDockCard(it, "other")).join("")}</div>
+      </div>`);
+    }
+
+    list.innerHTML = `<div class="agy-pt-shell">
+      <div class="agy-pt-grid" role="group" aria-label="Gemini 元素周期表模型选择器">
+        <div class="agy-pt-hero">
+          <div class="agy-pt-eyebrow">THE PERIODIC TABLE OF</div>
+          <div class="agy-pt-brand">Gemini</div>
+          <div class="agy-pt-meta">
+            <span class="agy-pt-count-pill">${availableElementCount}</span>
+            <span class="agy-pt-preview" data-agy-pt-preview data-default-preview="${escapeAttr(defaultPreview)}">${escapeText(defaultPreview)}</span>
+          </div>
+        </div>
+        ${cellsHtml}
+      </div>
+      ${dockSections.length ? `<div class="agy-pt-dock">${dockSections.join("")}</div>` : ""}
+    </div>`;
+
+    return true;
+  },
+
+  mountEffort(host, options) {
+    return mountAgyParticleOrbit(host, options);
   },
 
   matchModel(models, modelId) {
@@ -350,16 +820,18 @@ export const agyPicker = {
         planHost.addEventListener("click", (e) => e.stopPropagation());
         execHost.addEventListener("click", (e) => e.stopPropagation());
 
-        ctrl.planOrbit = mountOrbit(planOrbitEl, {
+        ctrl.planOrbit = mountAgyParticleOrbit(planOrbitEl, {
           ordinary: true,
+          mountOrbit,
           onEffort: (effort) => {
             if (!effort) return;
             ctrl.state.planEffort = effort;
             emit();
           },
         });
-        ctrl.execOrbit = mountOrbit(execOrbitEl, {
+        ctrl.execOrbit = mountAgyParticleOrbit(execOrbitEl, {
           ordinary: true,
+          mountOrbit,
           onEffort: (effort) => {
             if (!effort) return;
             ctrl.state.execEffort = effort;

@@ -277,7 +277,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   let aureoleOrbit = null;
   let ordinaryOrbit = null;
   let groupedEntries = [];
-  const pluginAddon = picker?.mount ? picker.mount({ hostEl, trigger, levelsHost, footerHost, api }) : null;
+  const pluginAddon = picker?.mount ? picker.mount({ hostEl, trigger, menu, list, search, levelsHost, footerHost, api }) : null;
 
   const paintSelection = () => {
     const selected = options.find((o) => o.value === currentModel);
@@ -383,6 +383,8 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       levels: ordinaryLevels,
       effort: embeddedGroup ? parsedSelected?.effortKey : currentThinking,
       showDefault: !isEmbedded && !levels.includes(nativeDefault),
+      model: currentModel,
+      modelLabel: selected?.label || "",
     });
     pluginAddon?.paint?.();
   };
@@ -398,6 +400,29 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       : !options.length
         ? "使用 Agent 默认模型"
         : "没有找到匹配的模型";
+
+    if (picker?.paintModels) {
+      groupedEntries = isEmbedded && picker?.groupOptions && matches.length ? picker.groupOptions(matches) : [];
+      const handled = picker.paintModels({
+        menu,
+        list,
+        search,
+        query,
+        options,
+        matches,
+        groupedEntries,
+        currentModel,
+        configuredModel: cached?.configuredModel || null,
+        problemMsg,
+        message,
+        countEl: menu.querySelector("[data-mtp-count]"),
+      });
+      if (handled) {
+        if (options.length && problemMsg) list.insertAdjacentHTML("afterbegin", `<div class="account-note">${escapeHtml(problemMsg)}</div>`);
+        list.scrollTop = 0;
+        return;
+      }
+    }
 
     if (isEmbedded && picker?.groupOptions && matches.length) {
       groupedEntries = picker.groupOptions(matches);
@@ -492,7 +517,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       trigger.focus();
     } else if (e.key === "Enter" && e.target === search) {
       e.preventDefault();
-      (search.value.trim() ? list.querySelector("button") : list.querySelector(".is-active"))?.click();
+      (search.value.trim() ? list.querySelector("button:not(:disabled)") : list.querySelector(".is-active"))?.click();
     } else if (["ArrowUp", "ArrowDown"].includes(e.key) && !e.target.closest?.(".aureole-effort, [data-picker-control]")) {
       e.preventDefault();
       const next = e.key === "ArrowDown";

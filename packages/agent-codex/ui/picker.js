@@ -1,4 +1,7 @@
-// Codex-specific model picker adapter: owns service_tier=fast toggle & trigger badge.
+// Codex-specific model picker adapter:
+// 1. Owns service_tier=fast toggle & trigger badge.
+// 2. Maps the effort orbit thumb icon to the selected Codex model family
+//    (luna -> Moon, terra -> Earth, sol -> Sun, astra -> Galaxy) instead of effort level.
 
 let fastState = { loaded: false, enabled: false, busy: false, pending: null };
 const fastListeners = new Set();
@@ -47,9 +50,102 @@ async function toggleFastMode(api) {
 
 const BOLT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4.5 13.5h6.3L9.8 22l9.7-11.5h-6.3L13 2Z"/></svg>`;
 
+const CELESTIAL_MODELS = [
+  {
+    key: "luna",
+    name: "月亮",
+    re: /(^|[^a-z])luna([^a-z]|$)/i,
+    shape:
+      '<path d="M19.2 14.5A7.5 7.5 0 0 1 9.5 4.8a7.8 7.8 0 1 0 9.7 9.7Z" fill="currentColor" fill-opacity=".2"/>' +
+      '<path d="M16.9 5.1Q17.3 6.6 18.8 7Q17.3 7.4 16.9 8.9Q16.5 7.4 15 7Q16.5 6.6 16.9 5.1Z" fill="currentColor" stroke="none"/>',
+  },
+  {
+    key: "terra",
+    name: "地球",
+    re: /(^|[^a-z])terra([^a-z]|$)/i,
+    shape:
+      '<circle cx="12" cy="12" r="8.8" fill="currentColor" fill-opacity=".14" stroke-width="1.35"/>' +
+      '<path d="M5.6 8.6c1.2-.8 2.6-.7 3.4.3.7.8.2 1.9-.3 2.7-.5.8-.2 1.6.5 2.2.8.7.6 2-.3 2.8-.6.6-1.5.7-2.2.2-1.7-1.4-2.5-3.6-2.3-5.8.1-.9.5-1.8 1.2-2.4Z" fill="currentColor" fill-opacity=".76" stroke="none"/>' +
+      '<path d="M13.2 4.3c1.8.3 3.5 1.2 4.7 2.6.8.9.7 2.2-.2 2.9-.8.7-2 .7-2.8 1.4-.6.5-.5 1.4-.9 2-.5.8-1.6 1-2.2.3-.7-.7-.4-1.8-.3-2.7.1-.9-.7-1.6-.6-2.5.1-1.3.9-2.8 1.6-3.7.2-.2.4-.3.7-.3Z" fill="currentColor" fill-opacity=".76" stroke="none"/>' +
+      '<path d="M15.4 14.5c1.1-.4 2.4.1 2.8 1.2.4 1.1-.2 2.3-1.2 2.9-.8.5-1.9.3-2.3-.5-.4-.9-.3-2.3.2-3.1.1-.2.3-.4.5-.5Z" fill="currentColor" fill-opacity=".72" stroke="none"/>',
+  },
+  {
+    key: "sol",
+    name: "太阳",
+    re: /(^|[^a-z])sol([^a-z]|$)/i,
+    shape:
+      '<circle cx="12" cy="12" r="4.4" fill="currentColor" fill-opacity=".24"/>' +
+      '<path d="M12 2.2v2.8M12 19v2.8M2.2 12H5M19 12h2.8"/>' +
+      '<path d="m5.2 5.2 2 2m9.6 9.6 2 2m0-13.6-2 2m-9.6 9.6-2 2" stroke-width="1.4"/>',
+  },
+  {
+    key: "astra",
+    name: "银河",
+    re: /(^|[^a-z])astra([^a-z]|$)/i,
+    shape:
+      '<g transform="rotate(-24 12 12)">' +
+      '<path d="M12 12c-3.1-1.5-2.6-5.2 1.2-6.3 3.4-1 6.7.6 7.8 3.6" stroke-width="1.5"/>' +
+      '<path d="M12 12c3.1 1.5 2.6 5.2-1.2 6.3-3.4 1-6.7-.6-7.8-3.6" stroke-width="1.5"/>' +
+      '<path d="M4.2 10.6c.8-3.8 4.4-6.4 9-6.4m6.6 9.2c-.8 3.8-4.4 6.4-9 6.4" stroke-width="1.1" opacity=".52"/>' +
+      "</g>" +
+      '<path d="M12 8.4Q12.6 11.4 15.6 12Q12.6 12.6 12 15.6Q11.4 12.6 8.4 12Q11.4 11.4 12 8.4Z" fill="currentColor" stroke="none"/>' +
+      '<circle cx="4.7" cy="5.5" r=".9" fill="currentColor" stroke="none" opacity=".8"/>' +
+      '<circle cx="19.3" cy="18.5" r=".8" fill="currentColor" stroke="none" opacity=".7"/>',
+  },
+];
+
+export function resolveCodexCelestial(modelId, modelLabel = "") {
+  const text = `${modelId || ""} ${modelLabel || ""}`.trim();
+  if (!text) return null;
+  for (const item of CELESTIAL_MODELS) {
+    if (item.re.test(text)) return item;
+  }
+  return null;
+}
+
 export const codexPicker = {
   id: "codex",
   orbitOptions: { peakEffort: "ultra" },
+
+  mountEffort(host, options) {
+    const orbit = options.mountOrbit(host, options);
+    const stopButtons = [...host.querySelectorAll("[data-orbit-index]")];
+    const defaultShapes = stopButtons.map((btn) => btn.querySelector("svg")?.innerHTML || "");
+    let appliedKey = null;
+
+    const applyCelestial = (celestial) => {
+      const nextKey = celestial?.key || "";
+      if (nextKey) host.dataset.codexCelestial = nextKey;
+      else delete host.dataset.codexCelestial;
+
+      if (appliedKey !== nextKey) {
+        appliedKey = nextKey;
+        stopButtons.forEach((btn, idx) => {
+          const svgEl = btn.querySelector("svg");
+          if (svgEl) svgEl.innerHTML = celestial ? celestial.shape : defaultShapes[idx];
+        });
+      }
+
+      if (celestial) {
+        stopButtons.forEach((btn) => {
+          const curLabel = btn.getAttribute("aria-label") || "";
+          const sep = curLabel.indexOf(" · ");
+          if (sep >= 0) {
+            const nextDesc = `${celestial.name}${curLabel.slice(sep)}`;
+            btn.setAttribute("aria-label", nextDesc);
+            btn.title = nextDesc;
+          }
+        });
+      }
+    };
+
+    return {
+      paint(next) {
+        orbit.paint(next);
+        applyCelestial(resolveCodexCelestial(next?.model, next?.modelLabel));
+      },
+    };
+  },
 
   mount({ hostEl, trigger, levelsHost, footerHost, api }) {
     const fastBadge = document.createElement("span");
