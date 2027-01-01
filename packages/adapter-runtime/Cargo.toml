@@ -57,3 +57,11 @@ path = "../agent-omp/backend/main.rs"
 [[bin]]
 name = "agent-pi"
 path = "../agent-pi/backend/main.rs"
+
+[[bin]]
+name = "agent-qoder"
+path = "../agent-qoder/backend/main.rs"
+
+[[bin]]
+name = "agent-grok"
+path = "../agent-grok/backend/main.rs"

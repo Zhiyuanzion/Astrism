@@ -1,0 +1,31 @@
+{
+  "id": "agent-grok",
+  "name": "Cursor",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "本地代理",
+  "icon": "terminal",
+  "logo": "assets/agents/cursor.png",
+  "accent": "blue",
+  "description": "Cursor（Grok Build CLI）代理插件，通过 grok agent stdio 原生 ACP 提供流式回复、工具审批、模型选择及 Agent / Plan / Ask / 自动执行权限模式。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "native"
+  ],
+  "commands": [
+    "capabilities"
+  ],
+  "services": [
+    "agent:grok"
+  ],
+  "presentation": {
+    "shortName": "Cursor",
+    "theme": {
+      "color": "#111827",
+      "badge": "C"
+    }
+  }
+}

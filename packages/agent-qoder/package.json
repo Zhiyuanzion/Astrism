@@ -1,0 +1,31 @@
+{
+  "id": "agent-qoder",
+  "name": "Qoder CN",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "本地代理",
+  "icon": "terminal",
+  "logo": "assets/agents/qoder.svg",
+  "accent": "blue",
+  "description": "Qoder CN CLI 代理插件，通过 qoderclicn 原生 ACP 提供流式回复、工具审批、模型与思考强度选择及权限模式切换。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "native"
+  ],
+  "commands": [
+    "capabilities"
+  ],
+  "services": [
+    "agent:qoder"
+  ],
+  "presentation": {
+    "shortName": "Qoder CN",
+    "theme": {
+      "color": "#2563eb",
+      "badge": "QC"
+    }
+  }
+}
