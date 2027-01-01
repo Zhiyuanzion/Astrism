@@ -260,7 +260,7 @@ pub async fn plugin_package_catalog(
         let url = format!(
             "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/HEAD/catalog/{platform}.json"
         );
-        let bytes = state.http.get(url).header("Cache-Control", "no-cache").send().await
+        let bytes = astrism_plugin_host::download_client().get(url).header("Cache-Control", "no-cache").send().await
             .and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e|e.to_string())?;
         let catalog: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if catalog["apiVersion"] != json!(2) {
@@ -303,7 +303,7 @@ pub async fn plugin_package_fetch(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<String, String> {
-    String::from_utf8(astrism_plugin_host::fetch(&state.http, &store(&state)?.dist, &url).await?)
+    String::from_utf8(astrism_plugin_host::fetch(astrism_plugin_host::download_client(), &store(&state)?.dist, &url).await?)
         .map_err(|e| e.to_string())
 }
 async fn install_package(
@@ -323,7 +323,7 @@ async fn install_package(
     let make = |item: &Installed| registration(&s, state, &cfg, RuntimeHost::Desktop(app.clone()), item);
     let item = match bundle {
         Some(bundle) => s.install_bundle_checked(bundle, initially_enabled, &state.package_registry, make).await?,
-        None => s.install_checked(&state.http, &source, initially_enabled, &state.package_registry, make).await?,
+        None => s.install_checked(astrism_plugin_host::download_client(), &source, initially_enabled, &state.package_registry, make).await?,
     };
     if let Err(e) = s.clean(&item.id) { eprintln!("Plugin cleanup {}: {e}", item.id); }
     super::refresh_runtime_tray(&app, state).await;
@@ -339,7 +339,7 @@ pub async fn plugin_package_install(
 
 async fn load_bundle(state: &AppState, url: Option<String>, data: Option<String>) -> Result<PackageBundle, String> {
     let bytes = if let Some(url) = url {
-        astrism_plugin_host::fetch(&state.http, &store(state)?.dist, &url).await?
+        astrism_plugin_host::fetch(astrism_plugin_host::download_client(), &store(state)?.dist, &url).await?
     } else {
         STANDARD.decode(data.ok_or("Missing plugin package")?).map_err(|e| e.to_string())?
     };

@@ -301,6 +301,13 @@ pub fn validate(source: &str) -> Result<Value, String> {
     Ok(m)
 }
 
+/// Public package downloads follow ordinary HTTP redirects, including GitHub's
+/// release asset CDN. They do not share the model-service client's redirect policy.
+pub fn download_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(reqwest::Client::new);
+    &CLIENT
+}
+
 /// An offline distribution contains a separate catalog next to its binaries.
 pub async fn fetch(http: &reqwest::Client, dist: &Path, url: &str) -> Result<Vec<u8>, String> {
     if let Some(rel) = url.strip_prefix("astrism-dist:") {
@@ -324,6 +331,9 @@ pub async fn fetch(http: &reqwest::Client, dist: &Path, url: &str) -> Result<Vec
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("下载插件失败: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("Plugin download returned HTTP {}", res.status()));
+    }
     res.bytes()
         .await
         .map(|b| b.to_vec())

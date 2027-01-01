@@ -15,7 +15,7 @@ use std::{
         Arc, LazyLock, RwLock,
     },
 };
-pub use store::{fetch, platform, relative, valid_id, validate, web_asset, Installed, PackageBundle, Store};
+pub use store::{download_client, fetch, platform, relative, valid_id, validate, web_asset, Installed, PackageBundle, Store};
 use tokio::sync::{watch, Mutex};
 
 pub type Reply = Result<Value, String>;
