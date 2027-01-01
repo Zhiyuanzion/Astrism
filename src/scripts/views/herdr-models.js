@@ -149,6 +149,7 @@ async function fetchAgentCatalog(key) {
   return {
     models: Array.isArray(data.models) ? data.models.filter((m) => m?.id) : [],
     thinkingEmbedded: Boolean(data.thinking_embedded),
+    onDemandModelOptions: Boolean(data.on_demand_model_options),
     configuredLabel: data.configured_label || "",
     problem,
     warning,
@@ -157,6 +158,23 @@ async function fetchAgentCatalog(key) {
     source: data.source === "pending" ? "none" : data.source || "none",
     fetchedAt: Date.now(),
   };
+}
+
+const modelOptionRequests = new Map();
+async function ensureModelOptions(agent, modelId) {
+  const cached = catalogFor(agent);
+  const model = cached?.models?.find(m => m.id === modelId);
+  if (!cached?.onDemandModelOptions || !model || Array.isArray(model.thinking)) return;
+  const key = JSON.stringify([catalogKey(agent), modelId]);
+  if (modelOptionRequests.has(key)) return modelOptionRequests.get(key);
+  const request = api.herdrAgentCatalog(catalogKey(agent), modelId).then(data => {
+    if (catalogFor(agent) !== cached) return;
+    if (data?.option_problem) throw Error(data.option_problem);
+    const selected = data?.models?.find(m => m.id === modelId);
+    if (selected && Array.isArray(selected.thinking)) Object.assign(model, selected);
+  }).finally(() => modelOptionRequests.delete(key));
+  modelOptionRequests.set(key, request);
+  return request;
 }
 
 export function ensureAgentCatalog(agent) {
@@ -457,6 +475,10 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     trigger.setAttribute("aria-expanded", "true");
     search.value = "";
     paintModels();
+    const selectedModel = currentModel;
+    if (cached?.onDemandModelOptions) void ensureModelOptions(agent, selectedModel).then(() => {
+      if (hostEl.isConnected && currentModel === selectedModel) paintSelection();
+    }).catch(e => { if (currentModel === selectedModel) trigger.title = String(e.message || e); });
     search.focus({ preventScroll: true });
     const active = list.querySelector(".is-active");
     if (active) list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
@@ -502,6 +524,16 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         const defaults = agentDefaultModel(agent);
         currentThinking = currentModel === defaults.model ? defaults.thinking : modelChoice(agent, currentModel, currentThinking).thinking;
       }
+    }
+    if (modelBtn && cached?.onDemandModelOptions) {
+      const chosenModel = currentModel;
+      paintSelection();
+      paintModels();
+      onChange(chosenModel, currentThinking, { preservePicker: true });
+      void ensureModelOptions(agent, chosenModel).then(() => {
+        if (hostEl.isConnected && currentModel === chosenModel) paintSelection();
+      }).catch(e => { if (currentModel === chosenModel) trigger.title = String(e.message || e); });
+      return;
     }
     if (thinkBtn) currentThinking = thinkBtn.dataset.mtpThinkVal || null;
     paintSelection();

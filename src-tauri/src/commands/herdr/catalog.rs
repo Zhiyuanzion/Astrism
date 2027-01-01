@@ -353,13 +353,29 @@ pub(crate) fn is_missing_spawn_error(err: &std::io::Error) -> bool {
 
 /// Resolve the catalog from the same local agent used to run chat turns.
 #[tauri::command]
-pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String) -> Result<Value, String> {
+pub async fn herdr_agent_catalog(state: State<'_, AppState>, agent: String, selected_model: Option<String>) -> Result<Value, String> {
     if let Some(r)=crate::plugins::packages::adapters::find(&state,&agent) {
         let spec=&r.manifest["agent"];
         let cfg=crate::plugins::packages::adapters::config(&r)?;
         if spec["runtime"]["catalog"]=="acp" {
-            let launch=r.call("agent.acp",json!({"config":cfg,"mode":"inherit"})).await?;
-            return crate::commands::approvals::acp::package_catalog(&state,spec["key"].as_str().unwrap_or(&agent),&spec["displayName"],launch).await;
+            let key=spec["key"].as_str().unwrap_or(&agent);
+            // Use the same registered distribution for catalog discovery and chat.
+            // Registry launch metadata includes the platform-specific launcher.
+            let registered = if !spec["runtime"]["nativeAcp"].is_object() && !cfg.force_legacy_connection && cfg.acp_adapter_path.trim().is_empty() {
+                state.config.read().await.registry_connection(key).cloned()
+            } else { None };
+            let launch = if let Some(reg) = registered {
+                let profile = reg.adapter.as_ref().ok_or("Missing ACP registry profile")?;
+                let mut argv = vec![reg.command.clone()];
+                argv.extend(profile.args.iter().cloned());
+                json!({"argv":argv,"registry":profile.registry,"mode":null})
+            } else {
+                r.call("agent.acp",json!({"config":cfg,"mode":"inherit"})).await?
+            };
+            let progressive=spec["runtime"]["catalogDiscovery"]=="selected";
+            return crate::commands::approvals::acp::package_catalog(
+                &state,key,&spec["displayName"],launch,progressive,selected_model.as_deref()
+            ).await;
         }
         let catalog=r.call("agent.catalog",json!({"config":cfg})).await?;
         return Ok(if catalog.is_null(){json!({"models":[],"source":r.id(),"problem":"empty"})}else{catalog});

@@ -1215,7 +1215,7 @@ export const api = {
     invokeCmd("herdr_agent_send", { sessionId, prompt, model, thinking, attachments, approvalMode, ...(planAcceptance ? {planAcceptance} : {}) }),
   aureoleSideChat: (sessionId, model, thinking, snapshot, history, prompt) =>
     invokeCmd("aureole_side_chat", { sessionId, model, thinking, snapshot, history, prompt }),
-  herdrAgentCatalog: (agent) => invokeCmd("herdr_agent_catalog", { agent }),
+  herdrAgentCatalog: (agent, selectedModel = null) => invokeCmd("herdr_agent_catalog", { agent, selectedModel }),
   hypernovaGet: (sessionId) => invokeCmd("hypernova_get", { sessionId }),
   hypernovaConfigure: (sessionId, patch) => invokeCmd("hypernova_configure", { sessionId, patch }),
   hypernovaApprove: (sessionId, planRevision) => invokeCmd("hypernova_approve", { sessionId, planRevision }),

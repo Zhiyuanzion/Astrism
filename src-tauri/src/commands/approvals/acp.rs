@@ -1566,8 +1566,49 @@ async fn drive_turn(
     }
 }
 
+async fn inspect_catalog_session(conn: &mut Connection, res: &Value, label: &str, progressive: bool, selected_model: Option<&str>) -> Value {
+    let (mut models, configured_model, configured_thinking) = model_catalog_from_session(res);
+    let mut option_problem = None;
+    for m in &mut models {
+        let id = m["id"].as_str();
+        let is_default = m["id"] == configured_model;
+        if progressive && !is_default && id != selected_model {
+            // The default model's effort options do not describe other models.
+            m.as_object_mut().map(|row| row.remove("thinking"));
+            continue;
+        }
+        let (levels, current) = if is_default {
+            thought_levels(&res["configOptions"])
+        } else if let Some(id) = id {
+            match conn.select_config("model", id).await {
+                Ok(()) => thought_levels(&conn.config),
+                Err(err) if progressive => {
+                    option_problem = Some(err);
+                    m.as_object_mut().map(|row| row.remove("thinking"));
+                    continue;
+                }
+                Err(_) => (Vec::new(), None),
+            }
+        } else { (Vec::new(), None) };
+        m["thinking"] = json!(levels);
+        if progressive { m["default_thinking"] = json!(current); }
+    }
+    if !progressive {
+        if let Some(orig) = configured_model.as_str() {
+            let _ = conn.select_config("model", orig).await;
+        }
+    }
+    let empty = models.is_empty();
+    json!({
+        "models": models, "thinking_embedded": false, "on_demand_model_options": progressive, "option_problem":option_problem,
+        "configured_model": configured_model, "configured_thinking": configured_thinking,
+        "source": format!("{label} ACP"), "problem": if empty { json!("empty") } else { Value::Null },
+        "warning": if empty { json!("Agent 未公开模型目录") } else { Value::Null },
+    })
+}
+
 /// Read an ACP provider’s actual advertised models, without a user turn.
-pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:&Value,launch:Value)->AcpResult<Value>{
+pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:&Value,launch:Value,progressive:bool,selected_model:Option<&str>)->AcpResult<Value>{
  let launch:Launch=serde_json::from_value(launch).map_err(|e|format!("无效 ACP 启动项：{e}"))?;
  let label=label.as_str().unwrap_or(key);
     let cwd = std::env::temp_dir().to_string_lossy().into_owned();
@@ -1577,28 +1618,7 @@ pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:
         Ok(res) => {
             conn.session = res["sessionId"].as_str().unwrap_or_default().to_owned();
             conn.config = res["configOptions"].clone();
-            let (mut models, configured_model, configured_thinking) = model_catalog_from_session(&res);
-            for m in &mut models {
-                let levels = if m["id"] == configured_model {
-                    thought_levels(&res["configOptions"]).0
-                } else if let Some(id) = m["id"].as_str() {
-                    match conn.select_config("model", id).await {
-                        Ok(()) => thought_levels(&conn.config).0,
-                        Err(_) => Vec::new(),
-                    }
-                } else { Vec::new() };
-                m["thinking"] = json!(levels);
-            }
-            if let Some(orig) = configured_model.as_str() {
-                let _ = conn.select_config("model", orig).await;
-            }
-            let empty = models.is_empty();
-            Ok(json!({
-                "models": models, "thinking_embedded": false,
-                "configured_model": configured_model, "configured_thinking": configured_thinking,
-                "source": format!("{label} ACP"), "problem": if empty { json!("empty") } else { Value::Null },
-                "warning": if empty { json!("Agent 未公开模型目录") } else { Value::Null },
-            }))
+            Ok(inspect_catalog_session(&mut conn,&res,label,progressive,selected_model).await)
         }
         Err(err) => Err(err),
     };
@@ -1608,4 +1628,59 @@ pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:
     }
     let _ = conn.relay.close(state).await;
     out
+}
+
+#[cfg(test)]
+mod catalog_discovery_tests {
+    use super::*;
+    use tokio::{io::{AsyncBufReadExt, BufReader}, net::{TcpListener, TcpStream}};
+
+    #[tokio::test]
+    async fn catalog_options_follow_actual_selected_model_without_probing_other_models() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (peer, _) = listener.accept().await.unwrap();
+        let options = |model, effort, levels: &[&str]| json!([
+            {"id":"model","type":"select","category":"model","currentValue":model,"options":[
+                {"value":"a","name":"A"},{"value":"b","name":"B"},{"value":"c","name":"C"}]},
+            {"id":"effort","type":"select","category":"thought_level","currentValue":effort,
+             "options":levels.iter().map(|v| json!({"value":v})).collect::<Vec<_>>()}
+        ]);
+        let initial = json!({"sessionId":"fixture","configOptions":options("a","low",&["low","medium"])});
+        let mut conn = Connection {
+            profile:Value::Null, relay:Relay::fixture(client),
+            launch:Launch{registry:None,argv:vec![],mode:None}, agent:"fixture".into(),
+            cwd:String::new(), next_id:0, caps:Value::Null, session:"fixture".into(),
+            config:initial["configOptions"].clone(), modes:Value::Null, steering:false,
+            system_sent:None,last_used:Instant::now(),
+        };
+        let catalog = timeout(Duration::from_secs(2),
+            inspect_catalog_session(&mut conn,&initial,"Fixture",true,None)).await.unwrap();
+        assert_eq!(catalog["configured_model"],"a");
+        assert_eq!(catalog["models"][0]["thinking"],json!(["low","medium"]));
+        assert!(catalog["models"][1].get("thinking").is_none());
+        assert!(catalog["models"][2].get("thinking").is_none());
+        let mut scratch = [0;1];
+        assert_eq!(peer.try_read(&mut scratch).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+
+        let selected = options("b","high",&["high","max"]);
+        let server = tokio::spawn(async move {
+            let (r, mut w) = peer.into_split();
+            let mut lines = BufReader::new(r).lines();
+            let request: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(request["method"],"session/set_config_option");
+            assert_eq!(request["params"]["value"],"b");
+            acp_transport::write_packet(&mut w,&json!({
+                "jsonrpc":"2.0","id":request["id"],"result":{"configOptions":selected}
+            })).await.unwrap();
+            // The connection is closed only after this selected model's result.
+            assert!(timeout(Duration::from_millis(100),lines.next_line()).await.is_err());
+        });
+        let catalog = timeout(Duration::from_secs(2),
+            inspect_catalog_session(&mut conn,&initial,"Fixture",true,Some("b"))).await.unwrap();
+        assert_eq!(catalog["configured_model"],"a");
+        assert_eq!(catalog["models"][1]["thinking"],json!(["high","max"]));
+        assert!(catalog["models"][2].get("thinking").is_none());
+        server.await.unwrap();
+    }
 }
