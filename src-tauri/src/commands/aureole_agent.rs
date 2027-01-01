@@ -847,6 +847,9 @@ async fn execute(app: Option<&AppHandle>, state: &AppState, session: &AgentChatS
     if name=="read_context_history" {
         return context::read_history(&load(&state.config_path,&session.id)?,&args).map(compact);
     }
+    if name=="hypernova_timer" {
+        return super::hypernova::read_timer(state,session).map(compact);
+    }
     if name=="hypernova_schedule_wake" {
         if let RunPolicy::HypernovaWrite{claim,..}=policy {
             return super::hypernova::schedule_wake(app,state,session,claim,&args).map(compact);
@@ -915,11 +918,12 @@ enum RunPolicy {
 impl RunPolicy {
     fn allows(&self,name:&str)->bool{
         match self{
-            Self::Normal|Self::HypernovaAlign{..}=>name!="hypernova_schedule_wake",
+            Self::Normal=>!matches!(name,"hypernova_schedule_wake"|"hypernova_timer"),
+            Self::HypernovaAlign{..}=>name!="hypernova_schedule_wake",
             // The user's explicitly selected execution mode allows the normal
             // tools. Iris is deferred until this long task has ended.
             Self::HypernovaWrite{..}=>!name.starts_with("iris_"),
-            Self::HypernovaReport{..}=>matches!(name,"iris_render"|"read_context_history"|"lumen_get_state"),
+            Self::HypernovaReport{..}=>matches!(name,"iris_render"|"read_context_history"|"lumen_get_state"|"hypernova_timer"),
         }
     }
     fn instructions(&self)->Option<&str>{
@@ -999,6 +1003,7 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
     defs.extend(native::catalog(state,&cfg,true,!terminal));
     defs.push(context::history_definition());
     if hypernova_exec { defs.push(super::hypernova::wake_definition()); }
+    if !matches!(policy,RunPolicy::Normal) { defs.push(super::hypernova::timer_definition()); }
     let mut defs = filter_defs(defs, &plugin_cfg, readonly,Some(&state.package_registry))?;
     defs.retain(|d|policy.allows(d["function"]["name"].as_str().unwrap_or_default()));
     if !lsp::available(plugin_cfg.setting_str("lsp_servers"),&session.cwd){defs.retain(|d|d["function"]["name"]!="lsp_query");}

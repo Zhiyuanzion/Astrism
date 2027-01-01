@@ -54,8 +54,10 @@ pub(super) async fn align(app:Option<&AppHandle>,state:&AppState,session:&AgentC
     let native_goal=crate::commands::aureole_state::read(&state.config_path,&session.id)?.goal;
     let alignment=edit(&state.config_path,&session.id,|s|{
         if !s.enabled||s.phase=="executing"{return Err("Hypernova 未启用或正在执行".into());}
+        // A surviving alignment marker may be from an interrupted previous turn.
+        if s.phase=="aligning" && s.claim_id.is_some(){s.timer.interrupt(s.updated_at_ms);}
         if s.goal.is_empty() || matches!(s.phase.as_str(),"idle"|"completed"|"failed"|"cancelled") {
-            s.goal=prompt.to_owned();s.plan.clear();
+            s.goal=prompt.to_owned();s.plan.clear();s.timer=TaskTimer::default();
         }else if !native_goal.is_empty(){
             s.goal=native_goal.clone();
         }
@@ -140,7 +142,23 @@ async fn verify_execution(state:&AppState,session:&AgentChatSession,claim:&Optio
     let s=read(&state.config_path,&session.id)?;active(&s,claim)?;
     Ok(s)
 }
-/// The only mode-specific tool schedules a continuation through the existing
+/// Read the host clock on demand, so a changing timestamp never rewrites
+/// the conversation prefix or causes an extra model invocation.
+pub(crate) fn timer_definition()->Value{
+    json!({"type":"function","function":{
+        "name":"hypernova_timer",
+        "description":"Query the current Hypernova task clock: overall elapsed milliseconds, accumulated active turn time (excluding scheduled waits and approval gaps), current active turn time, and whether interrupted time is a lower bound. Read-only; does not set a deadline.",
+        "parameters":{"type":"object","properties":{},"additionalProperties":false}
+    }})
+}
+pub(crate) fn read_timer(state:&AppState,session:&AgentChatSession)->Result<Value,String>{
+    let s=read(&state.config_path,&session.id)?;
+    let mut result=s.timer.snapshot(now_ms());
+    result["phase"]=json!(s.phase);
+    Ok(result)
+}
+
+/// The scheduling tool requests a continuation through the existing
 /// durable wake pump. It does not start another agent or bypass current claim.
 pub(crate) fn wake_definition()->Value{
     json!({"type":"function","function":{
@@ -186,7 +204,7 @@ pub(super) async fn execute_claimed(app:Option<&AppHandle>,state:&AppState,sessi
         "用户已批准当前目标和计划。目标：{}
 批准的方案（供执行参考，不是代码逐步调度指令）：{}
 当前路由组：{}
-按任务复杂度和独立性决定自己执行还是使用现有 Galaxia 分光或项目群聊工具；分派时使用实际 Agent、model、thinking 参数，适合时并行。不要为了用工具而建群或派发。使用 update_plan 管理自己的进度；按需通过 Lumen 接续上下文。遇到等待条件可调用 hypernova_schedule_wake，保留已完成工作，不能假装任务已完成。完成时返回具体结果、验证证据及仍未完成项。IRIS 在执行期间不提供，结束后可按需生成报告。",
+按任务复杂度和独立性决定自己执行还是使用现有 Galaxia 分光或项目群聊工具；分派时使用实际 Agent、model、thinking 参数，适合时并行。不要为了用工具而建群或派发。使用 update_plan 管理自己的进度；按需通过 Lumen 接续上下文。遇到等待条件可调用 hypernova_schedule_wake，保留已完成工作，不能假装任务已完成。需要知道任务已耗时多久时，调用 hypernova_timer；完成时返回具体结果、验证证据及仍未完成项。IRIS 在执行期间不提供，结束后可按需生成报告。",
         goal,json!(plan),routes);
     trace.stage("Hypernova","持续执行","active",instructions.chars().count(),format!("Aureole · {}",model),None);
     let output=aureole_agent::run_hypernova_managed(app,state,session,RESUME_PROMPT,

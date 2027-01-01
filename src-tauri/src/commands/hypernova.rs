@@ -10,7 +10,7 @@ use std::{collections::{BTreeMap,HashSet},fs,path::{Path,PathBuf},sync::{LazyLoc
 use tauri::{AppHandle,Emitter,State,Manager};
 mod runtime;
 use runtime::*;
-pub(crate) use runtime::{schedule_wake,wake_definition};
+pub(crate) use runtime::{schedule_wake,wake_definition,timer_definition,read_timer};
 pub(crate) mod wake;
 
 const EVENT:&str="hypernova-updated";
@@ -30,6 +30,8 @@ fn recover_interrupted(config:&Path,id:&str)->Result<HypernovaState,String>{
     if !stale_claim(&s){return Ok(s);}
     edit(config,id,|s|{
         if stale_claim(s){
+            // The last persisted observation is the latest known execution time after a crash.
+            s.timer.interrupt(s.updated_at_ms);
             s.phase="failed".into();s.approved_revision=None;s.wake_at_ms=None;s.claim_id=None;
             s.last_error=Some("上次进程在执行时退出；操作结果未确认，禁止自动重放".into());
         }Ok(())
@@ -62,6 +64,49 @@ pub struct ApprovedPlan { pub task:String }
 #[serde(default)]
 struct Scope{cwd:String}
 
+/// Task-local wall clock and active-turn clock. Waiting for later wake/approval
+/// is not active execution. No deadlines or scheduling decisions depend on this.
+#[derive(Debug,Clone,Default,Serialize,Deserialize)]
+#[serde(default)]
+pub struct TaskTimer {
+    started_at_ms:Option<u64>,
+    active_since_ms:Option<u64>,
+    active_ms:u64,
+    ended_at_ms:Option<u64>,
+    interrupted:bool,
+}
+impl TaskTimer {
+    fn observe(&mut self, now:u64, active:bool, ended:bool) {
+        if active {
+            self.started_at_ms.get_or_insert(now);
+            self.active_since_ms.get_or_insert(now);
+        } else if let Some(start)=self.active_since_ms.take() {
+            self.active_ms=self.active_ms.saturating_add(now.saturating_sub(start));
+        }
+        if ended && self.started_at_ms.is_some() {self.ended_at_ms.get_or_insert(now);}
+        else {self.ended_at_ms=None;}
+    }
+    fn interrupt(&mut self,last_seen:u64) {
+        if self.active_since_ms.is_some() {
+            self.interrupted=true;
+            self.observe(last_seen,false,true);
+        }
+    }
+    fn snapshot(&self,now:u64)->Value {
+        let turn=self.active_since_ms.map(|start|now.saturating_sub(start)).unwrap_or(0);
+        let elapsed=self.started_at_ms.map(|start|self.ended_at_ms.unwrap_or(now).saturating_sub(start));
+        json!({"started_at_ms":self.started_at_ms,"now_ms":now,
+            "elapsed_ms":elapsed,"active_elapsed_ms":self.active_ms.saturating_add(turn),
+            "current_turn_elapsed_ms":turn,"running":self.active_since_ms.is_some(),
+            "active_time_lower_bound":self.interrupted})
+    }
+}
+fn observe_timer(s:&mut HypernovaState,now:u64) {
+    let active=s.enabled && (s.phase=="aligning" && s.claim_id.is_some()
+        || s.phase=="executing" && s.claim_started);
+    let ended=!s.enabled||matches!(s.phase.as_str(),"idle"|"completed"|"failed"|"cancelled");
+    s.timer.observe(now,active,ended);
+}
 #[derive(Debug,Clone,Serialize,Deserialize)]
 #[serde(default)]
 pub struct HypernovaState{
@@ -70,6 +115,7 @@ pub struct HypernovaState{
     pub plan:Vec<ApprovedPlan>,pub plan_revision:String,
     pub route_group:Option<String>,
     pub wake_at_ms:Option<u64>,pub last_error:Option<String>,pub updated_at_ms:u64,
+    pub timer:TaskTimer,
     pub lead_model:Option<String>,pub lead_effort:Option<String>,pub lead_actual_effort:Option<String>,pub lead_route_downgraded:bool,pub alignment_source:Option<String>,
     scope:Scope,
     approved_revision:Option<String>,claim_id:Option<String>,claim_started:bool,
@@ -77,7 +123,7 @@ pub struct HypernovaState{
 impl Default for HypernovaState{
     fn default()->Self{Self{session_id:String::new(),enabled:false,phase:idle(),goal:String::new(),plan:vec![],
         plan_revision:String::new(),route_group:None,
-        wake_at_ms:None,last_error:None,updated_at_ms:0,lead_model:None,lead_effort:None,lead_actual_effort:None,lead_route_downgraded:false,alignment_source:None,
+        wake_at_ms:None,last_error:None,updated_at_ms:0,timer:TaskTimer::default(),lead_model:None,lead_effort:None,lead_actual_effort:None,lead_route_downgraded:false,alignment_source:None,
         scope:Scope::default(),approved_revision:None,claim_id:None,claim_started:false}}
 }
 #[derive(Debug,Clone,Deserialize,Default)]
@@ -121,7 +167,8 @@ fn read(config:&Path,id:&str)->Result<HypernovaState,String>{
 fn edit(config:&Path,id:&str,f:impl FnOnce(&mut HypernovaState)->Result<(),String>)->Result<HypernovaState,String>{
     let _g=IO.lock().unwrap_or_else(|e|e.into_inner());
     let mut s=read_unlocked(config,id)?;
-    f(&mut s)?;s.updated_at_ms=now_ms().max(s.updated_at_ms.saturating_add(1));write_file(&state_path(config,id)?,&s)?;Ok(s)
+    f(&mut s)?;let now=now_ms();observe_timer(&mut s,now);
+    s.updated_at_ms=now.max(s.updated_at_ms.saturating_add(1));write_file(&state_path(config,id)?,&s)?;Ok(s)
 }
 fn emit(app:Option<&AppHandle>,s:&HypernovaState){if let Some(app)=app{let _=app.emit(EVENT,s);}}
 fn groups_unlocked(config:&Path)->Result<Vec<RouteGroup>,String>{Ok(read_file(&base(config).join("groups.json"))?.unwrap_or_default())}
@@ -286,10 +333,12 @@ fn admit_due(config:&Path,sess:AgentChatSession,observed:&HypernovaState,now:u64
     if !valid{
         s.phase="failed".into();s.last_error=Some("定时任务的会话目录或已批准计划不可用".into());
         s.approved_revision=None;s.wake_at_ms=None;s.claim_id=None;s.claim_started=false;s.updated_at_ms=now_ms();
+        observe_timer(&mut s,now);
         write_file(&state_path(config,&sess.id)?,&s)?;return Ok(Some(DueEvent::Invalidated(s)));
     }
     let token=claim_nonce();
     s.phase="executing".into();s.claim_id=Some(token.clone());s.claim_started=false;s.wake_at_ms=None;s.updated_at_ms=now_ms();
+    observe_timer(&mut s,now);
     write_file(&state_path(config,&sess.id)?,&s)?;Ok(Some(DueEvent::Claim(DueClaim{session:sess,claim_id:token})))
 }
 /// Claim due jobs once, durably, before spawning any worker. A crash after
@@ -425,4 +474,36 @@ pub(crate) async fn validate_report_scope(state:&AppState,session:&AgentChatSess
         return Err("Hypernova 报告任务状态已变化".into());
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+    #[test]
+    fn timer_accumulates_active_intervals_and_freezes_after_completion() {
+        let mut it=HypernovaState{enabled:true,phase:"aligning".into(),claim_id:Some("align".into()),..Default::default()};
+        observe_timer(&mut it,1000);
+        it.phase="awaiting_approval".into();it.claim_id=None;
+        observe_timer(&mut it,4000);
+        assert_eq!(it.timer.snapshot(9000)["active_elapsed_ms"],3000);
+        it.phase="executing".into();it.claim_started=true;
+        observe_timer(&mut it,10000);
+        assert_eq!(it.timer.snapshot(15000)["active_elapsed_ms"],8000);
+        it.phase="waiting".into();it.claim_started=false;
+        observe_timer(&mut it,16000);
+        // Persist/reload between wakeups; do not count the sleeping interval as execution.
+        let mut it:HypernovaState=serde_json::from_value(serde_json::to_value(it).unwrap()).unwrap();
+        it.phase="executing".into();it.claim_started=true;
+        observe_timer(&mut it,30000);
+        it.phase="completed".into();it.claim_started=false;
+        observe_timer(&mut it,34000);
+        let result=it.timer.snapshot(100000);
+        assert_eq!(result["elapsed_ms"],33000);
+        assert_eq!(result["active_elapsed_ms"],13000);
+        assert_eq!(result["current_turn_elapsed_ms"],0);
+        let mut timer=TaskTimer::default();timer.observe(1000,true,false);timer.interrupt(2000);
+        assert_eq!(timer.snapshot(9000)["active_elapsed_ms"],1000);
+        assert_eq!(timer.snapshot(9000)["active_time_lower_bound"],true);
+    }
 }
