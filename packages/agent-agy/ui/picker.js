@@ -264,8 +264,10 @@ export const agyPicker = {
   // Renders either Orchestrator's dual (Plan + Exec) model+effort bars
   // or the unified single orbit slider for embedded-effort models.
   paintEffort({ levelsHost, currentModel, currentThinking, options, mountOrbit, onUpdate }) {
+    levelsHost.classList.remove("agy-orch-host");
     if (isOrchestratorModel(currentModel)) {
       levelsHost.hidden = false;
+      levelsHost.classList.add("agy-orch-host");
       levelsHost.classList.remove(
         "aureole-effort",
         "is-max",

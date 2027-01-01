@@ -85,9 +85,7 @@ export const kimiUi = {
   picker: kimiPicker,
   orbitGlyph: kimiMoonOrb,
   orbitClass: "is-kimi-moon",
-  newChatIdentity: ({name, subtitle, live}) => `
-            <span class="kimi-stage-moon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path fill="currentColor" d="M15.8 3.2a8.8 8.8 0 1 0 5.1 14.7 7.2 7.2 0 0 1-8-11.4c.8-1.2 1.8-2.3 2.9-3.3Z"/></svg></span>
+  newChatIdentity: ({name}) => `
             <strong>${name}</strong>
-            <span class="kimi-stage-eq" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="${live ? "is-live" : ""}">${subtitle}</span>`,
+            <span class="kimi-stage-eq" aria-hidden="true"><i></i><i></i><i></i></span>`,
 };
