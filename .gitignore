@@ -56,3 +56,6 @@ __pycache__/
 /remote/android/.gradle/
 /remote/android/**/build/
 /remote/android/local.properties
+/remote/relay/.generated/
+/remote/relay/.wrangler/
+/remote/relay/.dev.vars

@@ -1,0 +1,14 @@
+{
+  "name": "astrism-relay",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "prepare": "node prepare-assets.mjs",
+    "dev": "node prepare-assets.mjs && wrangler dev",
+    "deploy": "node prepare-assets.mjs && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

@@ -62,7 +62,7 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 
 ## 核心体验
 
-**Astrism Remote**：通过局域网或 Tailscale 连接桌面，在手机继续项目会话、查看实时输出、处理审批和查看 Diff。[Android / 连接指南](remote/README.md)。
+**Astrism Remote**：通过局域网或 Tailscale 连接桌面，在手机继续项目会话、查看实时输出、处理审批和查看 Diff。[Android / 连接指南](remote/README.md)，[自建 Cloudflare 中继](remote/relay/README.md)。
 
 ### 统一的 Agent 工作区
 

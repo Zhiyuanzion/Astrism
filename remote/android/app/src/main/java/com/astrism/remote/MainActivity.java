@@ -11,6 +11,12 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Collections;
+import java.io.InputStream;
+import java.io.ByteArrayInputStream;
 import android.widget.*;
 import java.net.URI;
 import java.util.Locale;
@@ -20,6 +26,7 @@ public final class MainActivity extends Activity {
     private WebView web;
     private LinearLayout root;
     private URI origin;
+    private static final String LOCAL_HOST="appassets.androidplatform.net";
     private String previousAddress = "";
     private int dp(float n) { return (int)(n * getResources().getDisplayMetrics().density + .5f); }
 
@@ -106,8 +113,19 @@ public final class MainActivity extends Activity {
 
     private void open(String address) {
         URI uri=parse(address); origin=uri;
+        boolean encrypted=uri.getRawFragment()!=null&&uri.getRawFragment().startsWith("relay=");
+        if(encrypted && !"https".equalsIgnoreCase(uri.getScheme())) throw new IllegalArgumentException("Relay requires HTTPS");
+        String target=uri.toASCIIString();
         previousAddress=uri.getScheme().toLowerCase(Locale.ROOT)+"://"+uri.getRawAuthority()+"/";
         getPreferences(MODE_PRIVATE).edit().putString("address",previousAddress).apply();
+        if(encrypted){
+            // The native app ships the same trusted UI locally. A relay server
+            // cannot replace the JavaScript that handles the pairing secret.
+            origin=URI.create("https://"+LOCAL_HOST);
+            String remoteOrigin=uri.getScheme()+"://"+uri.getRawAuthority();
+            if(!uri.getRawFragment().matches("relay=[A-Za-z0-9_-]{43}")) throw new IllegalArgumentException("Invalid relay pairing link");
+            target=origin.toString()+"/index.html#"+uri.getRawFragment()+"&origin="+Uri.encode(remoteOrigin);
+        }
         root=base();
         LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(dp(8),0,dp(8),0);
         Button back=new Button(this);back.setText("‹");back.setContentDescription("返回连接");
@@ -122,6 +140,26 @@ public final class MainActivity extends Activity {
         web.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.getSettings().setSupportMultipleWindows(false);
         web.setWebViewClient(new WebViewClient(){
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if(!encrypted || !LOCAL_HOST.equals(request.getUrl().getHost())) return null;
+                String file=request.getUrl().getPath();
+                String mime;
+                switch(file==null?"":file) {
+                    case "/index.html": mime="text/html";break;
+                    case "/app.js": case "/relay-transport.js": mime="text/javascript";break;
+                    case "/style.css": mime="text/css";break;
+                    case "/manifest.webmanifest": mime="application/manifest+json";break;
+                    case "/icon.png": mime="image/png";break;
+                    default:return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
+                }
+                try{
+                    InputStream data=getAssets().open("remote"+file);
+                    Map<String,String> headers=new HashMap<>();
+                    headers.put("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src wss: 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+                    headers.put("Referrer-Policy","no-referrer");
+                    return new WebResourceResponse(mime,"UTF-8",200,"OK",headers,data);
+                }catch(java.io.IOException ex){return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));}
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !sameOrigin(request.getUrl());
             }
@@ -132,7 +170,7 @@ public final class MainActivity extends Activity {
             }
         });
         root.addView(web,new LinearLayout.LayoutParams(-1,0,1));
-        web.loadUrl(uri.toASCIIString());
+        web.loadUrl(target);
     }
 
     @Override public void onBackPressed() {

@@ -30,8 +30,9 @@ regex = "1"
 toml_edit = "0.25"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["full"] }
-tokio-tungstenite = "0.24"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
 if-addrs = "0.14"
 futures-util = "0.3"
 url = "2"

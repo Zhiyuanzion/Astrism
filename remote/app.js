@@ -1,4 +1,7 @@
+import { RelayClient } from "./relay-transport.js";
 const $=id=>document.getElementById(id);
+let relayMode=!!document.querySelector("meta[name=astrism-relay]")||sessionStorage.getItem("astrism.remote.mode")==="relay",relay=null;
+let relayOrigin=sessionStorage.getItem("astrism.remote.relayOrigin")||location.origin;
 let key=sessionStorage.getItem("astrism.remote.key")||"", snapshot={sessions:[],projects:[],running:[],approvals:[],questions:[]};
 let sid="", history=[], page={}, liveParts=new Map(), pending=null, liveError="", connection=null, epoch=0, timer=0, tab="chat", baseline="";
 const el=(tag,text,cls)=>{const x=document.createElement(tag);if(text!=null)x.textContent=text;if(cls)x.className=cls;return x;};
@@ -10,6 +13,7 @@ const displayAgent=s=>s.agent==="native"?"Aureole":s.agent;
 let toastTimer;
 function toast(text){$("toast").textContent=text;$("toast").hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").hidden=true,4500);}
 async function api(path,body,signal){
+  if(relayMode){if(!relay)throw Error("Pair with your relay");return relay.rpc(path,body);}
   const opts={headers:{Authorization:"Bearer "+key},cache:"no-store",signal};
   if(body!==undefined){opts.method="POST";opts.headers["Content-Type"]="application/json";opts.body=JSON.stringify(body);}
   const r=await fetch(path,opts);
@@ -17,16 +21,26 @@ async function api(path,body,signal){
   const data=await r.json();if(!r.ok)throw new Error(data.error||"请求失败");return data;
 }
 function disconnect(message=""){
-  epoch++;connection?.abort();connection=null;clearInterval(timer);key="";sessionStorage.removeItem("astrism.remote.key");
+  epoch++;connection?.abort();connection=null;relay?.close();relay=null;clearInterval(timer);key="";sessionStorage.removeItem("astrism.remote.key");sessionStorage.removeItem("astrism.remote.mode");sessionStorage.removeItem("astrism.remote.relayOrigin");
   sid="";history=[];page={};liveParts.clear();pending=null;liveError="";
   $("pair").hidden=false;$("workspace").hidden=true;$("key").value="";$("pair-error").textContent=message;
 }
 async function pair(candidate){
   key=candidate.trim();
+  if(key.includes("#relay=")){
+    const u=new URL(key);relayOrigin=u.origin;key=new URLSearchParams(u.hash.slice(1)).get("relay")||"";relayMode=true;
+  }
+  if(key.startsWith("relay=")){
+    const params=new URLSearchParams(key);key=params.get("relay")||"";
+    const origin=params.get("origin");if(origin){const u=new URL(origin);if(u.protocol!=="https:"||u.origin!==origin){$("pair-error").textContent="Invalid HTTPS relay";return;}relayOrigin=u.origin;}
+    relayMode=true;
+  }
+  if(relayMode){relay?.close();relay=new RelayClient(key,onEvent,relayOrigin);}
   $("pair-error").textContent="";
   try{snapshot=await api("/api/snapshot");}
-  catch(e){$("pair-error").textContent=e.message;return;}
+  catch(e){relay?.close();relay=null;$("pair-error").textContent=e.message;return;}
   sessionStorage.setItem("astrism.remote.key",key);
+  if(relayMode){sessionStorage.setItem("astrism.remote.mode","relay");sessionStorage.setItem("astrism.remote.relayOrigin",relayOrigin);}
   $("pair").hidden=true;$("workspace").hidden=false;renderProjects();renderState();
   clearInterval(timer);timer=setInterval(()=>{if(key)refreshSnapshot().catch(()=>{});},5000);
   startEvents();
@@ -200,6 +214,16 @@ async function startEvents(){
  connection?.abort();const ctl=new AbortController();connection=ctl;const at=epoch;
  while(at===epoch&&!ctl.signal.aborted){
   try{
+   if(relayMode){
+     await relay.open();
+     const closed=relay.closed;
+     $("connection").textContent="\u5df2\u8fde\u63a5";$("connection").classList.add("online");
+     await refreshSnapshot();if(sid)await loadHistory();
+     await closed;
+     if(ctl.signal.aborted||at!==epoch)return;
+     $("connection").textContent="\u91cd\u8fde\u4e2d";$("connection").classList.remove("online");
+     await new Promise(r=>setTimeout(r,1500));continue;
+   }
    const r=await fetch("/api/events",{headers:{Authorization:"Bearer "+key},signal:ctl.signal,cache:"no-store"});
    if(r.status===401){disconnect("配对已失效，请重新连接");return;}if(!r.ok)throw new Error("连接失败");
    $("connection").textContent="已连接";$("connection").classList.add("online");

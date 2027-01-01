@@ -1,4 +1,5 @@
-//! Optional direct mobile companion. The desktop remains the only Agent host.
+//! Optional direct and relayed mobile companion. The desktop remains the only Agent host.
+mod relay;
 use crate::{
     commands::{approvals, aureole_agent::user_input, herdr, run_control},
     models::AppState,
@@ -45,6 +46,8 @@ struct Running {
     stop: watch::Sender<bool>,
     listeners: Vec<EventId>,
     task: tauri::async_runtime::JoinHandle<()>,
+    bridge: Bridge,
+    relay: Option<relay::Relay>,
 }
 
 #[derive(Clone)]
@@ -61,6 +64,7 @@ pub struct Status {
     address: Option<String>,
     token: Option<String>,
     interfaces: Vec<String>,
+    relay: Option<relay::RelayStatus>,
 }
 
 fn addresses() -> Vec<String> {
@@ -83,6 +87,7 @@ fn status(running: &Option<Running>) -> Status {
         address: running.as_ref().map(|r| r.address.to_string()),
         token: running.as_ref().map(|r| r.token.clone()),
         interfaces: addresses(),
+        relay: running.as_ref().and_then(|r|r.relay.as_ref()).map(|r|r.status()),
     }
 }
 
@@ -156,9 +161,10 @@ pub async fn remote_start(
             let _ = tx.send(json!({"event":name,"payload":payload}));
         }));
     }
+    let http_bridge=bridge.clone();
     let task = tauri::async_runtime::spawn(async move {
         let mut shutdown = stop_rx;
-        let _ = axum::serve(listener, router(bridge))
+        let _ = axum::serve(listener, router(http_bridge))
             .with_graceful_shutdown(async move {
                 let _ = shutdown.wait_for(|v| *v).await;
             })
@@ -170,6 +176,8 @@ pub async fn remote_start(
         stop,
         listeners,
         task,
+        bridge,
+        relay: None,
     });
     Ok(status(&running))
 }
@@ -186,8 +194,29 @@ pub async fn remote_stop(
             app.unlisten(id);
         }
         // Revokes this pairing without cancelling Agent turns started by the phone.
+        if let Some(relay)=r.relay { relay.task.abort(); }
         r.task.abort();
     }
+    Ok(status(&running))
+}
+
+#[tauri::command]
+pub async fn remote_relay_start(app:AppHandle,host:tauri::State<'_,RemoteHost>,url:String,host_key:String)->Result<Status,String>{
+    relay::validate_config(&url,&host_key)?;
+    // Only start an internal loopback listener if no direct connection is active.
+    if host.running.lock().await.is_none(){
+        remote_start(app,host.clone(),"127.0.0.1".into(),0).await?;
+    }
+    let mut running=host.running.lock().await;
+    let r=running.as_mut().ok_or("Remote service is not running")?;
+    if r.relay.is_none(){r.relay=Some(relay::launch(&url,host_key,r.bridge.clone())?);}
+    Ok(status(&running))
+}
+
+#[tauri::command]
+pub async fn remote_relay_stop(host:tauri::State<'_,RemoteHost>)->Result<Status,String>{
+    let mut running=host.running.lock().await;
+    if let Some(r)=running.as_mut(){if let Some(relay)=r.relay.take(){relay.task.abort();}}
     Ok(status(&running))
 }
 
@@ -275,6 +304,7 @@ fn router(b: Bridge) -> Router {
             authenticate,
         ));
     Router::new()
+        .route("/relay-transport.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../../remote/relay-transport.js")) }))
         .route(
             "/",
             get(|| async {

@@ -554,6 +554,8 @@ pub fn run() {
             remote::remote_start,
             remote::remote_stop,
             remote::remote_set_projects,
+            remote::remote_relay_start,
+            remote::remote_relay_stop,
             herdr_list_agents,
             herdr_set_agent_enabled,
             commands::herdr::agent_adapter_guide,
