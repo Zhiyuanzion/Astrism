@@ -42,13 +42,13 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 <div align="center">
   <table>
     <tr>
-      <td align="center" width="100"><img src="packages/agent-codex/ui/assets/agents/codex.png" width="44" height="44" alt="Codex" /><br /><b>Codex</b></td>
-      <td align="center" width="100"><img src="packages/agent-claude/ui/assets/agents/claude.webp" width="44" height="44" alt="Claude Code" /><br /><b>Claude Code</b></td>
-      <td align="center" width="100"><img src="packages/agent-agy/ui/assets/agents/antigravity.webp" width="44" height="44" alt="Antigravity" /><br /><b>Antigravity</b></td>
-      <td align="center" width="100"><img src="packages/agent-pi/ui/assets/agents/pi.webp" width="44" height="44" alt="Pi" /><br /><b>Pi</b></td>
-      <td align="center" width="100"><img src="packages/agent-omp/ui/assets/agents/omp.png" width="44" height="44" alt="OMP" /><br /><b>OMP</b></td>
-      <td align="center" width="100"><img src="packages/agent-dsh/ui/assets/agents/deepseek.webp" width="44" height="44" alt="DSH" /><br /><b>DSH</b></td>
-      <td align="center" width="100"><img src="packages/agent-kimi/ui/kimi.svg" width="44" height="44" alt="Kimi Code" /><br /><b>Kimi Code</b></td>
+      <td align="center" width="100"><img src="https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/release/packages/agent-codex/assets/agents/codex.png" width="44" height="44" alt="Codex" /><br /><b>Codex</b></td>
+      <td align="center" width="100"><img src="https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/release/packages/agent-claude/assets/agents/claude.webp" width="44" height="44" alt="Claude Code" /><br /><b>Claude Code</b></td>
+      <td align="center" width="100"><img src="https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/release/packages/agent-agy/assets/agents/antigravity.webp" width="44" height="44" alt="Antigravity" /><br /><b>Antigravity</b></td>
+      <td align="center" width="100"><img src="https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/release/packages/agent-pi/assets/agents/pi.webp" width="44" height="44" alt="Pi" /><br /><b>Pi</b></td>
+      <td align="center" width="100"><img src="https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/release/packages/agent-omp/assets/agents/omp.png" width="44" height="44" alt="OMP" /><br /><b>OMP</b></td>
+      <td align="center" width="100"><img src="https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/release/packages/agent-dsh/assets/agents/deepseek.webp" width="44" height="44" alt="DSH" /><br /><b>DSH</b></td>
+      <td align="center" width="100"><img src="https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/release/packages/agent-kimi/kimi.svg" width="44" height="44" alt="Kimi Code" /><br /><b>Kimi Code</b></td>
     </tr>
   </table>
 </div>
@@ -181,7 +181,7 @@ node tools/package-runtime.mjs --out src-tauri/target/release
 产物位于 `src-tauri/target/release/` 下的 `astrism.exe`、`aureole.exe` 与独立 `plugins/` 目录。便携发行版须完整解压；离线插件包可另外下载。
 
 - [src/](src/)：桌面界面与共享资源
-- [packages/](packages/)：独立版本化插件及运行时后端
+- [packages/](packages/)：内置模块与运行时共享库；外部可选插件源码与发布目录位于 [Astrism-Plugins](https://github.com/Zhiyuanzion/Astrism-Plugins)
 - [src-tauri/](src-tauri/)：Rust 后端与 Tauri 配置
 - [sdk/](sdk/)：插件 API 类型声明
 - [examples/](examples/)：插件示例与验证脚本
