@@ -25,7 +25,7 @@
 
 Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、并行协作、长期记忆和 Git 审阅整合在一个原生桌面窗口中。
 
-你可以继续使用熟悉的 Agent 和模型，也可以使用应用内置的 Aureole Agent。Astrism 以项目为协作边界，帮助你减少切换终端、反复复制上下文和手动追踪任务的开销。模型、权限和协作方式由你选择，而不是由应用为不同 Agent 预先规定用途。
+你可以继续使用熟悉的 Agent 和模型，也可以使用独立的 Aureole Agent。Astrism 以项目为协作边界，帮助你减少切换终端、反复复制上下文和手动追踪任务的开销。模型、权限和协作方式由你选择，而不是由应用为不同 Agent 预先规定用途。
 
 <div align="center">
   <picture>
@@ -53,7 +53,7 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
   </table>
 </div>
 
-此外支持自定义 Agent，以及应用内置的 **Aureole**。外部 Agent 适配器可在插件市场按需下载，CLI 仍需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。插件使用独立版本化包与运行时进程，安装和更新无需重新编译 Astrism；默认功能包随发行版提供，可选外部 Agent 适配器按需下载。
+此外支持自定义 Agent，以及独立的 **[Aureole](https://github.com/Zhiyuanzion/Aureole)**。外部 Agent 适配器可在插件市场按需下载，CLI 仍需按各自要求安装与登录；实际可用模型和连接能力取决于你的配置。插件使用独立版本化包与运行时进程，安装和更新无需重新编译 Astrism；默认功能包随发行版提供，可选外部 Agent 适配器按需下载。
 
 <div align="center">
   <img src="docs/screenshots/plugin-market.webp" alt="Astrism 插件市场 · Agent 适配器按需下载" width="1200">
@@ -89,7 +89,7 @@ Astrism（Astra + Prism，星与棱镜）将本地 AI Agent、项目工作台、
 
 在同一个桌面窗口中新建、恢复和切换多个会话，查看流式输出、工具调用、运行状态和审批请求。支持的外部 Agent 可通过 Herdr 保活，并使用 ACP 解析结构化交互事件；原有 CLI 会话可继续使用。
 
-**Stella** 是随时可用的个人 AI 搭档，可以了解项目、回答操作问题、查看 Agent 实时状态并协助组织任务。**Aureole** 是独立的应用内 Agent，拥有自己的会话、原生工具调用和审批流程，无需启动外部 CLI 或 MCP 服务。它通过配置的模型网关运行。
+**Stella** 是随时可用的个人 AI 搭档，可以了解项目、回答操作问题、查看 Agent 实时状态并协助组织任务。**[Aureole](https://github.com/Zhiyuanzion/Aureole)** 是独立的 Rust Agent。Astrism 管理其项目会话、上下文与插件回调，独立 Aureole 进程执行实际模型请求。
 
 ### 以项目为中心的协作
 
@@ -160,25 +160,24 @@ Astrism 基于 **Tauri 2 · Rust · 原生 ES Modules**，前端无需独立的�
 需要 Windows 10 / 11、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 与 Microsoft Edge WebView2。
 
 ```powershell
-# 开发启动（先构建执行进程与运行时插件）
-cargo build --locked --manifest-path src-tauri/Cargo.toml --bin aureole
+# 开发启动（先安装独立 Aureole CLI，放入 PATH 或与 astrism.exe 同目录）
 node tools/package-runtime.mjs --debug --out src-tauri/target/debug
 cargo run --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 
 # Rust 后端测试
-cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+cargo test --locked --features host-fixture --manifest-path src-tauri/Cargo.toml
 
 # 前端语法检查（需 Node.js）
 node --check src/scripts/main.js
 
 # 发布构建
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism --bin aureole
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 node tools/package-runtime.mjs --out src-tauri/target/release
 ```
 
-自研核心（Aureole、Stella、Mirage、Lumen、IRIS、Spark、Galaxia、群聊、Trail）随主程序构建。外部 Agent 与其他可选插件从 [插件市场 release 分支](https://github.com/Zhiyuanzion/Astrism-Plugins/tree/release) 按需下载。
+Stella、Mirage、Lumen、IRIS、Spark、Galaxia、群聊、Trail 随主程序构建；Aureole 由独立仓库构建。外部 Agent 与其他可选插件从 [插件市场 release 分支](https://github.com/Zhiyuanzion/Astrism-Plugins/tree/release) 按需下载。
 
-产物位于 `src-tauri/target/release/` 下的 `astrism.exe`、`aureole.exe` 与独立 `plugins/` 目录。便携发行版须完整解压；离线插件包可另外下载。
+Astrism 构建产物位于 `src-tauri/target/release/`；完整发行包包含独立构建的 Aureole 及其 OpenTUI 原生库。便携发行版须完整解压；离线插件包可另外下载。
 
 - [src/](src/)：桌面界面与共享资源
 - [packages/](packages/)：内置模块与运行时共享库；外部可选插件源码与发布目录位于 [Astrism-Plugins](https://github.com/Zhiyuanzion/Astrism-Plugins)
@@ -227,31 +226,9 @@ Hypernova 是 Aureole 的持续工作模式。先将用户输入作为目标，�
 
 ### Aureole 终端客户端（TUI）
 
-桌面 Aureole 回合由同目录的 `aureole.exe` 独立执行模型请求及工具循环；Astrism 提供界面与桌面工具回调。便携版请完整解压可执行文件及插件目录。
+Aureole 现在在 [独立仓库](https://github.com/Zhiyuanzion/Aureole) 开发，使用 OpenTUI Rust，拥有自己的模型配置和会话记录。独立终端的构建与使用方法见该仓库 README。
 
-不启动 Astrism 桌面窗口，也能在终端中运行 Aureole。终端客户端复用同一模型网关、项目工具、Hashline 修改、LSP、Lumen 会话压缩与自定义工具 Hooks，而非另外实现一套 Agent。先在 Astrism 中配置模型网关（也可单独启用 Magpie），或用 `--config` 指定已有配置文件。
-
-```powershell
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
-# 将 aureole 所在目录写入当前用户 PATH（之后可直接运行 aureole）
-src-tauri/target/release/aureole.exe --install-path
-# 写入/移除用户环境变量（支持 AUREOLE_CONFIG / AUREOLE_MODEL / AUREOLE_THINKING / AUREOLE_PERMISSION 或自定义 KEY=VALUE）
-aureole --set-env AUREOLE_MODEL=MODEL_ID
-aureole --unset-env AUREOLE_MODEL
-# 查看 Aureole Core 独立版本
-aureole --version
-# 查看可选模型
-aureole --models
-# 在指定目录启动会话
-aureole -C D:/code/project --model MODEL_ID
-# 列出、恢复终端会话
-aureole --sessions
-aureole --resume chat-tui-SESSION_ID
-```
-
-支持流式回复、工具状态、计划列表、交互式提问和逐次写入/命令确认；启动时自动沿用最近会话或默认模型，无需先手动选模型即可直接输入；默认沿用 Aureole 权限设置，也可通过 `--permission confirm` 或 `--permission readonly` 覆盖本次启动；显式选择 `acceptEdits` 自动批准文件修改，`auto` 或 `yolo` 自动批准变更及本地命令。命令将在项目中作为本地进程运行，不是操作系统沙箱。全屏模式下输入 `/` 弹出实时命令补全菜单（`/model`、`/mode`、`/thinking`、`/resume`、`/new`、`/env`、`/clear`、`/help`、`/exit`），`Shift+Tab` 快速切换权限模式，`↑`/`↓` 浏览历史输入，`Shift+Enter` 或 `Ctrl+J` 换行，`PgUp`/`PgDn` 滚动历史，`Ctrl+L` 清屏；运行中可先写下一条草稿，按 `Esc` 或 `Ctrl+C` 中断当前任务后继续会话。空闲时 `Ctrl+C` 或 `Ctrl+D` 或 `/exit` 退出；普通命令行模式 `Ctrl+C` 中断并退出。配置只读取，不覆盖桌面配置；终端拥有独立的会话元数据，不能直接恢复桌面面板的会话。异常终止后，如同一会话提示锁定，需确认没有其他进程占用再删除对应的 `.lock` 文件。
-
-交互式终端默认进入全屏 TUI，支持滚动对话、固定多行输入框、流式回复、模型选择和会话恢复；需要普通命令行时使用 `--plain`。Iris 功能/源码查询可用，但图形渲染、桌面浏览器及需要桌面面板的 Galaxia 派发仍需 Astrism 桌面端。
+在 Astrism 内，Aureole 进程执行实际模型请求，项目上下文、Lumen、Mirage 及桌面工具由 Astrism 管理。使用独立终端时，只维护其本身会话的上下文。
 
 ## 许可证
 

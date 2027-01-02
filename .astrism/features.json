@@ -144,7 +144,7 @@
         {
           "path": "src-tauri/src/commands/aureole_hashline.rs",
           "anchor": "pub(super) fn commit(",
-          "note": "审批后再次校验行锚点并原子写入"
+          "note": "调用独立 Aureole Core，桌面补充 Trail 归属"
         }
       ]
     },

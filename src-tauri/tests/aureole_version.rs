@@ -1,7 +1,8 @@
+#![cfg(feature = "host-fixture")]
 #[test]
 fn core_version_is_available_without_configuration() {
     for flag in ["--version", "-V"] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_aureole"))
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_aureole-host-fixture"))
             .args([flag, "--config", "nonexistent-config.json"])
             .output()
             .unwrap();

@@ -9,12 +9,7 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-pub(crate) static WRITES: Mutex<()> = Mutex::new(());
-
-pub(crate) fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
+pub(crate) use aureole_core::{WRITES,sha256};
 
 static PROJECTS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));

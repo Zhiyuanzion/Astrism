@@ -636,9 +636,11 @@ pub fn run() {
 }
 
 /// Aureole Core is versioned independently from the Astrism desktop package.
-pub const AUREOLE_CORE_VERSION: &str = "0.0.1";
+pub const AUREOLE_CORE_VERSION: &str = aureole_core::VERSION;
 
 /// Run the independent Aureole terminal frontend.
+#[cfg(feature = "host-fixture")]
 pub fn run_aureole_tui() -> Result<(), String> { commands::aureole_agent::tui::run() }
 
+#[cfg(feature = "host-fixture")]
 pub fn run_aureole_worker() -> Result<(), String> { commands::aureole_agent::worker::run() }

@@ -51,15 +51,38 @@ jobs:
           $conf | ConvertTo-Json -Depth 10 | Set-Content "src-tauri/tauri.conf.json" -Encoding utf8
           echo "ASTRISM_VERSION=$raw" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Build Aureole console executable
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole
+      - name: Prepare OpenTUI native library
+        shell: pwsh
+        run: |
+          $native = Join-Path $env:RUNNER_TEMP 'opentui-0.9.19'
+          $archive = "$native.zip"
+          Invoke-WebRequest 'https://github.com/anomalyco/opentui/releases/download/v0.9.19/opentui-native-v0.9.19-windows-x64.zip' -OutFile $archive
+          Expand-Archive $archive -DestinationPath $native -Force
+          "OPENTUI_LIB_DIR=$native" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $native | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Checkout independent Aureole
+        uses: actions/checkout@v4
+        with:
+          repository: Zhiyuanzion/Aureole
+          ref: 99ecbfe6084519dcf0809ee8405ef8b41584e688
+          path: dist/aureole-src
+          persist-credentials: false
+
+      - name: Build independent Aureole console executable
+        run: cargo build --release --locked --manifest-path dist/aureole-src/Cargo.toml --target-dir src-tauri/target/aureole-standalone
+
 
       - name: Build Astrism core modules
         shell: pwsh
         run: |
           node tools/package-runtime.mjs --out dist/installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @{bundle=@{resources=@{"../dist/installer/plugins/"="plugins/"}}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
+          Copy-Item "src-tauri/target/aureole-standalone/release/aureole.exe" "dist/installer/aureole.exe"
+          Copy-Item (Join-Path $env:OPENTUI_LIB_DIR 'opentui.dll') "dist/installer/opentui.dll"
+          New-Item -ItemType Directory -Force -Path "dist/installer/opentui-notices" | Out-Null
+          Get-ChildItem $env:OPENTUI_LIB_DIR -File | Where-Object { $_.Name -match '^(LICENSE|PATENTS|AUTHORS|FFMPEG-SOURCE)' } | Copy-Item -Destination "dist/installer/opentui-notices"
+          @{bundle=@{resources=@{"../dist/installer/plugins/"="plugins/";"../dist/installer/aureole.exe"="aureole.exe";"../dist/installer/opentui.dll"="opentui.dll";"../dist/installer/opentui-notices/"="opentui-notices/"}}} | ConvertTo-Json -Depth 10 | Set-Content src-tauri/runtime-bundle.json -Encoding utf8
 
       - name: Build Tauri installers (MSI & NSIS)
         working-directory: src-tauri
@@ -72,10 +95,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
           $exe = "src-tauri/target/release/astrism.exe"
-          $worker = "src-tauri/target/release/aureole.exe"
+          $worker = "dist/installer/aureole.exe"
           $pluginDir = "dist/installer/plugins"
-          Compress-Archive -Path $exe, $worker, $pluginDir -DestinationPath "$out/astrism-aureole-windows-x64-portable.zip"
-          Copy-Item $worker "$out/aureole.exe"
+          Compress-Archive -Path $exe, $worker, $pluginDir, "dist/installer/opentui.dll", "dist/installer/opentui-notices" -DestinationPath "$out/astrism-aureole-windows-x64-portable.zip"
+          Compress-Archive -Path $worker,"dist/installer/opentui.dll","dist/installer/opentui-notices" -DestinationPath "$out/aureole-windows-x64.zip"
 
           $msiFiles = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
           foreach ($f in $msiFiles) { Copy-Item $f.FullName $out }

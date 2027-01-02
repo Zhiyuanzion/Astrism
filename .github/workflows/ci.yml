@@ -42,18 +42,53 @@ jobs:
       - name: Build independent runtime packages
         run: node tools/package-runtime.mjs --all --out dist/test
 
+      - name: Checkout optional Polarizer test package
+        uses: actions/checkout@v4
+        with:
+          repository: Zhiyuanzion/Astrism-Plugins
+          # Verified release snapshot for a reproducible integration fixture.
+          ref: b8d9e09067ce0431c28b0dd87c9b12e5df2557ff
+          path: dist/test/market
+          sparse-checkout: packages/polarizer
+          persist-credentials: false
+
       - name: Verify plugin process lifecycle
         env:
           ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
         run: cargo test --locked --manifest-path src-tauri/plugin-host/Cargo.toml --target-dir src-tauri/target
 
+      - name: Prepare OpenTUI native library
+        shell: pwsh
+        run: |
+          $native = Join-Path $env:RUNNER_TEMP 'opentui-0.9.19'
+          $archive = "$native.zip"
+          Invoke-WebRequest 'https://github.com/anomalyco/opentui/releases/download/v0.9.19/opentui-native-v0.9.19-windows-x64.zip' -OutFile $archive
+          Expand-Archive $archive -DestinationPath $native -Force
+          "OPENTUI_LIB_DIR=$native" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $native | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Checkout independent Aureole
+        uses: actions/checkout@v4
+        with:
+          repository: Zhiyuanzion/Aureole
+          ref: 99ecbfe6084519dcf0809ee8405ef8b41584e688
+          path: dist/aureole-src
+          persist-credentials: false
+
+      - name: Build independent Aureole console
+        run: cargo build --release --locked --manifest-path dist/aureole-src/Cargo.toml --target-dir src-tauri/target/aureole-standalone
+
+      - name: Make independent Aureole available to host tests
+        shell: pwsh
+        run: (Resolve-Path src-tauri/target/aureole-standalone/release).Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Run Rust tests
         env:
           ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --features host-fixture --manifest-path src-tauri/Cargo.toml
 
-      - name: Build release binary
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism --bin aureole
+      - name: Build desktop
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 
       - name: Stage artifact & checksum
         shell: pwsh
@@ -63,8 +98,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item "src-tauri/target/release/astrism.exe" "$dist/astrism-windows-x64.exe"
-          Copy-Item "src-tauri/target/release/aureole.exe" "$dist/aureole.exe"
-          $lines = Get-ChildItem "$dist/*.exe" | Sort-Object Name | ForEach-Object {
+          Copy-Item "src-tauri/target/aureole-standalone/release/aureole.exe" "$dist/aureole.exe"
+          Copy-Item (Join-Path $env:OPENTUI_LIB_DIR 'opentui.dll') "$dist/opentui.dll"
+          $notice = Join-Path $dist 'opentui-notices'
+          New-Item -ItemType Directory -Force -Path $notice | Out-Null
+          Get-ChildItem $env:OPENTUI_LIB_DIR -File | Where-Object { $_.Name -match '^(LICENSE|PATENTS|AUTHORS|FFMPEG-SOURCE)' } | Copy-Item -Destination $notice
+          $lines = Get-ChildItem "$dist/*" -File | Where-Object { $_.Extension -in '.exe','.dll' } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           }
