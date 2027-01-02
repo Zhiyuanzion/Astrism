@@ -20,7 +20,7 @@ pub mod window_state;
 use commands::{
     attachments::{herdr_stage_attachment, herdr_read_attachment, herdr_read_local_image, herdr_save_attachment, herdr_put_attachment},
     herdr::{
-        herdr_agent_catalog, herdr_agent_create, herdr_agent_delete, herdr_agent_list,
+        herdr_agent_catalog, herdr_agent_create, herdr_agent_delete, herdr_agent_list, herdr_agent_switch,
         herdr_list_agents, herdr_set_agent_enabled, herdr_add_custom_agent, herdr_remove_custom_agent,
         herdr_agent_rename, herdr_agent_send, herdr_agent_slash_commands, herdr_agent_mentions, herdr_create_project, herdr_ensure_temp_chat_dir,
         herdr_agent_history_delete,
@@ -568,6 +568,7 @@ pub fn run() {
             herdr_add_custom_agent,
             herdr_remove_custom_agent,
             herdr_agent_create,
+            herdr_agent_switch,
             herdr_agent_delete,
             herdr_agent_rename,
             herdr_agent_send,

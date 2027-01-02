@@ -766,6 +766,11 @@ async fn send_agent_session_with_context(
     approval_mode: Option<String>,
     plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
+    let gate = super::handoff::gate(&session_id);
+    let _lease = gate.try_lock().map_err(|_| "当前会话正在运行")?;
+    if state.agent_sessions.read().await.iter().any(|s| s.handoff.as_ref().is_some_and(|h| h.previous_id == session_id)) {
+        return Err("此 Agent 已交接，请选择当前会话".into());
+    }
     let session = state
         .agent_sessions
         .read()
@@ -789,8 +794,9 @@ async fn send_agent_session_with_context(
         // carry the previous model's override into the next request.
         .or_else(|| if model.is_none() { session.thinking.clone() } else { None });
 
+    let dispatched_prompt = super::handoff::prepare_prompt(state, &session, &prompt).await?;
     let mut result = Box::pin(dispatch_chat_turn_with_context(
-        app, state, &session, &prompt, effective_model.as_deref(),
+        app, state, &session, &dispatched_prompt, effective_model.as_deref(),
         effective_thinking.as_deref(), context_window.as_deref(), attachments, approval_mode, plan_acceptance,
     )).await;
 
@@ -833,6 +839,9 @@ async fn send_agent_session_with_context(
             .find(|s| s.id == session_id)
             .ok_or_else(|| "找不到会话".to_string())?;
         s.updated_ms = now_ms();
+        if result.is_ok() {
+            if let Some(handoff) = s.handoff.as_mut() { handoff.sent = true; }
+        }
         if let Some(m) = effective_model {
             s.model = Some(m);
         }
@@ -841,7 +850,7 @@ async fn send_agent_session_with_context(
             s.agent_session_id = Some(sid);
         }
         if let Some(ref title) = native_title {
-            if !title.is_empty() && title != &s.title {
+            if s.handoff.is_none() && !title.is_empty() && title != &s.title {
                 s.title = title.clone();
             }
         }

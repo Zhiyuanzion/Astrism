@@ -296,7 +296,8 @@ export function initHerdrView(container, hooks = {}) {
         <div class="harness-topbar">
           <div class="harness-breadcrumb">
             <strong id="herdr-active-title">未选择会话</strong>
-            <span class="tag" id="herdr-active-agent" style="display:none;"></span>
+            <button type="button" class="tag" id="herdr-active-agent" style="display:none;"></button>
+            <span id="chat-routing-slot" hidden></span>
             <span class="tag" id="herdr-ws-tag">STREAM: idle</span>
           </div>
           <div class="project-hub-topbar-slot" id="project-hub-topbar-slot" hidden></div>
@@ -1125,6 +1126,7 @@ export function initHerdrView(container, hooks = {}) {
     return titleCache.get(key);
   }
   function conversationKey(session, sid) {
+    if (session.handoff?.conversation_id) return session.handoff.conversation_id;
     const nativeId = sid.startsWith("past:") ? session.session_id : session.agent_session_id;
     const agent = catalogKey(session.agent);
     // Pi uses the supplied --session-id verbatim. Other adapters obtain
@@ -1171,11 +1173,14 @@ export function initHerdrView(container, hooks = {}) {
         if (m.agent_session_id) groupSessions.add(catalogKey(m.agent_type)+":"+m.agent_session_id);
       }
     }
+    const retired = new Set(store.herdr.agentSessions.map(s => s.handoff?.previous_id).filter(Boolean));
+    const linked = new Set([...retired, ...store.herdr.agentSessions.filter(s => s.handoff).map(s => s.id)]);
     for (const h of historySessions) {
+      if (linked.has(h.managed_id)) continue;
       const sid="past:"+h.id;
       if (inUse(sid) || !groupSessions.has(conversationKey(h,sid))) add(h,sid);
     }
-    for (const s of store.herdr.agentSessions) if (!memberIds.has(conversationKey(s, s.id))) add(s, s.id);
+    for (const s of store.herdr.agentSessions) if (!retired.has(s.id) && !memberIds.has(conversationKey(s, s.id))) add(s, s.id);
     for (const row of rows.values()) row.sources = sessionSources(files.get(row.key) || []);
     return [...rows.values()].sort((a,b) => b.time - a.time);
   }
@@ -2700,7 +2705,7 @@ export function initHerdrView(container, hooks = {}) {
         ? turnText(prevRow.turn)
         : prevRow?.entry?.kind === "prompt" ? prevRow.entry.content : "";
       const afterSkillCommand = Boolean(prevText && isSkillCommandText(prevText));
-      const renderOpts = { afterSkillCommand, sessionId: sid, agent: sessionAgent, model: sessionModel };
+      const renderOpts = { afterSkillCommand, sessionId: sid, agent: row.turn?.agent || sessionAgent, model: row.turn?.agent ? row.turn.model || "" : sessionModel };
       const html = row.call ? galaxiaResult(row.call, renderSafeMarkdown)
         : row.turn ? renderTurnHtml(row.turn, bodies, terminalHasTranscript === null, renderOpts)
         : row.entry ? renderChatEntryHtml(row.entry, row.index, bodies, terminalHasTranscript === null, renderOpts)
@@ -2920,6 +2925,17 @@ export function initHerdrView(container, hooks = {}) {
     const activeAgentKey = catalogKey((chatSession || pastEntry || termSession)?.agent) || "";
     composerWrapEl.dataset.activeAgent = activeAgentKey;
     activeAgentEl.dataset.agentTone = activeAgentKey;
+    activeAgentEl.disabled = !chatSession || controls.active(sid) || activeStreams.has(sid);
+    activeAgentEl.title = chatSession ? "切换 Agent" : "";
+    const routingSlot = container.querySelector("#chat-routing-slot");
+    const routing = getService("chat-routing");
+    routingSlot.hidden = !chatSession || !routing;
+    if (!routingSlot.hidden) routing.mount(routingSlot, {
+      key: conversationKey(chatSession,sid), session: chatSession, selection: composerSelection(chatSession),
+      busy: controls.active(sid) || activeStreams.has(sid),
+      pickRoute: mountRoutePicker, switchRoute: route => switchConversation(sid,route),
+    });
+    else routingSlot.replaceChildren();
     const displaySession = chatSession || (pastEntry && {id: sid, agent: pastEntry.agent, model: detailsBySessionId.get(sid)?.model || pastEntry.model});
     galaxia?.sync();
     setApprovalSession(composerSid);
@@ -3022,6 +3038,83 @@ export function initHerdrView(container, hooks = {}) {
 
     renderFeed(sid, detail, `已选中 ${termSession.title}`, hasTranscript);
   }
+
+  // Both the ordinary switch and optional router use the same model picker.
+  function mountRoutePicker(host, value, onChange) {
+    const select = document.createElement("select");
+    select.className = "input";
+    select.setAttribute("aria-label","Agent");
+    for (const a of getEnabledAgents()) {
+      const opt = new Option(a.name,a.agent_type);
+      select.append(opt);
+    }
+    if (value?.agent && !Array.from(select.options).some(o=>o.value===value.agent)) select.append(new Option(value.agent,value.agent));
+    select.value = value?.agent || select.options[0]?.value || "";
+    const picker = document.createElement("div");
+    picker.className="model-picker-host";
+    host.replaceChildren(select,picker);
+    let route = {...value,agent:select.value}, generation = 0;
+    async function paint() {
+      const gen=++generation, agent=route.agent;
+      picker.replaceChildren();
+      if(!agent)return;
+      await loadAgentCatalog(agent);
+      if(gen!==generation || !picker.isConnected)return;
+      const selected=route.model ? modelChoice(agent,route.model,route.thinking) : agentDefaultModel(agent);
+      route={agent,...selected};
+      onChange(route);
+      mountModelThinkingPopover(picker,{agent,options:catalogModelOptions(agent),currentModel:route.model,currentThinking:route.thinking,
+        onChange:(model,thinking)=>{route={agent,model,thinking};onChange(route);}});
+    }
+    select.onchange=()=>{route={agent:select.value};onChange(route);void paint();};
+    onChange(route);
+    void paint();
+  }
+
+  async function switchConversation(sid, route, automatic = false) {
+    const source = sessionFor(sid);
+    if (!source || (!automatic && controls.active(sid)) || activeStreams.has(sid)) throw new Error("请先结束当前轮次");
+    const next = await api.herdrAgentSwitch(sid,route.agent,route.model || null,route.thinking || null,automatic);
+    sessionRevision++;
+    store.herdr.agentSessions = [next,...store.herdr.agentSessions.filter(s=>s.id!==next.id)];
+    const from=conversationKey(source,sid), to=conversationKey(next,next.id);
+    if(from!==to){
+      lib.migrate(from,to);library.migrate(from,to);
+      const alias=titleAlias(from);if(alias)localStorage.setItem("herdr.title."+to,alias);
+      titleCache.delete(to);
+      getService("chat-routing")?.move?.(from,to);
+    }
+    if(drafts.has(sid)) {drafts.set(next.id,drafts.get(sid));drafts.delete(sid);}
+    attachments.move(sid,next.id);
+    const pending=queues.get(sid);
+    if(pending?.length){queues.delete(sid); queues.set(next.id,pending.map(item=>({...item,selection:composerSelection(next),approvalMode:permissionFor(next.agent)})));}
+    paused.delete(sid);
+    composerChoices.delete(sid);
+    if (store.herdr.selectedSessionId===sid) await selectSession(next.id);
+    else renderSidebar();
+    notifyStore("herdr");
+    return next;
+  }
+
+  activeAgentEl.onclick=()=>{
+    const sid=store.herdr.selectedSessionId,session=sessionFor(sid);
+    if(!session || !sid?.startsWith("chat-") || controls.active(sid) || activeStreams.has(sid))return;
+    const dialog=document.createElement("dialog");dialog.className="herdr-dialog";
+    const header=document.createElement("header"), title=document.createElement("strong");
+    title.textContent="切换 Agent";header.append(title);
+    const body=document.createElement("section"), picker=document.createElement("div");
+    picker.style.display="grid";picker.style.gap="8px";body.append(picker);
+    const footer=document.createElement("div");footer.style.cssText="display:flex;justify-content:flex-end;gap:8px;margin-top:16px";
+    const cancel=document.createElement("button"), apply=document.createElement("button");
+    cancel.className=apply.className="btn";cancel.textContent="取消";apply.textContent="切换";
+    const status=document.createElement("div");status.setAttribute("role","status");
+    footer.append(cancel,apply);body.append(status,footer);dialog.append(header,body);document.body.append(dialog);
+    let route={agent:session.agent,...composerSelection(session)};
+    mountRoutePicker(picker,route,v=>{route=v;apply.disabled=!v.agent;});
+    cancel.onclick=()=>dialog.close();
+    apply.onclick=async()=>{apply.disabled=true;try{await switchConversation(sid,route);dialog.close();}catch(e){status.textContent=String(e?.message||e);apply.disabled=false;}};
+    dialog.addEventListener("close",()=>dialog.remove(),{once:true});dialog.showModal();
+  };
 
   function clearComposerModelPicker() {
     const modelHost = container.querySelector("#chat-model-picker");
@@ -4023,7 +4116,7 @@ export function initHerdrView(container, hooks = {}) {
   }
 
   // One in-flight turn per conversation, including non-streaming adapters.
-  async function sendChatMessage(sid, text, editedEntry = null, { onAccepted, selection, approvalMode, planAcceptance, files = editedEntry?.files || [] } = {}) {
+  async function sendChatMessage(sid, text, editedEntry = null, { onAccepted, selection, approvalMode, planAcceptance, files = editedEntry?.files || [], routeAttempted = [] } = {}) {
     if (controls.active(sid) || activeStreams.has(sid) || (!text.trim() && !files.length)) return false;
     if (!text.trim()) text = "请查看附件。";
     const past = sid.startsWith("past:");
@@ -4046,7 +4139,7 @@ export function initHerdrView(container, hooks = {}) {
     else appendLog(sid, prompt);
     appendLog(sid, pending);
     if (store.herdr.selectedSessionId === sid && activeSubView === "chat") renderConversation();
-    let resolvedModel = session.model || "";
+    let resolvedModel = session.model || "", failover = null, dispatched = false;
     try {
       const state = past ? { id: sid, agent: session.agent, model: detailsBySessionId.get(sid)?.model || session.model } : session;
       if (!isAgentCatalogLoaded(session.agent)) await loadAgentCatalog(session.agent);
@@ -4062,6 +4155,7 @@ export function initHerdrView(container, hooks = {}) {
       stream.staging = false;
       if (stream.cancelled) throw new Error("本轮已停止。附件准备已取消，未向代理发送消息。");
       if (files.length) controls.paint();
+      dispatched = true;
       const res = past ? await api.continueAgentSession(session.path, text, model, thinking, ...extra)
         : planAcceptance ? await api.herdrAgentSend(sid, text, model, thinking, null, approvalMode, planAcceptance, contextWindow)
           : await api.herdrAgentSend(sid, text, model, thinking, extra[0] || null, effectiveApproval, null, contextWindow);
@@ -4127,6 +4221,11 @@ export function initHerdrView(container, hooks = {}) {
       }
       return true;
     } catch (err) {
+      if (dispatched && !past && !planAcceptance && !stream.cancelled) {
+        const routing=getService("chat-routing");
+        failover=routing?.next?.({key:conversationKey(session,sid),agent:session.agent,model:resolvedModel,
+          error:String(err?.message||err),attempted:routeAttempted}) || null;
+      }
       if (queues.has(sid)) paused.add(sid);
       removePendingEntry(sid, pending);
       appendLog(sid, {
@@ -4140,6 +4239,16 @@ export function initHerdrView(container, hooks = {}) {
       return false;
     } finally {
       activeStreams.delete(sid);
+      if(failover){
+        try {
+          const next=await switchConversation(sid,failover.route,true);
+          getService("chat-routing")?.bind?.(conversationKey(next,next.id),failover.groupId);
+          return await sendChatMessage(next.id,text,null,{selection:{model:failover.route.model,thinking:failover.route.thinking},
+            files,routeAttempted:failover.attempted});
+        } catch(e) {
+          appendLog(sid,{kind:"error",content:String(e?.message||e),timestamp_ms:Date.now()});
+        }
+      }
       queueMicrotask(() => drainQueue(sid));
       controls.badges();
       sidebarSig = "";

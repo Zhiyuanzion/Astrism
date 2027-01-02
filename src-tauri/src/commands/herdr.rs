@@ -46,6 +46,8 @@ mod client;
 mod terminals;
 mod turn;
 mod session;
+mod handoff;
+pub(crate) use handoff::*;
 mod project;
 
 pub(crate) use client::*;

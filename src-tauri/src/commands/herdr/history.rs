@@ -371,6 +371,7 @@ pub async fn herdr_continue_agent_session(
         agent: target.agent,
         agent_session_id: Some(target.session_id),
         prior_session_id: None,
+        handoff: None,
         transport: None,
         registry_id: None,
         cwd: target.cwd,
@@ -414,9 +415,18 @@ pub(crate) async fn load_panel_chat_transcript(
     limit: Option<usize>,
     snapshot_end: Option<u64>,
 ) -> Result<Value, String> {
+    if session.handoff.is_some() {
+        let current = load_segment_transcript(state, session.clone(), Some(usize::MAX), None).await?;
+        return super::handoff::merge_history(state, &session, current).await;
+    }
+    load_segment_transcript(state,session,limit,snapshot_end).await
+}
+
+async fn load_segment_transcript(state:&AppState,session:AgentChatSession,limit:Option<usize>,snapshot_end:Option<u64>) -> Result<Value,String> {
     if crate::commands::aureole_agent::is_native(&session.agent) {
         return crate::commands::aureole_agent::history(&state.config_path, &session, limit, snapshot_end);
     }
+    let limit = if limit == Some(usize::MAX) { None } else { limit };
     let agent = normalize_agent_key(&session.agent);
     let loaded = tauri::async_runtime::spawn_blocking(move || {
         crate::commands::transcripts::load_chat_session_history(

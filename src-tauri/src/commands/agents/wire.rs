@@ -94,6 +94,17 @@ impl<'de> Deserialize<'de> for AgentPluginConfig {
     }
 }
 
+/// An Astrism conversation can have several independent agent sessions.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AgentHandoff {
+    pub previous_id: String,
+    pub conversation_id: String,
+    #[serde(default)]
+    pub sent: bool,
+    #[serde(default)]
+    pub retrying: bool,
+}
+
 /// One panel-owned agent chat session (one logical conversation per project dir).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AgentChatSession {
@@ -112,6 +123,8 @@ pub struct AgentChatSession {
     pub model: Option<String>,
     pub thinking: Option<String>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<AgentHandoff>,
     pub created_ms: u64,
     pub updated_ms: u64,
 }

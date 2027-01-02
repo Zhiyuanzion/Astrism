@@ -546,7 +546,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
         let now=now_ms();
         AgentChatSession{
             id:format!("chat-tui-{now}-{}",std::process::id()), agent:"native".into(),
-            cwd:project.to_string_lossy().into_owned(), agent_session_id:None, prior_session_id:None,
+            cwd:project.to_string_lossy().into_owned(), agent_session_id:None, prior_session_id:None, handoff:None,
             transport:None, registry_id:None, model:None, thinking:None, title:"Aureole terminal".into(),
             created_ms:now, updated_ms:now,
         }
@@ -670,6 +670,7 @@ async fn main_loop(opts: Options) -> Result<(),String> {
                 cwd: session.cwd.clone(),
                 agent_session_id: None,
                 prior_session_id: None,
+                handoff: None,
                 transport: None,
                 registry_id: None,
                 model: session.model.clone(),
