@@ -15,7 +15,7 @@ pub fn persist_agent_sessions(path: &PathBuf, sessions: &[AgentChatSession]) -> 
         std::fs::create_dir_all(parent).map_err(|e| format!("创建会话目录失败: {e}"))?;
     }
     let json = serde_json::to_string_pretty(sessions).map_err(|e| format!("序列化会话失败: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("写入会话失败: {e}"))
+    crate::commands::write_atomic(path, json.as_bytes()).map_err(|e| format!("写入会话失败: {e}"))
 }
 
 pub async fn update_agent_sessions<T>(
@@ -23,8 +23,10 @@ pub async fn update_agent_sessions<T>(
     edit: impl FnOnce(&mut Vec<AgentChatSession>) -> Result<T, String>,
 ) -> Result<T, String> {
     let mut sessions = state.agent_sessions.write().await;
-    let result = edit(&mut sessions)?;
-    persist_agent_sessions(&state.agent_sessions_path.clone(), &sessions)?;
+    let mut next = sessions.clone();
+    let result = edit(&mut next)?;
+    persist_agent_sessions(&state.agent_sessions_path, &next)?;
+    *sessions = next;
     Ok(result)
 }
 
@@ -141,7 +143,7 @@ pub async fn herdr_agent_list(
     let _ = update_agent_sessions(&state, |sessions| {
         for s in sessions.iter_mut() {
             if let Some(t) = s.agent_session_id.as_deref().and_then(|id| native_titles.get(id)) {
-                if !t.is_empty() && t != &s.title {
+                if s.handoff.is_none() && !t.is_empty() && t != &s.title {
                     s.title = t.clone();
                 }
             }
@@ -187,6 +189,7 @@ pub async fn create_agent_session_internal(
         agent: normalize_agent_key(&agent),
         agent_session_id: Some(if native { id } else { format!("hub-{}-{now}", now % 1_000_000) }),
         prior_session_id: None,
+        handoff: None,
         transport: None,
         registry_id: None,
         cwd: cwd.clone(),
@@ -265,6 +268,7 @@ pub async fn herdr_agent_fork(
         title: title.trim().chars().take(200).collect(),
         created_ms: now,
         updated_ms: now,
+        handoff: None,
         ..source
     };
     update_agent_sessions(&state, |sessions| {
@@ -304,7 +308,15 @@ pub async fn herdr_agent_delete(app: AppHandle, state: State<'_, AppState>, id: 
         owner.call("service",json!({"service":"widgets.delete","params":{"session_id":&id}})).await?;
     }
     let deleted = update_agent_sessions(&state, |sessions| {
-        Ok(sessions.iter().position(|s| s.id == id).map(|i| sessions.remove(i)))
+        let Some(index) = sessions.iter().position(|s| s.id == id) else { return Ok(None); };
+        let removed = sessions.remove(index);
+        let mut previous = removed.handoff.as_ref().map(|h| h.previous_id.clone());
+        while let Some(prior) = previous {
+            let Some(index) = sessions.iter().position(|s| s.id == prior) else { break; };
+            let row = sessions.remove(index);
+            previous = row.handoff.map(|h| h.previous_id);
+        }
+        Ok(Some(removed))
     }).await?;
     crate::commands::approvals::acp::close_session(&state, &id).await;
     if let Some(session) = deleted {

@@ -395,6 +395,16 @@ async function invokeCmd(cmd, args = {}) {
       mockState.agentSessions.unshift(session);
       return session;
     }
+    case "herdr_agent_switch": {
+      const source=mockState.agentSessions.find(s=>s.id===args.sessionId);
+      if(!source)throw Error("会话不存在");
+      const now=Date.now(),id="chat-switch-"+now;
+      const session={...source,id,agent:args.agent,model:args.model,thinking:args.thinking,
+        agent_session_id:"hub-"+id,created_ms:now,updated_ms:now,
+        handoff:{previous_id:source.id,conversation_id:source.handoff?.conversation_id||source.id,sent:false}};
+      mockState.agentSessions.unshift(session);
+      return session;
+    }
     case "herdr_agent_delete":
       mockState.agentSessions = mockState.agentSessions.filter((s) => s.id !== args.id);
       return null;
@@ -1211,6 +1221,8 @@ export const api = {
   removeCustomAgent: (agent) => invokeCmd("herdr_remove_custom_agent", { agent }),
   herdrAgentCreate: (agent, cwd, title = null, model = null, thinking = null) =>
     invokeCmd("herdr_agent_create", { agent, cwd, title, model, thinking }),
+  herdrAgentSwitch: (sessionId, agent, model = null, thinking = null, retrying = false) =>
+    invokeCmd("herdr_agent_switch", { sessionId, agent, model, thinking, retrying }),
   herdrAgentDelete: (id) => invokeCmd("herdr_agent_delete", { id }),
   herdrAgentHistoryDelete: (path) => invokeCmd("herdr_agent_history_delete", { path }),
   herdrAgentRename: (id, title) => invokeCmd("herdr_agent_rename", { id, title }),

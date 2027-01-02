@@ -107,7 +107,7 @@ pub(super) async fn dispatch(
                     None => crate::commands::aureole_agent::tui::sessions(&path.parent().ok_or("配置目录不存在")?.join("tui_sessions"))?
                         .into_iter().find(|s| s.id == id).ok_or("会话不存在")?,
                 };
-                let turns = if crate::commands::aureole_agent::is_native(&metadata.agent) {
+                let mut turns = if crate::commands::aureole_agent::is_native(&metadata.agent) {
                     crate::commands::aureole_agent::load(&path, &metadata.id)?
                 } else {
                     let (transcript, page) = crate::commands::transcripts::load_chat_session_history(
@@ -117,6 +117,9 @@ pub(super) async fn dispatch(
                     if page.byte_clipped { return Err("会话转录没有完整读取".into()); }
                     transcript.detail.turns
                 };
+                if metadata.handoff.is_some() {
+                    crate::commands::herdr::clean_handoff_history(&metadata.id, &mut turns);
+                }
                 serde_json::to_value(turns).map_err(|e| e.to_string())
             }).await.map_err(|e| e.to_string())?
         }
