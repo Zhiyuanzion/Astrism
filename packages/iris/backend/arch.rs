@@ -61,7 +61,7 @@ struct ScannedFile {
     component_id: String,
 }
 
-#[path = "../../runtime/support/source_dirs.rs"]
+#[path = "../../../aureole-core/src/source_dirs.rs"]
 mod dirs;
 use dirs::should_skip_dir;
 

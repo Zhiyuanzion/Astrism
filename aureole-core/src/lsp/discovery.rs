@@ -72,7 +72,7 @@ fn project_extensions(root: &Path) -> (BTreeSet<String>, bool) {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if kind.is_dir() {
-                if !crate::commands::project_arch::should_skip_dir(&name)
+                if !crate::source_dirs::should_skip_dir(&name)
                     && !matches!(&*name,"vendor"|".hg"|".svn"|".yarn"|".pnpm-store") {
                     dirs.push(entry.path());
                 }
@@ -94,7 +94,7 @@ fn project_extensions(root: &Path) -> (BTreeSet<String>, bool) {
     (extensions, partial)
 }
 
-pub(super) fn report(root: &Path, raw: &str) -> Result<Value, String> {
+pub fn report(root: &Path, raw: &str) -> Result<Value, String> {
     let (mut extensions, partial) = project_extensions(root);
     let entries = servers(raw)?;
     let mut rows = Vec::new();

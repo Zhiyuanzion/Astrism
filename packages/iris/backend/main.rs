@@ -2,7 +2,7 @@ mod arch;
 #[path = "../../runtime/support/project_identity.rs"]
 mod identity;
 mod path;
-#[path = "../../runtime/support/project_member.rs"]
+#[path = "../../../aureole-core/src/project_member.rs"]
 mod project_member;
 mod widgets;
 use astrism_runtime::{host, Reply};
@@ -38,7 +38,7 @@ fn write_atomic(p: &Path, b: &[u8]) -> io::Result<()> {
     f.persist(p)?;
     Ok(())
 }
-#[path = "../../runtime/support/source_path.rs"]
+#[path = "../../../aureole-core/src/path.rs"]
 mod source_path;
 use source_path::validate_safe_path;
 async fn service(id: &str, service: &str, p: Value) -> Reply {

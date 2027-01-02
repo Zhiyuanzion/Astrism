@@ -47,6 +47,9 @@ jobs:
           ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
         run: cargo test --locked --manifest-path src-tauri/plugin-host/Cargo.toml --target-dir src-tauri/target
 
+      - name: Test Aureole Core
+        run: cargo test --locked --manifest-path aureole-core/Cargo.toml --target-dir src-tauri/target
+
       - name: Run Rust tests
         env:
           ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test

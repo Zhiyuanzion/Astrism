@@ -207,7 +207,7 @@ pub(super) async fn list_anthropic_models(
         let detail = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
-            .map(|msg| format!(" · {}", super::super::service_message(&msg, token)))
+            .map(|msg| format!(" · {}", super::service_message(&msg, token)))
             .unwrap_or_default();
         return Err(format!("Anthropic HTTP {status}{detail}"));
     }
@@ -239,7 +239,7 @@ pub(super) async fn list_gemini_models(
         let detail = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
-            .map(|msg| format!(" · {}", super::super::service_message(&msg, token)))
+            .map(|msg| format!(" · {}", super::service_message(&msg, token)))
             .unwrap_or_default();
         return Err(format!("Gemini HTTP {status}{detail}"));
     }
@@ -431,13 +431,13 @@ pub(super) async fn stream_anthropic_chat(
     messages: Vec<Value>,
     tools: Option<&[Value]>,
     timeout_secs: Option<u64>,
-    delta_sink: &dyn super::super::DeltaSink,
+    delta_sink: &dyn super::DeltaSink,
     started_at: Instant,
 ) -> Result<(ChatCompletionTurn, Option<u64>), String> {
     let clean_base = cfg.base_url.trim().trim_end_matches('/');
     let collaboration = timeout_secs.is_none();
     let http = if collaboration {
-        super::super::collaboration_http_client()
+        super::collaboration_http_client()
     } else {
         http
     };
@@ -487,7 +487,7 @@ pub(super) async fn stream_anthropic_chat(
         req = req.header("x-api-key", cfg.token.trim());
     }
     let sent = if collaboration {
-        tokio::time::timeout(crate::commands::herdr::COLLABORATION_IDLE_LIMIT, req.send())
+        tokio::time::timeout(crate::process_tree::IDLE_LIMIT, req.send())
             .await
             .map_err(|_| "Anthropic 连续 20 分钟未收到响应头；请求可能已送达，未自动重试".to_string())?
     } else {
@@ -503,7 +503,7 @@ pub(super) async fn stream_anthropic_chat(
             .unwrap_or(body);
         return Err(format!(
             "Anthropic HTTP {status} · {}",
-            super::super::service_message(&err_msg, &cfg.token)
+            super::service_message(&err_msg, &cfg.token)
         ));
     }
 
@@ -615,7 +615,7 @@ pub(super) async fn stream_anthropic_chat(
                                 .unwrap_or("Anthropic 流返回错误");
                             return Err(format!(
                                 "Anthropic 模型流失败：{}；未自动重试",
-                                super::super::service_message(msg, &cfg.token)
+                                super::service_message(msg, &cfg.token)
                             ));
                         }
                         _ => {}
@@ -762,13 +762,13 @@ pub(super) async fn stream_gemini_chat(
     messages: Vec<Value>,
     tools: Option<&[Value]>,
     timeout_secs: Option<u64>,
-    delta_sink: &dyn super::super::DeltaSink,
+    delta_sink: &dyn super::DeltaSink,
     started_at: Instant,
 ) -> Result<(ChatCompletionTurn, Option<u64>), String> {
     let clean_base = cfg.base_url.trim().trim_end_matches('/');
     let collaboration = timeout_secs.is_none();
     let http = if collaboration {
-        super::super::collaboration_http_client()
+        super::collaboration_http_client()
     } else {
         http
     };
@@ -814,7 +814,7 @@ pub(super) async fn stream_gemini_chat(
         req = req.header("x-goog-api-key", cfg.token.trim());
     }
     let sent = if collaboration {
-        tokio::time::timeout(crate::commands::herdr::COLLABORATION_IDLE_LIMIT, req.send())
+        tokio::time::timeout(crate::process_tree::IDLE_LIMIT, req.send())
             .await
             .map_err(|_| "Gemini 连续 20 分钟未收到响应头；请求可能已送达，未自动重试".to_string())?
     } else {
@@ -830,7 +830,7 @@ pub(super) async fn stream_gemini_chat(
             .unwrap_or(body);
         return Err(format!(
             "Gemini HTTP {status} · {}",
-            super::super::service_message(&err_msg, &cfg.token)
+            super::service_message(&err_msg, &cfg.token)
         ));
     }
 
@@ -865,7 +865,7 @@ pub(super) async fn stream_gemini_chat(
                         let msg = err["message"].as_str().unwrap_or("Gemini 流返回错误");
                         return Err(format!(
                             "Gemini 模型流失败：{}；未自动重试",
-                            super::super::service_message(msg, &cfg.token)
+                            super::service_message(msg, &cfg.token)
                         ));
                     }
                     if let Some(model) = ev["modelVersion"].as_str().filter(|s| !s.is_empty()) { reported_model = Some(model.to_owned()); }

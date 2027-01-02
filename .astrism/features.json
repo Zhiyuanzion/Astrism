@@ -142,8 +142,8 @@
           "note": "Aureole 会话入口"
         },
         {
-          "path": "src-tauri/src/commands/aureole_hashline.rs",
-          "anchor": "pub(super) fn commit(",
+          "path": "aureole-core/src/hashline.rs",
+          "anchor": "pub fn commit(",
           "note": "审批后再次校验行锚点并原子写入"
         }
       ]

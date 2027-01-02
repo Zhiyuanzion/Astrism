@@ -2,7 +2,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
-pub(crate) const BLOCKED_PATH_SEGMENTS: &[&str] = &[
+pub const BLOCKED_PATH_SEGMENTS: &[&str] = &[
     ".ssh",
     ".aws",
     ".gnupg",
@@ -68,7 +68,7 @@ const SENSITIVE_NAME_SUBSTRINGS: &[&str] = &[
     "keystore",
 ];
 
-pub(crate) fn is_drive_or_fs_root(path: &Path) -> bool {
+pub fn is_drive_or_fs_root(path: &Path) -> bool {
     let mut normal_count = 0usize;
     for comp in path.components() {
         if matches!(comp, Component::Normal(_)) {
@@ -78,7 +78,7 @@ pub(crate) fn is_drive_or_fs_root(path: &Path) -> bool {
     normal_count == 0
 }
 
-pub(crate) fn is_sensitive_filename(name: &str) -> bool {
+pub fn is_sensitive_filename(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return true;
@@ -104,7 +104,7 @@ pub(crate) fn is_sensitive_filename(name: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
-pub(crate) fn validate_safe_path(
+pub fn validate_safe_path(
     raw: &str,
     allow_file: bool,
     allow_dir: bool,

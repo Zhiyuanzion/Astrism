@@ -19,24 +19,9 @@ pub mod transcripts;
 pub mod updater;
 
 use crate::models::{AppState, HubConfig};
-use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::State;
 
-// Keep the previous complete file if the new data cannot be written.
-pub(crate) fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let tmp = path.with_extension(format!(
-        "{}.{}.{}.tmp",
-        std::process::id(),
-        crate::models::now_ms(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::write(&tmp, contents).and_then(|()| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
-}
+pub(crate) use aureole_core::write_atomic;
 
 pub(crate) fn persist_config(state: &AppState, cfg: &HubConfig) -> Result<(), String> {
     if let Some(parent) = state.config_path.parent() {

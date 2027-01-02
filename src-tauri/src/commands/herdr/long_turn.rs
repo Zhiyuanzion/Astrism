@@ -9,7 +9,7 @@ use tokio::{
 
 /// Long, silent model inference and tool calls are normal. Only a continuous
 /// interval with no bytes on either pipe exhausts this watchdog, not turn age.
-pub(crate) const IDLE_LIMIT: Duration = Duration::from_secs(20 * 60);
+pub(crate) use aureole_core::process_tree::IDLE_LIMIT;
 const EXIT_DRAIN: Duration = Duration::from_secs(5);
 const MAX_STDOUT: usize = 64 * 1024 * 1024;
 const MAX_STDERR: usize = 8 * 1024 * 1024;

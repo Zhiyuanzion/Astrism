@@ -44,7 +44,7 @@ const SKIP_DIRS: &[&str] = &[
     ".svelte-kit",
 ];
 
-#[path="../../../../packages/runtime/support/source_path.rs"] mod source_path;
+use aureole_core::path as source_path;
 pub(crate) use source_path::{is_drive_or_fs_root,is_sensitive_filename,validate_safe_path};
 use source_path::BLOCKED_PATH_SEGMENTS;
 pub fn definitions() -> Vec<Value> {

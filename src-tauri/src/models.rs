@@ -640,24 +640,7 @@ pub struct HerdrSession {
     pub raw: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct HerdrTurnBlock {
-    pub block_type: String,
-    pub text: Option<String>,
-    pub tool_use_id: Option<String>,
-    pub tool_name: Option<String>,
-    pub input_preview: Option<String>,
-    pub output_preview: Option<String>,
-    pub is_error: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct HerdrTurn {
-    pub id: String,
-    pub role: String,
-    pub timestamp: Option<String>,
-    pub blocks: Vec<HerdrTurnBlock>,
-}
+pub use aureole_core::transcript::{Turn as HerdrTurn, TurnBlock as HerdrTurnBlock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HerdrConversationDetail {

@@ -261,9 +261,7 @@ pub(crate) enum NativeCall {
     AwaitingConfirmation(Value),
 }
 
-#[path = "../../packages/runtime/support/project_member.rs"]
-mod project_member;
-pub(crate) use project_member::validate_project_path;
+pub(crate) use aureole_core::project_member::validate_project_path;
 
 impl Backend {
     /// No bridge instance or bearer token is involved. Before dispatch, enforce

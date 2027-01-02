@@ -422,64 +422,8 @@ pub(crate) async fn collaboration_chat_with_tools(
     gateway::complete(state,model,effort,messages,tools,sink).await
 }
 
-pub(super) fn collaboration_http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        service_http_builder()
-            .connect_timeout(std::time::Duration::from_secs(30))
-            .read_timeout(crate::commands::herdr::COLLABORATION_IDLE_LIMIT)
-            .build()
-            .expect("failed to build collaboration HTTP client")
-    });
-    &CLIENT
-}
-
-pub(crate) fn http_client() -> reqwest::Client {
-    service_http_builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .expect("failed to build plugin HTTP client")
-}
-
-fn service_http_builder() -> reqwest::ClientBuilder {
-    // A 307/308 can replay the entire JSON-RPC body (including its secret).
-    // Follow redirects only within the service the user configured.
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() < 10
-                && attempt
-                    .previous()
-                    .first()
-                    .is_some_and(|first| first.origin() == attempt.url().origin())
-            {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
-}
-
-fn service_message(message: &str, secret: &str) -> String {
-    let secret = secret.trim();
-    let clean = if secret.is_empty() {
-        message.to_string()
-    } else {
-        message.replace(secret, "[已隐藏]")
-    };
-    clean.chars().take(480).collect()
-}
-
-fn validate_endpoint(url: &str) -> Result<(), String> {
-    if let Ok(parsed) = url::Url::parse(url) {
-        if matches!(parsed.scheme(), "http" | "https")
-            && parsed.has_host()
-            && parsed.username().is_empty()
-            && parsed.password().is_none()
-        {
-            return Ok(());
-        }
-    }
-    Err("服务地址应为 http 或 https 地址，请在密钥字段中填写认证信息".to_string())
-}
+pub(crate) use aureole_core::model::http_client;
+pub(super) use aureole_core::model::{service_message, validate_endpoint};
 
 fn decode<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, String> {
     serde_json::from_value(params).map_err(|_| "插件参数或设置格式不正确".into())
