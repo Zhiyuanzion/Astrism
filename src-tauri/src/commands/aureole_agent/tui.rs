@@ -1,7 +1,7 @@
 //! Terminal frontend for the same native Aureole tool loop. No Herdr or MCP
 //! process is required. CLI metadata is separate from desktop panel records.
 mod env;
-mod screen;
+use aureole_tui as screen;
 use screen::{ConfirmDecision, ContextInfo, Message};
 use super::{load, run_inner_policy, user_input, RunPolicy};
 use crate::{
@@ -1091,8 +1091,8 @@ async fn main_loop(opts: Options) -> Result<(),String> {
 pub(crate) fn run()->Result<(),String>{
     let opts=Options::parse(std::env::args().skip(1))?;
     if opts.version { println!("Aureole Core {}", crate::AUREOLE_CORE_VERSION); return Ok(()); }
-    let fullscreen=!(opts.is_oneshot() || opts.plain)
+    let fullscreen=cfg!(feature="terminal-ui") && !(opts.is_oneshot() || opts.plain)
         && io::stdin().is_terminal() && io::stdout().is_terminal();
     let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?;
-    if fullscreen {runtime.block_on(screen::run(opts))} else {runtime.block_on(main_loop(opts))}
+    if fullscreen {runtime.block_on(screen::run(main_loop(opts),Some(include_bytes!("../../../icons/aureole.ico"))))} else {runtime.block_on(main_loop(opts))}
 }
