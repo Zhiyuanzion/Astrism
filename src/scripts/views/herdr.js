@@ -340,7 +340,7 @@ export function initHerdrView(container, hooks = {}) {
             <div class="harness-composer-foot" id="chat-composer-foot" data-fit="0">
               <div class="composer-foot-left">
                 <div class="model-picker-wrap" id="chat-model-picker"></div>
-                <div class="dsh-mode-picker-wrap" id="chat-dsh-mode-picker" hidden></div>
+                <div class="composer-agent-slot" id="chat-agent-composer-slot" hidden></div>
                 <button type="button" class="btn btn-sm" id="herdr-collab-mode-btn" title="切换协作模式 Default / Plan (Shift+Tab)" hidden>Default</button>
                 <select id="chat-permissions" hidden></select>
               </div>
@@ -3436,7 +3436,7 @@ export function initHerdrView(container, hooks = {}) {
               <div class="harness-composer-foot" id="new-chat-composer-foot" data-fit="0">
                 <div class="composer-foot-left">
                   <div class="model-picker-wrap" id="new-chat-model-picker"></div>
-                  <div class="dsh-mode-picker-wrap" id="new-chat-dsh-mode-picker" hidden></div>
+                  <div class="composer-agent-slot" id="new-chat-agent-composer-slot" hidden></div>
                 </div>
                 <div class="composer-foot-right">
                   <div class="composer-context-wrap" id="new-chat-context-ring"></div>
@@ -3482,7 +3482,7 @@ export function initHerdrView(container, hooks = {}) {
 
       function renderSelectedAgent() {
         paintAccess(subpanelPaneEl.querySelector(".new-chat-access"), selectedNewChatAgent);
-        paintDshModePicker(subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker"), selectedNewChatAgent);
+        paintComposerSlot(subpanelPaneEl.querySelector("#new-chat-agent-composer-slot"), selectedNewChatAgent);
         attachments.bind(promptEl, NEW_FILES, selectedNewChatAgent);
         const stageEl = subpanelPaneEl.querySelector(".new-chat-stage");
         const activeKey = catalogKey(selectedNewChatAgent) || "";
@@ -4169,70 +4169,52 @@ export function initHerdrView(container, hooks = {}) {
     return agentSupportsSteer(agent, currentCapabilities(agent));
   }
 
-  const DSH_MODE_STORAGE_KEY = "astrism:dsh-mode";
-  const DSH_MODES = [
-    { value: "standard", label: "标准", sub: "完整编程代理（终端、文件、子代理与网页）" },
-    { value: "chat", label: "聊天", sub: "纯对话模式（仅保留网页搜索与抓取）" },
-    { value: "ptc", label: "PTC", sub: "代码编排工具调用模式" },
-    { value: "minimal", label: "极简", sub: "轻量助手（仅持久终端与图片读取）" },
-    { value: "cordis", label: "创造", sub: "定制与扩展 DeepSeek Harness 自身" },
-  ];
-  let currentDshMode = (() => {
-    try {
-      const saved = localStorage.getItem(DSH_MODE_STORAGE_KEY) || "standard";
-      return DSH_MODES.some((m) => m.value === saved) ? saved : "standard";
-    } catch {
-      return "standard";
-    }
-  })();
-  let dshModeSynced = false;
-  const dshModeCtrls = new WeakMap();
-
-  function syncDshModeFromPlugin() {
-    if (dshModeSynced) return;
-    dshModeSynced = true;
-    api.pluginInvoke("agent-dsh", "get_mode", {}).then((res) => {
-      const mode = res?.mode;
-      if (mode && DSH_MODES.some((m) => m.value === mode) && mode !== currentDshMode) {
-        currentDshMode = mode;
-        try { localStorage.setItem(DSH_MODE_STORAGE_KEY, mode); } catch {}
-        for (const el of [container.querySelector("#chat-dsh-mode-picker"), subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker")]) {
-          if (el && !el.hidden) dshModeCtrls.get(el)?.setValue?.(currentDshMode);
-        }
+  const composerSlotState = new WeakMap();
+  function paintComposerSlot(slotEl, agent) {
+    if (!slotEl) return;
+    const key = catalogKey(agent) || "";
+    const mountFn = key ? resolveAgentDef(key)?.ui?.mountComposerControl : null;
+    const prev = composerSlotState.get(slotEl);
+    if (typeof mountFn !== "function") {
+      if (prev) {
+        try { prev.cleanup?.(); } catch {}
+        composerSlotState.delete(slotEl);
       }
-    }).catch(() => {});
-  }
-
-  function paintDshModePicker(hostEl, agent) {
-    if (!hostEl) return;
-    const isDsh = catalogKey(agent) === "dsh";
-    hostEl.hidden = !isDsh;
-    if (!isDsh) return;
-    syncDshModeFromPlugin();
-    const existing = dshModeCtrls.get(hostEl);
-    if (existing && hostEl.childElementCount > 0) {
-      existing.setValue(currentDshMode);
+      if (slotEl.childElementCount) slotEl.innerHTML = "";
+      slotEl.hidden = true;
       return;
     }
-    const ctrl = mountPopoverSelect(hostEl, {
-      options: DSH_MODES,
-      value: currentDshMode,
-      compact: true,
-      onChange: async (mode) => {
-        if (!DSH_MODES.some((m) => m.value === mode)) return;
-        currentDshMode = mode;
-        try { localStorage.setItem(DSH_MODE_STORAGE_KEY, mode); } catch {}
-        for (const el of [container.querySelector("#chat-dsh-mode-picker"), subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker")]) {
-          if (el && el !== hostEl && !el.hidden) dshModeCtrls.get(el)?.setValue?.(mode);
-        }
-        try {
-          await api.pluginInvoke("agent-dsh", "set_mode", { mode });
-        } catch (err) {
-          console.warn("Failed to set DSH mode", err);
-        }
-      },
+    if (prev && prev.key === key && prev.mountFn === mountFn && slotEl.childElementCount > 0) {
+      slotEl.hidden = false;
+      return;
+    }
+    if (prev) {
+      try { prev.cleanup?.(); } catch {}
+    }
+    slotEl.innerHTML = "";
+    slotEl.hidden = false;
+    const inner = document.createElement("div");
+    slotEl.appendChild(inner);
+    let cleanup = null;
+    try {
+      cleanup = mountFn(inner, {
+        agent,
+        agentKey: key,
+        mountPopoverSelect,
+        invokePlugin: (pluginId, command, params = {}) => api.pluginInvoke(pluginId, command, params),
+      });
+    } catch (err) {
+      console.warn("Plugin composer slot failed", key, err);
+      slotEl.innerHTML = "";
+      slotEl.hidden = true;
+      composerSlotState.delete(slotEl);
+      return;
+    }
+    composerSlotState.set(slotEl, {
+      key,
+      mountFn,
+      cleanup: typeof cleanup === "function" ? cleanup : null,
     });
-    dshModeCtrls.set(hostEl, ctrl);
   }
 
   function paintAccess(access, agent) {
@@ -4249,10 +4231,10 @@ export function initHerdrView(container, hooks = {}) {
     const direct = !!text && !files && !text.startsWith("/") && canSteer(sid);
     const preferSteer = direct && chatDisplay.busy === "steer";
     paintAccess(container.querySelector("#chat-permissions"), (chat || past)?.agent);
-    paintDshModePicker(container.querySelector("#chat-dsh-mode-picker"), (chat || past)?.agent);
+    paintComposerSlot(container.querySelector("#chat-agent-composer-slot"), (chat || past)?.agent);
     const freshAccess = subpanelPaneEl.querySelector(".new-chat-access");
     if (freshAccess) paintAccess(freshAccess, selectedNewChatAgent);
-    paintDshModePicker(subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker"), selectedNewChatAgent);
+    paintComposerSlot(subpanelPaneEl.querySelector("#new-chat-agent-composer-slot"), selectedNewChatAgent);
     const action = stop ? "stop" : preferSteer ? "steer" : busy || queues.has(sid) ? "queue" : "send";
     const title = stop ? live ? "中断终端" : staging ? "取消发送" : "停止本轮"
       : action === "steer" ? "插话" : action === "queue" ? "加入队列" : live && files ? "上传到终端，不发送文字" : "发送消息";
