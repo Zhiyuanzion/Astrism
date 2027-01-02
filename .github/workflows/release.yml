@@ -65,7 +65,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Zhiyuanzion/Aureole
-          ref: 74759dcd5ef4158d9a26403f89d66b2e01bcd3dd
+          ref: 99ecbfe6084519dcf0809ee8405ef8b41584e688
           path: dist/aureole-src
           persist-credentials: false
 

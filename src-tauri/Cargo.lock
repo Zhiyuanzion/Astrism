@@ -297,7 +297,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 [[package]]
 name = "aureole-cli"
 version = "0.0.1"
-source = "git+https://github.com/Zhiyuanzion/Aureole.git?rev=74759dcd5ef4158d9a26403f89d66b2e01bcd3dd#74759dcd5ef4158d9a26403f89d66b2e01bcd3dd"
+source = "git+https://github.com/Zhiyuanzion/Aureole.git?rev=99ecbfe6084519dcf0809ee8405ef8b41584e688#99ecbfe6084519dcf0809ee8405ef8b41584e688"
 dependencies = [
  "aureole-core",
  "aureole-tui",
@@ -309,7 +309,7 @@ dependencies = [
 [[package]]
 name = "aureole-core"
 version = "0.0.1"
-source = "git+https://github.com/Zhiyuanzion/Aureole.git?rev=74759dcd5ef4158d9a26403f89d66b2e01bcd3dd#74759dcd5ef4158d9a26403f89d66b2e01bcd3dd"
+source = "git+https://github.com/Zhiyuanzion/Aureole.git?rev=99ecbfe6084519dcf0809ee8405ef8b41584e688#99ecbfe6084519dcf0809ee8405ef8b41584e688"
 dependencies = [
  "chrono",
  "futures-util",
@@ -328,7 +328,7 @@ dependencies = [
 [[package]]
 name = "aureole-tui"
 version = "0.1.0"
-source = "git+https://github.com/Zhiyuanzion/Aureole.git?rev=74759dcd5ef4158d9a26403f89d66b2e01bcd3dd#74759dcd5ef4158d9a26403f89d66b2e01bcd3dd"
+source = "git+https://github.com/Zhiyuanzion/Aureole.git?rev=99ecbfe6084519dcf0809ee8405ef8b41584e688#99ecbfe6084519dcf0809ee8405ef8b41584e688"
 dependencies = [
  "tokio",
 ]

@@ -23,8 +23,8 @@ tauri-build = { version = "2", features = [] }
 host-fixture = []
 
 [dependencies]
-aureole-core = { git = "https://github.com/Zhiyuanzion/Aureole.git", rev = "74759dcd5ef4158d9a26403f89d66b2e01bcd3dd" }
-aureole-cli = { git = "https://github.com/Zhiyuanzion/Aureole.git", rev = "74759dcd5ef4158d9a26403f89d66b2e01bcd3dd", default-features = false }
+aureole-core = { git = "https://github.com/Zhiyuanzion/Aureole.git", rev = "99ecbfe6084519dcf0809ee8405ef8b41584e688" }
+aureole-cli = { git = "https://github.com/Zhiyuanzion/Aureole.git", rev = "99ecbfe6084519dcf0809ee8405ef8b41584e688", default-features = false }
 astrism-plugin-host = { path = "plugin-host" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-notification = "2"
