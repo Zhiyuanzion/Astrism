@@ -15,11 +15,11 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [features]
-terminal-ui = ["aureole-tui/render"]
+terminal-ui = ["aureole-cli/terminal-ui"]
 
 [dependencies]
 aureole-core = { path = "../aureole-core" }
-aureole-tui = { path = "../aureole-tui", default-features = false }
+aureole-cli = { path = "../aureole-cli", default-features = false }
 astrism-plugin-host = { path = "plugin-host" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-notification = "2"

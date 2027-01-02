@@ -68,6 +68,9 @@ jobs:
       - name: Test OpenTUI frontend
         run: cargo test --locked --manifest-path aureole-tui/Cargo.toml --target-dir src-tauri/target
 
+      - name: Verify standalone Aureole CLI
+        run: cargo test --locked --manifest-path aureole-app/Cargo.toml --target-dir src-tauri/target/aureole-standalone
+
       - name: Build desktop
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism
 

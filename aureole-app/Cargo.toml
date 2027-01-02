@@ -1,0 +1,27 @@
+[package]
+name = "aureole"
+version = "0.0.1"
+edition = "2021"
+license-file = "../LICENSE"
+description = "Standalone Aureole local coding agent"
+
+[features]
+default = ["terminal-ui"]
+terminal-ui = ["aureole-cli/terminal-ui"]
+
+[dependencies]
+aureole-core = { path = "../aureole-core" }
+aureole-cli = { path = "../aureole-cli", default-features = false }
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+reqwest = {version="0.12",default-features=false,features=["json","rustls-tls"]}
+tokio = {version="1",features=["macros","rt-multi-thread"]}
+futures-util = "0.3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+
+[dev-dependencies]
+tempfile = "3"

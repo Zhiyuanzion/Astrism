@@ -2,6 +2,7 @@
 //! The loop/network, transcript and Lumen checkpoint live in the worker.
 //! Desktop tools and questions use the existing host execution path.
 use super::*;
+use std::process::Stdio;
 use serde::{Deserialize,Serialize};
 use std::io::{BufRead,Write};
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};

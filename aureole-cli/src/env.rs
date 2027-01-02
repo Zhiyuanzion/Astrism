@@ -15,7 +15,8 @@ pub(super) fn clean_display_path(path: &Path) -> String {
 
 /// Directory containing the currently running `aureole` executable.
 pub(super) fn current_exe_dir() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Cannot locate aureole executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Cannot locate aureole executable: {e}"))?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     let dir = exe
         .parent()
@@ -36,19 +37,23 @@ pub(super) fn validate_env_key(key: &str) -> Result<&str, String> {
         return Err("Environment variable name must start with an ASCII letter or '_'.".into());
     }
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err("Environment variable name may only contain ASCII letters, digits, and '_'.".into());
+        return Err(
+            "Environment variable name may only contain ASCII letters, digits, and '_'.".into(),
+        );
     }
     if key.eq_ignore_ascii_case("PATH") {
-        return Err("Use --install-path / --uninstall-path (or /env) to modify PATH safely.".into());
+        return Err(
+            "Use --install-path / --uninstall-path (or /env) to modify PATH safely.".into(),
+        );
     }
     Ok(key)
 }
 
 /// Parse `KEY=VALUE` pair for `--set-env` / `/env set`.
 pub(super) fn parse_key_value(raw: &str) -> Result<(String, String), String> {
-    let (k, v) = raw
-        .split_once('=')
-        .ok_or_else(|| "Expected KEY=VALUE format (for example: AUREOLE_MODEL=gpt-5).".to_owned())?;
+    let (k, v) = raw.split_once('=').ok_or_else(|| {
+        "Expected KEY=VALUE format (for example: AUREOLE_MODEL=gpt-5).".to_owned()
+    })?;
     let key = validate_env_key(k)?;
     Ok((key.to_owned(), v.to_owned()))
 }
@@ -125,7 +130,9 @@ fn run_powershell_env(script: &str, envs: &[(&str, &str)]) -> Result<String, Str
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         return Err(format!("Environment update failed: {detail}"));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n']).to_owned())
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
 }
 
 #[cfg(windows)]
@@ -179,7 +186,8 @@ pub(super) fn install_to_user_path() -> Result<String, String> {
     if !changed {
         return Ok(format!("Already in user PATH: {dir}"));
     }
-    let script = "[System.Environment]::SetEnvironmentVariable('Path', $env:AUREOLE_OP_VAL, 'User')";
+    let script =
+        "[System.Environment]::SetEnvironmentVariable('Path', $env:AUREOLE_OP_VAL, 'User')";
     run_powershell_env(script, &[("AUREOLE_OP_VAL", &updated)])?;
     Ok(format!(
         "Added {dir} to user PATH. Open a new terminal and run `aureole` directly."
@@ -194,7 +202,8 @@ pub(super) fn uninstall_from_user_path() -> Result<String, String> {
     if !changed {
         return Ok(format!("Not present in user PATH: {dir}"));
     }
-    let script = "[System.Environment]::SetEnvironmentVariable('Path', $env:AUREOLE_OP_VAL, 'User')";
+    let script =
+        "[System.Environment]::SetEnvironmentVariable('Path', $env:AUREOLE_OP_VAL, 'User')";
     run_powershell_env(script, &[("AUREOLE_OP_VAL", &updated)])?;
     Ok(format!(
         "Removed {dir} from user PATH. Open a new terminal for changes to take effect."
@@ -285,7 +294,10 @@ pub(super) fn install_to_user_path() -> Result<String, String> {
         .filter(|l| !l.trim_end().ends_with("# aureole-path"))
         .map(str::to_owned)
         .collect();
-    lines.push(format!("export PATH=\"{}:$PATH\" # aureole-path", dir.replace('"', "\\\"")));
+    lines.push(format!(
+        "export PATH=\"{}:$PATH\" # aureole-path",
+        dir.replace('"', "\\\"")
+    ));
     std::fs::write(&rc, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())?;
     Ok(format!(
         "Added {dir} to {}. Run `source {}` or open a new shell.",

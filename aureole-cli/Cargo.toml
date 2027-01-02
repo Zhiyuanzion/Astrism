@@ -1,0 +1,17 @@
+[package]
+name = "aureole-cli"
+version = "0.0.1"
+edition = "2021"
+license-file = "../LICENSE"
+description = "Aureole terminal sessions and interaction controller"
+
+[features]
+default = ["terminal-ui"]
+terminal-ui = ["aureole-tui/render"]
+
+[dependencies]
+aureole-core = { path = "../aureole-core" }
+aureole-tui = { path = "../aureole-tui", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
