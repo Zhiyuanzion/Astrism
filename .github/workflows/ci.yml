@@ -42,6 +42,16 @@ jobs:
       - name: Build independent runtime packages
         run: node tools/package-runtime.mjs --all --out dist/test
 
+      - name: Checkout optional Polarizer test package
+        uses: actions/checkout@v4
+        with:
+          repository: Zhiyuanzion/Astrism-Plugins
+          # Verified release snapshot for a reproducible integration fixture.
+          ref: b8d9e09067ce0431c28b0dd87c9b12e5df2557ff
+          path: dist/test/market
+          sparse-checkout: packages/polarizer
+          persist-credentials: false
+
       - name: Verify plugin process lifecycle
         env:
           ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test

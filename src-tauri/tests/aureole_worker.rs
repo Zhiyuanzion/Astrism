@@ -43,9 +43,10 @@ async fn respond(stream: &mut tokio::net::TcpStream, delta: Value, finish: &str)
 }
 
 // Test the installed runtime plugin, not a feature compiled into Aureole.
-// A CI job may supply its prebuilt dist; a standalone cargo test builds only the two packages it exercises.
+// Spark is built from this repository. Polarizer is a separate optional market package.
+// CI supplies its released directory in the test dist; standalone tests can also use a local package artifact or fetch the release manifest.
 async fn install_plugins(config:&std::path::Path)->(std::sync::Arc<astrism_plugin_host::Registration>,std::sync::Arc<std::sync::Mutex<Option<Value>>>){
-    use astrism_plugin_host::{Registration, Registry, Store};
+    use astrism_plugin_host::{fetch_manifest, Registration, Registry, Store};
     let root = config.parent().unwrap();
     let dist = if let Some(dist) = std::env::var_os("ASTRISM_TEST_PLUGIN_DIST") {
         std::path::PathBuf::from(dist)
@@ -55,7 +56,7 @@ async fn install_plugins(config:&std::path::Path)->(std::sync::Arc<astrism_plugi
         let target = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from)
             .unwrap_or_else(|| repo.join("src-tauri/target")).join("runtime-fixtures");
         let status = Command::new("node").current_dir(repo).arg("tools/package-runtime.mjs")
-            .args(["--only","polarizer,spark","--debug","--out"]).arg(&dist)
+            .args(["--only","spark","--debug","--out"]).arg(&dist)
             .arg("--target-dir").arg(target).status().await.unwrap();
         assert!(status.success(),"Runtime package build failed");
         dist
@@ -63,10 +64,24 @@ async fn install_plugins(config:&std::path::Path)->(std::sync::Arc<astrism_plugi
     let store=Store{root:root.join("plugins"),dist};
     let registry=Registry::default();
     let sampled=std::sync::Arc::new(std::sync::Mutex::new(None));
+    let client=reqwest::Client::new();
     for package in ["polarizer","spark"]{
-        let src=std::fs::read_to_string(store.dist.join(format!("plugins/packages/{package}.json"))).unwrap();
+        let manifest=store.dist.join(format!("plugins/packages/{package}.json"));
+        let src=match std::fs::read_to_string(&manifest) {
+            Ok(source)=>source,
+            Err(e) if package=="polarizer" && e.kind()==std::io::ErrorKind::NotFound => {
+                let market_manifest="market/packages/polarizer/package.hub.json";
+                let url=if store.dist.join(market_manifest).is_file() {
+                    format!("astrism-dist:{market_manifest}")
+                } else {
+                    "https://raw.githubusercontent.com/Zhiyuanzion/Astrism-Plugins/b8d9e09067ce0431c28b0dd87c9b12e5df2557ff/packages/polarizer/package.hub.json".to_owned()
+                };
+                fetch_manifest(&client,&store.dist,&url).await.expect("Fetch optional Polarizer market package")
+            }
+            Err(e)=>panic!("Read test package {}: {e}",manifest.display()),
+        };
         let sample=sampled.clone();
-        store.install_checked(&reqwest::Client::new(),&src,Some(true),&registry,|item|
+        store.install_checked(&client,&src,Some(true),&registry,|item|
             Registration::new(item,&store.root,json!({"mode":"boost","agent_native":true}),config.to_owned(),false,
                 std::sync::Arc::new(move |_,_,method,p,_| {let sample=sample.clone();Box::pin(async move{
                     if method!="model.chat"{return Err(format!("Unexpected callback {method}"));}
