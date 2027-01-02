@@ -422,6 +422,26 @@ export function mountPluginSettings(rootEl, item, host, { onSaved } = {}) {
   };
 }
 
+// Install commands are package metadata, not host-owned Agent-specific logic.
+// Render as copy-only text, including marketplace offers and inactive plugins.
+export function cliInstallHtml(install) {
+  if (!install || typeof install !== "object") return "";
+  const commands = Array.isArray(install.commands)
+    ? install.commands.filter(c => typeof c?.label === "string" && typeof c?.command === "string" && c.command.trim())
+    : [];
+  const docs = typeof install.documentation === "string" ? install.documentation : "";
+  if (!commands.length && !docs) return "";
+  const rows = commands.map(c => `<div class="plugin-cli-command">
+    <small>${esc(c.label)}</small>
+    <pre>${esc(c.command)}</pre>
+    <button type="button" class="btn btn-sm" data-cli-copy="${esc(c.command)}">复制命令</button>
+  </div>`).join("");
+  return `<details class="agent-adapter-details plugin-cli-install"><summary>CLI 安装</summary>
+    ${rows}
+    ${docs ? `<div class="plugin-actions"><button type="button" class="btn btn-sm" data-cli-copy="${esc(docs)}" title="${esc(docs)}">复制官方文档链接</button></div>` : ""}
+  </details>`;
+}
+
 function overview(item) {
   const m = item.manifest;
   const connectionOff = item.connection && store.config.agent_disabled?.includes(item.connection.id);
@@ -432,6 +452,7 @@ function overview(item) {
     <div><span class="plugin-kicker">插件接口</span><strong>API v${m.apiVersion}</strong></div>
   </div>
   <p class="plugin-message" data-service></p>
+  ${cliInstallHtml(item.cliInstall ?? m.cliInstall)}
   ${item.registryId ? `<div class="plugin-section-title"><h3>Herdr 保活 · ACP 连接</h3><small>${esc(item.connection?.adapter.registry.version || "未安装（CLI 兜底）")}</small></div>
     <div class="plugin-actions">
       ${item.native && connectionOff ? '<button type="button" class="btn btn-sm" data-action="enable-connection">启用连接</button>' : ""}
@@ -667,7 +688,7 @@ export function initPluginPanel(container, host) {
           .join("") || '<p class="plugin-message">没有匹配的插件</p>';
     }
     const active = item();
-    const key = JSON.stringify([selected, tab, active?.phase, active?.enabled, active?.busy, active?.packageVersion, active?.manifest.logo, active?.marketVersion, active?.connection?.adapter?.registry?.version]);
+    const key = JSON.stringify([selected, tab, active?.phase, active?.enabled, active?.busy, active?.packageVersion, active?.manifest.logo, active?.marketVersion, active?.connection?.adapter?.registry?.version, active?.cliInstall]);
     if (!force && key === currentKey) {
       paintHealth();
       return;
@@ -977,6 +998,13 @@ export function initPluginPanel(container, host) {
     const active = item(),
       { action } = b.dataset;
     try {
+      if (b.hasAttribute("data-cli-copy")) {
+        await api.copyText(b.dataset.cliCopy);
+        const label = b.textContent;
+        b.textContent = "已复制";
+        setTimeout(() => { if (b.isConnected) b.textContent = label; }, 1200);
+        return;
+      }
       if (b.hasAttribute("data-dialog-close")) return dialog.close();
       if (b.hasAttribute("data-dialog-ok")) {
         b.disabled = true;
@@ -1017,7 +1045,8 @@ export function initPluginPanel(container, host) {
         if (!candidate?.installed) {
           if (!candidate || candidate.incompatible) return;
           prompt(candidate.manifest.name, `<p>${esc(candidate.manifest.description)}</p>
-            <p class="plugin-hint">v${esc(candidate.manifest.version)} · ${esc(sourceOf(candidate))} · ${esc(candidate.manifest.author)}</p>`, "下载插件", async () => {
+            <p class="plugin-hint">v${esc(candidate.manifest.version)} · ${esc(sourceOf(candidate))} · ${esc(candidate.manifest.author)}</p>
+            ${cliInstallHtml(candidate.cliInstall ?? candidate.manifest.cliInstall)}`, "下载插件", async () => {
               await host.installManaged(candidate.id);
               dialog.close();
               render(true);

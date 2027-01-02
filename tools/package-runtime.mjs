@@ -67,8 +67,8 @@ for(const {id,manifest,spec} of list){
   if(local.builtIn) local.builtInRevision=createHash('sha256').update(serialize(local)).digest('hex');
   await writeFile(join(out,'plugins','packages',`${id}.json`),serialize(local));
   // Catalog metadata is lightweight. Full executable manifests are fetched only when installed.
-  const {name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,logo,presentation}=local;
-  const item={id,apiVersion:2,name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,presentation};
+  const {name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,logo,presentation,cliInstall}=local;
+  const item={id,apiVersion:2,name,version,description,category,icon,accent,author,defaultDisabled,firstInstall,builtIn,builtInRevision,presentation,cliInstall};
   // Core packages can install on first use; optional provider adapters are never preinstalled.
   entries.push({...item,packageUrl:`astrism-dist:plugins/packages/${id}.json`});
   console.log(`Packaged ${id} ${version}${spec?' '+platform:''}`);

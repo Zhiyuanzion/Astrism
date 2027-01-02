@@ -14,6 +14,10 @@
 
 现有 Rust 插件与内置 Agent 协议实现仍以编译期模块提供，由通用宿主接口分发。官方适配器的市场包包含可下载的配置，CLI 安装和登录仍按原厂要求进行。自定义外部 Agent 可通过 ACP 官方目录或自定义 Agent 接入添加。V2 JS 包不支持动态 Rust ABI，也不声称可以替换宿主未提供的原生能力。
 
+### 外部 CLI 安装
+
+Agent 插件可在自身清单声明 `cliInstall`（可选）：`documentation` 为官方安装文档网址，`commands` 为包含 `label`（平台或安装方式）与 `command`（官方安装命令）的数组。目录清单也保留该字段，用户在发现页的插件详情与已安装插件概览中展开「CLI 安装」即可复制。安装插件不会顺带执行这些命令；命令交给用户在其终端运行。无需主程序按 Agent 名称维护安装列表。
+
 ### ACP 模型目录
 
 通过清单的 agent.registryId 绑定 ACP 官方目录，通过 agent.runtime.catalog = "acp" 使用通用会话目录。需要渐进式模型选项的适配器可声明 agent.runtime.catalogDiscovery = "selected"：首次仅读取 ACP session/new 返回的实际模型与当前模型的强度；用户选中其他模型后，只请求该模型对应的配置。不要预设模型列表、强度、fast 或模式；也不要为了列出模型逐个切换全部模型。已安装的 registry 连接应使用同一启动器读取目录和发起对话。
