@@ -171,14 +171,30 @@ pub(super) async fn prepare_prompt(
     {
         messages.pop();
     }
-    if messages.is_empty() {
+    format_prompt(
+        &session.id,
+        &messages,
+        prompt,
+        session.handoff.as_ref().is_some_and(|h| h.retrying),
+    )
+}
+
+fn format_prompt(
+    id: &str,
+    messages: &[String],
+    prompt: &str,
+    continuation: bool,
+) -> Result<String, String> {
+    if messages.is_empty() && !continuation {
         return Ok(prompt.into());
     }
-    let history = serde_json::to_string(&messages).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "{}Previous user messages, in chronological order (JSON array):\n{history}{CLOSE}{prompt}",
-        prefix(&session.id)
-    ))
+    let history = serde_json::to_string(messages).map_err(|e| e.to_string())?;
+    let note = if continuation {
+        "The previous agent stopped because its quota was exhausted. Continue the current user task. First inspect the actual workspace, running processes and relevant operation state; earlier work may already have been completed. Continue from that state rather than executing the task from scratch.\n"
+    } else {
+        ""
+    };
+    Ok(format!("{}{note}Previous user messages, in chronological order (JSON array):\n{history}{CLOSE}{prompt}",prefix(id)))
 }
 
 /// Display old turns at their original position with their actual segment
@@ -341,6 +357,20 @@ mod tests {
         serde_json::from_value(json!({"id":"id","role":role,"timestamp":null,"blocks":[{"block_type":"text","text":text,
             "tool_use_id":null,"tool_name":null,"input_preview":null,"output_preview":null,"is_error":false}]})).unwrap()
     }
+    #[test]
+    fn exhausted_route_continues_against_actual_workspace_even_after_first_request() {
+        let text = format_prompt("chat-next", &[], "build the feature", true).unwrap();
+        assert!(text.contains("First inspect the actual workspace"));
+        assert!(text.contains("rather than executing the task from scratch"));
+        let mut turns = vec![turn("user", &text)];
+        clean_handoff_history("chat-next", &mut turns);
+        assert_eq!(user_messages(&turns), vec!["build the feature"]);
+        assert_eq!(
+            format_prompt("chat-next", &[], "hello", false).unwrap(),
+            "hello"
+        );
+    }
+
     #[test]
     fn user_inputs_only_and_no_duplicate_injected_history() {
         let mut turns = vec![

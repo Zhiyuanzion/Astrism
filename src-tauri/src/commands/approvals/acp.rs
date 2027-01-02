@@ -73,8 +73,7 @@ fn invalid_method(id: &Value) -> Value {
 fn api_error(packet: &Value, conn: &Connection) -> Option<String> {
     let err = packet.get("error")?;
     let code = err["data"]["code"].as_str().unwrap_or_default();
-    if err["code"].as_i64() == Some(429) || err["data"]["status"].as_i64() == Some(429)
-        || matches!(code, "insufficient_quota" | "quota_exhausted" | "rate_limit_exceeded" | "usage_limit_exceeded" | "RESOURCE_EXHAUSTED") {
+    if matches!(code, "insufficient_quota" | "quota_exhausted" | "quota_exceeded" | "usage_limit_exceeded" | "usage_limit_reached") {
         return Some(format!("quota_exhausted: {}", err["message"].as_str().unwrap_or("额度已耗尽")));
     }
     Some(match err["code"].as_i64() {

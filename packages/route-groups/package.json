@@ -8,7 +8,7 @@
   "icon": "blocks",
   "logo": "logo.svg",
   "accent": "blue",
-  "description": "为聊天配置同一模型的多个 Agent 路由，在明确的额度或速率限制失败时切换到下一条。",
+  "description": "为聊天配置同一模型的多个 Agent 路由，额度明确耗尽时切换到下一条。",
   "permissions": ["storage", "services"],
   "services": ["chat-routing"],
   "entry": "index.js"

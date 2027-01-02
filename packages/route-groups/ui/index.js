@@ -2,7 +2,7 @@
 // provides its ordinary agent/model picker and the same chat handoff action.
 export const routeKey = route => JSON.stringify([route.agent,route.model]);
 export function isQuotaError(error) {
-  return /(?:\bHTTP\s*429\b|\bstatus(?:_code| code)?[\s:=]+429\b|\b(?:insufficient_quota|rate_limit_exceeded|usage_limit_exceeded|usage_limit_reached|resource_exhausted|quota_exhausted|quota_exceeded)\b|\b(?:usage|rate|quota) limit (?:has been )?(?:reached|exceeded)\b|\byou(?:'ve| have) hit your usage limit\b|额度(?:已)?(?:用尽|耗尽|不足)|配额(?:已)?(?:用尽|耗尽|不足))/i.test(String(error));
+  return /(?:\b(?:insufficient_quota|usage_limit_exceeded|usage_limit_reached|quota_exhausted|quota_exceeded)\b|\b(?:usage|subscription|quota) limit (?:has been )?(?:reached|exceeded)\b|\byou(?:'ve| have) hit your usage limit\b|(?:额度|配额)(?:已)?(?:用尽|耗尽|不足))/i.test(String(error));
 }
 export function nextRoute(group,current,attempted,error) {
   if(!group || !isQuotaError(error))return null;
