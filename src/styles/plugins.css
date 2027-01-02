@@ -653,6 +653,9 @@ dialog.plugin-dialog::backdrop {
 }
 .agent-adapter-choice small { color: var(--ink-muted); }
 .agent-adapter-details pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.plugin-cli-install { margin-block: 12px; }
+.plugin-cli-command { margin-block: 8px; }
+.plugin-cli-command pre { margin: 4px 0; padding: 8px; border-radius: 6px; background: var(--surface-subtle); }
 .agent-adapter-details summary,
 .agent-adapter-form summary { cursor: pointer; color: var(--blue); }
 .agent-adapter-form [role=status] { color: var(--ink-muted); }

@@ -157,6 +157,7 @@ export function createPluginHost({ views, switchView, newChat, galaxia, stella, 
       downloadable: catalog.has(id) && !bundledCatalog.get(id)?.builtIn,
       packageVersion: record?.version || "",
       get marketVersion() { return this.builtIn ? "" : catalog.get(id)?.version || ""; },
+      get cliInstall() { return catalog.get(id)?.cliInstall ?? manifest.cliInstall; },
       get updateAvailable() { return this.installed && this.downloadable && newerVersion(this.marketVersion, this.packageVersion || manifest.version); },
       enabled:
         !def.offer && (record ? record.enabled : typeof saved?.enabled === "boolean" ? saved.enabled : !manifest.defaultDisabled),

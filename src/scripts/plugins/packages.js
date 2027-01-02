@@ -151,6 +151,7 @@ function buildCodePackage(data, source, { baseUrl = "" }) {
     defaultDisabled: data.defaultDisabled === true,
     enableWarning: data.enableWarning,
     settingsPanel: data.settingsPanel === true,
+    cliInstall: data.cliInstall,
     permissions: granted, fields,
     commands: names(data.commands ?? data.backend?.commands, "commands"),
     events: names(data.events, "events"),

@@ -20,6 +20,10 @@ export type Field = { key: string; label: string; placeholder?: string; reloadOn
   | { type: "number"; min: number; max: number; default: number }
   | { type: "password"; presence: string; defaultConfigured?: boolean }
 );
+export interface CliInstall {
+  documentation?: string;
+  commands?: { label: string; command: string }[];
+}
 export interface Manifest {
   id: string;
   apiVersion: 2;
@@ -36,6 +40,8 @@ export interface Manifest {
   commands?: string[];
   events?: string[];
   services?: string[];
+  /** Official CLI setup instructions, displayed and copied; never executed automatically. */
+  cliInstall?: CliInstall;
 }
 export type Settings = Record<string, string | number | boolean>;
 export interface SearchEntry {
@@ -135,6 +141,7 @@ export interface CodePackage {
   code?: string;
   files?: Record<string, string>;
   style?: string;
+  cliInstall?: CliInstall;
 }
 export interface Downloads {
   readonly name: string;
