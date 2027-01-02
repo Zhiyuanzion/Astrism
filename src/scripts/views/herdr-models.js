@@ -51,18 +51,34 @@ function resolvePicker(agent, options = []) {
 
 const MODEL_NOISE_TAG_RE = /^(reasoning|vision|new|free|beta|fast|preview|thinking|tools|audio|image|video|default|默认|\d+(?:\.\d+)?[km]|[\d.]+\s*档.*|(?:x\d+(?:\.\d+)?|\d+(?:\.\d+)?x)(?:\s*credits?)?)$/i;
 
+function unwrapJsonModelTuple(raw) {
+  const s = String(raw || "").trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return null;
+  try {
+    const arr = JSON.parse(s);
+    if (Array.isArray(arr) && arr.length >= 2 && typeof arr[0] === "string" && typeof arr[1] === "string") {
+      return { route: arr[0].trim(), modelId: arr[1].trim() };
+    }
+  } catch {}
+  return null;
+}
+
 function parseModelRowMeta(o, label) {
   const subRaw = String(o?.sub || "");
   const rateMatch = subRaw.match(/\b(?:x(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)x)(?:\s*credits?)?\b/i);
   const rate = rateMatch ? `${rateMatch[1] || rateMatch[2]}x` : "";
 
-  const val = String(o?.value || "");
+  const val = String(o?.value || "").trim();
   let provider = "";
-  if (val.includes("/")) {
+  const tuple = unwrapJsonModelTuple(val);
+  if (tuple) {
+    provider = tuple.route;
+  } else if (val.includes("/")) {
     const prefix = val.endsWith("/" + label)
       ? val.slice(0, -label.length - 1)
       : val.slice(0, val.lastIndexOf("/"));
-    provider = prefix.trim();
+    const trimmed = prefix.trim();
+    if (trimmed && !/[[\]"{}]/.test(trimmed)) provider = trimmed;
   }
   if (!provider && subRaw) {
     const parts = subRaw.split(/\s*·\s*/).map((s) => s.trim()).filter(Boolean);
@@ -93,7 +109,8 @@ function catalogProblemMessage(cached) {
 }
 
 export function shortModelName(id) {
-  const s = String(id || "").trim();
+  const tuple = unwrapJsonModelTuple(id);
+  const s = tuple ? tuple.modelId : String(id || "").trim();
   return s.split("/").filter(Boolean).pop() || s;
 }
 
