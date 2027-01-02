@@ -477,8 +477,21 @@ pub async fn dispatch_chat_turn(
     approval_mode: Option<String>,
     plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
+    dispatch_chat_turn_with_context(
+        app, state, session, prompt, model, thinking, None, attachments, approval_mode, plan_acceptance,
+    ).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn dispatch_chat_turn_with_context(
+    app: &AppHandle, state: &AppState, session: &AgentChatSession, prompt: &str,
+    model: Option<&str>, thinking: Option<&str>, context_window: Option<&str>,
+    attachments: Option<Vec<String>>,
+    approval_mode: Option<String>,
+    plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
+) -> Result<Value, String> {
     let mut run = crate::agent_hooks::Run::begin_checked(app, session).await?;
-    let mut result = Box::pin(dispatch_chat_inner(app, state, session, prompt, model, thinking, attachments, approval_mode, plan_acceptance)).await;
+    let mut result = Box::pin(dispatch_chat_inner(app, state, session, prompt, model, thinking, context_window, attachments, approval_mode, plan_acceptance)).await;
     if let Some(watch) = run.trail.take() {
         let files = watch.finish().await;
         if let Some(path) = files.iter().find_map(|file|file["path"].as_str()) {
@@ -496,6 +509,7 @@ pub async fn dispatch_chat_turn(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn dispatch_chat_inner(
     app: &AppHandle,
     state: &AppState,
@@ -503,6 +517,7 @@ pub async fn dispatch_chat_inner(
     prompt: &str,
     model: Option<&str>,
     thinking: Option<&str>,
+    context_window: Option<&str>,
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
     plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
@@ -630,7 +645,7 @@ pub async fn dispatch_chat_inner(
     if !custom || session.transport.as_deref() == Some(crate::commands::approvals::acp::TRANSPORT) {
         let usage = crate::plugins::gateway::external_usage::ExternalTurn::start(state, canonical, &session.id, model);
         match Box::pin(crate::commands::approvals::acp::maybe_turn(
-            app, state, session, key, &input.prompt, model, thinking, &input.images,
+            app, state, session, key, &input.prompt, model, thinking, context_window, &input.images,
             approval_mode.as_deref(), &plugin_cfg, iris_prompt.as_deref(), memory_block.as_deref(), &trace,
         )).await {
             Ok(Some(result)) => {
@@ -733,6 +748,24 @@ pub async fn send_agent_session_internal(
     approval_mode: Option<String>,
     plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
 ) -> Result<Value, String> {
+    send_agent_session_with_context(
+        app, state, session_id, prompt, model, thinking, None, attachments, approval_mode, plan_acceptance,
+    ).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_agent_session_with_context(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: String,
+    prompt: String,
+    model: Option<String>,
+    thinking: Option<String>,
+    context_window: Option<String>,
+    attachments: Option<Vec<String>>,
+    approval_mode: Option<String>,
+    plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
+) -> Result<Value, String> {
     let session = state
         .agent_sessions
         .read()
@@ -756,9 +789,9 @@ pub async fn send_agent_session_internal(
         // carry the previous model's override into the next request.
         .or_else(|| if model.is_none() { session.thinking.clone() } else { None });
 
-    let mut result = Box::pin(dispatch_chat_turn(
+    let mut result = Box::pin(dispatch_chat_turn_with_context(
         app, state, &session, &prompt, effective_model.as_deref(),
-        effective_thinking.as_deref(), attachments, approval_mode, plan_acceptance,
+        effective_thinking.as_deref(), context_window.as_deref(), attachments, approval_mode, plan_acceptance,
     )).await;
 
     if let Err(err) = &result {
@@ -836,14 +869,16 @@ pub async fn herdr_agent_send(
     attachments: Option<Vec<String>>,
     approval_mode: Option<String>,
     plan_acceptance: Option<crate::commands::aureole_state::PlanAcceptance>,
+    context_window: Option<String>,
 ) -> Result<Value, String> {
-    send_agent_session_internal(
+    send_agent_session_with_context(
         &app,
         &state,
         session_id,
         prompt,
         model,
         thinking,
+        context_window,
         attachments,
         approval_mode,
         plan_acceptance,

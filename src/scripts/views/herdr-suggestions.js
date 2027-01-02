@@ -78,11 +78,13 @@ export function installComposerSuggestions({
     };
   }
 
+  const AGENT_SLASH_TTL_MS = 15_000;
   function ensureAgentSlashCommands(agent, cwd, input, sid) {
     const key = catalogKey(agent) || String(agent || "").trim().toLowerCase();
     if (!key) return [];
     const cacheKey = `${key}\0${cwd || ""}`;
-    if (agentSlashCache.has(cacheKey)) return agentSlashCache.get(cacheKey);
+    const cached = agentSlashCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < AGENT_SLASH_TTL_MS) return cached.items;
     if (!agentSlashPending.has(cacheKey)) {
       agentSlashPending.add(cacheKey);
       api.herdrAgentSlashCommands(key, cwd || null)
@@ -96,19 +98,19 @@ export function installComposerSuggestions({
               usage: row.usage || "",
             }))
             .filter((row) => row.cmd);
-          agentSlashCache.set(cacheKey, clean);
+          agentSlashCache.set(cacheKey, { items: clean, fetchedAt: Date.now() });
           if (slashInput === input && !slashDismissed && (input !== promptInput || state.composerSid === sid) && /^\/[\w-]*$/.test(input.value)) {
             maybeShowSlashMenu(input);
           }
         })
         .catch(() => {
-          agentSlashCache.set(cacheKey, []);
+          if (!agentSlashCache.has(cacheKey)) agentSlashCache.set(cacheKey, { items: [], fetchedAt: Date.now() });
         })
         .finally(() => {
           agentSlashPending.delete(cacheKey);
         });
     }
-    return [];
+    return cached ? cached.items : [];
   }
 
   function slashCommands(input) {
@@ -136,6 +138,7 @@ export function installComposerSuggestions({
     if (dir && !terminal) list.push(["files", "浏览当前文件夹", () => openProjectFiles(dir), false, "panel"]);
     if (!terminal) {
       list.push(
+        ["mention", "引用文件、目录或技能（@）", () => fillSlash(input, "@"), false, "panel"],
         ["goal", "设置或清空置顶目标（/goal 内容 或 /goal clear）", (arg) => handleGoalCommand?.(arg, input, fresh ? null : sid), false, "panel"],
         ["plan", "进入或切换规划对齐模式（可附带目标）", (arg) => handlePlanCommand?.(arg, input, fresh ? null : sid), false, "panel"],
         ["galaxia", "发起 Galaxia / Dispersion 多 Agent 协作", (goal) => launchHive(goal, input, fresh ? null : sid), false, "panel"],
@@ -145,6 +148,7 @@ export function installComposerSuggestions({
     if (!fresh) {
       list.push(
         ["new", "在当前文件夹新建对话", openCurrentFolderChat, false, "panel"],
+        ["clear", "清空当前对话并开启新会话", openCurrentFolderChat, false, "panel"],
         ["find", "查找对话内容 · Ctrl+F", controls.openFind, false, "panel"],
         ["status", "查看会话信息", controls.openInfo, false, "panel"],
       );
@@ -265,6 +269,11 @@ export function installComposerSuggestions({
       }
       closeSlashMenu();
       return false;
+    }
+    if (command?.[0] === "mention") {
+      closeSlashMenu();
+      fillSlash(input, args ? `@${args}` : "@");
+      return true;
     }
     if (command?.[0] === "swarm" || command?.[0] === "galaxia" || command?.[0] === "goal" || command?.[0] === "plan") {
       closeSlashMenu();

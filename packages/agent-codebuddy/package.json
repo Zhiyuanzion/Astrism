@@ -1,0 +1,48 @@
+{
+  "id": "agent-codebuddy",
+  "name": "CodeBuddy",
+  "version": "1.1.0",
+  "apiVersion": 2,
+  "author": "Astrism",
+  "category": "本地代理",
+  "icon": "terminal",
+  "logo": "codebuddy.webp",
+  "accent": "blue",
+  "description": "CodeBuddy Code · 原生 ACP 代理插件，支持动态模型目录、推理强度、每日签到与多账号轮换。",
+  "permissions": [
+    "settings",
+    "commands",
+    "services",
+    "native",
+    "poll"
+  ],
+  "commands": [
+    "capabilities",
+    "accounts_state",
+    "checkin",
+    "checkin_all",
+    "save_account",
+    "switch_account",
+    "rotate_account",
+    "delete_account"
+  ],
+  "settingsPanel": true,
+  "entry": "index.js",
+  "style": "style.css",
+  "services": [
+    "agent:codebuddy"
+  ],
+  "presentation": {
+    "shortName": "CodeBuddy",
+    "theme": {
+      "color": "#6366f1",
+      "badge": "CB"
+    },
+    "fuzzyKeywords": [
+      "codebuddy",
+      "cbc",
+      "tencent",
+      "腾讯"
+    ]
+  }
+}

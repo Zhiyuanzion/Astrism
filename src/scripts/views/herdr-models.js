@@ -1,10 +1,11 @@
-import { agentDefinitions, agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.js";
+import { agentAvatarUrl, agentDefinitions, agentDispatchKey, resolveAgentDef } from "../../plugins/agents/shared.js";
 import { getAgentCapabilities } from "../chat-display.js";
 import { api } from "../api.js";
 import { escapeHtml, notifyStore, subscribeStore } from "../store.js";
 import { getService } from "../plugins/services.js";
 import { messageIcon } from "./herdr-messages.js";
 import { mountAureoleEffort } from "./aureole-effort.js";
+import { modelLogoHtml } from "../model-logos.js";
 
 export const AGENT_CATALOG_CACHE = new Map();
 let lastGatewayCatalog, lastGatewayThinking;
@@ -24,7 +25,7 @@ subscribeStore(topic => {
     configuredModel: null, configuredThinking: lastGatewayThinking || null,
     problem: gateway.error && !gateway.models.length ? "failed" : null, warning: gateway.error || "",
   });
-  notifyStore("agent-catalog");
+  notifyStore("native-models");
 });
 export const THINKING_LABELS = { none: "关闭", off: "无", on: "开启", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra", persistent: "持续" };
 const PROBLEM_LABELS = {
@@ -46,6 +47,41 @@ function resolvePicker(agent, options = []) {
     if (picker?.matchesOptions?.(options)) return picker;
   }
   return null;
+}
+
+const MODEL_NOISE_TAG_RE = /^(reasoning|vision|new|free|beta|fast|preview|thinking|tools|audio|image|video|default|默认|\d+(?:\.\d+)?[km]|[\d.]+\s*档.*|(?:x\d+(?:\.\d+)?|\d+(?:\.\d+)?x)(?:\s*credits?)?)$/i;
+
+function parseModelRowMeta(o, label) {
+  const subRaw = String(o?.sub || "");
+  const rateMatch = subRaw.match(/\b(?:x(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)x)(?:\s*credits?)?\b/i);
+  const rate = rateMatch ? `${rateMatch[1] || rateMatch[2]}x` : "";
+
+  const val = String(o?.value || "");
+  let provider = "";
+  if (val.includes("/")) {
+    const prefix = val.endsWith("/" + label)
+      ? val.slice(0, -label.length - 1)
+      : val.slice(0, val.lastIndexOf("/"));
+    provider = prefix.trim();
+  }
+  if (!provider && subRaw) {
+    const parts = subRaw.split(/\s*·\s*/).map((s) => s.trim()).filter(Boolean);
+    provider = parts.find((p) => !MODEL_NOISE_TAG_RE.test(p)) || "";
+  }
+  return { provider, rate };
+}
+
+function renderModelOptionRow(o, { active, label, fallbackLogo }) {
+  const { provider, rate } = parseModelRowMeta(o, label);
+  return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}"
+    title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
+    ${modelLogoHtml(label, o.value, fallbackLogo)}
+    <span class="mtp-name-line">
+      <span class="mtp-title">${escapeHtml(label)}</span>
+      ${provider ? `<span class="mtp-provider">${escapeHtml(provider)}</span>` : ""}
+    </span>
+    ${rate ? `<span class="mtp-rate">${escapeHtml(rate)}</span>` : ""}
+  </button>`;
 }
 
 function catalogProblemMessage(cached) {
@@ -89,6 +125,8 @@ export function catalogModelOptions(agent) {
     value: String(m.id),
     label: m.label || shortModelName(m.id),
     sub: m.sub || "",
+    contextWindows: Array.isArray(m.context_windows) ? m.context_windows : [],
+    defaultContextWindow: m.default_context_window ? String(m.default_context_window) : null,
   }));
   const configured = cached?.configuredModel;
   if (configured && !out.some((o) => o.value === configured)) {
@@ -244,7 +282,7 @@ export function modelChoice(agent, model, thinking) {
   return { model, thinking: selected || null };
 }
 
-export function mountModelThinkingPopover(hostEl, { agent = "", options = [], currentModel, currentThinking, onChange, hypernova, thinkingForModel = null, emptyLabel: customEmptyLabel = "" }) {
+export function mountModelThinkingPopover(hostEl, { agent = "", options = [], currentModel, currentThinking, currentContextWindow = null, onChange, hypernova, thinkingForModel = null, emptyLabel: customEmptyLabel = "" }) {
   if (!hostEl) return;
   const customMode = typeof thinkingForModel === "function";
   const cached = customMode ? null : catalogFor(agent);
@@ -254,7 +292,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   const isAureole = !customMode && catalogKey(agent) === "native";
   hostEl.innerHTML = `
     <button type="button" class="model-picker-trigger popover-select-trigger is-compact" data-mtp-trigger aria-expanded="false">
-      <span class="model-picker-label"></span><span class="mtp-level"></span>
+      <span class="mtp-trigger-logo" data-mtp-logo hidden></span><span class="model-picker-label"></span><span class="mtp-level"></span>
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
     <div class="model-popover mtp-menu is-hidden" data-mtp-menu>
@@ -264,6 +302,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         <span data-mtp-count></span>
       </div>
       <div class="model-popover-list" data-mtp-models></div>
+      <div class="mtp-context-section" data-mtp-context-section hidden></div>
       <div data-mtp-think-section></div>
       <div data-mtp-plugin-footer></div>
     </div>`;
@@ -272,6 +311,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
   const menu = hostEl.querySelector("[data-mtp-menu]");
   const search = menu.querySelector("input");
   const list = menu.querySelector("[data-mtp-models]");
+  const contextHost = menu.querySelector("[data-mtp-context-section]");
   const levelsHost = menu.querySelector("[data-mtp-think-section]");
   const footerHost = menu.querySelector("[data-mtp-plugin-footer]");
   let aureoleOrbit = null;
@@ -291,8 +331,10 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     const baseTitle = currentModel || customEmptyLabel || "使用 Agent 默认模型";
     trigger.title = problemMsg ? `${baseTitle} — ${problemMsg}` : baseTitle;
     const formatted = picker?.formatTrigger ? picker.formatTrigger(selected, currentModel, currentThinking, options) : null;
+    let displayLabel = "";
     if (formatted) {
-      trigger.querySelector(".model-picker-label").textContent = formatted.label;
+      displayLabel = formatted.label;
+      trigger.querySelector(".model-picker-label").textContent = displayLabel;
       trigger.querySelector(".mtp-level").textContent = formatted.level || "";
     } else {
       const emptyLabel = trigger.disabled
@@ -300,8 +342,33 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
         : !options.length && (cached?.problem || cached?.source === "error")
           ? (PROBLEM_LABELS[cached?.problem] || "模型读取失败")
           : (customEmptyLabel || "默认模型");
-      trigger.querySelector(".model-picker-label").textContent = selected?.label || currentModel || cached?.configuredLabel || emptyLabel;
+      displayLabel = selected?.label || currentModel || cached?.configuredLabel || emptyLabel;
+      trigger.querySelector(".model-picker-label").textContent = displayLabel;
       trigger.querySelector(".mtp-level").textContent = isAureole && hn?.enabled ? "Hypernova" : (isAureole && currentThinking) || levels.length ? THINKING_LABELS[currentThinking] || currentThinking || "默认" : "";
+    }
+    const logoEl = trigger.querySelector("[data-mtp-logo]");
+    if (logoEl) {
+      const triggerLogo = modelLogoHtml(displayLabel, currentModel || selected?.value || "", agentAvatarUrl(agent) || "");
+      logoEl.innerHTML = triggerLogo;
+      logoEl.hidden = !triggerLogo;
+    }
+    const cwOptions = Array.isArray(selected?.contextWindows) ? selected.contextWindows : [];
+    if (contextHost) {
+      if (cwOptions.length) {
+        const activeCw = cwOptions.some((o) => o.value === currentContextWindow)
+          ? currentContextWindow
+          : (selected?.defaultContextWindow && cwOptions.some((o) => o.value === selected.defaultContextWindow)
+              ? selected.defaultContextWindow
+              : cwOptions[0].value);
+        currentContextWindow = activeCw;
+        contextHost.hidden = false;
+        contextHost.innerHTML = `<span class="mtp-context-label">上下文窗口</span><div class="mtp-context-pills">${cwOptions
+          .map((o) => `<button type="button" class="mtp-context-pill${o.value === activeCw ? " is-active" : ""}" data-mtp-context-val="${escapeHtml(o.value)}" aria-pressed="${o.value === activeCw}">${escapeHtml(o.label || o.value)}</button>`)
+          .join("")}</div>`;
+      } else {
+        contextHost.hidden = true;
+        contextHost.innerHTML = "";
+      }
     }
     if (isAureole) {
       levelsHost.hidden = false;
@@ -375,20 +442,20 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
           }
           paintSelection();
           if (isEmbedded) paintModels();
-          onChange(currentModel, currentThinking, { preservePicker: true });
+          onChange(currentModel, currentThinking, { preservePicker: true, contextWindow: currentContextWindow });
         },
       });
     }
     ordinaryOrbit.paint({
       levels: ordinaryLevels,
       effort: embeddedGroup ? parsedSelected?.effortKey : currentThinking,
-      showDefault: !isEmbedded && !levels.includes(nativeDefault),
       model: currentModel,
       modelLabel: selected?.label || "",
     });
     pluginAddon?.paint?.();
   };
-  const paintModels = () => {
+  const paintModels = ({ resetScroll = false } = {}) => {
+    const prevScroll = list.scrollTop;
     const query = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = options.filter((o) => {
       const haystack = `${o.label} ${o.value} ${o.sub}`.toLowerCase();
@@ -419,11 +486,12 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       });
       if (handled) {
         if (options.length && problemMsg) list.insertAdjacentHTML("afterbegin", `<div class="account-note">${escapeHtml(problemMsg)}</div>`);
-        list.scrollTop = 0;
+        list.scrollTop = resetScroll ? 0 : prevScroll;
         return;
       }
     }
 
+    const fallbackLogo = agentAvatarUrl(agent) || "";
     if (isEmbedded && picker?.groupOptions && matches.length) {
       groupedEntries = picker.groupOptions(matches);
       menu.querySelector("[data-mtp-count]").textContent = String(groupedEntries.length);
@@ -432,14 +500,8 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
           if (!entry.grouped) {
             const o = entry.option;
             const active = o.value === currentModel || (picker?.matchesGroup?.(entry, currentModel));
-            const isDefault = o.value === cached?.configuredModel || (picker?.matchesGroup?.(entry, cached?.configuredModel));
             const label = shortModelName(o.label);
-            return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}"
-              title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
-              <span class="mtp-name">${escapeHtml(label)}<small>${escapeHtml(o.sub)}</small></span>
-              ${isDefault ? '<span class="mtp-default">默认</span>' : ""}
-              ${active ? messageIcon("done") : ""}
-            </button>`;
+            return renderModelOptionRow(o, { active, label, fallbackLogo });
           }
           const activeVariant = entry.variants.find((v) => v.value === currentModel);
           const defaultVariant =
@@ -450,11 +512,11 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
           const active = Boolean(activeVariant);
           return `<button type="button" class="model-option-btn is-group ${active ? "is-active" : ""}" aria-pressed="${active}"
             title="${escapeHtml(defaultVariant.value)}" data-mtp-group-idx="${idx}" data-mtp-model-val="${escapeHtml(defaultVariant.value)}">
+            ${modelLogoHtml(entry.baseLabel, defaultVariant.value, fallbackLogo)}
             <span class="mtp-group-main">
               <span class="mtp-group-title">${escapeHtml(entry.baseLabel)}</span>
               <span class="mtp-group-effort">${escapeHtml(defaultVariant.effortLabel)}</span>
             </span>
-            ${active ? messageIcon("done") : ""}
           </button>`;
         })
         .join("");
@@ -464,19 +526,11 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       list.innerHTML = matches.map((o) => {
         const active = o.value === currentModel;
         const label = shortModelName(o.label);
-        const path = o.value.endsWith("/" + label) ? o.value.slice(0, -label.length - 1) : "";
-        const context = o.sub.split(" · ").slice(1).join(" · ");
-        const sub = path ? [path, context].filter(Boolean).join(" · ") : o.sub;
-        return `<button type="button" class="model-option-btn ${active ? "is-active" : ""}" aria-pressed="${active}"
-            title="${escapeHtml(o.value)}" data-mtp-model-val="${escapeHtml(o.value)}">
-            <span class="mtp-name">${escapeHtml(label)}<small>${escapeHtml(sub)}</small></span>
-            ${o.value === cached?.configuredModel ? '<span class="mtp-default">默认</span>' : ""}
-            ${active ? messageIcon("done") : ""}
-          </button>`;
+        return renderModelOptionRow(o, { active, label, fallbackLogo });
       }).join("") || `<div class="account-note">${escapeHtml(message)}</div>`;
     }
     if (options.length && problemMsg) list.insertAdjacentHTML("afterbegin", `<div class="account-note">${escapeHtml(problemMsg)}</div>`);
-    list.scrollTop = 0;
+    list.scrollTop = resetScroll ? 0 : prevScroll;
   };
   const fitMenuHeight = () => {
     const tr = trigger.getBoundingClientRect();
@@ -499,7 +553,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     menu.classList.remove("is-hidden");
     trigger.setAttribute("aria-expanded", "true");
     search.value = "";
-    paintModels();
+    paintModels({ resetScroll: true });
     const selectedModel = currentModel;
     if (cached?.onDemandModelOptions) void ensureModelOptions(agent, selectedModel).then(() => {
       if (hostEl.isConnected && currentModel === selectedModel) paintSelection();
@@ -508,7 +562,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     const active = list.querySelector(".is-active");
     if (active) list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
   });
-  search.addEventListener("input", paintModels);
+  search.addEventListener("input", () => paintModels({ resetScroll: true }));
   menu.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.key === "Escape") {
@@ -537,11 +591,25 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       onChange(currentModel, currentThinking, { preservePicker: true });
       return;
     }
+    const cwBtn = e.target.closest("[data-mtp-context-val]");
+    if (cwBtn) {
+      currentContextWindow = cwBtn.dataset.mtpContextVal || null;
+      paintSelection();
+      onChange(currentModel, currentThinking, { preservePicker: true, contextWindow: currentContextWindow });
+      return;
+    }
     const modelBtn = e.target.closest("[data-mtp-model-val]");
     const thinkBtn = e.target.closest("[data-mtp-think-val]");
     if (!modelBtn && !thinkBtn) return;
     if (modelBtn && modelBtn.dataset.mtpModelVal !== currentModel) {
       currentModel = modelBtn.dataset.mtpModelVal;
+      const nextSelected = options.find((o) => o.value === currentModel);
+      const nextCwList = Array.isArray(nextSelected?.contextWindows) ? nextSelected.contextWindows : [];
+      if (!nextCwList.length) {
+        currentContextWindow = null;
+      } else if (!nextCwList.some((o) => o.value === currentContextWindow)) {
+        currentContextWindow = nextSelected.defaultContextWindow || nextCwList[0].value;
+      }
       if (customMode) {
         const nextLevels = thinkingForModel(currentModel) || [];
         if (currentThinking && !nextLevels.includes(currentThinking)) currentThinking = null;
@@ -554,7 +622,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
       const chosenModel = currentModel;
       paintSelection();
       paintModels();
-      onChange(chosenModel, currentThinking, { preservePicker: true });
+      onChange(chosenModel, currentThinking, { preservePicker: true, contextWindow: currentContextWindow });
       void ensureModelOptions(agent, chosenModel).then(() => {
         if (hostEl.isConnected && currentModel === chosenModel) paintSelection();
       }).catch(e => { if (currentModel === chosenModel) trigger.title = String(e.message || e); });
@@ -563,7 +631,7 @@ export function mountModelThinkingPopover(hostEl, { agent = "", options = [], cu
     if (thinkBtn) currentThinking = thinkBtn.dataset.mtpThinkVal || null;
     paintSelection();
     paintModels();
-    onChange(currentModel, currentThinking, { preservePicker: true });
+    onChange(currentModel, currentThinking, { preservePicker: true, contextWindow: currentContextWindow });
   });
   return { refresh: paintSelection };
 }

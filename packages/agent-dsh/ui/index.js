@@ -12,6 +12,11 @@ const gijinka = {
     frame: [0.50, -0.088, 0.86],
 };
 
+export { discovery } from "./discovery.js";
+
 export const agentUI = {
   gijinka,
+  ui: {
+    newChatIdentity: () => "<strong>DeepSeek Harness</strong>",
+  },
 };

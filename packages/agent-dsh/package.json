@@ -1,14 +1,14 @@
 {
   "id": "agent-dsh",
-  "name": "DSH",
-  "version": "1.0.0",
+  "name": "DeepSeek Harness",
+  "version": "1.1.0",
   "apiVersion": 2,
   "author": "Astrism",
   "category": "本地代理",
   "icon": "note",
   "logo": "assets/agents/deepseek.webp",
   "accent": "blue",
-  "description": "本地 DeepSeek Harness (dsh) CLI 代理插件，提供独立权限模式、工具限制与参数配置。",
+  "description": "本地 DeepSeek Harness (dsh) CLI 代理插件，原生 ACP 传输，支持动态模型目录、推理强度与独立权限模式。",
   "permissions": [
     "settings",
     "commands",
@@ -16,7 +16,9 @@
     "native"
   ],
   "commands": [
-    "capabilities"
+    "capabilities",
+    "get_mode",
+    "set_mode"
   ],
   "services": [
     "agent:dsh"
@@ -27,6 +29,10 @@
     "theme": {
       "color": "#0284c7",
       "badge": "DSH"
-    }
+    },
+    "fuzzyKeywords": [
+      "deepseek",
+      "harness"
+    ]
   }
 }

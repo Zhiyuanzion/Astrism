@@ -18,10 +18,10 @@
 
 通过清单的 agent.registryId 绑定 ACP 官方目录，通过 agent.runtime.catalog = "acp" 使用通用会话目录。需要渐进式模型选项的适配器可声明 agent.runtime.catalogDiscovery = "selected"：首次仅读取 ACP session/new 返回的实际模型与当前模型的强度；用户选中其他模型后，只请求该模型对应的配置。不要预设模型列表、强度、fast 或模式；也不要为了列出模型逐个切换全部模型。已安装的 registry 连接应使用同一启动器读取目录和发起对话。
 
-## Marketplace directory
+## 插件市场目录
 
-Each marketplace plugin lives in its own directory. The catalog points to package.hub.json (format=directory). The manifest lists relative files and assets as arrays and declares relative backend artifact paths; the host downloads those files and installs them through the existing Store. Develop optional plugins on the marketplace main branch, then fast-forward its release branch when ready. Astrism downloads from release; no tag, GitHub Release or ZIP is needed.
+每个市场插件放在各自独立的目录中。目录清单（catalog）指向 `package.hub.json`（`format=directory`）。清单以数组声明相对路径的 `files` 与 `assets`，并声明相对路径的后端产物；宿主按清单下载这些文件，并通过现有 Store 完成安装。可选插件在市场仓库的 `main` 分支开发，就绪后快进合并至 `release` 分支。Astrism 直接从 `release` 分支下载，无需 tag、GitHub Release 或 ZIP 包。
 
-Astrism core modules are identified by builtIn in their package metadata. The default desktop build includes these modules locally; --market builds only optional plugins, and --all is used for testing. Core revisions follow the desktop build rather than the marketplace.
+Astrism 核心模块在包元数据中通过 `builtIn` 标识。默认桌面构建会在本地包含这些模块；`--market` 仅构建可选插件，`--all` 用于测试。核心模块版本随桌面端构建演进，不跟市场目录单独发版。
 
-Increment the plugin manifest and catalog version when publishing a plugin change. Astrism checks the release catalog for a newer version and upgrades only when the user chooses Update.
+发布插件变更时需递增插件清单与目录清单中的版本号。Astrism 会检查 `release` 分支目录中是否有更新版本，仅在用户主动选择更新时执行升级。

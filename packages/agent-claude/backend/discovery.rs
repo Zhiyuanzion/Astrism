@@ -2,23 +2,44 @@ use std::{collections::HashSet, path::{Path, PathBuf}};
 use serde_json::Value;
 use astrism_adapter_runtime::discovery::*;
 
+fn claude_slash_cache_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(astrism_adapter_runtime::home_dir_path)
+        .join("herdr")
+        .join("claude_slash_commands_cache.json")
+}
+
+/// Persist real slash commands advertised by Claude Code's `system` (`subtype: "init"`) event.
+pub(crate) fn cache_runtime_slash_commands(raw_commands: &[Value]) {
+    let list: Vec<String> = raw_commands
+        .iter()
+        .filter_map(|v| v.as_str().or_else(|| v["name"].as_str()))
+        .map(|s| s.trim().trim_start_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if list.is_empty() {
+        return;
+    }
+    let path = claude_slash_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
 pub(super) fn slash_commands(home: &Path, cwd: Option<&Path>, budget: &mut usize, commands: &mut Vec<Value>, seen: &mut HashSet<String>) {
     let claude_dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let claude_dir = claude_dir.as_deref();
-    for (cmd, desc) in [
-        ("/compact", "压缩当前对话上下文"),
-        ("/clear", "清空当前对话历史"),
-        ("/cost", "查看当前会话 Token 与费用"),
-        ("/doctor", "诊断 Claude Code 环境与安装状态"),
-        ("/init", "为项目生成 CLAUDE.md"),
-        ("/memory", "编辑项目或用户记忆文件"),
-        ("/review", "审查当前 PR 或代码变更"),
-        ("/status", "查看会话、账户与连接状态"),
-        ("/permissions", "查看或管理权限规则"),
-        ("/mcp", "管理 MCP 服务器与连接状态"),
-        ("/plan", "进入或切换规划模式"),
-    ] {
-        push_slash_cmd(commands, seen, cmd, desc, false, "builtin", None);
+    // Built-in slash commands are loaded only from real `system/init` runtime cache; never hardcoded.
+    if let Some(cached) = read_bounded_json(&claude_slash_cache_path()).and_then(|v| v.as_array().cloned()) {
+        for item in cached {
+            if let Some(name) = item.as_str().map(|s| s.trim().trim_start_matches('/')).filter(|s| !s.is_empty()) {
+                push_slash_cmd(commands, seen, &format!("/{name}"), "Claude Code 命令", false, "builtin", None);
+            }
+        }
     }
     let base = claude_dir
         .map(Path::to_path_buf)

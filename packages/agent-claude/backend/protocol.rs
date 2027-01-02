@@ -216,6 +216,9 @@ impl Protocol for Claude {
         match typ {
             "system" if event["subtype"] == "init" => {
                 self.model = event["model"].clone();
+                if let Some(cmds) = event["slash_commands"].as_array() {
+                    crate::discovery::cache_runtime_slash_commands(cmds);
+                }
                 if let Some(actual) = event["permissionMode"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     self.effective_mode = Some(actual.to_string());
                     let requested = self.requested_mode.as_str();

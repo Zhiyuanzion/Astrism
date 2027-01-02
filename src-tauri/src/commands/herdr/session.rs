@@ -99,8 +99,15 @@ pub async fn bind_acp_session(
 }
 
 #[tauri::command]
-pub async fn herdr_agent_list(state: State<'_, AppState>) -> Result<Vec<AgentChatSession>, String> {
+pub async fn herdr_agent_list(
+    state: State<'_, AppState>,
+    cached_only: Option<bool>,
+) -> Result<Vec<AgentChatSession>, String> {
     let snapshot = state.agent_sessions.read().await.clone();
+    // First paint uses persisted titles. Ordinary polls reconcile them with the CLI stores.
+    if cached_only == Some(true) {
+        return Ok(snapshot);
+    }
     let pairs: Vec<(String, String)> = snapshot
         .iter()
         .filter_map(|s| {

@@ -256,6 +256,12 @@ impl Connection {
                 }
                 self.modes["currentModeId"] = update["currentModeId"].clone();
             }
+            Some("available_commands_update") if update["availableCommands"].is_array() => {
+                crate::commands::herdr::slash::record_runtime_slash_commands(
+                    &self.agent,
+                    &update["availableCommands"],
+                );
+            }
             _ => {}
         }
     }
@@ -666,6 +672,7 @@ pub(in crate::commands) async fn maybe_turn(
     prompt: &str,
     model: Option<&str>,
     thinking: Option<&str>,
+    context_window: Option<&str>,
     images: &[PathBuf],
     approval_mode: Option<&str>,
     plugin_cfg: &AgentPluginConfig,
@@ -748,11 +755,14 @@ pub(in crate::commands) async fn maybe_turn(
         route == Route::Resume,
         allow_legacy_fallback,
         AcpTurnPolicy {
-            require_http_mcp: true,
+            require_http_mcp: profile
+                .and_then(|p| p["nativeAcp"]["requireHttpMcp"].as_bool())
+                .unwrap_or(true),
         },
         prompt,
         model,
         thinking_resolved.as_deref(),
+        context_window,
         images,
         system_prompt,
         memory_prompt,
@@ -806,6 +816,7 @@ pub(in crate::commands) async fn custom_turn(
         prompt,
         model,
         thinking,
+        None,
         images,
         system_prompt,
         memory_prompt,
@@ -866,8 +877,50 @@ fn model_choices_into(choices: &Value, thinking: Option<&Value>, out: &mut Vec<V
                 .unwrap_or(value);
             let sub = entry["description"].as_str().unwrap_or("");
             let mut model = json!({"id": value, "label": label, "sub": sub});
-            if let Some(levels) = thinking {
+            let per_model_efforts: Vec<String> = entry["_meta"]["effortOptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["value"].as_str().or_else(|| e.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !per_model_efforts.is_empty() {
+                model["thinking"] = json!(per_model_efforts);
+            } else if let Some(levels) = thinking {
                 model["thinking"] = levels.clone();
+            }
+            let context_windows: Vec<Value> = entry["_meta"]["contextWindowOptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|cw| {
+                    let val = cw["value"].as_str().map(str::trim).filter(|s| !s.is_empty())?;
+                    let lbl = cw["name"]
+                        .as_str()
+                        .or_else(|| cw["label"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(val);
+                    Some(json!({"value": val, "label": lbl}))
+                })
+                .collect();
+            if !context_windows.is_empty() {
+                model["context_windows"] = json!(context_windows);
+                if let Some(def) = entry["_meta"]["defaultContextWindow"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| {
+                        entry["_meta"]["defaultContextWindow"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+                {
+                    model["default_context_window"] = json!(def);
+                }
             }
             out.push(model);
         } else if entry["options"].is_array() {
@@ -946,6 +999,7 @@ async fn run_acp_turn(
     prompt: &str,
     model: Option<&str>,
     thinking: Option<&str>,
+    context_window: Option<&str>,
     images: &[PathBuf],
     system_prompt: Option<&str>,
     memory_prompt: Option<&str>,
@@ -1076,6 +1130,11 @@ async fn run_acp_turn(
             conn.apply_mode().await?;
             if let Some(model) = model {
                 conn.select_config("model", model).await?;
+            }
+            if let Some(cw) = context_window.map(str::trim).filter(|s| !s.is_empty()) {
+                if config_option(&conn.config, "context_window").is_some() {
+                    conn.select_config("context_window", cw).await?;
+                }
             }
             if let Some(thinking) = thinking.filter(|t| !is_orchestrator_thinking_spec(t)) {
                 conn.select_config("thought_level", thinking).await?;
@@ -1667,6 +1726,11 @@ async fn inspect_catalog_session(conn: &mut Connection, res: &Value, label: &str
 pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:&Value,launch:Value,progressive:bool,selected_model:Option<&str>)->AcpResult<Value>{
  let launch:Launch=serde_json::from_value(launch).map_err(|e|format!("无效 ACP 启动项：{e}"))?;
  let label=label.as_str().unwrap_or(key);
+    let cli_hint = launch.argv.first().map(String::as_str);
+    let qoder = super::qoder_context::is_qoder_agent(key, cli_hint);
+    if qoder {
+        super::qoder_context::prefetch_windows(cli_hint);
+    }
     let cwd = std::env::temp_dir().to_string_lossy().into_owned();
     let (mut conn, _) = Connection::open(state, launch, key, &cwd, None, false).await?;
     let session = conn.rpc("session/new", json!({"cwd": cwd, "mcpServers": []})).await;
@@ -1674,9 +1738,7 @@ pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:
         Ok(res) => {
             conn.session = res["sessionId"].as_str().unwrap_or_default().to_owned();
             conn.config = res["configOptions"].clone();
-            let mut catalog = inspect_catalog_session(&mut conn,&res,label,progressive,selected_model).await;
-            super::qoder_context::enrich_catalog(&conn.agent, &conn.launch.argv, &mut catalog).await;
-            Ok(catalog)
+            Ok(inspect_catalog_session(&mut conn,&res,label,progressive,selected_model).await)
         }
         Err(err) => Err(err),
     };
@@ -1685,7 +1747,11 @@ pub(in crate::commands) async fn package_catalog(state:&AppState,key:&str,label:
         let _ = conn.rpc("session/delete", json!({"sessionId": sid})).await;
     }
     let _ = conn.relay.close(state).await;
-    out
+    let mut catalog = out?;
+    if qoder {
+        super::qoder_context::enrich_catalog(&mut catalog).await;
+    }
+    Ok(catalog)
 }
 
 #[cfg(test)]

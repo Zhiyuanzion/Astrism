@@ -794,29 +794,164 @@
 }
 .mtp-menu .model-option-btn {
   flex: none;
-  padding: var(--space-2);
-  border-radius: 10px;
-  font-size: 13.5px;
+  min-height: 36px;
+  padding: 6px 9px;
+  gap: 8px;
+  border-radius: 9px;
+  font-size: 13px;
 }
 .mtp-menu .model-option-btn:focus-visible {
   outline: 1px solid var(--blue);
   outline-offset: -1px;
 }
-.mtp-name {
+.mtp-trigger-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  flex-shrink: 0;
+  transform: translateY(0.5px);
+}
+.mtp-trigger-logo[hidden] {
+  display: none;
+}
+.mtp-trigger-logo .mtp-model-logo {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+}
+.mtp-model-logo {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  object-fit: contain;
+  flex-shrink: 0;
   display: block;
+}
+.mtp-name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.mtp-title {
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.mtp-provider {
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--ink-muted);
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 10 auto;
+  min-width: 0;
+}
+.mtp-rate {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  background: rgba(15, 23, 42, 0.06);
+}
+.mtp-menu .model-option-btn.is-active .mtp-rate {
+  color: var(--blue);
+  background: rgba(43, 116, 228, 0.12);
+}
+:root[data-theme="dark"] .mtp-model-logo.is-mono-dark {
+  filter: invert(1) brightness(1.1);
+}
+:root[data-theme="dark"] .mtp-rate {
+  background: rgba(255, 255, 255, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .mtp-model-logo.is-mono-dark {
+    filter: invert(1) brightness(1.1);
+  }
+  :root[data-theme="auto"] .mtp-rate {
+    background: rgba(255, 255, 255, 0.08);
+  }
+}
+.mtp-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  line-height: 1.25;
   flex: 1;
+  min-width: 0;
 }
 .mtp-name small, .mtp-default {
   display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ink-muted);
   font-size: 11px;
   font-weight: normal;
-  margin-top: 2px;
+  line-height: 1.2;
+  margin-top: 0;
 }
 .mtp-default { margin: 0; }
+.mtp-context-section:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.mtp-context-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.mtp-context-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.mtp-context-pill {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.3;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.mtp-context-pill:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.mtp-context-pill.is-active {
+  background: var(--blue-soft);
+  border-color: rgba(43, 116, 228, 0.35);
+  color: var(--blue);
+  font-weight: 600;
+}
 .mtp-menu [data-mtp-think-section] {
   border-top: 1px solid var(--line);
   flex-wrap: wrap;
@@ -2050,12 +2185,8 @@
 }
 
 /* Shared effort control on non-Aureole agents: no Hypernova switch. */
-.aureole-orbit-row[hidden],
-.aureole-effort-detail [data-orbit-default][hidden] {
+.aureole-orbit-row[hidden] {
   display: none;
-}
-.aureole-effort-detail [data-orbit-default][aria-pressed="true"] {
-  color: var(--aureole-orbit-ink);
 }
 
 /* Antigravity Orchestrator dual Plan + Execute sliders */

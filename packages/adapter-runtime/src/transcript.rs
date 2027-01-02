@@ -876,7 +876,7 @@ pub fn read_history_head(reader: impl BufRead, path: &Path, agent: &str, mtime: 
                 .filter(|s| !s.trim().is_empty()).map(str::to_owned);
         }
         record(&mut head, &value, path)?;
-        if !head.session_id.is_empty() && !head.cwd.is_empty() && !head.title.is_empty() && head.model.is_some() {
+        if !head.setup_only && !head.session_id.is_empty() && !head.cwd.is_empty() && !head.title.is_empty() && head.model.is_some() {
             break;
         }
     }

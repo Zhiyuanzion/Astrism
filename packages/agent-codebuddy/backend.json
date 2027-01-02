@@ -1,0 +1,140 @@
+{
+  "agent": {
+    "key": "codebuddy",
+    "aliases": ["codebuddy-code", "cbc"],
+    "dispatchKey": "codebuddy",
+    "galaxiaAgentType": "codebuddy",
+    "magpieId": "codebuddy",
+    "displayName": "CodeBuddy",
+    "fullName": "CodeBuddy Code",
+    "mcpTransport": "acp",
+    "definition": {
+      "permissions": [
+        {
+          "value": "default",
+          "label": "手动审批",
+          "hint": "首次使用工具时询问确认。",
+          "danger": false
+        },
+        {
+          "value": "acceptEdits",
+          "label": "自动允许编辑",
+          "hint": "自动放行文件编辑，命令执行仍询问确认。",
+          "danger": false
+        },
+        {
+          "value": "auto",
+          "label": "自动审批",
+          "hint": "由 AI 审核器自动评估并审批常规风险操作。",
+          "danger": false
+        },
+        {
+          "value": "plan",
+          "label": "计划模式",
+          "hint": "仅分析与规划，不修改文件或执行命令。",
+          "danger": false
+        },
+        {
+          "value": "dontAsk",
+          "label": "不询问并拒绝",
+          "hint": "仅执行已授权与安全只读操作，其余直接拒绝。",
+          "danger": false
+        },
+        {
+          "value": "bypassPermissions",
+          "label": "跳过审批",
+          "hint": "跳过常规权限弹窗（高危操作仍可能确认）。",
+          "danger": true,
+          "confirmMessage": "启用跳过审批后，CodeBuddy 将直接执行大部分工具与命令。确定启用？"
+        },
+        {
+          "value": "fullAccess",
+          "label": "完全放行",
+          "hint": "跳过包括危险命令在内的全部权限检查，仅用于可信环境。",
+          "danger": true,
+          "confirmMessage": "启用完全放行后，CodeBuddy 将跳过所有权限与高危命令检查。确定启用？"
+        }
+      ],
+      "thinkingLevels": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "thinkingEmbedded": false,
+      "supportsApprovals": true,
+      "supportsStreaming": true,
+      "supportsContinue": true,
+      "continueRequiresCwd": true,
+      "supportsSteer": true,
+      "supportsAttachments": true,
+      "supportsNativeSystemPrompt": false,
+      "supportsCatalog": true,
+      "maxImageBytes": null,
+      "fields": [
+        {
+          "key": "permission_mode",
+          "label": "默认权限模式",
+          "type": "text",
+          "default": "",
+          "placeholder": "可选：default / acceptEdits / auto / plan / dontAsk / bypassPermissions / fullAccess"
+        },
+        {
+          "key": "default_thinking",
+          "label": "默认思考等级",
+          "type": "text",
+          "default": "",
+          "placeholder": "留空跟随模型（可选：minimal / low / medium / high / xhigh / max）"
+        },
+        {
+          "key": "cli_path",
+          "label": "CLI 可执行文件路径",
+          "type": "text",
+          "default": "",
+          "placeholder": "留空自动探测 codebuddy / cbc"
+        },
+        {
+          "key": "auto_checkin",
+          "label": "自动每日签到",
+          "type": "checkbox",
+          "default": true
+        }
+      ]
+    },
+    "transcript": {
+      "terminalMarkers": ["@tencent-ai/codebuddy-code", "@tencent-ai\\codebuddy-code", "codebuddy"],
+      "terminalStems": ["codebuddy", "cbc"],
+      "grouping": "Directory",
+      "stemMemberName": false,
+      "directFind": false,
+      "resumeFlags": ["--resume", "-r", "--session-id"]
+    },
+    "runtime": {
+      "catalog": "acp",
+      "headlessInjectedMcp": false,
+      "slashCommands": true,
+      "mentions": false,
+      "nativeAcp": {
+        "preferResume": true,
+        "reuseModeChanges": true,
+        "authMessage": "请先在终端运行 codebuddy 完成账号登录，再继续 CodeBuddy 对话。",
+        "busyCode": "turn.agent_busy",
+        "busyMessage": "CodeBuddy 正在执行上一轮任务，请等待当前任务完成后继续。",
+        "requiredMessage": "CodeBuddy 的 Astrism 对话需要原生 ACP（codebuddy --acp），请检查本机 CLI 安装与登录状态。",
+        "invalidLaunch": "CodeBuddy ACP 不支持当前插件参数，请使用原生配置。"
+      }
+    }
+  },
+  "backend": {
+    "program": "bin/agent",
+    "commands": [
+      "capabilities",
+      "accounts_state",
+      "checkin",
+      "checkin_all",
+      "save_account",
+      "switch_account",
+      "rotate_account",
+      "delete_account"
+    ]
+  },
+  "build": {
+    "manifest": "packages/adapter-runtime/Cargo.toml",
+    "bin": "agent-codebuddy"
+  }
+}

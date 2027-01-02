@@ -3,15 +3,8 @@ use serde_json::Value;
 use astrism_adapter_runtime::discovery::*;
 
 pub(super) fn slash_commands(home: &Path, _cwd: Option<&Path>, budget: &mut usize, commands: &mut Vec<Value>, seen: &mut HashSet<String>) {
-    for (cmd, desc) in [
-        ("/compact", "压缩当前对话上下文"),
-        ("/status", "查看会话与模型状态"),
-        ("/clear", "清空当前对话历史"),
-        ("/review", "审查代码变更"),
-        ("/plan", "进入或切换规划模式"),
-    ] {
-        push_slash_cmd(commands, seen, cmd, desc, false, "builtin", None);
-    }
+    // Built-in slash commands are populated dynamically from ACP `available_commands_update`;
+    // do not hardcode static lists here.
     scan_skill_dirs(
         &home.join(".gemini").join("config").join("skills"),
         budget,

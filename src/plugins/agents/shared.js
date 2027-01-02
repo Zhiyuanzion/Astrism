@@ -109,11 +109,6 @@ export function agentMaxImageBytes(raw, cap = null) {
   return resolveAgentDef(raw)?.maxImageBytes ?? null;
 }
 
-export function agentCatalogPreloadKeys() {
-  return agentDefinitions().filter(d => d?.supportsCatalog)
-    .map(d => d.dispatchKey || d.key);
-}
-
 export function agentMatchesMagpieProvider(raw, items = []) {
   if (!Array.isArray(items) || !items.length) return false;
   const def = resolveAgentDef(raw);

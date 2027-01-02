@@ -94,6 +94,7 @@ function kimiMoonOrb(thinking, running = false) {
 
 
 export const kimiPicker = {
+  keepOpen: () => true,
   paintModels({ list, options, matches, currentModel, configuredModel, message, countEl, query }) {
     const filtering = Array.isArray(query) ? query.length > 0 : typeof query === "string" && query.trim().length > 0;
     list.classList.add("kimi-record-list");
@@ -145,12 +146,6 @@ export const kimiPicker = {
         title.append(subtitle);
       }
       button.append(sleeve, title);
-      if (option.value === configuredModel) {
-        const badge = document.createElement("span");
-        badge.className = "mtp-default";
-        badge.textContent = "\u9ed8\u8ba4";
-        button.append(badge);
-      }
       const mark = document.createElement("span");
       mark.className = "kimi-record-mark";
       mark.setAttribute("aria-hidden", "true");

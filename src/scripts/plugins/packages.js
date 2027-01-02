@@ -167,12 +167,27 @@ function buildCodePackage(data, source, { baseUrl = "" }) {
     async load() {
       if (entry && !baseUrl) throw Error("插件代码尚未安装");
       const mod = entry ? await import(baseUrl + entry) : {};
-      if (agent && !mod.activate) {
+      if (agent) {
         const def = {
           ...agent.definition, ...agent, ...data.presentation, ...mod.agentUI,
           name: manifest.name, avatar: manifest.logo, pluginId: manifest.id,
         };
-        return { ...createAgentPlugin(def), discovery: mod.discovery };
+        const base = createAgentPlugin(def);
+        if (!mod.activate) return { ...base, discovery: mod.discovery };
+        return {
+          discovery: mod.discovery,
+          activate(ctx) {
+            const baseCtrl = base.activate(ctx) || {};
+            const extraCtrl = mod.activate(ctx) || {};
+            return {
+              ...baseCtrl,
+              ...extraCtrl,
+              dispose() {
+                try { extraCtrl.dispose?.(); } finally { baseCtrl.dispose?.(); }
+              },
+            };
+          },
+        };
       }
       if (entry && typeof mod.activate !== "function") throw Error("插件入口必须导出 activate(ctx)");
       return entry ? mod : { activate() {} };

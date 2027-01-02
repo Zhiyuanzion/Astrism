@@ -140,7 +140,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
         </div>
       </div>
       <span data-orbit-hint></span>
-      ${ordinary ? `<button type="button" data-orbit-default class="btn btn-sm" hidden>跟随模型</button>` : `<button type="button" data-hypernova-settings class="btn btn-sm" hidden>路由设置</button>`}
+      ${ordinary ? "" : `<button type="button" data-hypernova-settings class="btn btn-sm" hidden>路由设置</button>`}
     </div>`;
   const orbit = host.querySelector(".aureole-orbit");
   const track = host.querySelector(".aureole-orbit-track");
@@ -154,7 +154,6 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
   const hint = host.querySelector("[data-orbit-hint]");
   const settings = host.querySelector("[data-hypernova-settings]");
   const label = host.querySelector("[data-orbit-label]");
-  const defaultBtn = host.querySelector("[data-orbit-default]");
   const closeExtraMenu = () => {
     extraMenu.classList.add("is-hidden");
     extraTrigger.setAttribute("aria-expanded", "false");
@@ -261,7 +260,7 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
       } else {
         button.style.removeProperty("--thumb-shift");
       }
-      const desc = steps[idx].name + " · " + (supported ? LABELS[steps[idx].value] : LABELS[steps[idx].value] + "（当前模型不支持）");
+      const desc = supported ? LABELS[steps[idx].value] : LABELS[steps[idx].value] + "（当前模型不支持）";
       button.setAttribute("aria-label", desc);
       button.title = desc;
       button.tabIndex = !button.disabled && (checked || (savedSelected < 0 && visible[0] === idx)) ? 0 : -1;
@@ -294,10 +293,6 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
       toggle.title = state.disabledReason || (hypernova ? "关闭 Hypernova，恢复普通思考强度" : "开启 Hypernova 对齐计划与路由");
     }
     if (settings) settings.hidden = !hypernova || !onSettings;
-    if (defaultBtn) {
-      defaultBtn.hidden = !state.showDefault;
-      defaultBtn.setAttribute("aria-pressed", String(!effort));
-    }
     label.textContent = hypernova ? "Hypernova" : persistent ? "持续" : (LABELS[displayEffort] || displayEffort || "模型默认");
     hint.textContent = hypernova
       ? "使用任务路由"
@@ -461,6 +456,5 @@ export function mountAureoleEffort(host, { onEffort, onHypernova, onSettings, or
   });
   toggle?.addEventListener("click", () => onHypernova?.(!state.hypernova));
   settings?.addEventListener("click", () => onSettings?.());
-  defaultBtn?.addEventListener("click", () => { if (state.showDefault && state.effort) onEffort(null); });
   return { paint };
 }

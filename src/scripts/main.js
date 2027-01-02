@@ -597,8 +597,6 @@ function initSettingsView(container, onSaved, onThemePick, onVibrancyChange, onO
     }
   });
 
-  loadAgents();
-
   function syncThemeSeg(mode) {
     const cur = THEME_ORDER.includes(mode) ? mode : "auto";
     for (const btn of themeSeg.querySelectorAll("[data-theme-opt]")) {
@@ -930,9 +928,7 @@ async function bootstrap() {
   const gatewayService = initModelGateway(() =>
     switchView(gatewayService.settings?.magpieEnabled ? (Object.hasOwn(views, "magpie") ? "magpie" : "plugins") : "gateway")
   );
-  const gatewayPage = mountModelGatewayPage(views.gateway, {
-    openMagpie: () => switchView("magpie"),
-  });
+  let gatewayPage, trace, bridge;
   installHeadPortraits();
   let plugins;
   const herdrCtrl = initHerdrView(views.herdr, {
@@ -940,8 +936,6 @@ async function bootstrap() {
     openPlugins: id=>switchView("plugins",id),
     openSettings: () => switchView("settings"),
   });
-  const trace = initTrace(views.trace);
-  const bridge = initBridge(views.bridge);
   function showGalaxia() {
     switchView("herdr");
     herdrCtrl.openGalaxiaPanel();
@@ -1129,9 +1123,12 @@ async function bootstrap() {
     store.activeView = name;
     plugins.emit("view",name);
     if (name==="plugins") pluginPanel.show(id);
-    if (name==="gateway") gatewayPage.refresh();
-    if (name==="trace") trace.show(); else trace.hide();
-    if (name==="bridge") bridge.show(); else bridge.hide();
+    if (name === "gateway") {
+      gatewayPage ??= mountModelGatewayPage(views.gateway, { openMagpie: () => switchView("magpie") });
+      gatewayPage.refresh();
+    }
+    if (name === "trace") (trace ??= initTrace(views.trace)).show(); else trace?.hide();
+    if (name === "bridge") (bridge ??= initBridge(views.bridge)).show(); else bridge?.hide();
     for (const [key, el] of Object.entries(views)) {
       if (key === "settings") continue;
       el.classList.toggle("is-hidden", key !== name);
@@ -1278,7 +1275,7 @@ async function bootstrap() {
     void syncPollers();
   });
   document.addEventListener("visibilitychange", () => void syncPollers());
-  await syncPollers();
+  void syncPollers();
   if (!hasCompletedOnboarding()) {
     launchOnboarding();
   }

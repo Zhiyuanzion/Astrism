@@ -1196,7 +1196,7 @@ export const api = {
   remoteRelayStart: (url, hostKey) => invokeCmd("remote_relay_start", {url, hostKey}),
   remoteRelayStop: () => invokeCmd("remote_relay_stop"),
   remoteSetProjects: projects => invokeCmd("remote_set_projects", {projects}),
-  herdrAgentList: () => invokeCmd("herdr_agent_list"),
+  herdrAgentList: (cachedOnly = false) => invokeCmd("herdr_agent_list", { cachedOnly }),
   herdrAgentFork: (sessionId, title) => invokeCmd("herdr_agent_fork", { sessionId, title }),
   listAgents: () => invokeCmd("herdr_list_agents"),
   setAgentEnabled: (agent, enabled) => invokeCmd("herdr_set_agent_enabled", { agent, enabled }),
@@ -1219,8 +1219,8 @@ export const api = {
   readLocalImage: (path) => invokeCmd("herdr_read_local_image", { path }),
   saveAttachment: (id) => invokeCmd("herdr_save_attachment", { id }),
   putAttachment: (terminal, id, instanceId) => invokeCmd("herdr_put_attachment", { terminal, id, instanceId }),
-  herdrAgentSend: (sessionId, prompt, model = null, thinking = null, attachments = null, approvalMode = null, planAcceptance = null) =>
-    invokeCmd("herdr_agent_send", { sessionId, prompt, model, thinking, attachments, approvalMode, ...(planAcceptance ? {planAcceptance} : {}) }),
+  herdrAgentSend: (sessionId, prompt, model = null, thinking = null, attachments = null, approvalMode = null, planAcceptance = null, contextWindow = null) =>
+    invokeCmd("herdr_agent_send", { sessionId, prompt, model, thinking, attachments, approvalMode, ...(planAcceptance ? {planAcceptance} : {}), ...(contextWindow ? {contextWindow} : {}) }),
   aureoleSideChat: (sessionId, model, thinking, snapshot, history, prompt) =>
     invokeCmd("aureole_side_chat", { sessionId, model, thinking, snapshot, history, prompt }),
   herdrAgentCatalog: (agent, selectedModel = null) => invokeCmd("herdr_agent_catalog", { agent, selectedModel }),

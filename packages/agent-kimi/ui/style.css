@@ -242,6 +242,9 @@
   color: var(--ks-note-fg);
   position: relative;
 }
+.kimi-staff-note > * {
+  grid-area: 1 / 1;
+}
 .aureole-effort.is-kimi-staff .kimi-staff-note:hover,
 .aureole-effort.is-kimi-staff .kimi-staff-note:active,
 .aureole-effort.is-kimi-staff .kimi-staff-note:focus,
@@ -318,8 +321,9 @@
   height: 21px;
   overflow: visible;
 }
-.kimi-staff-note.is-selected .kimi-staff-dot {
-  display: none;
+.kimi-staff-note.is-selected .kimi-staff-dot,
+.kimi-staff-note.is-selected .kimi-note-passed {
+  display: none !important;
 }
 .kimi-staff-note.is-selected .kimi-note-glyph {
   display: grid;

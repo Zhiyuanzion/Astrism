@@ -651,7 +651,6 @@ export const agyPicker = {
           <span class="agy-dock-title">${escapeText(info.title)}</span>
           ${subText ? `<span class="agy-dock-sub">${escapeText(subText)}</span>` : ""}
         </span>
-        ${info.isDefault && !info.active ? '<span class="agy-dock-pill">默认</span>' : ""}
         ${info.active ? '<span class="agy-dock-check" aria-hidden="true">●</span>' : ""}
       </button>`;
     };

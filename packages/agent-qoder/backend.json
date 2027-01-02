@@ -112,6 +112,7 @@
     },
     "runtime": {
       "catalog": "acp",
+      "catalogDiscovery": "selected",
       "headlessInjectedMcp": false,
       "slashCommands": false,
       "mentions": false,

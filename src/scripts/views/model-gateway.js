@@ -153,7 +153,6 @@ export function initModelGateway(open) {
     invalidate();
     void refresh();
   });
-  void refresh();
   return service;
 }
 

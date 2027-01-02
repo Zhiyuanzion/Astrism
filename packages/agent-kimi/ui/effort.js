@@ -219,7 +219,7 @@ export function mountKimiStaffEffort(host, { onEffort }) {
       const selPos = visible.indexOf(selected);
       const pos = visible.indexOf(idx);
       let passed = false;
-      if (supported) {
+      if (supported && !active) {
         if (layout && dragX !== null && layout.centers.has(idx) && layout.centers.has(selected)) {
           passed = layout.centers.get(idx) < dragX - 8;
         } else {
@@ -325,7 +325,7 @@ export function mountKimiStaffEffort(host, { onEffort }) {
       const selCx = drag.layout.centers.get(hit.idx);
       buttons[hit.idx]?.style.setProperty("--thumb-shift", `${(hit.x - selCx).toFixed(2)}px`);
       drag.layout.list.forEach(c => {
-        buttons[c.idx]?.classList.toggle("is-passed", c.cx < hit.x - 8);
+        buttons[c.idx]?.classList.toggle("is-passed", c.idx !== hit.idx && c.cx < hit.x - 8);
       });
     }
   });
@@ -341,8 +341,16 @@ export function mountKimiStaffEffort(host, { onEffort }) {
     if (drag?.id !== e.pointerId) return;
     const next = drag.moved ? resolveFromCenters(e.clientX, drag.layout, drag.layout.list).idx : drag.initial;
     finish();
+    if (next >= 0 && !buttons[next]?.disabled) {
+      const value = steps[next].value;
+      if (state.levels.includes(value) && value !== state.effort) {
+        state = { ...state, effort: value };
+        renderState();
+        onEffort(value);
+        return;
+      }
+    }
     renderState();
-    if (next >= 0) choose(next);
   });
   staff.addEventListener("pointercancel", e => { if (drag?.id === e.pointerId) { finish(); renderState(); } });
   staff.addEventListener("lostpointercapture", e => { if (drag?.id === e.pointerId) { finish(); renderState(); } });

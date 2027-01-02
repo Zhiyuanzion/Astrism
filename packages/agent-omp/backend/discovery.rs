@@ -65,18 +65,8 @@ fn parse_omp_yaml_mentions(
 
 
 pub(super) fn slash_commands(home: &Path, cwd: Option<&Path>, budget: &mut usize, commands: &mut Vec<Value>, seen: &mut HashSet<String>) {
-    for (cmd, desc) in [
-        ("/compact", "压缩当前对话上下文"),
-        ("/plan", "进入或切换规划模式"),
-        ("/prewalk", "执行变更前检查"),
-        ("/review", "审查当前代码变更"),
-        ("/status", "查看会话与模型状态"),
-        ("/clear", "清空当前对话历史"),
-        ("/checkpoint", "创建会话检查点"),
-        ("/rewind", "回退到先前检查点"),
-    ] {
-        push_slash_cmd(commands, seen, cmd, desc, false, "builtin", None);
-    }
+    // Built-in ACP commands are populated dynamically from ACP `available_commands_update`;
+    // only scan real local commands and skills here.
     let base = home.join(".omp").join("agent");
     scan_markdown_commands(&base.join("commands"), budget, commands, seen);
     scan_skill_dirs(&base.join("skills"), budget, commands, seen);

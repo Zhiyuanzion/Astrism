@@ -1,30 +1,55 @@
-//! Qoder CN context window size and real occupancy.
+//! Qoder CN model metadata and real context occupancy.
 //! Qoder's ACP server emits neither `usage_update` nor model window sizes, so we
-//! resolve effective windows from the local `qoderclicn --sdk` daemon catalog and
-//! read the exact `context_usage_ratio` persisted on each session JSONL record.
+//! resolve windows and per-model efforts from the same `qoderclicn --sdk` catalog.
+//! Each session JSONL record carries the exact `context_usage_ratio`.
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+use tokio::time::Instant;
 
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const SDK_TIMEOUT: Duration = Duration::from_secs(20);
+const RETRY_DELAY: Duration = Duration::from_secs(15);
+const COLD_WAIT: Duration = Duration::from_millis(750);
 
-struct WindowCache {
-    fetched_at: Option<Instant>,
-    windows: BTreeMap<String, u64>,
+struct ModelInfo {
+    window: u64,
+    efforts: Option<Value>,
 }
 
-static WINDOW_CACHE: LazyLock<Mutex<WindowCache>> = LazyLock::new(|| {
-    Mutex::new(WindowCache { fetched_at: None, windows: BTreeMap::new() })
-});
-static FETCH_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+type ModelMap = BTreeMap<String, ModelInfo>;
+
+#[derive(Default)]
+struct WindowCache {
+    refresh_after: Option<Instant>,
+    windows: Arc<ModelMap>,
+}
+
+impl WindowCache {
+    fn needs_refresh(&self) -> bool {
+        self.refresh_after.is_none_or(|at| Instant::now() >= at)
+    }
+
+    fn update(&mut self, windows: Option<ModelMap>) {
+        let delay = if let Some(windows) = windows.filter(|w| !w.is_empty()) {
+            self.windows = Arc::new(windows);
+            CACHE_TTL
+        } else {
+            RETRY_DELAY
+        };
+        self.refresh_after = Some(Instant::now() + delay);
+    }
+}
+
+static WINDOW_CACHE: LazyLock<Mutex<WindowCache>> = LazyLock::new(Mutex::default);
+static FETCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) fn is_qoder_agent(key: &str, cli_hint: Option<&str>) -> bool {
     key.eq_ignore_ascii_case("qoder")
@@ -105,76 +130,66 @@ fn window_for_entry(entry: &Value, global_override: Option<u64>) -> u64 {
     max_input
 }
 
-fn settings_overrides(model_id: &str) -> (Option<u64>, Option<u64>) {
-    let Some(path) = home_dir().map(|h| h.join(".qoder-cn").join("settings.json")) else {
-        return (None, None);
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (None, None);
-    };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else {
-        return (None, None);
-    };
-    let global = v["model"]["contextWindow"].as_u64();
-    let pref = v["model"]["preferences"][model_id]["contextWindow"].as_u64();
-    (global, pref)
+fn model_settings() -> Option<Value> {
+    let path = home_dir()?.join(".qoder-cn").join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some(settings.get_mut("model")?.take())
 }
 
-fn build_window_map(models: &[Value]) -> BTreeMap<String, u64> {
+fn build_model_map(models: &[Value], settings: &Value) -> ModelMap {
+    let global = settings["contextWindow"].as_u64();
     let mut out = BTreeMap::new();
     for entry in models {
         let Some(value) = entry["value"].as_str().filter(|s| !s.trim().is_empty()) else {
             continue;
         };
         let model_id = entry["modelId"].as_str().unwrap_or(value);
-        let (global, pref) = settings_overrides(value);
+        let pref = settings["preferences"][value]["contextWindow"].as_u64();
         let window = window_for_entry(entry, pref.or(global));
-        out.insert(value.to_string(), window);
-        if !model_id.is_empty() {
-            out.entry(model_id.to_string()).or_insert(window);
+        let efforts = entry.get("efforts").filter(|v| v.as_array().is_some_and(|levels| {
+            !levels.is_empty() && levels.iter().all(|level| level.as_str().is_some_and(|s| !s.trim().is_empty()))
+        })).cloned();
+        out.insert(value.to_string(), ModelInfo { window, efforts });
+        if !model_id.is_empty() && model_id != value {
+            // A routed model ID may be shared by several picker choices.
+            out.entry(model_id.to_string()).or_insert(ModelInfo { window, efforts: None });
         }
     }
     out
 }
 
-pub(crate) async fn model_windows(cli_hint: Option<&str>) -> BTreeMap<String, u64> {
-    {
-        let cache = WINDOW_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if cache
-            .fetched_at
-            .is_some_and(|at| at.elapsed() < CACHE_TTL && !cache.windows.is_empty())
-        {
-            return cache.windows.clone();
-        }
+// Hold the permit from scheduling through publication. A caller timing out or
+// closing its session must not cancel a refresh shared with other readers.
+pub(super) fn prefetch_windows(cli_hint: Option<&str>) {
+    let Ok(permit) = FETCH_LOCK.try_lock() else { return };
+    if !WINDOW_CACHE.lock().unwrap_or_else(|e| e.into_inner()).needs_refresh() {
+        return;
     }
-    let _guard = FETCH_LOCK.lock().await;
-    {
-        let cache = WINDOW_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if cache
-            .fetched_at
-            .is_some_and(|at| at.elapsed() < CACHE_TTL && !cache.windows.is_empty())
-        {
-            return cache.windows.clone();
-        }
-    }
-    if let Some(exe) = resolve_cli(cli_hint) {
-        if let Ok(Ok(windows)) = tokio::time::timeout(SDK_TIMEOUT, fetch_windows_sdk(&exe)).await {
-            if !windows.is_empty() {
-                let mut cache = WINDOW_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                cache.fetched_at = Some(Instant::now());
-                cache.windows = windows.clone();
-                return windows;
-            }
-        }
-    }
-    WINDOW_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .windows
-        .clone()
+    let hint = cli_hint.map(str::to_owned);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let exe = tokio::task::spawn_blocking(move || resolve_cli(hint.as_deref())).await.ok().flatten();
+        let windows = match exe {
+            Some(exe) => tokio::time::timeout(SDK_TIMEOUT, fetch_windows_sdk(&exe)).await.ok().and_then(Result::ok),
+            None => None,
+        };
+        WINDOW_CACHE.lock().unwrap_or_else(|e| e.into_inner()).update(windows);
+    });
 }
 
-async fn fetch_windows_sdk(exe: &Path) -> Result<BTreeMap<String, u64>, String> {
+async fn cached_windows(cache: &Mutex<WindowCache>, refresh: &tokio::sync::Mutex<()>) -> Arc<ModelMap> {
+    {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !cache.windows.is_empty() || !cache.needs_refresh() {
+            return Arc::clone(&cache.windows);
+        }
+    }
+    // Only a cold cache needs to wait. Stale values remain usable during refresh.
+    let _ = tokio::time::timeout(COLD_WAIT, refresh.lock()).await;
+    Arc::clone(&cache.lock().unwrap_or_else(|e| e.into_inner()).windows)
+}
+
+async fn fetch_windows_sdk(exe: &Path) -> Result<ModelMap, String> {
     let mut cmd = Command::new(exe);
     cmd.arg("--sdk")
         .stdin(Stdio::piped())
@@ -195,7 +210,7 @@ async fn fetch_windows_sdk(exe: &Path) -> Result<BTreeMap<String, u64>, String> 
 async fn fetch_windows_inner(
     stdin: &mut tokio::process::ChildStdin,
     stdout: tokio::process::ChildStdout,
-) -> Result<BTreeMap<String, u64>, String> {
+) -> Result<ModelMap, String> {
     let mut reader = BufReader::new(stdout);
     let init = json!({
         "type": "control_request",
@@ -238,7 +253,7 @@ async fn fetch_windows_inner(
     let models = res["response"]["models"]
         .as_array()
         .ok_or("daemon.get_models 未返回 models")?;
-    Ok(build_window_map(models))
+    Ok(build_model_map(models, &model_settings().unwrap_or_default()))
 }
 
 async fn daemon_request(
@@ -272,31 +287,36 @@ async fn daemon_request(
     }
 }
 
-fn lookup_window(windows: &BTreeMap<String, u64>, model_id: &str) -> Option<u64> {
+fn lookup_window(windows: &ModelMap, model_id: &str) -> Option<u64> {
     let clean = model_id.trim();
     if clean.is_empty() {
         return None;
     }
-    windows.get(clean).copied().or_else(|| {
-        clean
-            .rsplit_once('/')
-            .and_then(|(_, short)| windows.get(short).copied())
-    })
+    windows.get(clean)
+        .or_else(|| clean.rsplit_once('/').and_then(|(_, short)| windows.get(short)))
+        .map(|info| info.window)
 }
 
-pub(crate) async fn enrich_catalog(agent: &str, argv: &[String], catalog: &mut Value) {
-    let cli_hint = argv.first().map(String::as_str);
-    if !is_qoder_agent(agent, cli_hint) {
-        return;
-    }
-    let windows = model_windows(cli_hint).await;
-    let Some(models) = catalog.get_mut("models").and_then(Value::as_array_mut) else {
+pub(super) async fn enrich_catalog(catalog: &mut Value) {
+    let Some(models) = catalog.get_mut("models").and_then(Value::as_array_mut).filter(|m| !m.is_empty()) else {
         return;
     };
+    let windows = cached_windows(&WINDOW_CACHE, &FETCH_LOCK).await;
+    apply_metadata(models, &windows);
+}
+
+fn apply_metadata(models: &mut [Value], windows: &ModelMap) {
     for m in models {
-        let id = m["id"].as_str().unwrap_or("").to_string();
-        let label = m["label"].as_str().unwrap_or("").to_string();
-        if let Some(w) = lookup_window(&windows, &id).or_else(|| lookup_window(&windows, &label)) {
+        let id = m["id"].as_str().unwrap_or("");
+        let label = m["label"].as_str().unwrap_or("");
+        let window = lookup_window(windows, id).or_else(|| lookup_window(windows, label));
+        // Preserve ACP's selected model options, including an explicit empty list.
+        if m.get("thinking").is_none() {
+            if let Some(levels) = windows.get(id).and_then(|info| info.efforts.as_ref()) {
+                m["thinking"] = levels.clone();
+            }
+        }
+        if let Some(w) = window {
             m["context_length"] = json!(w);
         }
     }
@@ -390,7 +410,8 @@ pub(crate) async fn session_context_usage(
     let Some((ratio, record_model)) = ratio_info else {
         return Value::Null;
     };
-    let windows = model_windows(cli_hint).await;
+    prefetch_windows(cli_hint);
+    let windows = cached_windows(&WINDOW_CACHE, &FETCH_LOCK).await;
     let selected = model.as_str().unwrap_or("");
     let window = lookup_window(&windows, selected)
         .or_else(|| record_model.as_deref().and_then(|m| lookup_window(&windows, m)));
@@ -409,7 +430,8 @@ pub(crate) async fn transcript_context_usage(path: &Path, detail_model: Option<&
     let Some((ratio, record_model)) = ratio_info else {
         return Value::Null;
     };
-    let windows = model_windows(None).await;
+    prefetch_windows(None);
+    let windows = cached_windows(&WINDOW_CACHE, &FETCH_LOCK).await;
     let window = detail_model
         .and_then(|m| lookup_window(&windows, m))
         .or_else(|| record_model.as_deref().and_then(|m| lookup_window(&windows, m)));
@@ -424,6 +446,55 @@ pub(crate) async fn transcript_context_usage(path: &Path, detail_model: Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_refresh_bounds_cold_wait_and_keeps_last_good_windows() {
+        let cache = Mutex::new(WindowCache::default());
+        let refresh = tokio::sync::Mutex::new(());
+        let _pending = refresh.lock().await;
+        let start = Instant::now();
+        assert!(cached_windows(&cache, &refresh).await.is_empty());
+        assert_eq!(start.elapsed(), COLD_WAIT);
+
+        let models = [json!({"value":"a", "maxInputTokens":200000})];
+        cache.lock().unwrap().update(Some(build_model_map(&models, &Value::Null)));
+        tokio::time::advance(CACHE_TTL).await;
+        let start = Instant::now();
+        assert_eq!(cached_windows(&cache, &refresh).await["a"].window, 200_000);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        cache.lock().unwrap().update(None);
+        assert!(!cache.lock().unwrap().needs_refresh());
+        assert_eq!(cached_windows(&cache, &refresh).await["a"].window, 200_000);
+        tokio::time::advance(RETRY_DELAY).await;
+        assert!(cache.lock().unwrap().needs_refresh());
+    }
+
+    #[test]
+    fn model_preferences_override_global_window_for_both_ids() {
+        let models = [json!({"value":"a","modelId":"alias"}), json!({"value":"b"})];
+        let settings = json!({"contextWindow":200000,"preferences":{"a":{"contextWindow":400000}}});
+        let windows = build_model_map(&models, &settings);
+        assert_eq!(lookup_window(&windows, "a"), Some(400_000));
+        assert_eq!(lookup_window(&windows, "provider/alias"), Some(400_000));
+        assert_eq!(lookup_window(&windows, "b"), Some(200_000));
+    }
+
+    #[test]
+    fn sdk_efforts_fill_only_unresolved_exact_acp_choices() {
+        let sdk = [
+            json!({"value":"a","efforts":["low","high"],"modelId":"routed"}),
+            json!({"value":"b","efforts":["max"],"maxInputTokens":200000}),
+            json!({"value":"auto"}),
+        ];
+        let mut models = [json!({"id":"a","thinking":[]}), json!({"id":"b"}),
+            json!({"id":"auto"}), json!({"id":"routed"})];
+        apply_metadata(&mut models, &build_model_map(&sdk, &Value::Null));
+        assert_eq!(models[0]["thinking"], json!([]));
+        assert_eq!(models[1]["thinking"], json!(["max"]));
+        assert_eq!(models[1]["context_length"], 200_000);
+        assert!(models[2].get("thinking").is_none());
+        assert!(models[3].get("thinking").is_none());
+    }
 
     #[test]
     fn effective_window_matches_qoder_rules() {

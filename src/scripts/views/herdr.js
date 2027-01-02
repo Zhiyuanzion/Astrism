@@ -17,7 +17,7 @@ import { openGitReview, closeGitReview } from "./git-review.js";
 import { initAgentWorkspace } from "./agent-workspace.js";
 import { getService } from "../plugins/services.js";
 import {
-  agentKeys, resolveAgentDef, agentCatalogPreloadKeys, agentMatchesMagpieProvider,
+  agentKeys, resolveAgentDef, agentMatchesMagpieProvider,
   agentSupportsSteer,
 } from "../../plugins/agents/shared.js";
 import {
@@ -210,8 +210,6 @@ function rememberDir(path) {
   }
 }
 
-// pi model catalog (herdrAgentCatalog), cached per agent for the view lifetime.
-// Cleared by refresh() so 刷新 refetches.
 function getUniqueLiveAgents(sessions) {
   const map = new Map();
   for (const s of sessions) {
@@ -342,6 +340,7 @@ export function initHerdrView(container, hooks = {}) {
             <div class="harness-composer-foot" id="chat-composer-foot" data-fit="0">
               <div class="composer-foot-left">
                 <div class="model-picker-wrap" id="chat-model-picker"></div>
+                <div class="dsh-mode-picker-wrap" id="chat-dsh-mode-picker" hidden></div>
                 <button type="button" class="btn btn-sm" id="herdr-collab-mode-btn" title="切换协作模式 Default / Plan (Shift+Tab)" hidden>Default</button>
                 <select id="chat-permissions" hidden></select>
               </div>
@@ -1091,6 +1090,7 @@ export function initHerdrView(container, hooks = {}) {
   }
   const selectedDeckModelByAgent = new Map();
   const selectedDeckThinkingByAgent = new Map();
+  const selectedDeckContextByAgent = new Map();
   let loadingDetailId = null;
   let chatPickerSig = "";
   // Local choices are independent of the snapshots returned by background polls.
@@ -1295,10 +1295,13 @@ export function initHerdrView(container, hooks = {}) {
 
   function composerSelection(session) {
     const choice = composerChoices.get(session.id) || session;
-    return modelChoice(session.agent, choice.model, choice.thinking);
+    return { ...modelChoice(session.agent, choice.model, choice.thinking), contextWindow: choice.contextWindow || null };
   }
   function deckSelection(agent) {
-    return modelChoice(agent, selectedDeckModelByAgent.get(agent), selectedDeckThinkingByAgent.get(agent));
+    return {
+      ...modelChoice(agent, selectedDeckModelByAgent.get(agent), selectedDeckThinkingByAgent.get(agent)),
+      contextWindow: selectedDeckContextByAgent.get(agent) || null,
+    };
   }
   let subscribedSessionId = null;
   let agentPickerSignature = "";
@@ -1666,6 +1669,12 @@ export function initHerdrView(container, hooks = {}) {
       scheduleSidebar();
     }
     if (topic === "agent-catalog") void refresh();
+    if (topic === "native-models") {
+      if (activeSubView === "new_chat" && catalogKey(selectedNewChatAgent) === "native") syncModelPicker?.();
+      if (activeSubView === "chat" && catalogKey(sessionFor(store.herdr.selectedSessionId)?.agent) === "native") {
+        renderConversation();
+      }
+    }
     if (topic === "plugins" || topic === "plugin:galaxia") {
       syncGalaxiaPluginUi();
     }
@@ -3035,10 +3044,16 @@ export function initHerdrView(container, hooks = {}) {
     }
     // One popover holding BOTH sections; skip remount so open menus survive.
     const cap = getAgentCapabilities(session.agent);
-    const pickerSignature = (model, thinking) => JSON.stringify([session.id,session.agent,model,thinking,cached?.source,options.map(o=>o.value),catalogThinkingFor(session.agent,model).levels,cap?.thinkingEmbedded]);
+    const pickerSignature = (model, thinking, opts = options) => JSON.stringify([session.id,session.agent,model,thinking,cached?.source,opts.map(o=>o.value),catalogThinkingFor(session.agent,model).levels,cap?.thinkingEmbedded]);
+    const baseSignature = JSON.stringify([session.id, session.agent, cached?.source, options.map(o => o.value), cap?.thinkingEmbedded]);
     const sig = pickerSignature(effectiveModel,effectiveThinking);
-    if (sig === chatPickerSig && modelHost.childElementCount) return;
+    const menuOpen = Boolean(modelHost.querySelector("[data-mtp-menu]:not(.is-hidden)"));
+    if ((sig === chatPickerSig || (menuOpen && modelHost.dataset.baseSig === baseSignature)) && modelHost.childElementCount) {
+      chatPickerSig = sig;
+      return;
+    }
     chatPickerSig = sig;
+    modelHost.dataset.baseSig = baseSignature;
     const isAureole = catalogKey(session.agent) === "native";
     const supportsNova = isAureole && String(session.id).startsWith("chat-");
     chatHypernovaPicker = mountModelThinkingPopover(modelHost, {
@@ -3046,10 +3061,20 @@ export function initHerdrView(container, hooks = {}) {
       agent: session.agent,
       currentModel: effectiveModel,
       currentThinking: effectiveThinking,
+      currentContextWindow: composerChoices.get(session.id)?.contextWindow || null,
       hypernova: isAureole ? hypernova.picker(session.id,supportsNova) : null,
-      onChange: (model, think, {preservePicker=false}={}) => {
-        composerChoices.set(session.id, { model, thinking: think });
-        chatPickerSig = preservePicker ? pickerSignature(model,think) : "";
+      onChange: (model, think, {preservePicker=false, contextWindow=null}={}) => {
+        composerChoices.set(session.id, { model, thinking: think, contextWindow });
+        if (preservePicker) {
+          const { model: nextM, thinking: nextT } = composerSelection(session);
+          const nextOpts = catalogModelOptions(session.agent);
+          if (nextM && !nextOpts.some((o) => o.value === nextM)) {
+            nextOpts.unshift({ value: nextM, label: shortModelName(nextM), sub: "当前" });
+          }
+          chatPickerSig = pickerSignature(nextM, nextT, nextOpts);
+        } else {
+          chatPickerSig = "";
+        }
         renderConversation();
       },
     });
@@ -3411,6 +3436,7 @@ export function initHerdrView(container, hooks = {}) {
               <div class="harness-composer-foot" id="new-chat-composer-foot" data-fit="0">
                 <div class="composer-foot-left">
                   <div class="model-picker-wrap" id="new-chat-model-picker"></div>
+                  <div class="dsh-mode-picker-wrap" id="new-chat-dsh-mode-picker" hidden></div>
                 </div>
                 <div class="composer-foot-right">
                   <div class="composer-context-wrap" id="new-chat-context-ring"></div>
@@ -3456,6 +3482,7 @@ export function initHerdrView(container, hooks = {}) {
 
       function renderSelectedAgent() {
         paintAccess(subpanelPaneEl.querySelector(".new-chat-access"), selectedNewChatAgent);
+        paintDshModePicker(subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker"), selectedNewChatAgent);
         attachments.bind(promptEl, NEW_FILES, selectedNewChatAgent);
         const stageEl = subpanelPaneEl.querySelector(".new-chat-stage");
         const activeKey = catalogKey(selectedNewChatAgent) || "";
@@ -3479,19 +3506,21 @@ export function initHerdrView(container, hooks = {}) {
       }
 
       function mountNewChatPicker() {
-        if (!newChatPickerHost) return;
+        if (!newChatPickerHost || !selectedNewChatAgent) return;
         const agentType = selectedNewChatAgent;
         const options = catalogModelOptions(agentType);
-        const { model: effectiveModel, thinking: effectiveThinking } = deckSelection(agentType);
+        const { model: effectiveModel, thinking: effectiveThinking, contextWindow: effectiveContextWindow } = deckSelection(agentType);
         draftHypernovaPicker = mountModelThinkingPopover(newChatPickerHost, {
           options,
           agent: agentType,
           currentModel: effectiveModel,
           currentThinking: effectiveThinking,
+          currentContextWindow: effectiveContextWindow,
           hypernova: catalogKey(agentType) === "native" ? hypernova.draftPicker() : null,
-          onChange: (model, think) => {
+          onChange: (model, think, { contextWindow = null } = {}) => {
             selectedDeckModelByAgent.set(agentType, model || null);
             selectedDeckThinkingByAgent.set(agentType, think || null);
+            selectedDeckContextByAgent.set(agentType, contextWindow || null);
             renderTelemetryCapsule(subpanelPaneEl.querySelector("#new-chat-telemetry-capsule"), agentType, model);
           },
         });
@@ -4021,20 +4050,21 @@ export function initHerdrView(container, hooks = {}) {
     try {
       const state = past ? { id: sid, agent: session.agent, model: detailsBySessionId.get(sid)?.model || session.model } : session;
       if (!isAgentCatalogLoaded(session.agent)) await loadAgentCatalog(session.agent);
-      const { model, thinking } = selection || composerSelection(state);
+      const { model, thinking, contextWindow } = selection || composerSelection(state);
       resolvedModel = model || resolvedModel;
       const extra = files.length ? [await stageFiles(files, session.agent, false, () => stream.cancelled)] : [];
       approvalMode ??= permissionFor(session.agent);
-      if (approvalMode !== "inherit") {
+      const effectiveApproval = approvalMode !== "inherit" ? approvalMode : null;
+      if (effectiveApproval) {
         if (!extra.length) extra.push(null);
-        extra.push(approvalMode);
+        extra.push(effectiveApproval);
       }
       stream.staging = false;
       if (stream.cancelled) throw new Error("本轮已停止。附件准备已取消，未向代理发送消息。");
       if (files.length) controls.paint();
       const res = past ? await api.continueAgentSession(session.path, text, model, thinking, ...extra)
-        : planAcceptance ? await api.herdrAgentSend(sid, text, model, thinking, null, approvalMode, planAcceptance)
-          : await api.herdrAgentSend(sid, text, model, thinking, ...extra);
+        : planAcceptance ? await api.herdrAgentSend(sid, text, model, thinking, null, approvalMode, planAcceptance, contextWindow)
+          : await api.herdrAgentSend(sid, text, model, thinking, extra[0] || null, effectiveApproval, null, contextWindow);
       if (res?.mode === "approval-denied" && queues.has(sid)) paused.add(sid);
       const reply = String(res?.reply ?? "");
       if (!reply.trim()) throw new Error("没有收到回复，请检查模型和连接后重试。");
@@ -4139,6 +4169,72 @@ export function initHerdrView(container, hooks = {}) {
     return agentSupportsSteer(agent, currentCapabilities(agent));
   }
 
+  const DSH_MODE_STORAGE_KEY = "astrism:dsh-mode";
+  const DSH_MODES = [
+    { value: "standard", label: "标准", sub: "完整编程代理（终端、文件、子代理与网页）" },
+    { value: "chat", label: "聊天", sub: "纯对话模式（仅保留网页搜索与抓取）" },
+    { value: "ptc", label: "PTC", sub: "代码编排工具调用模式" },
+    { value: "minimal", label: "极简", sub: "轻量助手（仅持久终端与图片读取）" },
+    { value: "cordis", label: "创造", sub: "定制与扩展 DeepSeek Harness 自身" },
+  ];
+  let currentDshMode = (() => {
+    try {
+      const saved = localStorage.getItem(DSH_MODE_STORAGE_KEY) || "standard";
+      return DSH_MODES.some((m) => m.value === saved) ? saved : "standard";
+    } catch {
+      return "standard";
+    }
+  })();
+  let dshModeSynced = false;
+  const dshModeCtrls = new WeakMap();
+
+  function syncDshModeFromPlugin() {
+    if (dshModeSynced) return;
+    dshModeSynced = true;
+    api.pluginInvoke("agent-dsh", "get_mode", {}).then((res) => {
+      const mode = res?.mode;
+      if (mode && DSH_MODES.some((m) => m.value === mode) && mode !== currentDshMode) {
+        currentDshMode = mode;
+        try { localStorage.setItem(DSH_MODE_STORAGE_KEY, mode); } catch {}
+        for (const el of [container.querySelector("#chat-dsh-mode-picker"), subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker")]) {
+          if (el && !el.hidden) dshModeCtrls.get(el)?.setValue?.(currentDshMode);
+        }
+      }
+    }).catch(() => {});
+  }
+
+  function paintDshModePicker(hostEl, agent) {
+    if (!hostEl) return;
+    const isDsh = catalogKey(agent) === "dsh";
+    hostEl.hidden = !isDsh;
+    if (!isDsh) return;
+    syncDshModeFromPlugin();
+    const existing = dshModeCtrls.get(hostEl);
+    if (existing && hostEl.childElementCount > 0) {
+      existing.setValue(currentDshMode);
+      return;
+    }
+    const ctrl = mountPopoverSelect(hostEl, {
+      options: DSH_MODES,
+      value: currentDshMode,
+      compact: true,
+      onChange: async (mode) => {
+        if (!DSH_MODES.some((m) => m.value === mode)) return;
+        currentDshMode = mode;
+        try { localStorage.setItem(DSH_MODE_STORAGE_KEY, mode); } catch {}
+        for (const el of [container.querySelector("#chat-dsh-mode-picker"), subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker")]) {
+          if (el && el !== hostEl && !el.hidden) dshModeCtrls.get(el)?.setValue?.(mode);
+        }
+        try {
+          await api.pluginInvoke("agent-dsh", "set_mode", { mode });
+        } catch (err) {
+          console.warn("Failed to set DSH mode", err);
+        }
+      },
+    });
+    dshModeCtrls.set(hostEl, ctrl);
+  }
+
   function paintAccess(access, agent) {
     renderAccess(access, agentServiceKey(agent), currentCapabilities(agent));
   }
@@ -4153,8 +4249,10 @@ export function initHerdrView(container, hooks = {}) {
     const direct = !!text && !files && !text.startsWith("/") && canSteer(sid);
     const preferSteer = direct && chatDisplay.busy === "steer";
     paintAccess(container.querySelector("#chat-permissions"), (chat || past)?.agent);
+    paintDshModePicker(container.querySelector("#chat-dsh-mode-picker"), (chat || past)?.agent);
     const freshAccess = subpanelPaneEl.querySelector(".new-chat-access");
     if (freshAccess) paintAccess(freshAccess, selectedNewChatAgent);
+    paintDshModePicker(subpanelPaneEl.querySelector("#new-chat-dsh-mode-picker"), selectedNewChatAgent);
     const action = stop ? "stop" : preferSteer ? "steer" : busy || queues.has(sid) ? "queue" : "send";
     const title = stop ? live ? "中断终端" : staging ? "取消发送" : "停止本轮"
       : action === "steer" ? "插话" : action === "queue" ? "加入队列" : live && files ? "上传到终端，不发送文字" : "发送消息";
@@ -5014,14 +5112,58 @@ export function initHerdrView(container, hooks = {}) {
     }
   }
 
+  function preferredSession(selId, selValid) {
+    const canResume = resumeKey && activeSubView === "chat" && !drafts.size && !activeStreams.size && !attachments.has(selId);
+    if (selValid && !canResume) return null;
+    const available = libraryRows().filter(r => !r.archived);
+    const saved = canResume && available.find(r => r.key === resumeKey);
+    if (saved || selValid) return saved?.sid;
+    const visible = new Set(available.map(r => r.sid));
+    return store.herdr.agentSessions.find(s => visible.has(s.id))?.id ||
+      store.herdr.sessions.find(s => !isShellSession(s))?.id || null;
+  }
+
+  function applyChatRows(rows, revision) {
+    if (revision !== sessionRevision || !Array.isArray(rows)) return;
+    const previous = new Map(store.herdr.agentSessions.map(s => [s.id,s]));
+    store.herdr.agentSessions = rows.map(s => {
+      const old = previous.get(s.id);
+      // A delayed snapshot cannot undo a native binding received from a live event.
+      if (old && old.agent === s.agent && old.created_ms === s.created_ms &&
+          old.agent_session_id && !old.agent_session_id.startsWith("hub-") &&
+          (!s.agent_session_id || s.agent_session_id.startsWith("hub-"))) {
+        return {...s, agent_session_id:old.agent_session_id};
+      }
+      migrateSession(old,s);
+      return s;
+    });
+  }
+
+  async function refreshAgents(sequence) {
+    const rows = await api.listAgents();
+    if (sequence !== refreshSequence || !Array.isArray(rows)) return;
+    agentsCatalog = rows;
+    store.herdr.agents = rows;
+    // A new chat opened during startup can become usable while Herdr is still connecting.
+    if (activeSubView === "new_chat" && subpanelPaneEl.querySelector("#new-chat-prompt")?.disabled && getEnabledAgents().length) {
+      renderSubpanel("new_chat");
+    }
+  }
+
   async function refreshWorkspace(sequence) {
     const revision = sessionRevision;
-    // Preload each agent's own CLI catalog; cached for the view lifetime.
-    for (const agentType of agentCatalogPreloadKeys()) {
-      if (isAgentPluginDisabled(agentType)) continue;
-      if (!AGENT_CATALOG_CACHE.has(catalogKey(agentType))) {
-        loadAgentCatalog(agentType).catch(() => {});
-      }
+    const first = !registryReady;
+    const chats = api.herdrAgentList(first).catch(() => null);
+    let opening;
+    if (first) {
+      // Give the selected transcript priority over the directory walk and CLI probes.
+      const rows = await chats;
+      if (sequence !== refreshSequence) return;
+      applyChatRows(rows, revision);
+      registryReady = true;
+      const sid = activeSubView === "chat" && !store.herdr.selectedSessionId && preferredSession(null, false);
+      if (sid) opening = selectSession(sid, true);
+      else renderSidebar();
     }
     refreshSuggestions();
     // History scan runs aside so a slow directory walk never stalls the poll.
@@ -5051,36 +5193,19 @@ export function initHerdrView(container, hooks = {}) {
           if (scan === historyRequest) historyLoadedAt = 0;
         });
     }
-    const [sessionsRes, agentSessionsRes, stellaRes, activityRes, agentsRes] = await Promise.allSettled([
+    const [sessionsRes, stellaRes, activityRes, chatRes] = await Promise.allSettled([
       checkConnection(sequence),
-      api.herdrAgentList(),
       api.stellaLoadState(),
       api.scanHerdrActivity(),
-      api.listAgents(),
+      chats,
+      refreshAgents(sequence),
+      opening,
     ]);
     if (sequence < appliedConnection) return;
-    if (agentsRes.status === "fulfilled" && Array.isArray(agentsRes.value)) {
-      agentsCatalog = agentsRes.value;
-      store.herdr.agents = agentsRes.value;
-    }
+    if (!first && sequence === refreshSequence) applyChatRows(chatRes.value, revision);
     if (stellaRes.status === "fulfilled" && stellaRes.value) applyStellaSnapshot(stellaRes.value);
     const freshTerminals = sessionsRes.status === "fulfilled" && Array.isArray(sessionsRes.value);
     if (freshTerminals) updateTerminalRows(sessionsRes.value);
-    if (revision === sessionRevision && agentSessionsRes.status === "fulfilled" && Array.isArray(agentSessionsRes.value)) {
-      const previous = new Map(store.herdr.agentSessions.map(s => [s.id,s]));
-      store.herdr.agentSessions = agentSessionsRes.value.map(s => {
-        const old = previous.get(s.id);
-        // Once the CLI has identified this chat, a delayed registry
-        // snapshot can never move it back to its startup placeholder.
-        if (old && old.agent === s.agent && old.created_ms === s.created_ms &&
-            old.agent_session_id && !old.agent_session_id.startsWith("hub-") &&
-            (!s.agent_session_id || s.agent_session_id.startsWith("hub-"))) {
-          return {...s, agent_session_id:old.agent_session_id};
-        }
-        migrateSession(old,s);
-        return s;
-      });
-    }
     if (freshTerminals && activityRes.status === "fulfilled" && Array.isArray(activityRes.value)) {
       const activityById = new Map(activityRes.value.map((row) => [row.terminal, row]));
       for (const session of store.herdr.sessions) {
@@ -5118,15 +5243,8 @@ export function initHerdrView(container, hooks = {}) {
         : selIsPast
         ? historySessions.some((h) => `past:${h.id}` === selId)
         : store.herdr.sessions.some((s) => s.id === selId));
-    registryReady = true;
-    const available = libraryRows().filter(r => !r.archived);
-    const saved = resumeKey && !drafts.size && !activeStreams.size && !attachments.has(selId) &&
-      available.find(r => r.key === resumeKey);
-    const visible = new Set(available.map(r => r.sid));
-    const firstChoice = saved?.sid || store.herdr.agentSessions.find(s => visible.has(s.id))?.id ||
-      store.herdr.sessions.find(s => !isShellSession(s))?.id || null;
-
-    if (firstChoice && (!selValid || saved && activeSubView === "chat")) {
+    const firstChoice = preferredSession(selId, selValid);
+    if (firstChoice) {
       if (activeSubView === "chat") {
         await selectSession(firstChoice,true);
       } else {

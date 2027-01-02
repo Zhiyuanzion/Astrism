@@ -1,0 +1,42 @@
+/* Galaxia Member Card · 09. DOUBAO (Porcelain Blue at rest -> Nailong Buttercream & Chestnut Foil on engage) */
+[data-member="doubao"] .mcard-front {
+  background: #f8fbff;
+  box-shadow: inset 0 0 0 1px rgba(59, 127, 245, 0.20);
+}
+[data-member="doubao"] .mcard-front::before {
+  content: "";
+  position: absolute;
+  inset: 2.8cqw;
+  border-radius: 3.3cqw;
+  background: linear-gradient(142deg, #1e3a6e 0%, #3b7ff5 48%, #f6c445 100%);
+}
+[data-member="doubao"] .mcard-art { background: #1c2c4a; }
+[data-member="doubao"] .mcard-art-shade {
+  background:
+    linear-gradient(180deg, rgba(24, 34, 58, 0.70) 0%, rgba(24, 34, 58, 0.18) 18%, transparent 34%),
+    linear-gradient(0deg, rgba(48, 30, 18, 0.58) 0%, rgba(246, 196, 69, 0.16) 30%, transparent 50%);
+}
+[data-member="doubao"] .mcard-foil {
+  background-image: repeating-linear-gradient(
+    118deg,
+    #dbeafe 0%,
+    #fef08a 8%,
+    #fffdf5 15%,
+    #facc15 22%,
+    #93c5fd 29%,
+    #dbeafe 35%
+  );
+  opacity: calc(0.05 + var(--engage) * 0.30);
+}
+[data-member="doubao"] .mcard-frame-foil {
+  background:
+    radial-gradient(rgba(90, 56, 38, 0.16) 0.14cqw, transparent 0.24cqw) 0 0 / 1.9cqw 1.9cqw,
+    conic-gradient(from calc(var(--px) * 145deg + 110deg) at var(--mx) var(--my), #93c5fd, #fef08a, #fffbeb, #facc15, #60a5fa, #93c5fd);
+  opacity: calc(0.24 + var(--engage) * 0.42);
+}
+[data-member="doubao"] .mcard-hdr { color: #f8fbff; }
+[data-member="doubao"] .mcard-panel {
+  color: #172540;
+  background: rgba(250, 252, 255, 0.96);
+  box-shadow: 0 1.2cqw 3.8cqw rgba(24, 42, 78, 0.32), inset 0 0 0 1px rgba(59, 127, 245, 0.34);
+}

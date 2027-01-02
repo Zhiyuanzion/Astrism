@@ -335,6 +335,92 @@ pub(crate) fn validate_slash_cwd(cwd: Option<&str>) -> Option<PathBuf> {
     path.is_dir().then_some(path)
 }
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{OnceLock, RwLock};
+
+fn runtime_slash_cache_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(home_dir_path)
+        .join("herdr")
+        .join("runtime_slash_commands.json")
+}
+
+fn runtime_slash_store() -> &'static RwLock<HashMap<String, Vec<Value>>> {
+    static STORE: OnceLock<RwLock<HashMap<String, Vec<Value>>>> = OnceLock::new();
+    STORE.get_or_init(|| {
+        let initial = std::fs::read_to_string(runtime_slash_cache_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HashMap<String, Vec<Value>>>(&raw).ok())
+            .unwrap_or_default();
+        RwLock::new(initial)
+    })
+}
+
+fn normalize_runtime_agent_key(agent: &str) -> String {
+    let trimmed = agent.trim().to_ascii_lowercase();
+    let stripped = trimmed.strip_prefix("custom:").unwrap_or(&trimmed);
+    match stripped {
+        "antigravity" | "agy-cli" => "agy".to_string(),
+        "claude-code" => "claude".to_string(),
+        "cursor" | "grok-cli" => "grok".to_string(),
+        "kimi-code" | "moonshot" => "kimi".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Record live slash commands advertised by an agent protocol (e.g. ACP `available_commands_update`).
+pub(crate) fn record_runtime_slash_commands(agent: &str, raw_commands: &Value) {
+    let Some(items) = raw_commands.as_array() else { return; };
+    let key = normalize_runtime_agent_key(agent);
+    if key.is_empty() { return; }
+    let mut parsed = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let (name, desc, hint) = if let Some(s) = item.as_str() {
+            (s.trim(), "", None)
+        } else {
+            let name = item["name"].as_str().or_else(|| item["cmd"].as_str()).unwrap_or("").trim();
+            let desc = item["description"].as_str().or_else(|| item["desc"].as_str()).unwrap_or("").trim();
+            let hint = item["input"]["hint"].as_str().or_else(|| item["usage"].as_str()).map(str::trim).filter(|s| !s.is_empty());
+            (name, desc, hint)
+        };
+        let clean = name.trim_start_matches('/');
+        if clean.is_empty() { continue; }
+        let usage = hint.map(|h| format!("/{clean} {h}"));
+        push_slash_cmd(&mut parsed, &mut seen, &format!("/{clean}"), desc, false, "builtin", usage.as_deref());
+    }
+    let snapshot = {
+        let Ok(mut guard) = runtime_slash_store().write() else { return; };
+        guard.insert(key, parsed);
+        guard.clone()
+    };
+    let path = runtime_slash_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json_text) = serde_json::to_string_pretty(&snapshot) {
+        let _ = std::fs::write(path, json_text);
+    }
+}
+
+fn load_runtime_slash_commands(keys: &[&str], seen: &mut HashSet<String>) -> Vec<Value> {
+    let Ok(guard) = runtime_slash_store().read() else { return Vec::new(); };
+    let mut out = Vec::new();
+    for raw_key in keys {
+        let k = normalize_runtime_agent_key(raw_key);
+        if let Some(rows) = guard.get(&k) {
+            for row in rows {
+                let cmd = row["cmd"].as_str().unwrap_or("").trim();
+                let lower = cmd.trim_start_matches('/').to_ascii_lowercase();
+                if lower.is_empty() || !seen.insert(lower) { continue; }
+                out.push(row.clone());
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn collect_agent_slash_commands(
     key: &str,
     home: &Path,
@@ -357,6 +443,9 @@ pub(crate) fn collect_agent_slash_commands(
     if let Some(collect) = crate::plugins::agents::spec_for(key).and_then(|s| s.slash_commands) {
         collect(home, cwd, &mut budget, &mut commands, &mut seen);
     }
+    if !key.trim().is_empty() {
+        commands.extend(load_runtime_slash_commands(&[key], &mut seen));
+    }
 
     commands
 }
@@ -372,8 +461,15 @@ pub async fn herdr_agent_slash_commands(
     if let Some(r)=crate::plugins::packages::adapters::find(&state,&agent) {
         let home=home_dir_path(); let cwd=validate_slash_cwd(cwd.as_deref());
         let mut panel=collect_agent_slash_commands("",&home,cwd.as_deref());
+        let mut seen_set: HashSet<String> = panel
+            .iter()
+            .filter_map(|c| c["cmd"].as_str().map(|s| s.trim_start_matches('/').to_ascii_lowercase()))
+            .collect();
+        let key_opt = r.manifest["agent"]["key"].as_str().unwrap_or("");
+        let dispatch_opt = r.manifest["agent"]["dispatchKey"].as_str().unwrap_or("");
+        panel.extend(load_runtime_slash_commands(&[&agent, key_opt, dispatch_opt], &mut seen_set));
         if r.manifest["agent"]["runtime"]["slashCommands"]==true {
-            let seen:Vec<_>=panel.iter().filter_map(|c|c["cmd"].as_str().map(|s|s.trim_start_matches('/'))).collect();
+            let seen:Vec<_>=seen_set.iter().cloned().collect();
             let extra:Vec<Value>=crate::plugins::packages::adapters::request(&r,"agent.slash",json!({"home":home,"cwd":cwd,"seen":seen})).await?;
             panel.extend(extra);
         }

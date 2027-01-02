@@ -87,16 +87,8 @@ fn parse_codex_toml_mentions(
 pub(super) fn slash_commands(home: &Path, cwd: Option<&Path>, budget: &mut usize, commands: &mut Vec<Value>, seen: &mut HashSet<String>) {
     let codex_dir = crate::adapter::home();
     let codex_dir = codex_dir.as_deref();
-    for (cmd, desc) in [
-        ("/compact", "压缩当前对话上下文"),
-        ("/diff", "查看当前 Git 变更差异"),
-        ("/review", "审查代码变更"),
-        ("/init", "为项目生成 AGENTS.md"),
-        ("/status", "查看会话与模型状态"),
-        ("/mention", "引用文件或目录"),
-        ("/approvals", "管理命令审批策略"),
-        ("/mcp", "查看已配置的 MCP 服务器"),
-    ] {
+    // Derived strictly from the commands actually implemented in `protocol.rs` (single source of truth).
+    for &(cmd, desc) in crate::protocol::SUPPORTED_SLASH_COMMANDS {
         push_slash_cmd(commands, seen, cmd, desc, false, "builtin", None);
     }
     let base = codex_dir

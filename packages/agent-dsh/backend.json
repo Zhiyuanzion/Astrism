@@ -8,89 +8,62 @@
     "galaxiaAgentType": "dsh",
     "magpieId": "dsh",
     "displayName": "DSH",
-    "fullName": "DSH",
-    "mcpTransport": "env",
+    "fullName": "DeepSeek Harness",
+    "mcpTransport": "acp",
     "definition": {
       "permissions": [
         {
-          "value": "inherit",
-          "label": "跟随 CLI",
-          "hint": "沿用 DeepSeek Harness 本机权限配置。",
+          "value": "standard",
+          "label": "标准",
+          "hint": "工作区可写，需要额外权限时请求审批。",
           "danger": false
         },
         {
           "value": "readonly",
           "label": "只读",
-          "hint": "仅允许只读检查操作，避免修改工作区。",
-          "danger": false
-        },
-        {
-          "value": "standard",
-          "label": "标准",
-          "hint": "使用 DSH 默认 headless 工具规则。",
+          "hint": "只读沙箱，拒绝写入与提权；不能修改工作区。",
           "danger": false
         },
         {
           "value": "yolo",
           "label": "自动执行",
-          "hint": "放宽交互限制并自动执行工具调用。仅用于可信任务。",
+          "hint": "跳过审批并允许完全访问本机。仅用于可信任务。",
           "danger": true,
-          "confirmMessage": "启用自动执行后，DSH 将放宽工具执行限制。此选择将在重启后保留。确定启用？"
+          "confirmMessage": "启用自动执行后，DSH 将跳过审批并获得完整文件与命令访问权限，可能修改或删除工作区以外的文件。此选择将在重启后保留。确定启用？"
         }
       ],
       "thinkingLevels": [],
       "thinkingEmbedded": false,
-      "supportsApprovals": false,
-      "supportsStreaming": false,
-      "supportsContinue": false,
+      "supportsApprovals": true,
+      "supportsStreaming": true,
+      "supportsContinue": true,
       "continueRequiresCwd": true,
       "supportsSteer": false,
       "supportsAttachments": false,
       "maxImageBytes": null,
       "supportsNativeSystemPrompt": false,
-      "supportsCatalog": false,
+      "supportsCatalog": true,
       "fields": [
         {
           "key": "permission_mode",
           "label": "默认权限模式",
           "type": "text",
           "default": "",
-          "placeholder": "留空跟随 CLI（可选：inherit / readonly / standard / yolo）"
+          "placeholder": "可选：standard / readonly / yolo"
         },
         {
           "key": "default_thinking",
           "label": "默认思考等级",
           "type": "text",
           "default": "",
-          "placeholder": "留空跟随 CLI 默认"
+          "placeholder": "留空跟随模型默认（由 DSH 动态提供）"
         },
         {
           "key": "cli_path",
           "label": "CLI 可执行文件路径",
           "type": "text",
           "default": "",
-          "placeholder": "留空自动探测 dsh"
-        },
-        {
-          "key": "allowed_tools",
-          "label": "允许的工具",
-          "type": "text",
-          "default": "",
-          "placeholder": "逗号分隔的工具白名单，留空使用默认"
-        },
-        {
-          "key": "disallowed_tools",
-          "label": "禁用的工具",
-          "type": "text",
-          "default": "",
-          "placeholder": "逗号分隔的工具黑名单，留空不限制"
-        },
-        {
-          "key": "extra_args",
-          "label": "额外启动参数",
-          "type": "text",
-          "default": "",
-          "placeholder": "追加到 CLI 的额外参数，留空不追加"
+          "placeholder": "留空自动探测 dsh 或 ~/.dsh 安装"
         }
       ],
       "magpieProviderKeywords": [
@@ -98,16 +71,28 @@
       ]
     },
     "runtime": {
-      "builtinAcp": true,
-      "windowsShimScript": "@deepseek-ai/dsh/lib/bin.js",
+      "catalog": "acp",
+      "catalogDiscovery": "selected",
+      "headlessInjectedMcp": false,
       "slashCommands": true,
-      "mentions": true
+      "mentions": true,
+      "nativeAcp": {
+        "preferResume": true,
+        "reuseModeChanges": true,
+        "authMessage": "请先在终端完成 DSH 登录或配置 DEEPSEEK_API_KEY，再继续对话。",
+        "busyCode": "",
+        "busyMessage": "DSH 正在执行上一轮任务，请等待当前任务完成后继续。",
+        "requiredMessage": "DSH 的 Astrism 对话需要原生 ACP，请检查本机 dsh CLI 与配置。",
+        "invalidLaunch": "DSH 的原生 ACP 不支持当前插件参数；请清空 allowed_tools / disallowed_tools / extra_args 后重试。"
+      }
     }
   },
   "backend": {
     "program": "bin/agent",
     "commands": [
-      "capabilities"
+      "capabilities",
+      "get_mode",
+      "set_mode"
     ]
   },
   "build": {

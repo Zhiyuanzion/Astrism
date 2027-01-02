@@ -256,20 +256,53 @@ pub async fn herdr_get_agent_session(
     Ok(resp)
 }
 
-pub(super) fn validate_continue_target(agent: &str, session_id: &str, cwd: &str) -> Result<(), String> {
-    let Some(spec) = crate::plugins::agents::spec_for(agent) else {
-        return Err(format!("该 agent 暂不支持续聊: {agent}"));
-    };
-    if !spec.supports_continue {
+fn validate_continue_capabilities(
+    agent: &str,
+    supports_continue: bool,
+    continue_requires_cwd: bool,
+    session_id: &str,
+    cwd: &str,
+) -> Result<(), String> {
+    if !supports_continue {
         return Err(format!("该 agent 暂不支持续聊: {agent}"));
     }
     if session_id.trim().is_empty() {
         return Err("该会话缺少 session id，无法续聊".to_string());
     }
-    if spec.continue_requires_cwd && cwd.trim().is_empty() {
+    if continue_requires_cwd && cwd.trim().is_empty() {
         return Err("该会话缺少 session id 或工作目录，无法续聊".to_string());
     }
     Ok(())
+}
+
+pub(super) fn validate_continue_target_with_profile(
+    agent: &str,
+    session_id: &str,
+    cwd: &str,
+    profile: Option<&Value>,
+) -> Result<(), String> {
+    if let Some(p) = profile {
+        let def = &p["definition"];
+        let supports_continue = def["supportsContinue"].as_bool().unwrap_or(false);
+        let requires_cwd = def["continueRequiresCwd"].as_bool().unwrap_or(true);
+        return validate_continue_capabilities(agent, supports_continue, requires_cwd, session_id, cwd);
+    }
+    let Some(spec) = crate::plugins::agents::spec_for(agent) else {
+        return Err(format!("该 agent 暂不支持续聊: {agent}"));
+    };
+    validate_continue_capabilities(agent, spec.supports_continue, spec.continue_requires_cwd, session_id, cwd)
+}
+
+fn resolved_agent_key(state: &AppState, agent: &str) -> String {
+    if let Some(r) = crate::plugins::packages::adapters::find(state, agent) {
+        if let Some(k) = r.manifest["agent"]["key"].as_str().filter(|s| !s.trim().is_empty()) {
+            return k.to_ascii_lowercase();
+        }
+    }
+    if let Some(k) = crate::plugins::agents::canonical_key(agent) {
+        return k.to_string();
+    }
+    normalize_agent_key(agent)
 }
 
 /// Continue a stored agent session from its transcript file (past-conversation chat).
@@ -300,13 +333,26 @@ pub async fn herdr_continue_agent_session(
             return Err("该会话缺少 session id 或工作目录，无法续聊".to_string());
         }
     } else {
-        validate_continue_target(&target.agent, &target.session_id, &target.cwd)?;
+        let provider = crate::plugins::packages::adapters::find(&state, &target.agent);
+        if provider.is_none()
+            && crate::plugins::agents::spec_for(&target.agent).is_none()
+            && crate::plugins::packages::adapters::installed(&state, &target.agent)?
+                .is_some_and(|item| !item.enabled)
+        {
+            return Err(format!("插件 {} 已停用，请在插件面板启用", target.agent));
+        }
+        validate_continue_target_with_profile(
+            &target.agent,
+            &target.session_id,
+            &target.cwd,
+            provider.as_ref().map(|r| &r.manifest["agent"]),
+        )?;
     }
+    let target_key = resolved_agent_key(&state, &target.agent);
     if state.agent_sessions.read().await.iter().any(|row| {
         row.transport.as_deref() == Some(ACP_TRANSPORT)
             && row.agent_session_id.as_deref() == Some(target.session_id.as_str())
-            && crate::plugins::agents::canonical_key(&row.agent)
-                == crate::plugins::agents::canonical_key(&target.agent)
+            && resolved_agent_key(&state, &row.agent) == target_key
     }) {
         return Err("这个会话已由 Herdr + ACP 持有，请回到原对话继续。".into());
     }
@@ -517,4 +563,43 @@ pub async fn herdr_subscribe_stream(
 pub async fn herdr_unsubscribe_stream(state: State<'_, AppState>, watch_id: String) -> Result<(), String> {
     state.herdr.stop_watch(Some(&watch_id)).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_continue_target_with_profile;
+    use serde_json::json;
+
+    #[test]
+    fn runtime_agent_profile_allows_continue_with_cwd() {
+        let codex = json!({
+            "key": "codex",
+            "definition": { "supportsContinue": true, "continueRequiresCwd": true }
+        });
+        assert!(validate_continue_target_with_profile("codex", "sess-1", "D:/repo", Some(&codex)).is_ok());
+        assert!(validate_continue_target_with_profile("codex", "sess-1", "", Some(&codex)).is_err());
+        assert!(validate_continue_target_with_profile("codex", "", "D:/repo", Some(&codex)).is_err());
+    }
+
+    #[test]
+    fn runtime_agent_profile_respects_no_cwd_and_unsupported() {
+        let agy = json!({
+            "key": "agy",
+            "definition": { "supportsContinue": true, "continueRequiresCwd": false }
+        });
+        assert!(validate_continue_target_with_profile("antigravity", "conv-1", "", Some(&agy)).is_ok());
+
+        let dsh = json!({
+            "key": "dsh",
+            "definition": { "supportsContinue": false, "continueRequiresCwd": true }
+        });
+        let err = validate_continue_target_with_profile("dsh", "s-1", "D:/repo", Some(&dsh)).unwrap_err();
+        assert!(err.contains("暂不支持续聊"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn builtin_native_agent_still_validates_without_runtime_profile() {
+        assert!(validate_continue_target_with_profile("native", "chat-1", "D:/repo", None).is_ok());
+        assert!(validate_continue_target_with_profile("codex", "sess-1", "D:/repo", None).is_err());
+    }
 }
