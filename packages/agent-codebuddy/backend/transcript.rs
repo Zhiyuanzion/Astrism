@@ -44,6 +44,27 @@ fn content_items_text(content: &Value) -> String {
     parts.join("\n")
 }
 
+// CodeBuddy stores some internal events as user messages. A quoted tag alone
+// is not evidence of an internal event.
+fn internal_message(value: &Value) -> bool {
+    if value["type"] != "message" || value["role"] != "user" {
+        return false;
+    }
+    let data = &value["providerData"];
+    if data["isMeta"] == true || data["isCompactInternal"] == true {
+        return true;
+    }
+    if data["skipRun"] != true {
+        return false;
+    }
+    let text = content_items_text(&value["content"]);
+    let text = text.trim();
+    [("<system-reminder>", "</system-reminder>"),
+     ("<local-command-stdout>", "</local-command-stdout>"),
+     ("<local-command-stderr>", "</local-command-stderr>")]
+        .iter().any(|(start, end)| text.starts_with(start) && text.ends_with(end))
+}
+
 pub(super) fn parse(text: &str) -> Parsed {
     let mut parsed = Parsed {
         turns: Vec::new(),
@@ -70,7 +91,7 @@ pub(super) fn parse(text: &str) -> Parsed {
         let timestamp = value["timestamp"].as_str().or(ts_owned.as_deref());
 
         match kind {
-            "message" => {
+            "message" if !internal_message(&value) => {
                 let role = value["role"].as_str().unwrap_or("");
                 let body = content_items_text(&value["content"]);
                 if body.trim().is_empty() {
@@ -149,6 +170,9 @@ pub(super) fn parse(text: &str) -> Parsed {
 }
 
 fn record(head: &mut HistoryHead, value: &Value, _path: &Path) -> Option<()> {
+    if internal_message(value) {
+        return Some(());
+    }
     let kind = value["type"].as_str().unwrap_or("");
     head.setup_only &= matches!(
         kind,
@@ -233,7 +257,7 @@ fn find_chat_session(sid: &str, cwd: &str) -> Vec<PathBuf> {
 
 fn prose_line(line: &str) -> Option<(String, String, Option<String>)> {
     let value: Value = serde_json::from_str(line).ok()?;
-    if value["type"].as_str() != Some("message") {
+    if value["type"].as_str() != Some("message") || internal_message(&value) {
         return None;
     }
     let role = value["role"].as_str()?;
@@ -241,6 +265,11 @@ fn prose_line(line: &str) -> Option<(String, String, Option<String>)> {
         return None;
     }
     let text = content_items_text(&value["content"]);
+    let text = if role == "user" && text.trim_start().starts_with('<') {
+        astrism_runtime::envelope::strip_injected_memory_blocks(&text)
+    } else {
+        text
+    };
     if text.trim().is_empty() {
         return None;
     }
@@ -279,6 +308,36 @@ mod tests {
     fn encodes_windows_cwd_to_codebuddy_slug() {
         assert_eq!(codebuddy_slug(r"D:\code\panel"), "d-code-panel");
         assert_eq!(codebuddy_slug(r"C:\Users\ASUS\AppData\Local\Temp"), "c-Users-ASUS-AppData-Local-Temp");
+    }
+
+    #[test]
+    fn history_ignores_internal_events_but_keeps_user_examples() {
+        let mut head = HistoryHead { setup_only: true, ..Default::default() };
+        let mut lines = Vec::new();
+        for (flag, text) in [
+            ("isMeta", "internal"),
+            ("isCompactInternal", "compact instructions"),
+            ("skipRun", "<system-reminder>internal</system-reminder>"),
+            ("skipRun", "<local-command-stdout>output</local-command-stdout>"),
+        ] {
+            let event = serde_json::json!({"type":"message", "role":"user", "content":[{"text":text}],
+                "providerData":{(flag):true}});
+            record(&mut head, &event, Path::new("test.jsonl")).unwrap();
+            assert!(prose_line(&event.to_string()).is_none());
+            lines.push(event.to_string());
+        }
+        assert!(head.setup_only && head.title.is_empty());
+        let example = "<system-reminder>example</system-reminder>";
+        let message = serde_json::json!({"type":"message", "role":"user", "content":example});
+        lines.push(message.to_string());
+        let parsed = parse(&lines.join("\n"));
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(parsed.turns[0].blocks[0].text.as_deref(), Some(example));
+        let request = serde_json::json!({"type":"message", "role":"user",
+            "content":"<astrism_context>\nIris\n</astrism_context>\n\n<astrism_context source=\"turn\">\nmemory\n</astrism_context>\n\n修复导入"});
+        record(&mut head, &request, Path::new("test.jsonl")).unwrap();
+        assert_eq!(head.title, "修复导入");
+        assert_eq!(prose_line(&request.to_string()).unwrap().1, "修复导入");
     }
 
     #[test]

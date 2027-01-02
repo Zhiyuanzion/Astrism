@@ -141,8 +141,7 @@ impl AgentAdapter for CodeBuddy {
     }
 
     fn acp_extension_launch(&self, config: &AgentPluginConfig, mode: &str) -> Option<Launch> {
-        let override_path = Some(config.cli_path.trim()).filter(|s| !s.is_empty());
-        super::acp::launch(override_path, mode, None)
+        super::acp::launch(config, mode, None).ok().flatten()
     }
 }
 

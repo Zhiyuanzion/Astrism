@@ -89,6 +89,12 @@
           "placeholder": "留空自动探测 codebuddy / cbc"
         },
         {
+          "key": "astrism_prompt",
+          "label": "使用 Astrism 精简提示词",
+          "type": "checkbox",
+          "default": true
+        },
+        {
           "key": "auto_checkin",
           "label": "自动每日签到",
           "type": "checkbox",

@@ -34,9 +34,7 @@ async fn handle(method: String, params: Value) -> Reply {
         .ok())),
         "agent.acp" => {
             let cfg: AgentPluginConfig = decode(&params["config"])?;
-            let override_path = Some(cfg.cli_path.trim()).filter(|s| !s.is_empty());
-            adapter::resolve_launch_argv(override_path)?;
-            Ok(json!(acp::launch(override_path, text(&params, "mode")?, None)))
+            Ok(json!(acp::launch(&cfg, text(&params, "mode")?, None)?))
         }
         "agent.slash" => discover(&params, discovery::slash_commands),
         _ => dispatch(&adapter::CodeBuddy, &method, &params),

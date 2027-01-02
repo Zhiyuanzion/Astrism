@@ -78,6 +78,13 @@ export function activate(ctx) {
 
           <form class="plugin-form cb-card" data-cli-form autocomplete="off">
             <h4 class="cb-title">CLI 基础设置</h4>
+            <div>
+              <label class="cb-toggle">
+                <input type="checkbox" name="astrism_prompt" aria-describedby="cb-prompt-hint" />
+                <span>使用 Astrism 精简提示词</span>
+              </label>
+              <p class="cb-sub" id="cb-prompt-hint">替换 CodeBuddy 官方主提示词，保留原生工具说明和审批规则。取消勾选可恢复官方主提示词。仅影响面板对话。</p>
+            </div>
             <div class="plugin-field">
               <label for="cb-permission-mode">默认权限模式</label>
               <input id="cb-permission-mode" class="input" name="permission_mode"
@@ -116,6 +123,7 @@ export function activate(ctx) {
       function syncSettingsInputs() {
         const s = ctx.settings.get();
         autoCheckbox.checked = s.auto_checkin !== false;
+        cliForm.elements.astrism_prompt.checked = s.astrism_prompt !== false;
         cliForm.elements.permission_mode.value = s.permission_mode || "";
         cliForm.elements.default_thinking.value = s.default_thinking || "";
         cliForm.elements.cli_path.value = s.cli_path || "";
@@ -233,6 +241,7 @@ export function activate(ctx) {
         settingsStatusEl.textContent = "保存中…";
         try {
           await ctx.settings.update({
+            astrism_prompt: cliForm.elements.astrism_prompt.checked,
             permission_mode: cliForm.elements.permission_mode.value.trim(),
             default_thinking: cliForm.elements.default_thinking.value.trim(),
             cli_path: cliForm.elements.cli_path.value.trim(),
