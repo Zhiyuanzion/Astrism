@@ -1,4 +1,4 @@
-pub fn should_skip_dir(name: &str) -> bool {
+pub(crate) fn should_skip_dir(name: &str) -> bool {
     if matches!(
         name,
         ".git"

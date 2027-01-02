@@ -7,6 +7,11 @@ authors = ["Astrism"]
 edition = "2021"
 default-run = "astrism"
 
+[[bin]]
+name = "aureole-host-fixture"
+path = "src/bin/aureole-host-fixture.rs"
+required-features = ["host-fixture"]
+
 [lib]
 name = "astrism_lib"
 crate-type = ["rlib"]
@@ -15,11 +20,11 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [features]
-terminal-ui = ["aureole-cli/terminal-ui"]
+host-fixture = []
 
 [dependencies]
-aureole-core = { path = "../aureole-core" }
-aureole-cli = { path = "../aureole-cli", default-features = false }
+aureole-core = { git = "https://github.com/Zhiyuanzion/Aureole.git", rev = "74759dcd5ef4158d9a26403f89d66b2e01bcd3dd" }
+aureole-cli = { git = "https://github.com/Zhiyuanzion/Aureole.git", rev = "74759dcd5ef4158d9a26403f89d66b2e01bcd3dd", default-features = false }
 astrism-plugin-host = { path = "plugin-host" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-notification = "2"

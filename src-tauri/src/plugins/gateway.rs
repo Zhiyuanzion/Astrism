@@ -27,10 +27,34 @@ impl model::DeltaSink for TransportSink<'_> {
     fn emit<'a>(&'a self,delta:&'a str,accumulated:&'a str)->futures_util::future::BoxFuture<'a,()>{self.0.emit(delta,accumulated)}
     fn emit_thinking<'a>(&'a self,delta:&'a str)->futures_util::future::BoxFuture<'a,()>{self.0.emit_thinking(delta)}
 }
+// Astrism owns the current context, model route, transforms and usage. The
+// independent Aureole executable owns its HTTP connection for the whole turn.
+tokio::task_local! {
+    static AUREOLE_MODEL_PROCESS: std::sync::Arc<tokio::sync::Mutex<aureole_core::model_worker::ModelProcess>>;
+}
+pub(crate) async fn with_aureole_model_process<R>(
+    process:aureole_core::model_worker::ModelProcess,
+    turn:impl std::future::Future<Output=R>,
+)->R{
+    AUREOLE_MODEL_PROCESS.scope(std::sync::Arc::new(tokio::sync::Mutex::new(process)),turn).await
+}
+pub(crate) fn has_aureole_model_process()->bool{
+    AUREOLE_MODEL_PROCESS.try_with(|_| ()).is_ok()
+}
 pub(super) async fn stream_chat_with_tools_metered(
     http:&reqwest::Client,cfg:&Endpoint,model_id:&str,effort:Option<&str>,messages:Vec<Value>,tools:Option<&[Value]>,timeout_secs:Option<u64>,sink:&dyn super::DeltaSink
 )->Result<(ChatCompletionTurn,TurnMetrics),String>{
-    model::stream_chat_with_tools_metered(http,cfg,model_id,effort,messages,tools,timeout_secs,&TransportSink(sink)).await
+    let sink=TransportSink(sink);
+    if let Ok(process)=AUREOLE_MODEL_PROCESS.try_with(Clone::clone){
+        use model::DeltaSink;
+        let request=aureole_core::model_worker::Request{
+            endpoint:cfg.transport.clone(),model:model_id.into(),effort:effort.map(str::to_owned),
+            messages,tools:tools.map(<[Value]>::to_vec),timeout_secs,
+            require_complete:sink.require_complete(),user_agent:sink.user_agent(),
+        };
+        return process.lock().await.stream(request,&sink).await;
+    }
+    model::stream_chat_with_tools_metered(http,cfg,model_id,effort,messages,tools,timeout_secs,&sink).await
 }
 #[cfg(test)]
 async fn stream_chat_with_tools(

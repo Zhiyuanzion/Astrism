@@ -142,9 +142,9 @@
           "note": "Aureole 会话入口"
         },
         {
-          "path": "aureole-core/src/hashline.rs",
-          "anchor": "pub fn commit(",
-          "note": "审批后再次校验行锚点并原子写入"
+          "path": "src-tauri/src/commands/aureole_hashline.rs",
+          "anchor": "pub(super) fn commit(",
+          "note": "调用独立 Aureole Core，桌面补充 Trail 归属"
         }
       ]
     },

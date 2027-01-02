@@ -1,3 +1,4 @@
+#![cfg(feature = "host-fixture")]
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -154,7 +155,7 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
         let mut turn=json!({"capture_request":capture,"config":config,"session":{"id":"chat-native-test","agent":"native","cwd":dir.path(),"title":"test","created_ms":0,"updated_ms":0},
             "prompt":format!("Read fixture.txt. API_KEY={secret}"),"model":"provider/fixture/fixture","thinking":null,
             "mode":null,"collaboration_mode":"default","goal":"","policy":"Normal"});
-        let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
+        let mut child=Command::new(env!("CARGO_BIN_EXE_aureole-host-fixture")).arg("--worker")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut input=child.stdin.take().unwrap();
         let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
@@ -203,7 +204,7 @@ async fn executable_owns_requests_and_rounds_and_can_be_cancelled() {
         let transcript = std::fs::read_to_string(dir.path().join("native_sessions/chat-native-test.json")).unwrap();
         assert!(!transcript.contains("before tool") && !transcript.contains("after tool"));
         turn["prompt"] = json!("continue");
-        let mut child=Command::new(env!("CARGO_BIN_EXE_aureole")).arg("--worker")
+        let mut child=Command::new(env!("CARGO_BIN_EXE_aureole-host-fixture")).arg("--worker")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut input=child.stdin.take().unwrap();
         let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();

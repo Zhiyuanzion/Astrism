@@ -1,5 +1,5 @@
 use std::path::{Component, Path};
-pub fn validate_project_path(cwd: &Path, raw: &str) -> Result<(), String> {
+pub(crate) fn validate_project_path(cwd: &Path, raw: &str) -> Result<(), String> {
     if raw.trim().is_empty() {
         return Err("文件路径不能为空".into());
     }

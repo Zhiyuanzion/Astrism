@@ -61,8 +61,16 @@ jobs:
           "OPENTUI_LIB_DIR=$native" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $native | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Build Aureole console executable
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole --features terminal-ui
+      - name: Checkout independent Aureole
+        uses: actions/checkout@v4
+        with:
+          repository: Zhiyuanzion/Aureole
+          ref: 74759dcd5ef4158d9a26403f89d66b2e01bcd3dd
+          path: dist/aureole-src
+          persist-credentials: false
+
+      - name: Build independent Aureole console executable
+        run: cargo build --release --locked --manifest-path dist/aureole-src/Cargo.toml --target-dir src-tauri/target/aureole-standalone
 
 
       - name: Build Astrism core modules
@@ -70,7 +78,7 @@ jobs:
         run: |
           node tools/package-runtime.mjs --out dist/installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "src-tauri/target/release/aureole.exe" "dist/installer/aureole.exe"
+          Copy-Item "src-tauri/target/aureole-standalone/release/aureole.exe" "dist/installer/aureole.exe"
           Copy-Item (Join-Path $env:OPENTUI_LIB_DIR 'opentui.dll') "dist/installer/opentui.dll"
           New-Item -ItemType Directory -Force -Path "dist/installer/opentui-notices" | Out-Null
           Get-ChildItem $env:OPENTUI_LIB_DIR -File | Where-Object { $_.Name -match '^(LICENSE|PATENTS|AUTHORS|FFMPEG-SOURCE)' } | Copy-Item -Destination "dist/installer/opentui-notices"

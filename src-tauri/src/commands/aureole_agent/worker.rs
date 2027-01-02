@@ -2,10 +2,8 @@
 //! The loop/network, transcript and Lumen checkpoint live in the worker.
 //! Desktop tools and questions use the existing host execution path.
 use super::*;
-use std::process::Stdio;
 use serde::{Deserialize,Serialize};
 use std::io::{BufRead,Write};
-use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
 
 #[derive(Serialize,Deserialize)]
 struct Turn {
@@ -106,7 +104,12 @@ pub(crate) fn run()->Result<(),String>{
     let hooks=std::sync::Arc::new(crate::agent_hooks::Hooks::new(turn.config.parent().ok_or("Missing configuration directory")?.join("agent-hooks.json")));
     let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e|e.to_string())?;
     let trace_handle=TraceHandle::start("chat","native","native",&turn.session.cwd,&turn.session.id,turn.model.as_deref(),turn.thinking.as_deref(),&turn.prompt);
-    let result=rt.block_on(run_inner_policy_with_remote(None,&state,&turn.session,&turn.prompt,turn.model.as_deref(),turn.thinking.as_deref(),turn.mode.as_deref(),&turn.collaboration_mode,&turn.goal,&trace_handle,Backend::terminal(state.clone(),hooks),turn.policy,true));
+    let result=rt.block_on(async {
+        let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+        let model_process=aureole_core::model_worker::ModelProcess::spawn(&exe)?;
+        plugins::gateway::with_aureole_model_process(model_process,
+            run_inner_policy_with_remote(None,&state,&turn.session,&turn.prompt,turn.model.as_deref(),turn.thinking.as_deref(),turn.mode.as_deref(),&turn.collaboration_mode,&turn.goal,&trace_handle,Backend::terminal(state.clone(),hooks),turn.policy,true)).await
+    });
     trace(&trace_handle);
     write_message(&Message::Done {result})
 }
@@ -114,30 +117,6 @@ pub(crate) fn run()->Result<(),String>{
 #[allow(clippy::too_many_arguments)]
 static WORKERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>> =
     std::sync::LazyLock::new(Default::default);
-
-struct OwnedWorker {
-    child: Option<tokio::process::Child>,
-    session: Option<tokio::sync::OwnedMutexGuard<()>>,
-    checkpoint: Option<(std::sync::Arc<astrism_plugin_host::Registration>,String,super::super::project_arch::features::Scope,String)>,
-}
-impl Drop for OwnedWorker {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.start_kill();
-            let session = self.session.take();
-            let checkpoint=self.checkpoint.take();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = child.wait().await;
-                    if let Some((config,sid,scope,turn_id))=checkpoint {
-                        let _=tokio::task::spawn_blocking(move ||plugins::lumen::aureole::interrupt_worker(&config,&sid,&scope,&turn_id)).await;
-                    }
-                    drop(session);
-                });
-            }
-        }
-    }
-}
 
 pub(super) async fn run_desktop(app:&AppHandle,state:&AppState,session:&AgentChatSession,prompt:&str,model:Option<&str>,thinking:Option<&str>,mode:Option<&str>,collaboration_mode:&str,goal:&str,trace_handle:&TraceHandle)->Result<Value,String>{
     run_desktop_policy(app,state,session,prompt,model,thinking,mode,collaboration_mode,goal,trace_handle,RunPolicy::Normal).await
@@ -155,90 +134,19 @@ pub(super) async fn run_desktop_policy(app:&AppHandle,state:&AppState,session:&A
             lock
         }
     };
-    let session_guard = session_lock.lock_owned().await;
-    let capture=plugins::request_snapshot::begin(state,&session.agent,&session.id).await;
-    let live=user_input::LiveTurn::begin(&session.id)?;
-    let cfg=state.config.read().await.plugins.clone();
-    let plugin_cfg=cfg.agent_config("native");
-    let effective_mode=if collaboration_mode=="plan" {"readonly"}else{permission_mode(plugins::agents::resolve_permission_mode(mode,&plugin_cfg))};
-    let readonly=effective_mode=="readonly";
-    let lumen_scope=if state.package_registry.get("lumen").is_none(){None}else{
-        let root=root.clone();
-        Some(tokio::task::spawn_blocking(move || super::super::project_arch::features::scope(&root)).await.map_err(|e|e.to_string())?)
-    };
-    let exe=std::env::current_exe().map_err(|e|e.to_string())?.with_file_name(if cfg!(windows){"aureole.exe"}else{"aureole"});
-    let mut cmd=tokio::process::Command::new(&exe);
-    cmd.arg("--worker").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    #[cfg(windows)] {cmd.creation_flags(0x0800_0000);}
-    let child=cmd.spawn().map_err(|e|format!("无法启动 Aureole 执行进程 ({}): {e}",exe.display()))?;
-    let mut worker=OwnedWorker { child:Some(child), session:Some(session_guard), checkpoint:None };
-    let child=worker.child.as_mut().unwrap();
-    let mut input=child.stdin.take().ok_or("Aureole worker stdin unavailable")?;
-    let mut output=BufReader::new(child.stdout.take().ok_or("Aureole worker stdout unavailable")?).lines();
-    let turn=Turn {capture_request:capture.is_some(),previous:context::prefix::take(&session.id),config:state.config_path.clone(),session:session.clone(),prompt:prompt.into(),model:model.map(str::to_owned),thinking:thinking.map(str::to_owned),mode:mode.map(str::to_owned),collaboration_mode:collaboration_mode.into(),goal:goal.into(),policy:policy.clone()};
-    send(&mut input,&turn).await?;
-    drop(turn);
+    let _session_guard=session_lock.lock_owned().await;
+    let process=model_process()?;
     trace_handle.set_transport("aureole-worker",None);
-    trace_handle.stage("Aureole 进程","启动","active",0,format!("PID {}",child.id().unwrap_or_default()),None);
-    let stage_prefix=trace_handle.worker_snapshot().map_or(0,|t|t.stages.len());
-    let backend=Backend::app(app.clone()).native(NativeScope::new(Some(&session.cwd),&session.id));
-    let mut request_snapshot = None;
-    let mut next_prefix = None;
-    while let Some(line)=output.next_line().await.map_err(|e|e.to_string())? {
-        let message:Message=serde_json::from_str(&line).map_err(|_|"Aureole worker returned an invalid protocol message")?;
-        match message {
-            Message::Event{event,payload} if event=="herdr-log"=>{let _=app.emit(&event,payload);}
-            Message::Event{event,payload} if event=="checkpoint"=>{
-                if let (Some(scope),Some(turn_id))=(&lumen_scope,payload["turn_id"].as_str()){
-                    worker.checkpoint=state.package_registry.get("lumen").map(|reg|(reg,session.id.clone(),scope.clone(),turn_id.into()));
-                }
-            }
-            Message::Event{..}=>return Err("Unknown Aureole worker event".into()),
-            Message::Trace{trace}=>trace_handle.merge_worker_snapshot(trace,stage_prefix),
-            Message::RequestSnapshot{context}=>request_snapshot=Some(context),
-            Message::Prefix{prefix}=>next_prefix=Some(prefix),
-            Message::Call{method,args}=>{
-                let reply=match method.as_str(){
-                    "sync"=>Ok(json!({"config":&*state.config.read().await,"notes":user_input::drain_live_notes(&session.id)})),
-                    "config"=>Ok(json!(&*state.config.read().await)),
-                    "finish"=>Ok(json!(live.finish_if_empty())),
-                    "notes_pending"=>Ok(json!(user_input::has_live_notes(&session.id))),
-                    "tool"=>{
-                        let name=args["name"].as_str().ok_or("Missing Aureole tool name")?;
-                        let id=args["id"].as_str().ok_or("Missing Aureole tool ID")?;
-                        if user_input::has_live_notes(&session.id) {
-                            Err("用户已补充条件，未执行旧工具调用；先处理新条件".into())
-                        }else if name=="request_user_input"{
-                            user_input::ask(app,&session.id,id,&args["args"]).await.map(Value::String)
-                        }else {
-                            let active_lumen=!state.config.read().await.plugins.is_plugin_disabled("lumen");
-                            execute(Some(app),state,&session,&backend,name,args["args"].clone(),readonly,effective_mode,&policy,lumen_scope.as_ref().filter(|_|active_lumen)).await.map(Value::String)
-                        }
-                    }
-                    _=>Err("Unknown Aureole worker method".into())
-                };
-                send(&mut input,&reply).await?;
-            }
-            Message::Done{result}=>{
-                drop(input);
-                let status=child.wait().await.map_err(|e|e.to_string())?;
-                worker.child.take();
-                if !status.success(){return Err(format!("Aureole worker exited: {status}"));}
-                if result.is_ok() {
-                    if let Some(prefix) = next_prefix { context::prefix::remember(&session.id, prefix); }
-                }
-                if result.is_ok() {
-                    if let (Some(ticket),Some(context))=(capture,request_snapshot){ticket.complete(context).await;}
-                }
-                return result;
-            }
-        }
-    }
-    let status=child.wait().await.map_err(|e|e.to_string())?;
-    Err(format!("Aureole worker disconnected before completing turn: {status}"))
+    trace_handle.stage("Aureole 进程","启动","active",0,format!("PID {}",process.pid().unwrap_or_default()),None);
+    // Hosted context, plugins, checkpoints and transcript are managed here.
+    // The independent executable receives request copies only, over its pipe.
+    plugins::gateway::with_aureole_model_process(process,
+        run_inner_policy(Some(app),state,&session,prompt,model,thinking,mode,collaboration_mode,goal,trace_handle,Backend::app(app.clone()),policy)).await
 }
-async fn send(out:&mut tokio::process::ChildStdin,value:&impl Serialize)->Result<(),String>{
-    let mut bytes=serde_json::to_vec(value).map_err(|_|"Cannot encode Aureole worker request")?;
-    bytes.push(b'\n');
-    out.write_all(&bytes).await.map_err(|e|format!("Aureole worker IPC: {e}"))
+
+pub(super) fn model_process()->Result<aureole_core::model_worker::ModelProcess,String>{
+    let filename=if cfg!(windows){"aureole.exe"}else{"aureole"};
+    let sibling=std::env::current_exe().map_err(|e|e.to_string())?.with_file_name(filename);
+    let executable=if sibling.is_file(){sibling}else{std::path::PathBuf::from(filename)};
+    aureole_core::model_worker::ModelProcess::spawn(&executable)
 }

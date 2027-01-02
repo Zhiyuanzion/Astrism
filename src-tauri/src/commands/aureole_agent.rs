@@ -328,7 +328,7 @@ struct Sink<'a> { trace:&'a TraceHandle, round:usize, app: Option<&'a AppHandle>
 impl plugins::DeltaSink for Sink<'_> {
     fn trace(&self) -> Option<&TraceHandle> { Some(self.trace) }
     fn require_complete(&self)->bool {true}
-    fn source(&self) -> (&str, Option<&str>) {if self.remote || self.terminal {("aureole",Some(self.sid))}else{("astrism",None)}}
+    fn source(&self) -> (&str, Option<&str>) {if self.remote || self.terminal || self.app.is_some() {("aureole",Some(self.sid))}else if plugins::gateway::has_aureole_model_process(){("aureole",None)}else{("astrism",None)}}
     fn request(&self,payload:&serde_json::Map<String,Value>){
         self.trace.model_request_body(payload);
         self.estimated_request.store(context::compaction::raw_estimate(payload),Ordering::Relaxed);
@@ -618,6 +618,10 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
         else{context::Catalog::restricted(defs)};
     let backend = backend.native(NativeScope::new(Some(&session.cwd), &session.id));
     let model = model.filter(|m| !m.trim().is_empty()).ok_or("请先选择模型网关中的模型")?;
+    let capture=if !remote && app.is_some() && matches!(policy,RunPolicy::Normal){
+        plugins::request_snapshot::begin(state,&session.agent,&session.id).await
+    }else{None};
+    let mut captured_request=None;
     let live_turn=if remote {None} else {Some(user_input::LiveTurn::begin(&session.id)?)};
     let mut turns = load(&state.config_path, &session.id)?;
     let mut transcript = TranscriptWriter::new(&turns);
@@ -796,6 +800,8 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             }
             if remote && matches!(policy, RunPolicy::Normal) && worker::capture_requested() {
                 worker::request_snapshot(json!({"model":model,"thinking":thinking,"messages":messages,"tools":defs}));
+            } else if capture.is_some() {
+                captured_request=Some(json!({"model":model,"thinking":thinking,"messages":messages,"tools":defs}));
             }
             // If the agent finished without further tool calls, complete the
             // pending compaction locally rather than making another model call.
@@ -960,6 +966,9 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
             trace.stage("Lumen","保存会话检查点","error",0,e,None);
         }
     }
+    if outcome.is_ok() {
+        if let (Some(ticket),Some(context))=(capture,captured_request){ticket.complete(context).await;}
+    }
     outcome
 }
 
@@ -967,11 +976,13 @@ async fn run_inner_policy_with_remote(app: Option<&AppHandle>, state: &AppState,
 /// tools without a panel approval card. Mutations are unavailable in headless
 /// runs; requesting them must use a managed Native conversation.
 pub(crate) async fn headless(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, trace:&TraceHandle) -> Result<AgentTurnResult,String> {
-    headless_inner(state, cwd, model, thinking, prompt, false, trace).await
+    plugins::gateway::with_aureole_model_process(worker::model_process()?,
+        headless_inner(state, cwd, model, thinking, prompt, false, trace)).await
 }
 
 pub(crate) async fn headless_collaboration(state: &AppState, cwd: Option<&str>, model: Option<&str>, thinking: Option<&str>, prompt:&str, trace:&TraceHandle) -> Result<AgentTurnResult,String> {
-    headless_inner(state, cwd, model, thinking, prompt, true, trace).await
+    plugins::gateway::with_aureole_model_process(worker::model_process()?,
+        headless_inner(state, cwd, model, thinking, prompt, true, trace)).await
 }
 
 async fn headless_inner(

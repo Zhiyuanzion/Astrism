@@ -57,14 +57,6 @@ jobs:
           ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
         run: cargo test --locked --manifest-path src-tauri/plugin-host/Cargo.toml --target-dir src-tauri/target
 
-      - name: Test Aureole Core
-        run: cargo test --locked --manifest-path aureole-core/Cargo.toml --target-dir src-tauri/target
-
-      - name: Run Rust tests
-        env:
-          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-
       - name: Prepare OpenTUI native library
         shell: pwsh
         run: |
@@ -75,17 +67,28 @@ jobs:
           "OPENTUI_LIB_DIR=$native" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $native | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Test OpenTUI frontend
-        run: cargo test --locked --manifest-path aureole-tui/Cargo.toml --target-dir src-tauri/target
+      - name: Checkout independent Aureole
+        uses: actions/checkout@v4
+        with:
+          repository: Zhiyuanzion/Aureole
+          ref: 74759dcd5ef4158d9a26403f89d66b2e01bcd3dd
+          path: dist/aureole-src
+          persist-credentials: false
 
-      - name: Verify standalone Aureole CLI
-        run: cargo test --locked --manifest-path aureole-app/Cargo.toml --target-dir src-tauri/target/aureole-standalone
+      - name: Build independent Aureole console
+        run: cargo build --release --locked --manifest-path dist/aureole-src/Cargo.toml --target-dir src-tauri/target/aureole-standalone
+
+      - name: Make independent Aureole available to host tests
+        shell: pwsh
+        run: (Resolve-Path src-tauri/target/aureole-standalone/release).Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run Rust tests
+        env:
+          ASTRISM_TEST_PLUGIN_DIST: ${{ github.workspace }}/dist/test
+        run: cargo test --locked --features host-fixture --manifest-path src-tauri/Cargo.toml
 
       - name: Build desktop
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin astrism
-
-      - name: Build Aureole console
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin aureole --features terminal-ui
 
       - name: Stage artifact & checksum
         shell: pwsh
@@ -95,7 +98,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item "src-tauri/target/release/astrism.exe" "$dist/astrism-windows-x64.exe"
-          Copy-Item "src-tauri/target/release/aureole.exe" "$dist/aureole.exe"
+          Copy-Item "src-tauri/target/aureole-standalone/release/aureole.exe" "$dist/aureole.exe"
           Copy-Item (Join-Path $env:OPENTUI_LIB_DIR 'opentui.dll') "$dist/opentui.dll"
           $notice = Join-Path $dist 'opentui-notices'
           New-Item -ItemType Directory -Force -Path $notice | Out-Null
